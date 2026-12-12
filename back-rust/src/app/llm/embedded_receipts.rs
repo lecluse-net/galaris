@@ -5,7 +5,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::app::agent::contracts::{
+use crate::app::harness::contracts::{
     AIResult, InferenceError, InferenceOrigin, InferenceRequest, Usage,
 };
 
@@ -140,7 +140,7 @@ fn project(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::agent::contracts::{ModelParameters, Output, UsageQuality};
+    use crate::app::harness::contracts::{ModelParameters, Output, UsageQuality};
 
     fn result() -> AIResult {
         AIResult::new(&InferenceRequest {

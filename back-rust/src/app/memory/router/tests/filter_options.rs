@@ -228,6 +228,7 @@ async fn postgres_memory_filter_options_http_uses_only_exact_live_agent_access()
     }
     let contact = projection(&mut tx, Some(agent), "memory", "messenger_contact", "Contact").await?;
     let other_contact = projection(&mut tx, Some(sibling), "memory", "messenger_contact", "Peer").await?;
+    let private = projection(&mut tx, Some(foreign), "memory", "messenger_contact", "Private").await?;
     tx.commit().await?;
 
     let master = std::env::var("ENCRYPTION_MASTER_KEY")?;
@@ -246,10 +247,20 @@ async fn postgres_memory_filter_options_http_uses_only_exact_live_agent_access()
         encryption: Some(encryption),
         shutdown: CancellationToken::new(),
     };
+    let actor = Actor::authenticate(&state, &HeaderMap::new(), &token).await.unwrap();
+    let allow = crate::app::memory::realtime::EVENTS.allow;
+    let notice = json!({"id": contact});
+    let event = allow(&pool, &actor, "update", None, &notice).await?.unwrap();
+    assert_eq!(event["id"], json!(contact));
+    assert_eq!(event["owner_agent_id"], agent);
+    assert!(event.get("title").is_none() && event.get("metadata").is_none());
+    for rejected in [json!({"id": private}), json!({"id": contact,"title":"forged"}), json!({"id": direct})] {
+        assert!(allow(&pool, &actor, "update", None, &rejected).await?.is_none());
+    }
     let server = tokio::spawn(async move {
         let routes = crate::app::memory::routes()
             .merge(crate::app::document::routes())
-            .merge(crate::app::topic::routes());
+            .merge(crate::app::topic::routes(false));
         axum::serve(listener, routes.with_state(state)).await
     });
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -343,6 +354,7 @@ async fn postgres_memory_filter_options_http_uses_only_exact_live_agent_access()
         .execute(&pool)
         .await?;
     assert_eq!(read(agent).await?.status(), StatusCode::FORBIDDEN);
+    assert!(allow(&pool, &actor, "update", None, &notice).await?.is_none());
     server.abort();
     Ok(())
 }

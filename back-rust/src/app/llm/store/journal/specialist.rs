@@ -54,6 +54,70 @@ pub(crate) async fn reserve_media_in(
     if own.is_none() {
         return Err(StoreError::Conflict("Invalid media generation authority").into());
     }
+    reserve_in(tx, authority, subject, model, None, None).await
+}
+
+/// Read-only analysis has no media generation and must never acquire its
+/// submission authority. The caller owns the current MCP and resource locks.
+pub(crate) async fn reserve_analysis(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: i32,
+    agent: i32,
+    specialty: Specialty,
+    model: &Model,
+    proof: &str,
+    work: Option<avatar::WorkSource>,
+) -> Result<Uuid, SpecialistError> {
+    if !matches!(
+        specialty,
+        Specialty::Transcription
+            | Specialty::ImageRead
+            | Specialty::AudioRead
+            | Specialty::VideoRead
+            | Specialty::AudioSegment
+            | Specialty::AudioFinal
+            | Specialty::DreamSummary
+            | Specialty::DreamDocument
+    ) || proof.len() != 64
+    {
+        return Err(StoreError::Conflict("Invalid media analysis").into());
+    }
+    let subject = MediaLineage {
+        generation: work.map(|w| w.run_id).unwrap_or_else(Uuid::new_v4),
+        agent,
+        work: work.map(|w| w.work_id),
+        specialty,
+    };
+    let authority = InferenceAuthority {
+        requester_user_id: Some(owner),
+        source_kind: Some("media_analysis".into()),
+        source_id: Some(proof.into()),
+        ..Default::default()
+    };
+    validate_authority(&authority)?;
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM llm_calls WHERE agent_id=$1
+        AND purpose=$2 AND correlation_ref=$3 AND status='running')",
+    )
+    .bind(agent)
+    .bind(specialty.purpose())
+    .bind(proof)
+    .fetch_one(&mut **tx)
+    .await?
+    {
+        return Err(StoreError::Conflict("Media analysis already running").into());
+    }
+    reserve_in(tx, &authority, &subject, model, Some(proof), work).await
+}
+
+async fn reserve_in(
+    tx: &mut Transaction<'_, Postgres>,
+    authority: &InferenceAuthority,
+    subject: &MediaLineage,
+    model: &Model,
+    analysis: Option<&str>,
+    work: Option<avatar::WorkSource>,
+) -> Result<Uuid, SpecialistError> {
     let started = specialist::reserve_in(tx, authority.requester_user_id, model)
         .await
         .map_err(SpecialistError::Admission)?;
@@ -67,7 +131,7 @@ pub(crate) async fn reserve_media_in(
         model: &binding.model,
         run_id: subject.generation,
         work_id: subject.work,
-        work_attempt_id: None,
+        work_attempt_id: work.map(|w| w.attempt_id),
         conversation_round_id: None,
         deep_session_id: None,
         deep_submission_id: None,
@@ -76,11 +140,24 @@ pub(crate) async fn reserve_media_in(
         codex: None,
     };
     validate_admission(&admission)?;
-    let trace = json!({"media_generation_id":subject.generation,"operation":subject.specialty});
-    let id = insert_physical_call(tx, None, authority, &trace, &admission, started, false).await?;
-    sqlx::query("UPDATE llm_calls SET agent_run_id=NULL,media_generation_id=$2 WHERE id=$1")
+    let trace = match analysis {
+        Some(key) => json!({"correlation_ref":key,"operation":subject.specialty}),
+        None => json!({"media_generation_id":subject.generation,"operation":subject.specialty}),
+    };
+    let id = insert_physical_call(
+        tx,
+        work.map(|w| super::CallOwner::WorkTool(w.attempt_id))
+            .unwrap_or(super::CallOwner::Standalone),
+        authority,
+        &trace,
+        &admission,
+        started,
+        false,
+    )
+    .await?;
+    sqlx::query("UPDATE llm_calls SET agent_run_id=CASE WHEN work_attempt_id IS NOT NULL THEN agent_run_id ELSE NULL END,media_generation_id=$2 WHERE id=$1")
         .bind(id)
-        .bind(subject.generation)
+        .bind(analysis.is_none().then_some(subject.generation))
         .execute(&mut **tx)
         .await?;
     Ok(id)
@@ -112,6 +189,70 @@ pub(crate) async fn settle_media_in(
         Some("completed" | "failed" | "cancelled") => return Ok(()),
         _ => return Err(StoreError::Conflict("Invalid specialist call permit")),
     }
+    settle(tx, call, outcome).await
+}
+
+pub(crate) async fn settle_analysis(
+    tx: &mut Transaction<'_, Postgres>,
+    call: Uuid,
+    agent: i32,
+    specialty: Specialty,
+    outcome: MediaOutcome,
+    work: Option<avatar::WorkSource>,
+) -> Result<(), StoreError> {
+    verify_analysis(tx, call, agent, specialty, work).await?;
+    settle(tx, call, outcome).await
+}
+
+pub(in crate::app::llm) async fn settle_transcript(
+    tx: &mut Transaction<'_, Postgres>,
+    call: Uuid,
+    agent: i32,
+    specialty: Specialty,
+    result: &AIResult,
+    accounting: CallAccounting,
+    cancelled: bool,
+) -> Result<(), StoreError> {
+    verify_analysis(tx, call, agent, specialty, None).await?;
+    finish_call_in(tx, None, call, result, accounting, cancelled).await
+}
+
+async fn verify_analysis(
+    tx: &mut Transaction<'_, Postgres>,
+    call: Uuid,
+    agent: i32,
+    specialty: Specialty,
+    work: Option<avatar::WorkSource>,
+) -> Result<(), StoreError> {
+    if !matches!(
+        specialty,
+        Specialty::Transcription | Specialty::ImageRead | Specialty::AudioRead | Specialty::VideoRead |
+        Specialty::AudioSegment | Specialty::AudioFinal |
+        Specialty::DreamSummary | Specialty::DreamDocument
+    ) || sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM llm_calls WHERE id=$1 AND agent_id=$2 AND purpose=$3
+            AND media_generation_id IS NULL AND inference_attempt_id IS NULL AND work_id IS NOT DISTINCT FROM $4
+            AND agent_run_id IS NOT DISTINCT FROM $5 AND work_attempt_id IS NOT DISTINCT FROM $6
+            AND status='running' FOR UPDATE",
+    )
+    .bind(call)
+    .bind(agent)
+    .bind(specialty.purpose())
+    .bind(work.map(|w|w.work_id)).bind(work.map(|w|w.run_id)).bind(work.map(|w|w.attempt_id))
+    .fetch_optional(&mut **tx)
+    .await?
+    .is_none()
+    {
+        return Err(StoreError::LostLease);
+    }
+    super::verify_detached_permit(tx, call).await
+}
+
+async fn settle(
+    tx: &mut Transaction<'_, Postgres>,
+    call: Uuid,
+    outcome: MediaOutcome,
+) -> Result<(), StoreError> {
     let (success, cancelled, cost, reason) = match outcome {
         MediaOutcome::Completed(cost) => (true, false, cost, "success"),
         MediaOutcome::Rejected => (false, false, None, "provider_rejected"),

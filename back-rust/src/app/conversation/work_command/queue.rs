@@ -9,15 +9,16 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::{contracts::InferenceError, dialogue::lock_human_dialogue_for_role},
+        agent::dialogue::lock_human_dialogue_for_role,
+        harness::contracts::InferenceError,
         llm::store::InferenceStore,
         messenger::{
             native_input::lock_target,
             native_reply::{Reply, ReplySource, publish_reply},
         },
         work::chat_admission::{
-            AcceptedChatWork, PreparedChatWork, QueueFailure, QueueKey, QueuedClaim, claim_queued_in,
-            close_queued_in,
+            AcceptedChatWork, PreparedChatWork, QueueFailure, QueueKey, QueuedClaim,
+            claim_queued_in, close_queued_in,
         },
     },
     core::{authorize, params::crypto::Encryption},
@@ -25,7 +26,9 @@ use crate::{
 
 use super::{
     Tx, admission_error,
-    preparation::{PREPARATION_WORKER, Prepared, SourceScope, accepted_anchor_in, verified_accepted_in},
+    preparation::{
+        PREPARATION_WORKER, Prepared, SourceScope, accepted_anchor_in, verified_accepted_in,
+    },
     storage,
 };
 
@@ -41,6 +44,7 @@ struct Candidate {
 
 #[derive(FromRow)]
 struct AcceptedScope {
+    tool: bool,
     room_id: Uuid,
     round_id: Uuid,
     link_id: Uuid,
@@ -100,28 +104,87 @@ async fn claim_one(
     let Some(scope) = lock_room_in(&mut db, work_id).await? else {
         return Ok(());
     };
-    let key = QueueKey { work_id, link_id: scope.link_id, round_id: scope.round_id };
+    let key = QueueKey {
+        work_id,
+        link_id: scope.link_id,
+        round_id: scope.round_id,
+    };
+    if scope.tool {
+        let decision = super::submit::claim(
+            &mut db,
+            store,
+            key,
+            scope.agent_id,
+            scope.requester,
+            scope.room_id,
+            encryption,
+        )
+        .await;
+        match decision {
+            Ok(QueuedClaim::Failed(_)) => acknowledge_failure_in(&mut db, key, None).await?,
+            Ok(_) => {}
+            Err(error @ InferenceError::Storage) => return Err(error),
+            Err(_) => {
+                if close_queued_in(&mut db, key, QueueFailure::SourceChanged)
+                    .await
+                    .map_err(admission_error)?
+                {
+                    acknowledge_failure_in(&mut db, key, None).await?;
+                }
+            }
+        }
+        return db.commit().await.map_err(storage);
+    }
     let source_scope = SourceScope {
         room_id: scope.room_id,
         agent_id: scope.agent_id,
         requester: scope.requester,
         topic_id: None,
     };
-    let prepared = match verified_accepted_in(&mut db, store, scope.inference_id, source_scope).await {
-        Ok(prepared) => Some(prepared),
-        Err(InferenceError::Forbidden | InferenceError::InvalidRequest(_) | InferenceError::InvalidOutput(_)) => None,
-        Err(error) => return Err(error),
-    };
+    let prepared =
+        match verified_accepted_in(&mut db, store, scope.inference_id, source_scope).await {
+            Ok(prepared) => Some(prepared),
+            Err(
+                InferenceError::Forbidden
+                | InferenceError::InvalidRequest(_)
+                | InferenceError::InvalidOutput(_),
+            ) => None,
+            Err(error) => return Err(error),
+        };
     let prepared = match prepared {
-        Some(prepared) if prepared.round_id == scope.round_id && has_acknowledgement_in(
-            &mut db, work_id, &scope, prepared.input_id, &prepared.action_key, false,
-        ).await? => prepared,
+        Some(prepared)
+            if prepared.round_id == scope.round_id
+                && has_acknowledgement_in(
+                    &mut db,
+                    work_id,
+                    &scope,
+                    prepared.input_id,
+                    &prepared.action_key,
+                    false,
+                )
+                .await? =>
+        {
+            prepared
+        }
         _ => {
-            let anchor = accepted_anchor_in(&mut db, store, scope.inference_id, source_scope).await?;
-            if !has_acknowledgement_in(&mut db, work_id, &scope, anchor.input_id, &anchor.action_key, true).await? {
+            let anchor =
+                accepted_anchor_in(&mut db, store, scope.inference_id, source_scope).await?;
+            if !has_acknowledgement_in(
+                &mut db,
+                work_id,
+                &scope,
+                anchor.input_id,
+                &anchor.action_key,
+                true,
+            )
+            .await?
+            {
                 return Err(InferenceError::Forbidden);
             }
-            if close_queued_in(&mut db, key, QueueFailure::SourceChanged).await.map_err(admission_error)? {
+            if close_queued_in(&mut db, key, QueueFailure::SourceChanged)
+                .await
+                .map_err(admission_error)?
+            {
                 acknowledge_failure_in(&mut db, key, None).await?;
             }
             return db.commit().await.map_err(storage);
@@ -136,6 +199,8 @@ async fn claim_one(
             agent_id: scope.agent_id,
             requester: scope.requester,
             draft: PreparedChatWork {
+                submission: None,
+                external_target: prepared.external_target.as_ref(),
                 input_id: prepared.input_id,
                 round_id: prepared.round_id,
                 link_id: scope.link_id,
@@ -173,6 +238,7 @@ async fn lock_room_in(
 ) -> Result<Option<AcceptedScope>, InferenceError> {
     sqlx::query_as(
         "SELECT room.id AS room_id,r.id AS round_id,l.id AS link_id,a.id AS inference_id,
+                a.worker_id=$3 AS tool,
                 t.agent_id,t.requester_user_id AS requester
          FROM public.work t JOIN public.conversation_work_links l ON l.work_id=t.id
          JOIN public.conversation_rounds r ON r.id=l.round_id AND r.requester_user_id=t.requester_user_id
@@ -183,13 +249,17 @@ async fn lock_room_in(
          WHERE t.id=$1 AND t.lease_owner='rust-task-text' AND t.status='CREATE' AND t.attempt_count=0
            AND t.lease_token IS NULL AND t.lease_expires_at IS NULL AND t.next_attempt_at IS NULL
            AND NOT t.paused AND NOT t.cancel_requested AND t.deleted_at IS NULL
-           AND r.status='SUCCEEDED' AND r.delivery_state='DELIVERED' AND r.effect_started
-           AND r.topic_id IS NULL AND a.status='SUCCESS' AND a.worker_id=$2
+           AND r.topic_id IS NULL
+           AND ((r.status='SUCCEEDED' AND r.delivery_state='DELIVERED' AND r.effect_started
+                 AND a.status='SUCCESS' AND a.worker_id=$2)
+                OR (a.worker_id=$3 AND l.action_key ~ '^(submit|replace):[0-9a-f]{32}$'
+                    AND r.finished_at IS NOT NULL AND t.data ? 'native_chat_submission'))
            AND room.kind='direct' AND room.conversation_type='text'
          FOR NO KEY UPDATE OF room SKIP LOCKED",
     )
     .bind(work_id)
     .bind(PREPARATION_WORKER)
+    .bind(crate::app::conversation::execution::NATIVE_TEXT_WORKER)
     .fetch_optional(&mut **db)
     .await
     .map_err(storage)
@@ -258,29 +328,58 @@ async fn failure_reply_in(
     let Some(target) = lock_target(db, scope.room_id, scope.requester).await? else {
         return Ok(None);
     };
-    if target.agent_id != scope.agent_id || target.topic_id.is_some()
-        || !authorize::lock_any(db, scope.requester, prepared.role_id, &["CHAT_SEND"]).await.map_err(storage)?
-        || !lock_human_dialogue_for_role(db, scope.agent_id, scope.requester, prepared.role_id).await.map_err(storage)? {
+    if target.agent_id != scope.agent_id
+        || target.topic_id.is_some()
+        || !authorize::lock_any(db, scope.requester, prepared.role_id, &["CHAT_SEND"])
+            .await
+            .map_err(storage)?
+        || !lock_human_dialogue_for_role(db, scope.agent_id, scope.requester, prepared.role_id)
+            .await
+            .map_err(storage)?
+    {
         return Ok(None);
     }
     let label = &prepared.label;
     let text = if prepared.language == "fr" {
-        format!("Le travail « {label} » n’a pas pu démarrer, car aucun modèle compatible n’est disponible.")
+        format!(
+            "Le travail « {label} » n’a pas pu démarrer, car aucun modèle compatible n’est disponible."
+        )
     } else {
         format!("The Work “{label}” could not start because no compatible model is available.")
     };
-    match publish_reply(db, Reply {
-        room_id: scope.room_id, agent_id: scope.agent_id, anchor_id: prepared.input_id, text: &text,
-        source: ReplySource::Work { link_id: key.link_id, round_id: key.round_id, work_id: key.work_id, attempt_count: 0 },
-    }).await {
+    match publish_reply(
+        db,
+        Reply {
+            room_id: scope.room_id,
+            agent_id: scope.agent_id,
+            anchor_id: prepared.input_id,
+            text: &text,
+            source: ReplySource::Work {
+                link_id: key.link_id,
+                round_id: key.round_id,
+                work_id: key.work_id,
+                attempt_count: 0,
+            },
+        },
+    )
+    .await
+    {
         Ok(message) => Ok(Some(message)),
         Err(InferenceError::Forbidden) => Ok(None),
         Err(error) => Err(error),
     }
 }
 
-async fn acknowledge_failure_in(db: &mut Tx<'_>, key: QueueKey, message: Option<Uuid>) -> Result<(), InferenceError> {
-    let state = if message.is_some() { "DELIVERED" } else { "SKIPPED" };
+async fn acknowledge_failure_in(
+    db: &mut Tx<'_>,
+    key: QueueKey,
+    message: Option<Uuid>,
+) -> Result<(), InferenceError> {
+    let state = if message.is_some() {
+        "DELIVERED"
+    } else {
+        "SKIPPED"
+    };
     let changed = sqlx::query(
         "UPDATE public.conversation_work_links SET notification_state=$4,
              notification_message_id=$5,notification_work_attempt_count=0,

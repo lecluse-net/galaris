@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::{agent::contracts::AIMessage, conversation::deep_control};
+use crate::app::{conversation::deep_control, harness::contracts::AIMessage};
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]

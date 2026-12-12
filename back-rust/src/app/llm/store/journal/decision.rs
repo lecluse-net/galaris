@@ -3,10 +3,10 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::app::{
-    agent::contracts::{InferenceError, InferenceOrigin, InferenceRequest, Output},
     goal,
+    harness::contracts::{InferenceError, InferenceOrigin, InferenceRequest, Output},
     llm::{
-        decision_execution::text_request,
+        decision_execution::{owns_lab_decision, text_request},
         model_admission::{
             AdmissionError,
             decision::{DecisionPermit, DecisionProfileBinding, lock_decision_admission},
@@ -75,7 +75,47 @@ impl InferenceStore {
         // inference only after locking the original phase/attempt.
         let preview = load_operation(transaction, lease.inference_id).await?;
         let (original_authority, preview_binding, original_scope) = decision_scope(&preview)?;
-        if preview_binding.goal_agent_id().is_some() {
+        if preview_binding.lab_run().is_some() {
+            authorize_lab(transaction, lease.inference_id, &original_scope.request, &original_authority)
+                .await?;
+        } else if preview_binding.process_agent().is_some() {
+            crate::app::llm::process::authorize(
+                transaction,
+                lease.inference_id,
+                &original_scope.request,
+                &original_authority,
+            )
+            .await?;
+        } else if preview_binding.dream_agent().is_some() {
+            crate::app::dream::live::authorize(
+                transaction,
+                lease.inference_id,
+                &original_scope.request,
+                &original_authority,
+                &preview_binding,
+            )
+            .await
+            .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
+        } else if let Some(agent) = preview_binding.contact_agent() {
+            crate::app::llm::contact::authorize(
+                transaction,
+                lease.inference_id,
+                &original_scope.request,
+                &original_authority,
+                Some(agent),
+            )
+            .await?;
+        } else if let Some((agent, role)) = preview_binding.memory_scope() {
+            crate::app::memory::deduplication::authorize_call(
+                transaction,
+                &original_scope.request,
+                &original_authority,
+                agent,
+                role,
+            )
+            .await
+            .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
+        } else if preview_binding.goal_agent_id().is_some() {
             let active = goal::authorize_tracking_call_in(
                 transaction,
                 lease.inference_id,
@@ -120,10 +160,13 @@ impl InferenceStore {
             || admission.llm_id != permit.llm_id()
             || admission.provider_id != permit.provider_id()
             || admission.model != permit.model_name()
-            || permit.is_text_fallback() != following
-            || (following && binding.text_fallback_llm_id() != Some(admission.llm_id))
+            || (permit.is_text_fallback() || permit.is_decision_alternate()) != following
+            || (permit.is_text_fallback()
+                && binding.text_fallback_llm_id() != Some(admission.llm_id))
+            || (permit.is_decision_alternate()
+                && binding.decision_alternate().map(|m| m.1) != Some(admission.llm_id))
             || (!following && admission.llm_id != binding.primary_llm_id())
-            || (!following && admission.provider_code != Some("openrouter"))
+            || (!permit.is_text_fallback() && admission.provider_code != Some("openrouter"))
             || admission.run_id != scope.request.run_id
             || admission.purpose != scope.request.purpose
             || admission.codex.is_some()
@@ -177,18 +220,22 @@ impl InferenceStore {
                 .await
                 .map_err(StoreError::Admission)?;
         verify_lease(transaction, lease).await?;
+        if binding.lab_run().is_some() {
+            // Budget and model locks may have outlasted the Lab lease.
+            authorize_lab(transaction, lease.inference_id, &scope.request, &authority).await?;
+        }
         if operation.deadline_expired(database_now(transaction).await?) {
             return Err(StoreError::Conflict("The decision no longer admits calls"));
         }
         let request = decision_request_trace(&operation, binding, predecessor)?;
         let id = insert_physical_call(
             transaction,
-            Some(lease),
+            super::CallOwner::Worker(lease),
             &authority,
             &request,
             admission,
             started_at,
-            following,
+            permit.is_text_fallback(),
         )
         .await?;
         if let Some(reason) = reason {
@@ -197,7 +244,7 @@ impl InferenceStore {
                  WHERE id=$1",
             )
             .bind(id)
-            .bind(binding.profile_id)
+            .bind(binding.decision_alternate().map(|m|m.0).or(binding.profile_id))
             .bind(binding.primary_llm_id())
             .bind(reason)
             .execute(&mut **transaction)
@@ -232,7 +279,7 @@ impl InferenceStore {
         let (_, binding, scope) = decision_scope(&operation)?;
         if operation.status != InferenceState::Running
             || operation.deadline_expired(database_now(&mut transaction).await?)
-            || !binding.has_text_fallback()
+            || !binding.has_alternate()
             || !allows_next_call(&operation.request, 1)
             || lock_open_call(&mut transaction, Some(lease.attempt_id), call_id).await? != 1
             || !matches!(
@@ -303,7 +350,7 @@ impl InferenceStore {
         )
         .await?;
         if let Some(trace) = trace {
-            if !matches!(leg, DecisionLeg::Native) {
+            if !matches!(leg, DecisionLeg::Native | DecisionLeg::Backup) {
                 return Err(StoreError::InvalidRequest(
                     "Invalid provider decision trace",
                 ));
@@ -339,6 +386,22 @@ struct DecisionScope {
     agent_id: Option<i32>,
 }
 
+async fn authorize_lab(
+    db: &mut PgConnection,
+    inference: Uuid,
+    request: &InferenceRequest,
+    authority: &InferenceAuthority,
+) -> Result<(), StoreError> {
+    if !crate::app::lab::worker::inference::authorize_inference(db, inference, request, authority)
+        .await?
+    {
+        return Err(StoreError::Admission(AdmissionError::Inference(
+            InferenceError::Forbidden,
+        )));
+    }
+    Ok(())
+}
+
 fn decision_scope(
     operation: &Operation,
 ) -> Result<(InferenceAuthority, DecisionProfileBinding, DecisionScope), StoreError> {
@@ -352,7 +415,7 @@ fn decision_scope(
     let invalid = || StoreError::Conflict("The inference has no matching decision authority");
     if authority.requester_user_id.is_none()
         || authority.manual_driver
-        || authority.messenger_origin
+        || authority.messenger_origin != binding.dream_agent().is_some()
         || original.llm_id != binding.primary_llm_id()
         || !matches!(original.output, Output::Decision { .. })
     {
@@ -368,6 +431,52 @@ fn decision_scope(
                 && request["agent_id"].is_null() =>
         {
             (None, None, None)
+        }
+        InferenceOrigin::Standalone if binding.lab_run().is_some() => {
+            if !owns_lab_decision(operation.id, &original, &authority, &binding, request) {
+                return Err(invalid());
+            }
+            (None, None, None)
+        }
+        InferenceOrigin::Standalone if binding.process_agent().is_some() => {
+            let agent = binding.process_agent().ok_or_else(invalid)?;
+            if !crate::app::llm::process::owns_gate(operation.id, &original, &authority, &binding)
+                || request["agent_id"].as_i64() != Some(i64::from(agent))
+            {
+                return Err(invalid());
+            }
+            (None, None, Some(agent))
+        }
+        InferenceOrigin::Standalone if binding.dream_agent().is_some() => {
+            let agent = binding.dream_agent().ok_or_else(invalid)?;
+            if !crate::app::dream::live::owns(operation.id, &original, &authority, &binding)
+                || request["agent_id"].as_i64() != Some(i64::from(agent))
+            {
+                return Err(invalid());
+            }
+            (None, None, Some(agent))
+        }
+        InferenceOrigin::Standalone if binding.contact_agent().is_some() => {
+            let agent = binding.contact_agent().ok_or_else(invalid)?;
+            if !crate::app::llm::contact::owns_decision(
+                operation.id,
+                &original,
+                &authority,
+                &binding,
+            ) || request["agent_id"].as_i64() != Some(i64::from(agent))
+            {
+                return Err(invalid());
+            }
+            (None, None, Some(agent))
+        }
+        InferenceOrigin::Standalone if binding.memory_scope().is_some() => {
+            let (agent, _) = binding.memory_scope().ok_or_else(invalid)?;
+            if !crate::app::memory::deduplication::owns(operation.id, &original, &authority)
+                || request["agent_id"].as_i64() != Some(i64::from(agent))
+            {
+                return Err(invalid());
+            }
+            (None, None, Some(agent))
         }
         InferenceOrigin::Standalone if binding.goal_agent_id().is_some() => {
             let scope =
@@ -420,8 +529,20 @@ fn decision_request_trace(
     predecessor: Option<Uuid>,
 ) -> Result<Value, StoreError> {
     let mut request = operation.request.clone();
-    request["correlation_ref"] = json!(binding.selector);
-    if let Some(id) = predecessor {
+    if binding.contact_agent().is_none()
+        && binding.lab_run().is_none()
+        && binding.process_agent().is_none()
+        && binding.dream_agent().is_none()
+    {
+        request["correlation_ref"] = json!(binding.selector);
+    }
+    if let Some(id) = predecessor
+        && let Some((_, model)) = binding.decision_alternate()
+    {
+        request["decision_leg"] = json!("alternate");
+        request["decision_predecessor"] = json!(id);
+        request["llm_id"] = json!(model);
+    } else if let Some(id) = predecessor {
         let invalid = |_| StoreError::InvalidRequest("Invalid frozen decision request");
         let original: InferenceRequest =
             serde_json::from_value(operation.request.clone()).map_err(invalid)?;
@@ -499,6 +620,7 @@ async fn eligible_predecessor(
 
 enum DecisionLeg {
     Native,
+    Backup,
     Text,
 }
 
@@ -536,6 +658,14 @@ async fn decision_leg(
             if leg == "native" && model == json!(binding.primary_llm_id()) =>
         {
             Ok(DecisionLeg::Native)
+        }
+        Some((leg, model, false))
+            if leg == "alternate"
+                && binding
+                    .decision_alternate()
+                    .is_some_and(|(_, id)| model == json!(id)) =>
+        {
+            Ok(DecisionLeg::Backup)
         }
         Some((leg, model, true))
             if leg == "text"

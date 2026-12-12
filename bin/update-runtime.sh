@@ -25,9 +25,12 @@ check_database_target() {
     # whose diagnostic contains only the name of the mismatching setting.
     docker compose "$@" config --format json |
         docker compose "$@" run --rm --no-deps -T --pull never --entrypoint python backend \
-          -c 'import json, sys; from scripts.release_qualification import validate_database_targets; validate_database_targets(json.load(sys.stdin))'
+          -c 'import json, sys; from scripts.release_qualification import validate_backend_environment; validate_backend_environment(json.load(sys.stdin))'
 }
 update_journal_command compose-database-target check_database_target "$@"
+update_stage storage-mounts
+update_journal_command storage-compose update_storage_overlay "$@"
+set -- "$@" -f "$update_storage_file"
 update_stage data-volume
 update_journal_command initialize-data-volume bash bin/init-data-volume.sh "$@"
 update_stage unused-services

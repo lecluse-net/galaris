@@ -13,7 +13,9 @@ use super::{
     round_control::{NATIVE_ATTEMPT_FROM, NATIVE_ATTEMPT_WHERE, NATIVE_INPUT_LINKS, STOPPABLE},
     work_command::PREPARATION_WORKER,
 };
-use crate::app::agent::contracts::{AIMessage, AIResult, StreamMode};
+use crate::app::harness::contracts::{AIMessage, AIResult, StreamMode};
+
+mod persisted;
 
 const RUNTIME_LIMIT: i32 = 8_000;
 const DETAIL_LIMIT: i32 = 100_000;
@@ -22,6 +24,20 @@ const BLOCK_LIMIT: usize = 32;
 const INLINE_SECRET: &str = r"(bearer[[:space:]]+)[a-z0-9._~+/=-]+|((?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret)[[:space:]]*[:=][[:space:]]*)[^[:space:],;]+|(?:sk|ghp|gho|github_pat|xox[baprs])[-_][a-z0-9_-]{12,}|eyj[a-z0-9_-]{10,}\.[a-z0-9_-]{10,}\.[a-z0-9_-]{10,}";
 
 type Tx<'a> = Transaction<'a, Postgres>;
+
+/// Rounds touching the room's visible message window.
+/// $1 is the authorized room, $2 the optional first message in that window.
+pub(crate) const ROOM_ROUNDS: &str = "
+    SELECT r.id,r.topic_id
+    FROM public.conversation_rounds r
+    WHERE r.room_id=$1 AND ($2::uuid IS NULL OR EXISTS (
+        SELECT FROM public.conversation_round_messages l
+        JOIN public.messenger_messages m ON m.id=l.message_id AND m.messenger_room_id=$1
+            AND m.deleted_at IS NULL
+        JOIN public.messenger_messages anchor ON anchor.id=$2 AND anchor.messenger_room_id=$1
+            AND anchor.deleted_at IS NULL
+        WHERE l.round_id=r.id AND (m.created_at,m.id)>=(anchor.created_at,anchor.id)
+    ))";
 
 #[derive(Serialize)]
 pub(crate) struct Page {
@@ -71,7 +87,7 @@ struct Interaction {
     sequence: usize,
     kind: &'static str,
     content: String,
-    tool_name: Option<&'static str>,
+    tool_name: Option<String>,
     arguments: Value,
     result: Value,
     success: bool,
@@ -96,6 +112,10 @@ struct Round {
     can_stop: bool,
     can_pause: bool,
     can_resume: bool,
+    #[sqlx(default)]
+    can_respond: bool,
+    #[sqlx(default)]
+    can_restart: bool,
 }
 
 const ROUND_COLUMNS: &str = "r.id, r.topic_id, r.status, r.control_action, r.attempt_count,
@@ -129,13 +149,29 @@ pub(crate) async fn list(
     room: Uuid,
     page: i64,
     page_size: i64,
+    coexist: bool,
 ) -> Result<Page, sqlx::Error> {
     let total =
         sqlx::query_scalar("SELECT count(*) FROM public.conversation_rounds WHERE room_id=$1")
             .bind(room)
             .fetch_one(&mut **db)
             .await?;
-    let rows = sqlx::query_as::<_, Round>(&format!(
+    let offset = (page - 1).saturating_mul(page_size);
+    let rows = if coexist {
+        persisted::rounds(db, room, offset, page_size).await?
+    } else {
+        native_rounds(db, room, offset, page_size).await?
+    };
+    build_page(db, room, rows, page, page_size, total, coexist).await
+}
+
+async fn native_rounds(
+    db: &mut Tx<'_>,
+    room: Uuid,
+    offset: i64,
+    page_size: i64,
+) -> Result<Vec<Round>, sqlx::Error> {
+    sqlx::query_as::<_, Round>(&format!(
         "SELECT {ROUND_COLUMNS},
              (({STOPPABLE}) AND native.bound IS TRUE AND (r.control_action IS NULL OR r.control_action='pause')
                  AND (r.status IN ('FROZEN','PAUSED') AND r.lease_token IS NULL
@@ -158,14 +194,25 @@ pub(crate) async fn list(
          ORDER BY r.created_at DESC, r.id DESC OFFSET $2 LIMIT $5",
     ))
     .bind(room)
-    .bind((page - 1).saturating_mul(page_size))
+    .bind(offset)
     .bind(NATIVE_TEXT_WORKER)
     .bind(PREPARATION_WORKER)
     .bind(page_size)
     .fetch_all(&mut **db)
-    .await?;
+    .await
+}
+
+async fn build_page(
+    db: &mut Tx<'_>,
+    room: Uuid,
+    rows: Vec<Round>,
+    page: i64,
+    page_size: i64,
+    total: i64,
+    coexist: bool,
+) -> Result<Page, sqlx::Error> {
     let ids = rows.iter().map(|round| round.id).collect::<Vec<_>>();
-    let mut links = message_links(db, room, &ids).await?;
+    let mut links = message_links(db, room, &ids, coexist).await?;
     let mut tools = public_tools(db, room, &ids).await?;
     let mut items = Vec::with_capacity(rows.len());
     for round in rows {
@@ -180,6 +227,12 @@ pub(crate) async fn list(
         }
         if round.can_stop {
             available_actions.push("stop");
+        }
+        if round.can_respond {
+            available_actions.push("respond");
+        }
+        if round.can_restart {
+            available_actions.push("restart");
         }
         items.push(Activity {
             id: round.id,
@@ -200,7 +253,12 @@ pub(crate) async fn list(
             finished_at: round.finished_at,
         });
     }
-    let runtime = runtime(db, room).await?;
+    // The Python worker owns its live stream in process memory.
+    let runtime = if coexist {
+        None
+    } else {
+        runtime(db, room).await?
+    };
     Ok(Page {
         items,
         total,
@@ -214,17 +272,27 @@ async fn message_links(
     db: &mut Tx<'_>,
     room: Uuid,
     ids: &[Uuid],
+    coexist: bool,
 ) -> Result<HashMap<Uuid, Links>, sqlx::Error> {
-    let rows = sqlx::query_as::<_, (Uuid, Uuid, bool)>(&format!(
-        "SELECT l.round_id, l.message_id, l.role='output' AND m.direction='outbound'
+    let sql = if coexist {
+        "SELECT l.round_id, l.message_id, l.role='output'
+         FROM public.conversation_round_messages l
+         JOIN public.messenger_messages m ON m.id=l.message_id AND m.messenger_room_id=$1
+         WHERE l.round_id=ANY($2) ORDER BY l.round_id, l.response_sequence, l.sequence"
+            .to_owned()
+    } else {
+        format!(
+            "SELECT l.round_id, l.message_id, l.role='output' AND m.direction='outbound'
                 AND m.status IN ('accepted','sent')
          FROM public.conversation_round_messages l {JOURNAL_LINK}
          WHERE l.round_id=ANY($2) ORDER BY l.round_id, l.response_sequence, l.sequence",
-    ))
-    .bind(room)
-    .bind(ids)
-    .fetch_all(&mut **db)
-    .await?;
+        )
+    };
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, bool)>(&sql)
+        .bind(room)
+        .bind(ids)
+        .fetch_all(&mut **db)
+        .await?;
     let mut links = HashMap::<_, Links>::new();
     for (round, message, is_response) in rows {
         let entry = links.entry(round).or_default();
@@ -240,7 +308,11 @@ pub(crate) async fn detail(
     db: &mut Tx<'_>,
     room: Uuid,
     id: Uuid,
+    coexist: bool,
 ) -> Result<Option<Detail>, sqlx::Error> {
+    if coexist {
+        return persisted::detail(db, room, id).await;
+    }
     let row = sqlx::query_as::<_, Round>(&format!(
         "SELECT {ROUND_COLUMNS}, false AS can_stop, false AS can_pause, false AS can_resume
          FROM public.conversation_rounds r WHERE r.room_id=$1 AND r.id=$2",
@@ -535,4 +607,13 @@ pub(crate) async fn notify(
         json!({"room_id":room, "round_id":round}),
     )
     .await
+}
+
+/// Resolve exact Document references in the loaded Chat window. The caller
+/// must still apply current Document rights to every returned identifier.
+pub(crate) fn room_documents_sql() -> String {
+    include_str!("activity/room_documents.sql").replace(
+        "/* room tree */",
+        &crate::app::work::room_tree_sql().replace("$2", "$8"),
+    )
 }

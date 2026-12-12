@@ -11,7 +11,7 @@ use super::{
     work_command::{PREPARATION_PURPOSE, PREPARATION_WORKER, worker as work_preparation},
 };
 use crate::app::{
-    agent::contracts::{AIResult, InferenceError, InferenceRequest},
+    harness::contracts::{AIResult, InferenceError, InferenceRequest},
     llm::{
         embedded_limit::{self, LimitError},
         store::{InferenceAuthority, InferenceStore},
@@ -95,6 +95,7 @@ pub(super) const NATIVE_ATTEMPT_FROM: &str = "FROM public.conversation_round_att
              AND i.authority->'manual_driver' IS DISTINCT FROM 'true'::jsonb";
 
 pub(super) const NATIVE_ATTEMPT_WHERE: &str = "a.round_id=r.id AND a.attempt_number=r.attempt_count
+          AND NOT (a.inference_admission ? 'native_effect')
           AND (r.lease_token IS NULL OR (a.lease_token=r.lease_token AND a.status='CLAIMED'))
           AND ((a.worker_id=$3 AND i.request->>'purpose'='conversation.text' AND i.request#>>'{output,kind}'='text'
                 AND i.authority#>>'{origin_claim,kind}'='round' AND i.authority#>>'{origin_claim,round_id}'=r.id::text
@@ -518,7 +519,7 @@ async fn resume(
     sqlx::query(
         "INSERT INTO public.conversation_round_attempts
             (id,round_id,attempt_number,worker_id,lease_token,status,inference_admission)
-         SELECT $2,round_id,attempt_number+1,worker_id,$3,'CLAIMED',inference_admission
+         SELECT $2,round_id,attempt_number+1,worker_id,$3,'CLAIMED',inference_admission-'native_directory'
          FROM public.conversation_round_attempts WHERE id=$1",
     )
     .bind(attempt.id)
@@ -577,6 +578,9 @@ async fn finish(
     result.metadata.clear();
     let mut outcome = serde_json::to_value(result).map_err(|_| InferenceError::Storage)?;
     outcome["schema_version"] = json!("galaris.execution-result/v1");
+    if !attempt.work_preparation {
+        execution::account_retry(db, round, attempt.id, &mut outcome).await?;
+    }
     sqlx::query(
         "UPDATE public.conversation_rounds SET status=$3, delivery_state=CASE WHEN $4 THEN 'SKIPPED' ELSE 'PENDING' END,
              control_action=NULL, last_error=NULL, execution_result=$2,

@@ -133,7 +133,7 @@ pub(in crate::app::agent) async fn validate_voice(
     Ok(Some(canonical))
 }
 
-fn voice_selection(raw: &str) -> Option<(i32, &'static str, String)> {
+pub(crate) fn voice_selection(raw: &str) -> Option<(i32, &'static str, String)> {
     let integer = |value: &str| {
         value
             .bytes()
@@ -155,6 +155,11 @@ fn voice_selection(raw: &str) -> Option<(i32, &'static str, String)> {
     if value.is_empty() || value.contains('\0') {
         return None;
     }
+    let canonical = realtime_selection(id, value);
+    (canonical.len() <= 512).then_some((id, "realtime_conversation", canonical))
+}
+
+pub(in crate::app::agent) fn realtime_selection(id: i32, value: &str) -> String {
     let quoted = value
         .bytes()
         .map(|byte| {
@@ -165,8 +170,7 @@ fn voice_selection(raw: &str) -> Option<(i32, &'static str, String)> {
             }
         })
         .collect::<String>();
-    let canonical = format!("realtime:{id}:{quoted}");
-    (canonical.len() <= 512).then_some((id, "realtime_conversation", canonical))
+    format!("realtime:{id}:{quoted}")
 }
 
 fn bad_selection(headers: &HeaderMap, messages: [&str; 3]) -> ApiError {

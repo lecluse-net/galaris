@@ -6,7 +6,7 @@ use super::{
     RigRecovery,
     effects::{EffectCall, EffectError, EffectJournal, EffectPolicy, Receipt, Recovery},
 };
-use crate::app::agent::contracts::{AIResult, PromptMessage, PromptRole};
+use crate::app::harness::contracts::{AIResult, PromptMessage, PromptRole};
 use sha2::{Digest, Sha256};
 
 fn internal(run: &str, version: u64) -> serde_json::Value {
@@ -319,6 +319,16 @@ fn rig_restart_reuses_admitted_operation_and_returns_only_a_durable_completion()
 
     let saved = state.snapshot().unwrap();
     assert!(!saved.permits_text_restart());
+    let from_wait = || state.snapshot().unwrap().into_rig().unwrap();
+    assert!(from_wait().waiting_journal(&[], &call, approval).is_ok());
+    assert!(
+        from_wait()
+            .waiting_journal(&[], &call, Uuid::new_v4())
+            .is_err()
+    );
+    let mut forged = call.clone();
+    forged.arguments.insert("unexpected".into(), json!(true));
+    assert!(from_wait().waiting_journal(&[], &forged, approval).is_err());
     let mut state = saved.into_rig().unwrap();
     assert!(matches!(state.recovery(), RigRecovery::ResolveEffects));
     assert_eq!(
@@ -455,6 +465,22 @@ fn approval_survives_restart_and_is_bound_to_the_same_operation_and_arguments() 
     let mut journal = EffectJournal::new(run).unwrap();
     journal.prepare(call.clone()).unwrap();
     journal.defer_authorization(&call, request_id).unwrap();
+    journal.defer_authorization(&call, request_id).unwrap();
+    let sibling = tool_call(EffectPolicy::Idempotent);
+    journal.prepare(sibling.clone()).unwrap();
+    assert_eq!(
+        journal.defer_authorization(&sibling, request_id),
+        Err(EffectError::IdentityChanged)
+    );
+
+    // A duplicated authorization in durable input must fail before recovery.
+    let mut invalid = serde_json::to_value(&journal).unwrap();
+    invalid["effects"][1]["status"] = json!("waiting_for_authorization");
+    invalid["effects"][1]["request_id"] = json!(request_id);
+    assert_eq!(
+        EffectJournal::read(invalid, run).err(),
+        Some(EffectError::InvalidJournal)
+    );
 
     let mut journal = restored(&journal, run);
     assert_eq!(
@@ -494,6 +520,55 @@ fn approval_survives_restart_and_is_bound_to_the_same_operation_and_arguments() 
             approval_request_id: Some(request_id)
         })
     );
+
+    // Terminal receipts keep the original request bound across restarts.
+    for dispatched in [false, true] {
+        let mut branch = restored(&journal, run);
+        if dispatched {
+            branch.start(&call).unwrap();
+            branch
+                .complete(&call, Receipt::Returned(json!("done")))
+                .unwrap();
+        } else {
+            let denied = json!({"status":"revoked"});
+            branch
+                .reject_before_dispatch(&call, Some(request_id), denied.clone())
+                .unwrap();
+            branch = restored(&branch, run);
+            branch
+                .reject_before_dispatch(&call, Some(request_id), denied.clone())
+                .unwrap();
+            assert_eq!(
+                branch.reject_before_dispatch(&call, Some(request_id), json!("different")),
+                Err(EffectError::InvalidTransition)
+            );
+            assert_eq!(
+                branch.reject_before_dispatch(&call, Some(Uuid::new_v4()), denied),
+                Err(EffectError::InvalidTransition)
+            );
+        }
+        let mut recovered = restored(&branch, run);
+        assert_eq!(
+            recovered.defer_authorization(&sibling, request_id),
+            Err(EffectError::IdentityChanged)
+        );
+        assert_eq!(recovered.start(&call), Err(EffectError::InvalidTransition));
+        recovered
+            .defer_authorization(&sibling, Uuid::new_v4())
+            .unwrap();
+
+        // Existing v1 checkpoints did not persist request IDs on terminal records.
+        let mut legacy = serde_json::to_value(&branch).unwrap();
+        legacy["effects"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("approval_request_id");
+        let legacy = EffectJournal::read(legacy, run).unwrap();
+        assert!(matches!(
+            legacy.recovery(&call),
+            Ok(Recovery::ReuseReceipt { success, .. }) if success == dispatched
+        ));
+    }
 }
 
 #[test]
@@ -516,4 +591,41 @@ fn retry_requires_the_current_policy_and_provider_identity_includes_the_turn() {
     assert_eq!(journal.recovery(&other), Err(EffectError::IdentityChanged));
     other.turn_id = Uuid::new_v4();
     assert_eq!(journal.recovery(&other), Ok(Recovery::Prepare));
+}
+
+#[test]
+fn legacy_text_is_matched_against_admitted_turns_without_importing_provider_state() {
+    let history = vec![
+        PromptMessage {
+            role: PromptRole::User,
+            content: "first".into(),
+        },
+        PromptMessage {
+            role: PromptRole::Assistant,
+            content: "reply".into(),
+        },
+    ];
+    let run = Uuid::new_v4().to_string();
+    for version in 1..=5 {
+        let mut saved = internal(&run, version);
+        saved["data"]["message_history"] = json!([
+            {"kind":"request","parts":[{"part_kind":"system-prompt","content":"policy"},{"part_kind":"user-prompt","content":"first"}]},
+            {"kind":"response","parts":[{"part_kind":"text","content":"reply"}]},
+            {"kind":"request","parts":[{"part_kind":"user-prompt","content":"next"}]}
+        ]);
+        let read = |value| Checkpoint::read(value, "internal", &run).unwrap();
+        let checkpoint = read(saved.clone());
+        assert!(checkpoint.matches_text_restart(&history, "policy", "next"));
+        assert!(!checkpoint.matches_text_restart(&history, "other", "next"));
+        assert!(!checkpoint.matches_text_restart(&history[1..], "policy", "next"));
+        for extra in [
+            json!({"kind":"response","parts":[{"part_kind":"thinking","content":"reply"}]}),
+            json!({"kind":"response","parts":[{"part_kind":"text","content":"reply","signature":"hidden"}]}),
+            json!({"kind":"response","parts":[{"part_kind":"text","content":["reply"]}]}),
+            json!({"kind":"response","parts":[{"part_kind":"text","content":"reply"}],"instructions":"other"}),
+        ] {
+            saved["data"]["message_history"][1] = extra;
+            assert!(!read(saved.clone()).matches_text_restart(&history, "policy", "next"));
+        }
+    }
 }

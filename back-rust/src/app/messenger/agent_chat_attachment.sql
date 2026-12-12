@@ -3,8 +3,7 @@ WITH reference AS (
            CASE WHEN parts[1] COLLATE "C" ~ '^([0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[0-9a-fA-F]{32})$'
                 THEN parts[1]::uuid END AS room_id,
            CASE WHEN pg_input_is_valid(parts[2], 'uuid') THEN parts[2]::uuid END AS attachment_id,
-           NOT pg_input_is_valid(parts[2], 'uuid') AND
-             parts[2] COLLATE "C" ~ '^([A-Za-z0-9/!$&''()*+,.;=@_~:-]|%[0-9A-F]{2})+$' AS legacy
+           CASE WHEN NOT pg_input_is_valid(parts[2], 'uuid') THEN parts[2] END AS legacy
     FROM regexp_match(source.uri COLLATE "C", '^chat://([^/]+)/(.+)$') ref(parts)
     WHERE parts IS NOT NULL
 ), active_accounts AS MATERIALIZED (
@@ -41,7 +40,7 @@ WITH reference AS (
                      nullif(c.connection_schema #>> '{params,chat.channel_enabled,default}', ''), 'true')
             END) IN ('true', '1')
 ), rooms AS NOT MATERIALIZED (
-    SELECT room.id, account.id AS connection_id, account.service_id
+    SELECT room.id, room.external_id, account.id AS connection_id, account.service_id
     FROM reference
     CROSS JOIN account
     JOIN public.messenger_rooms room ON room.connection_id = account.id AND room.deleted_at IS NULL
@@ -61,8 +60,24 @@ WITH reference AS (
               CROSS JOIN LATERAL generate_series(0, octet_length(locator.bytes) - 1) pos
               CROSS JOIN LATERAL (SELECT get_byte(locator.bytes, pos) AS byte) b
           ) END
+), recent AS (
+    -- MessengerFileTransport falls back to the last 30 messages for a
+    -- historical name. Apply the limit before joining files or filtering
+    -- pending messages so an older attachment cannot re-enter the window.
+    SELECT room.connection_id, room.service_id, room.id AS expected_room, message.*
+    FROM reference CROSS JOIN rooms room
+    CROSS JOIN LATERAL (
+        SELECT m.id, m.created_at, m.service_id AS original_service, m.messenger_room_id,
+               m.platform, m.metadata
+        FROM public.messenger_messages m
+        WHERE m.connection_id = room.connection_id AND m.room_id = room.external_id
+            AND m.deleted_at IS NULL
+        ORDER BY m.created_at DESC, m.id DESC
+        LIMIT 30
+    ) message
+    WHERE reference.legacy IS NOT NULL
 )
-SELECT 1 AS decision, file.id AS file_id, file.size_bytes
+SELECT file.id AS file_id, file.size_bytes
 FROM reference
 JOIN public.messenger_files file ON file.id = reference.attachment_id AND file.deleted_at IS NULL
 JOIN public.files stored ON stored.id = file.id AND stored.backend = 'disk'
@@ -77,6 +92,28 @@ WHERE EXISTS (
       AND message.metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb
 )
 UNION ALL
-SELECT 2, NULL::uuid, NULL::bigint
-FROM reference
-WHERE reference.legacy AND EXISTS (SELECT FROM rooms)
+(
+    SELECT file.id, file.size_bytes
+    FROM recent message
+    JOIN public.messenger_message_files attachment ON attachment.message_id = message.id
+    JOIN public.messenger_files file ON file.id = attachment.file_id
+        AND file.connection_id = message.connection_id AND file.deleted_at IS NULL
+    JOIN public.files stored ON stored.id = file.id AND stored.backend = 'disk'
+        AND stored.deleted_at IS NULL AND stored.purged_at IS NULL
+    CROSS JOIN reference
+    WHERE message.messenger_room_id = message.expected_room AND message.platform = 'internal'
+      AND (message.original_service = message.service_id OR message.original_service IS NULL)
+      AND message.metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb
+      AND stored.name COLLATE "C" NOT IN ('', '.', '..')
+      AND stored.name COLLATE "C" !~ '[[:cntrl:]]|[/]' AND strpos(stored.name, chr(92)) = 0
+      AND reference.legacy COLLATE "C" = (
+          SELECT string_agg(CASE WHEN byte BETWEEN 48 AND 57 OR byte BETWEEN 65 AND 90
+              OR byte BETWEEN 97 AND 122 OR strpos('!$&''()*+,-.;=@_~:', chr(byte)) > 0
+              THEN chr(byte) ELSE '%' || upper(lpad(to_hex(byte), 2, '0')) END, '' ORDER BY pos)
+          FROM (SELECT convert_to(stored.name, 'UTF8') AS bytes) locator
+          CROSS JOIN LATERAL generate_series(0, octet_length(locator.bytes) - 1) pos
+          CROSS JOIN LATERAL (SELECT get_byte(locator.bytes, pos) AS byte) b
+      )
+    ORDER BY message.created_at, message.id, attachment.position
+    LIMIT 1
+)

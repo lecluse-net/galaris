@@ -146,7 +146,11 @@ async fn postgres_process_discovery_requires_both_privileges_in_the_active_role(
     assert_eq!(DISCOVERY_CALLS.load(Ordering::SeqCst), before_calls);
 
     let before_rows = workflow_counts(&pool).await;
-    for path in [sync, "processus/definitions/sync?service_code=n8n"] {
+    for path in [
+        sync,
+        "processes/definitions/sync?service_code=n8n",
+        "processes/definitions/sync?service_code=",
+    ] {
         let response = post(path, roles[2]).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
@@ -162,7 +166,7 @@ async fn postgres_process_discovery_requires_both_privileges_in_the_active_role(
         json!({"detail":"The process engine rejected the configured credentials."}),
     );
     assert_eq!(workflow_counts(&pool).await, before_rows);
-    assert_eq!(DISCOVERY_CALLS.load(Ordering::SeqCst), before_calls + 2);
+    assert_eq!(DISCOVERY_CALLS.load(Ordering::SeqCst), before_calls + 3);
 
     stop.cancel();
     server.await.unwrap().unwrap();

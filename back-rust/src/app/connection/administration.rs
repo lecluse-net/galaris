@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, Query, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
-    routing::{get, put},
+    routing::{get, patch, post, put},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -21,7 +21,7 @@ use crate::{
     app::{agent::dialogue, services::management_read as services},
     core::{
         authorize,
-        http::{ApiError, AppState, localized},
+        http::{ApiError, AppState, localized, query_flag},
         user::Actor,
     },
 };
@@ -42,7 +42,7 @@ mod tests;
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/connections", get(list).post(create))
+        .route("/api/connections", get(list))
         .route("/api/connections/overview", get(overview))
         .route("/api/connections/find-by-param", get(find_by_parameter))
         .route("/api/connections/service-options", get(service_options))
@@ -50,21 +50,16 @@ pub(crate) fn routes() -> Router<AppState> {
             "/api/connections/permission-options",
             get(permission_options),
         )
-        .route(
-            "/api/connections/{id}",
-            get(detail).patch(update).delete(remove),
-        )
-        .route(
-            "/api/connections/{id}/params",
-            get(read_params).post(add_param),
-        )
-        .route(
-            "/api/connections/{id}/params/bulk",
-            axum::routing::post(add_params),
-        )
+        .route("/api/connections/{id}", get(detail))
+        .route("/api/connections/{id}/params", get(read_params))
+        .route("/api/connections/{id}/params/{name}", get(read_param))
+        .route("/api/connections", post(create))
+        .route("/api/connections/{id}", patch(update).delete(remove))
+        .route("/api/connections/{id}/params", post(add_param))
+        .route("/api/connections/{id}/params/bulk", post(add_params))
         .route(
             "/api/connections/{id}/params/{name}",
-            get(read_param).patch(patch_param).delete(remove_param),
+            patch(patch_param).delete(remove_param),
         )
         .route("/api/connections/{id}/management-scope", put(delegation))
         .route(
@@ -114,8 +109,7 @@ fn conflict(message: impl Into<String>) -> ApiError {
 struct Page {
     service_id: Option<i64>,
     agent_id: Option<i64>,
-    #[serde(default)]
-    active_only: bool,
+    active_only: Option<String>,
     #[serde(default)]
     skip: i64,
     #[serde(default = "default_limit")]
@@ -132,7 +126,7 @@ impl Page {
         Ok(read::Page {
             service_id: self.service_id,
             agent_id: self.agent_id,
-            active_only: self.active_only,
+            active_only: query_flag(self.active_only.as_deref())?.unwrap_or(false),
             skip: self.skip,
             limit: self.limit,
         })
@@ -161,9 +155,10 @@ async fn list(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-    Query(page): Query<Page>,
+    page: Result<Query<Page>, QueryRejection>,
 ) -> Result<Json<Vec<Identity>>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, READ).await?;
+    let Query(page) = page.map_err(|_| invalid("Invalid connection page"))?;
     let mut tx = state.pool.begin().await?;
     let global = authorize::check_any_in(&mut *tx, &actor, GLOBAL).await?;
     let result = read::page(&mut tx, actor.user.id, global, &[], page.checked()?)
@@ -192,7 +187,7 @@ async fn find_by_parameter(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-    Query(input): Query<ParameterMatch>,
+    input: Result<Query<ParameterMatch>, QueryRejection>,
 ) -> Result<Json<MatchingAgents>, ApiError> {
     let mut tx = state.pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -201,6 +196,7 @@ async fn find_by_parameter(
     if !authorize::check_any_in(&mut *tx, &actor, READ).await? {
         return Err(denied(&headers));
     }
+    let Query(input) = input.map_err(|_| invalid("Invalid connection parameter lookup"))?;
     let global = authorize::check_any_in(&mut *tx, &actor, GLOBAL).await?;
     let agent_ids = read::matching_agent_ids(
         &mut tx,
@@ -222,10 +218,15 @@ async fn overview(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-    Query(page): Query<Page>,
+    page: Result<Query<Page>, QueryRejection>,
 ) -> Result<Json<Vec<Value>>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, READ).await?;
+    let Query(page) = page.map_err(|_| invalid("Invalid connection page"))?;
     let mut tx = state.pool.begin().await?;
+    // Keep ownership, parameter declarations and values in one snapshot.
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
+        .await?;
     let global = authorize::check_any_in(&mut *tx, &actor, GLOBAL).await?;
     let dialogue = if global {
         Vec::new()
@@ -260,9 +261,10 @@ async fn permission_options(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-    Query(page): Query<Page>,
+    page: Result<Query<Page>, QueryRejection>,
 ) -> Result<Json<Vec<Value>>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, PERMISSION).await?;
+    let Query(page) = page.map_err(|_| invalid("Invalid connection page"))?;
     let mut tx = state.pool.begin().await?;
     let global = authorize::check_any_in(&mut *tx, &actor, GLOBAL).await?;
     let page = page.checked()?;
@@ -317,7 +319,7 @@ async fn detail(
     Ok(Json(account))
 }
 
-async fn read_managed<'a>(
+pub(super) async fn read_managed<'a>(
     state: &'a AppState,
     actor: &Actor,
     headers: &HeaderMap,
@@ -325,7 +327,7 @@ async fn read_managed<'a>(
 ) -> Result<(Transaction<'a, Postgres>, read::Metadata), ApiError> {
     authorize::require_any(&state.pool, actor, headers, READ).await?;
     let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *tx)
         .await?;
     let global = authorize::check_any_in(&mut *tx, actor, GLOBAL).await?;
@@ -335,12 +337,20 @@ async fn read_managed<'a>(
     Ok((tx, account))
 }
 
+#[derive(Deserialize)]
+struct ParameterOptions {
+    decrypt: Option<String>,
+}
+
 async fn read_params(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<i32>,
+    Query(options): Query<ParameterOptions>,
 ) -> Result<Json<Value>, ApiError> {
+    // Accept the deprecated flag without ever decrypting account secrets.
+    query_flag(options.decrypt.as_deref())?;
     let (mut tx, account) = read_managed(&state, &actor, &headers, id).await?;
     let (service, agent) = (account.service_id, account.agent_id);
     let params = read::local_parameters(&mut tx, &[account])
@@ -414,13 +424,68 @@ pub(crate) struct ConsoleProvision<'a> {
     pub(crate) before: super::runtime::ConnectionValues,
 }
 
+/// One-shot handoff from the agent creation transaction. A later manual
+/// configuration always wins, even if it is still inactive.
+pub(crate) struct InitialConsole {
+    connection: i32,
+    agent: i32,
+    code: String,
+}
+
+pub(crate) async fn reserve_initial_console(
+    db: &mut PgConnection,
+    agent: i32,
+) -> Result<Option<InitialConsole>, sqlx::Error> {
+    let row: Option<(i32, String)> = sqlx::query_as(
+        "WITH inserted AS (
+            INSERT INTO public.connections(service_id,agent_id,singleton_key,active)
+            SELECT s.id,a.id,0,false FROM public.services s CROSS JOIN public.agents a
+            WHERE s.code='console' AND a.id=$1 AND a.deleted_at IS NULL
+              AND a.agent_driver IN ('internal','claude_embedded')
+              AND NOT EXISTS (SELECT FROM public.connections c
+                              WHERE c.service_id=s.id AND c.agent_id=a.id)
+            ON CONFLICT (service_id,agent_id,singleton_key) DO NOTHING
+            RETURNING id,agent_id
+         ) SELECT i.id,a.code FROM inserted i JOIN public.agents a ON a.id=i.agent_id",
+    )
+    .bind(agent)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|(connection, code)| InitialConsole { connection, agent, code }))
+}
+
+impl InitialConsole {
+    pub(crate) async fn claim(self, state: &AppState) -> Result<Option<ConsoleProvision<'_>>, ApiError> {
+        let mut tx = state.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(711962,$1)")
+            .bind(self.agent).execute(&mut *tx).await?;
+        let current: Option<i32> = sqlx::query_scalar(
+            "SELECT id FROM public.agents WHERE id=$1 AND code=$2 AND deleted_at IS NULL
+             AND agent_driver IN ('internal','claude_embedded') FOR SHARE",
+        ).bind(self.agent).bind(&self.code).fetch_optional(&mut *tx).await?;
+        if current.is_none() {
+            return Ok(None);
+        }
+        let pending = prepare_console(tx, self.agent, self.code).await?;
+        if pending.connection != self.connection || pending.active_before {
+            return Ok(None);
+        }
+        let mut pending = pending;
+        if sqlx::query_scalar::<_,bool>(
+            "SELECT EXISTS(SELECT FROM public.connection_params WHERE connection_id=$1)",
+        ).bind(self.connection).fetch_one(&mut *pending.tx).await? {
+            return Ok(None);
+        }
+        Ok(Some(pending))
+    }
+}
+
 pub(crate) async fn provision_console<'a>(
     state: &'a AppState,
     actor: &Actor,
     headers: &HeaderMap,
     agent: i32,
 ) -> Result<ConsoleProvision<'a>, ApiError> {
-    use sqlx::Row as _;
     let (mut tx, global) = begin_write(state, actor, headers).await?;
     // All provisioning attempts for this agent share the same transaction lock.
     sqlx::query("SELECT pg_advisory_xact_lock(711962,$1)")
@@ -432,6 +497,15 @@ pub(crate) async fn provision_console<'a>(
     if !matches!(driver.as_str(), "internal" | "claude_embedded") {
         return Err(invalid("The selected harness does not support SSH console provisioning"));
     }
+    prepare_console(tx, agent, agent_code).await
+}
+
+async fn prepare_console(
+    mut tx: Transaction<'_, Postgres>,
+    agent: i32,
+    agent_code: String,
+) -> Result<ConsoleProvision<'_>, ApiError> {
+    use sqlx::Row as _;
     let service: i32 = sqlx::query_scalar("SELECT id FROM public.services WHERE code='console'")
         .fetch_optional(&mut *tx).await?
         .ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "The built-in Console is not synchronized"))?;
@@ -527,9 +601,7 @@ async fn begin_write<'a>(
 ) -> Result<(Transaction<'a, Postgres>, bool), ApiError> {
     authorize::require_any(&state.pool, actor, headers, EDIT).await?;
     let mut tx = state.pool.begin().await?;
-    if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, EDIT).await? {
-        return Err(denied(headers));
-    }
+    actor.lock_grant(&mut tx, headers, EDIT).await?;
     let global = authorize::lock_any(&mut tx, actor.user.id, actor.role_id, GLOBAL).await?;
     Ok((tx, global))
 }
@@ -642,6 +714,17 @@ async fn store_params(
     params: LocalParams,
     delegated: bool,
 ) -> Result<Vec<Value>, ApiError> {
+    store_params_in(db,state.encryption.as_deref(),id,configuration,params,delegated).await
+}
+
+pub(super) async fn store_params_in(
+    db:&mut PgConnection,
+    encryption:Option<&crate::core::params::crypto::Encryption>,
+    id:i32,
+    configuration:&services::ConnectionConfiguration,
+    params:LocalParams,
+    delegated:bool,
+)->Result<Vec<Value>,ApiError>{
     let globals: GlobalParams = if configuration.globals.is_null() {
         GlobalParams::new()
     } else {
@@ -669,13 +752,13 @@ async fn store_params(
         params,
         delegated,
         &bounds,
-        state.encryption.as_deref(),
+        encryption,
     )
     .map_err(invalid)?;
     let (mut sanitized, _) = parameters::public_locals(
         &configuration.schema,
         next.clone(),
-        state.encryption.as_deref(),
+        encryption,
     );
     let mut saved = Vec::with_capacity(next.len());
     for (name, value) in next {
@@ -688,6 +771,7 @@ async fn store_params(
 }
 
 async fn create(
+    worker: super::refresh::Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -710,6 +794,7 @@ async fn create(
         store_params(&mut tx, &state, id, &cfg, params, delegated).await?;
     }
     tx.commit().await?;
+    Box::pin(super::refresh::after_change(worker, &state, &[body.agent_id])).await;
     Ok((
         StatusCode::CREATED,
         Json(Identity {
@@ -722,6 +807,7 @@ async fn create(
 }
 
 async fn update(
+    worker: super::refresh::Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -771,6 +857,7 @@ async fn update(
         store_params(&mut tx, &state, id, &cfg, params, delegated).await?;
     }
     tx.commit().await?;
+    Box::pin(super::refresh::after_change(worker, &state, &[existing.agent_id, agent_id])).await;
     Ok(Json(Identity {
         id,
         service_id,
@@ -780,6 +867,7 @@ async fn update(
 }
 
 async fn remove(
+    worker: super::refresh::Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -806,6 +894,7 @@ async fn remove(
             }
         })?;
     tx.commit().await?;
+    Box::pin(super::refresh::after_change(worker, &state, &[existing.agent_id])).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -837,6 +926,7 @@ fn exact_body(id: i32, body: i32) -> Result<(), ApiError> {
 }
 
 async fn set_params(
+    worker: super::refresh::Worker,
     state: &AppState,
     actor: &Actor,
     headers: &HeaderMap,
@@ -855,10 +945,12 @@ async fn set_params(
         .bind(id).bind(name).fetch_one(&mut *tx).await? { return Err(missing(headers)); }
     let result = store_params(&mut tx, state, id, &cfg, params, delegated).await?;
     tx.commit().await?;
+    Box::pin(super::refresh::after_change(worker, state, &[account.agent_id])).await;
     Ok(result)
 }
 
 async fn add_param(
+    worker: super::refresh::Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -867,6 +959,7 @@ async fn add_param(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     exact_body(id, body.connection_id)?;
     let mut values = set_params(
+        worker,
         &state,
         &actor,
         &headers,
@@ -882,6 +975,7 @@ async fn add_param(
 }
 
 async fn add_params(
+    worker: super::refresh::Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -891,11 +985,12 @@ async fn add_params(
     exact_body(id, body.connection_id)?;
     Ok((
         StatusCode::CREATED,
-        Json(set_params(&state, &actor, &headers, id, body.params, None).await?),
+        Json(set_params(worker, &state, &actor, &headers, id, body.params, None).await?),
     ))
 }
 
 async fn patch_param(
+    worker: super::refresh::Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -903,6 +998,7 @@ async fn patch_param(
     Json(body): Json<ParamPatch>,
 ) -> Result<Json<Value>, ApiError> {
     let mut values = set_params(
+        worker,
         &state,
         &actor,
         &headers,
@@ -915,6 +1011,7 @@ async fn patch_param(
 }
 
 async fn remove_param(
+    worker: super::refresh::Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -939,26 +1036,31 @@ async fn remove_param(
         return Err(missing(&headers));
     }
     tx.commit().await?;
+    Box::pin(super::refresh::after_change(worker, &state, &[account.agent_id])).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Delegation {
+    // Resetting a delegation requires an explicit null, not an omitted field.
+    #[serde(deserialize_with = "Option::deserialize")]
     value: Option<String>,
 }
 
 async fn delegation(
+    worker: super::refresh::Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<i32>,
     Json(body): Json<Delegation>,
 ) -> Result<StatusCode, ApiError> {
-    set_delegation_scope(&state, &actor, &headers, id, MANAGEMENT_SCOPE, body.value).await
+    set_delegation_scope(worker, &state, &actor, &headers, id, MANAGEMENT_SCOPE, body.value).await
 }
 
 async fn work_delegation(
+    worker: super::refresh::Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -966,6 +1068,7 @@ async fn work_delegation(
     Json(body): Json<Delegation>,
 ) -> Result<StatusCode, ApiError> {
     set_delegation_scope(
+        worker,
         &state,
         &actor,
         &headers,
@@ -977,6 +1080,7 @@ async fn work_delegation(
 }
 
 async fn set_delegation_scope(
+    worker: super::refresh::Worker,
     state: &AppState,
     actor: &Actor,
     headers: &HeaderMap,
@@ -1020,6 +1124,7 @@ async fn set_delegation_scope(
     )
     .await?;
     tx.commit().await?;
+    Box::pin(super::refresh::after_change(worker, state, &[account.agent_id])).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

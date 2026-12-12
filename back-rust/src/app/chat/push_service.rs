@@ -78,7 +78,7 @@ pub(super) async fn register(
     auth: &str,
     expiration: Option<DateTime<Utc>>,
 ) -> Result<Uuid, sqlx::Error> {
-    sqlx::query_scalar(
+    let id: Uuid = sqlx::query_scalar(
         "INSERT INTO public.chat_push_subscriptions
          (id,user_id,endpoint_hash,endpoint_encrypted,p256dh_encrypted,auth_encrypted,expiration_time)
          VALUES($1,$2,$3,$4,$5,$6,$7)
@@ -96,8 +96,26 @@ pub(super) async fn register(
     .bind(encryption.encrypt(p256dh))
     .bind(encryption.encrypt(auth))
     .bind(expiration)
-    .fetch_one(db)
-    .await
+    .fetch_one(&mut *db)
+    .await?;
+
+    // The device is reusable across logins, its former owner's queue is not.
+    // A worker may already hold a delivery while waiting for this device.
+    // Abort the transfer on contention instead of reversing that lock order.
+    sqlx::query(
+        "WITH stale AS (
+             SELECT id FROM public.chat_push_deliveries
+             WHERE subscription_id=$1 AND user_id<>$2 AND status IN ('pending','sending')
+             FOR UPDATE NOWAIT
+         )
+         UPDATE public.chat_push_deliveries d SET status='cancelled', locked_at=NULL
+         FROM stale WHERE d.id=stale.id",
+    )
+    .bind(id)
+    .bind(user_id)
+    .execute(db)
+    .await?;
+    Ok(id)
 }
 
 pub(super) async fn disable(

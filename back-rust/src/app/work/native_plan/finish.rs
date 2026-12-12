@@ -10,7 +10,7 @@ use super::{
     synthesis::{ActiveSynthesis, archived_chat_markers, lock_active_in},
 };
 use crate::app::{
-    agent::contracts::AIResult,
+    harness::contracts::AIResult,
     llm::store::{InferenceState, InferenceStore},
     work::execution,
 };

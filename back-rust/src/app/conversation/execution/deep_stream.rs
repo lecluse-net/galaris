@@ -11,7 +11,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::app::{
-    agent::contracts::{AIMessage, MessageType, StreamMode},
+    harness::contracts::{AIMessage, MessageType, StreamMode},
     services::team_directory::DirectoryRead,
 };
 

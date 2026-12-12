@@ -10,18 +10,21 @@ use tokio::{net::TcpListener, sync::mpsc, task::JoinHandle};
 use uuid::Uuid;
 
 mod cohere_chat;
+mod deepseek;
 mod fireworks_chat;
 mod image;
 mod mistral_chat;
+mod nvidia;
 mod partial_failure;
-mod together_chat;
 mod perplexity_policy;
+mod together_chat;
+mod xai;
 
 use super::*;
 use crate::app::{
-    agent::contracts::{InferenceOrigin, ModelParameters, PromptMessage},
-    agent::inference::{PhysicalAgentEvent, ValidationRetry},
-    agent::structured_output::{StructuredMode, StructuredOutputSpec},
+    harness::contracts::{InferenceOrigin, ModelParameters, PromptMessage},
+    harness::inference::{PhysicalAgentEvent, ValidationRetry},
+    harness::structured_output::{StructuredMode, StructuredOutputSpec},
     llm::store::ProfileFallbackReason,
 };
 
@@ -394,15 +397,45 @@ async fn ollama_keeps_the_compatibility_endpoint_and_optional_credential() {
         model: "qwen3".into(),
     })
     .unwrap();
-    let events = driver.stream(request()).collect::<Vec<_>>().await;
-    let sent = provider.requests.try_recv().unwrap();
-    assert_eq!(sent.path, "/v1/chat/completions");
-    assert_eq!(sent.body["model"], "qwen3");
-    assert!(!sent.headers.contains_key("authorization"));
-    assert!(
-        matches!(events.last(), Some(Ok(DriverEvent::Completed(result)))
+    for (effort, expected) in [
+        ("none", "none"),
+        ("minimal", "low"),
+        ("low", "low"),
+        ("medium", "medium"),
+        ("high", "high"),
+        ("xhigh", "high"),
+        ("max", "high"),
+    ] {
+        let mut input = request();
+        input.parameters.additional = json!({"reasoning":{"effort":effort,"summary":"auto"},
+            "parallel_tool_calls":true,"user":"fixture","store":true,"metadata":{"trace":"private"}
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        driver.validate_request(&input).unwrap();
+        let events = driver.stream(input).collect::<Vec<_>>().await;
+        let sent = provider.requests.try_recv().unwrap();
+        assert_eq!(sent.path, "/v1/chat/completions");
+        assert_eq!(sent.body["model"], "qwen3");
+        assert_eq!(sent.body["reasoning_effort"], expected);
+        assert_eq!(sent.body["user"], "fixture");
+        for key in ["parallel_tool_calls", "reasoning", "store", "metadata"] {
+            assert!(sent.body.get(key).is_none());
+        }
+        assert!(!sent.headers.contains_key("authorization"));
+        assert!(
+            matches!(events.last(), Some(Ok(DriverEvent::Completed(result)))
         if result.text == "Réponse.")
-    );
+        );
+    }
+    let mut invalid = request();
+    invalid
+        .parameters
+        .additional
+        .insert("reasoning_effort".into(), json!("unsupported"));
+    assert!(driver.validate_request(&invalid).is_err());
+    assert!(provider.requests.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -860,6 +893,41 @@ async fn openai_responses_applies_the_published_limit_to_small_text_and_tool_req
         );
         assert_eq!(sent.body.pointer("/tools/0/name").is_some(), has_tool);
         assert!(provider.requests.try_recv().is_err());
+    }
+    // Client tools are attached at physical dispatch, after the abstract
+    // prompt has been validated. They consume the same local context.
+    for (protocol, description, limit, expected) in [
+        (RigProtocol::OpenAiResponses, long_text.as_str(), None, None),
+        (
+            RigProtocol::OpenAiResponses,
+            long_text.as_str(),
+            Some(512),
+            Some(512),
+        ),
+        (RigProtocol::OpenAiChat, "Read test data", None, Some(32768)),
+        (RigProtocol::OpenAiChat, long_text.as_str(), None, None),
+    ] {
+        let driver = driver(&provider, protocol, "gpt-4.1-mini");
+        let mut input = request();
+        input.parameters.max_output_tokens = limit;
+        let mut turn = ToolTurn::default();
+        turn.preserve_client_history = true;
+        turn.definitions.push((
+            "lookup".into(),
+            description.to_owned(),
+            json!({"type":"object","properties":{},"additionalProperties":false}),
+        ));
+        let physical = driver.physical_call().with_tools(turn);
+        let _events = physical.stream(input).collect::<Vec<_>>().await;
+        let body = provider.requests.try_recv().unwrap().body;
+        assert_eq!(body["tools"].as_array().unwrap().len(), 1);
+        let budget = ["max_output_tokens", "max_completion_tokens", "max_tokens"]
+            .into_iter()
+            .find_map(|key| body[key].as_u64());
+        assert_eq!(
+            budget, expected,
+            "declared generation capacity for {protocol:?}"
+        );
     }
 }
 
@@ -1485,11 +1553,15 @@ async fn groq_omits_raw_effort_only_when_unset_or_not_supported_by_the_model() {
                 if supports_effort && !value.is_null() {
                     assert!(matches!(
                         driver.validate_request(&input),
-                        Err(InferenceError::InvalidRequest("Unsupported reasoning effort"))
+                        Err(InferenceError::InvalidRequest(
+                            "Unsupported reasoning effort"
+                        ))
                     ));
                     assert!(matches!(
                         driver.stream(input).next().await,
-                        Some(Err(InferenceError::InvalidRequest("Unsupported reasoning effort")))
+                        Some(Err(InferenceError::InvalidRequest(
+                            "Unsupported reasoning effort"
+                        )))
                     ));
                 } else {
                     driver.validate_request(&input).unwrap();

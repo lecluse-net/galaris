@@ -13,21 +13,23 @@ use super::{
     native_text::{LaunchError, WORKER},
 };
 use crate::app::{
-    agent::{
-        contracts::{InferenceError, InferenceRequest, Output},
-        policy::plan::{PlanLimits, PlanStep},
-    },
+    dispatch::plan::{PlanLimits, PlanStep},
+    harness::contracts::{InferenceError, InferenceRequest, Output},
     llm::store::{InferenceState, InferenceStore, StoreError},
 };
 
 pub(super) mod activate;
 pub(super) mod advance;
+mod collection;
 mod context;
 pub(super) mod finish;
 pub(super) mod planner_output_validation;
 mod planner_prompt;
+pub(crate) use planner_prompt::planner_evaluation_prompt;
 pub(super) mod progress;
+pub(super) mod reads;
 pub(super) mod reserve;
+pub(super) mod retry;
 pub(super) mod synthesis;
 mod synthesis_input;
 mod validate;
@@ -39,6 +41,10 @@ pub(super) const RECEIPT_VERSION: &str = "galaris.native-task-plan-publication/v
 const REQUEST_LIMIT: u32 = 4;
 const OUTPUT_RETRIES: u32 = 2;
 pub(in crate::app::work) const MAX_PLAN_LEAVES: usize = 250;
+// Static plans and a single materialization wave retain their original
+// limit. A verified inventory may also have up to MAX_ITEMS dynamic leaves.
+pub(in crate::app::work) const MAX_PUBLISHED_LEAVES: usize =
+    crate::app::dispatch::plan::collection::MAX_ITEMS + MAX_PLAN_LEAVES;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -50,13 +56,54 @@ pub(super) struct PlanningEvidence {
     pub inference_id: Uuid,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Receipt {
     pub schema_version: String,
     pub evidence: PlanningEvidence,
     pub children: Vec<Uuid>,
     pub parent_revision: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inventory_items: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inventory_followups: Option<usize>,
+    /// Explicit closing steps appended after the last allocated wave.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    early_reports: Option<usize>,
+}
+
+impl Receipt {
+    pub(super) fn bounded(&self, limits: PlanLimits) -> bool {
+        let reports = self.early_reports.unwrap_or_default();
+        if self.early_reports == Some(0) || reports >= limits.max_leaves {
+            return false;
+        }
+        let Some(items) = self.inventory_items else {
+            return self.inventory_followups.is_none()
+                && (reports == 0 || self.children.len() == 1 + reports)
+                && (1..=limits.max_leaves).contains(&self.children.len());
+        };
+        let Some(allocated) = self.children.len().checked_sub(1 + reports) else {
+            return false;
+        };
+        let followups = self.inventory_followups.unwrap_or(0);
+        items <= crate::app::dispatch::plan::collection::MAX_ITEMS
+            && followups < limits.max_leaves
+            && reports <= followups
+            && allocated + reports <= items + followups
+            && (allocated == items + followups
+                || (allocated > 0 && limits.max_leaves > 0 && allocated % limits.max_leaves == 0))
+    }
+
+    fn complete(&self) -> bool {
+        self.early_reports.is_none()
+            && self.inventory_items.is_none_or(|items| {
+                items
+                    .checked_add(1)
+                    .and_then(|n| n.checked_add(self.inventory_followups.unwrap_or(0)))
+                    == Some(self.children.len())
+            })
+    }
 }
 
 #[derive(Debug)]
@@ -195,19 +242,29 @@ async fn lock_plan_source(
          WHERE t.id=$1 AND a.id=$2 AND a.lease_token=$3 AND t.lease_owner=$4
            AND a.worker_id=$4 AND t.status='PLAN' AND a.phase='PLAN'
            AND NOT t.cancel_requested AND t.deleted_at IS NULL AND t.data IS NOT NULL
-           AND t.parent_id IS NULL AND t.source_work_id IS NULL AND t.goal_id IS NULL
+           AND t.parent_id IS NULL AND t.goal_id IS NULL
+           AND (t.source_work_id IS NULL OR (t.data->'_replacement'->>'state'='confirmed'
+             AND EXISTS (SELECT FROM public.conversation_work_links replacement
+               WHERE replacement.work_id=t.id AND starts_with(replacement.action_key,'replace:')
+               AND t.data->'_replacement'->>'action_key'=replacement.action_key)))
            AND t.topic_id IS NULL AND t.requester_agent_id IS NULL
            AND t.requester_user_id IS NOT NULL AND t.execution_result IS NULL
-           AND ((COALESCE(a.data ?| ARRAY['native_chat_work_link','native_chat_work_role_id'],false))
+           AND ((t.ai AND t.message_platform='openai' AND t.data ? 'native_openai')
+                OR (t.messages IS NULL AND
+                ((COALESCE(a.data ?| ARRAY['native_chat_work_link','native_chat_work_role_id'],false))
                 OR (t.messenger_connection_id IS NULL AND t.messenger_message_id IS NULL
                     AND t.message_platform IS NULL AND t.message_group_id IS NULL
                     AND t.data->>'origin' IS DISTINCT FROM 'conversation'
-                    AND NOT EXISTS (SELECT FROM public.conversation_work_links l WHERE l.work_id=t.id)))
-           AND t.contact_memory_item_id IS NULL AND t.messages IS NULL
+                    AND NOT EXISTS (SELECT FROM public.conversation_work_links l WHERE l.work_id=t.id)))))
+           AND t.contact_memory_item_id IS NULL
            AND a.data IS NOT NULL
-           AND ((NOT $5 AND a.attempt_number=t.attempt_count
+           AND ((NOT $5 AND a.attempt_number+
+                    CASE WHEN a.data->'native_plan_recovery'=t.data->'blocked_recovery'
+                       AND EXISTS (SELECT FROM public.work_attempts r WHERE r.work_id=t.id AND r.worker_id=$4
+                          AND r.phase='PLAN' AND r.attempt_number=t.attempt_count AND r.finished_at IS NOT NULL
+                          AND a.data#>'{native_plan_recovery,attempt_id}'=to_jsonb(r.id)) THEN 1 ELSE 0 END=t.attempt_count
                  AND NOT EXISTS (SELECT FROM public.work_attempts newer WHERE newer.work_id=t.id
-                                 AND newer.attempt_number>a.attempt_number))
+                                 AND newer.attempt_number>t.attempt_count))
                 OR ($5 AND a.status='SUCCESS' AND a.finished_at IS NOT NULL
                     AND jsonb_typeof(a.data->'native_plan_publication')='object'))
          FOR UPDATE OF t,a",
@@ -248,7 +305,7 @@ fn parked_receipt(
         || source.data["pause_reasons"] != json!([HOLD])
         || receipt.schema_version != RECEIPT_VERSION
         || receipt.evidence != evidence
-        || !(1..=limits.max_leaves).contains(&receipt.children.len())
+        || !receipt.bounded(limits)
         || progress::revision(receipt.parent_revision, cursor)? != source.revision
         || (cursor > 0
             && !progress::matches_current(
@@ -271,27 +328,10 @@ async fn publish_locked(
 ) -> Result<Vec<Uuid>, PlanPublishError> {
     let source = lock_source(tx, evidence).await?;
     let identity = &source.attempt_data["agent_run"];
-    let scope = &source.data["execution_scope"];
     let (plan, cost) = match source.plan.as_ref() {
-        Some(plan) => {
-            let receipt = parked_receipt(&source, evidence)?;
-            let (mut prepared, _) = settled_plan(store, tx, evidence, &source, None).await?;
-            prepared.plan["cursor"] = plan["cursor"].clone();
-            if *plan != prepared.plan || children(tx, evidence.work_id).await? != receipt.children {
-                return Err(PlanPublishError::Conflict);
-            }
-            if plan["cursor"] != 0 {
-                progress::verify_completed_in(
-                    store,
-                    tx,
-                    &source,
-                    &receipt,
-                    &prepared.leaves,
-                    progress::cursor(plan)?,
-                )
-                .await?;
-            }
-            return Ok(receipt.children);
+        Some(_) => {
+            let parked = progress::verified_parked_in(store, tx, evidence).await?;
+            return Ok(parked.publication.children);
         }
         None => {
             let expiry = source.lease_expires_at.ok_or(PlanPublishError::Forbidden)?;
@@ -319,47 +359,14 @@ async fn publish_locked(
     if !source.cost.is_finite() || source.cost < 0.0 || !total_cost.is_finite() {
         return Err(PlanPublishError::Unsupported);
     }
-    let language = source.data["language"]
-        .as_str()
-        .filter(|language| matches!(*language, "en" | "fr" | "zh"))
-        .ok_or(PlanPublishError::Unsupported)?;
     let mut children = Vec::with_capacity(plan.leaves.len());
-    for (index, leaf) in plan.leaves.into_iter().enumerate() {
-        let id = Uuid::new_v4();
-        let mut data = json!({
-            "pause_reasons":["plan"],
-            "plan_depth":1,
-            "plan_step":index,
-            "language":language,
-            "organization":"direct",
-            "artifact_policy":"none",
-            "delivery_policy":"forbidden",
-            "_original_demand":leaf.objective,
-            "execution_scope":scope,
-        });
-        if source.data["objective_is_standalone"] == Value::Bool(true) {
-            data["objective_is_standalone"] = Value::Bool(true);
-        }
-        sqlx::query(
-            "INSERT INTO public.work
-               (id,parent_id,label,objective,objective_media_type,status,paused,ai,cost,effort,
-                agent_id,requester_user_id,created_by,updated_by,lease_owner,data)
-             VALUES ($1,$2,$3,$4,'text/html','DISPATCH',true,false,0,'standard',
-                     $5,$6,$6,$6,$7,$8)",
-        )
-        .bind(id)
-        .bind(evidence.work_id)
-        .bind(leaf.label)
-        .bind(leaf.objective)
-        .bind(source.agent_id)
-        .bind(source.requester)
-        .bind(WORKER)
-        .bind(data)
-        .execute(&mut **tx)
-        .await?;
-        children.push(id);
+    for (index, leaf) in plan.leaves.iter().enumerate() {
+        children.push(materialize_leaf(tx, &source, evidence.work_id, index, leaf).await?);
     }
     let receipt = Receipt {
+        early_reports: None,
+        inventory_items: None,
+        inventory_followups: None,
         schema_version: RECEIPT_VERSION.into(),
         evidence,
         children,
@@ -404,6 +411,60 @@ async fn publish_locked(
         return Err(PlanPublishError::Conflict);
     }
     Ok(receipt.children)
+}
+
+async fn materialize_leaf(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &Source,
+    root: Uuid,
+    index: usize,
+    leaf: &PlanStep,
+) -> Result<Uuid, PlanPublishError> {
+    let scope = &source.data["execution_scope"];
+    let language = source.data["language"]
+        .as_str()
+        .filter(|language| matches!(*language, "en" | "fr" | "zh"))
+        .ok_or(PlanPublishError::Unsupported)?;
+    let id = Uuid::new_v4();
+    let mut data = json!({
+        "pause_reasons":["plan"],
+        "plan_depth":1,
+        "plan_step":index,
+        "language":language,
+        "organization":leaf.organization,
+        "artifact_policy":"none",
+        "delivery_policy":"forbidden",
+        "_original_demand":leaf.objective,
+        "execution_scope":scope,
+    });
+    if source.data["objective_is_standalone"] == Value::Bool(true) {
+        data["objective_is_standalone"] = Value::Bool(true);
+    }
+    if !leaf.tools.is_empty() {
+        data["plan_tools"] = json!(leaf.tools);
+    }
+    if let Some(version) = reads::version(&source.attempt_data)? {
+        data["tool_catalog_version"] = json!(version);
+    }
+    sqlx::query(
+        "INSERT INTO public.work
+               (id,parent_id,label,objective,objective_media_type,status,paused,ai,cost,effort,
+                agent_id,requester_user_id,created_by,updated_by,lease_owner,data,project_task_id)
+             VALUES ($1,$2,$3,$4,'text/html','DISPATCH',true,false,0,$9,
+                     $5,$6,$6,$6,$7,$8,(SELECT project_task_id FROM public.work WHERE id=$2))",
+    )
+    .bind(id)
+    .bind(root)
+    .bind(&leaf.label)
+    .bind(&leaf.objective)
+    .bind(source.agent_id)
+    .bind(source.requester)
+    .bind(WORKER)
+    .bind(data)
+    .bind(super::native_text::effort_code(leaf.effort))
+    .execute(&mut **tx)
+    .await?;
+    Ok(id)
 }
 
 async fn children(
@@ -501,14 +562,20 @@ async fn settled_plan(
     {
         return Err(PlanPublishError::Conflict);
     }
-    let plan = validate::prepare_plan(
+    let plan = validate::prepare_with_catalogue(
         result
             .structured_output
             .ok_or(PlanPublishError::Unsupported)?,
         evidence.work_id,
         &source.data["execution_scope"],
         frozen_plan_limits(identity)?,
+        &reads::names(&source.attempt_data)?,
     )?;
+    let mut plan = workflow::recovery::restore(store, tx, source, evidence, plan).await?;
+    collection::restore(&mut plan, source, evidence.work_id)?;
+    if let Some(version) = reads::version(&source.attempt_data)? {
+        plan.plan["tool_catalog_version"] = json!(version);
+    }
     Ok((plan, ledger.cost))
 }
 

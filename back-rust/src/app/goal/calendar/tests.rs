@@ -264,7 +264,7 @@ async fn postgres_goal_recurrence_projects_and_recovers_exact_durable_passage()
     )
     .await;
     assert_eq!(
-        actual["task_uri"],
+        actual["work_uri"],
         format!(
             "galaris://work/{}",
             detail["current_work_id"].as_str().unwrap()

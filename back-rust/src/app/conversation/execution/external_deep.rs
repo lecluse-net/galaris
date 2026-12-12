@@ -1,0 +1,597 @@
+//! Direct text Chat in Deep mode on an external OpenAI Messages assignment.
+//! The canonical Messenger journal is the only source of transcript content.
+//! A committed send is never retried, even after a worker crash.
+
+use sha2::{Digest, Sha256};
+use sqlx::FromRow;
+use std::{sync::Arc, time::Duration};
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+
+use super::{LEASE_SECONDS, deep_event, deep_stream};
+use crate::{
+    app::services::runtime_grants,
+    app::{
+        agent::dialogue::lock_human_dialogue_for_role,
+        conversation::{
+            TEXT_ONLY_INSTRUCTIONS, deep_text_admission as deep,
+            text_admission::{self, TextRejection, Turn},
+        },
+        harness::contracts::{AIResult, PromptMessage},
+        harnesses::external::{self, DRIVER, Endpoint},
+        messenger::{
+            native_input::{self, Target},
+            native_reply::{Reply, ReplySource, publish_reply},
+        },
+    },
+    core::{authorize, params::crypto::Encryption},
+};
+use serde_json::{Value, json};
+use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+type Tx<'a> = Transaction<'a, Postgres>;
+
+pub(in crate::app::conversation) async fn check(
+    tx: &mut Tx<'_>,
+    target: &Target,
+    key: Option<&Encryption>,
+) -> Result<Endpoint, TextRejection> {
+    if target.topic_id.is_some() {
+        return Err(TextRejection::Unsupported);
+    }
+    external::resolve(tx, target.agent_id, key)
+        .await?
+        .ok_or(TextRejection::Unsupported)
+}
+
+fn session_target(endpoint: &Endpoint) -> Value {
+    let mut target = json!({"provider_code":DRIVER,"transport":"chat_completions","ready":true,
+        "metadata":{"rust_native_text":true,"streams_ai_messages":endpoint.deep_streaming,"native_external":endpoint.target}});
+    if endpoint.extensions {
+        target["metadata"]["galaris_extensions"] = json!(true);
+    }
+    target
+}
+
+// External Deep receives the profile instructions from the agent facade,
+// never the local Chat identity or the account language.
+async fn instructions(tx: &mut Tx<'_>, agent: i32) -> Result<String, TextRejection> {
+    let profile = sqlx::query_scalar::<_, String>(
+        "SELECT concat_ws(chr(10)||chr(10),nullif(left(personality,4096),''),
+            nullif(left(job_description,4096),'')) FROM public.agents
+         WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
+    )
+    .bind(agent)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(TextRejection::Unsupported)?;
+    Ok(format!("{}{TEXT_ONLY_INSTRUCTIONS}", profile.trim()))
+}
+
+fn digest(system: &str, history: &[PromptMessage], text: &str) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(json!([system, history, text]).to_string())
+    )
+}
+
+pub(in crate::app::conversation) async fn admit(
+    tx: &mut Tx<'_>,
+    target: &Target,
+    turn: Turn<'_>,
+    role: Option<i32>,
+    key: Option<&Encryption>,
+) -> Result<Uuid, TextRejection> {
+    let endpoint = check(tx, target, key).await?;
+    if text_admission::ordinary_round_pending(tx, target.room_id).await? {
+        return Err(TextRejection::Busy);
+    }
+    let pending = text_admission::deep_pending(tx, target.room_id).await?;
+    let frozen = session_target(&endpoint);
+    let active = sqlx::query_as::<_, (Uuid, bool, bool)>(
+        "SELECT id,agent_id=$2 AND requester_user_id=$3
+        AND NOT workspace_bound AND workspace_id IS NULL AND NOT fork_pending AS same_room,
+        driver_code=$4 AND target=$5 AND native_history IS NULL
+        AND inference_credential IS NULL AND control_credential IS NULL AS same_endpoint
+        FROM public.deep_sessions WHERE room_id=$1 AND closed_at IS NULL FOR NO KEY UPDATE",
+    )
+    .bind(target.room_id)
+    .bind(target.agent_id)
+    .bind(target.requester)
+    .bind(DRIVER)
+    .bind(&frozen)
+    .fetch_optional(&mut **tx)
+    .await?;
+    // The room lock protects the gap between retiring an idle assignment
+    // and opening its successor. A new assignment gets a fresh transcript.
+    let session = match active {
+        Some((_, false, _)) => return Err(TextRejection::Unsupported),
+        Some((id, true, true)) => id,
+        _ if pending => return Err(TextRejection::Busy),
+        _ => {
+            if let Some((id, _, _)) = active {
+                sqlx::query(
+                    "UPDATE public.deep_sessions SET closed_at=clock_timestamp() WHERE id=$1",
+                )
+                .bind(id)
+                .execute(&mut **tx)
+                .await?;
+            }
+            sqlx::query_scalar(
+                "INSERT INTO public.deep_sessions(id,room_id,agent_id,requester_user_id,driver_code,target)
+            VALUES(gen_random_uuid(),$1,$2,$3,$4,$5) RETURNING id",
+            )
+            .bind(target.room_id)
+            .bind(target.agent_id)
+            .bind(target.requester)
+            .bind(DRIVER)
+            .bind(frozen)
+            .fetch_one(&mut **tx)
+            .await?
+        }
+    };
+    if pending {
+        let owned: bool = sqlx::query_scalar(
+            "SELECT NOT EXISTS (SELECT FROM public.deep_submissions
+             WHERE session_id=$1 AND state IN ('queued','running','steering','waiting_approval')
+               AND (state NOT IN ('running','queued') OR
+                    NOT COALESCE(inference_admission @> '{\"native_external\":true}',false)))",
+        )
+        .bind(session)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !owned
+            || !crate::app::conversation::deep_control::supersede_unanswered(
+                tx,
+                target.room_id,
+                target.requester,
+                turn.message_id,
+                key,
+            )
+            .await
+            .map_err(TextRejection::Inference)?
+        {
+            return Err(TextRejection::Busy);
+        }
+    }
+    let system = instructions(tx, target.agent_id).await?;
+    let history = deep::history(tx, target.room_id, session).await?;
+    let submission = Uuid::new_v4();
+    let lease = Uuid::new_v4();
+    let prompt = text_admission::reply_prompt(turn.text, turn.reply);
+    let admission = json!({"native_external":true,"call_id":Uuid::new_v4(),"claim":lease,"role_id":role,
+        "reply_id":turn.reply.map(native_input::Anchor::id),
+        "digest":digest(&system,&history,&prompt)});
+    sqlx::query("INSERT INTO public.deep_submissions(id,session_id,message_id,state,last_sequence,lease_until,lease_token,inference_admission)
+        VALUES($1,$2,$3,CASE WHEN $7 THEN 'queued' ELSE 'running' END,0,
+            CASE WHEN NOT $7 THEN clock_timestamp()+make_interval(secs=>$4) END,
+            CASE WHEN NOT $7 THEN $5::uuid END,$6)")
+        .bind(submission).bind(session).bind(turn.message_id).bind(LEASE_SECONDS as f64).bind(lease).bind(admission).bind(pending)
+        .execute(&mut **tx).await?;
+    deep::set_enabled(tx, target.room_id, true).await?;
+    Ok(lease)
+}
+
+#[derive(FromRow, Clone, Copy)]
+struct Job {
+    id: Uuid,
+    lease: Uuid,
+    room: Uuid,
+    user_id: i32,
+    queued: bool,
+}
+
+#[derive(FromRow)]
+struct Submission {
+    agent: i32,
+    session: Uuid,
+    anchor: Uuid,
+    native_session: Option<String>,
+    target: Value,
+    admission: Value,
+    active: bool,
+    stopped: bool,
+}
+
+struct Request {
+    session: crate::bridge::openai_messages::DeepSession,
+    call_id: Uuid,
+    endpoint: Endpoint,
+    system: String,
+    history: Vec<PromptMessage>,
+    prompt: String,
+}
+
+async fn validate(
+    tx: &mut Tx<'_>,
+    job: Job,
+    row: &Submission,
+    target: Option<Target>,
+    key: Option<&Encryption>,
+) -> Result<Option<Request>, TextRejection> {
+    let Some(target) = target else {
+        return Ok(None);
+    };
+    let admission = &row.admission;
+    let Ok(role) = serde_json::from_value::<Option<i32>>(admission["role_id"].clone()) else {
+        return Ok(None);
+    };
+    if !row.active
+        || row.stopped
+        || target.agent_id != row.agent
+        || target.topic_id.is_some()
+        || admission["claim"] != json!(job.lease)
+        || !authorize::lock_any(tx, job.user_id, role, &["CHAT_SEND"]).await?
+        || !lock_human_dialogue_for_role(tx, row.agent, job.user_id, role).await?
+        || !native_input::channel_enabled(tx).await?
+        || !native_input::target_enabled(tx, &target).await?
+    {
+        return Ok(None);
+    }
+    let Some(endpoint) = external::resolve(tx, row.agent, key).await? else {
+        return Ok(None);
+    };
+    if row.target != session_target(&endpoint) {
+        return Ok(None);
+    }
+    let Some((text, reply_to)) = sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT text,reply_to FROM public.messenger_messages
+        WHERE id=$1 AND messenger_room_id=$2 AND requester_user_id=$3 AND text IS NOT NULL
+            AND platform='internal' AND direction='inbound' AND status='admitted' AND deleted_at IS NULL
+            AND topic_id IS NULL AND COALESCE(metadata->'resource_uris','[]')='[]'
+        FOR SHARE",
+    )
+    .bind(row.anchor)
+    .bind(job.room)
+    .bind(job.user_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    else {
+        return Ok(None);
+    };
+    // The remote reference alone can collide between inbound and outbound
+    // messages. Recheck the selected Chat UUID even outside the history window.
+    let reply = match serde_json::from_value::<Option<Uuid>>(admission["reply_id"].clone()) {
+        Ok(Some(id)) => {
+            let Some(anchor) = native_input::resolve_reply(tx, &target, id).await? else {
+                return Ok(None);
+            };
+            if reply_to.as_deref() != Some(anchor.remote_id()) {
+                return Ok(None);
+            }
+            Some(anchor)
+        }
+        Ok(None) if reply_to.is_none() => None,
+        _ => return Ok(None),
+    };
+    let text = deep::command_argument(&text, "@deep").unwrap_or(&text);
+    let prompt = text_admission::reply_prompt(text, reply.as_ref());
+    let system = instructions(tx, row.agent).await?;
+    let history = deep::history(tx, job.room, row.session).await?;
+    if admission["digest"] != digest(&system, &history, &prompt) {
+        return Ok(None);
+    }
+    // Older single-send admissions only persisted the submission identity.
+    let call_id = match admission.get("call_id") {
+        None => job.id,
+        Some(value) => match serde_json::from_value(value.clone()) {
+            Ok(id) => id,
+            Err(_) => return Ok(None),
+        },
+    };
+    Ok(Some(Request {
+        session: crate::bridge::openai_messages::DeepSession {
+            id: row.session,
+            native: row.native_session.clone(),
+            control: None,
+            inference: None,
+        },
+        call_id,
+        endpoint,
+        system,
+        history,
+        prompt,
+    }))
+}
+
+enum Phase {
+    Start,
+    Renew,
+    Finish(Option<AIResult>),
+}
+
+async fn transition(
+    pool: &PgPool,
+    job: Job,
+    key: Option<&Encryption>,
+    phase: Phase,
+) -> Result<Option<Request>, TextRejection> {
+    let mut tx = pool.begin().await?;
+    let target = native_input::lock_target(&mut tx, job.room, job.user_id)
+        .await
+        .map_err(TextRejection::Inference)?;
+    if job.queued && matches!(phase, Phase::Start) {
+        let promoted = sqlx::query(
+            "UPDATE public.deep_submissions d SET state='running',
+            lease_token=$2,lease_until=clock_timestamp()+make_interval(secs=>$3)
+            WHERE d.id=$1 AND d.state='queued' AND d.lease_token IS NULL
+              AND d.inference_admission->'claim'=to_jsonb($2::uuid)
+              AND NOT EXISTS (SELECT FROM public.deep_submissions p
+                  WHERE p.session_id=d.session_id AND p.state='running')",
+        )
+        .bind(job.id)
+        .bind(job.lease)
+        .bind(LEASE_SECONDS as f64)
+        .execute(&mut *tx)
+        .await?;
+        if promoted.rows_affected() != 1 {
+            return Ok(None);
+        }
+    }
+    let Some(row) = sqlx::query_as::<_, Submission>(
+        "SELECT s.agent_id AS agent,s.id AS session,s.native_session,d.message_id AS anchor,
+        s.target,d.inference_admission AS admission,d.stop_requested AS stopped,
+        (s.closed_at IS NULL AND NOT s.workspace_bound AND s.workspace_id IS NULL AND NOT s.fork_pending
+            AND COALESCE(d.lease_until>clock_timestamp(),false)) AS active
+        FROM public.deep_submissions d JOIN public.deep_sessions s ON s.id=d.session_id
+        WHERE d.id=$1 AND d.lease_token=$2 AND d.state='running' AND d.response_message_id IS NULL
+            AND s.driver_code=$3 AND s.room_id=$4 AND s.requester_user_id=$5
+            AND d.inference_admission @> '{\"native_external\":true}'
+        FOR NO KEY UPDATE OF d,s",
+    )
+    .bind(job.id)
+    .bind(job.lease)
+    .bind(DRIVER)
+    .bind(job.room)
+    .bind(job.user_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let sent = row.admission.get("sent").is_some();
+    let mut request = validate(&mut tx, job, &row, target, key).await?;
+    if sent && row.target["metadata"]["galaris_extensions"]==true && !sqlx::query_scalar::<_,bool>(
+    "SELECT EXISTS(SELECT FROM public.runtime_run_grants g WHERE to_jsonb(g.id)=$1 AND g.agent_id=$2 AND g.run_key=$3 AND g.active AND g.expires_at>clock_timestamp() FOR SHARE)")
+    .bind(&row.admission["native_runtime_grant"]).bind(row.agent).bind(job.id).fetch_one(&mut *tx).await?{
+      request=None;
+    }
+    if matches!(phase, Phase::Start | Phase::Renew) && request.is_some() {
+        if sent != matches!(phase, Phase::Renew) {
+            return Ok(None);
+        }
+        let changed=sqlx::query("UPDATE public.deep_submissions SET inference_admission=inference_admission||'{\"sent\":true}',
+            lease_until=clock_timestamp()+make_interval(secs=>$2) WHERE id=$1 AND lease_until>clock_timestamp()")
+            .bind(job.id).bind(LEASE_SECONDS as f64).execute(&mut *tx).await?;
+        if changed.rows_affected() != 1 {
+            return Ok(None);
+        }
+        if !sent
+            && let Some(req) = &mut request
+            && req.endpoint.extensions
+        {
+            let secret = runtime_grants::issue_deep(
+                &mut tx,
+                key.ok_or(TextRejection::Unsupported)?,
+                row.agent,
+                row.session,
+                job.id,
+                &req.endpoint.target,
+            )
+            .await?
+            .ok_or(TextRejection::Unsupported)?;
+            if req.endpoint.target.run_scoped_llm {
+                req.session.inference = Some(
+                    key.ok_or(TextRejection::Unsupported)?
+                        .encrypt(&format!("deep-inference-v1:{secret}")),
+                );
+            }
+            req.session.control = Some((row.agent, secret));
+        }
+        tx.commit().await?;
+        return Ok(request);
+    }
+    let mut reply = None;
+    let status = match (phase, request) {
+        (_, None) if row.stopped => "cancelled",
+        (_, None) => "interrupted",
+        (Phase::Finish(Some(result)), Some(_)) if sent => {
+            if let Some(native) = result
+                .metadata
+                .get("native_session")
+                .and_then(Value::as_str)
+            {
+                sqlx::query("UPDATE public.deep_sessions SET native_session=$2 WHERE id=$1")
+                    .bind(row.session)
+                    .bind(native)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            reply = Some(
+                publish_reply(
+                    &mut tx,
+                    Reply {
+                        room_id: job.room,
+                        agent_id: row.agent,
+                        anchor_id: row.anchor,
+                        text: &result.result,
+                        source: ReplySource::Deep {
+                            session_id: row.session,
+                            submission_id: job.id,
+                        },
+                    },
+                )
+                .await
+                .map_err(TextRejection::Inference)?,
+            );
+            deep_stream::record_text_fallback(&mut tx, job.id, &result.result)
+                .await
+                .map_err(TextRejection::Inference)?;
+            "completed"
+        }
+        _ => {
+            deep_event(
+                &mut tx,
+                job.id,
+                "failure",
+                json!({"code":"runtime","http_status":null}),
+            )
+            .await
+            .map_err(TextRejection::Inference)?;
+            "failed"
+        }
+    };
+    let changed = sqlx::query(
+        "UPDATE public.deep_submissions SET state=$2,response_message_id=$3,lease_until=NULL,lease_token=NULL
+        WHERE id=$1 AND ($2<>'completed' OR lease_until>clock_timestamp())",
+    )
+    .bind(job.id)
+    .bind(status)
+    .bind(reply)
+    .execute(&mut *tx)
+    .await?;
+    if changed.rows_affected() == 1 {
+        if row.admission.get("native_runtime_grant").is_some() {
+            crate::app::services::revoke_contexts_in(
+                &mut tx,
+                row.agent,
+                &[format!("deep:{}:submission:{}", row.session, job.id)],
+            )
+            .await?;
+        }
+        tx.commit().await?;
+    }
+    Ok(None)
+}
+
+async fn live(pool: &PgPool, job: Job, key: Option<&Encryption>) -> Result<bool, TextRejection> {
+    let renew = sqlx::query_scalar::<_, bool>(
+        "SELECT lease_until < clock_timestamp()+make_interval(secs=>$3)
+        FROM public.deep_submissions WHERE id=$1 AND lease_token=$2 AND state='running'
+          AND NOT stop_requested AND lease_until>clock_timestamp()",
+    )
+    .bind(job.id)
+    .bind(job.lease)
+    .bind(f64::from(LEASE_SECONDS) / 2.0)
+    .fetch_optional(pool)
+    .await?;
+    if renew != Some(true) {
+        return Ok(renew.is_some());
+    }
+    Ok(transition(pool, job, key, Phase::Renew).await?.is_some())
+}
+
+async fn run(
+    pool: PgPool,
+    job: Job,
+    key: Option<Arc<Encryption>>,
+    shutdown: CancellationToken,
+) -> Result<(), TextRejection> {
+    if let Some(request) = transition(&pool, job, key.as_deref(), Phase::Start).await? {
+        let answer = crate::app::harness::events::AgentAttempt {
+            call_id: request.call_id,
+            attempt_id: job.id,
+        }
+        .supervised(
+            request.endpoint.transport.stream(
+                request.system,
+                request.prompt,
+                request.history,
+                request.endpoint.deep_streaming,
+                Some(request.session),
+            ),
+            &shutdown,
+            || live(&pool, job, key.as_deref()),
+        )
+        .await?;
+        transition(&pool, job, key.as_deref(), Phase::Finish(answer)).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn serve_external_deep(
+    pool: PgPool,
+    key: Option<Arc<Encryption>>,
+    shutdown: CancellationToken,
+) {
+    let mut active = JoinSet::new();
+    let mut tick = tokio::time::interval(Duration::from_millis(500));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            biased;
+            _=shutdown.cancelled()=>break,
+            result=active.join_next(),if !active.is_empty()=>{
+                if !matches!(result,Some(Ok(Ok(())))){tracing::warn!("External Deep submission awaits reconciliation");}
+            }
+            _=tick.tick(),if active.len()<4=>{
+                let jobs=sqlx::query_as::<_,Job>("SELECT d.id,d.state='queued' AS queued,
+                    COALESCE(d.lease_token,(d.inference_admission->>'claim')::uuid) AS lease,
+                    s.room_id AS room,s.requester_user_id AS user_id
+                    FROM public.deep_submissions d JOIN public.deep_sessions s ON s.id=d.session_id
+                    WHERE s.driver_code=$1
+                        AND d.inference_admission @> '{\"native_external\":true}'
+                        AND ((d.state='running' AND d.lease_token IS NOT NULL
+                              AND (NOT (d.inference_admission ? 'sent') OR d.lease_until<=clock_timestamp()))
+                             OR (d.state='queued' AND d.lease_token IS NULL
+                                 AND pg_input_is_valid(d.inference_admission->>'claim','uuid')
+                                 AND NOT EXISTS (SELECT FROM public.deep_submissions p
+                                     WHERE p.session_id=d.session_id AND p.state='running')))
+                    ORDER BY d.lease_until,d.id LIMIT $2").bind(DRIVER).bind((4-active.len()) as i64).fetch_all(&pool).await;
+                match jobs{
+                    Ok(jobs)=>for job in jobs {
+                        active.spawn(run(pool.clone(),job,key.clone(),shutdown.child_token()));
+                    },
+                    Err(error)=>tracing::warn!(%error,"Could not read the external Deep queue"),
+                }
+            }
+        }
+    }
+    while active.join_next().await.is_some() {}
+}
+
+/// Live runtime authority covers exactly one sent submission. A caller may
+/// hold the grant already, so do not wait behind stop/supersession locks.
+pub(crate) async fn managed_deep_snapshot(
+    tx: &mut Tx<'_>,
+    key: &Encryption,
+    agent: i32,
+    context: &str,
+    run: Uuid,
+    grant: Uuid,
+    token: i32,
+) -> Result<Option<Value>, sqlx::Error> {
+    let mut job = None;
+    for delay in runtime_grants::LOCK_RETRY_MS {
+        job=sqlx::query_as::<_,Job>("SELECT d.id,d.lease_token AS lease,s.room_id AS room,s.requester_user_id AS user_id,false AS queued
+ FROM public.deep_submissions d JOIN public.deep_sessions s ON d.session_id=s.id JOIN public.messenger_rooms r ON r.id=s.room_id
+ WHERE d.id=$1 AND s.agent_id=$2 AND d.state='running' AND d.lease_token IS NOT NULL AND d.lease_until>clock_timestamp() AND NOT d.stop_requested
+ AND d.inference_admission @> '{\"native_external\":true,\"sent\":true}' AND d.inference_admission->'native_runtime_grant'=to_jsonb($3::uuid)
+ AND 'deep:'||s.id::text||':submission:'||d.id::text=$4 AND s.closed_at IS NULL AND s.driver_code='openai_messages'
+ AND NOT s.workspace_bound AND s.workspace_id IS NULL AND NOT s.fork_pending AND d.response_message_id IS NULL
+ FOR NO KEY UPDATE OF r,d,s SKIP LOCKED").bind(run).bind(agent).bind(grant).bind(context).fetch_optional(&mut **tx).await?;
+        if job.is_some() || delay == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    }
+    let Some(job) = job else { return Ok(None) };
+    let row=sqlx::query_as::<_,Submission>("SELECT s.agent_id AS agent,s.id AS session,s.native_session,d.message_id AS anchor,s.target,d.inference_admission AS admission,false AS stopped,true AS active FROM public.deep_submissions d JOIN public.deep_sessions s ON d.session_id=s.id WHERE d.id=$1")
+ .bind(run).fetch_one(&mut **tx).await?;
+    let Ok(target) = native_input::lock_target(tx, job.room, job.user_id).await else {
+        return Ok(None);
+    };
+    let request = match validate(tx, job, &row, target, Some(key)).await {
+        Ok(Some(req))
+            if req.endpoint.extensions && req.endpoint.target.principal == Some(token) =>
+        {
+            req
+        }
+        Err(TextRejection::Storage(error)) => return Err(error),
+        _ => return Ok(None),
+    };
+    Ok(Some(
+        json!({"room":job.room,"requester":job.user_id,"submission":run,"agent_call":request.call_id,"input":row.admission["digest"],"target":row.target,"native":row.native_session}),
+    ))
+}

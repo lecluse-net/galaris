@@ -42,9 +42,11 @@ const FILTERS: &str = "AND ($3::int IS NULL OR r.agent_id=$3) AND ($4::text IS N
 
 #[cfg(test)]
 mod tests;
+mod outbound;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .merge(outbound::routes())
         .route("/api/mail/status", get(status))
         .route("/api/mail/inbound", get(list))
         .route("/api/mail/inbound/{receipt_id}", get(detail))
@@ -53,6 +55,7 @@ pub(super) fn routes() -> Router<AppState> {
 #[derive(Deserialize)]
 #[serde(default)]
 struct Filters {
+    scope: Option<String>,
     agent_id: Option<i32>,
     search: String,
     offset: i64,
@@ -62,6 +65,7 @@ struct Filters {
 impl Default for Filters {
     fn default() -> Self {
         Self {
+            scope: None,
             agent_id: None,
             search: String::new(),
             offset: 0,
@@ -109,7 +113,7 @@ struct Item {
     receipt: Receipt,
     authorization_status: Option<String>,
     can_review: bool,
-    task_uri: Option<String>,
+    work_uri: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -228,14 +232,25 @@ async fn list(
     query: Result<Query<Filters>, QueryRejection>,
 ) -> Result<Json<Page>, ApiError> {
     let Query(filters) = query.map_err(|_| invalid(&headers))?;
+    let (tx, scope) = filtered(&state, &actor, &headers, &filters, true).await?;
+    list_inbound(tx, scope, filters).await
+}
+
+async fn filtered<'a>(
+    state: &'a AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    filters: &Filters,
+    project_work: bool,
+) -> Result<(Transaction<'a, Postgres>, Scope), ApiError> {
     if filters.agent_id.is_some_and(|id| id <= 0)
         || filters.search.chars().count() > 200
         || filters.offset < 0
         || !(1..=500).contains(&filters.limit)
     {
-        return Err(invalid(&headers));
+        return Err(invalid(headers));
     }
-    let (mut tx, scope) = scoped(&state, &actor, &headers, true).await?;
+    let (mut tx, scope) = scoped(state, actor, headers, project_work).await?;
     if let Some(agent) = filters.agent_id
         && !scope.global
         && !dialogue::lock_human_dialogue_for_role(&mut tx, agent, scope.viewer, actor.role_id)
@@ -244,11 +259,19 @@ async fn list(
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
             localized(
-                &headers,
+                headers,
                 ["Agent not found", "Agent introuvable", "找不到智能体"],
             ),
         ));
     }
+    Ok((tx, scope))
+}
+
+async fn list_inbound(
+    mut tx: Transaction<'_, Postgres>,
+    scope: Scope,
+    filters: Filters,
+) -> Result<Json<Page>, ApiError> {
     // Both the page and its count share one database snapshot. Dialogue can
     // allow targeting an agent in a filter, but never expands receipt scope.
     let pattern = filters.pattern();
@@ -367,8 +390,6 @@ fn item(
         authorization_status: review.map(|review| review.status.clone()),
         can_review: review
             .is_some_and(|review| review.status == "pending" && review.approver_user_id == viewer),
-        // The existing Mail UI uses the retained Task URI externally. The
-        // linked record is owned by native Work, with its own access check.
-        task_uri: work.map(|work| format!("galaris://task/{work}")),
+        work_uri: work.map(|work| format!("galaris://work/{work}")),
     }
 }

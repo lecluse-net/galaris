@@ -13,14 +13,14 @@ use super::{
 };
 use crate::{
     app::{
-        agent::contracts::{
+        file_share::resolve_chat_image,
+        harness::contracts::{
             InferenceError, InferenceOrigin, InferenceRequest, ModelParameters, Output,
         },
         llm::store::InferenceStore,
         messenger::{
             native_input::{ConversationImage, channel_enabled, target_enabled, text_target},
             native_reply::lock_text_room,
-            native_resources::resolve_chat_image,
         },
     },
     core::authorize,
@@ -144,15 +144,14 @@ pub(super) async fn stage(
     };
     let redirects_submission_id = redirect.as_ref().map(|source| source.submission_id);
     let request_limit = text_admission::request_limit(db).await?;
-    let tool_limit =
-        if driver == DeepDriver::ClaudeEmbedded && image.is_none() && checkout.is_none() {
-            Some(tool_call_limit(db).await?)
-        } else {
-            if driver != DeepDriver::ClaudeEmbedded {
-                system_prompt.push_str(super::super::TEXT_ONLY_INSTRUCTIONS);
-            }
-            None
-        };
+    if driver == DeepDriver::Internal {
+        system_prompt.push_str(text_admission::NATIVE_INSTRUCTIONS);
+    }
+    let tool_limit = if image.is_none() && checkout.is_none() {
+        Some(tool_call_limit(db).await?)
+    } else {
+        None
+    };
     let id = Uuid::new_v4();
     let mut parameters = ModelParameters {
         temperature: (driver == DeepDriver::Internal).then_some(0.0),
@@ -200,19 +199,7 @@ pub(super) async fn stage(
     Ok(id)
 }
 
-pub(super) async fn tool_call_limit(db: &mut Tx<'_>) -> Result<u32, sqlx::Error> {
-    let configured = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM public.params WHERE name='WORK_AGENT_MAX_TOOL_CALLS' FOR SHARE",
-    )
-    .fetch_optional(&mut **db)
-    .await?
-    .flatten();
-    Ok(configured
-        .as_deref()
-        .and_then(|value| value.trim().parse::<u32>().ok())
-        .filter(|value| (1..=5_000).contains(value))
-        .unwrap_or(5_000))
-}
+pub(super) use crate::app::llm::embedded_limit::tool_call_limit;
 
 #[derive(FromRow)]
 struct PendingRoom {

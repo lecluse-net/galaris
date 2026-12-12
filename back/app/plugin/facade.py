@@ -1,5 +1,6 @@
 """Composition port for the active Service catalogue contributions."""
 
+from .host import publish_python_host as publish_python_host
 from .runtime import generation_fingerprint as generation_fingerprint
 from .service import RUNTIME_RECONCILE_INTERVAL as RUNTIME_RECONCILE_INTERVAL
 from .service import active_presets as active_presets

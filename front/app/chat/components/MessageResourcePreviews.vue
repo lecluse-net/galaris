@@ -1,5 +1,12 @@
 <template>
   <div ref="container" class="resource-preview-container">
+    <q-list v-if="showTasks && taskIds.length" bordered separator class="rounded-borders">
+      <q-item v-for="id in taskIds" :key="id" clickable
+        @click="detailTarget = { kind: 'project_task', id: String(id), title: '' }">
+        <q-item-section side>#{{ id }}</q-item-section>
+        <q-item-section><ProjectResourceCard :task-id="id" /></q-item-section>
+      </q-item>
+    </q-list>
     <div v-if="loading" class="resource-preview-loading" aria-live="polite">
       <q-skeleton type="rect" height="86px" animation="fade" />
     </div>
@@ -314,6 +321,7 @@ import type { BrowserResourceKind, Model3dSource, WorkingDocumentSnapshot } from
 import { invalidateMessagePreviewReaders, useMessagePreviewFreshness } from '../useMessagePreviewFreshness'
 import { useAuthStore } from '@/core/user'
 import { usePrivilegeStore } from '@/core/authorize'
+import { projectTaskId, ProjectResourceCard } from '@/app/project/interface'
 import type { ConversationDocumentReference, MessageResourcePreview, MessageResourcePreviewKind } from '../types'
 import { chatService } from '../services/chatService'
 import ConversationDocumentDialog from './ConversationDocumentDialog.vue'
@@ -321,6 +329,8 @@ import ConversationDocumentDialog from './ConversationDocumentDialog.vue'
 const props = withDefaults(defineProps<{
   roomId: string
   messageId: string
+  resourceUris?: string[]
+  messageText?: string
   conversationAgentId?: number | null
   viewerAgentId?: number | null
   canReadDocuments?: boolean
@@ -351,6 +361,15 @@ let pendingImages = 0
 let observer: IntersectionObserver | undefined
 let controller: AbortController | undefined
 const previews = ref<MessageResourcePreview[]>([])
+const showTasks = ref(false)
+const previewTasks = ref<string[]>([])
+// The message preview cache can outlive a project grant. Use only its URI,
+// resolving the card independently under the current viewer on every mount.
+const taskIds = computed(() => {
+  const mentions = props.messageText?.match(/\bgalaris:\/\/project_task\/[1-9]\d{0,9}(?![\w/?#])/g) ?? []
+  const uris = [...props.resourceUris ?? [], ...mentions, ...previewTasks.value]
+  return [...new Set(uris.map(projectTaskId).filter(id => id !== null))].slice(0, 20)
+})
 const selected = ref<MessageResourcePreview | null>(null)
 const dialogOpen = ref(false)
 const documentDialogOpen = ref(false)
@@ -508,6 +527,7 @@ async function load(resetDialog = true): Promise<void> {
     detailTarget.value = null
     loading.value = true
     previews.value = []
+    previewTasks.value = []
     selected.value = null
     datasetDialogOpen.value = false
     dialogOpen.value = false
@@ -521,13 +541,15 @@ async function load(resetDialog = true): Promise<void> {
   const request = new AbortController()
   controller = request
   try {
-    const loaded = await queuePreview(() => chatService.messagePreviews(
+    const result = await queuePreview(() => chatService.messagePreviews(
       props.roomId,
       props.messageId,
       props.viewerAgentId,
       request.signal,
     ), request.signal)
     if (currentGeneration !== generation) return
+    previewTasks.value = result.map(item => item.uri).filter(uri => projectTaskId(uri))
+    const loaded = result.filter(item => !projectTaskId(item.uri))
     needsRefresh = false
     previews.value = loaded
     if (selectedUri) {
@@ -845,6 +867,7 @@ onMounted(() => {
   window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, onSessionChanged)
   observer = new IntersectionObserver(entries => {
     visible = entries.some(entry => entry.isIntersecting)
+    if (visible) showTasks.value = true
     if (visible && needsRefresh) void load(false)
     else if (!visible) {
       needsRefresh ||= loading.value || pendingImages > 0

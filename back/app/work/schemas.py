@@ -78,6 +78,15 @@ class WorkBase(BaseModel):
 class WorkCreate(WorkBase):
     """Work creation schema."""
     topic_id: Optional[UUID] = None
+    project_task_uri: str | None = None
+
+    @field_validator("project_task_uri")
+    @classmethod
+    def validate_project_uri(cls, value: str | None) -> str | None:
+        if value is not None:
+            from .project import project_task_number
+            project_task_number(value)
+        return value
 
     @field_validator("auto_approve")
     @classmethod

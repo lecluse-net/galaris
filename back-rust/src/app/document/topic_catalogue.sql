@@ -5,7 +5,7 @@ WITH topic_refs AS MATERIALIZED (
     SELECT t.id AS topic_id, d.id
     FROM topic_refs t JOIN public.documents d ON d.topic_id = t.id
     WHERE d.deleted_at IS NULL
-      AND (NOT $8 OR (d.document_format NOT IN ('data','dataset','process')
+      AND (NOT $8 OR (d.document_format NOT IN ('dataset','process')
            AND (d.valid_from IS NULL OR d.valid_from <= now())
            AND (d.valid_until IS NULL OR d.valid_until > now())))
     UNION

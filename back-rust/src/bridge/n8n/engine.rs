@@ -7,6 +7,7 @@ use reqwest::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
 use super::client::{Error, N8nClient, append_path, base_url, secret_header};
@@ -103,6 +104,29 @@ pub(crate) struct ExecutionError {
     pub(crate) node_name: Option<String>,
 }
 
+pub(crate) struct StartReceipt {
+    pub(crate) engine_run_id: String,
+    /// Caller must apply Process diagnostic limits and field redaction before storage.
+    pub(crate) raw: Value,
+}
+
+/// One-shot transport state. Dropping it after a failed Process recheck
+/// never delivers a webhook. Do not log headers or callback credentials.
+pub(crate) struct PreparedStart {
+    deadline: Instant,
+    webhook: Url,
+    headers: HeaderMap,
+    callback_token: String,
+}
+
+impl std::fmt::Debug for StartReceipt {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StartReceipt")
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Snapshot {
     pub(crate) status: RunStatus,
@@ -110,6 +134,8 @@ pub(crate) struct Snapshot {
     // Business output only. Process must sanitize and bound it before storage.
     pub(crate) output: Option<Map<String, Value>>,
     pub(crate) error: Option<ExecutionError>,
+    // Diagnostic data only. Process redacts fields and bounds this before storage.
+    pub(crate) raw: Map<String, Value>,
 }
 
 pub(crate) struct Engine {
@@ -119,6 +145,10 @@ pub(crate) struct Engine {
 }
 
 impl Engine {
+    pub(crate) fn timeout(&self) -> Duration {
+        self.configuration.timeout
+    }
+
     pub(crate) fn new(configuration: Configuration) -> Result<Self, Error> {
         if configuration.api_base.trim().is_empty() {
             return Err(Error::new("missing_url", false));
@@ -162,17 +192,51 @@ impl Engine {
         &self,
         workflow_id: &str,
         run: &RunReference<'_>,
-        mut input: Map<String, Value>,
+        input: Map<String, Value>,
         files: &[WebhookFile<'_>],
-    ) -> Result<String, Error> {
+    ) -> Result<StartReceipt, Error> {
+        let prepared = self.prepare_start(workflow_id, run).await?;
+        self.deliver_start(prepared, input, files).await
+    }
+
+    pub(crate) async fn prepare_start(
+        &self,
+        workflow_id: &str,
+        run: &RunReference<'_>,
+    ) -> Result<PreparedStart, Error> {
+        let deadline = Instant::now()
+            .checked_add(self.timeout())
+            .ok_or(Error::new("invalid_configuration", false))?;
         let headers = self.launch_headers(run)?;
-        let mut workflow = self.client.get_workflow(workflow_id).await?;
+        let mut workflow = timeout_at(deadline, self.client.get_workflow(workflow_id))
+            .await
+            .map_err(|_| Error::new("engine_timeout", true))??;
         if workflow.get("id").and_then(Value::as_str) != Some(workflow_id)
             || workflow.get("name").and_then(Value::as_str).is_none()
         {
             return Err(Error::new("invalid_response", false));
         }
         let webhook = self.webhook_target(workflow.remove("nodes"))?;
+        Ok(PreparedStart {
+            deadline,
+            webhook,
+            headers,
+            callback_token: run.callback_token.to_owned(),
+        })
+    }
+
+    pub(crate) async fn deliver_start(
+        &self,
+        prepared: PreparedStart,
+        mut input: Map<String, Value>,
+        files: &[WebhookFile<'_>],
+    ) -> Result<StartReceipt, Error> {
+        let PreparedStart {
+            deadline,
+            webhook,
+            headers,
+            callback_token,
+        } = prepared;
         if !files.is_empty() {
             let files = files
                 .iter()
@@ -185,22 +249,64 @@ impl Engine {
                 .map_err(|_| Error::new("invalid_request", false))?;
             input.insert("files".into(), Value::Array(files));
         }
-        let response = self.client.call_webhook(webhook, &input, headers).await?;
-        ["executionId", "execution_id", "id"]
+        // Discovery and delivery share the Process start budget. Never start
+        // a webhook after that budget has already been consumed.
+        if Instant::now() >= deadline {
+            return Err(Error::new("engine_timeout", true));
+        }
+        let mut response = timeout_at(deadline, self.client.call_webhook(webhook, &input, headers))
+            .await
+            .map_err(|_| Error::new("engine_timeout", true).after_webhook())?
+            .map_err(Error::after_webhook)?;
+        let engine_run_id = ["executionId", "execution_id", "id"]
             .into_iter()
             .find_map(|key| response.get(key).and_then(execution_id))
-            .ok_or(Error::new("missing_execution_id", false))
+            .ok_or(Error::new("missing_execution_id", false).after_webhook())?;
+        if engine_run_id.chars().count() > 255
+            || matches!(engine_run_id.as_str(), "." | "..")
+            || [
+                self.configuration.api_key.as_str(),
+                self.configuration.webhook_auth_token.as_str(),
+                callback_token.as_str(),
+            ]
+            .into_iter()
+            .any(|secret| !secret.is_empty() && engine_run_id.contains(secret))
+        {
+            return Err(Error::new("invalid_execution_id", false).after_webhook());
+        }
+        self.mask_echoes(&mut response, &callback_token);
+        Ok(StartReceipt {
+            engine_run_id,
+            raw: Value::Object(response),
+        })
+    }
+
+    /// Only the execution identity and status belong in a first inbound
+    /// correlation. Read neither outputs nor workflow credentials into Work.
+    pub(crate) async fn correlated_status(
+        &self,
+        workflow: &str,
+        id: &str,
+    ) -> Result<RunStatus, Error> {
+        let response = self.client.get_execution(id, false).await?;
+        if response.get("id").and_then(execution_id).as_deref() != Some(id)
+            || response.get("workflowId").and_then(execution_id).as_deref() != Some(workflow)
+        {
+            return Err(Error::new("invalid_response", false));
+        }
+        Ok(RunStatus::from_wire(response.get("status")))
     }
 
     pub(crate) async fn get_run(&self, run: &RunReference<'_>) -> Result<Snapshot, Error> {
         let Some(id) = run.engine_run_id.filter(|id| !id.is_empty()) else {
             return Ok(Snapshot::default());
         };
-        let response = self.client.get_execution(id).await?;
+        let mut response = self.client.get_execution(id, true).await?;
         if response.get("id").and_then(execution_id).as_deref() != Some(id) {
             return Err(Error::new("invalid_response", false));
         }
         let status = RunStatus::from_wire(response.get("status"));
+        self.mask_echoes(&mut response, run.callback_token);
         let result = response.get("data").and_then(|data| data.get("resultData"));
         let output = if status == RunStatus::Success {
             result.and_then(execution_output).cloned()
@@ -220,6 +326,7 @@ impl Engine {
             engine_run_id: Some(id.into()),
             output,
             error,
+            raw: response,
         })
     }
 
@@ -228,7 +335,7 @@ impl Engine {
             .engine_run_id
             .filter(|id| !id.is_empty())
             .ok_or(Error::new("cancel_unsupported", false))?;
-        let response = self.client.stop_execution(id).await?;
+        let mut response = self.client.stop_execution(id).await?;
         if response
             .get("id")
             .is_some_and(|returned| execution_id(returned).as_deref() != Some(id))
@@ -242,11 +349,39 @@ impl Engine {
             RunStatus::Success | RunStatus::Error | RunStatus::Cancelled => status,
             _ => RunStatus::Cancelling,
         };
+        self.mask_echoes(&mut response, run.callback_token);
         Ok(Snapshot {
             status,
             engine_run_id: Some(id.into()),
+            raw: response,
             ..Snapshot::default()
         })
+    }
+
+    // An execution can echo transport secrets inside arbitrary diagnostic strings.
+    fn mask_echoes(&self, response: &mut Map<String, Value>, callback: &str) {
+        let secrets = [
+            self.configuration.api_key.as_str(),
+            self.configuration.webhook_auth_token.as_str(),
+            callback,
+        ];
+        fn mask(value: &mut Value, secrets: &[&str]) {
+            match value {
+                Value::String(text) => {
+                    for &secret in secrets {
+                        if !secret.is_empty() && text.contains(secret) {
+                            *text = text.replace(secret, "***");
+                        }
+                    }
+                }
+                Value::Array(items) => items.iter_mut().for_each(|item| mask(item, secrets)),
+                Value::Object(map) => map.values_mut().for_each(|item| mask(item, secrets)),
+                _ => {}
+            }
+        }
+        response
+            .values_mut()
+            .for_each(|value| mask(value, &secrets));
     }
 
     fn launch_headers(&self, run: &RunReference<'_>) -> Result<HeaderMap, Error> {

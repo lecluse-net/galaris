@@ -208,8 +208,6 @@ async fn exercise_image(with_checkout: bool, revoke_checkout: bool) {
     tokio::time::timeout(Duration::from_secs(20), gate.entered.notified())
         .await
         .expect("the first image reached the gateway");
-    let queued = submitted_image(&pool, send("Describe the queued synthetic pixel.").await.unwrap()).await;
-    assert_eq!(image_admission(&pool, queued).await, ("queued".into(), 0));
     assert!(wire.lock().unwrap().is_empty());
     gate.release.notify_one();
     wait_for(&pool, submission, "completed").await;
@@ -257,6 +255,23 @@ async fn exercise_image(with_checkout: bool, revoke_checkout: bool) {
     for data in [journal.0, journal.1, journal.2] {
         assert!(!data.to_string().contains(PNG));
     }
+
+    // Decision 0333: an ordinary replacement stops the unanswered turn.
+    // The superseded credential cannot cross the gateway after that commit.
+    gate.armed.store(true, Ordering::Release);
+    let superseded = submitted_image(&pool, send("This input is superseded.").await.unwrap()).await;
+    tokio::time::timeout(Duration::from_secs(20), gate.entered.notified())
+        .await
+        .expect("the superseded image reached the gateway");
+    let queued = submitted_image(&pool, send("Describe the queued synthetic pixel.").await.unwrap()).await;
+    assert_eq!(image_admission(&pool, queued).await, ("queued".into(), 0));
+    gate.release.notify_one();
+    wait_for(&pool, superseded, "interrupted").await;
+    let stopped: (bool,Option<Uuid>, i64) = sqlx::query_as(
+        "SELECT d.stop_requested,d.response_message_id, (SELECT count(*) FROM public.llm_calls c WHERE c.deep_submission_id=d.id)
+         FROM public.deep_submissions d WHERE d.id=$1",
+    ).bind(superseded).fetch_one(&pool).await.unwrap();
+    assert_eq!(stopped, (true,None,0));
 
     let store = InferenceStore::new(pool.clone());
     recover_terminal(&pool, &store, Some(&encryption)).await.unwrap();

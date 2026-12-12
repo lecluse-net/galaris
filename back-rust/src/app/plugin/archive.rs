@@ -1,4 +1,4 @@
-//! Bounded verification for the signed native Provider bundle family.
+//! Bounded verification of signed plugin contributions without extracting files.
 
 use std::{
     collections::BTreeMap,
@@ -9,12 +9,15 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
 use zip::{CompressionMethod, ZipArchive, read::ZipReadOptions};
 
-use super::{manifest::Manifest, provider::ProviderDeclaration};
+use super::{
+    manifest::{Manifest, Member},
+    provider::ProviderDeclaration,
+};
 
 pub(super) const MAX_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ENTRY_BYTES: u64 = 512 * 1024;
 const MAX_EXPANDED_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_ENTRIES: usize = 18;
+const MAX_ENTRIES: usize = 34;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum InvalidArchive {
@@ -22,7 +25,6 @@ pub(super) enum InvalidArchive {
     Invalid,
     Untrusted,
     Signature,
-    Unsupported,
     ProviderDefinition,
 }
 
@@ -32,6 +34,10 @@ pub(super) struct VerifiedArchive {
     pub digest: String,
     pub signer: String,
     pub providers: Vec<ProviderDeclaration>,
+    pub templates: BTreeMap<String, Vec<u8>>,
+    pub frontend: BTreeMap<String, Vec<u8>>,
+    pub presets: Vec<serde_json::Value>,
+    pub presets_supported: bool,
 }
 
 type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;
@@ -123,25 +129,52 @@ pub(super) fn read(
         .verify_strict(&manifest_bytes, &signature)
         .map_err(|_| InvalidArchive::Signature)?;
 
-    let declarations = manifest
-        .provider_members()
-        .ok_or(InvalidArchive::Unsupported)?;
-    let native = manifest.native_providers();
-    let extension = if native { "json" } else { "py" };
     let digest = hex::encode(Sha256::digest(bytes));
     let mut providers = Vec::new();
-    for item in declarations {
-        let data = take(&format!("backend/{}.{extension}", item.code))?;
-        if data.is_empty() || hex::encode(Sha256::digest(&data)) != item.sha256 {
+    let mut templates = BTreeMap::new();
+    let mut frontend = BTreeMap::new();
+    let mut presets = Vec::new();
+    let mut presets_supported = true;
+    for item in manifest.members() {
+        let (path, expected) = match &item {
+            Member::Template(code, hash) => (format!("data/{code}.json"), *hash),
+            Member::Frontend(code, hash) => (format!("frontend/{code}.mjs"), *hash),
+            Member::Backend(code, hash) => (format!("backend/{code}.py"), *hash),
+            Member::Provider(asset) => (format!("backend/{}.json", asset.code), asset.sha256),
+            Member::Preset(code, hash) => (format!("services/{code}.yaml"), *hash),
+        };
+        let data = take(&path)?;
+        if data.is_empty() || hex::encode(Sha256::digest(&data)) != expected {
             return Err(InvalidArchive::Signature);
         }
-        if native {
-            providers.push(
+        std::str::from_utf8(&data).map_err(|_| InvalidArchive::Invalid)?;
+        match item {
+            Member::Template(code, _) => {
+                serde_json::from_slice::<serde_json::Value>(&data)
+                    .map_err(|_| InvalidArchive::Invalid)?;
+                templates.insert(code.to_owned(), data);
+            }
+            Member::Frontend(code, _) => {
+                frontend.insert(code.to_owned(), data);
+            }
+            Member::Provider(item) => providers.push(
                 ProviderDeclaration::from_member(item.code, item.label, &digest, &data)
                     .ok_or(InvalidArchive::ProviderDefinition)?,
-            );
+            ),
+            Member::Backend(..) => {} // The Python source is never parsed or run.
+            Member::Preset(code, _) => {
+                let (preset, supported) = super::presets::parse(
+                    &data,
+                    code,
+                    &manifest.code,
+                    &manifest.version,
+                    &manifest.file_protocols(),
+                )
+                .ok_or(InvalidArchive::Invalid)?;
+                presets.push(preset);
+                presets_supported &= supported;
+            }
         }
-        // Historical format 2 is previewable, but its source is never parsed or run.
     }
     if !inventory.is_empty() {
         return Err(InvalidArchive::Invalid);
@@ -151,5 +184,9 @@ pub(super) fn read(
         digest,
         signer: hex::encode(Sha256::digest(key_bytes)),
         providers,
+        templates,
+        frontend,
+        presets,
+        presets_supported,
     })
 }

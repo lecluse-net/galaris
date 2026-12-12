@@ -122,6 +122,7 @@ class MessageCreate(BaseModel):
     document_focus: DocumentFocus | None = None
     process_editor_context: ProcessEditorContext | None = None
     document_editor: bool = False
+    project_task_id: int | None = Field(default=None, gt=0, le=2147483647)
 
     @model_validator(mode="after")
     def require_content(self) -> MessageCreate:

@@ -770,6 +770,7 @@ pub(crate) async fn delivery_uncertain(pool: &PgPool, lease: &Lease) -> Result<(
 #[derive(Debug)]
 pub(crate) enum RepairError {
     Missing,
+    Rejected(&'static str),
     Conflict,
     Unavailable,
     Database(sqlx::Error),
@@ -795,6 +796,79 @@ impl Repair<'_> {
     }
 }
 
+// The recovery contract accepts v1 checkpoints produced by either worker.
+// Inspect the saved metadata without trying to schedule another provider step.
+fn valid_repair_checkpoint(value: &Value) -> bool {
+    let Some(fields) = value.as_object() else {
+        return false;
+    };
+    fields
+        .get("multimedia_version")
+        .is_none_or(|v| v.as_u64() == Some(1))
+        && fields
+            .get("output_count")
+            .is_none_or(|v| v.as_u64().is_some_and(|count| count <= MAX_OUTPUTS as u64))
+        && (value["submission"].is_null()
+            || matches!(
+                value["submission"].as_str(),
+                Some("started" | "accepted" | "unknown")
+            ))
+        && (value["provider_state"].is_null()
+            || matches!(
+                value["provider_state"].as_str(),
+                Some("running" | "waiting" | "unknown" | "success" | "error" | "cancelled")
+            ))
+        && ["external_id", "call_id"]
+            .into_iter()
+            .all(|key| value[key].is_null() || value[key].is_string())
+        && fields.get("output_manifest").is_none_or(|v| {
+            v.as_array().is_some_and(|entries| {
+                entries.len() <= MAX_OUTPUTS
+                    && entries.iter().all(|entry| {
+                        entry["external_id"].is_string()
+                            && entry["media_type"].is_string()
+                            && (entry["url"].is_null() || entry["url"].is_string())
+                    })
+            })
+        })
+}
+
+fn canonical_file_uri(uri: &str) -> Result<String, RepairError> {
+    let (scheme, path) = uri.trim().split_once("://").ok_or(RepairError::Conflict)?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme == "file" {
+        let file = Uuid::parse_str(path).map_err(|_| RepairError::Conflict)?;
+        if !path.eq_ignore_ascii_case(&file.to_string()) {
+            return Err(RepairError::Conflict);
+        }
+        return Ok(format!("file://{file}"));
+    }
+    if path.ends_with('/')
+        || scheme.is_empty()
+        || !scheme.as_bytes()[0].is_ascii_lowercase()
+        || !scheme
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"+.-".contains(&b))
+    {
+        return Err(RepairError::Conflict);
+    }
+    let path =
+        crate::app::file_share::normalized_file_locator(path).ok_or(RepairError::Conflict)?;
+    if matches!(scheme.as_str(), "document" | "data") {
+        let (document, attachment) = path
+            .split_once("/attachments/")
+            .ok_or(RepairError::Conflict)?;
+        let document = Uuid::parse_str(document).map_err(|_| RepairError::Conflict)?;
+        let attachment = Uuid::parse_str(attachment).map_err(|_| RepairError::Conflict)?;
+        return Ok(format!("{scheme}://{document}/attachments/{attachment}"));
+    }
+    let result = format!("{scheme}://{path}");
+    if result.len() > 2048 {
+        return Err(RepairError::Conflict);
+    }
+    Ok(result)
+}
+
 /// The caller must lock the effective SERVICE_EDIT grant and validate run scope.
 pub(crate) async fn resolve_delivery(
     tx: &mut Transaction<'_, Postgres>,
@@ -804,7 +878,7 @@ pub(crate) async fn resolve_delivery(
     attempt: i32,
     evidence: &str,
     repair: Repair<'_>,
-    encryption: Option<&crate::core::params::crypto::Encryption>,
+    state: &crate::core::http::AppState,
 ) -> Result<(), RepairError> {
     let (status, checkpoint, agent): (String, Value, i32) = sqlx::query_as(
         "SELECT status,checkpoint,agent_id FROM multimedia_generations WHERE id=$1 FOR UPDATE",
@@ -813,12 +887,15 @@ pub(crate) async fn resolve_delivery(
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(RepairError::Missing)?;
-    if Status::parse(&status).is_none_or(Status::terminal) || next(&checkpoint).is_err() {
-        return Err(RepairError::Conflict);
+    if !valid_repair_checkpoint(&checkpoint) {
+        return Err(RepairError::Rejected("Invalid multimedia checkpoint"));
     }
-    let (current, repairable): (i32, bool) = sqlx::query_as(
-        "SELECT delivery_attempts,delivery_started AND uri IS NULL AND content IS NOT NULL
-         AND (delivery_lease_until IS NULL OR delivery_lease_until <= now())
+    if Status::parse(&status).is_none_or(Status::terminal) {
+        return Err(RepairError::Rejected("A terminal result cannot be changed"));
+    }
+    let (current, waiting, leased, durable): (i32, bool, bool, bool) = sqlx::query_as(
+        "SELECT delivery_attempts,delivery_started AND uri IS NULL,
+         coalesce(delivery_lease_until > clock_timestamp(),false),content IS NOT NULL
          FROM multimedia_output_receipts WHERE id=$1 AND generation_id=$2 FOR UPDATE",
     )
     .bind(receipt)
@@ -835,16 +912,36 @@ pub(crate) async fn resolve_delivery(
         {
             Ok(())
         } else {
-            Err(RepairError::Conflict)
+            Err(RepairError::Rejected(
+                "This delivery attempt already has a different resolution",
+            ))
         };
     }
-    if current != attempt || !repairable {
-        return Err(RepairError::Conflict);
+    if current != attempt || !waiting {
+        return Err(RepairError::Rejected(
+            "This receipt is not awaiting repair of the specified attempt",
+        ));
+    }
+    if leased {
+        return Err(RepairError::Rejected(
+            "The delivery lease is still active; allow its owner to finish",
+        ));
+    }
+    if !durable {
+        return Err(RepairError::Rejected(
+            "The durable output content is missing",
+        ));
     }
     if let Some(uri) = uri {
-        verify_attachment(tx, agent, receipt, uri, encryption).await?;
+        let canonical = canonical_file_uri(uri)?;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            verify_attachment(tx, agent, receipt, &canonical, state),
+        )
+        .await
+        .map_err(|_| RepairError::Unavailable)??;
         sqlx::query("UPDATE multimedia_output_receipts SET uri=$2,content=NULL,delivery_lease_until=NULL WHERE id=$1")
-            .bind(receipt).bind(uri).execute(&mut **tx).await?;
+            .bind(receipt).bind(canonical).execute(&mut **tx).await?;
     } else {
         sqlx::query("UPDATE multimedia_output_receipts SET delivery_started=false,delivery_lease_until=NULL WHERE id=$1")
             .bind(receipt).execute(&mut **tx).await?;
@@ -853,21 +950,29 @@ pub(crate) async fn resolve_delivery(
         "INSERT INTO multimedia_delivery_resolutions(id,receipt_id,actor_user_id,attempt_number,decision,evidence,uri)
          VALUES($1,$2,$3,$4,$5,$6,$7)",
     ).bind(Uuid::new_v4()).bind(receipt).bind(actor).bind(attempt).bind(decision).bind(evidence).bind(uri).execute(&mut **tx).await?;
+    sqlx::query("UPDATE multimedia_generations SET updated_at=clock_timestamp() WHERE id=$1")
+        .bind(run)
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+mod attachment;
 
 async fn verify_attachment(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,
     receipt: Uuid,
     uri: &str,
-    encryption: Option<&crate::core::params::crypto::Encryption>,
+    state: &crate::core::http::AppState,
 ) -> Result<(), RepairError> {
     use tokio::sync::Semaphore;
     static READS: Semaphore = Semaphore::const_new(2);
     let _slot = READS.try_acquire().map_err(|_| RepairError::Unavailable)?;
-    let (size, digest, media): (i32, Vec<u8>, String) = sqlx::query_as(
-        "SELECT octet_length(content), sha256(content), media_type FROM multimedia_output_receipts
+    let encryption = state.encryption.as_deref();
+    let (size, digest): (i32, Vec<u8>) = sqlx::query_as(
+        "SELECT octet_length(content), sha256(content) FROM multimedia_output_receipts
         WHERE id=$1 AND octet_length(content) BETWEEN 1 AND $2",
     )
     .bind(receipt)
@@ -876,10 +981,19 @@ async fn verify_attachment(
     .await?
     .ok_or(RepairError::Conflict)?;
     let digest: [u8; 32] = digest.try_into().map_err(|_| RepairError::Conflict)?;
-    if uri.starts_with("console://") {
-        use crate::app::file_share::console_proof;
-        return match console_proof::prove_in(tx, encryption, agent, uri, size as u64, digest).await
-        {
+    let scheme = uri.split_once("://").ok_or(RepairError::Conflict)?.0;
+    if !matches!(scheme, "file" | "document" | "data" | "chat" | "galaris") {
+        use crate::app::file_share::{console_proof, prove_connected_in};
+        let proof = if scheme == "console" {
+            console_proof::prove_in(tx, encryption, agent, uri, size as u64, digest).await
+        } else {
+            #[cfg(target_os = "linux")]
+            if attachment::journal(tx, state, agent, uri, size, digest).await? {
+                return Ok(());
+            }
+            prove_connected_in(tx, encryption, agent, uri, size as u64, digest).await
+        };
+        return match proof {
             Ok(true) => Ok(()),
             Ok(false) => Err(RepairError::Conflict),
             Err(console_proof::Error::Database(error)) => Err(RepairError::Database(error)),
@@ -888,15 +1002,7 @@ async fn verify_attachment(
     }
     #[cfg(target_os = "linux")]
     {
-        use crate::{app::file_share::managed, core::storage::configured_file_root};
-        let file = managed::file_id(uri).ok_or(RepairError::Conflict)?;
-        let root = configured_file_root().ok_or(RepairError::Unavailable)?;
-        match managed::prove_owned(tx, &root, agent, file, size as usize, digest, &media).await {
-            Ok(true) => Ok(()),
-            Ok(false) | Err(managed::ManagedError::Invalid) => Err(RepairError::Conflict),
-            Err(managed::ManagedError::Database(error)) => Err(RepairError::Database(error)),
-            Err(_) => Err(RepairError::Unavailable),
-        }
+        attachment::verify(tx, agent, uri, size, digest).await
     }
     #[cfg(not(target_os = "linux"))]
     Err(RepairError::Unavailable)

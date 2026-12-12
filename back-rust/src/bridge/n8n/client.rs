@@ -16,11 +16,25 @@ const API_KEY: HeaderName = HeaderName::from_static("x-n8n-api-key");
 pub(crate) struct Error {
     pub(crate) code: &'static str,
     pub(crate) retryable: bool,
+    /// Once the webhook was attempted, a failed response does not prove
+    /// that the workflow did not run.
+    pub(crate) webhook_attempted: bool,
 }
 
 impl Error {
     pub(super) const fn new(code: &'static str, retryable: bool) -> Self {
-        Self { code, retryable }
+        Self {
+            code,
+            retryable,
+            webhook_attempted: false,
+        }
+    }
+
+    pub(super) fn after_webhook(self) -> Self {
+        Self {
+            webhook_attempted: true,
+            ..self
+        }
     }
 
     fn transport(error: reqwest::Error) -> Self {
@@ -286,11 +300,15 @@ impl N8nClient {
         self.list_all("executions", &query).await
     }
 
-    pub(super) async fn get_execution(&self, id: &str) -> Result<Object, Error> {
+    pub(super) async fn get_execution(
+        &self,
+        id: &str,
+        include_data: bool,
+    ) -> Result<Object, Error> {
         self.api(
             Method::GET,
             &["executions", id],
-            &[("includeData", "true")],
+            &[("includeData", if include_data { "true" } else { "false" })],
             None,
         )
         .await

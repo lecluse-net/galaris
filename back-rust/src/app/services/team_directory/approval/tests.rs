@@ -77,7 +77,8 @@ async fn postgres_team_list_approval_reuses_the_exact_receipt_and_fences_cancell
             submission_id: Uuid::new_v4(),
             room_id: Uuid::new_v4(),
             requester_user_id: owner,
-        },
+        }
+        .into(),
         scope: PolicyScope {
             service_id,
             connection_id,
@@ -148,6 +149,7 @@ async fn postgres_team_list_approval_reuses_the_exact_receipt_and_fences_cancell
         session_family: Some(family.clone()),
         auth_version: 0,
         api_token_label: None,
+        api_token_hash: None,
     };
     assert_eq!(
         answer_once(&mut db, &encryption, &proposal, request.id, &actor, true).await,
@@ -235,7 +237,10 @@ async fn postgres_team_list_approval_reuses_the_exact_receipt_and_fences_cancell
         Err(InferenceError::Forbidden)
     ));
     let mut other_room = proposal.clone();
-    other_room.context.room_id = Uuid::new_v4();
+    let ApprovalContext::Deep(ref mut deep) = other_room.context else {
+        panic!()
+    };
+    deep.room_id = Uuid::new_v4();
     assert!(matches!(
         complete(&mut db, &encryption, &other_room, request.id).await,
         Err(InferenceError::Forbidden)

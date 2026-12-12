@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use super::manifest::{Manifest, digest, strip};
 
 pub(super) mod cache;
+pub(super) mod mirror;
 
 const SIGNATURE_BYTES: usize = 64;
 const MAX_INDEX_BYTES: usize = 1024 * 1024;
@@ -21,6 +22,8 @@ pub(super) struct CatalogueRelease {
     pub(super) manifest: Manifest,
     pub(super) digest: String,
     pub(super) signer: String,
+    #[serde(skip)]
+    pub(super) unsupported_presets: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -109,6 +112,8 @@ impl VerifiedIndex {
                     && previous.0.revoked.iter().all(|value| self.is_revoked(value))
             })
     }
+
+    pub(super) fn revocations(&self) -> &[String] { &self.0.revoked }
 
     pub(super) fn is_revoked(&self, digest: &str) -> bool {
         self.0.revoked.iter().any(|value| value == digest)

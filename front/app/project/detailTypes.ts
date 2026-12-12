@@ -1,0 +1,61 @@
+import type { SharingState } from '@/app/share'
+import type { ProjectTask, TaskStatus } from './service'
+
+export const relationTypes = [
+  'RELATED', 'DUPLICATES', 'DUPLICATED_BY', 'BLOCKS', 'BLOCKED_BY',
+  'PRECEDES', 'FOLLOWS', 'COPIED_TO', 'COPIED_FROM',
+] as const
+export type RelationType = typeof relationTypes[number]
+
+export interface Relation {
+  target_id: number
+  title: string
+  status: TaskStatus
+  start_date: string | null
+  due_date: string | null
+  relation_type: RelationType
+}
+
+interface Entry {
+  id: string
+  author_user_id: number | null
+  author_agent_id: number | null
+  created_at: string
+}
+
+export interface DetailFields {
+  description: string
+  can_comment: boolean
+  can_transfer: boolean
+  ancestors: { id: number; title: string }[]
+  sharing: SharingState | null
+  comments: (Entry & { content: string })[]
+  attachments: { id: string; resource_uri: string; comment_id: string | null }[]
+  time_entries: (Entry & { spent_on: string; duration_minutes: number; comment: string | null })[]
+  minutes: number
+  total_minutes: number
+  events: {
+    id: string
+    actor_user_id: number | null
+    actor_agent_id: number | null
+    cause_event_id: string | null
+    event_type: string
+    changes: Record<string, unknown>
+    snapshot: Pick<ProjectTask, 'title' | 'priority' | 'status' | 'progress' | 'tracker_id' | 'category_id'
+      | 'owner_user_id' | 'owner_agent_id' | 'start_date' | 'due_date' | 'archived_at' | 'completed_at' | 'closed_at'> | null
+    version: number | null
+    occurred_at: string
+  }[]
+  topics: { id: string; title: string }[]
+  report: {
+    works: { id: string; label: string; status: string }[]
+    duration_seconds: number | null
+    inference_cost: number | null
+    estimated: boolean
+    missing_evidence: boolean
+  }
+}
+
+export type TaskAction = 'create' | 'edit' | 'transition' | 'share'
+  | 'comment' | 'attach' | 'time' | 'link' | 'unlink' | 'topic' | 'untopic'
+export type TaskMutation = (action: TaskAction, changes: Record<string, unknown>) => Promise<boolean>

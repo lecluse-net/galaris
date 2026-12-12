@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use axum::http::StatusCode;
 use chrono::Duration;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -10,7 +11,16 @@ use super::super::{
     push_delivery::tests::{Fixture, test_pool},
 };
 use super::*;
-use crate::core::params::crypto::Encryption;
+use crate::app::messenger::native_history::questions::enabled_channels;
+use crate::core::params::{self, crypto::Encryption};
+
+#[test]
+fn inbox_channel_filter_ignores_retired_bridges_and_keeps_tool_availability() {
+    let active = enabled_channels(Some(r#"["nextcloud_talk","retired",false]"#));
+    assert!(active.iter().any(|kind| kind == "nextcloud_talk"));
+    assert!(active.iter().any(|kind| kind == "mail"));
+    assert!(!active.iter().any(|kind| kind == "internal" || kind == "retired"));
+}
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
@@ -109,6 +119,45 @@ async fn postgres_chat_inbox_http_counts_durable_unread_and_only_authorized_acti
         summary().await,
         json!({"unread_count":1,"pending_question_count":1,"pending_question_next_expiry":null})
     );
+    // Losing the channel hides the question, but its delivered message is unread.
+    sqlx::query(
+        "UPDATE public.connections SET active=false
+         WHERE id=(SELECT connection_id FROM public.messenger_rooms WHERE id=$1)",
+    )
+    .bind(fixture.room)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        summary().await,
+        json!({"unread_count":1,"pending_question_count":0,"pending_question_next_expiry":null})
+    );
+    sqlx::query(
+        "UPDATE public.connections SET active=true
+         WHERE id=(SELECT connection_id FROM public.messenger_rooms WHERE id=$1)",
+    )
+    .bind(fixture.room)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE public.messenger_room_users m SET read_through_position=prompt.journal_position
+         FROM public.messenger_messages prompt JOIN public.messenger_users i ON i.galaris_user_id=$2
+         WHERE prompt.id=$1 AND m.room_id=prompt.messenger_room_id AND m.user_id=i.id",
+    )
+    .bind(message)
+    .bind(fixture.viewer)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        summary().await,
+        json!({"unread_count":0,"pending_question_count":1,"pending_question_next_expiry":null})
+    );
+    let mut producer = pool.begin().await.unwrap();
+    fixture.append(&mut producer, fixture.sender, true).await;
+    producer.commit().await.unwrap();
+    assert_eq!(summary().await["unread_count"], 1);
     sqlx::query(
         "UPDATE public.messenger_room_users m SET archived=true FROM public.messenger_users i
          WHERE m.user_id=i.id AND i.galaris_user_id=$2 AND m.room_id=$1",

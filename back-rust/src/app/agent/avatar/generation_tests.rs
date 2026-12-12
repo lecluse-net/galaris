@@ -196,10 +196,10 @@ async fn postgres_public_portrait_generation_admits_journals_and_guards_publicat
         tokio::spawn(async move { axum::serve(provider_socket, provider_router).await });
     let web = TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", web.local_addr()?);
-    let encryption = crate::core::params::crypto::Encryption::from_master_key(
-        Some("synthetic avatar isolated test passphrase"),
-        false,
-    )?;
+    let master = std::env::var("ENCRYPTION_MASTER_KEY")
+        .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
+    let encryption =
+        crate::core::params::crypto::Encryption::from_master_key(Some(&master), false)?;
     let app = routes()
         .merge(management_read::routes())
         .merge(crate::core::user::routes())

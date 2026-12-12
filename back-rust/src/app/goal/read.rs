@@ -8,7 +8,27 @@ pub(super) async fn detail(
     user: i32,
     global: bool,
 ) -> Result<Option<Value>, sqlx::Error> {
-    sqlx::query_scalar(
+    let mut rows = details(db, &[goal], user, global, false).await?;
+    Ok(rows.pop())
+}
+
+pub(super) async fn projected_detail(
+    db: &mut PgConnection,
+    goal: Uuid,
+    user: i32,
+    global: bool,
+) -> Result<Option<Value>, sqlx::Error> {
+    Ok(details(db, &[goal], user, global, true).await?.pop())
+}
+
+pub(super) async fn details(
+    db: &mut PgConnection,
+    goals: &[Uuid],
+    user: i32,
+    global: bool,
+    projected: bool,
+) -> Result<Vec<Value>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, super::windows::Projection>(
         "SELECT jsonb_build_object(
             'id',g.id,'revision',g.revision,'title',g.title,'description',g.description,
             'tracking_document_id',g.tracking_document_id,'tracking_content',d.content,
@@ -20,7 +40,9 @@ pub(super) async fn detail(
             'referrer',CASE WHEN g.referrer_type IS NOT NULL THEN jsonb_build_object(
                 'type',g.referrer_type,'agent_id',g.referrer_agent_id,'agent_code',ref.code,
                 'connection_id',g.referrer_connection_id,'user_id',g.referrer_user_id,
-                'display_name',coalesce(g.referrer_display_name,''),'platform',g.referrer_platform
+                'display_name',CASE WHEN ref.id IS NOT NULL THEN trim(concat_ws(' ',ref.first_name,ref.last_name))
+                    ELSE coalesce(nullif(g.referrer_display_name,''),g.referrer_user_id,'Agent #'||g.referrer_agent_id::text) END,
+                'platform',g.referrer_platform
             ) END,
             'parent_goal_id',g.parent_goal_id,'parent_title',parent.title,'children_count',children.total,
             'cycle_delay_seconds',g.cycle_delay_seconds,'recurrence',g.recurrence,
@@ -36,7 +58,8 @@ pub(super) async fn detail(
             'current_process_run_reference', CASE WHEN last.verdict IS NULL THEN last.process_run_reference END,
             'last_work_finished_at', metrics.finished,'last_cycle_finished_at',metrics.cycle_finished,
             'last_verdict',last.verdict
-        )
+        ) AS node,g.schedule,g.schedule_enabled,g.next_cycle_at,
+            g.manual_run_requested_at,g.is_weekly_retrospective
         FROM public.goals g
         JOIN public.agents a ON a.id=g.agent_id AND a.deleted_at IS NULL
         JOIN public.documents d ON d.id=g.tracking_document_id AND d.owner_agent_id=g.agent_id
@@ -63,12 +86,153 @@ pub(super) async fn detail(
             SELECT c.verdict,c.work_id,c.process_run_reference FROM public.goal_cycles c
             WHERE c.goal_id=g.id ORDER BY c.sequence DESC LIMIT 1
         ) last ON true
-        WHERE g.id=$1 AND g.deleted_at IS NULL
-          AND ($3 OR (a.user_id=$2 AND (g.referrer_agent_id IS NULL OR ref.user_id=$2)))",
+        WHERE g.id=ANY($1) AND g.deleted_at IS NULL
+          AND ($3 OR (a.user_id=$2 AND (g.referrer_agent_id IS NULL OR ref.user_id=$2))) ORDER BY array_position($1,g.id)",
     )
-    .bind(goal)
+    .bind(goals)
     .bind(user)
     .bind(global)
-    .fetch_optional(db)
-    .await
+    .fetch_all(&mut *db)
+    .await?;
+    if !projected {
+        return Ok(rows.into_iter().map(|row| row.node).collect());
+    }
+    let config = super::windows::settings(db).await?;
+    Ok(project(rows, &config))
+}
+
+/// Resolve the live recipient scope independently of the notification payload.
+pub(super) async fn deleted_event(
+    db: &mut PgConnection,
+    id: Uuid,
+    user: i32,
+    global: bool,
+) -> Result<Option<Value>, sqlx::Error> {
+    sqlx::query_scalar("SELECT jsonb_build_object('id',g.id,'agent_id',g.agent_id,'referrer_agent_id',g.referrer_agent_id)
+        FROM public.goals g JOIN public.agents a ON a.id=g.agent_id AND a.deleted_at IS NULL
+        WHERE g.id=$1 AND g.deleted_at IS NOT NULL AND ($3 OR (a.user_id=$2 AND (
+               g.referrer_agent_id IS NULL OR EXISTS (SELECT 1 FROM public.agents r
+                 WHERE r.id=g.referrer_agent_id AND r.user_id=$2 AND r.deleted_at IS NULL))))")
+        .bind(id).bind(user).bind(global).fetch_optional(db).await
+}
+
+pub(super) async fn tree(
+    db: &mut PgConnection,
+    user: i32,
+    global: bool,
+    config: &super::windows::Runtime,
+) -> Result<Value, sqlx::Error> {
+    let rows = sqlx::query_as::<_, super::windows::Projection>(
+        "SELECT jsonb_build_object(
+            'id',g.id,'title',g.title,'parent_goal_id',g.parent_goal_id,'status',g.status,
+            'agent_id',g.agent_id,'agent_code',coalesce(a.code,''),
+            'agent_name',CASE WHEN a.id IS NULL THEN 'Agent #'||g.agent_id::text
+                              ELSE trim(concat_ws(' ',a.first_name,a.last_name)) END,
+            'children_count',(SELECT count(*) FROM public.goals child
+                              WHERE child.parent_goal_id=g.id AND child.deleted_at IS NULL),
+            'cycle_delay_seconds',g.cycle_delay_seconds
+         ) AS node,g.schedule,g.schedule_enabled,g.next_cycle_at,
+            g.manual_run_requested_at,g.is_weekly_retrospective
+         FROM public.goals g
+         LEFT JOIN public.agents a ON a.id=g.agent_id AND a.deleted_at IS NULL
+         WHERE g.deleted_at IS NULL AND ($2 OR a.user_id=$1)
+         ORDER BY g.title,g.id",
+    )
+    .bind(user)
+    .bind(global)
+    .fetch_all(db)
+    .await?;
+    let items = project(rows, config);
+    Ok(serde_json::json!({"total":items.len(),"items":items}))
+}
+
+fn project(rows: Vec<super::windows::Projection>, config: &super::windows::Runtime) -> Vec<Value> {
+    let now = chrono::Utc::now();
+    let zone = super::retrospective::timezone();
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let next = config.projection(&row, now, zone);
+        let mut node = row.node;
+        if node.get("manual_run_requested_at").is_some() {
+            node["manual_run_requested_at"] = serde_json::json!(row.manual_run_requested_at);
+        }
+        node["next_cycle_at"] = serde_json::json!(next);
+        items.push(node);
+    }
+    items
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct Filters {
+    skip: Option<i64>,
+    limit: Option<i64>,
+    agent_id: Option<i32>,
+    status: Option<String>,
+    q: Option<String>,
+    category_id: Option<i32>,
+    #[serde(default)]
+    uncategorized: bool,
+    is_weekly_retrospective: Option<bool>,
+    sort_by: Option<String>,
+    #[serde(default)]
+    descending: bool,
+}
+
+pub(super) async fn page(
+    db: &mut PgConnection,
+    user: i32,
+    global: bool,
+    query: Filters,
+) -> Result<Value, crate::core::http::ApiError> {
+    let skip = query.skip.unwrap_or(0);
+    let limit = query.limit.unwrap_or(50);
+    if skip < 0
+        || !(1..=500).contains(&limit)
+        || query.category_id.is_some_and(|v| v < 1)
+        || !matches!(query.sort_by.as_deref(), None | Some("agent" | "title"))
+        || !matches!(
+            query.status.as_deref(),
+            None | Some("ACTIVE" | "PAUSED" | "COMPLETED" | "ERROR")
+        )
+        || query.q.as_deref().is_some_and(|v| v.contains('\0'))
+    {
+        return Err(crate::core::http::ApiError::new(
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "Invalid Goal filters",
+        ));
+    }
+    let terms = query
+        .q
+        .as_deref()
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(|term| format!("%{term}%"))
+        .collect::<Vec<_>>();
+    let (ids, categories, mut result): (Vec<Uuid>, Value, Value) =
+        sqlx::query_as(include_str!("page.sql"))
+            .bind(user)
+            .bind(global)
+            .bind(query.sort_by.as_deref() == Some("agent"))
+            .bind(query.descending)
+            .bind(query.agent_id)
+            .bind(query.status)
+            .bind(query.is_weekly_retrospective)
+            .bind(query.category_id)
+            .bind(query.uncategorized)
+            .bind(terms)
+            .bind(skip)
+            .bind(limit)
+            .fetch_one(&mut *db)
+            .await?;
+    let mut items = details(db, &ids, user, global, true).await?;
+    for item in &mut items {
+        if let Some(fields) = item.as_object_mut() {
+            fields.remove("manual_run_requested_at");
+            let id = fields["id"].as_str().unwrap_or_default();
+            let category = categories[id].clone();
+            fields.insert("effective_category_id".into(), category);
+        }
+    }
+    result["items"] = Value::Array(items);
+    Ok(result)
 }

@@ -86,7 +86,8 @@ import RoomCreateDialog from './RoomCreateDialog.vue'
 import InternalAgentAvatar from './InternalAgentAvatar.vue'
 import type { ChatEditorContext, MessengerAgent, MessengerMessage, MessengerRoom, ReasoningEffort } from '../types'
 
-const { documentId = null, beforeSend, captureDocumentFocus, captureProcessContext, visible = true, inDialog = false } = defineProps<{
+const { projectTaskId, documentId = null, beforeSend, captureDocumentFocus, captureProcessContext, visible = true, inDialog = false } = defineProps<{
+  projectTaskId?: number
   documentId?: string | null
   beforeSend?: () => Promise<boolean>
   captureDocumentFocus?: () => DocumentFocus | null
@@ -321,7 +322,8 @@ async function send(text: string, files: File[] | undefined, effort: ReasoningEf
     if (disposed) return
     const id = documentId === preparedDocumentId ? preparedDocumentId : null
     const editor: ChatEditorContext | null = id ? { document_editor: true }
-      : preparedProcessContext ? { process_editor_context: preparedProcessContext } : null
+      : preparedProcessContext ? { process_editor_context: preparedProcessContext }
+      : projectTaskId ? { project_task_id: projectTaskId } : null
     accepted = await store.send(text, files, replyingTo.value?.id ?? null, null, effort ?? null, workRequested,
       id, locale.value, id ? preparedDocumentFocus : null, null, resourceUris, draft, editor, 'composer', expectedDeep)
     if (accepted && store.selectedRoom?.id === roomId) {
@@ -333,6 +335,8 @@ async function send(text: string, files: File[] | undefined, effort: ReasoningEf
   } catch (failure) {
     if (deep.applyModeConflict(roomId, failure)) {
       if (!disposed && visible && store.selectedRoom?.id === roomId) $q.notify({ type: 'warning', message: t('chat.deep.modeChanged') })
+    } else if (projectTaskId && isAxiosError(failure) && failure.response?.status === 403) {
+      if (!disposed) error.value = t('project.detail.chatDenied')
     } else reportError()
   }
   finally { acknowledge(accepted) }

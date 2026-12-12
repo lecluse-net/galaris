@@ -1,4 +1,4 @@
-//! Human writes for the existing Agent avatar resource.
+//! Agent avatars and their live directory visibility.
 
 use std::io::Cursor;
 
@@ -16,19 +16,33 @@ use crate::core::{
     user::Actor,
 };
 
-mod generation;
+pub(crate) mod generation;
 
 const EDIT: &[&str] = &["AGENT_EDIT"];
 const GLOBAL: &[&str] = &["AGENT_MANAGE_ALL"];
-const MAX_BYTES: usize = 15 * 1024 * 1024;
+pub(super) const MAX_BYTES: usize = 15 * 1024 * 1024;
 const MAX_SIDE: u32 = 8192;
 const MAX_PIXELS: u64 = 16_000_000;
 const STORED_SIDE: u32 = 500;
+
+/// Directory profiles are readable by any live agent. Return only whether
+/// the current photo still attests the digest, never the image bytes.
+pub(crate) fn media_source_sql() -> &'static str {
+    r#"SELECT FROM public.agents profile
+       WHERE profile.id = CASE
+           WHEN source.uri COLLATE "C" ~ '^galaris://agent/[0-9]+/avatar$'
+            AND pg_input_is_valid(split_part(source.uri, '/', 4), 'integer')
+           THEN split_part(source.uri, '/', 4)::integer END
+         AND profile.id > 0 AND profile.deleted_at IS NULL
+         AND encode(sha256(profile.avatar), 'hex') = source.digest
+         AND EXISTS (SELECT FROM public.agents actor WHERE actor.id=$1 AND actor.deleted_at IS NULL)"#
+}
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/agents/{id}/avatar", post(upload).delete(remove))
         .layer(DefaultBodyLimit::max(MAX_BYTES + 16 * 1024))
+        .merge(generation::availability())
         .merge(generation::routes())
 }
 
@@ -133,10 +147,7 @@ async fn write(
     avatar: Option<Vec<u8>>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = state.pool.begin().await?;
-    if actor.web_session {
-        actor.lock_web_session(&mut tx, &headers).await?;
-    }
-    super::creation::require_locked(&mut tx, &actor, &headers, EDIT).await?;
+    actor.lock_grant(&mut tx, &headers, EDIT).await?;
     let global = authorize::lock_any(&mut tx, actor.user.id, actor.role_id, GLOBAL).await?;
     let manager: Option<i32> = sqlx::query_scalar(
         "SELECT user_id FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE",
@@ -152,7 +163,7 @@ async fn write(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn replace_avatar_in(
+pub(super) async fn replace_avatar_in(
     tx: &mut sqlx::PgConnection,
     id: i32,
     actor: i32,

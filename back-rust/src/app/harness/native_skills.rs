@@ -3,7 +3,7 @@
 use sqlx::{Postgres, Transaction};
 
 use crate::app::{
-    agent::contracts::{InferenceError, InferenceOrigin, InferenceRequest},
+    harness::contracts::{InferenceError, InferenceOrigin, InferenceRequest},
     services::native_capabilities::{DocumentationTool, documentation_access},
     skill::runtime::EagerCatalogue,
 };

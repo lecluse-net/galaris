@@ -41,6 +41,7 @@ _EVENT_PRIVILEGES: dict[str, tuple[str, ...]] = {
         Privileges.MEMORY_ADMIN,
     ),
     "process_run": (Privileges.PROCESS_READ, Privileges.PROCESS_ADMIN),
+    "project": (Privileges.PROJECT_ACCESS, Privileges.PROJECT_EDIT),
     "work": (Privileges.WORK_ACCESS, Privileges.WORK_EDIT),
     "voice_conversation": (Privileges.VOICE_HISTORY_ACCESS, Privileges.VOICE_HISTORY_CONTROL),
 }

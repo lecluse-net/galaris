@@ -5,7 +5,7 @@ use rig_reqwest::ReqwestClient;
 use serde::Serialize;
 use url::Url;
 
-use crate::app::agent::decision::{
+use crate::app::harness::decision::{
     DecisionQuestions, DecisionRequest, DecisionUsage, DecisionValidationError,
     ProviderDecisionResponse,
 };

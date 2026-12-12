@@ -11,9 +11,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from loguru import logger
 from pydantic import ValidationError
+from sqlalchemy import select
 
 from core import websocket
-from core.params import Params, params_service
+from core.database import get_db
+from core.params import Param, Params, params_service
 
 from .models import Goal
 from .schemas import (
@@ -250,7 +252,9 @@ def _decode(raw: str | None) -> GoalSettingsConfig:
 
 
 async def get_config() -> GoalSettingsConfig:
-    raw = await params_service.get_or_default(Params.GOAL_RUNTIME_SETTINGS)
+    # The Rust HTTP writer and the scheduler live in separate processes.
+    # A missed PostgreSQL notification must never let a paused Goal start.
+    raw = await get_db().scalar(select(Param.value).where(Param.name == Params.GOAL_RUNTIME_SETTINGS))
     return _decode(raw)
 
 
@@ -298,14 +302,7 @@ async def _update_settings(data: GoalSettingsUpdate) -> GoalSettingsRead:
         )
 
     result = evaluate_settings(config)
-    await websocket.emit(
-        "goal_settings",
-        "update",
-        result.model_dump(mode="json"),
-        None,
-    )
-    from .schemas import GoalRuntimeRead
-    await websocket.emit("goal_runtime", "update", GoalRuntimeRead.model_validate(result.model_dump()).model_dump(mode="json"), None)
+    await emit_settings(result)
     logger.info(
         "Goal runtime settings updated: goals_paused={}, self_learning_paused={}, schedule_enabled={}, windows={}",
         config.goals_paused,
@@ -314,3 +311,14 @@ async def _update_settings(data: GoalSettingsUpdate) -> GoalSettingsRead:
         len(config.schedule),
     )
     return result
+
+
+async def emit_settings(result: GoalSettingsRead) -> None:
+    await websocket.emit(
+        "goal_settings",
+        "update",
+        result.model_dump(mode="json"),
+        None,
+    )
+    from .schemas import GoalRuntimeRead
+    await websocket.emit("goal_runtime", "update", GoalRuntimeRead.model_validate(result.model_dump()).model_dump(mode="json"), None)

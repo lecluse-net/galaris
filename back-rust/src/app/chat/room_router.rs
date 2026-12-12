@@ -9,7 +9,7 @@ use axum::{
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::message_router::lock_chat_grant;
+use super::{message_router::lock_chat_grant, preference_router::boolean};
 use crate::{
     app::{
         agent::dialogue::lock_human_dialogue_for_role,
@@ -42,11 +42,11 @@ struct RoomCreate {
     topic_id: Option<Uuid>,
     document_id: Option<Uuid>,
     #[serde(default = "show_last_message")]
-    show_last_message: bool,
+    show_last_message: serde_json::Value,
 }
 
-fn show_last_message() -> bool {
-    true
+fn show_last_message() -> serde_json::Value {
+    serde_json::Value::Bool(true)
 }
 
 async fn create(
@@ -57,6 +57,7 @@ async fn create(
 ) -> Result<(StatusCode, Json<Room>), ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, &[MANAGE]).await?;
     let Json(body) = body.map_err(|_| invalid(&headers))?;
+    let show_last_message = boolean(body.show_last_message, "show_last_message")?;
     let label = body.label.as_deref().map(str::trim);
     if body.agent_id <= 0
         || label.is_some_and(|label| {
@@ -88,18 +89,16 @@ async fn create(
     if !lock_human_dialogue_for_role(&mut db, body.agent_id, actor.user.id, actor.role_id).await? {
         return Err(not_found(&headers));
     }
-    if body.document_id.is_some() {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            localized(
-                &headers,
-                [
-                    "This server cannot authorize a document conversation.",
-                    "Ce serveur ne peut pas autoriser une conversation associée à un document.",
-                    "此服务器无法授权与文档关联的会话。",
-                ],
-            ),
-        ));
+    if let Some(document) = body.document_id {
+        if !crate::app::document::chat_readers(&mut db, &actor, document)
+            .await?
+            .contains(&body.agent_id)
+        {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "The conversation agent cannot read this document.",
+            ));
+        }
     }
     if let Some(topic_id) = body.topic_id {
         if lock_chat_grant(&mut db, &actor, EDIT_TOPIC)
@@ -125,7 +124,7 @@ async fn create(
             actor.user.id,
             label,
             body.topic_id,
-            body.show_last_message,
+            show_last_message,
         )
         .await?
         .ok_or_else(|| not_found(&headers))?;

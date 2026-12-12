@@ -1,7 +1,10 @@
+pub(crate) mod affine;
+mod file_locator;
 pub(crate) mod anthropic;
 pub(crate) mod azure_speech;
 pub(crate) mod byteplus;
 pub(crate) mod calendar;
+pub(crate) mod claude_agent;
 pub(crate) mod cerebras;
 pub(crate) mod code_server;
 pub(crate) mod cohere;
@@ -17,6 +20,7 @@ pub(crate) mod matrix;
 pub(crate) mod mistral;
 pub(crate) mod models_dev;
 pub(crate) mod n8n;
+pub(crate) mod openai_messages;
 pub(crate) mod nextcloud;
 pub(crate) mod nvidia;
 pub(crate) mod ollama;

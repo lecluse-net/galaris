@@ -381,6 +381,27 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '//project/': RouteRecordInfo<
+      '//project/',
+      '/project',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '//project/[id]': RouteRecordInfo<
+      '//project/[id]',
+      '/project/:id',
+      { id: ParamValue<true> },
+      { id: ParamValue<false> },
+      | never
+    >,
+    '//project/settings': RouteRecordInfo<
+      '//project/settings',
+      '/project/settings',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '//services/legacy': RouteRecordInfo<
       '//services/legacy',
       '/tools',
@@ -859,6 +880,30 @@ declare module 'vue-router/auto-routes' {
     'app/process/pages/new-internal.vue': {
       routes:
         | '//process/new-internal'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'app/project/pages/index.vue': {
+      routes:
+        | '//project/'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'app/project/pages/[id].vue': {
+      routes:
+        | '//project/[id]'
+      views:
+        | never
+      pathParamNames:
+        | 'id'
+    }
+    'app/project/pages/settings.vue': {
+      routes:
+        | '//project/settings'
       views:
         | never
       pathParamNames:

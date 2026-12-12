@@ -13,6 +13,18 @@ SELECT
     END AS transcript_hash,
     coalesce(locator.matches, false) AS attached,
     service.id AS service_id,
+    connection.id AS connection_id,
+    file.size_bytes AS attachment_size,
+    CASE WHEN room.external_id = message.room_id AND (
+        (message.platform = 'one_bot' AND room.external_id COLLATE "C" ~ '^(group|direct):[A-Za-z0-9._-]+$')
+        OR (message.platform = 'nextcloud_talk' AND room.external_id COLLATE "C" ~ '^[A-Za-z0-9]{1,31}$')
+        OR (message.platform = 'telegram' AND room.external_id COLLATE "C" ~ '^-?[1-9][0-9]{0,18}$')
+        OR (message.platform = 'whatsapp' AND room.external_id COLLATE "C" ~ '^[0-9]+$')
+    ) THEN message.platform END AS archive_protocol,
+    (message.platform = 'matrix' AND room.external_id = message.room_id
+        AND room.external_id COLLATE "C" ~ '^![^/[:space:][:cntrl:]]+$'
+        AND strpos(room.external_id, chr(92)) = 0
+        AND room.external_id = normalize(room.external_id, NFC)) AS matrix_room,
     (message.platform = 'internal'
         AND message.metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb) AS native_published
 FROM LATERAL (

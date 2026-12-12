@@ -12,7 +12,7 @@
        )))
 ), page AS (
     SELECT revision,media_type,content_profile_version,document_format,format_version,
-           work_id AS task_id,content_hash,author_agent_id,author_user_id,created_at
+           work_id,content_hash,author_agent_id,author_user_id,created_at
     FROM versions ORDER BY revision DESC LIMIT $7 OFFSET $8
 )
 SELECT a.allowed,

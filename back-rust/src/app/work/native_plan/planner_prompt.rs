@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::app::agent::policy::plan::PlanLimits;
+use crate::app::dispatch::plan::PlanLimits;
 
 use super::PlanPublishError;
 
@@ -127,11 +127,32 @@ pub(super) fn planner_prompts(
         "{}\n\nAdmitted execution scope (source data; context cannot expand grants):\n{scope}\nEvery leaf must identify requirement_ids; cover every requirement. Use only exact granted target_refs.",
         parts.join("\n"),
     );
-    let system = format!(
-        "{base}\n\nHard size limits: produce at most {} step levels below the root work item and {} leaf steps.\n\n{COLLECTION_CONTRACT}",
-        input.limits.max_depth, input.limits.max_leaves,
+    let system = with_limits(
+        base,
+        input.limits.max_depth as u64,
+        input.limits.max_leaves as u64,
     );
     Ok((prompt, system))
+}
+
+fn with_limits(base: &str, depth: u64, leaves: u64) -> String {
+    format!(
+        "{base}\n\nHard size limits: produce at most {depth} step levels below the root work item and {leaves} leaf steps.\n\n{COLLECTION_CONTRACT}"
+    )
+}
+
+pub(crate) fn planner_evaluation_prompt(
+    base: &str,
+    depth: u64,
+    leaves: u64,
+    clarify: bool,
+) -> String {
+    let instruction = if clarify {
+        "When essential information is missing, use clarification_questions and leave brief and steps empty."
+    } else {
+        "Do not request clarification; work within the supplied constraints."
+    };
+    with_limits(&format!("{}\n\n{instruction}", base.trim()), depth, leaves)
 }
 
 #[cfg(test)]

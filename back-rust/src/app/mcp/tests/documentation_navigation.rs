@@ -109,8 +109,8 @@ async fn postgres_mcp_documentation_navigation_checks_both_grants_and_refreshes_
     assert_eq!(root["entry_name"], "galaris");
     assert_eq!(root["capabilities"], json!(["info", "list"]));
     assert_eq!(
-        output(call("file_list", json!({"uri": ROOT})).await)["entries"],
-        json!([])
+        output(call("file_list", json!({"uri": ROOT})).await)["entries"][0]["uri"],
+        "galaris://agent/"
     );
     failed(
         call("file_info", json!({"uri": SOURCE})).await,
@@ -121,10 +121,23 @@ async fn postgres_mcp_documentation_navigation_checks_both_grants_and_refreshes_
         "documentation_catalog",
     );
 
+    let profile_uri = format!("galaris://agent/{agent}");
+    let info = output(call("file_info", json!({"uri":profile_uri})).await);
+    let read = output(call("file_read", json!({"uri":profile_uri})).await);
+    let body = read["content"].as_str().unwrap();
+    assert_eq!(info["size"], body.len());
+    assert_eq!(serde_json::from_str::<Value>(body)?["id"], agent);
+    policy(&pool, files, "file_read", "disabled").await?;
+    assert_eq!(
+        call("file_read", json!({"uri":profile_uri})).await["isError"],
+        true
+    );
+    policy(&pool, files, "file_read", "enabled").await?;
     policy(&pool, catalogue, "documentation_catalog", "enabled").await?;
     let discover = output(call("file_list", json!({"uri": ROOT})).await);
-    assert_eq!(discover["entries"].as_array().unwrap().len(), 1);
-    assert_eq!(discover["entries"][0]["uri"], DOCS);
+    assert_eq!(discover["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(discover["entries"][0]["uri"], "galaris://agent/");
+    assert_eq!(discover["entries"][1]["uri"], DOCS);
     assert_eq!(
         discover["entries"][0]["capabilities"],
         json!(["info", "list"])
@@ -229,8 +242,8 @@ async fn postgres_mcp_documentation_navigation_checks_both_grants_and_refreshes_
         "documentation_catalog",
     );
     assert_eq!(
-        output(call("file_list", json!({"uri": ROOT})).await)["entries"],
-        json!([])
+        output(call("file_list", json!({"uri": ROOT})).await)["entries"][0]["uri"],
+        "galaris://agent/"
     );
     server.abort();
     Ok(())

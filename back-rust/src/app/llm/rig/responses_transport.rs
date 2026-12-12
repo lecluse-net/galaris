@@ -17,6 +17,8 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 
 use super::PhysicalEvidence;
+mod functions;
+use functions::Function;
 
 const MAX_FRAME: usize = 2 * 1024 * 1024;
 const MAX_NATIVE_BYTES: usize = 32 * 1024 * 1024;
@@ -27,6 +29,7 @@ pub(super) struct ResponsesRelay {
     transport: ReqwestClient,
     sender: mpsc::Sender<Value>,
     evidence: Arc<PhysicalEvidence>,
+    validate_before_publication: bool,
 }
 
 impl ResponsesRelay {
@@ -34,11 +37,13 @@ impl ResponsesRelay {
         transport: ReqwestClient,
         sender: mpsc::Sender<Value>,
         evidence: Arc<PhysicalEvidence>,
+        validate_before_publication: bool,
     ) -> Self {
         Self {
             transport,
             sender,
             evidence,
+            validate_before_publication,
         }
     }
 }
@@ -48,11 +53,15 @@ impl Transport<Responses> for ResponsesRelay {
         let opened = Transport::<Responses>::send(&self.transport, payload, exchange);
         let sender = self.sender.clone();
         let evidence = self.evidence.clone();
+        let validate_before_publication = self.validate_before_publication;
         Opening::new(async move {
             let opened = opened.await?;
             Ok(opened.map_frames(move |mut frames| async_stream::try_stream! {
                 let mut fence = Fence::default();
                 let mut terminal = None;
+                let mut pending = Vec::new();
+                let mut pending_bytes = 0usize;
+                let mut inserted=0u64;
                 while let Some(frame) = frames.next().await {
                     let frame = frame?;
                     let bytes = frame.as_bytes();
@@ -66,11 +75,35 @@ impl Transport<Responses> for ResponsesRelay {
                     if terminal.is_some() {
                         Err(invalid("Data followed the terminal Responses event"))?;
                     }
-                    let event = serde_json::from_slice::<Value>(bytes)
+                    let mut event = serde_json::from_slice::<Value>(bytes)
                         .map_err(|_| invalid("Invalid JSON in the Responses stream"))?;
-                    match fence.classify(&event)? {
+                    let suffix=event["output_index"].as_u64().and_then(|index|fence.items.get(&index))
+                        .and_then(|item|item.function.as_ref()?.suffix(&event));
+                    let kind=fence.classify(&event,evidence.tools.get())?;
+                    if let Some(mut extra)=suffix{
+                        let before=event["sequence_number"].as_u64()
+                            .unwrap_or_else(||fence.last_sequence.unwrap_or_default().saturating_add(1));
+                        extra["sequence_number"]=adjusted(before,inserted)?;
+                        let len=extra.to_string().len();
+                        fence.charge(len)?;
+                        pending_bytes+=len;
+                        pending.push(extra);
+                        inserted+=1;
+                    }
+                    if inserted>0 && let Some(number)=event["sequence_number"].as_u64(){
+                        event["sequence_number"]=adjusted(number,inserted)?;
+                    }
+                    match kind {
                         FrameKind::Progress => {
-                            sender.send(event).await.map_err(|_| invalid("The Responses reader closed"))?;
+                            if fence.calls.is_empty() && !validate_before_publication{
+                                sender.send(event).await.map_err(|_| invalid("The Responses reader closed"))?;
+                            }else{
+                                pending_bytes+=bytes.len();
+                                if pending_bytes>MAX_FRAME {
+                                    Err(invalid("Responses functions exceeded their delivery budget"))?;
+                                }
+                                pending.push(event);
+                            }
                             yield frame;
                         }
                         FrameKind::Terminal => {
@@ -89,6 +122,9 @@ impl Transport<Responses> for ResponsesRelay {
                     }
                 }
                 if let Some((frame, event)) = terminal {
+                    if !pending.is_empty(){
+                        evidence.hold_until_validated(pending)?;
+                    }
                     evidence.record_native_responses_terminal(event);
                     yield frame;
                 } else {
@@ -105,6 +141,7 @@ struct Fence {
     last_sequence: Option<u64>,
     items: BTreeMap<u64, Item>,
     item_ids: HashSet<String>,
+    calls: HashSet<String>,
     bytes: usize,
     count: usize,
 }
@@ -114,6 +151,7 @@ struct Item {
     kind: String,
     done: bool,
     text: BTreeMap<u64, String>,
+    function: Option<Function>,
 }
 
 #[derive(Clone, Copy)]
@@ -134,7 +172,11 @@ impl Fence {
         Ok(())
     }
 
-    fn classify(&mut self, event: &Value) -> Result<FrameKind, ProviderError> {
+    fn classify(
+        &mut self,
+        event: &Value,
+        tools: Option<&super::ToolTurn>,
+    ) -> Result<FrameKind, ProviderError> {
         let kind = event["type"]
             .as_str()
             .ok_or_else(|| invalid("Responses event type is missing"))?;
@@ -192,12 +234,30 @@ impl Fence {
                 if document["id"].as_str() != Some(id) {
                     return Err(invalid("Responses terminal lost its identity"));
                 }
+                if !self.calls.is_empty()
+                    && (kind != "response.completed"
+                        || document["status"] != "completed"
+                        || self.items.iter().any(|(index, seen)| {
+                            seen.function.is_some()
+                                && (!seen.done
+                                    || usize::try_from(*index)
+                                        .ok()
+                                        .and_then(|i| document["output"].get(i))
+                                        .is_none())
+                        }))
+                {
+                    return Err(invalid("Responses terminal omitted a client function"));
+                }
                 for (offset, item) in document["output"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .enumerate()
                 {
+                    if item["type"] == "function_call" && !self.items.contains_key(&(offset as u64))
+                    {
+                        return Err(invalid("Undeclared Responses function item"));
+                    }
                     if let Some(seen) = self.items.get(&(offset as u64))
                         && (item["id"].as_str() != Some(seen.id.as_str())
                             || item["type"].as_str() != Some(seen.kind.as_str())
@@ -208,7 +268,17 @@ impl Fence {
                 }
                 return Ok(FrameKind::Terminal);
             }
-            "response.output_item.added" | "response.output_item.done" => self.item(kind, event)?,
+            "response.output_item.added" | "response.output_item.done" => {
+                self.item(kind, event, tools)?
+            }
+            "response.function_call_arguments.delta" | "response.function_call_arguments.done" => {
+                self.subject(event, "function_call")?;
+                self.items
+                    .get_mut(&event["output_index"].as_u64().unwrap())
+                    .and_then(|item| item.function.as_mut())
+                    .ok_or_else(|| invalid("Unexpected Responses function fragments"))?
+                    .fragment(event, kind.ends_with(".done"))?;
+            }
             "response.content_part.added" | "response.content_part.done" => {
                 if event["part"]["type"] != "output_text" {
                     return Err(invalid("Unexpected nontext Responses content"));
@@ -231,13 +301,18 @@ impl Fence {
         Ok(FrameKind::Progress)
     }
 
-    fn item(&mut self, kind: &str, event: &Value) -> Result<(), ProviderError> {
+    fn item(
+        &mut self,
+        kind: &str,
+        event: &Value,
+        tools: Option<&super::ToolTurn>,
+    ) -> Result<(), ProviderError> {
         let item = &event["item"];
         let id =
             bounded_id(&item["id"]).ok_or_else(|| invalid("Responses item identity is missing"))?;
         let item_kind = item["type"]
             .as_str()
-            .filter(|kind| matches!(*kind, "message" | "reasoning"))
+            .filter(|kind| matches!(*kind, "message" | "reasoning" | "function_call"))
             .ok_or_else(|| invalid("Unsupported item in the text Responses stream"))?;
         let index = event["output_index"]
             .as_u64()
@@ -253,6 +328,9 @@ impl Fence {
                     kind: item_kind.to_owned(),
                     done: false,
                     text: BTreeMap::new(),
+                    function: (item_kind == "function_call")
+                        .then(|| Function::new(item, tools, &mut self.calls))
+                        .transpose()?,
                 },
             );
         } else {
@@ -261,6 +339,9 @@ impl Fence {
                 .get_mut(&index)
                 .filter(|item| !item.done && item.id == id && item.kind == item_kind)
                 .ok_or_else(|| invalid("Responses item ended with a different identity"))?;
+            if let Some(function) = &mut seen.function {
+                function.finish_item(item)?;
+            }
             if !seen.matches_text(item) {
                 return Err(invalid("Responses item disagrees with its streamed text"));
             }
@@ -311,6 +392,9 @@ impl Fence {
 
 impl Item {
     fn matches_text(&self, item: &Value) -> bool {
+        if let Some(function) = &self.function {
+            return function.matches(item);
+        }
         self.text.iter().all(|(index, prefix)| {
             usize::try_from(*index)
                 .ok()
@@ -329,4 +413,11 @@ fn bounded_id(value: &Value) -> Option<&str> {
 
 fn invalid(message: &'static str) -> ProviderError {
     ProviderError::Response(message.into())
+}
+
+fn adjusted(sequence: u64, inserted: u64) -> Result<Value, ProviderError> {
+    sequence
+        .checked_add(inserted)
+        .map(Value::from)
+        .ok_or_else(|| invalid("Invalid Responses sequence"))
 }

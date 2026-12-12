@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
@@ -22,13 +22,15 @@ const READ: &[&str] = &["SERVICE_ACCESS", "SERVICE_EDIT"];
 const EDIT: &[&str] = &["SERVICE_EDIT"];
 const MANAGE_ALL: &[&str] = &["AGENT_MANAGE_ALL"];
 
+pub(crate) use routes as coexist_routes;
+
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/multimedia/callback/{run}/{token}", post(callback))
         .route("/api/multimedia/runs/{run}/deliveries", get(deliveries))
         .route(
             "/api/multimedia/runs/{run}/deliveries/{receipt}/resolve",
-            post(resolve).layer(DefaultBodyLimit::max(40_000)),
+            post(resolve).layer(DefaultBodyLimit::max(80_000)),
         )
 }
 
@@ -114,20 +116,42 @@ async fn resolve(
     actor: Actor,
     headers: HeaderMap,
     Path((run, receipt)): Path<(Uuid, Uuid)>,
-    Json(repair): Json<Repair>,
+    body: Result<Json<Repair>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, EDIT).await?;
-    if repair.attempt_number < 0
-        || !(10..=4000).contains(&repair.evidence.chars().count())
-        || repair.evidence.contains('\0')
-        || repair
-            .uri
-            .as_ref()
-            .is_some_and(|uri| uri.chars().count() > 2048)
+    let Json(repair) = body.map_err(|error| {
+        if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Delivery resolution exceeds the size limit",
+            )
+        } else {
+            ApiError::invalid_body("value_error", "Invalid delivery resolution")
+        }
+    })?;
+    if repair.attempt_number < 0 {
+        return Err(ApiError::body_validation(
+            "attempt_number",
+            "greater_than_equal",
+            "Input should be greater than or equal to 0",
+        ));
+    }
+    if !(10..=4000).contains(&repair.evidence.chars().count()) || repair.evidence.contains('\0') {
+        return Err(ApiError::body_validation(
+            "evidence",
+            "value_error",
+            "Evidence must contain between 10 and 4000 characters",
+        ));
+    }
+    if repair
+        .uri
+        .as_ref()
+        .is_some_and(|uri| uri.chars().count() > 2048 || uri.contains('\0'))
     {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid delivery resolution",
+        return Err(ApiError::body_validation(
+            "uri",
+            "value_error",
+            "Invalid resource URI",
         ));
     }
     let mut tx = state.pool.begin().await?;
@@ -138,10 +162,16 @@ async fn resolve(
     let decision = match (repair.decision, repair.uri.as_deref()) {
         (Decision::Attach, Some(uri)) => store::Repair::Attach(uri),
         (Decision::RetryAbsent, None) => store::Repair::RetryAbsent,
-        _ => {
+        (Decision::Attach, None) => {
             return Err(ApiError::new(
                 StatusCode::CONFLICT,
-                "The resolution and file URI do not match",
+                "A resource URI is required.",
+            ));
+        }
+        (Decision::RetryAbsent, Some(_)) => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "Absence confirmation must not attach a destination URI",
             ));
         }
     };
@@ -153,14 +183,15 @@ async fn resolve(
         repair.attempt_number,
         &repair.evidence,
         decision,
-        state.encryption.as_deref(),
+        &state,
     )
     .await
     .map_err(|error| match error {
-        RepairError::Missing => missing(),
+        RepairError::Missing => ApiError::new(StatusCode::NOT_FOUND, "Output receipt not found"),
+        RepairError::Rejected(reason) => ApiError::new(StatusCode::CONFLICT, reason),
         RepairError::Conflict => ApiError::new(
             StatusCode::CONFLICT,
-            "This delivery attempt cannot be resolved",
+            "The selected file does not match the durable output",
         ),
         RepairError::Database(error) => ApiError::from(error),
         RepairError::Unavailable => ApiError::new(

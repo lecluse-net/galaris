@@ -29,6 +29,9 @@ pub(crate) async fn can_remember(
     request: Uuid,
     proof: ApprovalProof,
 ) -> Result<bool, InferenceError> {
+    if !matches!(proposal.context, super::ApprovalContext::Deep(_)) {
+        return Ok(false);
+    }
     let identity = proposal.identity(encryption)?;
     let (scope, mode, source) = lock_policy_for(db, proposal.agent_id, proposal.read()).await?;
     if scope != proposal.scope || mode != PolicyMode::Ask {

@@ -232,6 +232,84 @@ impl Manifest {
     pub(super) fn native_providers(&self) -> bool {
         self.format_version == 3 && self.provider_members().is_some()
     }
+
+    pub(super) fn file_protocols(&self) -> Vec<String> {
+        self.contributions
+            .iter()
+            .filter_map(|item| match item {
+                Contribution::FileShareProtocol(asset) => {
+                    Some(format!("{}.file_share", asset.code))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(super) fn declarative(&self) -> bool {
+        self.contributions.iter().all(|item| !item.is_executable())
+    }
+
+    pub(super) fn file_protocol_labels(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.contributions.iter().filter_map(|item| match item {
+            Contribution::FileShareProtocol(asset) => Some((asset.code.as_str(), asset.label.en.as_str())),
+            _ => None,
+        })
+    }
+
+    pub(super) fn python_format(&self) -> bool {
+        matches!(self.format_version, 1 | 2)
+    }
+
+    pub(super) fn python_requirements(&self) -> &[String] {
+        &self.python_requirements
+    }
+
+    pub(super) fn runtime_requirements(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.runtime_requirements.iter().map(|item| (item.code.as_str(), item.image.as_str()))
+    }
+
+    pub(super) fn requires_runtime(&self) -> bool {
+        !self.python_requirements.is_empty() || !self.runtime_requirements.is_empty()
+    }
+
+    pub(super) fn members(&self) -> impl Iterator<Item = Member<'_>> {
+        self.contributions.iter().flat_map(move |item| {
+            let (primary, frontend) = match item {
+                Contribution::DataTemplate(asset) => {
+                    (Member::Template(&asset.code, &asset.sha256), None)
+                }
+                Contribution::DocumentFormat(asset) => (
+                    Member::Backend(&asset.code, &asset.sha256),
+                    Some(Member::Frontend(&asset.code, &asset.frontend_sha256)),
+                ),
+                Contribution::LlmProvider(asset) if self.format_version == 3 => (
+                    Member::Provider(ProviderMember {
+                        code: &asset.code,
+                        label: &asset.label.en,
+                        sha256: &asset.sha256,
+                    }),
+                    None,
+                ),
+                Contribution::PreviewConverter(asset)
+                | Contribution::LlmProvider(asset)
+                | Contribution::FileShareProtocol(asset) => {
+                    (Member::Backend(&asset.code, &asset.sha256), None)
+                }
+                Contribution::ServicePreset(asset) => {
+                    (Member::Preset(&asset.code, &asset.sha256), None)
+                }
+            };
+            std::iter::once(primary).chain(frontend)
+        })
+    }
+}
+
+pub(super) enum Member<'a> {
+    Template(&'a str, &'a str),
+    Backend(&'a str, &'a str),
+    Frontend(&'a str, &'a str),
+    Provider(ProviderMember<'a>),
+    Preset(&'a str, &'a str),
 }
 
 pub(super) struct ProviderMember<'a> {

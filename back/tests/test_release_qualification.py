@@ -7,7 +7,16 @@ from scripts.release_qualification import validate_compose, validate_promotion, 
 
 
 IMAGES = {"galaris-release-back:test": "sha256:candidate", "galaris-release-rust-back:test": "sha256:rust"}
-SHARED_DATABASE = {
+SHARED_ENVIRONMENT = {
+    "APP_ENV": "qualification",
+    "APP_HOST": "https://app.example.invalid",
+    "WEBRTC_TURN_MODE": "external",
+    "WEBRTC_ICE_URLS": "turns:relay.example.invalid:5349",
+    "WEBRTC_TURN_HOST": "relay.example.invalid",
+    "WEBRTC_TURN_PORT": "5349",
+    "WEBRTC_TURN_RELAY_IP_RESOLVED": "192.0.2.1",
+    "WEBRTC_TURN_SHARED_SECRET": "synthetic-relay-secret",
+    "WEBRTC_TURN_TTL_SECONDS": "7200",
     "POSTGRES_HOST": "db.example.invalid",
     "POSTGRES_PORT": "6543",
     "POSTGRES_DB": "synthetic",
@@ -20,8 +29,8 @@ SHARED_DATABASE = {
 @pytest.fixture
 def release_compose():
     return {"services": {
-        "backend": {"image": "sha256:candidate", "environment": SHARED_DATABASE.copy()},
-        "rust-backend": {"image": "sha256:rust", "environment": SHARED_DATABASE.copy()},
+        "backend": {"image": "sha256:candidate", "environment": SHARED_ENVIRONMENT.copy()},
+        "rust-backend": {"image": "sha256:rust", "environment": SHARED_ENVIRONMENT.copy()},
     }}
 
 
@@ -74,13 +83,18 @@ def test_legacy_bundle_without_rust_cannot_be_promoted(tmp_path):
 
 def test_effective_compose_must_pin_the_qualified_backend_pair(tmp_path, release_compose):
     bundle(tmp_path)
+    for service in release_compose["services"].values():
+        service["environment"].update(
+            APP_ENV="", WEBRTC_TURN_MODE="disabled", WEBRTC_ICE_URLS="",
+            WEBRTC_TURN_RELAY_IP_RESOLVED="", WEBRTC_TURN_SHARED_SECRET="",
+        )
     validate_compose(tmp_path, release_compose)
     release_compose["services"]["rust-backend"]["image"] = "galaris-release-rust-back:test"
     with pytest.raises(ValueError, match="rust-backend"):
         validate_compose(tmp_path, release_compose)
 
 
-@pytest.mark.parametrize("name", SHARED_DATABASE)
+@pytest.mark.parametrize("name", SHARED_ENVIRONMENT)
 def test_effective_compose_rejects_split_targets_without_revealing_values(tmp_path, release_compose, name):
     bundle(tmp_path)
     distinct_value = "synthetic-different-value"
@@ -88,7 +102,7 @@ def test_effective_compose_rejects_split_targets_without_revealing_values(tmp_pa
     with pytest.raises(ValueError, match=name) as error:
         validate_compose(tmp_path, release_compose)
     assert distinct_value not in str(error.value)
-    assert SHARED_DATABASE[name] not in str(error.value)
+    assert SHARED_ENVIRONMENT[name] not in str(error.value)
 
 
 def test_modified_upgrade_evidence_cannot_reuse_qualification(tmp_path):

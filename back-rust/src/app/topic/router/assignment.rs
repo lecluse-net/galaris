@@ -1,6 +1,6 @@
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
 };
 use serde::{Deserialize, Deserializer, Serialize};
@@ -119,8 +119,9 @@ pub(super) async fn change_resource(
     actor: Actor,
     headers: HeaderMap,
     Path((kind, id)): Path<(String, Uuid)>,
-    Json(data): Json<ResourceWrite>,
+    body: Result<Json<ResourceWrite>, JsonRejection>,
 ) -> Result<Json<ResourceAssigned>, ApiError> {
+    let data = super::input(body)?;
     let (kind, privileges) = match kind.as_str() {
         "document" => (TopicResourceKind::Document, DOCUMENT_EDIT),
         "dataset" => (TopicResourceKind::Dataset, DATASET_EDIT),
@@ -189,6 +190,7 @@ async fn move_library(
     {
         return Err(invalid());
     }
+    let ids: Vec<_> = documents.iter().map(|(id, _)| *id).collect();
     for (id, assignment) in documents {
         change_topic_assignment(
             &mut db,
@@ -202,6 +204,7 @@ async fn move_library(
         .map_err(assignment_error)?;
     }
     db.commit().await?;
+    crate::app::document::after_document_updates(&state.pool, &ids, actor.user.id).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -210,8 +213,9 @@ pub(super) async fn move_document(
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-    Json(data): Json<LibraryMove>,
+    body: Result<Json<LibraryMove>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
+    let data = super::input(body)?;
     if data.id.is_some() {
         return Err(invalid());
     }
@@ -222,8 +226,9 @@ pub(super) async fn move_documents(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-    Json(data): Json<LibraryBatch>,
+    body: Result<Json<LibraryBatch>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
+    let data = super::input(body)?;
     if !(1..=5_000).contains(&data.documents.len()) {
         return Err(invalid());
     }

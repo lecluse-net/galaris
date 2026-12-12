@@ -27,6 +27,14 @@ impl BotIdentity {
         self.is_bot && self.id > 0
     }
 
+    pub(super) fn diagnostic(&self) -> (String, String) {
+        let detail = match self.username.as_deref().filter(|name| !name.is_empty()) {
+            Some(username) => format!("@{username}"),
+            None => self.name(),
+        };
+        (self.id.to_string(), detail)
+    }
+
     fn name(&self) -> String {
         match self.last_name.as_deref().filter(|name| !name.is_empty()) {
             Some(last) => format!("{} {last}", self.first_name),

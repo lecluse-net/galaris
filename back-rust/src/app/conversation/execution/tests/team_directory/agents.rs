@@ -201,7 +201,8 @@ async fn postgres_agent_official_claude_deep_reads_the_scoped_agent_directory() 
             "resource_uri":format!("galaris://agent/{}",room.agent_id),"code":format!("reply-{}",room.id.simple()),
             "name":"Fixture Assistant","job_title":"","avatar_uri":null}],"count":1,"offset":0,"limit":1,
             "has_more":false,"next_offset":null}));
-        assert!(requests[2]["tools"].as_array().is_none_or(|tools| tools.is_empty()));
+        // The proposal can be advertised but the model did not request it.
+        assert!(requests[2]["tools"].as_array().is_none_or(|tools| tools.iter().all(|tool|tool["name"]==NAME)));
         assert!(tool_result(&requests[2]).is_none());
     }).catch_unwind().await;
     cancellation.cancel();

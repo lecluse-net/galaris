@@ -1,30 +1,35 @@
-//! Read-only Contact tools. Service approval and address-book access are independent.
+//! Contact tools. Service approval and address-book access are independent.
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use sqlx::{Postgres, Transaction};
+use sqlx::{Acquire, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::app::{
-    agent::{contracts::InferenceError, directory::active_team_agent_ids},
-    services::native_capabilities::{ContactDelegation, contact_read_delegation},
+    agent::directory::active_team_agent_ids,
+    harness::contracts::InferenceError,
+    services::native_capabilities::{ContactDelegation, contact_delegation},
 };
 
 pub(crate) use crate::app::services::native_capabilities::ContactTool as Tool;
 
-use super::directory;
+use super::{directory, edits};
+use crate::core::http::ApiError;
 
 pub(crate) enum ReadError {
     InvalidArguments,
     OutsideScope,
     NotFound,
     Operation,
+    Conflict,
 }
 
 pub(crate) struct Permit {
+    pub(crate) service: i32,
+    pub(crate) connection: i32,
     tool: Tool,
     caller: i32,
-    delegation: ContactDelegation,
+    pub(crate) delegation: ContactDelegation,
 }
 
 pub(crate) fn schema(tool: Tool) -> Value {
@@ -46,7 +51,43 @@ pub(crate) fn schema(tool: Tool) -> Value {
             "properties": {"contact_id": {"type": "string", "format": "uuid"}},
             "required": ["contact_id"]
         }),
+        Tool::Create | Tool::Update => write_schema(tool),
     }
+}
+
+fn write_schema(tool: Tool) -> Value {
+    let optional = |max| json!({"type":"string","maxLength":max,"default":""});
+    let coordinates = json!({
+        "type":"object","additionalProperties":false,
+        "properties":{
+            "phone_numbers":{"type":"array","maxItems":50,"items":{
+                "type":"object","additionalProperties":false,"required":["number"],
+                "properties":{"number":{"type":"string","minLength":3,"maxLength":80},
+                    "label":optional(80),"country":optional(100)}
+            }},
+            "postal_addresses":{"type":"array","maxItems":50,"items":{
+                "type":"object","additionalProperties":false,
+                "properties":{"label":optional(80),"street":optional(1000),"postal_code":optional(50),
+                    "city":optional(200),"region":optional(200),"country":optional(100)}
+            }}
+        }
+    });
+    let mut schema = json!({
+        "type":"object","additionalProperties":false,"required":["display_name"],
+        "properties":{
+            "display_name":{"type":"string","minLength":1,"maxLength":500},
+            "coordinates":{"anyOf":[coordinates,{"type":"null"}],"default":null}
+        }
+    });
+    if matches!(tool, Tool::Create) {
+        schema["properties"]["email"] =
+            json!({"anyOf":[{"type":"string","maxLength":320},{"type":"null"}],"default":null});
+        schema["properties"]["owner_agent_id"] = json!({"anyOf":[{"type":"integer","exclusiveMinimum":0},{"type":"null"}],"default":null});
+    } else {
+        schema["required"] = json!(["contact_id", "display_name"]);
+        schema["properties"]["contact_id"] = json!({"type":"string","format":"uuid"});
+    }
+    schema
 }
 
 #[derive(Deserialize)]
@@ -95,8 +136,10 @@ pub(crate) async fn authorize(
     caller: i32,
     tool: Tool,
 ) -> Result<Permit, InferenceError> {
-    let delegation = contact_read_delegation(tx, caller, tool).await?;
+    let (service, connection, delegation) = contact_delegation(tx, caller, tool).await?;
     Ok(Permit {
+        service,
+        connection,
         tool,
         caller,
         delegation,
@@ -104,7 +147,7 @@ pub(crate) async fn authorize(
 }
 
 impl Permit {
-    async fn owners(
+    pub(crate) async fn owners(
         &self,
         tx: &mut Transaction<'_, Postgres>,
     ) -> Result<Option<Vec<i32>>, ReadError> {
@@ -119,12 +162,13 @@ impl Permit {
         })
     }
 
-    pub(crate) async fn read(
+    pub(crate) async fn call(
         self,
         tx: &mut Transaction<'_, Postgres>,
         arguments: Map<String, Value>,
     ) -> Result<Value, ReadError> {
         match self.tool {
+            Tool::Create | Tool::Update => self.write(tx, arguments).await,
             Tool::List => {
                 let input: List = serde_json::from_value(Value::Object(arguments))
                     .map_err(|_| ReadError::InvalidArguments)?;
@@ -158,5 +202,119 @@ impl Permit {
                 serde_json::to_value(contact).map_err(|_| ReadError::Operation)
             }
         }
+    }
+
+    async fn write(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        mut arguments: Map<String, Value>,
+    ) -> Result<Value, ReadError> {
+        if arguments
+            .get("display_name")
+            .and_then(Value::as_str)
+            .is_none_or(|name| name.is_empty() || name.chars().count() > 500)
+            || arguments
+                .get("email")
+                .and_then(Value::as_str)
+                .is_some_and(|email| email.chars().count() > 320)
+            || arguments.contains_key("split_identity_ids")
+            || arguments.contains_key("expected_identity_ids")
+        {
+            return Err(ReadError::InvalidArguments);
+        }
+        let (owner, contact) = if matches!(self.tool, Tool::Create) {
+            let owner = match arguments.remove("owner_agent_id") {
+                None | Some(Value::Null) => self.caller,
+                Some(value) => serde_json::from_value::<i32>(value)
+                    .ok()
+                    .filter(|id| *id > 0)
+                    .ok_or(ReadError::InvalidArguments)?,
+            };
+            arguments.insert("agent_id".into(), json!(owner));
+            (owner, None)
+        } else {
+            let contact = arguments
+                .remove("contact_id")
+                .and_then(|value| serde_json::from_value::<Uuid>(value).ok())
+                .ok_or(ReadError::InvalidArguments)?;
+            let owner = directory::owner(tx, contact)
+                .await
+                .map_err(|_| ReadError::Operation)?
+                .ok_or(ReadError::NotFound)?;
+            (owner, Some(contact))
+        };
+        let denied = || {
+            if contact.is_some() {
+                ReadError::NotFound
+            } else {
+                ReadError::OutsideScope
+            }
+        };
+        if self
+            .owners(tx)
+            .await?
+            .is_some_and(|scope| !scope.contains(&owner))
+        {
+            return Err(denied());
+        }
+        edits::lock_directory(tx, owner)
+            .await
+            .map_err(|_| ReadError::Operation)?;
+        let current = authorize(tx, self.caller, self.tool)
+            .await
+            .map_err(|_| denied())?;
+        if current
+            .owners(tx)
+            .await?
+            .is_some_and(|scope| !scope.contains(&owner))
+        {
+            return Err(denied());
+        }
+        let live = sqlx::query_scalar::<_, i32>(
+            "SELECT id FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
+        )
+        .bind(owner)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|_| ReadError::Operation)?;
+        if live.is_none() {
+            return Err(ReadError::NotFound);
+        }
+        // The MCP transport commits tool errors. Keep partial projections and
+        // notifications out of that commit, including a duplicate email race.
+        let mut savepoint = tx.begin().await.map_err(|_| ReadError::Operation)?;
+        let arguments = Value::Object(arguments);
+        let result = if let Some(id) = contact {
+            let update =
+                serde_json::from_value(arguments).map_err(|_| ReadError::InvalidArguments)?;
+            edits::update(&mut savepoint, None, owner, id, update).await
+        } else {
+            let create =
+                serde_json::from_value(arguments).map_err(|_| ReadError::InvalidArguments)?;
+            edits::create(&mut savepoint, None, create).await
+        };
+        match result {
+            Ok(contact) => {
+                let output = serde_json::to_value(contact).map_err(|_| ReadError::Operation)?;
+                savepoint.commit().await.map_err(|_| ReadError::Operation)?;
+                Ok(output)
+            }
+            Err(error) => {
+                savepoint
+                    .rollback()
+                    .await
+                    .map_err(|_| ReadError::Operation)?;
+                Err(write_error(error))
+            }
+        }
+    }
+}
+
+fn write_error(error: ApiError) -> ReadError {
+    match error.status().as_u16() {
+        403 | 404 => ReadError::NotFound,
+        409 => ReadError::Conflict,
+        422 => ReadError::InvalidArguments,
+        _ => ReadError::Operation,
     }
 }

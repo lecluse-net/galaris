@@ -110,6 +110,7 @@ async fn account_lifecycle_observer_sees_only_committed_changes() {
     let app = user::routes()
         .merge(routes(AccountHooks {
             project_access: project,
+            notify_initial_teams: |_| Box::pin(async { panic!("no initial team requested") }),
             settings: &[],
         }))
         .layer(Extension(UserAccessObserver(observe)))

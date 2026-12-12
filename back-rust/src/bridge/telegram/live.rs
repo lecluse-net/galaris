@@ -19,6 +19,7 @@ use super::{
     polling::{Authority, BotApi, Error, Journal, poll_once},
 };
 
+pub(crate) mod archive;
 mod response;
 pub(crate) use response::reply_to_admitted;
 
@@ -246,6 +247,14 @@ async fn setup(state: &AppState, scope: Scope) -> Result<(AccountJournal, String
         },
         token,
     ))
+}
+
+/// getMe revalidates the saved account before each attempt and after the
+/// response. A diagnostic must not clear a webhook or move the polling cursor.
+pub(crate) async fn check_connection(state: &AppState, scope: Scope) -> Option<(String, String)> {
+    let (journal, token) = setup(state, scope).await.ok()?;
+    let api = BotApi::new(&token).ok()?;
+    Some(api.get_me(&journal).await.ok()?.diagnostic())
 }
 
 /// A single exact connection's receiver, to be owned by a Messenger listener

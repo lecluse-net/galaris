@@ -156,6 +156,7 @@ const ATTRIBUTION: &str = "
 pub(super) async fn page(
     db: &mut PgConnection,
     scope: Scope,
+    agent: Option<i32>,
     month: Month,
     search: Option<&str>,
     skip: i64,
@@ -184,19 +185,21 @@ pub(super) async fn page(
         .bind(month.start)
         .bind(month.end)
         .bind(month.zone.name())
+        .bind(agent)
         .fetch_all(&mut *db)
         .await?;
     let months_sql = format!(
         "SELECT DISTINCT to_char(timezone($1, a.started_at), 'YYYY-MM')
          FROM ({ATTRIBUTION}) a
          WHERE a.topic_id IS NOT NULL AND ($3 OR EXISTS (
-           SELECT FROM public.agents g WHERE g.id = a.agent_id AND g.user_id = $2 AND g.deleted_at IS NULL
+           SELECT FROM public.agents g WHERE g.id = a.agent_id AND g.user_id = $2 AND g.deleted_at IS NULL AND ($4::int IS NULL OR g.id=$4)
          ))"
     );
     let mut available_months: BTreeSet<String> = sqlx::query_scalar(&months_sql)
         .bind(month.zone.name())
         .bind(scope.user)
         .bind(scope.global)
+        .bind(agent)
         .fetch_all(db)
         .await?
         .into_iter()

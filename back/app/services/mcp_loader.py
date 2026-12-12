@@ -287,6 +287,7 @@ _CONVERSATION_TOOL_POLICIES: dict[str, Literal["short", "deferred"]] = {
 
 # Keyed by the concrete Service, including the native functions supplied by its protocols.
 BUILTIN_CONVERSATION_TOOLS: dict[str, frozenset[str]] = {
+    "project": frozenset({"project_list", "project_get", "project_catalog", "project_preview"}),
     "galaris": frozenset({
         "documentation_catalog", "documentation_search",
     }),
@@ -317,6 +318,11 @@ BUILTIN_CONVERSATION_TOOLS: dict[str, frozenset[str]] = {
 def _editor_tool_names(code: str, surface: EditorToolSurface | None) -> frozenset[str]:
     if code == "file_sharing" and surface in {"document", "process"}:
         return frozenset(EDITOR_FILE_WRITE_TOOLS)
+    if code == "project" and surface == "project":
+        return frozenset({
+            "project_create", "project_edit", "project_transition", "project_comment", "project_time",
+            "project_attach", "project_link", "project_unlink", "project_topic", "project_untopic", "project_work",
+        })
     if code == "process" and surface == "process":
         return frozenset(PROCESS_EDITOR_TOOLS)
     return frozenset()

@@ -5,7 +5,6 @@ use uuid::Uuid;
 use super::{
     AIResult, CallAccounting, CallAdmission, DetachedCall, InferenceAuthority, InferenceStore,
     StoreError, finish_call_in, insert_physical_call, validate_admission, validate_authority,
-    verify_detached_permit,
 };
 use crate::app::llm::model_admission::personal_audio::{AdmittedAudio, AudioKind, PRIORITY};
 
@@ -41,7 +40,7 @@ impl InferenceStore {
         validate_admission(&admission)?;
         let id = insert_physical_call(
             tx,
-            None,
+            super::CallOwner::Standalone,
             authority,
             trace,
             &admission,
@@ -66,8 +65,9 @@ impl InferenceStore {
         upstream_request_id: Option<&str>,
         cancelled: bool,
     ) -> Result<(), StoreError> {
-        let mut tx = self.pool.begin().await?;
-        verify_detached_permit(&mut tx, call.id()).await?;
+        let mut tx = self
+            .detached_settlement(call, Some(kind.purpose()), result, &accounting)
+            .await?;
         let matched = sqlx::query(
             "UPDATE public.llm_calls SET effective_model=COALESCE($2,effective_model),
             upstream_request_id=$3 WHERE id=$1 AND purpose=$4",

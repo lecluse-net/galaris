@@ -1,0 +1,184 @@
+{
+  "skill_delete": {
+    "additionalProperties": false,
+    "properties": {
+      "skill_id": {
+        "type": "integer"
+      },
+      "expected_revision": {
+        "type": "integer"
+      },
+      "administration": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "skill_id",
+      "expected_revision"
+    ],
+    "type": "object"
+  },
+  "skill_release_ownership": {
+    "additionalProperties": false,
+    "properties": {
+      "skill_id": {
+        "type": "integer"
+      },
+      "expected_revision": {
+        "type": "integer"
+      },
+      "operation_id": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "new_code": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "skill_id",
+      "expected_revision",
+      "operation_id"
+    ],
+    "type": "object"
+  },
+  "skill_set_authorization": {
+    "additionalProperties": false,
+    "properties": {
+      "skill_id": {
+        "type": "integer"
+      },
+      "agent_id": {
+        "type": "integer"
+      },
+      "state": {
+        "enum": [
+          "default",
+          "enabled",
+          "disabled"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "skill_id",
+      "agent_id",
+      "state"
+    ],
+    "type": "object"
+  },
+  "skill_set_category_authorization": {
+    "additionalProperties": false,
+    "properties": {
+      "category_id": {
+        "type": "integer"
+      },
+      "agent_id": {
+        "type": "integer"
+      },
+      "state": {
+        "enum": [
+          "default",
+          "enabled",
+          "disabled"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "category_id",
+      "agent_id",
+      "state"
+    ],
+    "type": "object"
+  },
+  "skill_set_enabled": {
+    "additionalProperties": false,
+    "properties": {
+      "skill_id": {
+        "type": "integer"
+      },
+      "enabled": {
+        "type": "boolean"
+      },
+      "expected_revision": {
+        "type": "integer"
+      },
+      "administration": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "skill_id",
+      "enabled",
+      "expected_revision"
+    ],
+    "type": "object"
+  },
+  "skill_update": {
+    "additionalProperties": false,
+    "properties": {
+      "skill_id": {
+        "type": "integer"
+      },
+      "label": {
+        "type": "string"
+      },
+      "expected_revision": {
+        "type": "integer"
+      },
+      "administration": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "skill_id",
+      "label",
+      "expected_revision"
+    ],
+    "type": "object"
+  },
+  "file_delete": {
+    "additionalProperties": false,
+    "properties": {
+      "uri": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "uri"
+    ],
+    "type": "object"
+  },
+  "file_move": {
+    "additionalProperties": false,
+    "properties": {
+      "source": {
+        "type": "string"
+      },
+      "destination": {
+        "type": "string"
+      },
+      "overwrite": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "source",
+      "destination"
+    ],
+    "type": "object"
+  }
+}

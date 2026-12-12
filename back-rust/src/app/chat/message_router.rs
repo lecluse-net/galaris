@@ -14,12 +14,13 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::{contracts::InferenceError, dialogue::lock_human_dialogue_for_role},
+        agent::dialogue::lock_human_dialogue_for_role,
         conversation::{
             deep_text_admission::{self as deep, Mode},
-            work_command::{self, admission as work_admission},
             text_admission::{self, TextRejection, Turn},
+            work_command::{self, admission as work_admission},
         },
+        harness::contracts::InferenceError,
         llm::store::InferenceStore,
         messenger::native_input::{self as journal, Receipt, TextInput, WorkInput},
     },
@@ -32,6 +33,7 @@ use crate::{
 };
 
 mod draft;
+pub(crate) use draft::snapshot_routes as draft_routes;
 
 const SEND: &str = "CHAT_SEND";
 const DESKTOP_HEADER: &str = "x-galaris-chat-desktop";
@@ -88,8 +90,16 @@ struct MessageCreate {
 }
 
 impl MessageCreate {
-    fn validate(&self) -> Result<(), Rejection> {
-        if (self.text.trim().is_empty() && self.resource_uris.is_empty())
+    fn draft_key(&self) -> Option<Uuid> {
+        self.draft_file_keys.as_ref()?.first().copied()
+    }
+
+    fn validate(&self, multipart: bool) -> Result<(), Rejection> {
+        if (self.text.trim().is_empty()
+            && self.resource_uris.is_empty()
+            && self.draft_key().is_none()
+            && self.draft_revision.is_none()
+            && !multipart)
             || self.text.contains('\0')
             || self.text.chars().count() > 100_000
             || self.language.chars().count() > 10
@@ -102,7 +112,9 @@ impl MessageCreate {
             || self
                 .draft_file_keys
                 .as_ref()
-                .is_some_and(|keys| !keys.is_empty())
+                .is_some_and(|keys| keys.len() > 1)
+            || (self.draft_key().is_some()
+                && (self.draft_revision.is_none() || !self.resource_uris.is_empty()))
             || self.displayed_document_id.is_some()
             || self.document_focus.is_some()
             || self.process_editor_context.is_some()
@@ -127,17 +139,9 @@ impl MessageCreate {
 }
 
 fn contains_directive(text: &str) -> bool {
-    let word = |character: char| character.is_alphanumeric() || character == '_';
-    text.match_indices('@').any(|(offset, _)| {
-        if text[..offset].chars().next_back().is_some_and(word) {
-            return false;
-        }
-        let remaining = &text[offset + 1..];
-        let end = remaining
-            .find(|character| !word(character))
-            .unwrap_or(remaining.len());
+    crate::app::dispatch::directives(text).any(|(_, directive)| {
         matches!(
-            remaining[..end].to_ascii_lowercase().as_str(),
+            directive.to_ascii_lowercase().as_str(),
             "deep"
                 | "work"
                 | "exec"
@@ -160,6 +164,8 @@ enum Rejection {
     Unsupported,
     Busy,
     DraftConflict(&'static str),
+    DraftFileUnavailable,
+    Upload(ApiError),
     IdConflict,
     ModeChanged(bool),
     Unavailable,
@@ -204,6 +210,11 @@ impl IntoResponse for Rejection {
                     "A conversation is already in progress.",
                 ),
                 Self::DraftConflict(detail) => (StatusCode::CONFLICT, detail),
+                Self::Upload(error)=>return error.into_response(),
+                Self::DraftFileUnavailable => return (
+                    StatusCode::CONFLICT,
+                    Json(json!({"detail":{"code":"draft_file_unavailable","message":"An attachment has not finished uploading"}})),
+                ).into_response(),
                 Self::IdConflict => (StatusCode::CONFLICT, "Client message ID is already in use."),
                 Self::ModeChanged(enabled) => return (
                     StatusCode::CONFLICT,
@@ -246,6 +257,8 @@ async fn create(
         &actor,
         room_id,
         &body,
+        #[cfg(target_os = "linux")]
+        None,
     )
     .await
     {
@@ -260,8 +273,13 @@ async fn submit(
     actor: &Actor,
     room_id: Uuid,
     body: &MessageCreate,
+    #[cfg(target_os = "linux")] incoming: Option<draft::Incoming>,
 ) -> Result<Receipt, Rejection> {
-    body.validate()?;
+    #[cfg(target_os = "linux")]
+    let upload = incoming.as_ref().map(draft::Incoming::signature);
+    #[cfg(not(target_os = "linux"))]
+    let upload: Option<Value> = None;
+    body.validate(upload.is_some())?;
     let work = body.work()?;
     let mut db = pool.begin().await?;
     let target = journal::lock_target(&mut db, room_id, actor.user.id)
@@ -300,6 +318,47 @@ async fn submit(
         .or_else(|| language_code(&body.language))
         .or_else(|| default_language.as_deref().and_then(language_code))
         .unwrap_or("en");
+    let existing = journal::existing(&mut db, &target, body.client_message_id).await?;
+    let (draft_completion, draft_key) = if let Some(row) = existing.as_ref() {
+        let key = if body.draft_file_keys.is_none() && body.draft_revision.is_some() {
+            row.draft_key()
+        } else {
+            body.draft_key()
+        };
+        (draft::Completion::Preserve, key)
+    } else {
+        draft::verify(&mut db, actor, room_id, body, upload.as_ref()).await?
+    };
+    let attachment = upload.or_else(|| draft_key.map(|key| json!(key)));
+    if attachment.is_some() && !body.resource_uris.is_empty() {
+        return Err(Rejection::Unsupported);
+    }
+    if attachment.is_none() && body.text.trim().is_empty() && body.resource_uris.is_empty() {
+        return Err(Rejection::Invalid("A valid text message is required."));
+    }
+    if existing
+        .as_ref()
+        .is_some_and(|row| row.attachment_source() != attachment.as_ref())
+    {
+        return Err(Rejection::IdConflict);
+    }
+    // A replay must not need the private alias consumed by the first send.
+    let claimed = match (draft_key, &existing) {
+        (Some(key), None) => Some(draft::claim_image(&mut db, actor, room_id, key).await?),
+        _ => None,
+    };
+    #[cfg(target_os = "linux")]
+    let registration = match (&incoming, &existing) {
+        (Some(item), None) if claimed.is_none() => Some(item.register(&mut db).await?),
+        _ => None,
+    };
+    #[cfg(target_os = "linux")]
+    let claimed = claimed.or_else(|| registration.as_ref().map(|(id, _)| *id));
+    let resources = match (&attachment, claimed, &existing) {
+        (_, Some(id), _) => vec![target.file_uri(id)],
+        (Some(_), _, Some(row)) => vec![row.draft_uri().ok_or(Rejection::IdConflict)?.to_owned()],
+        _ => body.resource_uris.clone(),
+    };
     let raw = TextInput {
         client_id: body.client_message_id,
         text: &body.text,
@@ -307,7 +366,7 @@ async fn submit(
         expected_deep: body.expected_deep,
         reply: reply.as_ref().map(journal::Anchor::remote_id),
         language,
-        resource_uris: &body.resource_uris,
+        resource_uris: &resources,
         displayed_repository: body.displayed_repository_id,
     };
     let standard = TextInput {
@@ -319,7 +378,7 @@ async fn submit(
         format: body.text_format.map(|_| "standard"),
         ..raw
     };
-    if let Some(existing) = journal::existing(&mut db, &target, raw.client_id).await? {
+    if let Some(existing) = existing {
         return if existing.matches(&target, &standard, work)
             || existing.matches(&target, &raw, work)
         {
@@ -336,7 +395,20 @@ async fn submit(
         !raw.resource_uris.is_empty(),
     )
     .await?;
-    if matches!(mode, Mode::Standard) && journal::pending_interaction(&mut db, &target).await? {
+    let pending = if matches!(mode, Mode::Standard) {
+        journal::pending_interaction(&mut db, &target).await?
+    } else {
+        None
+    };
+    let answer = pending.is_some();
+    let model_turn = matches!(pending, Some(journal::PendingInteraction::Process|journal::PendingInteraction::Choice(_)));
+    if !matches!(pending, Some(journal::PendingInteraction::Other))
+        && reply.as_ref().is_some_and(|anchor| anchor.clarification)
+    {
+        return Err(Rejection::IdConflict);
+    }
+    if answer && (work.requested() || !raw.resource_uris.is_empty() || contains_directive(raw.text))
+    {
         return Err(Rejection::Unsupported);
     }
     if raw.displayed_repository.is_some() && !matches!(mode, Mode::Deep { .. }) {
@@ -347,23 +419,22 @@ async fn submit(
     } else {
         &raw
     };
-    let direct_work = if matches!(mode, Mode::Standard)
-        && (work.requested() || contains_directive(input.text))
-    {
-        if reply.is_some() || !input.resource_uris.is_empty() {
+    let direct_work =
+        if matches!(mode, Mode::Standard) && (work.requested() || contains_directive(input.text)) {
+            if reply.is_some() || !input.resource_uris.is_empty() {
+                return Err(Rejection::Unsupported);
+            }
+            let command = work_command::parse_directive(input.text, work.requested())
+                .ok_or(Rejection::Unsupported)?;
+            if !crate::app::work::chat_admission::valid_source_text(input.text) {
+                return Err(Rejection::Unsupported);
+            }
+            Some(command)
+        } else if work.requested() {
             return Err(Rejection::Unsupported);
-        }
-        let command = work_command::parse_directive(input.text, work.requested())
-            .ok_or(Rejection::Unsupported)?;
-        if !crate::app::work::chat_admission::valid_source_text(input.text) {
-            return Err(Rejection::Unsupported);
-        }
-        Some(command)
-    } else if work.requested() {
-        return Err(Rejection::Unsupported);
-    } else {
-        None
-    };
+        } else {
+            None
+        };
     let image = if let [uri] = input.resource_uris {
         if !matches!(mode, Mode::Standard | Mode::Deep { .. })
             || crate::core::storage::configured_image_root().is_none()
@@ -371,27 +442,84 @@ async fn submit(
             return Err(Rejection::Unsupported);
         }
         let role_id = actor.role_id.ok_or(Rejection::Denied)?;
-        let file_id = crate::app::messenger::native_resources::resolve_chat_image(
-            &mut db,
-            room_id,
-            target.agent_id,
-            target.requester,
-            role_id,
-            uri,
-        )
-        .await
-        .map_err(Rejection::Inference)?
-        .ok_or(Rejection::Denied)?;
+        let file_id = if let Some(image) = claimed {
+            image
+        } else {
+            crate::app::file_share::resolve_chat_image(
+                &mut db,
+                room_id,
+                target.agent_id,
+                target.requester,
+                role_id,
+                uri,
+            )
+            .await
+            .map_err(Rejection::Inference)?
+            .ok_or(Rejection::Denied)?
+        };
         Some(journal::ImageBinding { file_id, role_id })
     } else {
         None
     };
-    let draft_completion = draft::verify(&mut db, actor, room_id, body).await?;
     let message_id = journal::insert_with_work(&mut db, &target, input, image.as_ref(), work)
         .await?
         .ok_or(Rejection::IdConflict)?;
+    if let (Some(source), Some(id), Some(binding)) = (attachment, claimed, image.as_ref()) {
+        journal::publish_image(&mut db, &target, message_id, source, id).await?;
+        // Check the new binding against exactly the policy the worker uses.
+        let current = crate::app::file_share::resolve_chat_image(
+            &mut db,
+            room_id,
+            target.agent_id,
+            target.requester,
+            binding.role_id,
+            &resources[0],
+        )
+        .await
+        .map_err(Rejection::Inference)?;
+        if current != Some(id) {
+            return Err(Rejection::Denied);
+        }
+        if let Some(key) = draft_key {
+            draft::release_image(&mut db, actor, room_id, key, id).await?;
+        }
+    }
     let store = InferenceStore::new(pool.clone());
     match mode {
+        Mode::Standard if answer && !model_turn => {
+            use crate::app::work::{LaunchError, native_text::answer_clarification};
+            if let Some(journal::PendingInteraction::Goal(id)) = pending {
+                Box::pin(crate::app::goal::mcp::question::answer(
+                    pool,
+                    &mut db,
+                    encryption.ok_or(Rejection::Unsupported)?,
+                    &target,
+                    id,
+                    message_id,
+                    reply.as_ref().map(journal::Anchor::id),
+                    input.text,
+                ))
+                .await
+            } else {
+                answer_clarification(
+                    &mut db,
+                    &store,
+                    &target,
+                    message_id,
+                    reply.as_ref().map(journal::Anchor::id),
+                    input.text,
+                    encryption,
+                )
+                .await
+            }
+            .map_err(|error| match error {
+                LaunchError::Storage(error) => Rejection::Storage(error),
+                LaunchError::Inference(error) => Rejection::Inference(error),
+                LaunchError::Forbidden => Rejection::Denied,
+                LaunchError::Conflict => Rejection::Busy,
+                _ => Rejection::Unsupported,
+            })?;
+        }
         Mode::Standard if direct_work.is_some() => {
             let (effort, demand) = direct_work.ok_or(Rejection::Unsupported)?;
             work_admission::admit(
@@ -427,6 +555,10 @@ async fn submit(
                 },
             )
             .await?;
+            if let Some(journal::PendingInteraction::Choice(id))=pending {
+                Box::pin(crate::app::messenger::choices::seal(&mut db,encryption.ok_or(Rejection::Unsupported)?,actor,&target,
+                    id,message_id,body.reply_to_message_id,input.text)).await.map_err(|err| match err {InferenceError::InvalidRequest(detail)=>Rejection::Invalid(detail),e=>Rejection::Inference(e)})?;
+            }
         }
         Mode::Toggle { enabled } => {
             deep::toggle(&mut db, &target, message_id, enabled, language, encryption).await?;
@@ -468,6 +600,11 @@ async fn submit(
         .await?
         .ok_or(Rejection::Inference(InferenceError::Storage))?
         .receipt(&target);
+    #[cfg(target_os = "linux")]
+    if let (Some(item), Some((id, disk))) = (incoming, registration) {
+        item.commit(db, id, disk).await?;
+        return Ok(receipt);
+    }
     db.commit().await?;
     Ok(receipt)
 }

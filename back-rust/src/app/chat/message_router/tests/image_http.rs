@@ -1,6 +1,9 @@
+mod pdf;
+mod private_files;
+
 use std::time::Duration;
 
-use crate::app::messenger::native_resources::image_fixture::{PNG, publish_image};
+use crate::app::messenger::native_resources::image_fixture::{PNG, publish_image, store_image};
 
 use super::*;
 
@@ -51,6 +54,7 @@ async fn capture(State(provider): State<Arc<Provider>>, Json(input): Json<Value>
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL and the synthetic image mount"]
 async fn postgres_chat_published_image_transmits_only_after_a_current_authorized_claim() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let url = std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap();
     let pool = PgPoolOptions::new()
         .max_connections(8)
@@ -87,6 +91,46 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
     let selected = named_role(&pool, owner, &format!("selected-{room}"), true).await;
     let text_only = named_role(&pool, owner, &format!("text-{room}"), false).await;
     let uri = publish_image(&pool, &root, room, owner, connection).await;
+    {
+        use crate::app::messenger::native_resources::published_pdf;
+        // Check the catalogue guard independently of the bounded PDF parser.
+        // Roll the test metadata back before exercising the image transport.
+        let mut tx = pool.begin().await.unwrap();
+        let id = Uuid::parse_str(uri.rsplit_once('/').unwrap().1).unwrap();
+        assert!(
+            published_pdf(&mut tx, agent, owner, &uri)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        sqlx::query("UPDATE messenger_files SET mime_type='application/pdf' WHERE id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE files SET media_type='application/pdf' WHERE id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(
+            published_pdf(&mut tx, agent, owner, &uri)
+                .await
+                .unwrap()
+                .unwrap()
+                .0,
+            id
+        );
+        sqlx::query("DELETE FROM role_privileges WHERE role_id=$1 AND privilege_id=(SELECT id FROM privileges WHERE code='FILE_ACCESS')")
+            .bind(selected).execute(&mut *tx).await.unwrap();
+        assert!(
+            published_pdf(&mut tx, agent, owner, &uri)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        tx.rollback().await.unwrap();
+    }
     let key = params::auth_key(&pool, &encryption).await.unwrap();
     let bearer = token(owner, &email, selected, &key);
     let restricted = token(owner, &email, text_only, &key);
@@ -112,8 +156,86 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
+    let file_id = Uuid::parse_str(uri.rsplit_once('/').unwrap().1).unwrap();
+    let download = format!("{web}/api/chat/rooms/{room}/files/{file_id}");
+    let rename = |name: &str| {
+        client
+            .patch(&download)
+            .bearer_auth(&restricted)
+            .json(&json!({"name":name}))
+    };
+    assert_eq!(
+        rename("../escape").send().await.unwrap().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let renamed: Value = rename("  cafe\u{301}.png  ")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        renamed,
+        json!({"id":file_id,"room_id":room,"connection_id":connection,
+        "name":"café.png","mime_type":"image/png","kind":"image","size_bytes":null})
+    );
+    let image = client
+        .get(&download)
+        .bearer_auth(&restricted)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(image.status(), StatusCode::OK);
+    assert_eq!(image.headers()["content-type"], "image/png");
+    assert!(
+        image.headers()["content-disposition"]
+            .to_str()
+            .unwrap()
+            .contains("caf%C3%A9.png")
+    );
+    let content = image.bytes().await.unwrap();
+    assert_eq!(
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &content),
+        PNG
+    );
+    let partial = client
+        .get(&download)
+        .bearer_auth(&restricted)
+        .header("Range", "bytes=1-3")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(partial.bytes().await.unwrap().as_ref(), b"PNG");
+    let wrong_room = format!("{web}/api/chat/rooms/{}/files/{file_id}", Uuid::new_v4());
+    assert_eq!(
+        client
+            .get(wrong_room)
+            .bearer_auth(&restricted)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
     let client_message_id = Uuid::new_v4();
     let draft_url = format!("{web}/api/chat/rooms/{room}/draft");
+    let browser = draft_http::Fixture {
+        endpoint: &url,
+        owner,
+        owner_email: &email,
+        role: selected,
+        auth_key: &key,
+        legacy: &bearer,
+        reader: &restricted,
+        outsider: "",
+        client_id: client_message_id,
+        connection_id: connection,
+    };
+    private_files::exercise(&pool, client, &draft_url, &browser).await;
     let resources = json!([{"uri": &uri, "name": "Synthetic image"}]);
     let snapshot = json!({"expected_revision":0,"mutation_key":Uuid::new_v4(),"content":{
         "client_message_id":client_message_id,"text":QUESTION,"resources":resources
@@ -121,17 +243,26 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
     let saved = draft_http::request(client, &draft_url, &bearer, Some(&snapshot)).await;
     assert_eq!(saved.0, StatusCode::OK, "{:?}", saved.1);
     assert_eq!(saved.1["content"]["resources"], resources);
-    assert_eq!(draft_http::request(client, &draft_url, &bearer, None).await, saved);
+    assert_eq!(
+        draft_http::request(client, &draft_url, &bearer, None).await,
+        saved
+    );
     let first = json!({"client_message_id":client_message_id,"text":QUESTION,"resource_uris":[&uri],
         "draft_revision": saved.1["revision"], "draft_file_keys":[]});
     assert_eq!(
         send(client, &url, Some(&restricted), &first).await.0,
         StatusCode::FORBIDDEN
     );
-    assert_eq!(draft_http::request(client, &draft_url, &bearer, None).await, saved);
+    assert_eq!(
+        draft_http::request(client, &draft_url, &bearer, None).await,
+        saved
+    );
     let (status, receipt) = send(client, &url, Some(&bearer), &first).await;
     assert_eq!(status, StatusCode::CREATED, "{receipt}");
     assert_eq!(receipt["resource_uris"], json!([&uri]));
+    let first_input: Uuid = serde_json::from_value(receipt["id"].clone()).unwrap();
+    check_preview(client, &url, first_input, &uri, &bearer, true).await;
+    check_preview(client, &url, first_input, &uri, &restricted, false).await;
     assert_eq!(
         send(client, &url, Some(&bearer), &first).await,
         (status, receipt)
@@ -207,6 +338,7 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
         .await
         .unwrap();
     assert!(history["items"].to_string().contains(ANSWER));
+    assert!(history["items"].to_string().contains("café.png"));
     let durable: (Value, Value, Value, i64) = sqlx::query_as(
         "SELECT i.request,i.authority,a.result,(SELECT count(*) FROM llm_calls
          WHERE conversation_round_id=$2 AND llm_id=$3) FROM llm_inferences i
@@ -241,6 +373,20 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
     wait_round(&pool, denied_round, "ERROR_RESOLVED").await;
     assert_eq!(probe.seen.lock().unwrap().len(), 1);
     assert_eq!(
+        client
+            .get(&download)
+            .bearer_auth(&restricted)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        rename("new.png").send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
         sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM llm_calls WHERE conversation_round_id=$1"
         )
@@ -251,7 +397,6 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
         0
     );
 
-    let file_id = Uuid::parse_str(uri.rsplit_once('/').unwrap().1).unwrap();
     sqlx::query("INSERT INTO public.file_aliases(id,uri,file_id) VALUES(gen_random_uuid(),$1,$2)")
         .bind(&uri)
         .bind(file_id)
@@ -288,6 +433,111 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
     assert_eq!(result["result"], "");
     assert_eq!(probe.seen.lock().unwrap().len(), 2);
 
+    // A Document image has its own parent and privilege. A Chat file grant
+    // cannot substitute for either, even for the same human in this room.
+    let mut tx = pool.begin().await.unwrap();
+    let file = Uuid::new_v4();
+    let document = Uuid::new_v4();
+    store_image(&mut tx, &root, file).await;
+    sqlx::query(
+        "WITH config AS (
+            INSERT INTO public.share_configs(id,resource_kind) VALUES(gen_random_uuid(),'document') RETURNING id
+         )
+         INSERT INTO public.documents(id,share_id,share_kind,title,owner_user_id,provider_code,
+             resource_id,content_hash,media_type,content,metadata)
+         SELECT $1,config.id,'document','Synthetic illustrated note',$2,'native',
+             $1::uuid::text,repeat('0',64),'text/html','',
+             jsonb_build_object('document_attachments',jsonb_build_array(jsonb_build_object(
+                'id',f.id,'name',f.name,'media_type',f.media_type,'size_bytes',f.size_bytes,'created_at',now())))
+         FROM config, public.files f WHERE f.id=$3",
+    ).bind(document).bind(owner).bind(file).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO public.document_attachments(id,document_id) VALUES($1,$2)")
+        .bind(file)
+        .bind(document)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO public.role_privileges(role_id,privilege_id)
+        SELECT $1,id FROM public.privileges WHERE code='DOCUMENT_ACCESS'",
+    )
+    .bind(text_only)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let source = format!("document://{document}/attachments/{file}");
+    let mut request =
+        json!({"client_message_id":Uuid::new_v4(),"text":QUESTION,"resource_uris":[&source]});
+    // The human owns the document but their receiving Agent cannot read it.
+    assert_eq!(
+        send(client, &url, Some(&restricted), &request).await.0,
+        StatusCode::FORBIDDEN
+    );
+    sqlx::query("UPDATE public.documents SET owner_user_id=NULL,owner_agent_id=$2 WHERE id=$1")
+        .bind(document)
+        .bind(agent)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        send(client, &url, Some(&bearer), &request).await.0,
+        StatusCode::FORBIDDEN
+    );
+    for (expected, remove) in [("SUCCEEDED", false), ("ERROR_RESOLVED", true)] {
+        request["client_message_id"] = json!(Uuid::new_v4());
+        let (status, receipt) = send(client, &url, Some(&restricted), &request).await;
+        assert_eq!(status, StatusCode::CREATED, "{receipt}");
+        assert_eq!(receipt["resource_uris"], json!([&source]));
+        let input: Uuid = serde_json::from_value(receipt["id"].clone()).unwrap();
+        check_preview(client, &url, input, &source, &restricted, true).await;
+        check_preview(client, &url, input, &source, &bearer, false).await;
+        let (round, attempt): (Uuid, Uuid) = sqlx::query_as(
+            "SELECT a.round_id,a.id FROM public.conversation_round_attempts a
+             JOIN public.conversation_round_messages l ON l.round_id=a.round_id
+             WHERE l.message_id=$1 AND l.role='input'",
+        )
+        .bind(input)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        wait_fragment(&pool, attempt).await;
+        {
+            let calls = probe.seen.lock().unwrap();
+            let input = calls.last().unwrap()["input"].to_string();
+            assert!(input.contains(&source) && input.contains(&encoded));
+        }
+        if remove {
+            sqlx::query("UPDATE public.document_attachments SET active=false WHERE id=$1")
+                .bind(file)
+                .execute(&pool)
+                .await
+                .unwrap();
+            check_preview(client, &url, input, &source, &restricted, false).await;
+        }
+        probe.release.notify_one();
+        wait_round(&pool, round, expected).await;
+        let delivered: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM public.conversation_round_messages
+            WHERE round_id=$1 AND role='output')",
+        )
+        .bind(round)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(delivered, !remove);
+    }
+    request["client_message_id"] = json!(Uuid::new_v4());
+    assert_eq!(
+        send(client, &url, Some(&restricted), &request).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(probe.seen.lock().unwrap().len(), 4);
+    for explicit in [true, false] {
+        private_files::publish(&pool, client, &draft_url, &browser, &probe, explicit).await;
+    }
+
+    private_files::fallback(&pool, client, &draft_url, &browser, &probe).await;
     cancellation.cancel();
     second_worker.await.unwrap();
     server.abort();
@@ -363,4 +613,55 @@ async fn wait_round(pool: &PgPool, round: Uuid, expected: &str) {
     })
     .await
     .expect("native image round should settle");
+}
+
+async fn check_preview(
+    client: &reqwest::Client,
+    url: &str,
+    message: Uuid,
+    uri: &str,
+    token: &str,
+    visible: bool,
+) {
+    let list = format!("{url}/{message}/previews");
+    let response = client.get(&list).bearer_auth(token).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let entries = response.json::<Vec<Value>>().await.unwrap();
+    let download = |source: &str| {
+        let mut endpoint = reqwest::Url::parse(&format!("{list}/content")).unwrap();
+        endpoint.query_pairs_mut().append_pair("uri", source);
+        client.get(endpoint).bearer_auth(token).send()
+    };
+    let bytes = download(uri).await.unwrap();
+    if visible {
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["uri"], uri);
+        assert_eq!(entries[0]["media_type"], "image/png");
+        assert_eq!(entries[0]["download_available"], true);
+        if uri.starts_with("chat://") {
+            assert_eq!(entries[0]["title"], "café.png");
+        } else {
+            assert_eq!(
+                entries[0]["metadata"]["attachment_id"],
+                uri.rsplit('/').next().unwrap()
+            );
+        }
+        assert_eq!(bytes.status(), StatusCode::OK);
+        assert_eq!(bytes.headers()["cache-control"], "private, no-store");
+        assert_eq!(bytes.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(
+            base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                bytes.bytes().await.unwrap()
+            ),
+            PNG
+        );
+        assert_eq!(
+            download(&format!("{uri}/other")).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+    } else {
+        assert!(entries.is_empty());
+        assert_eq!(bytes.status(), StatusCode::NOT_FOUND);
+    }
 }

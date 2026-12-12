@@ -111,6 +111,7 @@ La barre latérale ne montre que les écrans autorisés par votre rôle :
 | Agents | connaître le rôle, la personnalité et les capacités de chaque agent |
 | Suivi d’exécution | suivre séparément conversations texte, appels, travaux, processus et appels LLM en temps réel |
 | Objectifs | suivre les missions de fond, leurs cycles, preuves et résultats |
+| [Gestion de projet](project.md) | assigner des tâches et suivre les branches, les dates et le temps |
 | Dossiers thématiques | retrouver les sujets globaux et les connaissances liées entre plusieurs canaux |
 | Mémoire | rechercher, lire et corriger les souvenirs privés d’un agent et les synthèses des documents autorisés ; oublier uniquement les souvenirs autonomes |
 | [Fichiers](files.md) | choisir un agent, explorer ses emplacements et ouvrir ses fichiers, dont la liste complète se charge automatiquement avant les miniatures |

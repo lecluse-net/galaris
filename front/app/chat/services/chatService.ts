@@ -199,6 +199,7 @@ export const chatService = {
     if (displayedDocumentId) { form.append('displayed_document_id', displayedDocumentId); if (documentFocus) form.append('document_focus', JSON.stringify(documentFocus)) }
     if (editor) {
       if ('document_editor' in editor) form.append('document_editor', 'true')
+      else if ('project_task_id' in editor) form.append('project_task_id', String(editor.project_task_id))
       else form.append('process_editor_context', JSON.stringify(editor.process_editor_context))
     }
     try {

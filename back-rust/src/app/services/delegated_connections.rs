@@ -5,18 +5,19 @@ use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Transaction};
 
 use crate::app::{
-    agent::{contracts::InferenceError, directory::active_team_agent_ids},
+    agent::directory::active_team_agent_ids,
     connection::delegated_catalogue::{self as catalogue, DEFAULT_LIMIT, Filters, MAX_LIMIT},
+    harness::contracts::InferenceError,
 };
 
 use super::{
     native_capabilities::SERVICE_CONNECTION_LIST,
-    service_catalogue::{Scope, authorize_scope},
+    service_catalogue::{Grant, Scope, authorize_scope},
 };
 
 pub(crate) struct Permit {
     caller: i32,
-    scope: Scope,
+    pub(crate) grant: Grant,
 }
 
 pub(crate) async fn authorize(
@@ -24,7 +25,10 @@ pub(crate) async fn authorize(
     caller: i32,
 ) -> Result<Permit, InferenceError> {
     let scope = authorize_scope(tx, caller, &SERVICE_CONNECTION_LIST).await?;
-    Ok(Permit { caller, scope })
+    Ok(Permit {
+        caller,
+        grant: scope,
+    })
 }
 
 pub(crate) fn schema() -> Value {
@@ -86,7 +90,7 @@ impl Permit {
         {
             return Err(ReadError::InvalidArguments);
         }
-        let members = match self.scope {
+        let members = match self.grant.scope {
             Scope::Personal => Some(vec![self.caller]),
             Scope::Team => Some(
                 active_team_agent_ids(tx, self.caller)
@@ -116,7 +120,7 @@ impl Permit {
         // Auth holds the exact grant for this transaction. Team membership can
         // change separately, so never return stale rows OR stale counts when
         // the owning directory reports a different membership after the read.
-        if matches!(self.scope, Scope::Team)
+        if matches!(self.grant.scope, Scope::Team)
             && Some(
                 active_team_agent_ids(tx, self.caller)
                     .await

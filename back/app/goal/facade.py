@@ -178,3 +178,19 @@ __all__ = [
     "get_goal_outcome_for_work",
     "lock_cycle_for_forced_work",
 ]
+
+
+async def refresh_runtime_settings() -> None:
+    """Publish the latest committed Goal settings after a native writer's notice."""
+    from . import settings_service
+
+    await settings_service.emit_settings(await settings_service.get_settings())
+
+
+async def resume_referrer_wait(goal_id: UUID, revision: int) -> None:
+    """Ignore a delayed native resume if a newer command already superseded it."""
+    from . import goal_service, referrer_wait
+
+    goal = await goal_service.get_by_id(goal_id, for_update=True)
+    if goal is not None and goal.revision == revision and goal.status == GoalStatus.ACTIVE:
+        await referrer_wait.resume_wait_for_goal(goal)

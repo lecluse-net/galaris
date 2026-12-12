@@ -3,7 +3,8 @@ use std::{convert::Infallible, future::Future, net::SocketAddr, time::Duration};
 use axum::{
     Json, Router,
     body::Body,
-    extract::{ConnectInfo, State, rejection::JsonRejection},
+    extract::{ConnectInfo, Request, State, rejection::JsonRejection},
+    handler::Handler,
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -14,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     app::{
-        agent::contracts::{AIResult, InferenceError, InferenceOrigin, UsageQuality},
+        harness::contracts::{AIResult, InferenceError, InferenceOrigin, UsageQuality},
         llm::{
             embedded_limit::{self, LimitError},
             model_admission::{AdmissionError, AdmittedModel, TokenPricing, admit_model},
@@ -40,15 +41,47 @@ const SSE: &str = "text/event-stream";
 const MAX_COUNT_REPLY: usize = 16 * 1024;
 const COUNT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// This router accepts only the embedded SDK's live, loopback credentials.
+use crate::app::llm::chat_proxy::anthropic;
+
+/// Never retry an embedded credential as a user or accept it on a profile route.
 pub(crate) fn routes() -> Router<AppState> {
+    discovery_routes()
+        .route("/api/llm/anthropic/v1/messages", post(dispatch))
+        .route("/api/profile/anthropic/v1/messages", post(dispatch))
+}
+
+pub(crate) fn discovery_routes() -> Router<AppState> {
     Router::new()
-        .route("/api/llm/anthropic/v1/models", get(models))
-        .route("/api/llm/anthropic/v1/messages", post(messages))
+        .route("/api/llm/anthropic/v1/models", get(dispatch))
         .route(
             "/api/llm/anthropic/v1/messages/count_tokens",
-            post(count_tokens),
+            post(dispatch),
         )
+        .route(
+            "/api/profile/anthropic/v1/messages/count_tokens",
+            post(dispatch),
+        )
+}
+
+async fn dispatch(State(state): State<AppState>, request: Request) -> Response {
+    let path = request.uri().path();
+    let profile = path.starts_with("/api/profile/");
+    let models_route = path.ends_with("/models");
+    let count = path.ends_with("/count_tokens");
+    let token = anthropic::token(request.headers()).unwrap_or_default();
+    if token.starts_with(super::WORK_TOKEN) || token.starts_with(super::DEEP_TOKEN) {
+        if profile {
+            return anthropic::error(StatusCode::FORBIDDEN);
+        }
+        if models_route {
+            return models.call(request, state).await;
+        }
+        if count {
+            return count_tokens.call(request, state).await;
+        }
+        return messages.call(request, state).await;
+    }
+    anthropic::serve(state, request, profile, models_route, count).await
 }
 
 async fn models(
@@ -140,7 +173,13 @@ async fn messages(
     })?;
     let (call_scope, admission) = call_admission(&model, &live);
     let call = store
-        .start_detached_call_in(&mut transaction, &call_scope, &journal, &admission)
+        .start_detached_call_in(
+            &mut transaction,
+            &call_scope,
+            &journal,
+            &admission,
+            origin.claims.inference_attempt,
+        )
         .await?;
     origin
         .authorize_provider_io(

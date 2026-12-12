@@ -12,7 +12,10 @@ use super::{
     journal::decrypt,
     router::{invalid, missing},
 };
-use crate::core::{http::ApiError, params::crypto::Encryption};
+use crate::{
+    app::work::scheduled_admission::calendar_receipts,
+    core::{http::ApiError, params::crypto::Encryption},
+};
 
 #[derive(FromRow)]
 pub(super) struct Feed {
@@ -104,6 +107,42 @@ pub(super) async fn feeds(
     .bind(calendar_ids)
     .fetch_all(db)
     .await?)
+}
+
+pub(super) async fn delegated_feeds(
+    db: &mut PgConnection,
+    connections: &[i32],
+    calendar_ids: Option<&[i32]>,
+) -> Result<Vec<Feed>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "{FEED} WHERE c.id=ANY($1) AND c.active AND f.active AND f.deleted_at IS NULL
+            AND ($2::integer[] IS NULL OR f.id=ANY($2)) ORDER BY f.id"
+    ))
+    .bind(connections)
+    .bind(calendar_ids)
+    .fetch_all(db)
+    .await
+}
+
+pub(super) async fn delegated_feed(
+    db: &mut PgConnection,
+    connections: &[i32],
+    id: i32,
+    lock: bool,
+) -> Result<Option<Feed>, sqlx::Error> {
+    let tail = if lock {
+        "FOR UPDATE OF f"
+    } else {
+        "FOR SHARE OF f"
+    };
+    sqlx::query_as(&format!(
+        "{FEED} WHERE c.id=ANY($1) AND c.active AND f.deleted_at IS NULL AND f.id=$2
+         {tail}"
+    ))
+    .bind(connections)
+    .bind(id)
+    .fetch_optional(db)
+    .await
 }
 
 #[derive(FromRow)]
@@ -205,7 +244,7 @@ pub(super) struct Receipt {
     state: &'static str,
     sync_state: &'static str,
     contact_id: Option<Uuid>,
-    process_definition_id: Option<i32>,
+    pub(super) process_definition_id: Option<i32>,
 }
 
 pub(super) fn receipt(feed: &Feed, event: &Event, state: &'static str) -> Receipt {
@@ -229,7 +268,7 @@ pub(super) struct Save<'a> {
     pub(super) parent: Option<Uuid>,
     pub(super) actor: Option<i32>,
     pub(super) local: bool,
-    pub(super) preserve_process_origin: bool,
+    pub(super) scheduled_by_agent: bool,
 }
 
 pub(super) async fn save(
@@ -264,20 +303,20 @@ pub(super) async fn save(
               recurring=$6,contact_id=$7,process_definition_id=$8, revision=revision+1,
               synced_revision=CASE WHEN $9 THEN synced_revision ELSE revision+1 END, has_actions=true,
               actions_planned_until=NULL,deleted_at=NULL,deleted_by=NULL,updated_at=clock_timestamp(),updated_by=$10,
-              conflict=false,process_scheduled_by_agent=(process_scheduled_by_agent AND $11)
+              conflict=false,process_scheduled_by_agent=$11
              WHERE id=$1 RETURNING {EVENT_FIELDS}",
         )).bind(existing.id).bind(&encoded).bind(&hash).bind(event.start).bind(event.end).bind(recurring)
         .bind(command.contact).bind(command.process).bind(command.local).bind(command.actor)
-        .bind(command.preserve_process_origin).fetch_one(&mut *db).await?
+        .bind(command.scheduled_by_agent).fetch_one(&mut *db).await?
     } else {
         sqlx::query_as(&format!(
             "INSERT INTO public.calendar_events (id,calendar_id,uid,content_encrypted,content_hash,start_at,end_at,
-                recurring,contact_id,process_definition_id,parent_event_id,synced_revision,created_by,has_actions)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CASE WHEN $12 THEN 0 ELSE 1 END,$13,true)
+                recurring,contact_id,process_definition_id,parent_event_id,synced_revision,created_by,has_actions,process_scheduled_by_agent)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CASE WHEN $12 THEN 0 ELSE 1 END,$13,true,$14)
              RETURNING {EVENT_FIELDS}",
         )).bind(Uuid::new_v4()).bind(feed.id).bind(&event.uid).bind(&encoded).bind(&hash).bind(event.start)
         .bind(event.end).bind(recurring).bind(command.contact).bind(command.process).bind(command.parent)
-        .bind(command.local).bind(command.actor).fetch_one(&mut *db).await?
+        .bind(command.local).bind(command.actor).bind(command.scheduled_by_agent).fetch_one(&mut *db).await?
     };
     sqlx::query("DELETE FROM public.calendar_projection_windows WHERE event_id=$1")
         .bind(saved.id)
@@ -364,11 +403,39 @@ pub(super) async fn delete(
         .bind(event.id)
         .execute(&mut *db)
         .await?;
-    cancel_pending(db, event.id).await?;
+    cancel_pending(db, feed.agent_id, event.id).await?;
     Ok(deleted)
 }
 
-async fn cancel_pending(db: &mut PgConnection, event: Uuid) -> Result<(), ApiError> {
+// A Python scheduler may have committed the Work before it could record the
+// trigger receipt. Reconcile under the event lock before cancelling or reusing
+// any deadline, including an expired lease.
+async fn cancel_pending(db: &mut PgConnection, agent: i32, event: Uuid) -> Result<(), ApiError> {
+    let pending: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM public.calendar_triggers
+         WHERE event_id=$1 AND work_id IS NULL AND process_run_id IS NULL
+           AND completed_at IS NULL AND (status IN ('pending','error') OR lease_token IS NOT NULL)
+         ORDER BY id FOR UPDATE",
+    )
+    .bind(event)
+    .fetch_all(&mut *db)
+    .await?;
+    let receipts = calendar_receipts(db, agent, &pending).await?;
+    if !receipts.is_empty() {
+        let (triggers, works): (Vec<_>, Vec<_>) = receipts.into_iter().unzip();
+        sqlx::query(
+            "UPDATE public.calendar_triggers t SET work_id=r.work_id,status='submitted',
+                 error_message=NULL,lease_token=NULL,lease_expires_at=NULL
+             FROM unnest($1::uuid[],$2::uuid[]) AS r(trigger_id,work_id)
+             WHERE t.id=r.trigger_id AND t.event_id=$3 AND t.work_id IS NULL
+               AND t.process_run_id IS NULL AND t.completed_at IS NULL",
+        )
+        .bind(triggers)
+        .bind(works)
+        .bind(event)
+        .execute(&mut *db)
+        .await?;
+    }
     sqlx::query("UPDATE public.calendar_triggers SET status='cancelled'
         WHERE event_id=$1 AND status IN ('scheduled','pending','error') AND work_id IS NULL AND process_run_id IS NULL
           AND completed_at IS NULL AND lease_token IS NULL")
@@ -399,7 +466,7 @@ pub(super) async fn project_revision(
         .bind(event.revision)
         .execute(&mut *db)
         .await?;
-    cancel_pending(db, event.id).await?;
+    cancel_pending(db, feed.agent_id, event.id).await?;
     project(
         db,
         feed,
@@ -537,6 +604,9 @@ async fn plan_trigger(
         "calendar_id":feed.id,"calendar_label":feed.label,"calendar_owner":feed.owner_label,"event_id":event.id,
         "recurrence_key":occurrence.recurrence_key,"event":payload,"triggered_at":at,"untrusted_content":true
     }}).to_string());
+    // Keep an outstanding Python lease. Its dispatcher re-reads this row under
+    // the event lock and must see the new schedule, otherwise it cancels the
+    // only launch for this occurrence as stale.
     sqlx::query("INSERT INTO public.calendar_triggers(id,calendar_id,event_id,event_uid,recurrence_key,action_key,
          action_revision,event_revision,fingerprint,occurrence_at,max_lateness_minutes,dispatch_encrypted,status)
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'scheduled')
@@ -545,8 +615,7 @@ async fn plan_trigger(
            occurrence_at=EXCLUDED.occurrence_at,max_lateness_minutes=EXCLUDED.max_lateness_minutes,
            dispatch_encrypted=EXCLUDED.dispatch_encrypted,status='scheduled',error_message=NULL
          WHERE calendar_triggers.work_id IS NULL AND calendar_triggers.process_run_id IS NULL
-           AND calendar_triggers.completed_at IS NULL AND calendar_triggers.status<>'submitted'
-           AND calendar_triggers.lease_token IS NULL")
+           AND calendar_triggers.completed_at IS NULL AND calendar_triggers.status<>'submitted'")
         .bind(Uuid::new_v4()).bind(feed.id).bind(event.id).bind(&event.uid).bind(&occurrence.recurrence_key)
         .bind(action).bind(action_revision).bind(event.revision).bind(fingerprint).bind(at).bind(lateness)
         .bind(snapshot).execute(db).await?;

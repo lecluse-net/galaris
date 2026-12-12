@@ -1,0 +1,272 @@
+use super::*;
+use crate::app::file_share::managed;
+use tokio::io::AsyncReadExt;
+
+pub(super) async fn exercise(
+    pool: &PgPool,
+    client: &Client,
+    url: &str,
+    token: &str,
+    agent: i32,
+    role: i32,
+    session: &str,
+    approvals: &str,
+) -> Result<(), sqlx::Error> {
+    let Some(root) = crate::core::storage::configured_file_root()
+        .filter(|r| r.starts_with(std::env::temp_dir()))
+    else {
+        return Ok(());
+    };
+    let store:Uuid=sqlx::query_scalar("INSERT INTO public.file_stores(id,code) VALUES(gen_random_uuid(),'disk') ON CONFLICT(code) DO UPDATE SET code=excluded.code RETURNING id").fetch_one(pool).await?;
+    std::fs::create_dir_all(&root)?;
+    if !root.join(".store-uuid").exists() {
+        std::fs::write(root.join(".store-uuid"), store.to_string())?
+    }
+    let id = Uuid::new_v4();
+    let mut buffer = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(120, 60, image::Rgba([70, 200, 16, 128]))
+        .write_to(&mut buffer, image::ImageFormat::Png)
+        .unwrap();
+    let mut tx = pool.begin().await?;
+    let uri = managed::create(
+        &mut tx,
+        &root,
+        managed::Create {
+            id,
+            agent_id: agent,
+            name: "test.png",
+            media_type: "image/png",
+            content: buffer.into_inner(),
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await?;
+    let convert = |source: &str, destination: &str| {
+        legacy(
+            client,
+            url,
+            token,
+            "tools/call",
+            json!({"name":"file_to_pdf","arguments":{"source":source,"destination":destination}}),
+        )
+    };
+    let granted:Option<i32>=sqlx::query_scalar("INSERT INTO public.role_privileges(role_id,privilege_id) SELECT $1,id FROM public.privileges WHERE code='FILE_EDIT' ON CONFLICT DO NOTHING RETURNING privilege_id").bind(role).fetch_optional(pool).await?;
+    for (source, target) in [("file://invalid", "file://"), (uri.as_str(), uri.as_str())] {
+        assert_eq!(
+            response(convert(source, target), StatusCode::OK).await["result"]["isError"],
+            true
+        );
+    }
+    let mut output = None;
+    for reused in [false, true] {
+        let result = response(convert(&uri, "file://"), StatusCode::OK).await;
+        assert_eq!(result["result"]["isError"], false, "{result}");
+        let receipt: Value = serde_json::from_str(
+            result["result"]["structuredContent"]["result"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(receipt["source_uri"], uri);
+        assert_eq!(receipt["page_count"], 1);
+        assert_eq!(receipt["reused"].as_bool().unwrap_or(false), reused);
+        let pdf = managed::file_id(receipt["uri"].as_str().unwrap()).unwrap();
+        assert_ne!(id, pdf);
+        assert_eq!(*output.get_or_insert(pdf), pdf);
+    }
+    let pdf = output.unwrap();
+    let mut tx = pool.begin().await?;
+    let mut download = managed::open_owned(&mut tx, &root, agent, pdf)
+        .await
+        .unwrap();
+    let mut content = Vec::new();
+    download.file.read_to_end(&mut content).await?;
+    assert_eq!(download.media_type, "application/pdf");
+    assert_eq!(download.name, "test.pdf");
+    tx.rollback().await?;
+    let pages =
+        crate::app::image::pdf::extract_text(content, &tokio_util::sync::CancellationToken::new())
+            .await
+            .unwrap();
+    assert_eq!(pages, [""]);
+    let account:i32=sqlx::query_scalar("INSERT INTO connections(agent_id,service_id,active) SELECT $1,id,true FROM services WHERE code='multimedia' RETURNING id")
+        .bind(agent).fetch_one(pool).await?;
+    let request = |meta: Value| {
+        legacy(
+            client,
+            url,
+            token,
+            "tools/call",
+            json!({"name":"image_from_pdf","arguments":{"file":format!("file://{pdf}"),"destination":"file://"},"_meta":meta}),
+        )
+    };
+    let proposal = response(request(json!({})), StatusCode::OK).await;
+    let meta = &proposal["result"]["_meta"];
+    assert_eq!(
+        meta["galaris.authorization/v1"]["status"], "pending",
+        "{proposal}"
+    );
+    let ticket: Uuid =
+        serde_json::from_value(meta["galaris.authorization/v1"]["request_id"].clone()).unwrap();
+    let decision = response(
+        client
+            .post(format!("{approvals}/{ticket}/answer"))
+            .bearer_auth(session)
+            .json(&json!({"approved":true})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(decision["accepted"], true);
+    let mut rendered = None;
+    for _ in 0..2 {
+        let reply = response(request(meta.clone()), StatusCode::OK).await;
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        let image = &reply["result"]["structuredContent"];
+        assert_eq!(image["page"], 1);
+        assert_eq!(image["page_count"], 1);
+        assert_eq!(image["media_type"], "image/png");
+        let output = managed::file_id(image["uri"].as_str().unwrap()).unwrap();
+        assert_ne!(output, id);
+        assert_eq!(*rendered.get_or_insert(output), output);
+    }
+    let png = rendered.unwrap();
+    let mut tx = pool.begin().await?;
+    let mut preview = managed::open_owned(&mut tx, &root, agent, png)
+        .await
+        .unwrap();
+    let mut pixels = Vec::new();
+    preview.file.read_to_end(&mut pixels).await?;
+    tx.rollback().await?;
+    let image = image::load_from_memory(&pixels).unwrap().to_rgb8();
+    assert_eq!((image.width(), image.height()), (120, 60));
+    let pixel = image.get_pixel(60, 30);
+    assert!(pixel[1] > pixel[0] && pixel[0] > pixel[2]);
+    Box::pin(super::vision::exercise(
+        pool, client, url, token, agent, png,
+    ))
+    .await?;
+    assert_eq!(
+        response(request(meta.clone()), StatusCode::OK).await["result"]["isError"],
+        true
+    );
+    sqlx::query("DELETE FROM public.file_operation_memos WHERE agent_id=$1 AND result->'receipt'->>'source_uri'=$2").bind(agent).bind(format!("file://{pdf}")).execute(pool).await?;
+    let generated = Box::pin(generate(
+        pool, client, url, token, agent, session, approvals, &root,
+    ))
+    .await?;
+    sqlx::query("DELETE FROM public.connections WHERE id=$1")
+        .bind(account)
+        .execute(pool)
+        .await?;
+    if let Some(grant) = granted {
+        sqlx::query("DELETE FROM public.role_privileges WHERE role_id=$1 AND privilege_id=$2")
+            .bind(role)
+            .bind(grant)
+            .execute(pool)
+            .await?;
+        assert_eq!(
+            response(convert(&uri, "file://"), StatusCode::OK).await["result"]["isError"],
+            true
+        );
+    }
+    sqlx::query("DELETE FROM public.file_operation_memos WHERE agent_id=$1 AND result->'receipt'->>'source_uri'=$2").bind(agent).bind(&uri).execute(pool).await?;
+    for sql in [
+        "DELETE FROM file_aliases WHERE file_id=ANY($1)",
+        "DELETE FROM file_owners WHERE file_id=ANY($1)",
+        "DELETE FROM files WHERE id=ANY($1)",
+    ] {
+        sqlx::query(sql)
+            .bind(vec![id, pdf, png, generated])
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn generate(
+    pool: &PgPool,
+    client: &Client,
+    url: &str,
+    token: &str,
+    agent: i32,
+    session: &str,
+    approvals: &str,
+    root: &std::path::Path,
+) -> Result<Uuid, sqlx::Error> {
+    let manager = sqlx::query_scalar("SELECT user_id FROM agents WHERE id=$1")
+        .bind(agent)
+        .fetch_one(pool)
+        .await?;
+    let fixture =
+        crate::app::image::generation::fixture::Portrait::start(pool, agent, manager, None).await?;
+    let args = json!({"prompt":"Appearance, framing and atmosphere: Natural light","destination":"file://","width":1024,"height":1024});
+    let call = |args: Value, meta: Value| {
+        legacy(
+            client,
+            url,
+            token,
+            "tools/call",
+            json!({"name":"image_generate","arguments":args,"_meta":meta}),
+        )
+    };
+    let mut invalid = args.clone();
+    invalid["attachments"] = json!([format!("file://{}", Uuid::new_v4())]);
+    let denied = response(call(invalid, json!({})), StatusCode::OK).await;
+    assert_eq!(denied["result"]["isError"], true, "{denied}");
+    assert!(denied["result"]["_meta"]["galaris.authorization/v1"].is_null());
+    let first = response(call(args.clone(), json!({})), StatusCode::OK).await;
+    let meta = &first["result"]["_meta"];
+    assert_eq!(
+        meta["galaris.authorization/v1"]["status"], "pending",
+        "{first}"
+    );
+    let ticket: Uuid =
+        serde_json::from_value(meta["galaris.authorization/v1"]["request_id"].clone()).unwrap();
+    let approve = || {
+        client
+            .post(format!("{approvals}/{ticket}/answer"))
+            .bearer_auth(session)
+            .json(&json!({"approved":true}))
+    };
+    sqlx::query("UPDATE llms SET cost_per_input_token=4 WHERE id=$1")
+        .bind(fixture.model)
+        .execute(pool)
+        .await?;
+    assert!(!approve().send().await.unwrap().status().is_success());
+    sqlx::query("UPDATE llms SET cost_per_input_token=1 WHERE id=$1")
+        .bind(fixture.model)
+        .execute(pool)
+        .await?;
+    assert_eq!(response(approve(), StatusCode::OK).await["accepted"], true);
+    assert_eq!(fixture.calls(), 0);
+    let completed = response(call(args.clone(), meta.clone()), StatusCode::OK).await;
+    assert_eq!(completed["result"]["isError"], false, "{completed}");
+    let text = completed["result"]["structuredContent"]["result"]
+        .as_str()
+        .unwrap();
+    assert!(text.contains("1024 × 1024"));
+    let id = managed::file_id(text.split_whitespace().last().unwrap()).unwrap();
+    let replay = response(call(args.clone(), meta.clone()), StatusCode::OK).await;
+    assert_eq!(replay["result"], completed["result"]);
+    let mut tx = pool.begin().await?;
+    let output = managed::open_owned(&mut tx, root, agent, id).await.unwrap();
+    assert_eq!(output.name, "generated_image.png");
+    assert_eq!(output.media_type, "image/png");
+    tx.rollback().await?;
+    sqlx::query("DELETE FROM file_owners WHERE file_id=$1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        response(call(args, meta.clone()), StatusCode::OK).await["result"]["isError"],
+        true
+    );
+    assert_eq!(fixture.calls(), 1);
+    sqlx::query("DELETE FROM service_action_authorizations WHERE id=$1")
+        .bind(ticket)
+        .execute(pool)
+        .await?;
+    fixture.cleanup(pool).await?;
+    Ok(id)
+}

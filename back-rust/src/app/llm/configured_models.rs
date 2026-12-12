@@ -328,13 +328,44 @@ fn selection(alias: &str) -> String {
         .join(", ")
 }
 
-fn not_found(id: i32) -> ApiError {
-    ApiError::new(StatusCode::NOT_FOUND, format!("Model {id} not found"))
+fn not_found(id: i32, headers: &HeaderMap) -> ApiError {
+    ApiError::new(
+        StatusCode::NOT_FOUND,
+        crate::core::http::localized(
+            headers,
+            [
+                &format!("LLM {id} not found"),
+                &format!("Modèle LLM {id} introuvable"),
+                &format!("LLM {id} not found"),
+            ],
+        )
+        .to_owned(),
+    )
+}
+
+// JSON projections from PostgreSQL use the connection offset and trim
+// fractional zeros. Keep the date contract of the typed HTTP serializers.
+pub(super) fn normalize_dates(row: &mut Value) -> Result<(), ApiError> {
+    for field in [
+        "created_at",
+        "updated_at",
+        "pricing_updated_at",
+        "pricing_last_attempt_at",
+    ] {
+        if let Some(raw) = row[field].as_str() {
+            let time = chrono::DateTime::parse_from_rfc3339(raw)
+                .map_err(|_| ApiError::internal())?
+                .with_timezone(&chrono::Utc);
+            row[field] = crate::core::http::timestamp(&time, serde_json::value::Serializer)
+                .map_err(|_| ApiError::internal())?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) async fn list(pool: &PgPool, provider_id: Option<i32>) -> Result<Vec<Value>, ApiError> {
     let fields = selection("l");
-    Ok(sqlx::query_scalar(&format!(
+    let mut rows: Vec<Value> = sqlx::query_scalar(&format!(
         "SELECT to_jsonb(projected) FROM (SELECT {fields}, p.name AS provider_name
         FROM public.llms AS l JOIN public.llm_providers AS p ON p.id=l.llm_provider_id
         WHERE l.deleted_at IS NULL AND p.deleted_at IS NULL AND ($1::integer IS NULL OR p.id=$1)
@@ -342,12 +373,20 @@ pub(super) async fn list(pool: &PgPool, provider_id: Option<i32>) -> Result<Vec<
     ))
     .bind(provider_id)
     .fetch_all(pool)
-    .await?)
+    .await?;
+    for row in &mut rows {
+        normalize_dates(row)?;
+    }
+    Ok(rows)
 }
 
-pub(super) async fn read(pool: &PgPool, id: i32) -> Result<Value, ApiError> {
+pub(super) async fn read(
+    pool: &PgPool,
+    id: i32,
+    headers: &axum::http::HeaderMap,
+) -> Result<Value, ApiError> {
     let fields = selection("l");
-    sqlx::query_scalar(&format!(
+    let mut row = sqlx::query_scalar(&format!(
         "SELECT to_jsonb(projected) FROM (SELECT {fields}, p.name AS provider_name
         FROM public.llms AS l JOIN public.llm_providers AS p ON p.id=l.llm_provider_id
         WHERE l.id=$1 AND l.deleted_at IS NULL AND p.deleted_at IS NULL) AS projected",
@@ -355,7 +394,9 @@ pub(super) async fn read(pool: &PgPool, id: i32) -> Result<Value, ApiError> {
     .bind(id)
     .fetch_optional(pool)
     .await?
-    .ok_or_else(|| not_found(id))
+    .ok_or_else(|| not_found(id, headers))?;
+    normalize_dates(&mut row)?;
+    Ok(row)
 }
 
 async fn lock_provider(connection: &mut PgConnection, id: i32) -> Result<(), ApiError> {
@@ -432,11 +473,12 @@ pub(super) async fn create(
             return Err(provider_signed::unavailable());
         }
     } else {
+        actor.lock_grant(&mut tx, headers, EDIT).await?;
         lock_provider(&mut tx, provider_id).await?;
     }
     let fields = selection("l");
     let values = MODELS.join(", ");
-    let result = sqlx::query_scalar(&format!(
+    let mut result = sqlx::query_scalar(&format!(
         "WITH changed AS (INSERT INTO public.llms ({values}, created_by)
         SELECT {values}, $2 FROM jsonb_populate_record(NULL::public.llms, $1)
         RETURNING *) SELECT to_jsonb(projected) FROM (SELECT {fields} FROM changed l) projected",
@@ -446,6 +488,7 @@ pub(super) async fn create(
     .fetch_one(&mut *tx)
     .await
     .map_err(provider_admin::conflict)?;
+    normalize_dates(&mut result)?;
     tx.commit().await?;
     Ok(result)
 }
@@ -469,7 +512,7 @@ pub(super) async fn update(
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?
-    .ok_or_else(|| not_found(id))?;
+    .ok_or_else(|| not_found(id, headers))?;
     if current["llm_provider_id"] != provider_before_lock {
         return Err(provider_changed());
     }
@@ -498,7 +541,7 @@ pub(super) async fn update(
         .collect::<Vec<_>>()
         .join(", ");
     let fields = selection("l");
-    let result = sqlx::query_scalar(&format!(
+    let mut result = sqlx::query_scalar(&format!(
         "WITH changed AS (UPDATE public.llms l SET {assign}, updated_at=now(), updated_by=$3
         FROM jsonb_populate_record(NULL::public.llms, $2) p WHERE l.id=$1 RETURNING l.*)
         SELECT to_jsonb(projected) FROM (SELECT {fields} FROM changed l) projected",
@@ -509,6 +552,7 @@ pub(super) async fn update(
     .fetch_one(&mut *tx)
     .await
     .map_err(provider_admin::conflict)?;
+    normalize_dates(&mut result)?;
     tx.commit().await?;
     Ok(result)
 }
@@ -538,7 +582,7 @@ async fn lock_writer_for_model(
     .bind(target_provider)
     .fetch_optional(&mut **tx)
     .await?
-    .ok_or_else(|| not_found(id))?;
+    .ok_or_else(|| not_found(id, headers))?;
     if source_code
         .as_deref()
         .is_some_and(provider_signed::is_signed_code)
@@ -547,6 +591,8 @@ async fn lock_writer_for_model(
             .is_some_and(provider_signed::is_signed_code)
     {
         provider_signed::lock_writer(tx, actor, headers, EDIT).await?;
+    } else {
+        actor.lock_grant(tx, headers, EDIT).await?;
     }
     Ok(source)
 }
@@ -565,7 +611,7 @@ pub(super) async fn delete(
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?
-    .ok_or_else(|| not_found(id))?;
+    .ok_or_else(|| not_found(id, headers))?;
     if current_provider != provider_before_lock {
         return Err(provider_changed());
     }

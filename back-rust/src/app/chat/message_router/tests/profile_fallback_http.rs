@@ -302,7 +302,7 @@ async fn postgres_chat_text_profile_fallback_preserves_live_rights_quota_and_att
             );
             let mut connection = pool.begin().await.unwrap();
             let origin =
-                crate::app::agent::contracts::InferenceOrigin::Conversation { round_id: round };
+                crate::app::harness::contracts::InferenceOrigin::Conversation { round_id: round };
             crate::app::llm::embedded_limit::enforce(
                 &mut connection,
                 round,

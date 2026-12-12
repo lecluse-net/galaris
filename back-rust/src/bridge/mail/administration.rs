@@ -26,6 +26,15 @@ const GLOBAL: &[&str] = &["AGENT_MANAGE_ALL"];
 
 #[cfg(test)]
 mod tests;
+mod access;
+pub(crate) async fn test_saved_connection(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    id: i32,
+) -> Result<(), ApiError> {
+    access::probe(state, actor, headers, id, Transport::System).await.map(|_| ())
+}
 
 #[derive(Clone)]
 enum Transport {
@@ -39,7 +48,7 @@ pub(super) fn routes() -> Router<AppState> {
 }
 
 fn router(transport: Transport) -> Router<AppState> {
-    Router::new().route(
+    Router::new().merge(access::routes(transport.clone())).route(
         "/api/mail/connections/{connection_id}/mailboxes",
         get(
             move |State(state): State<AppState>,
@@ -194,11 +203,47 @@ fn wire_number(value: Option<String>, default: u16, max: u16) -> Result<u16, Fai
         .ok_or(Failure::Configuration)
 }
 
-fn configuration(
+pub(super) fn configuration(
     protocol: &Value,
     values: &ConnectionValues,
     encryption: Option<&Encryption>,
 ) -> Result<Settings, Failure> {
+    endpoint(protocol, values, encryption, false)
+}
+
+pub(super) fn smtp_configuration(
+    protocol: &Value,
+    values: &ConnectionValues,
+    encryption: &Encryption,
+) -> Result<Settings, Failure> {
+    endpoint(protocol, values, Some(encryption), true)
+}
+
+fn endpoint(
+    protocol: &Value,
+    values: &ConnectionValues,
+    encryption: Option<&Encryption>,
+    smtp: bool,
+) -> Result<Settings, Failure> {
+    let (host, port, default_port, security, login, secret) = if smtp {
+        (
+            "smtp_host",
+            "smtp_port",
+            465,
+            "smtp_security",
+            "smtp_username",
+            "smtp_password",
+        )
+    } else {
+        (
+            "imap_host",
+            "imap_port",
+            993,
+            "imap_security",
+            "imap_username",
+            "imap_password",
+        )
+    };
     let object = protocol.as_object().ok_or(Failure::Configuration)?;
     let bindings = object
         .get("param_map")
@@ -247,14 +292,14 @@ fn configuration(
     }) {
         return Err(Failure::Configuration);
     }
-    let password = binding("imap_password", "password")?;
+    let password = binding(secret, "password")?;
     if !values.is_secret(password) {
         return Err(Failure::Configuration);
     }
     Ok(Settings {
-        host: required(setting("imap_host")?)?,
-        port: wire_number(setting("imap_port")?, 993, u16::MAX)?,
-        security: match setting("imap_security")?
+        host: required(setting(host)?)?,
+        port: wire_number(setting(port)?, default_port, u16::MAX)?,
+        security: match setting(security)?
             .as_deref()
             .filter(|value| !value.is_empty())
         {
@@ -263,7 +308,7 @@ fn configuration(
             Some(value) if value.trim().eq_ignore_ascii_case("starttls") => Security::StartTls,
             Some(_) => return Err(Failure::Configuration),
         },
-        username: required(nonsecret(binding("imap_username", "email_address")?)?)?,
+        username: required(nonsecret(binding(login, "email_address")?)?)?,
         password: required(effective(password)?)?,
         connect_timeout: Duration::from_secs(
             wire_number(setting("connect_timeout_s")?, 10, 60)?.into(),

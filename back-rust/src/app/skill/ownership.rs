@@ -62,6 +62,7 @@ pub(super) struct Request {
     pub id: Uuid,
     pub skill: i32,
     pub actor: i32,
+    pub actor_agent: Option<i32>,
     pub global: bool,
     pub expected_revision: i32,
     pub new_code: Option<String>,
@@ -115,8 +116,8 @@ impl Receipt {
 
     fn matches_request(&self, request: &Request) -> bool {
         self.skill_id == request.skill
-            && self.actor_user_id == Some(request.actor)
-            && self.actor_agent_id.is_none()
+            && self.actor_user_id == request.actor_agent.is_none().then_some(request.actor)
+            && self.actor_agent_id == request.actor_agent
             && self.direction == request.operation.direction().as_str()
             && self.expected_revision == request.expected_revision
             && self.requested_code == request.new_code
@@ -364,12 +365,12 @@ pub(super) async fn stage(
         .fetch_one(&mut *db).await?;
     let receipt: Receipt = sqlx::query_as("INSERT INTO public.skill_ownership_releases
              (id,skill_id,actor_user_id,owner_agent_id,direction,source_code,target_code,requested_code,
-              expected_revision,result_revision) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+              expected_revision,result_revision,actor_agent_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
              RETURNING skill_id,actor_user_id,actor_agent_id,owner_agent_id,direction,source_code,
                        target_code,requested_code,expected_revision,result_revision")
-        .bind(request.id).bind(request.skill).bind(request.actor).bind(owner).bind(direction.as_str())
+        .bind(request.id).bind(request.skill).bind(request.actor_agent.is_none().then_some(request.actor)).bind(owner).bind(direction.as_str())
         .bind(&record.code).bind(target_code).bind(&request.new_code).bind(request.expected_revision)
-        .bind(revision).fetch_one(&mut *db).await?;
+        .bind(revision).bind(request.actor_agent).fetch_one(&mut *db).await?;
     sqlx::query("DELETE FROM public.agent_skills WHERE skill_id=$1")
         .bind(request.skill)
         .execute(&mut *db)

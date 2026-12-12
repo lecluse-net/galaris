@@ -1,8 +1,11 @@
-//! The existing Chat activity reads for personal rooms.
+//! Chat activity for authorized personal and managed room views.
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{
+        Path, Query, State,
+        rejection::{PathRejection, QueryRejection},
+    },
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
@@ -21,15 +24,22 @@ use crate::{
 };
 
 pub(crate) fn routes() -> Router<AppState> {
+    reads::<false>().route(
+        "/api/chat/rooms/{room_id}/activity/{round_id}/control",
+        post(control::apply),
+    )
+}
+
+pub(super) fn read_routes() -> Router<AppState> {
+    reads::<true>()
+}
+
+fn reads<const COEXIST: bool>() -> Router<AppState> {
     Router::new()
-        .route("/api/chat/rooms/{room_id}/activity", get(read))
+        .route("/api/chat/rooms/{room_id}/activity", get(read::<COEXIST>))
         .route(
             "/api/chat/rooms/{room_id}/activity/{round_id}",
-            get(read_detail),
-        )
-        .route(
-            "/api/chat/rooms/{room_id}/activity/{round_id}/control",
-            post(control::apply),
+            get(read_detail::<COEXIST>),
         )
 }
 
@@ -56,25 +66,17 @@ struct DetailQuery {
     agent_id: Option<i32>,
 }
 
-async fn read(
+async fn read<const COEXIST: bool>(
     State(state): State<AppState>,
     actor: Actor,
-    Path(room): Path<Uuid>,
+    path: Result<Path<Uuid>, PathRejection>,
     headers: HeaderMap,
-    Query(query): Query<ActivityQuery>,
+    query: Result<Query<ActivityQuery>, QueryRejection>,
 ) -> Result<Json<Page>, ApiError> {
+    let Path(room) = path.map_err(|_| invalid(&headers))?;
+    let Query(query) = query.map_err(|_| invalid(&headers))?;
     if query.page < 1 || !(1..=500).contains(&query.page_size) {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            localized(
-                &headers,
-                [
-                    "Invalid Chat activity pagination.",
-                    "Pagination d’activité Chat invalide.",
-                    "聊天活动分页无效。",
-                ],
-            ),
-        ));
+        return Err(invalid(&headers));
     }
     read_room_snapshot(
         &state,
@@ -85,7 +87,7 @@ async fn read(
         |db, _, _, _| {
             Box::pin(async move {
                 Ok(Json(
-                    activity::list(db, room, query.page, query.page_size).await?,
+                    activity::list(db, room, query.page, query.page_size, COEXIST).await?,
                 ))
             })
         },
@@ -93,24 +95,42 @@ async fn read(
     .await
 }
 
-async fn read_detail(
+async fn read_detail<const COEXIST: bool>(
     State(state): State<AppState>,
     actor: Actor,
-    Path((room, round)): Path<(Uuid, Uuid)>,
+    path: Result<Path<(Uuid, Uuid)>, PathRejection>,
     headers: HeaderMap,
-    Query(query): Query<DetailQuery>,
+    query: Result<Query<DetailQuery>, QueryRejection>,
 ) -> Result<Json<Detail>, ApiError> {
+    let Path((room, round)) = path.map_err(|_| invalid(&headers))?;
+    let Query(query) = query.map_err(|_| invalid(&headers))?;
     read_room_snapshot(
         &state,
         &actor,
         &headers,
         room,
         query.agent_id,
-        |db, _, _, _| Box::pin(async move { Ok(activity::detail(db, room, round).await?) }),
+        |db, _, _, _| {
+            Box::pin(async move { Ok(activity::detail(db, room, round, COEXIST).await?) })
+        },
     )
     .await?
     .map(Json)
     .ok_or_else(|| not_found(&headers))
+}
+
+fn invalid(headers: &HeaderMap) -> ApiError {
+    ApiError::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        localized(
+            headers,
+            [
+                "Invalid Chat activity filters.",
+                "Filtres d’activité Chat invalides.",
+                "聊天活动筛选条件无效。",
+            ],
+        ),
+    )
 }
 
 fn not_found(headers: &HeaderMap) -> ApiError {

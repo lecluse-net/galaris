@@ -1,0 +1,620 @@
+//! SMB2/3 using the distribution client. Only the configured URL selects the
+//! server. A sealed descriptor, never argv or the environment, carries secrets.
+mod playback;
+use crate::bridge::{file_locator::decode, nextcloud::Entry};
+use axum::http::StatusCode;
+use chrono::NaiveDateTime;
+use sha2::{Digest, Sha256};
+use std::{process::Stdio, time::Duration};
+use tokio::{io::AsyncReadExt, process::Command, sync::Semaphore, time::timeout};
+use unicode_normalization::UnicodeNormalization;
+use url::Url;
+
+type Result<T> = std::result::Result<T, StatusCode>;
+const INVALID: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
+const UNAVAILABLE: StatusCode = StatusCode::NOT_FOUND;
+const FAILED: StatusCode = StatusCode::BAD_GATEWAY;
+const CHANGED: StatusCode = StatusCode::CONFLICT;
+const LIMIT: u64 = 8 * 1024 * 1024;
+static SLOTS: Semaphore = Semaphore::const_new(6);
+
+pub(crate) struct Client {
+    host: String,
+    port: u16,
+    root: String,
+    credentials: String,
+    encrypted: bool,
+}
+
+fn path(encoded: &str) -> Result<String> {
+    let decoded = decode(encoded).ok_or(INVALID)?;
+    let text = decoded.strip_suffix('/').unwrap_or(&decoded);
+    if text.is_empty() && decoded.is_empty() {
+        return Ok(String::new());
+    }
+    if text.len() > 4096 || text.split('/').count() > 64 || !text.split('/').all(segment) {
+        return Err(INVALID);
+    }
+    Ok(text.nfc().collect())
+}
+
+fn segment(value: &str) -> bool {
+    // smbclient parses its own command separator, masks and quotes even though
+    // we never invoke a shell. Never allow these in interpolated components.
+    !value.is_empty()
+        && !value.ends_with(['.', ' '])
+        && !value.starts_with(' ')
+        && !value
+            .chars()
+            .any(|c| c.is_control() || r#":*?"<>|;\/"#.contains(c))
+}
+
+fn entry(
+    path: String,
+    directory: bool,
+    size: u64,
+    modified: Option<String>,
+    etag: Option<String>,
+) -> Entry {
+    let mime = if directory {
+        "inode/directory"
+    } else {
+        mime_guess::from_path(&path)
+            .first_raw()
+            .unwrap_or("application/octet-stream")
+    };
+    Entry {
+        path,
+        directory,
+        size: if directory { 0 } else { size },
+        modified,
+        etag,
+        mime: mime.into(),
+    }
+}
+
+fn timestamp(text: &str) -> Option<String> {
+    let value =
+        NaiveDateTime::parse_from_str(text.trim().trim_end_matches(" UTC"), "%a %b %e %T %Y")
+            .ok()?;
+    Some(value.and_utc().to_rfc3339())
+}
+
+fn metadata(text: &str, logical: &str) -> Result<Entry> {
+    let field = |key: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(key))
+            .map(str::trim)
+    };
+    let attr = field("attributes:")
+        .and_then(|v| v.rsplit_once('('))
+        .and_then(|(_, v)| v.strip_suffix(')'))
+        .and_then(|v| u32::from_str_radix(v, 16).ok())
+        .ok_or(UNAVAILABLE)?;
+    if attr & 0x400 != 0 {
+        return Err(UNAVAILABLE);
+    }
+    let dir = attr & 0x10 != 0;
+    let size = if dir {
+        0
+    } else {
+        field("stream: [::$DATA],")
+            .and_then(|v| v.strip_suffix(" bytes"))
+            .and_then(|v| v.parse().ok())
+            .ok_or(FAILED)?
+    };
+    let modified = field("write_time:").and_then(timestamp).ok_or(FAILED)?;
+    let change = field("change_time:").ok_or(FAILED)?;
+    // Directory modification times change as children are unlinked. Keep
+    // the creation stamp to detect replacement during bottom-up removal.
+    let etag = if dir {
+        let created = field("create_time:").and_then(timestamp).ok_or(FAILED)?;
+        hex::encode(Sha256::digest(format!("directory:{created}:{attr}")))
+    } else {
+        hex::encode(Sha256::digest(format!("{size}:{modified}:{change}:{attr}")))
+    };
+    Ok(entry(
+        logical.into(),
+        dir,
+        size,
+        Some(modified),
+        Some(format!("\"{etag}\"")),
+    ))
+}
+
+fn listing(text: &str, parent: &str) -> Result<Vec<Entry>> {
+    static ROW: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^  (.+?) +([A-Z]+) +([0-9]+) +([A-Z][a-z]{2} [A-Z][a-z]{2} +[0-9]+ [0-9:]+ [0-9]{4})$").unwrap()
+    });
+    let mut entries = Vec::new();
+    for line in text.lines() {
+        if line.is_empty() || line.starts_with('\t') {
+            continue;
+        }
+        let row = ROW.captures(line).ok_or(FAILED)?;
+        let name = &row[1];
+        if !matches!(name, "." | "..") && (!segment(name) || row[2].contains('L')) {
+            return Err(UNAVAILABLE);
+        }
+        if matches!(name, "." | "..") {
+            continue;
+        }
+        let logical = if parent.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{parent}/{name}")
+        };
+        entries.push(entry(
+            logical,
+            row[2].contains('D'),
+            row[3].parse().map_err(|_| FAILED)?,
+            timestamp(&row[4]),
+            None,
+        ));
+        if entries.len() > 10000 {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+    }
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(entries)
+}
+
+impl Client {
+    // Inventory the whole tree before the first deletion. Never pass an
+    // untrusted tree to deltree, which could follow a reparse point.
+    async fn remove_tree(&self, share: &str, remote: &str, root: Entry) -> Result<()> {
+        let mut pending = vec![(remote.to_owned(), root)];
+        let mut entries = Vec::new();
+        while let Some((path, node)) = pending.pop() {
+            if node.directory {
+                let listing_text = self.execute(share, &format!("ls \"{path}\\*\"")).await?;
+                for child in listing(&listing_text, &node.path)? {
+                    if entries.len() + pending.len() >= 9999
+                        || child.path.split('/').count() > 64
+                        || child.path.len() > 4096
+                    {
+                        return Err(INVALID);
+                    }
+                    let (child_share, child_path) = self.remote(&child.path)?;
+                    if child_share != share
+                        || child_path.rsplit_once('\\').map(|p| p.0) != Some(path.as_str())
+                    {
+                        return Err(INVALID);
+                    }
+                    let live = self.inspect(share, &child_path, &child.path).await?;
+                    if live.directory != child.directory || live.size != child.size {
+                        return Err(CHANGED);
+                    }
+                    pending.push((child_path, live));
+                }
+            }
+            entries.push((path, node));
+        }
+        for (path, node) in entries.into_iter().rev() {
+            let live = self.inspect(share, &path, &node.path).await?;
+            if live.etag != node.etag || live.directory != node.directory {
+                return Err(CHANGED);
+            }
+            let verb = if node.directory { "rmdir" } else { "del" };
+            let reply = self.execute(share, &format!("{verb} \"{path}\"")).await?;
+            if !reply.trim().is_empty() {
+                return Err(CHANGED);
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn new(
+        base: &str,
+        login: String,
+        password: String,
+        encrypted: bool,
+    ) -> Option<Self> {
+        if login.is_empty()
+            || password.is_empty()
+            || login
+                .chars()
+                .chain(password.chars())
+                .chain(base.chars())
+                .any(char::is_control)
+            || base.contains('\\')
+        {
+            return None;
+        }
+        let url = Url::parse(base).ok()?;
+        let host = url.host_str()?;
+        if url.scheme() != "smb"
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || url.port() == Some(0)
+            || host.starts_with('-')
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+        {
+            return None;
+        }
+        let (_, raw) = base.split_once("://")?;
+        let root = path(raw.split_once('/').map_or("", |(_, p)| p)).ok()?;
+        let (domain, user) = login.split_once('\\').unwrap_or(("", login.as_str()));
+        if user.trim().is_empty() || user.contains('\\') {
+            return None;
+        }
+        let mut credentials = format!("username = {user}\npassword = {password}\n");
+        if !domain.is_empty() {
+            credentials.push_str(&format!("domain = {domain}\n"));
+        }
+        Some(Self {
+            host: host.to_owned(),
+            port: url.port().unwrap_or(445),
+            root,
+            credentials,
+            encrypted,
+        })
+    }
+
+    fn remote(&self, logical: &str) -> Result<(String, String)> {
+        let full = [self.root.as_str(), logical]
+            .into_iter()
+            .filter(|v| !v.is_empty())
+            .collect::<Vec<_>>()
+            .join("/");
+        let (share, relative) = full.split_once('/').unwrap_or((&full, ""));
+        if !segment(share) || share.ends_with('$') && self.root.is_empty() {
+            return Err(INVALID);
+        }
+        Ok((share.to_string(), relative.replace('/', "\\")))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn command(&self, share: &str, operation: &str) -> Result<Command> {
+        let credentials =
+            crate::core::storage::sealed_file(self.credentials.as_bytes()).map_err(|_| FAILED)?;
+        let mut cmd = Command::new("/usr/bin/smbclient");
+        cmd.env_clear()
+            .env("LC_ALL", "C.UTF-8")
+            .env("TZ", "UTC")
+            .kill_on_drop(true)
+            .stdin(credentials)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .args([
+                "-A",
+                "/proc/self/fd/0",
+                "-d",
+                "0",
+                "-p",
+                &self.port.to_string(),
+                "--option=client min protocol=SMB2_02",
+                "--use-kerberos=off",
+                if self.encrypted {
+                    "--client-protection=encrypt"
+                } else {
+                    "--client-protection=sign"
+                },
+            ]);
+        if operation.starts_with("get ") {
+            cmd.arg("-E");
+        }
+        if share.is_empty() {
+            cmd.args(["-g", "-L", &self.host]);
+        } else {
+            cmd.arg(format!("//{}/{share}", self.host))
+                .args(["-c", operation]);
+        }
+        Ok(cmd)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn command(&self, _share: &str, _operation: &str) -> Result<Command> {
+        Err(FAILED)
+    }
+
+    async fn execute(&self, share: &str, operation: &str) -> Result<String> {
+        timeout(Duration::from_secs(30), async {
+            let _slot = SLOTS.acquire().await.map_err(|_| FAILED)?;
+            let mut child = self
+                .command(share, operation)?
+                .spawn()
+                .map_err(|_| FAILED)?;
+            let mut bytes = Vec::new();
+            child
+                .stdout
+                .take()
+                .ok_or(FAILED)?
+                .take(LIMIT + 1)
+                .read_to_end(&mut bytes)
+                .await
+                .map_err(|_| FAILED)?;
+            if bytes.len() as u64 > LIMIT {
+                return Err(StatusCode::PAYLOAD_TOO_LARGE);
+            }
+            let ok = child.wait().await.map_err(|_| FAILED)?.success();
+            let text = String::from_utf8(bytes).map_err(|_| FAILED)?;
+            if !ok || text.lines().any(|l| l.starts_with("NT_STATUS_")) {
+                return Err(if text.contains("OBJECT_NAME_COLLISION") {
+                    CHANGED
+                } else if text.contains("NOT_FOUND")
+                    || text.contains("ACCESS_DENIED")
+                    || text.contains("NO_SUCH_FILE")
+                {
+                    UNAVAILABLE
+                } else {
+                    FAILED
+                });
+            }
+            Ok(text)
+        })
+        .await
+        .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+    }
+
+    async fn shares(&self) -> Result<Vec<Entry>> {
+        let text = self.execute("", "").await?;
+        Ok(text
+            .lines()
+            .filter_map(|line| {
+                let disk = line.strip_prefix("Disk|")?.split_once('|')?.0;
+                (segment(disk) && !disk.ends_with('$'))
+                    .then(|| entry(disk.into(), true, 0, None, None))
+            })
+            .collect())
+    }
+
+    async fn inspect(&self, share: &str, remote: &str, logical: &str) -> Result<Entry> {
+        if remote.is_empty() {
+            self.execute(share, "pwd").await?;
+            return Ok(entry(logical.into(), true, 0, None, None));
+        }
+        let mut result = None;
+        let mut path = String::new();
+        for segment in remote.split('\\') {
+            if !path.is_empty() {
+                path.push('\\');
+            }
+            path.push_str(segment);
+            let details = self.execute(share, &format!("allinfo \"{path}\"")).await?;
+            let current = metadata(&details, logical)?;
+            if path != remote && !current.directory {
+                return Err(UNAVAILABLE);
+            }
+            result = Some(current);
+        }
+        result.ok_or(INVALID)
+    }
+
+    pub(crate) async fn browse(&self, encoded: &str, list: bool) -> Result<Vec<Entry>> {
+        let logical = path(encoded)?;
+        if self.root.is_empty() && logical.is_empty() {
+            let shares = self.shares().await?;
+            return Ok(if list {
+                shares
+            } else {
+                vec![entry(String::new(), true, 0, None, None)]
+            });
+        }
+        let (share, remote) = self.remote(&logical)?;
+        if self.root.is_empty() && !self.shares().await?.iter().any(|e| e.path == share) {
+            return Err(UNAVAILABLE);
+        }
+        let current = self.inspect(&share, &remote, &logical).await?;
+        if !list {
+            return Ok(vec![current]);
+        }
+        if !current.directory {
+            return Err(INVALID);
+        }
+        let command = if remote.is_empty() {
+            "ls".to_owned()
+        } else {
+            format!("ls \"{remote}\\*\"")
+        };
+        listing(&self.execute(&share, &command).await?, &logical)
+    }
+
+    async fn transfer(
+        &self,
+        encoded: &str,
+        offset: u64,
+        length: u64,
+        hash: bool,
+    ) -> Result<Vec<u8>> {
+        let logical = path(encoded)?;
+        let (share, remote) = self.remote(&logical)?;
+        let before = self
+            .browse(encoded, false)
+            .await?
+            .pop()
+            .ok_or(UNAVAILABLE)?;
+        if before.directory || offset > before.size || length > before.size - offset {
+            return Err(StatusCode::RANGE_NOT_SATISFIABLE);
+        }
+        let mut result = Vec::new();
+        let mut digest = Sha256::new();
+        {
+            let _slot = SLOTS.acquire().await.map_err(|_| FAILED)?;
+            let mut child = self
+                .command(&share, &format!("get \"{remote}\" -"))?
+                .spawn()
+                .map_err(|_| FAILED)?;
+            let mut output = child.stdout.take().ok_or(FAILED)?;
+            if offset > 0
+                && tokio::io::copy(&mut (&mut output).take(offset), &mut tokio::io::sink())
+                    .await
+                    .map_err(|_| FAILED)?
+                    != offset
+            {
+                return Err(CHANGED);
+            }
+            let mut remaining = length;
+            let mut buffer = vec![0u8; 65536];
+            while remaining > 0 {
+                let size = remaining.min(buffer.len() as u64) as usize;
+                let n = output.read(&mut buffer[..size]).await.map_err(|_| FAILED)?;
+                if n == 0 {
+                    return Err(CHANGED);
+                }
+                if hash {
+                    digest.update(&buffer[..n])
+                } else {
+                    result.extend_from_slice(&buffer[..n]);
+                }
+                remaining -= n as u64;
+            }
+            if length + offset == before.size {
+                if output.read(&mut buffer).await.map_err(|_| FAILED)? != 0
+                    || !child.wait().await.map_err(|_| FAILED)?.success()
+                {
+                    return Err(CHANGED);
+                }
+            } else {
+                let _ = child.kill().await;
+            }
+        }
+        let after = self
+            .browse(encoded, false)
+            .await?
+            .pop()
+            .ok_or(UNAVAILABLE)?;
+        if before.etag != after.etag || before.size != after.size {
+            return Err(CHANGED);
+        }
+        Ok(if hash {
+            digest.finalize().to_vec()
+        } else {
+            result
+        })
+    }
+
+    pub(crate) async fn read(&self, encoded: &str, offset: u64, length: u64) -> Result<Vec<u8>> {
+        if length > 64 * 1024 * 1024 {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        timeout(
+            Duration::from_secs(120),
+            self.transfer(encoded, offset, length, false),
+        )
+        .await
+        .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+    }
+
+    pub(crate) async fn checksum(&self, encoded: &str) -> Option<String> {
+        let source = self.browse(encoded, false).await.ok()?.pop()?;
+        if source.directory || source.size > 512 * 1024 * 1024 {
+            return None;
+        }
+        timeout(
+            Duration::from_secs(120),
+            self.transfer(encoded, 0, source.size, true),
+        )
+        .await
+        .ok()?
+        .ok()
+        .map(hex::encode)
+    }
+
+    pub(crate) async fn mutate(&self, source: &Entry, destination: Option<&str>) -> Result<()> {
+        if source.path.is_empty() || !source.path.split('/').all(segment) {
+            return Err(INVALID);
+        }
+        let (share, remote) = self.remote(&source.path)?;
+        if remote.is_empty() {
+            return Err(INVALID);
+        }
+        let current = self.inspect(&share, &remote, &source.path).await?;
+        if current.etag != source.etag || current.directory != source.directory {
+            return Err(CHANGED);
+        }
+        let operation = if let Some(name) = destination {
+            if !segment(name) {
+                return Err(INVALID);
+            }
+            let to = remote.rsplit_once('\\').map_or_else(
+                || name.to_owned(),
+                |(parent, _)| format!("{parent}\\{name}"),
+            );
+            format!("rename \"{remote}\" \"{to}\"")
+        } else if source.directory {
+            return timeout(
+                Duration::from_secs(120),
+                self.remove_tree(&share, &remote, current),
+            )
+            .await
+            .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?;
+        } else {
+            format!("del \"{remote}\"")
+        };
+        let result = self.execute(&share, &operation).await?;
+        if !result.trim().is_empty() {
+            return Err(CHANGED);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn nested_paths_stay_under_the_selected_share_and_cannot_change_commands() {
+        let client = Client::new(
+            "smb://storage.example.invalid:1445/Files/Area",
+            "ORG\\synthetic".into(),
+            "demo".into(),
+            true,
+        )
+        .unwrap();
+        let logical = path("Research/June%20Notes.txt").unwrap();
+        assert_eq!(
+            client.remote(&logical).unwrap(),
+            ("Files".into(), "Area\\Research\\June Notes.txt".into())
+        );
+        for invalid in [
+            "/outside",
+            "../private",
+            "x/%2e%2e/file",
+            "path%0d%0a",
+            "%5c%5cserver",
+            "*.doc",
+            "notes%3Bother",
+            "%22",
+            "x:y",
+            "a//b",
+            "a./b",
+        ] {
+            assert!(path(invalid).is_err(), "{invalid}");
+        }
+        assert!(
+            Client::new(
+                "smb://user@storage.example.invalid/test",
+                "synthetic".into(),
+                "demo".into(),
+                false
+            )
+            .is_none()
+        );
+        assert!(
+            Client::new(
+                "smb://storage.example.invalid/test",
+                "synthetic".into(),
+                "demo\nother=bad".into(),
+                false
+            )
+            .is_none()
+        );
+    }
+    #[test]
+    fn directories_and_reparse_points_do_not_authorize_byte_reads() {
+        let data = "write_time: Mon May  4 05:00:00 2026 UTC\nchange_time: Mon May  4 05:00:00 2026 UTC\nattributes: A (20)\nstream: [::$DATA], 17 bytes\n";
+        let info = metadata(data, "hello.txt").unwrap();
+        assert_eq!(info.size, 17);
+        assert_eq!(info.modified.as_deref(), Some("2026-05-04T05:00:00+00:00"));
+        assert!(metadata(&data.replace("(20)", "(420)"), "link").is_err());
+        assert!(metadata("NT_STATUS_OBJECT_NAME_NOT_FOUND", "missing").is_err());
+        let listing=listing("  .    D    0  Mon May  4 05:00:00 2026\n  Test folder   D    0  Mon May  4 05:00:00 2026\n  File name.txt   A   17  Mon May  4 05:00:00 2026\n","Demo").unwrap();
+        assert_eq!(listing.len(), 2);
+        assert_eq!(listing[0].path, "Demo/File name.txt");
+        assert!(listing[1].directory);
+    }
+}

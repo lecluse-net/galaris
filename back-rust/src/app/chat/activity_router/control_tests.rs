@@ -9,22 +9,22 @@ use std::{
 
 use axum::{body::Body, response::IntoResponse, routing::post};
 use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Transaction, postgres::PgPoolOptions};
+use sqlx::{PgPool, postgres::PgPoolOptions};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::{
     app::{
-        agent::contracts::{AIResult, InferenceRequest},
         chat::{
-            history_router,
+            history_router::{self, tests::get_during_write},
             message_router::{
                 self,
                 tests::{create_room, new_user, token},
             },
         },
         conversation::execution::{self, Projection},
+        harness::contracts::{AIResult, InferenceRequest},
         llm::{
             rig::provider_transport,
             store::{InferenceAuthority, InferenceState, InferenceStore},
@@ -73,6 +73,11 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
         async move { axum::serve(upstream_listener, server).await.unwrap() }
     });
     let (agent, connection, _, _) = create_room(&pool, room, owner, &upstream).await;
+    // Cancellation must interrupt an already visible fragment. Revocable
+    // skill context would withhold that fragment until final authorization.
+    crate::app::skill::disable_shared_for_test(&pool, agent)
+        .await
+        .unwrap();
     sqlx::query("UPDATE public.messenger_rooms SET external_id=$2 WHERE id=$1")
         .bind(room)
         .bind(format!("chat:direct:{agent}:{owner}:{room}"))
@@ -800,39 +805,6 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
     upstream_work.abort();
 }
 
-async fn get_during_write(
-    pool: &PgPool,
-    mut write: Transaction<'_, Postgres>,
-    get: impl Future<Output = (StatusCode, Value)>,
-) -> (StatusCode, Value) {
-    let writer_pid = sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
-        .fetch_one(&mut *write)
-        .await
-        .unwrap();
-    let commit = async {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let waiting = sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS (SELECT FROM pg_stat_activity
-                       WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))",
-                )
-                .bind(writer_pid)
-                .fetch_one(pool)
-                .await
-                .unwrap();
-                if waiting {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("HTTP read must wait for the concurrent transaction");
-        write.commit().await.unwrap();
-    };
-    let (response, ()) = tokio::join!(get, commit);
-    response
-}
 
 async fn role(pool: &PgPool, label: &str, privileges: &[&str]) -> i32 {
     let role = sqlx::query_scalar("INSERT INTO public.roles (code) VALUES ($1) RETURNING id")

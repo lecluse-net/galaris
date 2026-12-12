@@ -1,3 +1,4 @@
+use std::time::Duration;
 use reqwest::Client;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -263,4 +264,38 @@ async fn get(client: &Client, url: &str, bearer: &str) -> (StatusCode, Value) {
     let status = response.status();
     let body = response.json().await.unwrap();
     (status, body)
+}
+
+pub(in crate::app::chat) async fn get_during_write(
+    pool: &PgPool,
+    mut write: Transaction<'_, Postgres>,
+    get: impl Future<Output = (StatusCode, Value)>,
+) -> (StatusCode, Value) {
+    let writer_pid = sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
+        .fetch_one(&mut *write)
+        .await
+        .unwrap();
+    let commit = async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let waiting = sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT FROM pg_stat_activity
+                       WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))",
+                )
+                .bind(writer_pid)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+                if waiting {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("HTTP read must wait for the concurrent transaction");
+        write.commit().await.unwrap();
+    };
+    let (response, ()) = tokio::join!(get, commit);
+    response
 }

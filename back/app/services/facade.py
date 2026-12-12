@@ -149,6 +149,7 @@ from .authorization import (
     AuthorizationRequired,
     AuthorizationClosed,
     claim_action,
+    approved_connection as approved_connection,
     current_action_covers,
     authorized_request,
     answer_action,

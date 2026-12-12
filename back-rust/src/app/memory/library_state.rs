@@ -11,6 +11,7 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sqlx::Acquire;
 use uuid::Uuid;
 
 use crate::core::{
@@ -19,7 +20,11 @@ use crate::core::{
     user::Actor,
 };
 
-use super::router::{require_agent_scope, require_read};
+use super::{
+    item_router::authorize_agent,
+    privileges::READ,
+    router::{require_agent_scope, require_read},
+};
 
 const LOOKAHEAD: &str = "MEMORY_TEMPORAL_LOOKAHEAD_HOURS";
 const SIMILARITY: &str = "MEMORY_DUPLICATE_SIMILARITY_THRESHOLD";
@@ -27,11 +32,178 @@ const AGING_DAYS: &str = "MEMORY_AGING_AFTER_DAYS";
 const AGING_MODE: &str = "MEMORY_AGING_MODE";
 const CONTRADICTION_MODE: &str = "MEMORY_CONTRADICTION_MODE";
 
+mod recent;
+
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/api/memory/recent", get(recent::read))
         .route("/api/memory/temporal/defaults", get(temporal_defaults))
         .route("/api/memory/findings", get(findings))
         .route("/api/memory/filter-options", get(filter_options))
+        .route("/api/memory/retention/preview", get(retention_preview))
+        .route("/api/memory/link-reconciliation", get(link_reconciliation))
+        .route("/api/memory/duplicates/preview", get(duplicate_preview))
+}
+
+#[derive(Deserialize)]
+struct DuplicateQuery {
+    agent_id: Option<i32>,
+    limit: Option<i64>,
+}
+
+async fn duplicate_preview(
+    State(state): State<AppState>,
+    actor: Actor,
+    query: Result<Query<DuplicateQuery>, QueryRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Query(query) = query
+        .ok()
+        .filter(|query| {
+            query.agent_id.is_none_or(|agent| agent > 0)
+                && (1..=500).contains(&query.limit.unwrap_or(100))
+        })
+        .ok_or_else(|| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid duplicate filter."))?;
+    let mut db = state.pool.begin().await?;
+    authorize_agent(&mut db, &actor, query.agent_id, READ, false).await?;
+    let configured = params::stored_value_in(&mut *db, SIMILARITY).await?;
+    let threshold = setting::<f64>(SIMILARITY, configured.as_deref())?;
+
+    // Keep authorization locks if model resolution fails. Exact file matches
+    // do not require a vector model or any external provider request.
+    let mut lookup = db.begin().await?;
+    let (key, reason) = match crate::app::llm::configured_embeddings::current(&mut lookup).await {
+        Ok(model) => {
+            lookup.commit().await?;
+            match model {
+                Some(model) => (Some(model.key()), None),
+                None => (None, Some("embedding_not_configured")),
+            }
+        }
+        Err(_) => {
+            lookup.rollback().await?;
+            (None, Some("embedding_unavailable"))
+        }
+    };
+    let (total, pairs) = sqlx::query_as::<_, (i64, Value)>(include_str!("library_state/duplicates.sql"))
+        .bind(query.agent_id)
+        .bind(key)
+        .bind(threshold)
+        .bind(query.limit.unwrap_or(100))
+        .fetch_one(&mut *db)
+        .await?;
+    db.commit().await?;
+    let shown = pairs.as_array().ok_or_else(ApiError::internal)?.len();
+    Ok(Json(json!({
+        "threshold": threshold,
+        "total_pairs": total,
+        "has_more": total > shown as i64,
+        "pairs": pairs,
+        "degraded": reason.is_some(),
+        "degradation_reason": reason,
+    })))
+}
+
+#[derive(Deserialize)]
+struct RetentionQuery {
+    days: Option<i32>,
+}
+
+async fn retention_preview(
+    State(state): State<AppState>,
+    actor: Actor,
+    query: Result<Query<RetentionQuery>, QueryRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let mut db = state.pool.begin().await?;
+    authorize_agent(&mut db, &actor, None, READ, false).await?;
+    let days = query
+        .ok()
+        .map(|query| query.days.unwrap_or(365))
+        .filter(|days| (0..=36_500).contains(days))
+        .ok_or_else(|| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid retention days."))?;
+    // Both counters use the same snapshot. Expiry takes precedence over
+    // inactivity, and zero days disables only the inactivity criterion.
+    let now = Utc::now();
+    let cutoff = (days > 0).then(|| now - chrono::Duration::days(i64::from(days)));
+    let (expired, inactive, oldest) = sqlx::query_as::<_, (i64, i64, Option<DateTime<Utc>>)>(
+        "SELECT count(*) FILTER (WHERE valid_until <= $1),
+                count(*) FILTER (WHERE valid_until IS NULL OR valid_until > $1),
+                min(activity_at)
+         FROM public.memory_items
+         WHERE deleted_at IS NULL AND node_kind = 'memory' AND NOT source_managed
+           AND (valid_until <= $1 OR activity_at <= $2)",
+    )
+    .bind(now)
+    .bind(cutoff)
+    .fetch_one(&mut *db)
+    .await?;
+    db.commit().await?;
+    Ok(Json(json!({
+        "days": days,
+        "inactivity_enabled": days > 0,
+        "inactive_count": inactive,
+        "expired_count": expired,
+        "total_candidates": expired + inactive,
+        "oldest_activity_at": oldest,
+    })))
+}
+
+#[derive(sqlx::FromRow)]
+struct Sweep {
+    status: Option<String>,
+    trigger: Option<String>,
+    created_at: Option<DateTime<Utc>>,
+    scheduled_at: Option<DateTime<Utc>>,
+    completed_at: Option<DateTime<Utc>>,
+}
+
+async fn link_reconciliation(
+    State(state): State<AppState>,
+    actor: Actor,
+) -> Result<Json<Value>, ApiError> {
+    const MODE: &str = "MEMORY_LINK_RECONCILIATION_TRIGGER_MODE";
+    const HOURS: &str = "MEMORY_LINK_RECONCILIATION_INTERVAL_HOURS";
+    const ACCESS: &[&str] = &["DREAM_CONFIG_ACCESS", "DREAM_EDIT", "MEMORY_ADMIN"];
+    let mut db = state.pool.begin().await?;
+    authorize_agent(&mut db, &actor, None, ACCESS, false).await?;
+    let values = params::stored_values_in(&mut *db, &[MODE, HOURS]).await?;
+    let mode = setting::<String>(MODE, values.get(MODE).and_then(|v| v.as_deref()))?;
+    let hours = setting::<i64>(HOURS, values.get(HOURS).and_then(|v| v.as_deref()))?;
+    let sweep = sqlx::query_as::<_, Sweep>(
+        "WITH sweeps AS (
+             SELECT status, nullif(payload->>'trigger', '') AS trigger, created_at, updated_at,
+                    idempotency_key LIKE 'link_reconcile_global:scheduled:%' AS scheduled
+             FROM public.memory_automation_jobs
+             WHERE kind = 'link_reconcile' AND idempotency_key LIKE 'link_reconcile_global:%'
+         ), dates AS (
+             SELECT max(created_at) FILTER (WHERE scheduled) AS scheduled_at,
+                    max(updated_at) FILTER (WHERE status = 'success') AS completed_at
+             FROM sweeps
+         )
+         SELECT * FROM dates LEFT JOIN (
+             SELECT status, trigger, created_at FROM sweeps ORDER BY created_at DESC LIMIT 1
+         ) latest ON true",
+    )
+    .fetch_one(&mut *db)
+    .await?;
+    db.commit().await?;
+    let scheduled = matches!(mode.as_str(), "scheduled" | "after_dream_and_scheduled");
+    let next = scheduled.then(|| {
+        let now = Utc::now();
+        sweep.scheduled_at.map_or(now, |last| (last + chrono::Duration::hours(hours)).max(now))
+    });
+    Ok(Json(json!({
+        "trigger_mode": mode,
+        "after_dream_enabled": matches!(mode.as_str(), "after_dream" | "after_dream_and_scheduled"),
+        "scheduled_enabled": scheduled,
+        "interval_hours": hours,
+        "idle_only": true,
+        "latest_job_status": sweep.status,
+        "latest_job_trigger": sweep.trigger,
+        "latest_job_created_at": sweep.created_at,
+        "last_completed_at": sweep.completed_at,
+        "next_scheduled_at": next,
+        "job_pending": matches!(sweep.status.as_deref(), Some("pending" | "running")),
+    })))
 }
 
 #[derive(Deserialize)]
@@ -104,7 +276,7 @@ struct FindingQuery {
 }
 
 #[derive(Serialize, sqlx::FromRow)]
-struct Finding {
+pub(super) struct Finding {
     id: Uuid,
     kind: String,
     primary_item_id: Uuid,

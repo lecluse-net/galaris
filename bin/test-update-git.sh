@@ -27,7 +27,9 @@ if [[ " $* " == *" --output /output "* ]]; then
 fi
 case " $* " in
     *" app.documentation revision "*) printf '%064d\n' 1 ;;
-    *validate_database_targets*) cat >/dev/null ;;
+    *validate_backend_environment*) cat >/dev/null ;;
+    *"id -u app"*) echo '102:103' ;;
+    *" rust-backend storage-compose 102:103 "*) cat >/dev/null; echo '{"services":{"rust-backend":{"user":"102:103"}}}' ;;
     *" config --services "*) echo backend ;;
     *" ps -q "*) echo "container-${@: -1}" ;;
     *" inspect --format "*) echo sha256:synthetic ;;

@@ -6,7 +6,10 @@ mod login;
 mod mfa;
 pub mod models;
 mod password;
+pub(crate) use password::random_token;
 pub mod privileges;
+#[cfg(test)]
+mod session_reads;
 mod sessions;
 mod smtp;
 mod tokens;
@@ -16,7 +19,7 @@ use axum::{
     extract::{FromRequestParts, Path, State},
     http::{HeaderMap, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, put},
 };
 use chrono::{DateTime, Utc};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
@@ -25,9 +28,11 @@ use sha2::{Digest, Sha256};
 use sqlx::FromRow;
 use uuid::Uuid;
 
-pub(crate) use accounts::lock_sharing as lock_account_sharing;
 pub(crate) use accounts::profile;
 pub(crate) use accounts::{AccountHooks, routes as account_routes};
+pub(crate) use accounts::{
+    lock_sharing as lock_account_sharing, try_lock_sharing as try_lock_account_sharing,
+};
 pub(crate) use lifecycle::{UserAccessObserver, notify_access_changed};
 pub(crate) use login::normalized_email;
 pub(crate) use sessions::serve_retention as serve_session_retention;
@@ -44,9 +49,58 @@ pub struct Actor {
     pub session_family: Option<String>,
     pub auth_version: i32,
     pub(crate) api_token_label: Option<String>,
+    // Keep the authenticated token identity when an extractor replaces request
+    // headers with the localized response context. Never forward the bearer.
+    pub(crate) api_token_hash: Option<String>,
 }
 
 impl Actor {
+    /// Pin the current web session or API token and role for a privileged write.
+    pub(crate) async fn lock_grant(
+        &self,
+        db: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        headers: &HeaderMap,
+        privileges: &[&str],
+    ) -> Result<(), ApiError> {
+        self.lock_identity(db, headers).await?;
+        if !crate::core::authorize::lock_any(db, self.user.id, self.role_id, privileges).await? {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "The required privilege is no longer available",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Revalidate the caller of a personal operation after a queue wait.
+    pub(crate) async fn lock_identity(
+        &self,
+        db: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        headers: &HeaderMap,
+    ) -> Result<(), ApiError> {
+        if self.web_session {
+            self.lock_web_session(db, headers).await?;
+        } else {
+            let hash = self
+                .api_token_hash
+                .as_deref()
+                .ok_or_else(|| ApiError::unauthenticated(headers))?;
+            let live: Option<i32> = sqlx::query_scalar(
+                "SELECT u.id FROM public.users u JOIN public.user_tokens t ON t.user_id=u.id
+             WHERE u.id=$1 AND u.is_active AND NOT u.invitation_pending AND t.enabled AND t.token_hash=$2
+             FOR SHARE OF u,t",
+            )
+            .bind(self.user.id)
+            .bind(hash)
+            .fetch_optional(&mut **db)
+            .await?;
+            if live.is_none() {
+                return Err(ApiError::unauthenticated(headers));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn require_web_session(&self, headers: &HeaderMap) -> Result<(), ApiError> {
         if self.web_session {
             return Ok(());
@@ -112,6 +166,7 @@ pub struct Profile {
     pub is_active: bool,
     pub invitation_pending: bool,
     pub avatar_url: Option<String>,
+    #[serde(serialize_with = "crate::core::http::timestamp")]
     pub created_at: DateTime<Utc>,
 }
 
@@ -128,6 +183,9 @@ struct ApiTokenPrincipal {
 struct Claims {
     sub: String,
     user_id: i32,
+    exp: i64,
+    #[serde(default)]
+    iat: i64,
     #[serde(default)]
     auth_version: i32,
     role_id: Option<i32>,
@@ -160,6 +218,10 @@ impl Actor {
         headers: &HeaderMap,
         token: &str,
     ) -> Result<Self, ApiError> {
+        // A managed-runtime MCP credential can never identify a user session.
+        if token.starts_with("mcp_") {
+            return Err(ApiError::unauthenticated(headers));
+        }
         let mut validation = Validation::new(Algorithm::HS256);
         validation.leeway = 0;
         validation.validate_nbf = true;
@@ -183,6 +245,12 @@ impl Actor {
         };
 
         if let Some(claims) = claims {
+            // PyJWT accepts historical tickets without iat, and treats exp as
+            // an exclusive bound even in the current whole second.
+            let now = Utc::now().timestamp();
+            if claims.iat > now || claims.exp <= now {
+                return Err(ApiError::unauthenticated(headers));
+            }
             let query = format!(
                 "SELECT {PROFILE_COLUMNS} FROM users WHERE id = $1 AND email = $2 AND auth_version = $3 AND is_active AND NOT invitation_pending AND ($4::text IS NULL OR EXISTS (SELECT FROM user_refresh_sessions WHERE user_id = users.id AND family_id = $4 AND revoked_at IS NULL AND expires_at > now()))"
             );
@@ -201,6 +269,7 @@ impl Actor {
                 session_family: claims.session_family,
                 auth_version: claims.auth_version,
                 api_token_label: None,
+                api_token_hash: None,
             });
         }
         let hash = hex::encode(Sha256::digest(token.as_bytes()));
@@ -210,7 +279,7 @@ impl Actor {
              WHERE users.is_active AND NOT users.invitation_pending AND user_tokens.enabled AND user_tokens.token_hash = $1"
         );
         let principal: ApiTokenPrincipal = sqlx::query_as(&query)
-            .bind(hash)
+            .bind(&hash)
             .fetch_optional(&state.pool)
             .await?
             .ok_or_else(|| ApiError::unauthenticated(headers))?;
@@ -221,6 +290,7 @@ impl Actor {
             session_family: None,
             auth_version: 0,
             api_token_label: Some(principal.api_token_label),
+            api_token_hash: Some(hash),
         })
     }
 }
@@ -234,17 +304,80 @@ struct RegistrationStatus {
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/auth/me", get(me))
+        .route("/api/auth/me/help-dismissals", get(help_dismissals))
+        .route(
+            "/api/auth/me/help-dismissals/{key}",
+            put(accounts::dismiss_help),
+        )
         .route("/api/auth/registration-status", get(registration_status))
         .route("/api/auth/avatars/{key}", get(avatar))
-        .route("/api/auth/me/help-dismissals", get(help_dismissals))
         .merge(avatars::routes())
+        .merge(tokens::routes())
+        .merge(sessions::routes())
         .merge(login::routes())
         .merge(mfa::routes())
-        .merge(sessions::routes())
-        .merge(tokens::routes())
 }
 
-async fn me(actor: Actor) -> Json<Profile> {
+// Session endpoints localize authentication failures in the instance language.
+// Once authenticated, the account preference governs authorization errors.
+pub(crate) struct AccountActor(pub(crate) Actor);
+
+impl FromRequestParts<AppState> for AccountActor {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        match Actor::from_request_parts(parts, state).await {
+            Ok(actor) => Ok(Self(actor)),
+            Err(error) if error.status() == StatusCode::UNAUTHORIZED => {
+                let headers = account_language(state, None).await?;
+                Err(ApiError::unauthenticated(&headers))
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+// A user's API token may read the profile but cannot mutate credentials or
+// preferences. Reject it before parsing the request body or accessing records.
+pub(crate) struct WebAccount(pub(crate) Actor, pub(crate) HeaderMap);
+
+pub(crate) struct LocalizedAccount(pub(crate) Actor, pub(crate) HeaderMap);
+
+impl FromRequestParts<AppState> for LocalizedAccount {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let AccountActor(actor) = AccountActor::from_request_parts(parts, state).await?;
+        let headers = account_language(state, actor.user.language.as_deref()).await?;
+        Ok(Self(actor, headers))
+    }
+}
+
+impl FromRequestParts<AppState> for WebAccount {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let LocalizedAccount(actor, headers) =
+            LocalizedAccount::from_request_parts(parts, state).await?;
+        actor.require_web_session(&headers)?;
+        Ok(Self(actor, headers))
+    }
+}
+
+pub(crate) async fn account_language(
+    state: &AppState,
+    preference: Option<&str>,
+) -> Result<HeaderMap, ApiError> {
+    let language = accounts::message_language(&state.pool, preference).await?;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::ACCEPT_LANGUAGE,
+        header::HeaderValue::from_static(language.code()),
+    );
+    Ok(headers)
+}
+
+async fn me(AccountActor(actor): AccountActor) -> Json<Profile> {
     Json(actor.user)
 }
 
@@ -266,21 +399,26 @@ async fn registration_status(State(state): State<AppState>) -> Result<impl IntoR
 async fn avatar(
     State(state): State<AppState>,
     Path(key): Path<String>,
-    headers: HeaderMap,
+    actor: Result<Actor, ApiError>,
 ) -> Result<Response, ApiError> {
     let key = Uuid::parse_str(&key)
         .map_err(|_| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid avatar UUID"))?;
     let found: Option<(Vec<u8>, String)> = sqlx::query_as("SELECT avatar, avatar_mime_type FROM users WHERE avatar_key = $1 AND avatar IS NOT NULL AND avatar_mime_type IS NOT NULL")
         .bind(key).fetch_optional(&state.pool).await?;
-    let (data, content_type) = found.ok_or_else(|| {
-        ApiError::new(
+    let Some((data, content_type)) = found else {
+        let preference = actor
+            .as_ref()
+            .ok()
+            .and_then(|actor| actor.user.language.as_deref());
+        let headers = account_language(&state, preference).await?;
+        return Err(ApiError::new(
             StatusCode::NOT_FOUND,
             localized(
                 &headers,
                 ["Avatar not found", "Avatar introuvable", "未找到头像"],
             ),
-        )
-    })?;
+        ));
+    };
     let content_type =
         header::HeaderValue::from_str(&content_type).map_err(|_| ApiError::internal())?;
     let mut response = data.into_response();
@@ -296,10 +434,8 @@ async fn avatar(
 
 async fn help_dismissals(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    WebAccount(actor, _): WebAccount,
 ) -> Result<impl IntoResponse, ApiError> {
-    actor.require_web_session(&headers)?;
     let dismissed: Vec<String> = sqlx::query_scalar(
         "SELECT help_key FROM user_help_dismissals WHERE user_id = $1 ORDER BY help_key",
     )

@@ -28,28 +28,33 @@ use serde_json::Value;
 use url::Url;
 use uuid::Uuid;
 
-use crate::app::agent::contracts::{
+use crate::app::harness::contracts::{
     AIMessage, Completion, DriverEvent, DriverStream, InferenceDriver, InferenceError,
     InferenceRequest, MessageType, Output, PromptRole, StreamMode, Usage, UsageQuality,
 };
-use crate::app::agent::inference::InferenceFacade;
+use crate::app::harness::inference::InferenceFacade;
 use crate::bridge::openai::codex::{CodexSession, is_pinned_endpoint};
-use crate::bridge::{cerebras, cohere, fireworks, groq, mistral, perplexity, together};
+use crate::bridge::{
+    cerebras, cohere, deepseek, fireworks, groq, mistral, nvidia, perplexity, together,
+};
 
 #[cfg(test)]
 pub(crate) mod codex_test_endpoint;
 mod compact_wire;
+mod compatible;
 mod generation_capacity;
 mod image;
+mod native_tools;
 mod partial_usage;
+pub(crate) use native_tools::ToolTurn;
 mod physical_call;
 mod responses_transport;
 mod retry_history;
 mod structured_tools;
 mod tool_name;
 
-pub(crate) use image::{MAX_RIG_IMAGE_BYTES, RigImage};
 pub(super) use compact_wire::valid_compaction_item;
+pub(crate) use image::{MAX_RIG_IMAGE_BYTES, RigMedia};
 use physical_call::PhysicalEvidence;
 pub(crate) use physical_call::PhysicalRigCall;
 use structured_tools::{needs_relaxed_tool, project_openai_schema};
@@ -299,10 +304,12 @@ impl RigDriver {
                 }
             }
             RigProtocol::Compatible { dialect, responses } => {
-                // Together and Fireworks store the complete base URL, including any
+                // Some bridges store the complete base URL, including any
                 // version or reverse-proxy prefix. Append only the operation.
                 let keep_saved_path = !normalize_catalog_alias
                     || dialect == &wire::TOGETHER
+                    || dialect == &xai::DIALECT
+                    || dialect == &wire::DEEPSEEK
                     || dialect == &fireworks::DIALECT;
                 let path = if responses {
                     dialect.quirks.responses.path
@@ -325,6 +332,11 @@ impl RigDriver {
                 let mut config = OpenAIConfig::with_key(dialect, api_key).with_base_url(base_url);
                 if dialect == &wire::PERPLEXITY {
                     config = perplexity::configure(config);
+                } else if dialect == &NVIDIA {
+                    config = nvidia::configure(config);
+                } else if dialect == &xai::DIALECT {
+                    config.dialect.quirks.responses.system_instructions =
+                        rig_core::providers::openai::responses_api::SystemInstructionsPlacement::Instructions;
                 }
                 if keep_saved_path {
                     config.dialect.quirks.completion_path = "/chat/completions";
@@ -387,9 +399,22 @@ impl RigDriver {
     pub(crate) fn physical_image_call_for(
         &self,
         call_id: Uuid,
-        image: RigImage,
+        image: RigMedia,
     ) -> PhysicalRigCall<'_> {
         PhysicalRigCall::new(self, Some(call_id), Some(image))
+    }
+
+    pub(super) fn supports_client_image(&self) -> bool {
+        self.supports_image_input()
+            || (self.protocol == RigProtocol::OpenAiChat
+                && self.model.spec().is_some_and(|model| model.input.image))
+    }
+
+    pub(super) fn supports_client_pdf(&self) -> bool {
+        matches!(
+            self.protocol,
+            RigProtocol::OpenAiChat | RigProtocol::OpenAiResponses
+        )
     }
 
     pub(crate) fn supports_image_input(&self) -> bool {
@@ -436,7 +461,7 @@ impl RigDriver {
     ) -> Result<(), InferenceError> {
         let request = InferenceFacade::request_for_driver(request)?;
         let relaxed = needs_relaxed_tool(&request.output);
-        let completion = self.completion_request(request, None)?;
+        let completion = self.completion_request(request, None, None)?;
         let chat = self
             .chat_wire
             .as_ref()
@@ -456,7 +481,11 @@ impl RigDriver {
     }
 
     pub(super) fn raw_reasoning_policy(&self) -> RawReasoningPolicy {
-        if self.perplexity_responses() == Some(false)
+        if matches!(self.protocol, RigProtocol::Compatible { dialect, .. } if dialect == &wire::DEEPSEEK)
+            && !deepseek::adjustable(self.model.id())
+            || self.perplexity_responses() == Some(false)
+            || matches!(self.protocol, RigProtocol::Compatible { dialect, .. }
+                if dialect == &xai::DIALECT && !crate::bridge::xai::supports_reasoning(self.model.id()))
             || self.is_cohere_chat() && !cohere::supports_reasoning(self.model.id())
         {
             return RawReasoningPolicy::Omit;
@@ -492,15 +521,17 @@ impl RigDriver {
     fn completion_request(
         &self,
         request: InferenceRequest,
-        image: Option<RigImage>,
+        image: Option<RigMedia>,
+        evidence: Option<&PhysicalEvidence>,
     ) -> Result<CompletionRequest, InferenceError> {
         let codex = matches!(self.protocol, RigProtocol::Codex { .. });
         let output_limit = request.parameters.max_output_tokens.or_else(|| {
-            if self.protocol == RigProtocol::OpenAiResponses {
+            if matches!(self.protocol,RigProtocol::OpenAiChat | RigProtocol::OpenAiResponses) {
                 generation_capacity::published_default(
                     &request,
                     self.model.spec()?,
-                    image.is_some(),
+                    image.as_ref(),
+                    evidence,
                 )
             } else {
                 None
@@ -510,7 +541,14 @@ impl RigDriver {
             .history
             .last()
             .is_some_and(|message| message.role == PromptRole::OutputRetryFeedback);
-        if image.is_some() && !self.supports_image_input() {
+        if image.as_ref().is_some_and(|image| {
+            if image.from_client {
+                (image.has_pdf() && !self.supports_client_pdf())
+                    || (image.has_image() && !self.supports_client_image())
+            } else {
+                image.has_pdf() || !self.supports_image_input()
+            }
+        }) {
             return Err(InferenceError::InvalidRequest(
                 "The selected provider model does not support image input",
             ));
@@ -529,7 +567,7 @@ impl RigDriver {
         let mut completion = if is_correction {
             CompletionRequest::from(history)
         } else if let Some(image) = image {
-            CompletionRequest::new(image.user_prompt(request.prompt)).messages(history)
+            CompletionRequest::new(image.user_prompt(request.prompt)?).messages(history)
         } else {
             CompletionRequest::new(request.prompt).messages(history)
         };
@@ -549,9 +587,35 @@ impl RigDriver {
                 "The ChatGPT subscription requires a result tool for JSON output",
             ));
         }
-        match request.output {
-            Output::Text => {}
-            Output::Json { name, mut schema } => {
+        let mut controls = request.parameters.additional;
+        match (controls.remove("response_format"), request.output) {
+            (Some(format), Output::Json { name, schema })
+                if format == serde_json::json!({"type":"json_object"})
+                    && name == "json_object"
+                    && schema == serde_json::json!({"type":"object"})
+                    && (matches!(
+                        self.protocol,
+                        RigProtocol::OpenAiChat | RigProtocol::OpenAiResponses
+                    ) || matches!(self.protocol, RigProtocol::Compatible { dialect, responses: false }
+                            if dialect.quirks.supports_response_format)) =>
+            {
+                // Keep the terminal object validator while avoiding a strict
+                // JSON Schema with unspecified properties on the Chat wire.
+                completion = completion.additional_params(
+                    if self.protocol == RigProtocol::OpenAiResponses {
+                        serde_json::json!({"text":{"format":format}})
+                    } else {
+                        serde_json::json!({"response_format":format})
+                    },
+                );
+            }
+            (Some(_), _) => {
+                return Err(InferenceError::InvalidRequest(
+                    "Unsupported response format",
+                ));
+            }
+            (None, Output::Text) => {}
+            (None, Output::Json { name, mut schema }) => {
                 validate_output_name(&name)?;
                 let properties = schema
                     .as_object_mut()
@@ -564,7 +628,7 @@ impl RigDriver {
                 })?;
                 completion = completion.output_schema(schema);
             }
-            Output::ToolJson { name, mut schema } => {
+            (None, Output::ToolJson { name, mut schema }) => {
                 validate_output_name(&name)?;
                 let definition = schema
                     .as_object_mut()
@@ -601,12 +665,12 @@ impl RigDriver {
                     .tool(ToolDefinition::new(name, description, schema))
                     .tool_choice(choice);
             }
-            Output::Registered { .. } => {
+            (None, Output::Registered { .. }) => {
                 return Err(InferenceError::InvalidRequest(
                     "Resolve registered output through the inference facade.",
                 ));
             }
-            Output::Decision { .. } => {
+            (None, Output::Decision { .. }) => {
                 return Err(InferenceError::InvalidRequest(
                     "The model does not provide specialized decisions.",
                 ));
@@ -632,7 +696,30 @@ impl RigDriver {
         let together_chat = matches!(self.protocol, RigProtocol::Compatible { dialect, responses: false }
             if dialect == &wire::TOGETHER);
         let perplexity_responses = self.perplexity_responses();
-        let mut controls = request.parameters.additional;
+        let nvidia_responses = match self.protocol {
+            RigProtocol::Compatible { dialect, responses } if dialect == &NVIDIA => Some(responses),
+            _ => None,
+        };
+        if self.protocol == RigProtocol::Ollama {
+            crate::bridge::ollama::adapt_chat(&mut completion, &mut controls)
+                .map_err(InferenceError::InvalidRequest)?;
+            return Ok(completion);
+        }
+        if let RigProtocol::Compatible { dialect, responses } = self.protocol
+            && dialect == &xai::DIALECT
+        {
+            crate::bridge::xai::adapt(self.model.id(), responses, &mut completion, &mut controls)
+                .map_err(InferenceError::InvalidRequest)?;
+            return Ok(completion);
+        }
+        let deepseek_responses = match self.protocol {
+            RigProtocol::Compatible { dialect, responses } if dialect == &wire::DEEPSEEK => {
+                deepseek::adapt(self.model.id(), responses, &mut completion, &mut controls)
+                    .map_err(InferenceError::InvalidRequest)?;
+                Some(responses)
+            }
+            _ => None,
+        };
         if let Some(responses) = fireworks_responses {
             fireworks::normalize_reasoning(responses, &mut controls);
         }
@@ -642,7 +729,63 @@ impl RigDriver {
         if let Some(responses) = perplexity_responses {
             perplexity::normalize_reasoning(responses, &mut controls);
         }
+        if let Some(responses) = nvidia_responses {
+            nvidia::normalize_reasoning(responses, &mut controls, &mut completion);
+        }
         for (field, value) in controls {
+            if matches!(self.protocol, RigProtocol::OpenAiResponses | RigProtocol::Codex { .. }) {
+                let option = match field.as_str() {
+                    "include" if value == serde_json::json!(["reasoning.encrypted_content"]) => {
+                        Some(serde_json::json!({"include":value}))
+                    }
+                    "reasoning_summary"
+                        if matches!(value.as_str(), Some("auto" | "concise" | "detailed")) =>
+                    {
+                        Some(serde_json::json!({"reasoning":{"summary":value}}))
+                    }
+                    "verbosity" if matches!(value.as_str(), Some("low" | "medium" | "high")) => {
+                        Some(serde_json::json!({"text":{"verbosity":value}}))
+                    }
+                    _ => None,
+                };
+                if let Some(option) = option {
+                    completion = completion.additional_params(option);
+                    continue;
+                }
+            }
+            if self.protocol == RigProtocol::OpenAiChat
+                || matches!(self.protocol,RigProtocol::Compatible{dialect,responses:false} if dialect==&CUSTOM)
+            {
+                match field.as_str() {
+                    // Bound to the actual functions in ToolTurn::configure.
+                    "parallel_tool_calls" if value.is_boolean() => continue,
+                    "stop" if valid_stop(&value) => {
+                        let reasoning = self.protocol == RigProtocol::OpenAiChat
+                            && self.model.spec().is_some_and(|spec| {
+                                !matches!(spec.reasoning, rig_core::catalog::ReasoningSupport::None)
+                            });
+                        if !reasoning {
+                            completion =
+                                completion.additional_params(serde_json::json!({"stop":value}));
+                        }
+                        continue;
+                    }
+                    "presence_penalty" | "frequency_penalty"
+                        if value.as_f64().is_some_and(|n| (-2.0..=2.0).contains(&n)) =>
+                    {
+                        if self
+                            .model
+                            .spec()
+                            .is_none_or(|spec| spec.sampling != Some(Sampling::Never))
+                        {
+                            completion =
+                                completion.additional_params(serde_json::json!({(field):value}));
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             if fireworks_responses.is_some_and(|responses| {
                 fireworks::apply_control(&mut completion, responses, &field, &value)
             }) {
@@ -655,6 +798,11 @@ impl RigDriver {
                 continue;
             }
             if together_chat && together::apply_chat_control(&mut completion, &field, &value) {
+                continue;
+            }
+            if nvidia_responses.is_some_and(|responses| {
+                nvidia::apply_control(&mut completion, responses, &field, &value)
+            }) {
                 continue;
             }
             if perplexity_responses.is_some_and(|responses| {
@@ -711,6 +859,8 @@ impl RigDriver {
             && !mistral_chat
             && !together_chat
             && perplexity_responses.is_none()
+            && nvidia_responses.is_none()
+            && deepseek_responses.is_none()
         {
             self.adapt_sampling(&mut completion);
         }
@@ -720,24 +870,14 @@ impl RigDriver {
             fireworks::adapt_request(&mut completion, responses);
         } else if let Some(responses) = perplexity_responses {
             perplexity::adapt_request(responses, &mut completion);
+        } else if let Some(responses) = nvidia_responses {
+            nvidia::adapt_request(responses, &mut completion);
         } else if mistral_chat {
             mistral::adapt_chat_request(&mut completion);
         } else if together_chat {
             together::adapt_chat_request(&mut completion);
         } else if cohere_chat {
             cohere::adapt_chat_request(&mut completion);
-        } else if matches!(self.protocol, RigProtocol::Compatible { dialect, responses: true }
-            if dialect == &wire::DEEPSEEK)
-            && self
-                .model
-                .id()
-                .is_some_and(|model| model.starts_with("deepseek-v4-"))
-            && completion.options.reasoning == Some(Reasoning::Off)
-        {
-            // Rig's typed DeepSeek mapping is Chat-only. Responses reads reasoning.effort.
-            completion.options.reasoning = None;
-            completion =
-                completion.additional_params(serde_json::json!({"reasoning": {"effort": "none"}}));
         } else if let Some(effort) = self.compatible_responses_effort(completion.options.reasoning)
         {
             // Rig does not map typed reasoning options for these Responses dialects.
@@ -757,9 +897,14 @@ impl RigDriver {
                 completion.additional_params(serde_json::json!({"service_tier": "priority"}));
         } else if matches!(self.protocol, RigProtocol::OpenAiResponses)
             || matches!(self.protocol, RigProtocol::Compatible { dialect, responses: true }
-                if matches!(dialect.name, "mammouth" | "openrouter" | "xai"))
+                if matches!(dialect.name, "mammouth" | "openrouter"))
         {
             completion = completion.additional_params(serde_json::json!({"store": false}));
+        }
+        if matches!(self.protocol, RigProtocol::Compatible { dialect, responses: true }
+            if dialect == &wire::PERPLEXITY || dialect == &NVIDIA || dialect == &wire::DEEPSEEK)
+        {
+            compatible::strip_provider_items(&mut completion);
         }
         Ok(completion)
     }
@@ -829,14 +974,7 @@ impl RigDriver {
                 "gpt-5.5-pro" => true,
                 _ => false,
             });
-        // DeepSeek V4 thinks by default, unlike DeepSeek Chat.
-        let deepseek_thinking = matches!(self.protocol, RigProtocol::Compatible { dialect, .. }
-            if dialect == &wire::DEEPSEEK)
-            && self.model.id().is_some_and(|model| {
-                model == "deepseek-reasoner"
-                    || (model.starts_with("deepseek-v4-") && reasoning != Some(Reasoning::Off))
-            });
-        if openai_thinking || deepseek_thinking {
+        if openai_thinking {
             completion.temperature = None;
             return;
         }
@@ -906,6 +1044,19 @@ pub(crate) fn provider_transport() -> Result<ReqwestClient, InferenceError> {
         .map_err(|_| InferenceError::Unavailable("Could not initialize provider transport"))
 }
 
+fn valid_stop(value: &Value) -> bool {
+    match value {
+        Value::String(s) => !s.is_empty(),
+        Value::Array(values) => {
+            (1..=4).contains(&values.len())
+                && values
+                    .iter()
+                    .all(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        }
+        _ => false,
+    }
+}
+
 fn reasoning(value: &Value) -> Result<Reasoning, InferenceError> {
     Ok(match value.as_str() {
         Some("none") => Reasoning::Off,
@@ -931,16 +1082,49 @@ impl InferenceDriver for RigDriver {
 impl RigDriver {
     /// The external JSON Responses protocol uses unary HTTP for API keys.
     /// Managed Codex requires its native SSE transport even for this client.
+    pub(super) fn supports_opaque_input(&self) -> bool {
+        matches!(self.protocol,RigProtocol::OpenAiResponses | RigProtocol::Codex { .. })
+    }
+
     fn native_responses_call(
         &self,
         request: InferenceRequest,
         evidence: Arc<PhysicalEvidence>,
         sender: Option<tokio::sync::mpsc::Sender<Value>>,
+        image: Option<RigMedia>,
+        require_terminal_authorization:bool,
     ) -> DriverStream {
         let run_id = request.run_id;
-        let request = match self.completion_request(request, None) {
+        let validate_before_publication = require_terminal_authorization || matches!(request.output, Output::Json { .. });
+        let configured = self
+            .completion_request(request, image, Some(&evidence))
+            .and_then(|request| match evidence.tools.get() {
+                Some(tools) if tools.preserve_client_history => {
+                    tools.configure(request, self.protocol)
+                }
+                Some(_) => Err(InferenceError::InvalidRequest(
+                    "Unsupported Responses tools",
+                )),
+                None => Ok(request),
+            });
+        let request = match configured {
+            Ok(request)
+                if matches!(self.protocol, RigProtocol::Compatible { dialect, .. }
+                if dialect == &NVIDIA || dialect == &wire::DEEPSEEK) =>
+            {
+                request
+            }
             Ok(request) => request.additional_params(serde_json::json!({"store": false})),
             Err(error) => return Box::pin(stream::iter([Err(error)])),
+        };
+        let request = match evidence.opaque_input.get() {
+            Some(items) if self.supports_opaque_input() => {
+                request.additional_params(serde_json::json!({"input":items}))
+            }
+            Some(_) => return Box::pin(stream::iter([Err(InferenceError::InvalidRequest(
+                "Unsupported Responses replay for this provider",
+            ))])),
+            None => request,
         };
         let context = evidence.observe_run(run_id);
         if let Some(sender) = sender {
@@ -955,6 +1139,7 @@ impl RigDriver {
                         provider_transport()?,
                         sender,
                         evidence.clone(),
+                        validate_before_publication,
                     );
                     Model::new(wire, transport)
                         .erase()
@@ -985,25 +1170,32 @@ impl RigDriver {
         } else {
             Box::pin(self.model.call_observed(request, context))
         };
-        Box::pin(stream::once(async move {
+        Box::pin(async_stream::stream! {
             let response = match pending.await {
                 Ok(response) => response,
                 Err(error) => {
                     evidence.record_error(&error);
-                    return Err(provider_error(error));
+                    yield Err(provider_error(error));
+                    return;
                 }
             };
-            Ok(DriverEvent::Completed(native_responses_completion(
-                response, &evidence,
-            )))
-        }))
+            let proposals = native_tools::responses_proposals(&response,&evidence);
+            let accepted=proposals.as_ref().is_some_and(|items|!items.is_empty());
+            let terminal=native_responses_completion(response,&evidence,accepted);
+            if terminal.finish_reason.as_deref()==Some("tool_calls") {
+                for message in proposals.unwrap_or_default(){
+                    yield Ok(DriverEvent::Message(message));
+                }
+            }
+            yield Ok(DriverEvent::Completed(terminal));
+        })
     }
 
     fn stream_physical_call(
         &self,
         request: InferenceRequest,
         evidence: Option<Arc<PhysicalEvidence>>,
-        image: Option<RigImage>,
+        image: Option<RigMedia>,
     ) -> DriverStream {
         let run_id = request.run_id;
         let stream_scope = evidence
@@ -1017,7 +1209,11 @@ impl RigDriver {
             Output::ToolJson { name, .. } => Some(Arc::from(name.as_str())),
             _ => None,
         };
-        let reply = self.completion_request(request, image).and_then(|request| {
+        let reply = self.completion_request(request, image,evidence.as_deref()).and_then(|request| {
+            let request = match evidence.as_ref().and_then(|value| value.tools.get()) {
+                Some(tools) => tools.configure(request, self.protocol)?,
+                None => request,
+            };
             let chat = if let Some((wire, name)) = self.chat_wire.as_ref().zip(output_tool.as_ref())
             {
                 let mut wire = wire.clone();
@@ -1160,8 +1356,15 @@ fn project_rig_reply(reply: CompletionStream, projection: RigReplyProjection) ->
                 .await
                 .map_err(provider_error)
                 .map(|response| {
+                    if let Some(tools) = evidence.as_ref().and_then(|value| value.tools.get()) {
+                        tools.capture(&response);
+                    }
                     if let Some(evidence) = evidence.as_ref().filter(|_| native_responses) {
-                        DriverEvent::Completed(native_responses_completion(response, evidence))
+                        let proposals = native_tools::responses_proposals(&response, evidence)
+                            .is_some_and(|items| !items.is_empty());
+                        DriverEvent::Completed(native_responses_completion(
+                            response, evidence, proposals,
+                        ))
                     } else {
                         DriverEvent::Completed(completion(
                             response,
@@ -1178,10 +1381,14 @@ fn project_rig_reply(reply: CompletionStream, projection: RigReplyProjection) ->
 fn native_responses_completion(
     response: CompletionResponse,
     evidence: &PhysicalEvidence,
+    proposals: bool,
 ) -> Completion {
-    let document = valid_native_responses_text(&response).then(|| response.raw.clone());
+    let document = valid_native_responses(&response, proposals).then(|| response.raw.clone());
     let mut result = completion(response, false, None);
     if let Some(document) = document {
+        if proposals {
+            result.finish_reason = Some("tool_calls".into());
+        }
         evidence.record_native_responses_document(document);
     } else {
         // Preserve measured tokens for a rejected terminal document.
@@ -1190,7 +1397,7 @@ fn native_responses_completion(
     result
 }
 
-fn valid_native_responses_text(response: &CompletionResponse) -> bool {
+fn valid_native_responses(response: &CompletionResponse, proposals: bool) -> bool {
     let raw = &response.raw;
     response.error.is_none()
         && response.aborted.is_none()
@@ -1204,15 +1411,17 @@ fn valid_native_responses_text(response: &CompletionResponse) -> bool {
         && raw["error"].is_null()
         && match (raw["status"].as_str(), response.finish_reason()) {
             (Some("completed"), Some(FinishReason::Stop) | None) => true,
-            (Some("incomplete"), Some(FinishReason::Length)) => {
+            (Some("completed"), Some(FinishReason::ToolCalls)) => proposals,
+            (Some("incomplete"), Some(FinishReason::Length)) if !proposals => {
                 raw["incomplete_details"]["reason"] == "max_output_tokens"
             }
             _ => false,
         }
         && raw["output"].as_array().is_some_and(|items| {
-            items
-                .iter()
-                .all(|item| matches!(item["type"].as_str(), Some("message" | "reasoning")))
+            items.iter().all(|item| {
+                matches!(item["type"].as_str(), Some("message" | "reasoning"))
+                    || proposals && item["type"] == "function_call"
+            })
         })
         && raw.to_string().len() <= 2 * 1024 * 1024
 }

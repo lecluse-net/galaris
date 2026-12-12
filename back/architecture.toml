@@ -101,6 +101,10 @@ max_domain_fan_out = 14
 allowed_dependencies = ["app.agent", "app.goal", "app.llm", "app.messenger", "app.services"]
 max_domain_fan_out = 5
 
+[module."app.project"]
+allowed_dependencies = ["app.services", "app.share"]
+max_domain_fan_out = 2
+
 [module."app.goal"]
 allowed_dependencies = ["app.agent", "app.connection", "app.llm", "app.messenger", "app.process", "app.work", "app.services"]
 max_domain_fan_out = 7

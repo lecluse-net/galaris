@@ -6,6 +6,7 @@ use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::native_input::connection_channel_enabled;
+pub(crate) mod directory;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 

@@ -974,10 +974,21 @@ async def build_turn(
     if process_context := process_editor_prompt(hydrated[-1]):
         display_context.append(process_context)
     editor_tool_surface: EditorToolSurface | None = None
+    project_task_id: int | None = None
     latest_input = hydrated[-1]
     if latest_input.platform == "internal" and latest_input.requester_user_id is not None and round_.voice_session_id is None:
         stored_surface = latest_input.metadata_.get(EDITOR_TOOL_SURFACE_KEY)
-        if stored_surface == "process" and process_context:
+        task_id = latest_input.metadata_.get("project_task_id")
+        if type(task_id) is int and 0 < task_id <= 2147483647:
+            project_task_id = task_id
+            display_context.append(
+                f"Displayed project task: galaris://project_task/{task_id}. Use project_get(id={task_id}) "
+                "to read the current data and lock_version. Use mounted project tools directly for requested "
+                "changes to this task in this conversation. Respect permissions and approvals."
+            )
+            if stored_surface == "project":
+                editor_tool_surface = "project"
+        elif stored_surface == "process" and process_context:
             editor_tool_surface = "process"
         elif stored_surface == "document" and isinstance(visible_uri, str):
             editor_tool_surface = "document"
@@ -1042,6 +1053,7 @@ async def build_turn(
         source_request=source_request,
         display_context=display_text,
         editor_tool_surface=editor_tool_surface,
+        project_task_id=project_task_id,
         messaging_context={
             "round_id": str(round_.id),
             "connection_id": room.connection_id,

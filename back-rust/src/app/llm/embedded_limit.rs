@@ -3,7 +3,7 @@
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::app::agent::contracts::InferenceOrigin;
+use crate::app::harness::contracts::InferenceOrigin;
 
 const DEFAULT_REQUEST_LIMIT: u32 = 200;
 
@@ -28,7 +28,7 @@ pub(crate) async fn enforce(
         InferenceOrigin::Work { work_id, .. }
             if matches!(
                 purpose,
-                "agent.exec" | "agent.dispatch" | "agent.planning" | "agent.synthesis"
+                "agent.exec" | "agent.dispatch" | "agent.planning" | "agent.planning_recovery" | "agent.synthesis"
             ) =>
         {
             (Some(work_id), None, None)
@@ -82,7 +82,9 @@ pub(crate) async fn enforce(
     };
     let count = sqlx::query_scalar::<_, i64>(
         "SELECT count(*) FROM public.llm_calls c
-         WHERE c.agent_run_id = $1 AND c.agent_id = $2 AND c.purpose = $3
+         WHERE c.agent_run_id = $1 AND c.agent_id = $2 AND (c.purpose = $3
+            OR ($3='agent.exec' AND c.purpose='memory.conversation_summary')
+            OR ($3='conversation.text' AND c.purpose='conversation.process_inputs'))
            AND c.work_id IS NOT DISTINCT FROM $4 AND c.deep_session_id IS NOT DISTINCT FROM $5
            AND ($6::uuid IS NULL OR c.conversation_round_id = $6)
            AND NOT ($6::uuid IS NOT NULL AND $3 = 'conversation.text' AND EXISTS (
@@ -105,4 +107,21 @@ pub(crate) async fn enforce(
     } else {
         Ok(())
     }
+}
+
+/// Shared Work and Deep operation allowance, captured at admission.
+pub(crate) async fn tool_call_limit(
+    db: &mut Transaction<'_, Postgres>,
+) -> Result<u32, sqlx::Error> {
+    let configured = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT value FROM public.params WHERE name='WORK_AGENT_MAX_TOOL_CALLS' FOR SHARE",
+    )
+    .fetch_optional(&mut **db)
+    .await?
+    .flatten();
+    Ok(configured
+        .as_deref()
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .filter(|value| (1..=5_000).contains(value))
+        .unwrap_or(5_000))
 }

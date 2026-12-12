@@ -1,0 +1,401 @@
+//! Native consumer for committed semantic_index intents. Never run this
+//! worker under serve-pilot, where Python still owns the automation queue.
+use std::{sync::Arc, time::Duration};
+
+use chrono::{DateTime, Utc};
+use serde_json::{Value, json};
+use sqlx::{PgConnection, PgPool};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use super::projection::{INDEX_VERSION, digest, fingerprint};
+use crate::{
+    app::llm::configured_embeddings::{self, ConfiguredEmbedding},
+    core::params::{self, crypto::Encryption},
+};
+
+mod chunks;
+pub(super) mod documents;
+pub(super) mod repair;
+
+const ATTEMPTS: &str = "MEMORY_AUTOMATION_MAX_ATTEMPTS";
+const POLL: &str = "MEMORY_AUTOMATION_POLL_SECONDS";
+
+fn statement(template: &str) -> String {
+    template
+        .replace(
+            "/* document sources */",
+            crate::app::document::memory_projection_sources_sql(),
+        )
+        .replace(
+            "/* eligible document */",
+            include_str!("indexing/eligible_document.sql"),
+        )
+        .replace("/* eligible projection */", include_str!("indexing/eligible.sql"))
+        .replace("/* complete projection */", include_str!("indexing/complete.sql"))
+}
+
+#[derive(sqlx::FromRow)]
+struct Job {
+    id: Uuid,
+    locked_at: DateTime<Utc>,
+    attempts: i32,
+    item_id: Uuid,
+    owner_agent_id: Option<i32>,
+    owner_user_id: Option<i32>,
+    document_revision: Option<i32>,
+    summary_content: Option<String>,
+    summary_hash: String,
+    managed_source_ref: Option<String>,
+    media_type: String,
+    content_hash: String,
+    semantic_fingerprint: String,
+    title: String,
+    #[sqlx(json)]
+    keywords: Vec<String>,
+    content: Option<String>,
+    search_text: String,
+    complete: bool,
+}
+
+#[derive(serde::Serialize)]
+struct Passage {
+    position: usize,
+    text: String,
+    embedding: Vec<f32>,
+    locator: Value,
+}
+
+enum Outcome {
+    Ready(Vec<Passage>, i32),
+    Current,
+    Invalid,
+    ProviderUnavailable,
+    Retry,
+}
+
+impl Job {
+    async fn current(&self, db: &mut PgConnection) -> Result<Option<bool>, sqlx::Error> {
+        if self.document_revision.is_some() {
+            return documents::current(self, db).await;
+        }
+        if let Some(owner) = self.owner_agent_id {
+            if sqlx::query("SELECT id FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE")
+                .bind(owner)
+                .fetch_optional(&mut *db)
+                .await?
+                .is_none()
+            {
+                return Ok(None);
+            }
+        } else if sqlx::query(
+            "SELECT id FROM public.topics WHERE memory_item_id=$1 AND deleted_at IS NULL FOR SHARE",
+        )
+        .bind(self.item_id)
+        .fetch_optional(&mut *db)
+        .await?
+        .is_none()
+        {
+            return Ok(None);
+        }
+        sqlx::query_scalar(&format!(
+            "SELECT (m.content_hash=$3 AND m.semantic_fingerprint=$4
+                 AND m.content IS NOT DISTINCT FROM $5 AND m.title=$6 AND m.keywords=$7
+                 AND m.media_type=$8 AND m.managed_source_ref IS NOT DISTINCT FROM $9
+                 AND m.search_text=$10) IS TRUE
+             FROM public.memory_items m
+             WHERE m.id=$1 AND m.owner_agent_id IS NOT DISTINCT FROM $2 AND ({})
+             FOR UPDATE OF m",
+            include_str!("indexing/eligible.sql")
+        ))
+        .bind(self.item_id)
+        .bind(self.owner_agent_id)
+        .bind(&self.content_hash)
+        .bind(&self.semantic_fingerprint)
+        .bind(&self.content)
+        .bind(&self.title)
+        .bind(json!(self.keywords))
+        .bind(&self.media_type)
+        .bind(&self.managed_source_ref)
+        .bind(&self.search_text)
+        .fetch_optional(db)
+        .await
+    }
+
+    async fn build(
+        &self,
+        pool: &PgPool,
+        model: &ConfiguredEmbedding,
+        encryption: Option<&Encryption>,
+    ) -> Outcome {
+        if self
+            .content
+            .as_deref()
+            .is_some_and(|html| digest(html) != self.content_hash)
+            || self
+                .summary_content
+                .as_deref()
+                .is_some_and(|html| digest(html) != self.summary_hash)
+            || fingerprint(
+                &self.content_hash,
+                &self.title,
+                &self.keywords,
+                "text",
+                &self.media_type,
+                &self.summary_hash,
+            ) != self.semantic_fingerprint
+        {
+            return Outcome::Invalid;
+        }
+        if self.complete {
+            return Outcome::Current;
+        }
+        let Some(chunks) = chunks::build(self) else {
+            return Outcome::Invalid;
+        };
+        let mut prefix = format!("Title: {}", self.title);
+        if !self.keywords.is_empty() {
+            prefix.push_str(&format!("\nKeywords: {}", self.keywords.join(", ")));
+        }
+        let mut rows = Vec::with_capacity(chunks.len());
+        let mut dimensions = None;
+        for batch in chunks.chunks(32) {
+            // Release the database connection before each remote request.
+            let Ok(mut db) = pool.acquire().await else {
+                return Outcome::Retry;
+            };
+            // A disabled provider must receive no subsequent batch. A rotated
+            // credential is picked up even if the model key has not changed.
+            let Ok(Some(active)) = configured_embeddings::current(&mut db).await else {
+                return Outcome::Retry;
+            };
+            if active.key() != model.key() || !matches!(self.current(&mut db).await, Ok(Some(true))) {
+                return Outcome::Retry;
+            }
+            drop(db);
+            let inputs = batch
+                .iter()
+                .map(|chunk| match chunk.kind {
+                    chunks::Kind::Body | chunks::Kind::Summary => {
+                        format!("{prefix}\nSection: {}\n\n{}", chunk.path.join(" > "), chunk.text)
+                    }
+                    chunks::Kind::Plain if self.search_text.trim().is_empty() => prefix.clone(),
+                    chunks::Kind::Plain => format!("{prefix}\n\n{}", chunk.text),
+                })
+                .collect();
+            let Ok(vectors) = active.embed(encryption, inputs, Duration::from_secs(60)).await else {
+                return Outcome::ProviderUnavailable;
+            };
+            if vectors.len() != batch.len() {
+                return Outcome::Invalid;
+            }
+            for (chunk, vector) in batch.iter().zip(vectors) {
+                if vector.is_empty()
+                    || vector.len() > 16000
+                    || vector.iter().any(|value| !value.is_finite())
+                    || !vector.iter().any(|value| *value != 0.0)
+                    || *dimensions.get_or_insert(vector.len()) != vector.len()
+                {
+                    return Outcome::Invalid;
+                }
+                let locator = match chunk.kind {
+                    chunks::Kind::Body => {
+                        json!({"block_start":chunk.start,"block_end":chunk.end,"section_path":chunk.path,
+                        "content_source":"document","source_revision":null})
+                    }
+                    chunks::Kind::Summary => json!({"block_start":null,"block_end":null,"section_path":[],
+                        "content_source":"memory","source_revision":null}),
+                    chunks::Kind::Plain => json!({}),
+                };
+                rows.push(Passage {
+                    position: rows.len(),
+                    text: chunk.text.clone(),
+                    embedding: vector,
+                    locator,
+                });
+            }
+        }
+        match dimensions {
+            Some(size) => Outcome::Ready(rows, size as i32),
+            None => Outcome::Invalid,
+        }
+    }
+
+    async fn publish(
+        &self,
+        db: &mut PgConnection,
+        model: &ConfiguredEmbedding,
+        rows: &[Passage],
+        dimensions: i32,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM public.memory_embedding_chunks WHERE item_id=$1")
+            .bind(self.item_id)
+            .execute(&mut *db)
+            .await?;
+        // Bound each JSON conversion while keeping the whole replacement atomic.
+        for batch in rows.chunks(32) {
+            sqlx::query(
+                "INSERT INTO public.memory_embedding_chunks(item_id,source_fingerprint,model_key,model_code,
+                 dimensions,chunk_index,text,locator,embedding)
+             SELECT $1,$2,$3,$4,$5,c.position,c.text,c.locator,c.embedding::text::public.vector
+             FROM jsonb_to_recordset($6) c(position integer,text text,locator jsonb,embedding jsonb)",
+            )
+            .bind(self.item_id)
+            .bind(&self.semantic_fingerprint)
+            .bind(model.key())
+            .bind(model.code())
+            .bind(dimensions)
+            .bind(sqlx::types::Json(batch))
+            .execute(&mut *db)
+            .await?;
+        }
+        sqlx::query(
+            "INSERT INTO public.memory_embedding_manifests(item_id,source_fingerprint,model_key,index_version,
+                 dimensions,chunk_count,source_word_count,indexed_word_count)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$7)
+             ON CONFLICT(item_id) DO UPDATE SET source_fingerprint=$2,model_key=$3,index_version=$4,
+                 dimensions=$5,chunk_count=$6,source_word_count=$7,indexed_word_count=$7,indexed_at=now()",
+        ).bind(self.item_id).bind(&self.semantic_fingerprint).bind(model.key()).bind(i32::from(INDEX_VERSION))
+            .bind(dimensions).bind(rows.len() as i32).bind(self.search_text.split_whitespace().count() as i32)
+            .execute(db).await?;
+        Ok(())
+    }
+
+    async fn finish(
+        &self,
+        pool: &PgPool,
+        model: &ConfiguredEmbedding,
+        max: i32,
+        mut outcome: Outcome,
+    ) -> Result<(), sqlx::Error> {
+        let mut db = pool.begin().await?;
+        // Never publish after forgetting, replacement, a new owner or an
+        // intervening reclaim. Keep the claim and projection in one commit.
+        let current = self.current(&mut db).await?;
+        let owns = sqlx::query(
+            "SELECT id FROM public.memory_automation_jobs WHERE id=$1 AND kind='semantic_index'
+             AND status='running' AND locked_at=$2 FOR UPDATE",
+        )
+        .bind(self.id)
+        .bind(self.locked_at)
+        .fetch_optional(&mut *db)
+        .await?;
+        if owns.is_none() {
+            return db.rollback().await;
+        }
+        if current.is_none() {
+            outcome = Outcome::Current;
+        } else if current != Some(true)
+            || configured_embeddings::current(&mut db)
+                .await?
+                .is_none_or(|active| active.key() != model.key())
+        {
+            outcome = Outcome::Retry;
+        }
+        let (status, error, delay, refund) = match outcome {
+            Outcome::Ready(rows, dimensions) => {
+                self.publish(&mut db, model, &rows, dimensions).await?;
+                ("success", None, 0, 0)
+            }
+            Outcome::Current => ("success", None, 0, 0),
+            Outcome::Retry => ("pending", None, 0, 1),
+            Outcome::Invalid => (
+                if self.attempts >= max { "error" } else { "pending" },
+                Some("Invalid semantic source or vector"),
+                1_i32 << self.attempts.clamp(0, 8),
+                0,
+            ),
+            Outcome::ProviderUnavailable => ("pending", Some("Embedding provider unavailable"), 300, 1),
+        };
+        sqlx::query(
+            "UPDATE public.memory_automation_jobs SET status=$2,locked_at=NULL,last_error=$3,
+                 attempts=greatest(0,attempts-$4),available_at=now()+$5::integer*interval '1 second',updated_at=now()
+             WHERE id=$1",
+        ).bind(self.id).bind(status).bind(error).bind(refund).bind(delay).execute(&mut *db).await?;
+        db.commit().await
+    }
+}
+
+pub(super) async fn automation_limits(db: &mut PgConnection) -> Result<(Duration, i32), sqlx::Error> {
+    let settings = params::stored_values_in(db, &[POLL, ATTEMPTS]).await?;
+    let setting =
+        |name| params::normalized_runtime_value(name, settings.get(name).and_then(|v| v.as_deref()));
+    let poll = setting(POLL)
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite())
+        .unwrap_or(5.0)
+        .clamp(0.5, 300.0);
+    let idle = Duration::from_secs_f64(poll);
+    let max = setting(ATTEMPTS)
+        .and_then(|value| value.parse::<i32>().ok())
+        .unwrap_or(5)
+        .max(1);
+    Ok((idle, max))
+}
+
+pub(super) async fn tick(
+    pool: &PgPool,
+    encryption: Option<&Encryption>,
+    shutdown: &CancellationToken,
+    target: Option<Uuid>,
+) -> Result<Duration, sqlx::Error> {
+    let mut db = pool.begin().await?;
+    let (idle, max) = automation_limits(&mut db).await?;
+    let Some(model) = configured_embeddings::current(&mut db).await? else {
+        db.rollback().await?;
+        return Ok(idle);
+    };
+    let claim = statement(include_str!("indexing/claim.sql"));
+    let job = sqlx::query_as::<_, Job>(&claim)
+        .bind(max)
+        .bind(i32::from(INDEX_VERSION))
+        .bind(model.key())
+        .bind(target)
+        .fetch_optional(&mut *db)
+        .await?;
+    db.commit().await?;
+    let Some(job) = job else {
+        return Ok(idle);
+    };
+    let outcome = tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => Outcome::Retry,
+        result = tokio::time::timeout(Duration::from_secs(120), job.build(pool, &model, encryption)) =>
+            result.unwrap_or(Outcome::ProviderUnavailable),
+    };
+    let backoff = matches!(outcome, Outcome::ProviderUnavailable);
+    job.finish(pool, &model, max, outcome).await?;
+    Ok(if backoff {
+        Duration::from_secs(300)
+    } else {
+        Duration::ZERO
+    })
+}
+
+pub(crate) async fn serve(pool: PgPool, encryption: Option<Arc<Encryption>>, shutdown: CancellationToken) {
+    tokio::join!(
+        consume(&pool, encryption.as_deref(), &shutdown),
+        super::projection::sources::serve(&pool, &shutdown),
+        documents::serve(&pool, &shutdown),
+        repair::serve(&pool, &shutdown)
+    );
+}
+
+async fn consume(pool: &PgPool, encryption: Option<&Encryption>, shutdown: &CancellationToken) {
+    while !shutdown.is_cancelled() {
+        let wait = match tick(pool, encryption, shutdown, None).await {
+            Ok(wait) => wait,
+            Err(error) => {
+                // A native server can start before its first synchronization.
+                if error.as_database_error().and_then(|e| e.code()).as_deref() != Some("42P01") {
+                    tracing::warn!("Memory semantic index database operation failed");
+                }
+                Duration::from_secs(5)
+            }
+        };
+        tokio::select! {
+            _ = shutdown.cancelled() => break,
+            _ = tokio::time::sleep(wait) => {}
+        }
+    }
+}

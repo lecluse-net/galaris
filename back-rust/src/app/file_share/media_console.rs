@@ -18,21 +18,21 @@ pub(crate) fn console_media_binding_sql() -> &'static str {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, FromRow, PartialEq, Serialize)]
-pub(crate) struct ConsoleMediaBinding {
+pub(crate) struct MediaBinding {
     pub(crate) connection_id: i32,
     pub(crate) stamp: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-pub(crate) struct ConsoleMediaCheck {
+pub(crate) struct MediaCheck {
     pub(crate) uri: String,
-    pub(crate) binding: ConsoleMediaBinding,
+    pub(crate) binding: MediaBinding,
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct ConsoleMediaObservation {
+pub(crate) struct MediaObservation {
     pub(crate) uri: String,
-    pub(crate) binding: ConsoleMediaBinding,
+    pub(crate) binding: MediaBinding,
     pub(crate) decision: i16,
     pub(crate) digest: Option<String>,
 }
@@ -67,15 +67,15 @@ pub(crate) async fn probe_console_media(
     pool: &PgPool,
     encryption: Option<&Encryption>,
     agent: i32,
-    checks: &[ConsoleMediaCheck],
-) -> Result<Vec<ConsoleMediaObservation>, sqlx::Error> {
+    checks: &[MediaCheck],
+) -> Result<Vec<MediaObservation>, sqlx::Error> {
     if checks.is_empty() {
         return Ok(Vec::new());
     }
     let mut db = pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
-    let binding = sqlx::query_as::<_, ConsoleMediaBinding>(console_media_binding_sql())
+    let binding = sqlx::query_as::<_, MediaBinding>(console_media_binding_sql())
         .bind(agent)
         .fetch_optional(&mut *db)
         .await?;
@@ -120,7 +120,7 @@ pub(crate) async fn probe_console_media(
                     .get(&path)
                     .map_or((3, None), |result| result_fields(result.as_ref())),
             };
-            ConsoleMediaObservation {
+            MediaObservation {
                 uri: uri.to_owned(),
                 binding: binding.clone(),
                 decision,

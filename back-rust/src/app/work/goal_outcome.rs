@@ -76,7 +76,7 @@ pub(crate) async fn load_terminal(
                  AND a.data #> ARRAY['agent_inference_receipts',a.data#>>'{native_text,inference_id}']
                      =jsonb_build_object('run_id',a.data#>'{native_text,claim,run_id}','status','completed'))
              OR (w.status='ERROR' AND a.phase IN ('CREATE','DISPATCH') AND a.status IN ('ERROR','CANCELLED'))
-             OR (w.status='ERROR' AND a.phase='CREATE' AND a.status='SUCCESS'
+             OR (w.status='ERROR' AND (a.phase='CREATE' OR (a.phase='DISPATCH' AND a.data ? 'native_input' AND a.data#>>'{native_tools,effects,-1,tool_name}'='goal_ask_referrer')) AND a.status='SUCCESS'
                  AND handoff.data->'attempt_id'=to_jsonb(a.id)
                  AND handoff.data->>'status' IN ('cancelled','error')))
            AND NOT EXISTS (SELECT FROM public.work_attempts later WHERE later.work_id=w.id

@@ -1,23 +1,29 @@
 //! List personal Chat rooms and counterparties from the canonical Messenger journal.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 use sqlx::{FromRow, Postgres, Transaction};
+use uuid::Uuid;
+use crate::core::user::Actor;
 
-use crate::app::agent::dialogue::lock_human_dialogue_for_role;
+use crate::app::agent::dialogue::human_dialogue_scope;
 
 use super::{
     native_history::{
-        Membership, PERSONAL_ROOM_COLUMNS, PERSONAL_ROOM_MEMBERSHIP, Room, RoomActivity,
-        VISIBLE_SCOPED_MESSAGES, room_previews,
+        Membership, PERSONAL_ROOM_COLUMNS, CHAT_MEMBERSHIP, Room, RoomActivity,
+        CHAT_VISIBLE_MESSAGES, room_previews, questions, enabled_channels,
     },
-    native_input::{channel_enabled, connection_channel_enabled},
+    native_recipients::AVAILABLE,
 };
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
 pub(crate) struct RoomFilters<'a> {
+    pub agent: Option<i32>,
+    pub global: bool,
+    pub include_external: bool,
+    pub document_agents: Option<&'a [i32]>,
     pub page: i64,
     pub page_size: i64,
     pub search: &'a str,
@@ -25,6 +31,22 @@ pub(crate) struct RoomFilters<'a> {
     pub recent_days: Option<i32>,
     pub unread_only: bool,
     pub participant: Option<&'a str>,
+}
+
+type ProviderKey = (i32, Uuid, String);
+
+impl RoomPage {
+    pub(crate) fn providers(&self) -> Vec<ProviderKey> {
+        self.items.iter().filter_map(Room::provider_key).collect()
+    }
+
+    pub(crate) fn apply_counts(&mut self, counts: &HashMap<ProviderKey, i64>) {
+        for room in &mut self.items {
+            if let Some(count) = room.provider_key().and_then(|key| counts.get(&key)) {
+                room.refresh_unread(*count);
+            }
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -51,6 +73,7 @@ const UNREAD: &str = "message.counts_as_unread
 const PARTICIPANTS: &str = "SELECT scope.room_id, 'agent:' || scope.agent_id::text AS value,
                                   scope.agent_name AS label
                            FROM memberships scope
+                           WHERE scope.agent_id IS DISTINCT FROM scope.viewer_agent
                            UNION ALL
                            SELECT scope.room_id,
                               CASE WHEN peer.agent_id IS NOT NULL THEN 'agent:' || peer.agent_id::text
@@ -61,13 +84,19 @@ const PARTICIPANTS: &str = "SELECT scope.room_id, 'agent:' || scope.agent_id::te
                            JOIN public.messenger_room_users member ON member.room_id = scope.room_id
                            JOIN public.messenger_users peer ON peer.id = member.user_id AND peer.service_id = scope.service_id
                                 AND peer.deleted_at IS NULL AND peer.id <> scope.identity_id
-                                AND peer.galaris_user_id IS DISTINCT FROM $1
-                                AND peer.external_id <> 'user:' || $1::integer::text";
+                                AND CASE WHEN scope.viewer_agent IS NOT NULL
+                                    THEN peer.agent_id IS DISTINCT FROM scope.viewer_agent
+                                    ELSE peer.galaris_user_id IS DISTINCT FROM $1
+                                      AND (NOT scope.native OR peer.external_id <> 'user:' || $1::integer::text)
+                                    END";
 
 fn memberships() -> String {
     format!(
-        "SELECT DISTINCT ON (r.id) {PERSONAL_ROOM_COLUMNS}, r.updated_at, a.user_id AS agent_owner
-         {PERSONAL_ROOM_MEMBERSHIP}
+        "SELECT DISTINCT ON (r.id) {PERSONAL_ROOM_COLUMNS}, r.updated_at, a.user_id AS agent_owner,
+             $2::integer AS viewer_agent, s.code='chat' AS native
+         {CHAT_MEMBERSHIP}
+         AND ($2 IS NULL OR $3 OR a.user_id=$1)
+         AND s.code <> 'mail' AND ($4 OR s.code='chat')
          ORDER BY r.id, i.galaris_user_id NULLS LAST, i.id"
     )
 }
@@ -78,32 +107,50 @@ pub(crate) struct RoomParticipant {
     label: String,
 }
 
-/// Suggest participants independently of the visible room page, with the same
-/// live membership as the exact room filter. Search is literal, not a pattern.
+/// Search authorized text history, including inactive external accounts. Only
+/// native Chat has a trusted user:<id> alias for unlinked historical identities.
 pub(crate) async fn list_participants(
     db: &mut Tx<'_>,
     viewer: i32,
+    agent: Option<i32>,
+    global: bool,
     search: &str,
 ) -> Result<Vec<RoomParticipant>, sqlx::Error> {
     sqlx::query_as(&format!(
-        "WITH memberships AS ({}), participants AS ({PARTICIPANTS})
+        "WITH memberships AS (
+           SELECT r.id AS room_id, i.id AS identity_id, s.id AS service_id, a.id AS agent_id,
+                  COALESCE(NULLIF(trim(concat_ws(' ',a.first_name,a.last_name)),''),a.code) AS agent_name,
+                  $3::integer AS viewer_agent, s.code='chat' AS native
+           FROM public.messenger_users i
+           JOIN public.messenger_room_users m ON m.user_id=i.id
+           JOIN public.messenger_rooms r ON r.id=m.room_id
+           JOIN public.connections c ON c.id=r.connection_id AND c.service_id=i.service_id
+           JOIN public.services s ON s.id=c.service_id
+           JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+           WHERE i.deleted_at IS NULL AND r.deleted_at IS NULL
+             AND r.conversation_type='text' AND s.code <> 'mail'
+             AND (($3 IS NULL AND NOT i.is_ai AND (i.galaris_user_id=$1 OR
+                    (i.galaris_user_id IS NULL AND s.code='chat' AND i.external_id='user:'||$1::integer::text)))
+               OR ($3 IS NOT NULL AND i.is_ai AND i.agent_id=$3 AND ($4 OR a.user_id=$1)))
+         ), participants AS ({PARTICIPANTS})
          SELECT value, min(label) AS label FROM participants
          WHERE label <> '' AND strpos(lower(label), lower($2)) > 0
-         GROUP BY value ORDER BY lower(min(label)), value LIMIT 50",
-        memberships()
+         GROUP BY value ORDER BY lower(min(label)), value LIMIT 50"
     ))
     .bind(viewer)
     .bind(search.trim())
+    .bind(agent)
+    .bind(global)
     .fetch_all(&mut **db)
     .await
 }
 
 pub(crate) async fn list(
     db: &mut Tx<'_>,
-    viewer: i32,
-    role: Option<i32>,
+    actor: &Actor,
     filters: RoomFilters<'_>,
 ) -> Result<RoomPage, sqlx::Error> {
+    let viewer = actor.user.id;
     let search = format!("%{}%", filters.search.trim());
     // Pick the linked membership before applying any per-member preferences.
     // A compatible historical identity is used only if it has no linked user.
@@ -113,40 +160,45 @@ pub(crate) async fn list(
            FROM memberships scope
            LEFT JOIN LATERAL (
              SELECT message.created_at FROM public.messenger_messages message
-             WHERE $4::integer IS NOT NULL AND {VISIBLE_SCOPED_MESSAGES}
+             WHERE $7::integer IS NOT NULL AND {CHAT_VISIBLE_MESSAGES}
              ORDER BY message.created_at DESC, message.id DESC LIMIT 1
            ) recent ON true
-           WHERE scope.label ILIKE $2
-             AND (($3 AND NOT $5) OR NOT scope.archived)
-             AND ($4 IS NULL OR recent.created_at >= CURRENT_TIMESTAMP - make_interval(days => $4))
-             AND ($6::text IS NULL OR EXISTS (
-               SELECT FROM participants WHERE room_id = scope.room_id AND value = $6
+           WHERE scope.label ILIKE $5
+             AND ($10::integer[] IS NULL OR scope.agent_id=ANY($10))
+             AND (($6 AND NOT $8) OR NOT scope.archived)
+             AND ($7 IS NULL OR recent.created_at >= CURRENT_TIMESTAMP - make_interval(days => $7))
+             AND ($9::text IS NULL OR EXISTS (
+               SELECT FROM participants WHERE room_id = scope.room_id AND value = $9
              ))
-             AND (NOT $5 OR EXISTS (
-               SELECT FROM public.messenger_messages message WHERE {VISIBLE_SCOPED_MESSAGES} AND {UNREAD}
+             AND (NOT $8 OR EXISTS (
+               SELECT FROM public.messenger_messages message WHERE {CHAT_VISIBLE_MESSAGES} AND {UNREAD}
              ))
          )",
         memberships()
     );
     let total = sqlx::query_scalar(&format!("{scoped} SELECT count(*) FROM candidates"))
         .bind(viewer)
+        .bind(filters.agent)
+        .bind(filters.global)
+        .bind(filters.include_external && !filters.unread_only)
         .bind(&search)
         .bind(filters.include_archived)
         .bind(filters.recent_days)
         .bind(filters.unread_only)
         .bind(filters.participant)
+        .bind(filters.document_agents)
         .fetch_one(&mut **db)
         .await?;
     let offset = (filters.page - 1).saturating_mul(filters.page_size);
     let entries: Vec<Entry> = sqlx::query_as(&format!(
         "{scoped}, page AS (
            SELECT * FROM candidates
-           ORDER BY COALESCE(last_activity, updated_at) DESC, room_id DESC OFFSET $7 LIMIT $8
+           ORDER BY COALESCE(last_activity, updated_at) DESC, room_id DESC OFFSET $11 LIMIT $12
          )
          SELECT scope.*,
                 CASE WHEN scope.archived THEN 0 ELSE (
                   SELECT count(*) FROM public.messenger_messages message
-                  WHERE {VISIBLE_SCOPED_MESSAGES} AND {UNREAD}
+                  WHERE {CHAT_VISIBLE_MESSAGES} AND {UNREAD}
                 ) END AS unread_count,
                 (SELECT count(*) = 1 AND COALESCE(bool_and(i.agent_id = scope.agent_id), false)
                  FROM public.messenger_room_users m JOIN public.messenger_users i ON i.id = m.user_id
@@ -154,58 +206,76 @@ pub(crate) async fn list(
          FROM page scope ORDER BY COALESCE(scope.last_activity, scope.updated_at) DESC, scope.room_id DESC"
     ))
     .bind(viewer)
+    .bind(filters.agent)
+    .bind(filters.global)
+    .bind(filters.include_external && !filters.unread_only)
     .bind(&search)
     .bind(filters.include_archived)
     .bind(filters.recent_days)
     .bind(filters.unread_only)
     .bind(filters.participant)
+    .bind(filters.document_agents)
     .bind(offset)
     .bind(filters.page_size)
     .fetch_all(&mut **db)
     .await?;
     let memberships: Vec<_> = entries.iter().map(|entry| &entry.membership).collect();
     let mut previews = room_previews(db, &memberships).await?;
-    let chat_enabled = !entries.is_empty() && channel_enabled(db).await?;
-    let mut transport = HashMap::new();
-    let mut dialogue = HashMap::new();
+    let channels = enabled_channels(db).await?;
+    let mut pending = if filters.agent.is_some() {
+        HashMap::new()
+    } else {
+        questions::deadlines(
+            db, actor,
+            &memberships.iter().map(|m| m.room_id).collect::<Vec<_>>(),
+            &memberships.iter().map(|m| m.identity_id).collect::<Vec<_>>(),
+        ).await?
+    };
+    // Resolve every native connection on the selected page in one query,
+    // using the same forced/global/local defaults as the recipient catalogue.
+    let active_agents: Vec<_> = memberships.iter()
+        .filter(|m| m.source.is_none() && m.connection_active)
+        .map(|m| m.agent_id)
+        .collect();
+    let transport: HashSet<i32> = if active_agents.is_empty() {
+        HashSet::new()
+    } else {
+        sqlx::query_scalar(&format!("SELECT c.id {AVAILABLE}"))
+            .bind(active_agents)
+            .bind("")
+            .fetch_all(&mut **db)
+            .await?
+            .into_iter()
+            .collect()
+    };
+    let needs_dialogue = filters.agent.is_none() && entries.iter().any(|e| {
+        e.agent_owner != viewer && e.membership.role == "owner"
+            && transport.contains(&e.membership.connection_id)
+    });
+    let dialogue: HashSet<_> = if needs_dialogue {
+        human_dialogue_scope(db, viewer, actor.role_id).await?.into_iter().collect()
+    } else {
+        HashSet::new()
+    };
     let mut items = Vec::with_capacity(entries.len());
     for entry in entries {
         let membership = entry.membership;
-        let transport_active = if !membership.connection_active {
-            false
-        } else if let Some(&active) = transport.get(&membership.connection_id) {
-            active
-        } else {
-            let active =
-                connection_channel_enabled(db, membership.service_id, membership.connection_id)
-                    .await?;
-            transport.insert(membership.connection_id, active);
-            active
-        };
-        let dialogue_allowed = if membership.kind != "direct"
-            || membership.role != "owner"
-            || !entry.expected_agent
-            || !transport_active
-        {
-            false
-        } else if entry.agent_owner == viewer {
-            true
-        } else if let Some(&allowed) = dialogue.get(&membership.agent_id) {
-            allowed
-        } else {
-            let allowed = lock_human_dialogue_for_role(db, membership.agent_id, viewer, role).await?;
-            dialogue.insert(membership.agent_id, allowed);
-            allowed
-        };
+        let transport_active = membership.connection_active
+            && (membership.source.is_some() || transport.contains(&membership.connection_id));
+        let dialogue_allowed = entry.agent_owner == viewer || filters.agent.is_some()
+            || dialogue.contains(&membership.agent_id);
         let activity = RoomActivity {
             transport_active,
-            messenger_active: transport_active && chat_enabled,
+            messenger_active: transport_active && membership.channel_active(&channels),
             expected_agent: entry.expected_agent,
             dialogue_allowed,
             unread_count: entry.unread_count,
         };
         let preview = previews.remove(&membership.room_id);
-        items.push(Room::project(membership, activity, preview));
+        let deadline = pending.remove(&membership.room_id);
+        let mut room = Room::project(membership, activity, preview);
+        room.set_question(deadline);
+        items.push(room);
     }
     Ok(RoomPage {
         items,

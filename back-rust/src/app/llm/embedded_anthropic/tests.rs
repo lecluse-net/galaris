@@ -458,12 +458,13 @@ fn members_approval_binds_advertisement_and_resumed_roster_to_the_exact_tool() {
         proposal.clone(),
         "synthetic-claude",
         None,
-        DirectoryAccess::ProposeMembers(DirectoryReads::MEMBERS),
+        DirectoryAccess::ProposeScoped(DirectoryRead::Members, DirectoryReads::MEMBERS),
     )
     .unwrap();
     assert!(
         tools
-            == Tools::MembersProposal {
+            == Tools::ScopedProposal {
+                read: DirectoryRead::Members,
                 advertised: DirectoryReads::MEMBERS
             }
     );
@@ -501,10 +502,16 @@ fn members_approval_binds_advertisement_and_resumed_roster_to_the_exact_tool() {
         mixed,
         "effective",
         None,
-        DirectoryAccess::ProposeMembers(both),
+        DirectoryAccess::ProposeScoped(DirectoryRead::Members, both),
     )
     .unwrap();
-    assert!(tools == Tools::MembersProposal { advertised: both });
+    assert!(
+        tools
+            == Tools::ScopedProposal {
+                read: DirectoryRead::Members,
+                advertised: both
+            }
+    );
     assert_eq!(
         wire::list_history(&forwarded).unwrap()[0].content,
         "Exact List receipt"

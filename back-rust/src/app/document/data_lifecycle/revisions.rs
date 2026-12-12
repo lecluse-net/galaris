@@ -14,15 +14,27 @@ pub(in crate::app::document) async fn stage(
     revision: i32,
     author: Option<i32>,
 ) -> Result<(), sqlx::Error> {
+    stage_attributed(db, document, revision, author, None, None, false).await
+}
+
+pub(in crate::app::document) async fn stage_attributed(
+    db: &mut PgConnection,
+    document: Uuid,
+    revision: i32,
+    author: Option<i32>,
+    agent: Option<i32>,
+    work: Option<Uuid>,
+    append: bool,
+) -> Result<(), sqlx::Error> {
     sqlx::query("INSERT INTO public.document_automation_jobs
         (id,kind,idempotency_key,available_at,payload)
         VALUES($1,'document_revision','document_revision:' || $2::uuid,
            clock_timestamp()+interval '5 minutes',
            jsonb_build_object('document_id',$2::uuid,'revision',$3::integer,'author_user_id',$4::integer,
-             'author_agent_id',NULL,'work_id',NULL,'document_append',false))
+             'author_agent_id',$5::integer,'work_id',$6::uuid,'document_append',$7::boolean))
         ON CONFLICT (idempotency_key) DO UPDATE SET status='pending',attempts=0,locked_at=NULL,last_error=NULL,
             available_at=EXCLUDED.available_at,payload=EXCLUDED.payload,updated_at=clock_timestamp()")
-        .bind(Uuid::new_v4()).bind(document).bind(revision).bind(author).execute(db).await?;
+        .bind(Uuid::new_v4()).bind(document).bind(revision).bind(author).bind(agent).bind(work).bind(append).execute(db).await?;
     Ok(())
 }
 
@@ -33,9 +45,12 @@ pub(super) async fn list(
     size: i64,
 ) -> Result<Value, sqlx::Error> {
     sqlx::query_scalar("WITH entries AS (
-        SELECT revision, created_at, author_user_id, author_agent_id, octet_length(content) AS size
+        SELECT revision,
+               replace(to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US+00:00'),
+                       '.000000+00:00', '+00:00') AS created_at,
+               author_user_id, author_agent_id, octet_length(content) AS size
         FROM public.document_revisions
-        WHERE document_id=$1 AND document_content_version
+        WHERE document_id=$1
      ), page AS (SELECT * FROM entries ORDER BY revision DESC LIMIT $2 OFFSET $3)
      SELECT jsonb_build_object(
          'total',(SELECT count(*) FROM entries),
@@ -43,14 +58,15 @@ pub(super) async fn list(
         .bind(document).bind(size).bind(offset).fetch_one(db).await
 }
 
-pub(super) async fn snapshot(
+// Python's DatasetRevision maps all revisions of a Data document, including
+// older rows with no document_content_version marker or a null payload.
+pub(super) async fn read(
     db: &mut PgConnection,
     document: Uuid,
     number: i32,
-) -> Result<String, ApiError> {
+) -> Result<Option<String>, ApiError> {
     sqlx::query_scalar(
-        "SELECT content FROM public.document_revisions
-        WHERE document_id=$1 AND revision=$2 AND document_content_version AND content IS NOT NULL",
+        "SELECT content FROM public.document_revisions WHERE document_id=$1 AND revision=$2",
     )
     .bind(document)
     .bind(number)

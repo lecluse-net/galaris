@@ -92,7 +92,11 @@ class ProviderScheduler:
 
     def enqueue(self, provider_id: int, limit: int, priority: int, *, owner: str | None = None,
                 requester: int | None = None, mission: UUID | None = None) -> Ticket:
-        if provider_id not in self._providers:
+        # During coexistence Rust can update a provider without touching this
+        # process. Apply the limit read for this admission to pending tickets
+        # only. Existing permits drain normally and PostgreSQL guards dispatch.
+        queue = self._providers.get(provider_id)
+        if queue is None or queue.limit != limit:
             self.configure(provider_id, limit)
         loop = asyncio.get_running_loop()
         ticket = Ticket(provider_id, priority, owner, loop.create_future(), loop.time(), requester, mission)

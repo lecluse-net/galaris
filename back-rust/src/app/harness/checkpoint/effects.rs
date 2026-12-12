@@ -60,14 +60,24 @@ enum EffectStatus {
     Started { approval_request_id: Option<Uuid> },
     OutcomeUnknown { approval_request_id: Option<Uuid> },
     WaitingForAuthorization { request_id: Uuid },
-    Completed { receipt: Value },
-    Rejected { receipt: Value },
+    Completed {
+        receipt: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval_request_id: Option<Uuid>,
+    },
+    Rejected {
+        receipt: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval_request_id: Option<Uuid>,
+    },
 }
 
 impl EffectStatus {
-    fn valid(&self) -> bool {
+    // Earlier v1 terminal records have only the receipt. Never infer an
+    // authorization from its contents, which can include untrusted tool data.
+    fn authorization(&self) -> Option<Uuid> {
         match self {
-            Self::WaitingForAuthorization { request_id } => !request_id.is_nil(),
+            Self::WaitingForAuthorization { request_id } => Some(*request_id),
             Self::Prepared {
                 approval_request_id,
             }
@@ -76,8 +86,13 @@ impl EffectStatus {
             }
             | Self::OutcomeUnknown {
                 approval_request_id,
-            } => approval_request_id.is_none_or(|id| !id.is_nil()),
-            _ => true,
+            }
+            | Self::Completed {
+                approval_request_id, ..
+            }
+            | Self::Rejected {
+                approval_request_id, ..
+            } => *approval_request_id,
         }
     }
 }
@@ -170,9 +185,13 @@ impl EffectJournal {
         }
         let mut operations = HashSet::new();
         let mut calls = HashSet::new();
+        let mut authorizations = HashSet::new();
         for record in &effects {
             if !record.call.valid()
-                || !record.state.valid()
+                || record
+                    .state
+                    .authorization()
+                    .is_some_and(|id| id.is_nil() || !authorizations.insert(id))
                 || !operations.insert(record.call.operation_id)
                 || !calls.insert(record.call.provider_identity())
             {
@@ -188,6 +207,15 @@ impl EffectJournal {
 
     pub(crate) fn operation_ids(&self) -> impl ExactSizeIterator<Item = Uuid> + '_ {
         self.effects.iter().map(|record| record.call.operation_id)
+    }
+
+    /// Old v1 terminal records can lack this field. The owner must separately
+    /// verify the domain receipt against the original request in that case.
+    pub(crate) fn authorization_request(
+        &self,
+        call: &EffectCall,
+    ) -> Result<Option<Uuid>, EffectError> {
+        Ok(self.record(call)?.state.authorization())
     }
 
     pub(crate) fn calls(&self) -> impl ExactSizeIterator<Item = &EffectCall> {
@@ -240,11 +268,11 @@ impl EffectJournal {
                     request_id: *request_id,
                 }
             }
-            EffectStatus::Completed { receipt } => Recovery::ReuseReceipt {
+            EffectStatus::Completed { receipt, .. } => Recovery::ReuseReceipt {
                 receipt,
                 success: true,
             },
-            EffectStatus::Rejected { receipt } => Recovery::ReuseReceipt {
+            EffectStatus::Rejected { receipt, .. } => Recovery::ReuseReceipt {
                 receipt,
                 success: false,
             },
@@ -284,7 +312,16 @@ impl EffectJournal {
         let state = match self.recovery(call)? {
             Recovery::Ready {
                 approval_request_id: None,
-            } => EffectStatus::WaitingForAuthorization { request_id },
+            } => {
+                if self
+                    .effects
+                    .iter()
+                    .any(|record| record.state.authorization() == Some(request_id))
+                {
+                    return Err(EffectError::IdentityChanged);
+                }
+                EffectStatus::WaitingForAuthorization { request_id }
+            }
             Recovery::WaitForAuthorization {
                 request_id: recorded,
             } if recorded == request_id => {
@@ -416,12 +453,19 @@ impl EffectJournal {
             )
             | (EffectStatus::OutcomeUnknown { .. }, Receipt::Reconciled { value, .. }) => value,
             (
-                EffectStatus::Completed { receipt },
+                EffectStatus::Completed { receipt, .. },
                 Receipt::Returned(value) | Receipt::Reconciled { value, .. },
             ) if *receipt == value => return Ok(()),
             _ => return Err(EffectError::InvalidTransition),
         };
-        self.store(call, EffectStatus::Completed { receipt })
+        let approval_request_id = state.authorization();
+        self.store(
+            call,
+            EffectStatus::Completed {
+                receipt,
+                approval_request_id,
+            },
+        )
     }
 
     /// A rejection records proof that no invocation was accepted. An effect
@@ -438,9 +482,19 @@ impl EffectJournal {
             EffectStatus::Prepared {
                 approval_request_id,
             } if authorization_request == approval_request_id => {}
+            EffectStatus::Rejected {
+                approval_request_id,
+                receipt: ref stored,
+            } if approval_request_id == authorization_request && *stored == receipt => return Ok(()),
             _ => return Err(EffectError::InvalidTransition),
         }
-        self.store(call, EffectStatus::Rejected { receipt })
+        self.store(
+            call,
+            EffectStatus::Rejected {
+                receipt,
+                approval_request_id: authorization_request,
+            },
+        )
     }
 
     fn position(&self, call: &EffectCall) -> Result<Option<usize>, EffectError> {

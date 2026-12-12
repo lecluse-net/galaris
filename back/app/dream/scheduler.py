@@ -29,6 +29,7 @@ from .contracts import (
     DreamRuntimeStatus,
 )
 from .events import MONITORING_ROOM
+from .monitoring_publisher import MonitoringPublisher
 from .registry import mechanisms, register_default_mechanisms
 from .service import (
     mark_failure,
@@ -45,6 +46,7 @@ from .service import (
 _worker_work: asyncio.Task[None] | None = None
 _runtime_update_work: asyncio.Task[None] | None = None
 _runtime_update_pending = False
+_publisher: MonitoringPublisher | None = None
 _current_work: asyncio.Task[None] | None = None
 _current_mechanism: str | None = None
 _current_claim: DreamClaim | None = None
@@ -119,6 +121,8 @@ def _set_runtime_state(
     _last_error_type = last_error_type
     if changed:
         _state_changed_at = datetime.now(timezone.utc)
+        if _publisher is not None:
+            _publisher.changed()
         logger.debug(
             "Dream runtime state status={} phase={} reason={}",
             status,
@@ -538,6 +542,7 @@ async def _wait_for_next_cycle(*, full_operation_delay: bool, delay: float | Non
 
 
 async def start() -> None:
+    global _publisher
     global _worker_started_event, _worker_work, _wake_event, _stopping
     if _worker_work is not None and not _worker_work.done():
         return
@@ -569,6 +574,10 @@ async def start() -> None:
             last_error_type="StartupTimeout",
         )
         raise RuntimeError("Dream worker did not start within one second.")
+    if _publisher is not None:
+        await _publisher.stop()
+    _publisher = MonitoringPublisher(runtime_snapshot)
+    _publisher.start()
     logger.info("Dream scheduler started mechanisms={}", len(mechanisms()))
     from .live_topics import start as start_live_topics
 
@@ -576,6 +585,7 @@ async def start() -> None:
 
 
 async def stop() -> None:
+    global _publisher
     global _worker_started_event, _worker_work, _current_work, _wake_event, _stopping
     global _runtime_update_work, _runtime_update_pending
     _stopping = True
@@ -612,6 +622,9 @@ async def stop() -> None:
     if notification is not None:
         notification.cancel()
         await asyncio.gather(notification, return_exceptions=True)
+    if _publisher is not None:
+        await _publisher.stop()
+        _publisher = None
     logger.info("Dream scheduler stopped")
 
 

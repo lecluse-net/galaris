@@ -8,6 +8,9 @@ use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
 
 use super::document_summary::PRIVATE_REQUEST_FIELD;
+pub(crate) mod inspection;
+mod queries;
+pub(super) use queries::{History, Page, Selection, history, list, preview};
 
 const RUNNING_SQL: &str = concat!(
     include_str!("call_visibility.sql"),
@@ -35,8 +38,8 @@ pub(crate) struct CallRead {
     inference_attempt_id: Option<Uuid>,
     api_token_label: Option<String>,
     requester_user_id: Option<i32>,
-    task_id: Option<Uuid>,
-    task_attempt_id: Option<Uuid>,
+    work_id: Option<Uuid>,
+    work_attempt_id: Option<Uuid>,
     agent_run_id: Option<Uuid>,
     conversation_round_id: Option<Uuid>,
     deep_session_id: Option<Uuid>,
@@ -50,8 +53,8 @@ pub(crate) struct CallRead {
     fallback_profile_id: Option<i32>,
     fallback_from_llm_id: Option<i32>,
     fallback_reason: Option<String>,
-    task_label: Option<String>,
-    task_status: Option<String>,
+    work_label: Option<String>,
+    work_status: Option<String>,
     agent_name: Option<String>,
     agent_code: Option<String>,
     process_label: Option<String>,
@@ -118,6 +121,22 @@ pub(super) async fn running(
         .fetch_all(db)
         .await?;
     Ok(rows.into_iter().map(RawCall::public).collect())
+}
+
+pub(crate) async fn archived_notice(
+    db: &mut PgConnection,
+    owner: Option<i32>,
+    id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(concat!(
+        include_str!("call_visibility.sql"),
+        "SELECT EXISTS(SELECT FROM scoped_calls WHERE id=$3 AND deleted_at IS NOT NULL)",
+    ))
+    .bind(owner)
+    .bind(PRIVATE_REQUEST_FIELD)
+    .bind(id)
+    .fetch_one(db)
+    .await
 }
 
 /// Authorize an opaque invalidation after commit. Terminal calls remain
@@ -348,4 +367,44 @@ fn clean_tool(raw: &Value) -> Option<Value> {
     }
     tool.insert("arguments".into(), Value::Object(arguments));
     Some(Value::Object(tool))
+}
+
+/// Only for a Dream receipt already authorized for global monitoring. Explicit
+/// correlation always wins, even when all correlated traces are private.
+pub(crate) async fn dream_receipt_calls(
+    db: &mut PgConnection,
+    correlation: &str,
+    start: DateTime<Utc>,
+    finish: DateTime<Utc>,
+    legacy_work: Option<Uuid>,
+    allow_legacy: bool,
+) -> Result<Vec<CallRead>, sqlx::Error> {
+    const SQL: &str = concat!(
+        include_str!("call_visibility.sql"),
+        ", visible AS (
+            SELECT id FROM supervisable_calls
+            WHERE correlation_ref = $3
+               OR ($7::boolean AND correlation_ref IS NULL
+                   AND NOT EXISTS (SELECT FROM public.llm_calls
+                       WHERE correlation_ref = $3 AND deleted_at IS NULL)
+                   AND started_at BETWEEN $4 AND $5 AND agent_run_id IS NULL
+                   AND conversation_round_id IS NULL AND process_run_id IS NULL
+                   AND work_id IS NOT DISTINCT FROM $6::uuid)
+            ORDER BY started_at DESC, id DESC LIMIT 50
+        ) ",
+        include_str!("physical_call_projection.sql"),
+        "ORDER BY c.started_at DESC, c.id DESC"
+    );
+    sqlx::query_as::<_, RawCall>(SQL)
+        .bind(None::<i32>)
+        .bind(PRIVATE_REQUEST_FIELD)
+        .bind(correlation)
+        .bind(start)
+        .bind(finish)
+        .bind(legacy_work)
+        .bind(allow_legacy)
+        .fetch(db)
+        .map_ok(RawCall::public)
+        .try_collect()
+        .await
 }

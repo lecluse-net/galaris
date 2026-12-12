@@ -127,6 +127,15 @@ async fn postgres_contact_forget_http_preserves_shares_counts_only_purged_bytes_
     )
     .await?;
     let blocked: Uuid = serde_json::from_value(blocked_card["memory_item_id"].clone())?;
+    // Both creations commit before any deletion attempt. Check each notice
+    // so an extra event from a denied or replayed deletion still fails below.
+    for id in [contact, blocked] {
+        let notice = tokio::time::timeout(Duration::from_secs(3), notices.recv()).await??;
+        assert_eq!(
+            serde_json::from_str::<Value>(notice.payload())?,
+            json!({"name": "memory.update", "room": null, "data": {"id": id}})
+        );
+    }
     let endpoint_contact = format!("{endpoint}/{contact}");
     let endpoint_blocked = format!("{endpoint}/{blocked}");
     let forget = |jwt: &str| http.delete(&endpoint_contact).bearer_auth(jwt);

@@ -13,6 +13,54 @@ use super::{
 };
 
 const MAX_TEXT_CHARS: usize = 500_000;
+// Display metadata must be resolved again under the reader's current grants.
+fn neutralize_task_links(node: &mut Node) -> Option<String> {
+    if node.tag == "a" {
+        let href = node.attributes.get("href")?;
+        let number = href.strip_prefix("galaris://project_task/")?;
+        let id = number.parse::<i32>().ok()?;
+        if id <= 0 || id.to_string() != number {
+            return None;
+        }
+        let href = href.clone();
+        node.attributes.remove("title");
+        node.attributes.remove("data-resource-card");
+        node.children = vec![Child::Text(format!("#{id}"))];
+        return Some(href);
+    }
+    let mut reference = None;
+    for child in &mut node.children {
+        if let Child::Element(child) = child {
+            let item = neutralize_task_links(child);
+            reference = reference.or(item);
+        }
+    }
+    if node.tag == "blockquote"
+        && node
+            .attributes
+            .get("class")
+            .is_some_and(|classes| classes.split_whitespace().any(|c| c == "galaris-link-card"))
+        && let Some(href) = &reference
+    {
+        node.attributes.remove("title");
+        node.attributes.remove("data-resource-card");
+        let mut link = Node {
+            tag: "a".into(),
+            ..Default::default()
+        };
+        link.attributes.insert("href".into(), href.clone());
+        link.children.push(Child::Text(format!(
+            "#{}",
+            href.rsplit('/').next().unwrap()
+        )));
+        node.children = vec![Child::Element(Node {
+            tag: "p".into(),
+            children: vec![Child::Element(link)],
+            ..Default::default()
+        })];
+    }
+    reference
+}
 const BLOCKS: &[&str] = &[
     "p",
     "h1",
@@ -61,6 +109,7 @@ pub(crate) fn normalize_fragment(
     limit_length: bool,
 ) -> Result<String, FragmentError> {
     let mut parsed = parse_fragment(content, profile, limit_length)?;
+    neutralize_task_links(&mut parsed.0);
     if profile == Profile::Document && interactive(&parsed.0) {
         return Ok(parsed.serialize_source());
     }

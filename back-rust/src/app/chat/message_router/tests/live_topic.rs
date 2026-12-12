@@ -1,0 +1,169 @@
+use super::*;
+use crate::app::{
+    dream::live,
+    llm::{fixture_catalog::with_catalog_slot, store::InferenceStore},
+    messenger::native_input::{self as journal, TextInput},
+};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+async fn publish(pool: &PgPool, room: Uuid, user: i32, text: &str) -> Uuid {
+    let mut tx = pool.begin().await.unwrap();
+    let target = journal::lock_target(&mut tx, room, user)
+        .await
+        .unwrap()
+        .unwrap();
+    let id = journal::insert(
+        &mut tx,
+        &target,
+        &TextInput {
+            client_id: Uuid::new_v4(),
+            text,
+            format: None,
+            expected_deep: None,
+            reply: None,
+            language: "en",
+            resource_uris: &[],
+            displayed_repository: None,
+        },
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    sqlx::query(
+        "WITH t AS(INSERT INTO conversation_rounds(id,room_id,requester_user_id,status,finished_at)
+            VALUES(gen_random_uuid(),$1,$2,'SUCCEEDED',clock_timestamp()) RETURNING id)
+         INSERT INTO conversation_round_messages(round_id,message_id,role,sequence)
+            SELECT id,$3,'input',1 FROM t",
+    )
+    .bind(room)
+    .bind(user)
+    .bind(id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    id
+}
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL"]
+async fn postgres_chat_live_topic_keeps_manual_overrides_and_one_paid_decision() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let pool = PgPoolOptions::new()
+        .max_connections(6)
+        .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    with_catalog_slot(&pool,"openrouter",async{
+        let sent=Arc::new(AtomicUsize::new(0));
+        let calls=sent.clone();
+        let app=Router::new().route("/api/alpha/decisions",post(move|Json(body):Json<Value>|async move{
+            assert!(body["state"].as_str().unwrap().contains("seedlings"));
+            calls.fetch_add(1,Ordering::SeqCst);
+            let answers=if let Some(options)=body["questions"]["topic"]["criteria"].as_object(){
+                let selected=options.iter().find(|(_,value)|value.as_str().unwrap().contains("Synthetic gardening")).unwrap().0;
+                let scores=options.keys().map(|key|(key.clone(),json!(if key==selected{1.}else{0.}))).collect::<serde_json::Map<String,Value>>();
+                json!({"topic":{"choice":selected,"probabilities":scores,"confidence":1.}})
+            }else{
+                assert!(body["questions"]["continuity"]["criteria"]["same"].is_string());
+                if body["state"].as_str().unwrap().contains("Change subject"){
+                    json!({"continuity":{"choice":"different","probabilities":{"same":0.05,"different":0.95},"confidence":0.95}})
+                }else{json!({"continuity":{"choice":"same","probabilities":{"same":0.95,"different":0.05},"confidence":0.95}})}
+            };
+            Json(json!({"model":"synthetic-continuity","id":"synthetic-id",
+                "answers":answers,
+                "usage":{"input_tokens":8,"output_tokens":2,"cost":0.0002}}))
+        }));
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint=format!("http://{}/api/v1",listener.local_addr().unwrap());
+        let server=tokio::spawn(async move{axum::serve(listener,app).await.unwrap()});
+        let room=Uuid::new_v4();
+        let (owner,_)=new_user(&pool,&format!("topic-{room}")).await;
+        let (agent,_,_,_)=create_room(&pool,room,owner,&endpoint).await;
+        let role:i32=sqlx::query_scalar("INSERT INTO roles(code) VALUES($1) RETURNING id")
+            .bind(format!("topic-{room}")).fetch_one(&pool).await.unwrap();
+        sqlx::query("INSERT INTO assignments(user_id,role_id,is_default) VALUES($1,$2,true)")
+            .bind(owner).bind(role).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO role_privileges(role_id,privilege_id) SELECT $1,id FROM privileges WHERE code IN ('CHAT_SEND','CHAT_ACCESS')")
+            .bind(role).execute(&pool).await.unwrap();
+        let topic=Uuid::new_v4();
+        let replacement=Uuid::new_v4();
+        sqlx::query("INSERT INTO topics(id,title) VALUES($1,'Synthetic gardening'),($2,'Synthetic manual choice')")
+            .bind(topic).bind(replacement).execute(&pool).await.unwrap();
+        let prior=publish(&pool,room,owner,"Planting seedlings").await;
+        sqlx::query("UPDATE messenger_messages SET topic_id=$2 WHERE id=$1")
+            .bind(prior).bind(topic).execute(&pool).await.unwrap();
+        let first=publish(&pool,room,owner,"Do seedlings need shade?").await;
+        let store=InferenceStore::new(pool.clone());
+        live::tick(&pool,&store,None).await.unwrap();
+        let no_receipt:bool=sqlx::query_scalar("SELECT NOT EXISTS(SELECT FROM dream_receipts WHERE subject_id=$1)")
+            .bind(first.to_string()).fetch_one(&pool).await.unwrap();
+        assert!(no_receipt);
+        sqlx::query("WITH provider AS(INSERT INTO llm_providers(name,catalog_code,provider_type,base_url,api_key)
+            VALUES($1,'openrouter','openai_compatible',$2,'synthetic-key') RETURNING id),
+            decision AS(INSERT INTO llms(llm_provider_id,code,llm_name,label,primary_capability,service_capabilities)
+            SELECT id,$1,'synthetic-continuity','Synthetic decision','decision','[\"decision\"]' FROM provider RETURNING id)
+            UPDATE llm_profiles SET decision_llm_id=(SELECT id FROM decision),text_ultra_low_llm_id=text_low_llm_id,updated_at=clock_timestamp()
+            WHERE id=(SELECT profile_id FROM agents WHERE id=$3)")
+            .bind(format!("decision-{room}")).bind(endpoint).bind(agent).execute(&pool).await.unwrap();
+        live::tick(&pool,&store,None).await.unwrap();
+        assert!(sqlx::query_scalar::<_,bool>("SELECT NOT EXISTS(SELECT FROM dream_receipts WHERE subject_id=$1)")
+            .bind(first.to_string()).fetch_one(&pool).await.unwrap(), "enabling a model must not bill an earlier message");
+        sqlx::query("UPDATE messenger_messages SET topic_id=$2,topic_overridden=true WHERE id=$1")
+            .bind(first).bind(topic).execute(&pool).await.unwrap();
+        for scenario in 0..5{
+            if scenario==3{
+                let unclassified=publish(&pool,room,owner,"Unclassified prior message").await;
+                sqlx::query("UPDATE messenger_messages SET topic_id=NULL,topic_overridden=true WHERE id=$1")
+                    .bind(unclassified).execute(&pool).await.unwrap();
+            }
+            let message=if scenario==2{publish(&pool,room,owner,"Change subject to gardening seedlings.").await}else{publish(&pool,room,owner,"Water the seedlings?").await};
+            if scenario==0{
+                sqlx::query("UPDATE conversation_rounds SET status='FROZEN',finished_at=NULL
+                    WHERE id IN (SELECT round_id FROM conversation_round_messages WHERE message_id=$1)")
+                    .bind(message).execute(&pool).await.unwrap();
+                live::tick(&pool,&store,None).await.unwrap();
+                assert!(sqlx::query_scalar::<_,bool>("SELECT NOT EXISTS(SELECT FROM dream_receipts WHERE subject_id=$1)")
+                    .bind(message.to_string()).fetch_one(&pool).await.unwrap(),"a pending turn may still delegate work");
+                sqlx::query("UPDATE conversation_rounds SET status='SUCCEEDED',finished_at=clock_timestamp()
+                    WHERE id IN (SELECT round_id FROM conversation_round_messages WHERE message_id=$1)")
+                    .bind(message).execute(&pool).await.unwrap();
+            }
+            live::tick(&pool,&store,None).await.unwrap();
+            let id:Uuid=sqlx::query_scalar("SELECT lease_token FROM dream_receipts WHERE subject_id=$1 AND status='running'")
+                .bind(message.to_string()).fetch_one(&pool).await.unwrap();
+            assert!(!store.can_access(id,Some(owner),None).await.unwrap());
+            if scenario==4{
+                sqlx::query("DELETE FROM role_privileges WHERE role_id=$1").bind(role).execute(&pool).await.unwrap();
+            }
+            for _ in 0..2{worker::execute(id,&store,&pool,None,&CancellationToken::new()).await.unwrap();}
+            if scenario==1{
+                sqlx::query("UPDATE messenger_messages SET topic_id=$2,topic_overridden=true WHERE id=$1")
+                    .bind(message).bind(replacement).execute(&pool).await.unwrap();
+            }
+            if scenario==2{
+                live::tick(&pool,&store,None).await.unwrap();
+                let next:Uuid=sqlx::query_scalar("SELECT lease_token FROM dream_receipts WHERE subject_id=$1 AND status='running'")
+                    .bind(message.to_string()).fetch_one(&pool).await.unwrap();
+                assert_ne!(id,next);
+                worker::execute(next,&store,&pool,None,&CancellationToken::new()).await.unwrap();
+            }
+            for _ in 0..2{live::tick(&pool,&store,None).await.unwrap();}
+            let (selected,manual,applied,cost):(Option<Uuid>,bool,i32,f64)=sqlx::query_as(
+                "SELECT m.topic_id,m.topic_overridden,d.result_count,d.cost FROM messenger_messages m
+                 JOIN dream_receipts d ON d.subject_id=m.id::text WHERE m.id=$1")
+                .bind(message).fetch_one(&pool).await.unwrap();
+            assert_eq!(selected,[Some(topic),Some(replacement),Some(topic),Some(topic),None][scenario]);
+            assert_eq!(manual,scenario==1);
+            let round_topic:Option<Uuid>=sqlx::query_scalar("SELECT r.topic_id FROM conversation_rounds r
+                JOIN conversation_round_messages l ON l.round_id=r.id WHERE l.message_id=$1")
+                .bind(message).fetch_one(&pool).await.unwrap();
+            assert_eq!(round_topic,selected.filter(|_|!manual));
+            assert_eq!(applied,i32::from(matches!(scenario,0|2|3)));
+            assert_eq!(cost,[0.0002,0.0002,0.0004,0.0002,0.][scenario]);
+        }
+        assert_eq!(sent.load(Ordering::SeqCst),5);
+        server.abort();
+    }).await;
+}

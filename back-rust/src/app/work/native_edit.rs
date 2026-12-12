@@ -51,6 +51,9 @@ struct Current {
     data: Option<Value>,
     leased: bool,
     editable_draft: bool,
+    python: bool,
+    parent_id: Option<Uuid>,
+    message_group_id: Option<String>,
 }
 
 pub(super) async fn apply(
@@ -69,6 +72,7 @@ pub(super) async fn apply(
     let row = sqlx::query_as::<_, Current>(
         "SELECT w.revision,w.label,w.objective,w.objective_media_type,w.status::text,w.agent_id,w.topic_id,
             w.forced_route,w.forced_effort,w.reasoning_effort_override,w.data,w.lease_token IS NOT NULL AS leased,
+            w.lease_owner IS DISTINCT FROM $4 AS python,w.parent_id,w.message_group_id,
             COALESCE(w.status='CREATE' AND w.attempt_count=0 AND w.lease_owner=$4
                  AND w.parent_id IS NULL AND w.source_work_id IS NULL AND w.goal_id IS NULL
                  AND w.messenger_connection_id IS NULL AND NOT w.cancel_requested,false) AS editable_draft
@@ -77,7 +81,15 @@ pub(super) async fn apply(
           FOR NO KEY UPDATE OF w FOR SHARE OF a")
         .bind(id).bind(scope.global).bind(scope.user).bind(WORKER)
         .fetch_optional(&mut **tx).await?.ok_or(LaunchError::NotFound)?;
-    if row.revision != patch.expected_revision {
+    if row.revision != patch.expected_revision
+        || row.leased
+            && (patch.label.is_some()
+                || patch.agent_id.is_some()
+                || patch.forced_route.is_some()
+                || patch.forced_effort.is_some()
+                || patch.reasoning_effort_override.is_some()
+                || patch.objective.is_some())
+    {
         return Err(LaunchError::Conflict);
     }
     let label = match patch.label.as_ref() {
@@ -106,6 +118,7 @@ pub(super) async fn apply(
         .reasoning_effort_override
         .unwrap_or_else(|| row.reasoning_effort_override.clone());
     let objective = match patch.objective {
+        Some(Some(value)) if row.python => Some(native_create::normalize_objective(&value)?),
         Some(Some(value)) if Some(value.as_str()) != row.objective.as_deref() => Some(
             native_create::editorial_html(&value)
                 .filter(|html| native_text::plain_objective(html, "text/html").is_some())
@@ -120,7 +133,8 @@ pub(super) async fn apply(
         || effort != row.forced_effort
         || override_effort != row.reasoning_effort_override;
     let label_changed = label != row.label;
-    if execution_changed && (!row.editable_draft || row.status != "CREATE" || row.leased)
+    if execution_changed
+        && (!row.editable_draft && !row.python || row.status != "CREATE" || row.leased)
         || label_changed && row.leased
     {
         return Err(LaunchError::Conflict);
@@ -138,14 +152,25 @@ pub(super) async fn apply(
             .bind(topic)
             .execute(&mut **tx)
             .await?;
+        crate::core::websocket::notify(tx, "task.update", None, serde_json::json!({"id":id}))
+            .await?;
         return Ok(());
     }
     let mut data = row.data;
     if execution_changed {
-        if !row.editable_draft || !data.as_ref().is_some_and(native_text::text_metadata) {
+        if !row.python
+            && (!row.editable_draft || !data.as_ref().is_some_and(native_text::text_metadata))
+        {
             return Err(LaunchError::Unsupported);
         }
-        if (route.is_some() || effort.is_some())
+        if row.python
+            && (!matches!(route.as_deref(), None | Some("PLAN" | "EXEC"))
+                || !matches!(effort.as_deref(), None | Some("standard" | "high")))
+        {
+            return Err(LaunchError::InvalidInput);
+        }
+        if !row.python
+            && !native_text::needs_dispatch(route.as_deref(), effort.as_deref())
             && !native_text::is_explicit_plan(route.as_deref(), effort.as_deref())
             && native_text::explicit_exec_effort(route.as_deref(), effort.as_deref()).is_none()
         {
@@ -171,7 +196,34 @@ pub(super) async fn apply(
                 return Err(LaunchError::NotFound);
             }
         }
-        if objective != row.objective {
+        if row.python && objective != row.objective {
+            let demand = objective.as_deref().unwrap_or_default();
+            let metadata = data.get_or_insert_with(|| serde_json::json!({}));
+            let revision = metadata["execution_scope"]["revision"]
+                .as_i64()
+                .unwrap_or(0)
+                .saturating_add(1);
+            let fields = metadata.as_object_mut().ok_or(LaunchError::InvalidInput)?;
+            fields.remove("scope_preflights");
+            fields.remove("execution_scope");
+            fields.insert("_original_demand".into(), demand.into());
+            if let Some(parent) = row.parent_id {
+                let inherited=sqlx::query_scalar::<_,Option<Value>>(
+                    "SELECT data->'execution_scope' FROM public.work WHERE id=$1 AND deleted_at IS NULL")
+                    .bind(parent).fetch_optional(&mut **tx).await?.flatten();
+                if let Some(scope) = inherited.filter(|v| !v.is_null()) {
+                    fields.insert("execution_scope".into(), native_create::inherited(&scope)?);
+                }
+            } else {
+                let scope = native_create::root_scope(
+                    id,
+                    demand,
+                    revision,
+                    row.message_group_id.as_deref(),
+                )?;
+                fields.insert("execution_scope".into(), scope);
+            }
+        } else if objective != row.objective {
             let edited = objective.as_deref().ok_or(LaunchError::Unsupported)?;
             let data = data.as_mut().expect("validated standalone native metadata");
             let revision = data["execution_scope"]["revision"]
@@ -192,6 +244,7 @@ pub(super) async fn apply(
         revision=revision+1,updated_by=$11,updated_at=clock_timestamp() WHERE id=$1")
         .bind(id).bind(label).bind(objective).bind(media).bind(agent).bind(topic).bind(route).bind(effort)
         .bind(override_effort).bind(data).bind(scope.user).execute(&mut **tx).await?;
+    crate::core::websocket::notify(tx, "task.update", None, serde_json::json!({"id":id})).await?;
     Ok(())
 }
 

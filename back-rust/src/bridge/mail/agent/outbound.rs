@@ -1,0 +1,312 @@
+//! Approval seals a durable MIME. Only the transaction changing claimed to
+//! submitting can use it. A lost server reply never authorizes a second DATA.
+use super::*;
+use crate::bridge::mail::smtp::{self, Submission};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use uuid::Uuid;
+mod attachments;
+mod message;
+mod origin;
+use message::{Message, VERSION};
+pub(super) use origin::Origin;
+const DENY: InferenceError = InferenceError::Forbidden;
+const STORAGE: InferenceError = InferenceError::Storage;
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Delivery {
+    pub id: Uuid,
+    pub message_id: String,
+    pub args: Value,
+    pub rendered: Value,
+    pub delegate: Option<i32>,
+    pub attachment_work: Option<Uuid>,
+    pub binding: String,
+    sender: String,
+    recipients: Vec<String>,
+    mime: Vec<u8>,
+}
+
+impl Delivery {
+    pub(super) async fn freeze(
+        tx: &mut Transaction<'_, Postgres>,
+        key: &Encryption,
+        agent: i32,
+        connection: i32,
+        args: &Value,
+        filters: Value,
+        email: &str,
+        configuration: [u8; 32],
+        approver: &Value,
+        operation: Read,
+        source: Option<&Origin>,
+        work: Option<Uuid>,
+        settings: &Value,
+    ) -> Result<Self, InferenceError> {
+        let (kind, mail) = match (operation, source) {
+            (Read::Change(Change::Send), None) => ("send", Message::parse(filters, email)),
+            (Read::Change(Change::Reply), Some(original)) => {
+                ("reply", original.compose(Change::Reply, filters, email))
+            }
+            (Read::Change(Change::Forward), Some(original)) => {
+                ("forward", original.compose(Change::Forward, filters, email))
+            }
+            _ => return Err(DENY),
+        };
+        let mut mail = mail.ok_or(InferenceError::InvalidRequest(
+            "Invalid email or unsupported attachment.",
+        ))?;
+        mail.attachments = Box::pin(attachments::export(
+            tx,
+            agent,
+            work,
+            &mail.attachment_uris,
+            settings,
+        ))
+        .await?;
+        let attachment_work = work.filter(|_| !mail.attachments.is_empty());
+        let metadata = json!(
+            mail.attachments
+                .iter()
+                .map(attachments::Attachment::metadata)
+                .collect::<Vec<_>>()
+        );
+        let owner: i32 = sqlx::query_scalar(
+            "SELECT user_id FROM agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
+        )
+        .bind(agent)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|_| STORAGE)?
+        .ok_or(DENY)?;
+        let reviewer = match approver {
+            Value::Null => owner,
+            Value::String(s) if s.trim().is_empty() => owner,
+            Value::String(s) => s.trim().parse::<i32>().map_err(|_| DENY)?,
+            Value::Number(n) => n.as_i64().and_then(|v| i32::try_from(v).ok()).ok_or(DENY)?,
+            _ => return Err(DENY),
+        };
+        let delegate = (reviewer != owner).then_some(reviewer);
+        if delegate.is_some() {
+            sqlx::query_scalar::<_, i32>(
+                "SELECT id FROM public.users WHERE id=$1 AND is_active FOR SHARE",
+            )
+            .bind(reviewer)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|_| STORAGE)?
+            .ok_or(DENY)?;
+        }
+        let fingerprint = mail.fingerprint().ok_or(DENY)?;
+        let sign = |id: Uuid, message_id: &str, mime: &[u8]| -> Result<String, InferenceError> {
+            let mut encoded = serde_json::to_vec(&(
+                connection,
+                agent,
+                owner,
+                &mail.sender,
+                &mail.key,
+                id,
+                message_id,
+                &fingerprint,
+                &configuration,
+                hex::encode(Sha256::digest(mime)),
+            ))
+            .map_err(|_| STORAGE)?;
+            if let Some(work) = attachment_work {
+                encoded.extend_from_slice(work.as_bytes());
+            }
+            Ok(hex::encode(
+                key.authenticate(b"galaris-smtp-submission/v1:", &encoded),
+            ))
+        };
+        let id = Uuid::new_v4();
+        let domain = mail.sender.rsplit_once('@').ok_or(DENY)?.1;
+        let message_id = format!("<galaris-{id}@{}>", &domain[..domain.len().min(200)]);
+        let mime = mail.build(&message_id);
+        let binding = sign(id, &message_id, &mime)?;
+        sqlx::query("INSERT INTO public.mail_outbound_deliveries(
+            id,agent_id,connection_id,agent_label,sender_address,delivery_kind,to_addresses,cc_addresses,bcc_addresses,
+            subject,body,html_body,idempotency_key,payload_fingerprint,rfc_message_id,ai_disclosure_version,
+            status,raw_message,mcp_recovery_binding,approver_user_id,accepted_recipients,rejected_recipients,attachment_metadata)
+            SELECT $1,id,$3,btrim(concat_ws(' ',first_name,last_name)),$4,$18,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,
+                   'claimed',$15,$16,$17,0,0,$19 FROM public.agents WHERE id=$2 AND user_id=$20 AND deleted_at IS NULL
+            ON CONFLICT ON CONSTRAINT uq_mail_delivery_connection_idempotency DO NOTHING")
+            .bind(id).bind(agent).bind(connection).bind(&mail.sender).bind(json!(mail.to)).bind(json!(mail.cc)).bind(json!(mail.bcc))
+            .bind(&mail.subject).bind(&mail.body).bind(&mail.html).bind(&mail.key).bind(&fingerprint).bind(&message_id)
+            .bind(VERSION).bind(&mime).bind(binding).bind(reviewer).bind(kind).bind(&metadata).bind(owner).execute(&mut **tx).await.map_err(|_|STORAGE)?;
+        let (id,message_id,mime,binding):(Uuid,String,Vec<u8>,String)=sqlx::query_as(
+            "SELECT id,rfc_message_id,raw_message,mcp_recovery_binding FROM public.mail_outbound_deliveries
+             WHERE agent_id=$1 AND connection_id=$2 AND idempotency_key=$3 AND payload_fingerprint=$4
+             AND sender_address=$5 AND approver_user_id=$6 AND mcp_recovery_binding IS NOT NULL
+             AND delivery_kind=$14 AND raw_message IS NOT NULL AND octet_length(raw_message)<=66000000 AND attachment_metadata=$15
+             AND to_addresses=$7 AND cc_addresses=$8 AND bcc_addresses=$9 AND subject=$10 AND body=$11
+             AND html_body IS NOT DISTINCT FROM $12 AND ai_disclosure_version=$13 FOR UPDATE")
+            .bind(agent).bind(connection).bind(&mail.key).bind(&fingerprint).bind(&mail.sender).bind(reviewer)
+            .bind(json!(mail.to)).bind(json!(mail.cc)).bind(json!(mail.bcc)).bind(&mail.subject).bind(&mail.body).bind(&mail.html).bind(VERSION)
+            .bind(kind).bind(&metadata).fetch_optional(&mut **tx).await.map_err(|_|STORAGE)?.ok_or(DENY)?;
+        if sign(id, &message_id, &mime)? != binding {
+            return Err(DENY);
+        }
+        let mut rendered = json!({"subject":mail.subject,"to":mail.to,"cc":mail.cc,"bcc":mail.bcc,"body":mail.body,"html_body":mail.html});
+        if attachment_work.is_some() {
+            rendered["attachments"] = metadata;
+        }
+        Ok(Self {
+            id,
+            delegate,
+            message_id,
+            mime,
+            binding,
+            args: args.clone(),
+            attachment_work,
+            rendered,
+            sender: mail.sender,
+            recipients: mail.recipients,
+        })
+    }
+
+    pub(super) async fn claim(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        id: Uuid,
+    ) -> Result<(), InferenceError> {
+        let changed=sqlx::query("UPDATE public.mail_outbound_deliveries SET status='submitting',updated_at=clock_timestamp()
+          WHERE id=$1 AND authorization_id=$2 AND status='claimed' AND mcp_recovery_binding=$3")
+        .bind(self.id).bind(id).bind(&self.binding).execute(&mut **tx).await.map_err(|_|STORAGE)?;
+        if changed.rows_affected() != 1 {
+            return Err(DENY);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn send(
+        self,
+        pool: &PgPool,
+        settings: imap::Settings,
+    ) -> Result<Value, InferenceError> {
+        let (status, code, accepted, rejected, detail) =
+            match smtp::submit(settings, self.sender, self.recipients, self.mime).await {
+                Submission::Accepted { accepted, rejected } => (
+                    "sent",
+                    Some(250i32),
+                    accepted,
+                    rejected,
+                    "Accepted by the SMTP submission server",
+                ),
+                Submission::Rejected(code) => (
+                    "error",
+                    Some(i32::from(code)),
+                    0,
+                    0,
+                    "The SMTP server rejected the message",
+                ),
+                Submission::Uncertain => (
+                    "uncertain",
+                    None,
+                    0,
+                    0,
+                    "SMTP submission outcome is uncertain. Do not retry.",
+                ),
+            };
+        let changed=sqlx::query("UPDATE public.mail_outbound_deliveries SET status=$2,smtp_response_code=$3,
+            accepted_recipients=$4,rejected_recipients=$5,sent_at=CASE WHEN $2='sent' THEN now() END,updated_at=now()
+            WHERE id=$1 AND status='submitting' AND mcp_recovery_binding=$6")
+            .bind(self.id).bind(status).bind(code).bind(accepted).bind(rejected).bind(&self.binding)
+            .execute(pool).await.map_err(|_|STORAGE)?;
+        if changed.rows_affected() != 1 {
+            return Err(DENY);
+        }
+        Ok(
+            json!({"delivery_id":self.id,"status":status,"message_id":self.message_id,"accepted_recipients":accepted,
+            "rejected_recipients":rejected,"disclosure_version":VERSION,"detail":detail}),
+        )
+    }
+}
+
+/// Only this owner may use the immutable payload after transaction commit.
+/// A retry can read an existing terminal state, never resubmit a lost reply.
+pub(crate) struct Direct(Dispatch);
+enum Dispatch {
+    Replay(Value),
+    Submit(Box<Delivery>, imap::Settings),
+}
+impl Direct {
+    pub(crate) async fn execute(self, pool: &PgPool) -> Option<Value> {
+        match self.0 {
+            Dispatch::Replay(value) => Some(value),
+            Dispatch::Submit(delivery, settings) => {
+                let pool = pool.clone();
+                tokio::spawn(async move { delivery.send(&pool, settings).await })
+                    .await
+                    .ok()?
+                    .ok()
+            }
+        }
+    }
+}
+
+impl Plan {
+    pub(crate) async fn direct(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> Result<Option<Direct>, InferenceError> {
+        let Some(mail) = &self.delivery else {
+            return Ok(None);
+        };
+        if self.approve_change {
+            return Err(DENY);
+        }
+        let smtp = self.smtp.clone().ok_or(DENY)?;
+        let changed=sqlx::query("UPDATE public.mail_outbound_deliveries SET status='submitting',updated_at=clock_timestamp()
+          WHERE id=$1 AND authorization_id IS NULL AND status='claimed' AND mcp_recovery_binding=$2")
+            .bind(mail.id).bind(&mail.binding).execute(&mut **tx).await.map_err(|_|STORAGE)?;
+        if changed.rows_affected() == 1 {
+            return Ok(Some(Direct(Dispatch::Submit(mail.clone(), smtp))));
+        }
+        let (status,accepted,rejected):(String,i32,i32)=sqlx::query_as(
+            "SELECT CASE WHEN status='submitting' THEN 'uncertain' ELSE status END,accepted_recipients,rejected_recipients
+             FROM public.mail_outbound_deliveries WHERE id=$1 AND authorization_id IS NULL
+             AND status IN ('submitting','sent','error','uncertain') AND mcp_recovery_binding=$2")
+            .bind(mail.id).bind(&mail.binding).fetch_optional(&mut **tx).await.map_err(|_|STORAGE)?.ok_or(DENY)?;
+        Ok(Some(Direct(Dispatch::Replay(
+            json!({"delivery_id":mail.id,"message_id":mail.message_id,
+            "accepted_recipients":accepted,"rejected_recipients":rejected,"status":status,
+            "disclosure_version":VERSION,"detail":"Existing idempotent Mail receipt"}),
+        ))))
+    }
+}
+
+pub(crate) struct Archive {
+    settings: imap::Settings,
+    allowed: Vec<String>,
+    mime: Vec<u8>,
+    message_id: String,
+}
+impl Plan {
+    pub(crate) fn archive(&self) -> Option<Archive> {
+        let mail = self.delivery.as_ref()?;
+        Some(Archive {
+            settings: self.settings.clone(),
+            allowed: self.allowed.clone(),
+            mime: mail.mime.clone(),
+            message_id: mail.message_id.clone(),
+        })
+    }
+}
+impl Archive {
+    pub(crate) fn needed(result: &Value) -> bool {
+        result["status"] == "sent" && result["detail"] == "Accepted by the SMTP submission server"
+    }
+    pub(crate) async fn save(self, mut result: Value) -> Value {
+        let archived = imap::search::save(self.settings, self.allowed, self.message_id, self.mime)
+            .await
+            .is_ok();
+        result["detail"] = if archived {
+            json!("Accepted by the SMTP submission server. Sent copy verified.")
+        } else {
+            json!("Accepted by the SMTP submission server. Sent copy unavailable.")
+        };
+        result
+    }
+}

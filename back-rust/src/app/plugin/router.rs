@@ -16,47 +16,136 @@ use crate::core::{
 
 use super::{
     archive::{self, InvalidArchive, MAX_UPLOAD_BYTES, VerifiedArchive},
+    catalogue::mirror,
     manifest,
     provider::ProviderPolicy,
-    registry::{self, Action, Detail, Error, Preview, Release},
+    registry::{self, Action, Detail, Error, InventoryEntry, Preview, Release},
 };
 
 const READ: &[&str] = &["PLUGIN_ACCESS", "PLUGIN_EDIT"];
 const EDIT: &[&str] = &["PLUGIN_EDIT"];
 
 pub(super) fn routes(policy: Result<ProviderPolicy, &'static str>) -> Router<AppState> {
+    configured_routes(policy, false)
+}
+
+pub(super) fn configured_routes(
+    policy: Result<ProviderPolicy, &'static str>,
+    coexist: bool,
+) -> Router<AppState> {
     Router::new()
+        .merge(content_routes())
         .route("/api/plugins", get(inventory))
+        .route("/api/plugins/catalog", get(catalogue))
+        .route("/api/plugins/catalog/{digest}", get(download))
         .route("/api/plugins/{code}", get(detail))
         .route("/api/plugins/preview", post(preview))
         .route("/api/plugins/install", post(install))
         .route("/api/plugins/{code}/{version}/{operation}", post(change))
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES + 64 * 1024))
+        .layer(Extension(CatalogueMode { coexist }))
         .layer(Extension(policy))
 }
 
-fn policy(policy: Result<ProviderPolicy, &'static str>) -> Result<ProviderPolicy, ApiError> {
-    policy.map_err(|reason| {
-        tracing::warn!(reason, "Plugin publisher policy unavailable");
-        ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "catalog_unavailable")
-    })
+fn unavailable(error: std::io::Error) -> ApiError {
+    tracing::warn!(%error, "Plugin catalogue unavailable");
+    ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "catalog_unavailable")
 }
 
-async fn inventory(
+#[derive(Clone, Copy)]
+struct CatalogueMode {
+    coexist: bool,
+}
+
+async fn catalogue(
+    Extension(mode): Extension<CatalogueMode>,
     State(state): State<AppState>,
     Extension(config): Extension<Result<ProviderPolicy, &'static str>>,
     actor: Actor,
     headers: HeaderMap,
-) -> Result<Json<Vec<Release>>, ApiError> {
+) -> Result<Json<Vec<Preview>>, ApiError> {
+    authorize::require_any(&state.pool, &actor, &headers, EDIT).await?;
+    let policy = policy(config, mode)?;
+    let releases = mirror::list(policy.clone()).await.map_err(unavailable)?;
+    registry::apply_revocations(&state.pool, &policy)
+        .await
+        .map_err(api_error)?;
+    releases
+        .into_iter()
+        .filter(|release| !mode.coexist || release.manifest.python_format())
+        .map(|release| Preview::catalogue(release, &policy, mode.coexist))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Json)
+        .map_err(api_error)
+}
+
+async fn download(
+    Extension(mode): Extension<CatalogueMode>,
+    State(state): State<AppState>,
+    Extension(config): Extension<Result<ProviderPolicy, &'static str>>,
+    actor: Actor,
+    headers: HeaderMap,
+    Path(digest): Path<String>,
+) -> Result<impl axum::response::IntoResponse, ApiError> {
+    authorize::require_any(&state.pool, &actor, &headers, EDIT).await?;
+    if !manifest::digest(&digest) {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_digest",
+        ));
+    }
+    let policy = policy(config, mode)?;
+    let result = mirror::download(policy.clone(), digest)
+        .await
+        .map_err(unavailable)?;
+    registry::apply_revocations(&state.pool, &policy)
+        .await
+        .map_err(api_error)?;
+    let bytes = result.ok_or_else(|| api_error(Error::NotFound))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/zip"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        bytes,
+    ))
+}
+
+fn policy(
+    policy: Result<ProviderPolicy, &'static str>,
+    mode: CatalogueMode,
+) -> Result<ProviderPolicy, ApiError> {
+    policy
+        .map(|policy| {
+            if mode.coexist {
+                registry::live_policy(policy)
+            } else {
+                policy
+            }
+        })
+        .map_err(|reason| {
+            tracing::warn!(reason, "Plugin publisher policy unavailable");
+            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "catalog_unavailable")
+        })
+}
+
+async fn inventory(
+    Extension(mode): Extension<CatalogueMode>,
+    State(state): State<AppState>,
+    Extension(config): Extension<Result<ProviderPolicy, &'static str>>,
+    actor: Actor,
+    headers: HeaderMap,
+) -> Result<Json<Vec<InventoryEntry>>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, READ).await?;
     Ok(Json(
-        registry::inventory(&state.pool, &policy(config)?)
+        registry::inventory(&state.pool, &policy(config, mode)?, mode.coexist)
             .await
             .map_err(api_error)?,
     ))
 }
 
 async fn detail(
+    Extension(mode): Extension<CatalogueMode>,
     State(state): State<AppState>,
     Extension(config): Extension<Result<ProviderPolicy, &'static str>>,
     actor: Actor,
@@ -65,16 +154,20 @@ async fn detail(
 ) -> Result<Json<Detail>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, READ).await?;
     if !manifest::plugin_code(&code) {
-        return Err(api_error(Error::NotFound));
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_plugin_code",
+        ));
     }
     Ok(Json(
-        registry::detail(&state.pool, &policy(config)?, code)
+        registry::detail(&state.pool, &policy(config, mode)?, code, mode.coexist)
             .await
             .map_err(api_error)?,
     ))
 }
 
 async fn preview(
+    Extension(mode): Extension<CatalogueMode>,
     State(state): State<AppState>,
     Extension(config): Extension<Result<ProviderPolicy, &'static str>>,
     actor: Actor,
@@ -82,17 +175,19 @@ async fn preview(
     body: Result<Multipart, MultipartRejection>,
 ) -> Result<Json<Preview>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, EDIT).await?;
-    let policy = policy(config)?;
+    let policy = policy(config, mode)?;
     let upload = read_upload(body, false).await?;
     let (_, bundle) = verify(upload.file, &policy).await?;
-    Ok(Json(
-        Preview::inspect(&bundle, &policy)
-            .await
-            .map_err(api_error)?,
-    ))
+    let preview = if mode.coexist {
+        super::preview::inspect(&bundle, &policy).await
+    } else {
+        Preview::inspect(&bundle, &policy).await
+    };
+    Ok(Json(preview.map_err(api_error)?))
 }
 
 async fn install(
+    Extension(mode): Extension<CatalogueMode>,
     State(state): State<AppState>,
     Extension(config): Extension<Result<ProviderPolicy, &'static str>>,
     actor: Actor,
@@ -100,7 +195,7 @@ async fn install(
     body: Result<Multipart, MultipartRejection>,
 ) -> Result<Json<Release>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, EDIT).await?;
-    let policy = policy(config)?;
+    let policy = policy(config, mode)?;
     let upload = read_upload(body, true).await?;
     let (archive, bundle) = verify(upload.file, &policy).await?;
     let mut db = writer(&state, &actor, &headers).await?;
@@ -113,6 +208,7 @@ async fn install(
         upload.digest.as_deref().ok_or_else(invalid_upload)?,
         upload.host_identity.as_deref().ok_or_else(invalid_upload)?,
         upload.force.unwrap_or(false),
+        mode.coexist,
     )
     .await
     .map_err(api_error)?;
@@ -121,39 +217,74 @@ async fn install(
 }
 
 #[derive(Deserialize)]
-struct Confirmation {
-    host_identity: String,
+#[serde(untagged, deny_unknown_fields)]
+enum Confirmation {
+    Signed { host_identity: String },
+    Sample { source: String },
 }
 
 async fn change(
+    Extension(mode): Extension<CatalogueMode>,
     State(state): State<AppState>,
     Extension(config): Extension<Result<ProviderPolicy, &'static str>>,
     actor: Actor,
-    Path((code, version, action)): Path<(String, String, Action)>,
+    Path((code, version, operation)): Path<(String, String, String)>,
     headers: HeaderMap,
     Json(body): Json<Confirmation>,
-) -> Result<Json<Release>, ApiError> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, EDIT).await?;
     if !manifest::plugin_code(&code) || manifest::version(&version).is_none() {
-        return Err(api_error(Error::NotFound));
-    }
-    if !manifest::digest(&body.host_identity) {
         return Err(invalid_upload());
     }
+    let action = match operation.as_str() {
+        "activate" => Action::Activate,
+        "deactivate" => Action::Deactivate,
+        "remove" => Action::Remove,
+        _ => return Err(invalid_upload()),
+    };
+    let host = match &body {
+        Confirmation::Signed { host_identity } if manifest::digest(host_identity) => {
+            Some(host_identity.as_str())
+        }
+        Confirmation::Sample { source } if mode.coexist && source == "development_sample" => None,
+        _ => return Err(invalid_upload()),
+    };
+    let policy = policy(config, mode)?;
     let mut db = writer(&state, &actor, &headers).await?;
-    let release = registry::change(
+    let selection = registry::change(
         &mut db,
-        &policy(config)?,
+        &policy,
         actor.user.id,
         &code,
         &version,
         action,
-        &body.host_identity,
+        host,
+        mode.coexist,
     )
     .await
     .map_err(api_error)?;
-    db.commit().await?;
-    Ok(Json(release))
+    match selection {
+        registry::Selection::Stored(entry) => {
+            let value = serde_json::to_value(entry).map_err(|_| ApiError::internal())?;
+            db.commit().await?;
+            Ok(Json(value))
+        }
+        registry::Selection::PythonRuntime { digest } => {
+            // The runtime rechecks the caller, signed archive and current
+            // selection under the same advisory lock before it publishes.
+            db.rollback().await?;
+            super::operations::publish(
+                &headers,
+                &code,
+                &version,
+                action,
+                host.ok_or_else(invalid_upload)?,
+                &digest,
+            )
+            .await
+            .map(Json)
+        }
+    }
 }
 
 async fn writer(
@@ -254,11 +385,8 @@ async fn read_upload(
                 *target = Some(value);
             }
             Some("force") if install && force.is_none() => {
-                force = Some(match field.text().await.map_err(part_error)?.as_str() {
-                    "true" | "1" => true,
-                    "false" | "0" => false,
-                    _ => return Err(invalid_upload()),
-                });
+                force =
+                    crate::core::http::query_flag(Some(&field.text().await.map_err(part_error)?))?;
             }
             _ => return Err(invalid_upload()),
         }
@@ -283,7 +411,6 @@ fn api_error(error: Error) -> ApiError {
                 InvalidArchive::Signature => {
                     (StatusCode::UNPROCESSABLE_ENTITY, "invalid_signature")
                 }
-                InvalidArchive::Unsupported => (StatusCode::CONFLICT, "unsupported_runtime"),
                 InvalidArchive::ProviderDefinition => {
                     (StatusCode::UNPROCESSABLE_ENTITY, "invalid_bundle")
                 }
@@ -295,4 +422,85 @@ fn api_error(error: Error) -> ApiError {
         Error::Forbidden => ApiError::new(StatusCode::FORBIDDEN, "force_forbidden"),
         Error::Database(error) => error.into(),
     }
+}
+
+fn content_routes() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/plugins/{code}/templates/{template_code}",
+            get(template),
+        )
+        .route("/api/plugins/assets/{digest}/{filename}", get(asset))
+}
+
+async fn template(
+    Extension(mode): Extension<CatalogueMode>,
+    State(state): State<AppState>,
+    Extension(config): Extension<Result<ProviderPolicy, &'static str>>,
+    actor: Actor,
+    headers: HeaderMap,
+    Path((plugin, code)): Path<(String, String)>,
+) -> Result<impl axum::response::IntoResponse, ApiError> {
+    authorize::require_any(&state.pool, &actor, &headers, READ).await?;
+    if !manifest::plugin_code(&plugin) || !manifest::plugin_code(&code) {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_plugin_code",
+        ));
+    }
+    let bytes = registry::content(
+        &state.pool,
+        &policy(config, mode)?,
+        Some(&plugin),
+        None,
+        &code,
+        mode.coexist,
+    )
+    .await
+    .map_err(api_error)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/json".to_owned()),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{code}.json\""),
+            ),
+        ],
+        bytes,
+    ))
+}
+
+async fn asset(
+    Extension(mode): Extension<CatalogueMode>,
+    State(state): State<AppState>,
+    Extension(config): Extension<Result<ProviderPolicy, &'static str>>,
+    Path((digest, filename)): Path<(String, String)>,
+) -> Result<impl axum::response::IntoResponse, ApiError> {
+    let code = filename
+        .strip_suffix(".mjs")
+        .ok_or_else(|| api_error(Error::NotFound))?;
+    if !manifest::digest(&digest) || !manifest::plugin_code(code) {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_asset",
+        ));
+    }
+    let bytes = registry::content(
+        &state.pool,
+        &policy(config, mode)?,
+        None,
+        Some(&digest),
+        code,
+        mode.coexist,
+    )
+    .await
+    .map_err(api_error)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        bytes,
+    ))
 }

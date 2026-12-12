@@ -14,7 +14,13 @@ use crate::{
 
 use super::sftp::{self, ConsoleCredentials, ReadError};
 
+mod editor;
+pub(crate) use editor::{EditorEndpoint, EditorStream};
 mod receipts;
+mod probe;
+#[cfg(test)]
+pub(crate) mod fixture;
+pub(crate) use probe::Probe;
 mod repository;
 pub(crate) use receipts::{RecoveredRun, TerminalState};
 pub(crate) use repository::{RepositoryListing, RepositoryTarget};
@@ -31,6 +37,7 @@ pub(crate) enum ConsoleError {
 pub(crate) struct BoundConsole {
     connection: i32,
     credentials: ConsoleCredentials,
+    legacy_editor: Option<(u16, String)>,
     fingerprint: String,
 }
 
@@ -44,6 +51,10 @@ pub(crate) struct CheckoutObservation {
 }
 
 impl BoundConsole {
+    pub(crate) fn embedded(&self) -> bool {
+        self.credentials.host == "ssh-executor"
+    }
+
     pub(crate) fn files(self) -> super::ConsoleFiles {
         super::ConsoleFiles(self.credentials)
     }
@@ -124,6 +135,7 @@ impl BoundConsole {
         Ok(Self {
             connection,
             credentials,
+            legacy_editor: runtime_port.zip(runtime_token),
             fingerprint,
         })
     }

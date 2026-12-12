@@ -1,4 +1,4 @@
-//! Physical LLM calls for a human portrait. They do not create a Work or media run.
+//! Physical LLM calls for browser or delegated portraits.
 
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -10,10 +10,18 @@ use super::{
     Specialty, StoreError, finish_call_in, insert_physical_call, validate_admission,
     validate_authority,
 };
-use crate::app::agent::contracts::{Usage, UsageQuality};
+use crate::app::harness::contracts::{Usage, UsageQuality};
 use crate::app::llm::model_admission::{TokenPricing, specialist::avatar::AvatarModel};
 
+#[derive(Clone, Copy)]
+pub(crate) struct WorkSource {
+    pub work_id: Uuid,
+    pub attempt_id: Uuid,
+    pub run_id: Uuid,
+}
+
 pub(crate) struct Call {
+    work: Option<WorkSource>,
     id: Uuid,
     agent: i32,
     requester: i32,
@@ -26,10 +34,12 @@ pub(crate) async fn begin_in(
     model: &AvatarModel,
     agent: i32,
     trace: &Value,
+    work: Option<WorkSource>,
 ) -> Result<Call, SpecialistError> {
+    let agent = model.delegated_agent().unwrap_or(agent);
     let authority = InferenceAuthority {
         requester_user_id: Some(model.requester()),
-        authenticated_direct: true,
+        authenticated_direct: model.delegated_agent().is_none(),
         ..Default::default()
     };
     validate_authority(&authority)?;
@@ -41,9 +51,9 @@ pub(crate) async fn begin_in(
         provider_name: model.provider_name(),
         provider_code: Some(&binding.provider_code),
         model: &model.model_code,
-        run_id: Uuid::new_v4(),
-        work_id: None,
-        work_attempt_id: None,
+        run_id: work.map(|s| s.run_id).unwrap_or_else(Uuid::new_v4),
+        work_id: work.map(|s| s.work_id),
+        work_attempt_id: work.map(|s| s.attempt_id),
         conversation_round_id: None,
         deep_session_id: None,
         deep_submission_id: None,
@@ -56,13 +66,24 @@ pub(crate) async fn begin_in(
         .reserve(tx)
         .await
         .map_err(SpecialistError::Admission)?;
-    let id = insert_physical_call(tx, None, &authority, trace, &admission, started, false).await?;
-    sqlx::query("UPDATE public.llm_calls SET agent_run_id=NULL,effective_model=$2 WHERE id=$1")
+    let id = insert_physical_call(
+        tx,
+        work.map(|s| super::super::CallOwner::WorkTool(s.attempt_id))
+            .unwrap_or(super::super::CallOwner::Standalone),
+        &authority,
+        trace,
+        &admission,
+        started,
+        false,
+    )
+    .await?;
+    sqlx::query("UPDATE public.llm_calls SET agent_run_id=CASE WHEN work_id IS NULL THEN NULL ELSE agent_run_id END,effective_model=$2 WHERE id=$1")
         .bind(id)
         .bind(&binding.model)
         .execute(&mut **tx)
         .await?;
     Ok(Call {
+        work,
         id,
         agent,
         requester: model.requester(),
@@ -99,14 +120,15 @@ impl Call {
         let mut tx = pool.begin().await?;
         let status: Option<String> = sqlx::query_scalar(
             "SELECT status FROM public.llm_calls WHERE id=$1 AND purpose=$2
-             AND agent_id=$3 AND requester_user_id=$4 AND work_id IS NULL
+             AND agent_id=$3 AND requester_user_id=$4 AND work_id IS NOT DISTINCT FROM $5
              AND media_generation_id IS NULL AND inference_attempt_id IS NULL
-             AND agent_run_id IS NULL FOR UPDATE",
+             AND agent_run_id IS NOT DISTINCT FROM $6 AND work_attempt_id IS NOT DISTINCT FROM $7 FOR UPDATE",
         )
         .bind(self.id)
         .bind(purpose)
         .bind(self.agent)
         .bind(self.requester)
+        .bind(self.work.map(|s|s.work_id)).bind(self.work.map(|s|s.run_id)).bind(self.work.map(|s|s.attempt_id))
         .fetch_optional(&mut *tx)
         .await?;
         if status.as_deref() != Some("running") {

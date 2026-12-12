@@ -1,0 +1,172 @@
+use super::*;
+use crate::app::messenger::process_choices::Recipient;
+
+pub(crate) struct Question {
+    agent: i32,
+    user: i32,
+    work: Uuid,
+    node: Uuid,
+    attempt: Uuid,
+    run: Uuid,
+    title: String,
+    registry: Vec<Value>,
+    recipient: Recipient,
+    current: Value,
+    signature: [u8; 32],
+}
+
+impl Question {
+    pub(crate) fn signature(&self) -> [u8; 32] {
+        self.signature
+    }
+    pub(crate) async fn admit(
+        tx: &mut Tx<'_>,
+        work: Uuid,
+        agent: i32,
+    ) -> Result<Self, InferenceError> {
+        let activity = Activity::admit(tx, work, agent).await?;
+        let user = owner(tx, agent).await?;
+        let recipient = Recipient::admit(tx, agent, user).await?;
+        let (run,attempt,key,graph,current):(Uuid,Uuid,String,Value,Value)=sqlx::query_as(
+    "SELECT r.id,a.id,n.node_key,r.launch_snapshot#>'{definition,graph}',coalesce(n.context->'activity_question','null'::jsonb)
+     FROM public.process_node_runs n JOIN public.process_node_attempts a ON a.node_run_id=n.id
+     JOIN public.process_runs r ON r.id=n.run_id JOIN public.work w ON w.id=a.work_id
+     WHERE n.id=$1 AND w.id=$2 AND a.status='accepted' AND w.requester_user_id=$3 AND r.requester_user_id=$3
+     AND n.context->'native_work'=to_jsonb(w.id) AND w.data->'native_process_activity'='true' AND r.launcher_agent_id=$4
+     AND r.launch_snapshot->'native_work_requester'=to_jsonb($3::integer)
+     AND w.attempt_count<=3 AND r.launch_snapshot->>'mcp_dispatch_runtime'='rust' FOR SHARE OF n,a,r,w")
+     .bind(activity.node).bind(work).bind(user).bind(agent).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
+        let task = graph["nodes"]
+            .as_array()
+            .and_then(|nodes| nodes.iter().find(|n| n["id"] == key))
+            .ok_or(DENIED)?;
+        let title = task["title"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&key)
+            .chars()
+            .take(400)
+            .collect();
+        let registry = graph["variables"]
+            .as_array()
+            .ok_or(DENIED)?
+            .iter()
+            .filter(|v| {
+                ["inputs", "outputs"].iter().any(|k| {
+                    task[*k]
+                        .as_array()
+                        .is_some_and(|group| group.contains(&v["name"]))
+                })
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        if registry.is_empty() {
+            return Err(DENIED);
+        }
+        let signature = Sha256::digest(
+            serde_json::to_vec(&(activity.signature(), recipient.identity()))
+                .map_err(|_| DENIED)?,
+        )
+        .into();
+        Ok(Self {
+            agent,
+            user,
+            work,
+            node: activity.node,
+            attempt,
+            run,
+            title,
+            registry,
+            recipient,
+            current,
+            signature,
+        })
+    }
+    pub(crate) async fn call(
+        &self,
+        tx: &mut Tx<'_>,
+        args: &Map<String, Value>,
+        dispatch: bool,
+    ) -> Result<Value, InferenceError> {
+        if args
+            .keys()
+            .any(|k| !matches!(k.as_str(), "question" | "question_key" | "variables"))
+        {
+            return Err(INVALID);
+        }
+        let question = args
+            .get("question")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.chars().count() <= 12000 && !s.contains('\0'))
+            .ok_or(INVALID)?;
+        let key = match args.get("question_key") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_str()
+                    .filter(|s| {
+                        !s.trim().is_empty() && s.chars().count() <= 128 && !s.contains('\0')
+                    })
+                    .ok_or(INVALID)?,
+            ),
+        };
+        let declarations = match args.get("variables") {
+            None | Some(Value::Null) => self.registry.clone(),
+            Some(values) => {
+                let mut list = Vec::new();
+                for name in values.as_array().ok_or(INVALID)? {
+                    let entry = self
+                        .registry
+                        .iter()
+                        .find(|v| v["name"] == *name)
+                        .ok_or(INVALID)?;
+                    if list.contains(entry) {
+                        return Err(INVALID);
+                    }
+                    list.push(entry.clone());
+                }
+                if list.is_empty() {
+                    return Err(INVALID);
+                }
+                list
+            }
+        };
+        let waiting = json!({"waiting_for_human":true,"instruction":"Stop this turn. Resume only after the human reply."});
+        if !self.current.is_null() {
+            if self.current["outputs"] != json!(declarations)
+                || key.is_some_and(|k| self.current["key"] != k)
+            {
+                return Err(INVALID);
+            }
+            return match self.current["status"].as_str() {
+                Some("pending") => Ok(waiting),
+                Some("answered") => Ok(
+                    json!({"answered":true,"question":self.current["question"],"response":self.current["response"],"instruction":"Use this received answer to continue the activity, then call process_activity_complete."}),
+                ),
+                _ => Err(DENIED),
+            };
+        }
+        if !dispatch {
+            return Err(DENIED);
+        }
+        let id = Uuid::new_v4();
+        let mut pending = json!({"id":id,"question":question,"outputs":declarations,"user_id":self.user,"status":"pending"});
+        if let Some(key) = key {
+            pending["key"] = json!(key)
+        }
+        let metadata = json!({"assigned_user_id":self.user,"attempt_id":self.attempt,"run_id":self.run,"question_id":id,"outputs":declarations,
+      "input":{},"files":[],"partial":false,"decision":false});
+        let room = self
+            .recipient
+            .send(tx, id, &self.title, question, metadata)
+            .await?;
+        let changed=sqlx::query("UPDATE public.process_node_runs SET context=context||$2::jsonb WHERE id=$1 AND status='waiting' AND context->>'activity_question' IS NULL AND context->>'activity_result' IS NULL")
+   .bind(self.node).bind(json!({"activity_question":pending,"human_user_id":self.user,"human_title":self.title,"human_request_sent":true,"human_request_delivery":{"room_id":room}}))
+   .execute(&mut **tx).await.map_err(storage)?.rows_affected();
+        if changed != 1 {
+            return Err(DENIED);
+        }
+        crate::app::work::scheduled_admission::request_input(tx, self.work, self.agent, id).await?;
+        Ok(waiting)
+    }
+}

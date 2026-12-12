@@ -215,7 +215,7 @@ pub(in crate::app::chat) async fn assert_listing(
         get(client, &format!("{rooms}?include_external=true"), owner)
             .await
             .0,
-        StatusCode::UNPROCESSABLE_ENTITY
+        StatusCode::OK
     );
     assert_eq!(
         get(client, &format!("{rooms}?agent_id={agent}"), owner)

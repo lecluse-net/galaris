@@ -9,10 +9,7 @@ use axum::{
 use futures_util::future::BoxFuture;
 use sqlx::{FromRow, PgConnection};
 
-use super::{
-    creation::{release_code, require_locked},
-    edit::SkillCatalogueLock,
-};
+use super::{creation::release_code, edit::SkillCatalogueLock};
 use crate::core::{
     authorize,
     http::{ApiError, AppState, localized},
@@ -51,28 +48,38 @@ async fn archive(
     authorize::require_any(&state.pool, &actor, &headers, edit).await?;
     let mut db = state.pool.begin().await?;
     lock_account_sharing(&mut db).await?;
-    if actor.web_session {
-        actor.lock_web_session(&mut db, &headers).await?;
-    }
-    require_locked(&mut db, &actor, &headers, edit).await?;
+    actor.lock_grant(&mut db, &headers, edit).await?;
     let global =
         authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
     (project.lock_skills)(&mut db).await?;
+    archive_in(&mut db, project, actor.user.id, global, &headers, id).await?;
+    db.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) async fn archive_in(
+    db: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project: Projections,
+    operator: i32,
+    global: bool,
+    headers: &HeaderMap,
+    id: i32,
+) -> Result<(), ApiError> {
     let current = sqlx::query_as::<_, Agent>(
         "SELECT user_id,code FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
     )
     .bind(id)
-    .fetch_optional(&mut *db)
+    .fetch_optional(&mut **db)
     .await?;
     if !global
         && current
             .as_ref()
-            .is_none_or(|agent| agent.user_id != actor.user.id)
+            .is_none_or(|agent| agent.user_id != operator)
     {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             localized(
-                &headers,
+                headers,
                 [
                     "Only the assigned manager or a global Agent manager can archive this agent",
                     "Seul le gestionnaire désigné ou un gestionnaire global des agents peut archiver cet agent",
@@ -85,21 +92,21 @@ async fn archive(
         ApiError::new(
             StatusCode::NOT_FOUND,
             localized(
-                &headers,
+                headers,
                 ["Agent not found", "Agent introuvable", "未找到智能体"],
             ),
         )
     })?;
-    release_code(&mut db, id, &current.code, &headers).await?;
+    release_code(db, id, &current.code, headers).await?;
     sqlx::query("UPDATE public.agents SET deleted_at=clock_timestamp(),deleted_by=$2 WHERE id=$1")
         .bind(id)
-        .bind(actor.user.id)
-        .execute(&mut *db)
+        .bind(operator)
+        .execute(&mut **db)
         .await?;
-    (project.deactivate_owned_skills)(&mut db, id).await?;
-    (project.document)(&mut db, id).await?;
-    db.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
+    (project.deactivate_owned_skills)(db, id).await?;
+    (project.document)(db, id).await?;
+    crate::app::memory::stage_agent_archive(db, id).await?;
+    Ok(())
 }
 
 #[cfg(test)]

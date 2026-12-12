@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use url::form_urlencoded::Serializer;
 
@@ -21,29 +21,10 @@ use crate::{
 
 const AUTH: &str = "https://auth.openai.com";
 const TIMEOUT: Duration = Duration::from_secs(20);
-const ACTIVE: &str =
-    "p.id=$1 AND ($2::integer IS NULL OR p.user_id=$2) AND p.catalog_code='openai-codex'
-    AND p.provider_type='openai_codex' AND p.base_url=$3 AND p.deleted_at IS NULL
-    AND p.is_active AND p.subscription_acknowledged
-    AND EXISTS (SELECT FROM public.users u WHERE u.id=p.user_id AND u.is_active)";
-
-#[derive(Serialize, Deserialize)]
-struct Challenge {
-    provider_id: i32,
-    owner_id: i32,
-    actor_id: i32,
-    auth_id: String,
-    user_code: String,
-    expires_at: i64,
-    provider_revision: Option<DateTime<Utc>>,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct DevicePoll {
-    device_auth_id: String,
-    user_code: String,
-}
-
+mod device;
+#[cfg(test)]
+pub(crate) use device::local_issuer;
+pub(crate) use device::{DevicePoll, DeviceStart, disconnect, poll, start};
 fn encryption(state: &AppState) -> Result<&Encryption, ApiError> {
     state.encryption.as_deref().ok_or_else(|| {
         ApiError::new(
@@ -58,182 +39,6 @@ fn denied() -> ApiError {
         StatusCode::FORBIDDEN,
         "An active ChatGPT subscription with an acknowledged owner is required",
     )
-}
-
-fn expired() -> ApiError {
-    ApiError::new(
-        StatusCode::BAD_REQUEST,
-        "The device challenge is invalid or expired",
-    )
-}
-
-async fn revision(
-    state: &AppState,
-    id: i32,
-    owner: Option<i32>,
-) -> Result<(i32, Option<DateTime<Utc>>), ApiError> {
-    sqlx::query_as(&format!(
-        "SELECT p.user_id,p.updated_at FROM public.llm_providers p WHERE {ACTIVE}"
-    ))
-    .bind(id)
-    .bind(owner)
-    .bind(CODEX_BASE)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or_else(denied)
-}
-
-fn required_text<'a>(row: &'a Value, field: &str) -> Result<&'a str, ApiError> {
-    row[field]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| upstream("ChatGPT returned an incomplete device response"))
-}
-
-pub(crate) async fn start(state: &AppState, id: i32, actor: i32) -> Result<Value, ApiError> {
-    let encryption = encryption(state)?;
-    let (owner, revision) = revision(state, id, None).await?;
-    let payload = request_json(
-        client()?
-            .post(format!("{AUTH}/api/accounts/deviceauth/usercode"))
-            .timeout(TIMEOUT)
-            .json(&json!({"client_id":CLIENT_ID})),
-    )
-    .await?;
-    let user_code = required_text(&payload, "user_code")?;
-    let auth_id = required_text(&payload, "device_auth_id")?;
-    let interval = number(&payload["interval"]).unwrap_or(5.0).clamp(3.0, 60.0) as i64;
-    let expires_in = number(&payload["expires_in"])
-        .unwrap_or(900.0)
-        .clamp(60.0, 1800.0) as i64;
-    let challenge = Challenge {
-        provider_id: id,
-        owner_id: owner,
-        actor_id: actor,
-        auth_id: auth_id.into(),
-        user_code: user_code.into(),
-        expires_at: Utc::now().timestamp() + expires_in,
-        provider_revision: revision,
-    };
-    let challenge = serde_json::to_string(&challenge).map_err(|_| ApiError::internal())?;
-    // The browser treats device_auth_id as opaque. Bind it to the provider and
-    // owner before it can be used to replace a rotating account credential.
-    Ok(json!({
-        "verification_uri":format!("{AUTH}/codex/device"),"user_code":user_code,
-        "device_auth_id":encryption.encrypt(&challenge),"interval":interval,"expires_in":expires_in,
-    }))
-}
-
-pub(crate) async fn poll(
-    state: &AppState,
-    id: i32,
-    actor: i32,
-    role: Option<i32>,
-    payload: DevicePoll,
-) -> Result<Value, ApiError> {
-    let encryption = encryption(state)?;
-    if payload.device_auth_id.len() > 8000 || payload.user_code.len() > 128 {
-        return Err(expired());
-    }
-    let plain = encryption
-        .decrypt(&payload.device_auth_id)
-        .map_err(|_| expired())?;
-    let challenge: Challenge = serde_json::from_str(&plain).map_err(|_| expired())?;
-    if challenge.provider_id != id
-        || challenge.actor_id != actor
-        || challenge.user_code != payload.user_code
-        || challenge.expires_at <= Utc::now().timestamp()
-        || revision(state, id, Some(challenge.owner_id)).await?.1 != challenge.provider_revision
-    {
-        return Err(expired());
-    }
-
-    let client = client()?;
-    let response = client
-        .post(format!("{AUTH}/api/accounts/deviceauth/token"))
-        .timeout(TIMEOUT)
-        .json(&json!({"device_auth_id":challenge.auth_id,"user_code":challenge.user_code}))
-        .send()
-        .await
-        .map_err(|_| upstream("ChatGPT device authorization is unavailable"))?;
-    match response.status().as_u16() {
-        403 | 404 => return Ok(json!({"status":"pending","oauth_connected":false})),
-        429 => {
-            return Err(ApiError::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                "ChatGPT is rate limiting device authorization",
-            ));
-        }
-        200 => (),
-        _ => return Err(expired()),
-    }
-
-    let authorization = read_json(response).await?;
-    let body = Serializer::new(String::new())
-        .append_pair("grant_type", "authorization_code")
-        .append_pair("code", required_text(&authorization, "authorization_code")?)
-        .append_pair("redirect_uri", &format!("{AUTH}/deviceauth/callback"))
-        .append_pair("client_id", CLIENT_ID)
-        .append_pair(
-            "code_verifier",
-            required_text(&authorization, "code_verifier")?,
-        )
-        .finish();
-    let mut tx = state.pool.begin().await?;
-    if !crate::core::authorize::lock_any(&mut tx, actor, role, &["LLM_PROVIDER_EDIT"]).await? {
-        return Err(denied());
-    }
-    let current: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(&format!(
-        "SELECT p.updated_at FROM public.llm_providers p WHERE {ACTIVE} FOR UPDATE"
-    ))
-    .bind(id)
-    .bind(challenge.owner_id)
-    .bind(CODEX_BASE)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if current != Some(challenge.provider_revision)
-        || challenge.expires_at <= Utc::now().timestamp()
-    {
-        return Err(expired());
-    }
-    let tokens = request_json(
-        client
-            .post(TOKEN_URL)
-            .timeout(TIMEOUT)
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(body),
-    )
-    .await?;
-    let access = required_text(&tokens, "access_token")?;
-    let now = Utc::now();
-    let expires_at = super::oauth::jwt_claims(access)
-        .and_then(|claims| claims["exp"].as_f64())
-        .or_else(|| {
-            number(&tokens["expires_in"])
-                .filter(|n| *n > 0.0)
-                .map(|seconds| now.timestamp() as f64 + seconds)
-        });
-    let credentials = json!({
-        "access_token":access,"refresh_token":tokens["refresh_token"].as_str().unwrap_or("").trim(),
-        "expires_at":expires_at,"last_refresh":now.to_rfc3339(),"source":"device-code",
-    });
-    let encoded = encryption.encrypt(&credentials.to_string());
-    sqlx::query("UPDATE public.llm_providers SET oauth_credentials=$2, updated_at=clock_timestamp(),updated_by=$3 WHERE id=$1")
-        .bind(id).bind(encoded).bind(actor).execute(&mut *tx).await?;
-    tx.commit().await?;
-    Ok(json!({"status":"connected","oauth_connected":true}))
-}
-
-pub(crate) async fn disconnect(state: &AppState, id: i32, actor: i32) -> Result<(), ApiError> {
-    let result = sqlx::query(
-        "UPDATE public.llm_providers SET oauth_credentials=NULL,updated_at=clock_timestamp(),updated_by=$2
-        WHERE id=$1 AND catalog_code='openai-codex' AND deleted_at IS NULL",
-    ).bind(id).bind(actor).execute(&state.pool).await?;
-    if result.rows_affected() != 1 {
-        return Err(denied());
-    }
-    Ok(())
 }
 
 async fn get(
@@ -255,6 +60,7 @@ async fn get(
             )
         })?;
     let rejected = session.rejected_credential_binding();
+    let mut revision = session.credential_revision();
     let mut endpoint = reqwest::Url::parse(endpoint).map_err(|_| ApiError::internal())?;
     if models {
         endpoint
@@ -288,6 +94,7 @@ async fn get(
                     "Connect the ChatGPT subscription again",
                 )
             })?;
+        revision = session.credential_revision();
         response = request(session)
             .send()
             .await
@@ -305,7 +112,15 @@ async fn get(
             "ChatGPT rejected the subscription request",
         ));
     }
-    read_json(response).await
+    let result = read_json(response).await?;
+    if super::oauth::current_credential_revision(&mut *state.pool.acquire().await?, id, owner)
+        .await
+        .map_err(|_| denied())?
+        != revision
+    {
+        return Err(denied());
+    }
+    Ok(result)
 }
 
 pub(crate) async fn models(

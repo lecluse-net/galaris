@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use super::monitor::{Event, report};
 use reqwest::{
     Client, Method, StatusCode,
     header::{self, HeaderMap},
@@ -12,6 +13,9 @@ use reqwest::{
 };
 use tokio::{net::lookup_host, time::timeout};
 use url::Url;
+
+#[cfg(test)]
+pub(crate) mod fixture;
 
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
@@ -136,6 +140,8 @@ async fn addresses(url: &Url, allow_private: bool) -> Result<Vec<SocketAddr>, Er
     let mut resolved = match url.host().ok_or(Error::InvalidUrl)? {
         url::Host::Ipv4(address) => vec![(address, port).into()],
         url::Host::Ipv6(address) => vec![(address, port).into()],
+        #[cfg(test)]
+        url::Host::Domain(name) if fixture::active() => fixture::resolve(name, port),
         url::Host::Domain(name) => timeout(CONNECT, lookup_host((name, port)))
             .await
             .map_err(|_| Error::Dns)?
@@ -191,6 +197,7 @@ pub(crate) async fn request_with_network_policy(
         return Err(Error::Size);
     }
     for redirects in 0..=MAX_REDIRECTS {
+        report(Event::Resolving).await;
         let resolved = addresses(&current, allow_private).await?;
         let mut builder = Client::builder()
             .https_only(true)
@@ -225,6 +232,7 @@ pub(crate) async fn request_with_network_policy(
             .or_insert(header::HeaderValue::from_static(
                 "text/calendar, application/ics;q=0.9, */*;q=0.1",
             ));
+        report(Event::Connecting).await;
         let mut outgoing = client
             .request(request.method.clone(), current.clone())
             .header(header::USER_AGENT, "Galaris-Calendar/1")
@@ -240,9 +248,20 @@ pub(crate) async fn request_with_network_policy(
             };
         }
         if let Some(body) = request.body {
-            outgoing = outgoing.body(body.to_vec());
+            if request.method == Method::PUT {
+                report(Event::Transmitting(0, body.len())).await;
+                outgoing = outgoing
+                    .header(header::CONTENT_LENGTH, body.len())
+                    .body(super::monitor::upload(body));
+            } else {
+                outgoing = outgoing.body(body.to_vec());
+            }
         }
-        let mut incoming = outgoing.send().await.map_err(|error| {
+        #[cfg(test)]
+        let received = fixture::send(outgoing).await;
+        #[cfg(not(test))]
+        let received = outgoing.send().await;
+        let mut incoming = received.map_err(|error| {
             if error.is_connect() {
                 Error::Connect
             } else {
@@ -250,6 +269,12 @@ pub(crate) async fn request_with_network_policy(
             }
         })?;
         let status = incoming.status();
+        if request.method == Method::PUT
+            && let Some(body) = request.body
+        {
+            report(Event::Transmitting(body.len(), body.len())).await;
+        }
+        report(Event::Reached(status.as_u16())).await;
         if [301, 302, 303, 307, 308].contains(&status.as_u16()) {
             if redirects == MAX_REDIRECTS {
                 return Err(Error::Redirect);
@@ -273,11 +298,19 @@ pub(crate) async fn request_with_network_policy(
         }
         let headers = incoming.headers().clone();
         let mut content = Vec::new();
+        let total = incoming
+            .content_length()
+            .and_then(|size| usize::try_from(size).ok());
+        report(Event::Receiving(0, total)).await;
         while let Some(bytes) = incoming.chunk().await.map_err(|_| Error::Transfer)? {
             if bytes.len() > MAX_BYTES - content.len() {
                 return Err(Error::Size);
             }
             content.extend_from_slice(&bytes);
+            report(Event::Receiving(content.len(), total)).await;
+        }
+        if Some(content.len()) != total {
+            report(Event::Receiving(content.len(), Some(content.len()))).await;
         }
         return Ok(Response {
             content,

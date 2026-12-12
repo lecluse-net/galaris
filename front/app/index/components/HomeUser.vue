@@ -4,6 +4,7 @@
       <PageHeader icon="dashboard" :title="t('index.actionCenter.greeting', { name: auth.userDisplayName })"
         :description="t('index.userHome.intro')" />
 
+      <slot />
       <div class="member-home__directory">
         <q-card tag="section" flat bordered aria-labelledby="home-teams-title">
           <q-card-section>

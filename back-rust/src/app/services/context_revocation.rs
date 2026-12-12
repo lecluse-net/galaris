@@ -11,6 +11,8 @@ pub(crate) async fn revoke_contexts_in(
     if contexts.is_empty() {
         return Ok(0);
     }
+    sqlx::query("UPDATE public.runtime_run_grants SET active=false WHERE agent_id=$1 AND context_key=ANY($2) AND active")
+        .bind(agent).bind(contexts).execute(&mut *db).await?;
     let rows = sqlx::query(
         "WITH eligible AS MATERIALIZED (
            SELECT id FROM public.service_action_authorizations

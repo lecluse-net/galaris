@@ -1,5 +1,7 @@
 use crate::app::llm::provider_catalog::ProviderProfile;
 pub(crate) mod generation;
+pub(crate) mod realtime;
+pub(crate) mod speech;
 use crate::modules::Module;
 
 pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {

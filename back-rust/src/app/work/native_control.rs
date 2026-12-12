@@ -8,6 +8,61 @@ use super::{
     native_text::{LaunchError, WORKER},
 };
 
+/// Human resume releases all manual holds. Canonicalize only manual
+/// reasons under the HTTP actor's existing edit and ownership locks.
+/// A failed admission rolls back this change with the rest of the action.
+pub(super) async fn prepare_human_resume(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: Scope,
+    id: Uuid,
+) -> Result<(), LaunchError> {
+    let held: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT w.data->'pause_reasons' FROM public.work w
+         JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
+         WHERE w.id=$1 AND w.deleted_at IS NULL AND (a.user_id=$2 OR $3)
+           AND w.lease_owner=$4 AND w.lease_token IS NULL AND w.paused
+           AND w.status IN ('CREATE','DISPATCH') AND NOT w.cancel_requested
+           AND jsonb_typeof(w.data->'pause_reasons')='array'
+         FOR NO KEY UPDATE OF w FOR SHARE OF a",
+    )
+    .bind(id)
+    .bind(scope.user)
+    .bind(scope.global)
+    .bind(WORKER)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(serde_json::Value::Array(reasons)) = held else {
+        return Ok(());
+    };
+    let mut retained = Vec::new();
+    let mut agent_hold = false;
+    for reason in reasons {
+        if reason == "user" {
+            continue;
+        }
+        if let Some((actor, root)) = reason
+            .as_str()
+            .and_then(|s| s.strip_prefix("agent:"))
+            .and_then(|s| s.split_once(':'))
+            && actor.parse::<i32>().is_ok_and(|id| id > 0)
+            && Uuid::parse_str(root).is_ok()
+        {
+            agent_hold = true;
+        } else {
+            retained.push(reason);
+        }
+    }
+    if agent_hold {
+        retained.push(serde_json::json!("user"));
+        sqlx::query("UPDATE public.work SET data=jsonb_set(data,'{pause_reasons}',$2) WHERE id=$1")
+            .bind(id)
+            .bind(serde_json::Value::Array(retained))
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn hold_waiting(
     tx: &mut Transaction<'_, Postgres>,
     scope: Scope,
@@ -17,10 +72,10 @@ pub(super) async fn hold_waiting(
         "SELECT w.paused, COALESCE(w.lease_owner=$4 AND w.lease_token IS NULL AND NOT w.cancel_requested AND (
             (w.status='CREATE' AND w.attempt_count=0 AND w.parent_id IS NULL
              AND w.goal_id IS NULL AND w.messenger_connection_id IS NULL)
-            OR (w.status='DISPATCH' AND w.attempt_count=1 AND w.data ? 'native_dispatch_wait')
+            OR (w.status='DISPATCH' AND to_jsonb(w.attempt_count)=COALESCE(w.data->'native_dispatch_number','1'::jsonb) AND w.data ? 'native_dispatch_wait')
             OR (w.status='DISPATCH' AND EXISTS (SELECT FROM public.work_attempts p
                  WHERE p.work_id=w.id AND p.attempt_number=w.attempt_count AND p.worker_id=$4
-                 AND p.status='ERROR' AND p.finished_at IS NOT NULL
+                 AND (p.status='ERROR' OR (p.status='CANCELLED' AND p.data ? 'native_pause_by')) AND p.finished_at IS NOT NULL
                  AND w.data#>'{native_retry,previous_attempt}'=to_jsonb(p.id)))
          ),false)
          FROM public.work w JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
@@ -28,7 +83,10 @@ pub(super) async fn hold_waiting(
          FOR NO KEY UPDATE OF w FOR SHARE OF a",
     ).bind(id).bind(scope.global).bind(scope.user).bind(WORKER).fetch_optional(&mut **tx).await?
         .ok_or(LaunchError::NotFound)?;
-    if !standalone {
+    if paused && waiting_hold(tx, id, scope.user, true).await?.is_some() {
+        return Ok(());
+    }
+    if !standalone && !super::native_recovery::hold_active(tx, id, scope.user, paused).await? {
         return Err(LaunchError::Conflict);
     }
     if !paused {
@@ -39,6 +97,46 @@ pub(super) async fn hold_waiting(
     Ok(())
 }
 
+/// User holds are independent of approval and child waits. Only the
+/// scheduler can clear the underlying reason and admit another attempt.
+async fn waiting_hold(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    user: i32,
+    hold: bool,
+) -> Result<Option<Uuid>, LaunchError> {
+    Ok(sqlx::query_scalar(
+        r#"UPDATE public.work w SET data=jsonb_set(w.data,'{pause_reasons}',
+                CASE WHEN $4 THEN jsonb_build_array(w.data#>'{pause_reasons,0}','user'::text)
+                     ELSE jsonb_build_array(w.data#>'{pause_reasons,0}') END),
+              next_attempt_at=NULL, updated_by=$3,updated_at=clock_timestamp(),revision=revision+1
+           FROM public.work_attempts a
+           WHERE w.id=$1 AND w.status='DISPATCH' AND w.paused AND w.lease_owner=$2
+             AND NOT w.cancel_requested AND w.deleted_at IS NULL AND w.lease_token IS NULL
+             AND (w.data->'pause_reasons' IN ('["approval","user"]'::jsonb,'["child","user"]'::jsonb)
+                  OR ($4 AND w.data->'pause_reasons' IN ('["approval"]'::jsonb,'["child"]'::jsonb)))
+             AND a.work_id=w.id AND a.attempt_number=w.attempt_count AND a.worker_id=$2
+             AND a.finished_at IS NOT NULL AND a.phase='DISPATCH'
+             AND ((w.data#>>'{pause_reasons,0}'='approval' AND a.status='WAITING_APPROVAL' AND (
+                  (w.data#>'{native_retry,previous_attempt}'=to_jsonb(a.id)
+                   AND w.data->'authorization_requests'=jsonb_build_array(a.data#>'{native_wait,request_id}')
+                   AND pg_input_is_valid(a.data#>>'{native_text,inference_id}','uuid'))
+                  OR (a.data ? 'native_external' AND a.data ? 'native_runtime_grant'
+                   AND w.data->'authorization_requests'=a.data->'native_runtime_wait')))
+               OR (w.data#>>'{pause_reasons,0}'='child' AND a.status='WAITING_CHILDREN'
+                   AND (a.data ? 'native_external' OR a.data ? 'native_text') AND a.data ? 'native_children'
+                   AND w.execution_result=a.data->'native_child_result'))
+           RETURNING CASE WHEN a.data ? 'native_external' THEN a.id
+                      ELSE (a.data#>>'{native_text,inference_id}')::uuid END"#,
+    )
+    .bind(id)
+    .bind(WORKER)
+    .bind(user)
+    .bind(hold)
+    .fetch_optional(&mut **tx)
+    .await?)
+}
+
 /// Return the already recorded decision, waking only its pending successor.
 /// The caller has already locked this Work and checked management scope.
 pub(super) async fn release_dispatch(
@@ -46,6 +144,9 @@ pub(super) async fn release_dispatch(
     id: Uuid,
     user: i32,
 ) -> Result<Option<Uuid>, LaunchError> {
+    if let Some(inference) = waiting_hold(tx, id, user, false).await? {
+        return Ok(Some(inference));
+    }
     let inference = sqlx::query_scalar::<_, Uuid>(
         "SELECT (a.data#>>'{native_text,inference_id}')::uuid
          FROM public.work w JOIN public.work_attempts a ON a.work_id=w.id AND a.attempt_number=w.attempt_count
@@ -53,10 +154,10 @@ pub(super) async fn release_dispatch(
            AND NOT w.cancel_requested AND w.deleted_at IS NULL
            AND (NOT w.paused OR w.data->'pause_reasons'='[\"user\"]')
            AND a.worker_id=$2 AND a.finished_at IS NOT NULL
-           AND ((w.attempt_count=1 AND w.data->'native_dispatch_wait'=to_jsonb(a.id)
+           AND ((to_jsonb(w.attempt_count)=COALESCE(w.data->'native_dispatch_number','1'::jsonb) AND w.data->'native_dispatch_wait'=to_jsonb(a.id)
                  AND a.phase='CREATE' AND a.status='SUCCESS')
              OR (w.attempt_count>=2 AND w.data#>'{native_retry,previous_attempt}'=to_jsonb(a.id)
-                 AND a.phase='DISPATCH' AND a.status='ERROR'))
+                 AND a.phase='DISPATCH' AND (a.status='ERROR' OR (a.status='CANCELLED' AND a.data ? 'native_pause_by'))))
            AND pg_input_is_valid(a.data#>>'{native_text,inference_id}','uuid')",
     )
     .bind(id)
@@ -79,7 +180,6 @@ pub(super) const QUEUED_CHAT_LINK: &str = r#"
     JOIN public.conversation_rounds r ON r.id=l.round_id
     JOIN public.conversation_round_attempts prepared ON prepared.round_id=r.id
          AND prepared.attempt_number=r.attempt_count
-         AND prepared.worker_id='rust-native-chat-work-objective'
          AND prepared.status='SUCCESS' AND prepared.finished_at IS NOT NULL
     JOIN public.llm_inferences i ON i.id=prepared.id AND i.status='completed'
          AND i.requester_user_id=r.requester_user_id
@@ -106,7 +206,6 @@ pub(super) const QUEUED_CHAT_LINK: &str = r#"
          AND ack.metadata->'conversation_round_id'=to_jsonb(r.id)
          AND ack.text=r.execution_result->>'result'
     WHERE l.work_id=t.id AND l.action_key=t.data->>'conversation_action_key'
-      AND l.action_key ~ '^direct-submit:[0-9a-f]{32}$'
       AND l.notification_lease_token IS NULL AND l.notification_lease_expires_at IS NULL
       AND l.notification_work_attempt_count=0
       AND (
@@ -136,7 +235,9 @@ pub(super) const QUEUED_CHAT_LINK: &str = r#"
       AND t.lease_owner='rust-task-text' AND t.attempt_count=0
       AND t.lease_token IS NULL AND t.lease_expires_at IS NULL AND NOT t.cancel_requested
       AND t.plan IS NULL AND t.execution_result IS NULL AND t.dispatch_result IS NULL
-      AND t.parent_id IS NULL AND t.source_work_id IS NULL AND t.goal_id IS NULL
+      AND t.parent_id IS NULL AND (t.source_work_id IS NULL OR (starts_with(l.action_key,'replace:')
+          AND t.data#>>'{_replacement,state}'='confirmed' AND t.data#>>'{_replacement,action_key}'=l.action_key))
+      AND t.goal_id IS NULL
       AND t.requester_agent_id IS NULL AND t.requester_user_id=r.requester_user_id
       AND NOT EXISTS (SELECT FROM public.work_attempts p WHERE p.work_id=t.id)
       AND t.messenger_connection_id=c.id AND t.message_platform='internal' AND t.message_group_id=room.id::text
@@ -145,19 +246,34 @@ pub(super) const QUEUED_CHAT_LINK: &str = r#"
       AND room.kind='direct' AND room.conversation_type='text' AND r.voice_session_id IS NULL
       AND r.status='SUCCEEDED' AND r.delivery_state='DELIVERED' AND r.effect_started
       AND r.finished_at IS NOT NULL AND r.lease_token IS NULL AND r.lease_expires_at IS NULL
-      AND r.execution_result#>'{metadata,deterministic_control}'='true'::jsonb
-      AND i.request->>'purpose'='conversation.work_objective'
       AND i.request->'run_id'=to_jsonb(r.id) AND i.request->'agent_id'=to_jsonb(t.agent_id)
       AND i.authority->>'source_kind'='conversation'
       AND i.authority->>'source_id'='round:' || r.id::text || ':attempt:' || prepared.id::text
       AND i.authority->'conversation_input_id'=to_jsonb(input.id)
+      AND ((prepared.worker_id='rust-native-chat-work-objective'
+      AND l.action_key ~ '^direct-submit:[0-9a-f]{32}$'
+      AND r.execution_result#>'{metadata,deterministic_control}'='true'::jsonb
+      AND i.request->>'purpose'='conversation.work_objective'
       AND i.authority#>>'{origin_claim,kind}'='work_objective'
       AND i.authority#>'{origin_claim,input_id}'=to_jsonb(input.id)
       AND i.authority#>'{origin_claim,round,round_id}'=to_jsonb(r.id)
       AND i.authority#>'{origin_claim,round,attempt_id}'=to_jsonb(prepared.id)
       AND i.authority#>'{origin_claim,round,lease_token}'=to_jsonb(prepared.lease_token)
       AND i.authority#>'{origin_claim,round,agent_id}'=to_jsonb(t.agent_id)
-      AND jsonb_typeof(i.authority#>'{origin_claim,role_id}') IN ('number','null')
+      AND jsonb_typeof(i.authority#>'{origin_claim,role_id}') IN ('number','null'))
+      OR (prepared.worker_id='rust-native-chat' AND l.action_key ~ '^(submit|replace):[0-9a-f]{32}$'
+          AND i.request->>'purpose'='conversation.text' AND i.authority#>>'{origin_claim,kind}'='round'
+          AND i.authority#>'{origin_claim,round_id}'=to_jsonb(r.id)
+          AND i.authority#>'{origin_claim,attempt_id}'=to_jsonb(prepared.id)
+          AND i.authority#>'{origin_claim,lease_token}'=to_jsonb(prepared.lease_token)
+          AND i.authority#>'{origin_claim,agent_id}'=to_jsonb(t.agent_id)
+          AND prepared.inference_admission->'native_effect'='true'::jsonb
+          AND prepared.inference_admission->'native_submissions'->(t.id::text)=t.data#>'{native_chat_submission,operation}'
+          AND t.data#>>'{native_chat_submission,source_digest}'=encode(sha256(convert_to(input.text,'UTF8')),'hex')
+          AND t.data#>>'{native_chat_submission,label}'=t.label
+          AND t.data#>>'{native_chat_submission,route}' IS NOT DISTINCT FROM t.forced_route
+          AND t.forced_effort IS NOT DISTINCT FROM (CASE WHEN t.forced_route='PLAN' THEN 'high' END)
+      ))
 "#;
 
 /// Record the public cancellation while the current native attempt still owns
@@ -176,11 +292,39 @@ pub(super) async fn cancel(
     }
     let manage_all =
         authorize::lock_any(&mut transaction, user_id, role_id, &["AGENT_MANAGE_ALL"]).await?;
+
+    cancel_in(
+        &mut transaction,
+        work_id,
+        user_id,
+        manage_all,
+        expected_revision,
+        message,
+        false,
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
+/// The caller has either verified the HTTP role or the delegated Work scope.
+/// Keep cancellation, approval invalidation and any tool receipt atomic.
+pub(super) async fn cancel_in(
+    transaction: &mut Transaction<'_, Postgres>,
+    work_id: Uuid,
+    user_id: i32,
+    manage_all: bool,
+    expected_revision: i32,
+    message: &str,
+    delegated: bool,
+) -> Result<(), LaunchError> {
     let query = format!(
         "SELECT t.revision, (
             NOT t.cancel_requested AND t.lease_owner IS NOT DISTINCT FROM $4
             AND (
-              (t.status IN ('CREATE','EXEC') AND EXISTS (
+              ($5 AND t.status='CREATE' AND t.attempt_count=0 AND t.lease_token IS NULL
+               AND t.parent_id IS NULL AND t.goal_id IS NULL AND t.messenger_connection_id IS NULL)
+              OR (t.status IN ('CREATE','EXEC') AND EXISTS (
                  SELECT FROM public.work_attempts p WHERE p.work_id=t.id AND p.worker_id=$4
                    AND p.lease_token=t.lease_token AND p.status='CLAIMED' AND p.finished_at IS NULL
                    AND (t.status='EXEC' OR
@@ -192,15 +336,31 @@ pub(super) async fn cancel(
                    AND (p.lease_token=t.lease_token AND p.status='CLAIMED' AND p.finished_at IS NULL
                         OR p.status='SUCCESS' AND p.finished_at IS NOT NULL AND t.plan IS NOT NULL)
               ))
-              OR (t.status='DISPATCH' AND t.lease_token IS NULL AND t.attempt_count=1 AND EXISTS (
+              OR (t.status='PLAN' AND t.lease_token IS NULL AND t.paused AND t.plan IS NULL
+                  AND EXISTS (
+                 SELECT FROM public.work_attempts p JOIN public.messenger_interactions i
+                   ON i.metadata->'native_dispatch_attempt'=to_jsonb(p.id)
+                 WHERE p.work_id=t.id AND p.worker_id=$4 AND p.attempt_number=t.attempt_count
+                   AND (p.phase='CREATE' OR p.phase='PLAN' AND p.data->'native_planner_question'=to_jsonb(i.id)) AND p.status='SUCCESS' AND p.finished_at IS NOT NULL
+                   AND i.metadata->'work_id'=to_jsonb(t.id) AND t.data->'native_clarification'=to_jsonb(i.id)
+                   AND i.kind='planner_clarification' AND i.status='PENDING'
+              ))
+              OR (t.status='DISPATCH' AND t.lease_token IS NULL
+                  AND to_jsonb(t.attempt_count)=COALESCE(t.data->'native_dispatch_number','1'::jsonb) AND EXISTS (
                  SELECT FROM public.work_attempts p WHERE p.work_id=t.id AND p.worker_id=$4
                    AND p.id::text=t.data->>'native_dispatch_wait' AND p.phase='CREATE'
                    AND p.status='SUCCESS' AND p.finished_at IS NOT NULL
               ))
               OR (t.status='DISPATCH' AND t.lease_token IS NULL AND EXISTS (
                  SELECT FROM public.work_attempts p WHERE p.work_id=t.id AND p.worker_id=$4
-                   AND p.attempt_number=t.attempt_count AND p.status='ERROR' AND p.finished_at IS NOT NULL
-                   AND t.data#>'{{native_retry,previous_attempt}}'=to_jsonb(p.id)
+                   AND p.attempt_number=t.attempt_count AND p.finished_at IS NOT NULL
+                   AND ((p.status='SUCCESS' AND p.data ? 'native_input' AND t.data#>'{{input_request,key}}'=p.data->'native_input'
+                        AND (t.data->'native_process_activity'='true' OR (t.goal_id IS NOT NULL AND t.data ? 'native_goal_admission'
+                          AND p.data#>>'{{native_tools,effects,-1,tool_name}}'='goal_ask_referrer')))
+                      OR ((p.status='ERROR' OR (p.status='CANCELLED' AND p.data ? 'native_pause_by')
+                     OR (p.status='WAITING_APPROVAL' AND p.data ? 'native_wait'
+                       AND (NOT t.paused OR t.data->'authorization_requests'=jsonb_build_array(p.data#>'{{native_wait,request_id}}'))))
+                   AND t.data#>'{{native_retry,previous_attempt}}'=to_jsonb(p.id)))
               ))
             )), CASE WHEN t.status='CREATE' THEN ({QUEUED_CHAT_LINK}) END
          FROM public.work t JOIN public.agents a ON a.id=t.agent_id AND a.deleted_at IS NULL
@@ -212,21 +372,32 @@ pub(super) async fn cancel(
         .bind(user_id)
         .bind(manage_all)
         .bind(WORKER)
-        .fetch_optional(&mut *transaction)
+        .bind(delegated)
+        .fetch_optional(&mut **transaction)
         .await?
         .ok_or(LaunchError::NotFound)?;
     if revision != expected_revision || !(active || queued_link.is_some()) {
         return Err(LaunchError::Conflict);
     }
+    cancel_question(transaction, work_id, message).await?;
+    crate::app::mcp::native::invalidate_work(transaction, work_id).await?;
     sqlx::query(
         "UPDATE public.work
          SET status='ERROR', paused=false, cancel_requested=(lease_token IS NOT NULL), next_attempt_at=NULL,
              last_error=$2, feedback=$2, updated_at=clock_timestamp(), updated_by=$3,
-             revision=revision+1,data=(data-'native_dispatch_wait'-'native_retry'-'pause_reasons') ||
+             execution_result=CASE WHEN data ? 'native_retry' AND data ? 'authorization_requests' THEN NULL ELSE execution_result END,
+             revision=revision+1,data=(data-ARRAY['native_dispatch_wait','native_retry','pause_reasons','authorization_requests',
+                 'native_clarification','organization_clarification','clarification_deadline',
+                 'clarification_interaction_id','clarification_questions']) ||
                CASE WHEN status='DISPATCH' AND lease_token IS NULL AND goal_id IS NOT NULL
                           AND data ? 'native_goal_admission' AND data ? 'native_dispatch_wait'
                     THEN jsonb_build_object('native_goal_terminal_after_dispatch',jsonb_build_object(
                          'attempt_id',data->'native_dispatch_wait','status','cancelled','finished_at',clock_timestamp()))
+                    WHEN status='DISPATCH' AND lease_token IS NULL AND goal_id IS NOT NULL
+                          AND data ? 'native_goal_admission' AND data#>>'{input_request,status}'='pending'
+                    THEN jsonb_build_object('native_goal_terminal_after_dispatch',jsonb_build_object(
+                         'attempt_id',(SELECT p.id FROM public.work_attempts p WHERE p.work_id=$1 AND p.data->'native_input'=work.data#>'{input_request,key}' AND p.attempt_number=work.attempt_count),
+                         'status','cancelled','finished_at',clock_timestamp()))
                     ELSE '{}'::jsonb END,
              lease_owner=CASE WHEN data ? 'native_retry' THEN NULL ELSE lease_owner END
          WHERE id=$1",
@@ -234,18 +405,19 @@ pub(super) async fn cancel(
     .bind(work_id)
     .bind(message)
     .bind(user_id)
-    .execute(&mut *transaction)
+    .execute(&mut **transaction)
     .await?;
     // A deferred dispatcher already has an immutable successful attempt. A
     // cancellation suppresses its exact Chat notification without editing it.
-    sqlx::query("UPDATE public.conversation_work_links l SET notification_state='SKIPPED',notification_work_attempt_count=1
-        FROM public.work_attempts a WHERE a.work_id=$1 AND a.attempt_number=1 AND a.phase='CREATE'
+    sqlx::query("UPDATE public.conversation_work_links l SET notification_state='SKIPPED',notification_work_attempt_count=a.attempt_number
+        FROM public.work_attempts a WHERE a.work_id=$1 AND a.phase='CREATE'
           AND a.status='SUCCESS' AND a.worker_id=$2 AND l.work_id=$1
           AND a.data->'native_chat_work_link'=to_jsonb(l.id) AND l.notification_state='IDLE'
           AND l.notification_message_id IS NULL AND l.notification_lease_token IS NULL
           AND l.notification_lease_expires_at IS NULL AND l.notification_work_attempt_count=0
-          AND EXISTS (SELECT FROM public.work w WHERE w.id=$1 AND w.attempt_count=1 AND w.lease_token IS NULL)")
-        .bind(work_id).bind(WORKER).execute(&mut *transaction).await?;
+          AND EXISTS (SELECT FROM public.work w WHERE w.id=$1 AND w.attempt_count=a.attempt_number
+           AND to_jsonb(w.attempt_count)=COALESCE(w.data->'native_dispatch_number','1'::jsonb) AND w.lease_token IS NULL)")
+        .bind(work_id).bind(WORKER).execute(&mut **transaction).await?;
     if let Some(link) = queued_link {
         let changed = sqlx::query(
             "UPDATE public.conversation_work_links SET notification_state='SKIPPED'
@@ -255,13 +427,13 @@ pub(super) async fn cancel(
         )
         .bind(link)
         .bind(work_id)
-        .execute(&mut *transaction)
+        .execute(&mut **transaction)
         .await?;
         if changed.rows_affected() != 1 {
             return Err(LaunchError::Conflict);
         }
     }
-    transaction.commit().await?;
+
     Ok(())
 }
 
@@ -319,7 +491,9 @@ pub(super) async fn force_terminate(
             r#"UPDATE public.work_attempts SET status='CANCELLED',finished_at=clock_timestamp(),
                    retryable=false,error=$3,
                    data=CASE WHEN data IS NULL OR jsonb_typeof(data)='object'
-                             THEN COALESCE(data,'{}') || '{"force_terminated":true}'::jsonb
+                             THEN (CASE WHEN data ? 'native_runtime_grant' AND data ? 'agent_checkpoint'
+                                   THEN jsonb_set(data,'{agent_checkpoint,status}','"cancelled"'::jsonb) #- '{agent_checkpoint,data,run_context}'
+                                   ELSE COALESCE(data,'{}') END) || '{"force_terminated":true}'::jsonb
                              ELSE data END
                WHERE work_id=$1 AND lease_token=$2 AND finished_at IS NULL"#,
         )
@@ -328,7 +502,17 @@ pub(super) async fn force_terminate(
         .bind(reason)
         .execute(&mut **tx)
         .await?;
+    } else {
+        // A parked attempt has surrendered its lease. Erase the sealed
+        // credential without rewriting the attempt's historical outcome.
+        sqlx::query(r#"UPDATE public.work_attempts SET data=
+            jsonb_set(data,'{agent_checkpoint,status}','"cancelled"'::jsonb) #- '{agent_checkpoint,data,run_context}'
+            WHERE work_id=$1 AND status='WAITING_APPROVAL' AND data ? 'native_runtime_grant'
+            AND data#>'{agent_checkpoint,data,run_context}' IS NOT NULL"#)
+            .bind(work_id).execute(&mut **tx).await?;
     }
+    cancel_question(tx, work_id, reason).await?;
+    crate::app::mcp::native::invalidate_work(tx, work_id).await?;
     let changed = sqlx::query(
         "UPDATE public.work
          SET status=CASE WHEN status IN ('SUCCESS','ERROR') THEN status ELSE 'ERROR' END,
@@ -336,7 +520,8 @@ pub(super) async fn force_terminate(
              feedback=CASE WHEN status IN ('SUCCESS','ERROR') THEN feedback ELSE $2 END,
              lease_owner=CASE WHEN $3 THEN lease_owner END,
              lease_token=NULL,lease_expires_at=NULL,cancel_requested=false,next_attempt_at=NULL,
-             paused=false,data=CASE WHEN jsonb_typeof(data)='object' THEN data-'pause_reasons'-'native_retry' ELSE data END,
+             execution_result=CASE WHEN status='DISPATCH' AND data ? 'authorization_requests' AND (data ? 'native_retry' OR execution_result->>'disposition'='waiting_for_authorization') THEN NULL ELSE execution_result END,
+             paused=false,data=CASE WHEN jsonb_typeof(data)='object' THEN data-ARRAY['pause_reasons','native_retry','authorization_requests','native_clarification','organization_clarification','clarification_deadline','clarification_interaction_id','clarification_questions'] ELSE data END,
              updated_by=$4,updated_at=clock_timestamp(),revision=revision+1
          WHERE id=$1 AND (status NOT IN ('SUCCESS','ERROR') OR lease_token IS NOT NULL
                OR lease_expires_at IS NOT NULL OR (lease_owner IS NOT NULL AND NOT $3)
@@ -364,4 +549,38 @@ pub(super) async fn force_terminate(
         .await?;
     }
     Ok(changed)
+}
+
+async fn cancel_question(
+    tx: &mut Transaction<'_, Postgres>,
+    work: Uuid,
+    message:&str,
+) -> Result<(), sqlx::Error> {
+ if let Some(id)=sqlx::query_scalar::<_,String>("SELECT data#>>'{input_request,key}' FROM public.work WHERE id=$1
+    AND (data->'native_process_activity'='true' OR (goal_id IS NOT NULL AND data ? 'native_goal_admission'))
+    AND data#>>'{input_request,status}'='pending'")
+ .bind(work).fetch_optional(&mut **tx).await?.and_then(|id|Uuid::parse_str(&id).ok()){
+ crate::app::messenger::process_choices::close(tx,id).await?;
+ if let Some(child)=sqlx::query_scalar::<_,Uuid>("UPDATE public.work c SET status='ERROR',paused=false,
+     last_error=$3,feedback=$3,updated_at=clock_timestamp(),revision=c.revision+1,data=c.data-'pause_reasons'
+     FROM public.work w WHERE w.id=$1 AND c.parent_id=w.id AND c.source_work_id=w.id
+       AND c.goal_id=w.goal_id AND c.agent_id=w.agent_id AND c.status='DISPATCH' AND c.paused AND c.lease_token IS NULL
+       AND c.data#>'{awaiting_reply,interaction_id}'=to_jsonb($2::uuid) AND w.data#>'{input_request,await_work_id}'=to_jsonb(c.id)
+       RETURNING c.id").bind(work).bind(id).bind(message).fetch_optional(&mut **tx).await? {
+     crate::core::websocket::notify(tx,"task.update",None,serde_json::json!({"id":child})).await?;
+ }
+ }
+
+    sqlx::query("WITH closed AS (
+        UPDATE public.messenger_interactions i SET status='CANCELLED',resolved_at=clock_timestamp()
+        FROM public.work w WHERE w.id=$1 AND w.status='PLAN' AND w.paused
+          AND i.kind='planner_clarification' AND i.status='PENDING'
+          AND i.metadata->'work_id'=to_jsonb(w.id) AND w.data->'native_clarification'=to_jsonb(i.id)
+        RETURNING w.attempt_count)
+        UPDATE public.conversation_work_links l SET notification_state='SKIPPED',
+             notification_work_attempt_count=closed.attempt_count
+        FROM closed WHERE l.work_id=$1 AND l.notification_state='IDLE' AND l.notification_work_attempt_count=0
+          AND l.notification_message_id IS NULL AND l.notification_lease_token IS NULL")
+        .bind(work).execute(&mut **tx).await?;
+    Ok(())
 }

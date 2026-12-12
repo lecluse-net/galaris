@@ -245,6 +245,11 @@ async fn postgres_agent_archive_http_releases_code_and_revokes_derived_access_at
     assert!(projection(failed).await? && assignment(failed, failed_skill).await?);
 
     expect(delete(agent, &editor), StatusCode::NO_CONTENT).await;
+    let jobs: i64 = sqlx::query_scalar("SELECT count(*) FROM memory_automation_jobs
+        WHERE kind='source_projection' AND payload->>'source_kind'='agent'
+          AND payload->>'source_id'=$1 AND payload->>'action'='delete'")
+        .bind(agent.to_string()).fetch_one(&pool).await?;
+    assert_eq!(jobs, 1);
     let (released, archived, by, authorization_version) = stored(agent).await?;
     assert!(released.starts_with(&historical_code.chars().take(39).collect::<String>()));
     assert_ne!(released, historical_code);

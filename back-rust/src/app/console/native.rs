@@ -47,13 +47,23 @@ pub(super) async fn active(
     ssh: &ConsoleCredentials,
     key: Option<&Encryption>,
 ) -> Result<Option<Installation>, ApiError> {
+    let mut db = pool.acquire().await?;
+    active_in(&mut db, id, ssh, key).await
+}
+
+pub(super) async fn active_in(
+    db: &mut sqlx::PgConnection,
+    id: i32,
+    ssh: &ConsoleCredentials,
+    key: Option<&Encryption>,
+) -> Result<Option<Installation>, ApiError> {
     let result = sqlx::query_as::<_, StoredKey>(
         "SELECT id, connection_scope, encrypted_signing_key FROM public.console_exec_credentials
          WHERE connection_id=$1 AND phase='active' AND connection_scope=$2",
     )
     .bind(id)
     .bind(scope(id, ssh))
-    .fetch_optional(pool)
+    .fetch_optional(db)
     .await?;
     result
         .map(|row| {
@@ -151,7 +161,7 @@ impl Installation {
 
     /// Execute only an internally chosen release-protocol operation, after
     /// verifying the SSH account and the exact installation path.
-    pub fn command(
+    pub(super) fn authenticated_channel(
         &self,
         session: &Session,
         sftp: &Sftp,
@@ -160,7 +170,7 @@ impl Installation {
         path: &Path,
         arguments: &[&str],
         stdin: &[u8],
-    ) -> Result<Value, ReadError> {
+    ) -> Result<ssh2::Channel, ReadError> {
         if !path.starts_with(
             self.directory(home)
                 .join("releases")
@@ -193,8 +203,15 @@ impl Installation {
         let mut channel = session
             .channel_session()
             .map_err(|error| sftp::transport_error(&error))?;
+        // The proxy carries raw HTTP and WebSocket frames. Diagnostic bytes
+        // must never become part of a browser response.
+        let stderr = if matches!(arguments, ["editor", "proxy", _]) {
+            ExtendedData::Ignore
+        } else {
+            ExtendedData::Merge
+        };
         channel
-            .handle_extended_data(ExtendedData::Merge)
+            .handle_extended_data(stderr)
             .map_err(|error| sftp::transport_error(&error))?;
         channel
             .exec(&format!("'{quoted}' authorize"))
@@ -214,6 +231,30 @@ impl Installation {
         channel
             .write_all(token.as_bytes())
             .map_err(|_| ReadError::Transport)?;
+        Ok(channel)
+    }
+
+    pub fn command(
+        &self,
+        session: &Session,
+        sftp: &Sftp,
+        home: &Path,
+        deadline: Instant,
+        path: &Path,
+        arguments: &[&str],
+        stdin: &[u8],
+    ) -> Result<Value, ReadError> {
+        let channel = self.authenticated_channel(
+            session, sftp, home, deadline, path, arguments, stdin,
+        )?;
+        let (exit, payload) = Self::receipt(channel)?;
+        if exit != 0 {
+            return Err(ReadError::Transport);
+        }
+        serde_json::from_slice(&payload).map_err(|_| ReadError::InvalidText)
+    }
+
+    pub(super) fn receipt(mut channel: ssh2::Channel) -> Result<(i32, Vec<u8>), ReadError> {
         channel
             .send_eof()
             .map_err(|error| sftp::transport_error(&error))?;
@@ -228,14 +269,10 @@ impl Installation {
         channel
             .wait_close()
             .map_err(|error| sftp::transport_error(&error))?;
-        if channel
+        let exit = channel
             .exit_status()
-            .map_err(|error| sftp::transport_error(&error))?
-            != 0
-        {
-            return Err(ReadError::Transport);
-        }
-        serde_json::from_slice(&payload).map_err(|_| ReadError::InvalidText)
+            .map_err(|error| sftp::transport_error(&error))?;
+        Ok((exit, payload))
     }
 }
 

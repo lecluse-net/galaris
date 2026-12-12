@@ -144,6 +144,18 @@ pub(super) async fn list(
     agent: Option<i32>,
     id: Option<i32>,
 ) -> Result<Vec<Feed>, sqlx::Error> {
+    scoped(db, user, global, connection, agent, id, None).await
+}
+
+pub(super) async fn scoped(
+    db: &mut PgConnection,
+    user: i32,
+    global: bool,
+    connection: Option<i32>,
+    agent: Option<i32>,
+    id: Option<i32>,
+    delegated: Option<&[i32]>,
+) -> Result<Vec<Feed>, sqlx::Error> {
     sqlx::query_as(
         "SELECT f.id, f.connection_id, c.agent_id, f.label, s.code AS service_code,
                 s.label AS service_label, f.owner_label, f.source_kind, f.timezone,
@@ -159,9 +171,10 @@ pub(super) async fn list(
            AND ($3::integer IS NULL OR c.id=$3)
            AND ($4::integer IS NULL OR a.id=$4)
            AND ($5::integer IS NULL OR f.id=$5)
+           AND ($6::integer[] IS NULL OR (c.active AND c.id=ANY($6)))
          ORDER BY f.label, f.id",
     )
-    .bind(user).bind(global).bind(connection).bind(agent).bind(id)
+    .bind(user).bind(global).bind(connection).bind(agent).bind(id).bind(delegated)
     .fetch_all(db).await
 }
 

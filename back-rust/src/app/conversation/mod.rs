@@ -1,6 +1,8 @@
 use crate::modules::Module;
 
 pub(crate) mod activity;
+mod inspection;
+pub(crate) use inspection::inspect_round;
 pub(crate) mod approval_wait;
 pub(crate) mod deep_control;
 pub(crate) mod deep_text_admission;
@@ -11,8 +13,13 @@ pub(crate) mod external_text_admission;
 pub(crate) mod image_input;
 pub(crate) mod inference;
 mod models;
+mod monitoring;
+mod rounds;
+pub(crate) use rounds::delete_round_in;
+pub(crate) use monitoring::routes;
 mod privileges;
 pub(crate) mod round_control;
+pub(crate) mod routing;
 pub(crate) mod work_command;
 pub(crate) mod work_notifications;
 pub(crate) mod text_admission;

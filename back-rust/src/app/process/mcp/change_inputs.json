@@ -1,0 +1,656 @@
+{
+  "process_admin_create": {
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "type": "integer"
+      },
+      "workflow_id": {
+        "type": "string"
+      },
+      "label": {
+        "type": "string"
+      },
+      "description": {
+        "default": "",
+        "type": "string"
+      },
+      "service_code": {
+        "default": "n8n",
+        "type": "string"
+      }
+    },
+    "required": [
+      "agent_id",
+      "workflow_id",
+      "label"
+    ],
+    "type": "object"
+  },
+  "process_admin_delete": {
+    "additionalProperties": false,
+    "properties": {
+      "process_id": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "process_id"
+    ],
+    "type": "object"
+  },
+  "process_admin_update": {
+    "additionalProperties": false,
+    "properties": {
+      "process_id": {
+        "type": "integer"
+      },
+      "agent_id": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "workflow_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "label": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "description": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "service_code": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "clear_description": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "process_id"
+    ],
+    "type": "object"
+  },
+  "process_share": {
+    "additionalProperties": false,
+    "properties": {
+      "process_code": {
+        "type": "string"
+      },
+      "target_agent_id": {
+        "type": "integer"
+      },
+      "access": {
+        "enum": [
+          "read",
+          "edit",
+          "none"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "process_code",
+      "target_agent_id",
+      "access"
+    ],
+    "type": "object"
+  },
+  "process_create": {
+    "additionalProperties": false,
+    "properties": {
+      "title": {
+        "type": "string"
+      },
+      "graph": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "xml": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "code": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "process_ref": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "title"
+    ],
+    "type": "object"
+  },
+  "process_update": {
+    "additionalProperties": false,
+    "properties": {
+      "process_code": {
+        "type": "string"
+      },
+      "expected_revision": {
+        "type": "integer"
+      },
+      "graph": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "xml": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "title": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "process_ref": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "process_code",
+      "expected_revision"
+    ],
+    "type": "object"
+  },
+  "process_restore": {
+    "additionalProperties": false,
+    "properties": {
+      "process_code": {
+        "type": "string"
+      },
+      "revision": {
+        "type": "integer"
+      },
+      "expected_revision": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "process_code",
+      "revision",
+      "expected_revision"
+    ],
+    "type": "object"
+  },
+  "process_archive": {
+    "additionalProperties": false,
+    "properties": {
+      "process_code": {
+        "type": "string"
+      },
+      "archived": {
+        "default": true,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "process_code"
+    ],
+    "type": "object"
+  },
+  "process_admin_cancel_run": {
+    "additionalProperties": false,
+    "properties": {
+      "run_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "run_id"
+    ],
+    "type": "object"
+  },
+  "process_run_cancel": {
+    "additionalProperties": false,
+    "properties": {
+      "run_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "run_id"
+    ],
+    "type": "object"
+  },
+  "process_run_control": {
+    "additionalProperties": false,
+    "properties": {
+      "run_id": {
+        "type": "string"
+      },
+      "action": {
+        "enum": [
+          "pause",
+          "resume",
+          "step",
+          "breakpoints"
+        ],
+        "type": "string"
+      },
+      "nodes": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "command_key": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "expected_revision": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "run_id",
+      "action"
+    ],
+    "type": "object"
+  },
+  "process_admin_start": {
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "type": "integer"
+      },
+      "workflow_id": {
+        "type": "string"
+      },
+      "input": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "files": {
+        "anyOf": [
+          {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "wait_for_completion": {
+        "default": false,
+        "type": "boolean"
+      },
+      "idempotency_key": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "start_event_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "actor_assignments": {
+        "anyOf": [
+          {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "agent_id",
+      "workflow_id"
+    ],
+    "type": "object"
+  },
+  "process_start": {
+    "additionalProperties": false,
+    "properties": {
+      "workflow_id": {
+        "type": "string"
+      },
+      "input": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "files": {
+        "anyOf": [
+          {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "wait_for_completion": {
+        "default": false,
+        "type": "boolean"
+      },
+      "idempotency_key": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "typed_values": {
+        "default": false,
+        "type": "boolean"
+      },
+      "start_event_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "actor_assignments": {
+        "anyOf": [
+          {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "workflow_id"
+    ],
+    "type": "object"
+  },
+  "process_admin_analyze_run": {
+    "additionalProperties": false,
+    "properties": {
+      "run_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "run_id"
+    ],
+    "type": "object"
+  },
+  "process_admin_refresh_run": {
+    "additionalProperties": false,
+    "properties": {
+      "run_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "run_id"
+    ],
+    "type": "object"
+  },
+  "process_analyze_run": {
+    "additionalProperties": false,
+    "properties": {
+      "run_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "run_id"
+    ],
+    "type": "object"
+  },
+  "process_admin_retry_run": {
+    "additionalProperties": false,
+    "properties": {
+      "run_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "run_id"
+    ],
+    "type": "object"
+  },
+  "process_run_retry": {
+    "additionalProperties": false,
+    "properties": {
+      "run_id": {
+        "type": "string"
+      },
+      "idempotency_key": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "run_id",
+      "idempotency_key"
+    ],
+    "type": "object"
+  },
+  "process_admin_delete_run": {
+    "additionalProperties": false,
+    "properties": {
+      "run_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "run_id"
+    ],
+    "type": "object"
+  },
+  "process_admin_sync": {
+    "additionalProperties": false,
+    "properties": {
+      "service_code": {
+        "default": "n8n",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
+  "process_run_signal": {
+    "additionalProperties": false,
+    "properties": {
+      "run_id": {
+        "type": "string"
+      },
+      "event_id": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "name": {
+        "type": "string"
+      },
+      "correlation": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "run_id",
+      "event_id",
+      "name",
+      "correlation"
+    ],
+    "type": "object"
+  }
+}

@@ -191,6 +191,7 @@ class ConversationTurn:
     # Server-rendered annotations for the newest input, kept separate from the full source.
     display_context: str = ""
     editor_tool_surface: EditorToolSurface | None = None
+    project_task_id: int | None = None
     desktop_screen_session: UUID | None = None
     driver_code: str = "internal"
     admit_inference: Callable[[ResolvedModel], Awaitable[ScopedInferenceAdmission]] | None = None

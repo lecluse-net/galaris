@@ -357,11 +357,17 @@ async def test_executable_archive_publishes_both_entry_points_and_keeps_document
     import httpx
     from app.document import formats
     from app.llm import provider_catalog
-    from app.plugin import runtime
+    from app.plugin import host, runtime
     import plugin_composition
     from plugins.sample.package import build
 
     monkeypatch.setattr(runtime, "_active", {})
+    monkeypatch.setattr(runtime, "_snapshot", None)
+    monkeypatch.setattr(runtime, "_publish_to_rust", False)
+    monkeypatch.setattr(settings, "PLUGIN_CATALOG_DIRECTORY", diagnostic_directory / "catalog")
+    runtime.publish_active_snapshot()
+    snapshot = settings.PLUGIN_CATALOG_DIRECTORY / ".python-active.json"
+    assert json.loads(snapshot.read_bytes()) == []
     monkeypatch.setattr(plugin_composition, "_loaded", {})
     monkeypatch.setattr(provider_catalog, "_plugin_providers", {})
     monkeypatch.setattr(formats, "_plugin_registry", formats.DocumentFormatRegistry())
@@ -438,6 +444,7 @@ def plugin_provider(_context):
     assert (await client.get(asset)).status_code == 404
     online = True
     assert (await _change(client, admin, report, "activate")).status_code == 200
+    assert json.loads(snapshot.read_bytes()) == [report["digest"]]
     profile = provider_catalog.get_provider_profile("example.binary.ai")
     assert profile is not None and profile.provider_type == "openai_compatible"
     response = await client.get(asset)
@@ -505,6 +512,7 @@ def plugin_provider(_context):
     assert detail.status_code == 200, detail.text
     [selected] = [release for release in detail.json()["releases"] if release["selected"]]
     assert selected["manifest"]["version"] == "1.0.0" and not selected["active"]
+    assert json.loads(snapshot.read_bytes()) == []
     reports = [json.loads(path.read_text()) for path in diagnostic_directory.glob("update-*.json")]
     [startup] = [report for report in reports if report["details"]["command"] == "plugin:startup"]
     assert startup["details"]["stage"] == "probe_dependencies"
@@ -529,7 +537,18 @@ def plugin_provider(_context):
     assert provider_catalog.get_provider_profile("example.binary.ai") is None
     assert (await _change(client, admin, forced, "activate")).json()["active"]
 
-    assert (await _change(client, admin, forced, "deactivate")).status_code == 200
+    # On a failed replacement Rust must stop trusting even a valid old digest.
+    import fcntl
+    def unavailable(_name, _data):
+        raise OSError("Synthetic publication failure")
+
+    with snapshot.open("rb") as stale:
+        with pytest.raises(BlockingIOError):
+            fcntl.flock(stale, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        with monkeypatch.context() as override:
+            override.setattr(host, "publish_locked", unavailable)
+            assert (await _change(client, admin, forced, "deactivate")).status_code == 200
+        fcntl.flock(stale, fcntl.LOCK_SH | fcntl.LOCK_NB)
     assert (await _change(client, admin, forced, "remove")).status_code == 200
     assert provider_catalog.get_provider_profile("example.binary.ai") is None
     assert (await client.get(asset)).status_code == 404

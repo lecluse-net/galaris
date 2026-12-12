@@ -48,6 +48,7 @@ async fn fixture() -> (PgPool, Actor, i32) {
         session_family: None,
         auth_version: 0,
         api_token_label: None,
+        api_token_hash: None,
     };
     let title: i32 = sqlx::query_scalar(
         "INSERT INTO public.titles (label,gender) VALUES ('Test','N') RETURNING id",

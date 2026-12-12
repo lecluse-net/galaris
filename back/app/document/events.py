@@ -20,16 +20,44 @@ async def _room_authorized(user_id: int, document_id: str) -> bool:
     user = await get_user_record(user_id)
     if user is None:
         return False
-    return await _authorize(user, "read", {"id": document_id})
+    return await _authorize(user, "read", {"id": document_id}) is True
 
 
-async def _authorize(user: UserModel, action: str, data: Mapping[str, Any]) -> bool:
+async def _authorize(user: UserModel, action: str, data: Mapping[str, Any]) -> bool | websocket.AuthorizedEvent:
     if action == "classification":
         return data.get("user_id") == user.id
     if action == "invalidate" and not data:
         return True
     scope=await management_scope_for(user, get_db())
-    return await get_db().scalar(select(Document.id).where(Document.id == UUID(str(data["id"])), or_(readable_item_for_agents_clause(scope.agent_ids), human_document_clause(user.id)))) is not None
+    permitted = or_(readable_item_for_agents_clause(scope.agent_ids), human_document_clause(user.id))
+    identity = UUID(str(data["id"]))
+    if action in {"create", "update"} and data.get("refresh_metadata") is True:
+        row = (await get_db().execute(select(
+            Document.owner_agent_id, Document.owner_user_id, Document.revision, Document.lock_version,
+            Document.media_type, Document.deletion_protected, Document.content_profile_version,
+            Document.document_format,
+        ).where(Document.id == identity, permitted))).one_or_none()
+        if row is None:
+            return False
+        # A burst of metadata-only edits can advance the lock between
+        # commit and delivery. Keep the event's version within this revision,
+        # without trusting identity, ownership or content from the notice.
+        lock = row[3]
+        event_lock = data.get("event_lock")
+        if data.get("event_revision") == row[2] and isinstance(event_lock, int) and row[2] <= event_lock <= lock:
+            lock = event_lock
+        payload: dict[str, Any] = {
+            "id": str(identity), "node_kind": "document", "owner_agent_id": row[0],
+            "owner_user_id": row[1], "revision": row[2], "lock_version": lock,
+        }
+        if data.get("data_only") is True:
+            if row[7] != "data":
+                return False
+        else:
+            payload.update(media_type=row[4], content_profile="rich-text" if row[5] else "document",
+                           content_profile_version=row[6])
+        return websocket.AuthorizedEvent(payload)
+    return await get_db().scalar(select(Document.id).where(Document.id == identity, permitted)) is not None
 
 
 def register_events() -> None:

@@ -55,23 +55,18 @@ pub(super) fn routes() -> Router<AppState> {
 
 async fn create(
     State(state): State<AppState>,
-    actor: Actor,
+    actor: Result<Actor, ApiError>,
     Extension(surface): Extension<ChatSurface>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    let (parts, body) = request.into_parts();
-    require_llm_api(&state, &actor, &parts.headers).await?;
-    let bytes = to_bytes(body, MAX_BODY_BYTES).await.map_err(|_| {
-        ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Compact request is too large",
-        )
-    })?;
-    let mut body: Map<String, Value> =
-        serde_json::from_slice(&bytes).map_err(|_| invalid("Expected a JSON Compact request"))?;
-    if has_runtime_claim(&parts.headers, &body) {
-        return Err(runtime_required(&parts.headers));
-    }
+    let (headers, raw, principal) = authenticated_request(&state, actor, surface, request).await?;
+    let Value::Object(mut body) = raw else {
+        return Err(invalid("Expected a JSON Compact request"));
+    };
+    let (authority, _) = principal.authority();
+    let requester = authority
+        .requester_user_id
+        .ok_or_else(|| runtime_required(&headers))?;
     if !matches!(
         body.remove("stream"),
         None | Some(Value::Bool(false) | Value::Null)
@@ -83,7 +78,7 @@ async fn create(
     }
     let named = optional_text(body.remove("galaris_model_code"))?;
     let model = optional_text(body.remove("model"))?;
-    let named = header_text(&parts.headers, "x-galaris-model-code")?.or(named.as_deref());
+    let named = header_text(&headers, "x-galaris-model-code")?.or(named.as_deref());
     let (history, prompt, instructions) = compaction_input(&body)?;
     let (selection, selector) =
         select_gateway_model(&state, surface, named, model.as_deref()).await?;
@@ -91,7 +86,7 @@ async fn create(
         &state.pool,
         state.encryption.as_deref(),
         selection.id,
-        actor.user.id,
+        requester,
         false,
     )
     .await
@@ -124,12 +119,6 @@ async fn create(
         "schema_version":PROTOCOL_REQUEST, "protocol":"compact", "compact_body":body,
         "requested_model":selector, "request_limit":1, "allow_profile_fallback":false, "stream":false,
     });
-    let authority = InferenceAuthority {
-        requester_user_id: Some(actor.user.id),
-        api_token_label: actor.api_token_label,
-        authenticated_direct: true,
-        ..Default::default()
-    };
     stream::respond_native_responses(state, id, stored, authority, false).await
 }
 
@@ -139,6 +128,31 @@ fn optional_text(value: Option<Value>) -> Result<Option<String>, ApiError> {
         Some(Value::String(value)) => Ok(Some(value)),
         _ => Err(invalid("Expected a text model selector")),
     }
+}
+
+pub(super) fn reasoning_item(item: &Value) -> bool {
+    item["type"] == "reasoning"
+        && item.as_object().is_some_and(|fields| {
+            fields.keys().all(|key| {
+                matches!(
+                    key.as_str(),
+                    "type" | "id" | "summary" | "status" | "encrypted_content"
+                )
+            })
+        })
+        && (item["status"].is_null() || item["status"] == "completed")
+        && (item["id"].is_null()
+            || item["id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && id.len() <= 300))
+        && (item["encrypted_content"].is_null() || item["encrypted_content"].is_string())
+        && item["summary"].as_array().is_some_and(|summary| {
+            summary.iter().all(|part| {
+                part["type"] == "summary_text"
+                    && part["text"].is_string()
+                    && part.as_object().is_some_and(|fields| fields.len() == 2)
+            })
+        })
 }
 
 fn compaction_input(
@@ -167,9 +181,28 @@ fn compaction_input(
             return Ok((history, text.clone(), instructions.into()));
         }
         Some(Value::Array(items)) if !items.is_empty() => {
-            for item in items {
-                if valid_compaction_item(item) {
+            let mut cursor = 0;
+            while cursor < items.len() {
+                let item = &items[cursor];
+                cursor += 1;
+                if valid_compaction_item(item) || reasoning_item(item) {
                     // Ciphertext remains uninterpreted and does not become prompt text.
+                    continue;
+                }
+                if item["type"] == "function_call" {
+                    // Validate call/result pairs as client history. The
+                    // original entries pass unchanged to the compact wire.
+                    let start = cursor - 1;
+                    while cursor < items.len()
+                        && matches!(
+                            items[cursor]["type"].as_str(),
+                            Some("function_call" | "function_call_output")
+                        )
+                    {
+                        cursor += 1;
+                    }
+                    client_tools::parse_responses(&json!({"input":&items[start..cursor]}))
+                        .map_err(admission_error)?;
                     continue;
                 }
                 let message = serde_json::from_value::<TextMessage>(item.clone())

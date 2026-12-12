@@ -13,14 +13,35 @@ use crate::core::{
     settings::Settings,
 };
 
-mod library_state;
-mod media_sources;
-mod filter_options;
 mod browse;
 mod calendar_browse;
 mod chat_media_sources;
+mod chronology;
 mod dream_chat_document_sources;
 mod dream_sources;
+mod filter_options;
+mod hybrid;
+mod library_state;
+mod media_sources;
+mod source_projections;
+
+pub(in crate::app::memory) async fn bind_chat_catalogue(
+    db: &mut PgConnection,
+    agent: i32,
+    node: Uuid,
+) -> Result<Uuid, Box<dyn std::error::Error>> {
+    sqlx::query(
+        "UPDATE public.params SET value='[\"internal\"]' WHERE name='MESSENGER_ENABLED_CHANNELS'",
+    )
+    .execute(&mut *db)
+    .await?;
+    let service = sqlx::query_scalar("SELECT id FROM public.services WHERE code='chat'")
+        .fetch_one(&mut *db)
+        .await?;
+    let file = chat_media_sources::seed_chat_file(db, service, agent).await?;
+    chat_media_sources::bind_catalogue(db, node, file.connection, &file.uri()).await?;
+    Ok(file.message)
+}
 
 #[test]
 fn exact_recall_does_not_intercept_federated_or_filtered_requests() {
@@ -184,14 +205,32 @@ async fn postgres_memory_recall_http_enforces_privileges_and_current_agent_scope
             .status(),
         StatusCode::NOT_FOUND,
     );
-    for query in ["observation".to_owned(), format!("memory://{other_note}")] {
+    let read = |body: Value| async {
+        send(body)
+            .bearer_auth(&bearer)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await
+    };
+    let ranked =
+        read(json!({"agent_id":agent,"query":"observation","node_kinds":["memory"]})).await?;
+    assert_eq!(ranked.as_array().unwrap().len(), 1);
+    assert_eq!(ranked[0]["id"], json!(note));
+    assert_eq!(ranked[0]["source_refs"], json!(["synthetic:observation"]));
+    assert!(ranked[0].get("score").is_none());
+    assert!(ranked[0].get("metadata").is_none());
+    assert_eq!(read(json!({"agent_id":agent,"query":format!("memory://{other_note}"),"node_kinds":["memory"]})).await?,json!([]));
+    assert_eq!(read(json!({"agent_id":agent,"query":"observation","keyword":"unrelated","exclude_source_managed":true})).await?,json!([]));
+    for fields in [
+        json!({"agent_id":agent,"target_at":"2026-03-24T11:30:00"}),
+        json!({"agent_id":agent,"limit":501}),
+        json!({"agent_id":agent,"hybrid":false}),
+    ] {
         assert_eq!(
-            send(json!({"agent_id":agent,"query":query,"node_kinds":["memory"]}))
-                .bearer_auth(&bearer)
-                .send()
-                .await?
-                .status(),
-            StatusCode::NOT_IMPLEMENTED,
+            send(fields).bearer_auth(&bearer).send().await?.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
         );
     }
 
@@ -210,13 +249,10 @@ async fn postgres_memory_recall_http_enforces_privileges_and_current_agent_scope
         .bind(note)
         .execute(&pool)
         .await?;
+    assert_eq!(read(payload.clone()).await?, json!([]));
     assert_eq!(
-        send(payload.clone())
-            .bearer_auth(&bearer)
-            .send()
-            .await?
-            .status(),
-        StatusCode::NOT_IMPLEMENTED,
+        read(json!({"agent_id":agent,"query":"observation","node_kinds":["memory"]})).await?,
+        json!([])
     );
     sqlx::query("DELETE FROM public.memory_sources WHERE item_id = $1")
         .bind(note)
@@ -243,14 +279,12 @@ async fn postgres_memory_recall_http_enforces_privileges_and_current_agent_scope
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    assert_eq!(
-        send(payload.clone())
-            .bearer_auth(&bearer)
-            .send()
-            .await?
-            .status(),
-        StatusCode::NOT_IMPLEMENTED,
-    );
+    let mut scoped = payload.clone();
+    scoped["strict_contact_scope"] = json!(true);
+    scoped["contact_item_id"] = json!(Uuid::new_v4());
+    assert_eq!(read(scoped.clone()).await?, json!([]));
+    scoped["contact_item_id"] = json!(contact);
+    assert_eq!(read(scoped).await?[0]["id"], json!(note));
     let mut tx = pool.begin().await?;
     sqlx::query("DELETE FROM public.memory_contact_items WHERE item_id = $1")
         .bind(note)
@@ -273,18 +307,24 @@ async fn postgres_memory_recall_http_enforces_privileges_and_current_agent_scope
         .await?;
     assert!(owned_reference(&mut frozen, agent, note).await?.is_none());
     frozen.rollback().await?;
+    sqlx::query("UPDATE public.memory_items SET title='Bilan 2025', temporal='{\"year\":2026,\"month\":3,\"day\":24}' WHERE id=$1")
+        .bind(note).execute(&pool).await?;
+    let mut at = json!({"agent_id":agent,"query":"observation","target_at":"2026-03-24T11:30Z",
+        "node_kinds":["memory"],"exclude_source_managed":true});
+    let dated = read(at.clone()).await?;
+    assert_eq!(dated[0]["id"], json!(note));
+    assert_eq!(dated[0]["chronology"]["covered_year"], 2025);
+    assert_eq!(dated[0]["chronology"]["event_date"], "2026-03-24");
+    at["query"] = json!("unrelated");
+    assert_eq!(read(at.clone()).await?, json!([]));
+    at["query"] = json!("observation");
+    at["target_at"] = json!("2026-03-25T11:30Z");
+    assert_eq!(read(at).await?, json!([]));
     sqlx::query("UPDATE public.memory_items SET valid_until = statement_timestamp() WHERE id = $1")
         .bind(note)
         .execute(&pool)
         .await?;
-    assert_eq!(
-        send(payload.clone())
-            .bearer_auth(&bearer)
-            .send()
-            .await?
-            .status(),
-        StatusCode::NOT_IMPLEMENTED,
-    );
+    assert_eq!(read(payload.clone()).await?, json!([]));
 
     sqlx::query(
         "UPDATE public.assignments SET deleted_at = now() WHERE user_id = $1 AND role_id = $2",

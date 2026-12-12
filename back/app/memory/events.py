@@ -12,9 +12,19 @@ from core.database import get_db
 from core.user import UserModel
 from .models import MemoryItem
 from .access import human_document_clause, readable_item_for_agents_clause
+from . import coexist_events
 
 
-async def _authorize(user: UserModel, _action: str, data: Mapping[str, Any]) -> bool:
+async def _authorize(
+    user: UserModel, _action: str, data: Mapping[str, Any],
+) -> bool | websocket.AuthorizedEvent:
+    if "projection_notice" in data:
+        notice = data["projection_notice"]
+        if not isinstance(notice, (coexist_events.Update, coexist_events.Delete, coexist_events.Invalidate)):
+            return False
+        if notice.name != f"memory.{_action}":
+            return False
+        return await coexist_events.authorize(user, notice)
     if _action == "classification":
         return data.get("user_id") == user.id
     if _action == "invalidate" and not data:

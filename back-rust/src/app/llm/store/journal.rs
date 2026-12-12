@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::app::{agent::contracts::Usage, realtime::notify_llm_call};
+use crate::app::{harness::contracts::Usage, realtime::notify_llm_call};
 
 use super::super::model_admission::{
     CodexAdmission, insert_permit, lock_physical_admission, release_permit,
@@ -22,13 +22,16 @@ mod codex_retry;
 mod decision;
 mod embedding;
 mod incident;
+mod late_cost;
 mod output_retry;
 mod personal_audio;
 mod profile_fallback;
 mod responses;
 mod retry;
-pub(crate) mod voice;
 pub(crate) mod specialist;
+mod tools;
+pub(crate) mod voice;
+mod work_recovery;
 pub(crate) use decision::{DecisionTrace, DecisionUnavailableReason};
 pub(crate) use output_retry::{OutputRetryDecision, OutputRetryTicket};
 pub(crate) use profile_fallback::ProfileFallbackReason;
@@ -198,6 +201,7 @@ impl InferenceStore {
         authority: &InferenceAuthority,
         request: &Value,
         admission: &CallAdmission<'_>,
+        inference_attempt: Option<Uuid>,
     ) -> Result<DetachedCall, StoreError> {
         validate_admission(admission)?;
         validate_authority(authority)?;
@@ -231,7 +235,7 @@ impl InferenceStore {
         Ok(DetachedCall(
             insert_physical_call(
                 transaction,
-                None,
+                CallOwner::Gateway(inference_attempt),
                 authority,
                 request,
                 admission,
@@ -344,8 +348,7 @@ impl InferenceStore {
         accounting: CallAccounting,
         cancelled: bool,
     ) -> Result<(), StoreError> {
-        let mut transaction = self.pool.begin().await?;
-        verify_detached_permit(&mut transaction, call.id()).await?;
+        let mut transaction=self.detached_settlement(call,None,result,&accounting).await?;
         finish_call_in(
             &mut transaction,
             None,
@@ -477,7 +480,7 @@ async fn admit_owned_call(
     }
     insert_physical_call(
         connection,
-        Some(lease),
+        CallOwner::Worker(lease),
         &authority,
         request,
         admission,
@@ -491,8 +494,14 @@ async fn admit_owned_call(
 fn is_external_responses(request: &Value, authority: &InferenceAuthority) -> bool {
     authority.authenticated_direct
         && request["origin"]["kind"] == "standalone"
-        && request["output"]["kind"] == "text"
-        && matches!(protocol_request(&request["api_request"]), Some(ExternalProtocol::Responses | ExternalProtocol::Compact))
+        && matches!(
+            (
+                request["output"]["kind"].as_str(),
+                protocol_request(&request["api_request"])
+            ),
+            (Some("text" | "json"), Some(ExternalProtocol::Responses))
+                | (Some("text"), Some(ExternalProtocol::Compact))
+        )
 }
 
 pub(super) fn is_external_compaction(request: &Value, authority: &InferenceAuthority) -> bool {
@@ -560,15 +569,29 @@ fn validate_admission(admission: &CallAdmission<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
+enum CallOwner<'a> {
+    Worker(&'a Lease),
+    Standalone,
+    // Correlation only. The gateway must not acquire the inference lease.
+    Gateway(Option<Uuid>),
+    WorkTool(Uuid),
+}
+
 async fn insert_physical_call(
     connection: &mut PgConnection,
-    lease: Option<&Lease>,
+    owner: CallOwner<'_>,
     authority: &InferenceAuthority,
     request: &Value,
     admission: &CallAdmission<'_>,
     started_at: chrono::DateTime<chrono::Utc>,
     stream: bool,
 ) -> Result<Uuid, StoreError> {
+    let (lease, attempt) = match owner {
+        CallOwner::Worker(lease) => (Some(lease), Some(lease.attempt_id)),
+        CallOwner::Standalone => (None, None),
+        CallOwner::Gateway(attempt) => (None, attempt),
+        CallOwner::WorkTool(attempt) => (None, Some(attempt)),
+    };
     let call_id = Uuid::new_v4();
     let prompt = request["prompt"].as_str().unwrap_or("");
     let system_prompt = request["system_prompt"].as_str().unwrap_or("");
@@ -591,10 +614,10 @@ async fn insert_physical_call(
             agent_id,llm_id,provider_name,provider_code,requested_model,effective_model,status,stream,
             request_messages,prompt,system_prompt,response_text,reasoning,tool_calls,usage,
             input_tokens,output_tokens,total_tokens,cache_read_tokens,cache_write_tokens,
-            reasoning_tokens,started_at,duration,created_at,updated_at,correlation_ref,reasoning_effort,is_subscription
+            reasoning_tokens,started_at,duration,created_at,updated_at,correlation_ref,reasoning_effort,is_subscription,process_run_id
          ) VALUES (
             $1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11,$12,$13,$14,$15,$25,$16,'running',$24,
-            $17,$18,$19,'','','[]','{}',0,0,0,0,0,0,$20,0,$20,$20,$21,$22,$23
+            $17,$18,$19,'','','[]','{}',0,0,0,0,0,0,$20,0,$20,$20,$21,$22,$23,$26
          )",
     )
     .bind(call_id).bind(lease.map(|lease| lease.attempt_id)).bind(admission.deep_session_id).bind(admission.deep_submission_id)
@@ -606,6 +629,7 @@ async fn insert_physical_call(
     .bind(admission.codex.is_some_and(CodexAdmission::is_subscription))
     .bind(stream)
     .bind(requested_model)
+    .bind(crate::app::llm::process::call_owner(authority))
     .execute(&mut *connection).await?;
     insert_permit(
         connection,
@@ -614,8 +638,27 @@ async fn insert_physical_call(
         admission.priority,
     )
     .await?;
+    use crate::app::harness::events::{AgentAttempt, Producer};
+    // Standalone inference, dispatch and planning never synthesize an agent
+    // parent. Only a claimed execution can supply the attempt identity.
+    let parent = attempt.and_then(|attempt_id| {
+        let executing = match admission.purpose {
+            "agent.exec" => admission.work_attempt_id.is_some(),
+            _ if matches!(owner, CallOwner::WorkTool(_)) => {
+                admission.work_attempt_id == Some(attempt_id)
+            }
+            "conversation.text" => admission.conversation_round_id.is_some(),
+            "conversation.deep" => admission.deep_submission_id.is_some(),
+            _ => false,
+        };
+        executing.then_some(AgentAttempt {
+            call_id: admission.run_id,
+            attempt_id,
+        })
+    });
     let payload = json!({
-        "kind": "request", "request": request, "runtime": "rust", "provider_id": admission.provider_id
+        "kind": "request", "request": request, "runtime": "rust", "provider_id": admission.provider_id,
+        "producer": Producer::LlmCall { call_id, parent },
     });
     append_event(
         connection,
@@ -664,7 +707,7 @@ async fn record_message(
     )
     .await?;
     if !message.content.is_empty() {
-        let output = message.message_type == crate::app::agent::contracts::MessageType::Text;
+        let output = message.message_type == crate::app::harness::contracts::MessageType::Text;
         sqlx::query(
             "UPDATE llm_calls SET first_token_at=COALESCE(first_token_at,clock_timestamp()),
              first_output_at=CASE WHEN $2 THEN COALESCE(first_output_at,clock_timestamp()) ELSE first_output_at END
@@ -814,9 +857,15 @@ async fn append_event(
     payload["schema_version"] = json!("galaris.inference-event/v1");
     payload["sequence"] = json!(sequence);
     payload["call_id"] = json!(call_id);
+    // Reuse the frozen producer through cancellation and recovery. Historical
+    // request events without a producer retain their original wire contract.
     sqlx::query(
         "INSERT INTO llm_call_events(id,call_id,sequence,inference_id,inference_sequence,payload,created_at)
-         VALUES($1,$2,$3,$4,$5,$6,clock_timestamp())",
+         VALUES($1,$2,$3,$4,$5,
+           CASE WHEN $3=1 THEN $6::jsonb ELSE $6::jsonb || COALESCE((
+             SELECT jsonb_build_object('producer',payload->'producer') FROM llm_call_events
+             WHERE call_id=$2 AND sequence=1 AND payload ? 'producer'
+           ),'{}'::jsonb) END,clock_timestamp())",
     ).bind(Uuid::new_v4()).bind(call_id).bind(sequence).bind(inference_id).bind(inference_sequence)
         .bind(payload).execute(&mut *connection).await?;
     if let Some(id) = inference_id {
@@ -855,14 +904,16 @@ pub(super) async fn close_abandoned(
     Ok(())
 }
 
-pub(super) async fn recover_detached(pool: &PgPool) -> Result<usize, StoreError> {
+pub(super) async fn recover_detached(pool: &PgPool, pilot: bool) -> Result<usize, StoreError> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT p.call_id FROM llm_provider_permits p JOIN llm_calls c ON c.id=p.call_id
          JOIN llm_call_events e ON e.call_id=c.id AND e.sequence=1
          WHERE c.inference_attempt_id IS NULL AND c.status='running'
          AND p.expires_at<=clock_timestamp() AND e.payload->>'runtime'='rust'
+         AND (NOT $1 OR c.purpose IN ('audio.transcription','audio.speech','profile.embedding'))
          ORDER BY p.expires_at,c.id LIMIT 100",
     )
+    .bind(pilot)
     .fetch_all(pool)
     .await?;
     let mut recovered = 0;
@@ -892,6 +943,67 @@ pub(super) async fn recover_detached(pool: &PgPool) -> Result<usize, StoreError>
         transaction.commit().await?;
         recovered += 1;
     }
+    Ok(recovered)
+}
+
+/// Only the autonomous worker runs this sweep. The sequence-zero request
+/// identifies a Python trace. Never infer ownership from a missing Rust marker.
+pub(super) async fn recover_legacy_direct(pool: &PgPool) -> Result<usize, StoreError> {
+    let mut tx = pool.begin().await?;
+    let timeout = match crate::core::params::stored_value_in(
+        &mut *tx,
+        "WORK_ACTION_TIMEOUT_SECONDS",
+    )
+    .await?
+    {
+        None => 1800,
+        Some(raw) => match raw.parse::<i32>() {
+            Ok(seconds @ 30..=86400) => seconds,
+            _ => return Ok(0),
+        },
+    };
+    let calls: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "WITH cutoff AS (SELECT now() - make_interval(secs => $1::integer) AS at)
+         SELECT c.id,c.prompt,c.system_prompt FROM llm_calls c CROSS JOIN cutoff
+         JOIN llm_call_events r ON r.call_id=c.id AND r.sequence=0
+         WHERE c.status='running' AND c.deleted_at IS NULL AND c.completed_at IS NULL
+           AND c.inference_attempt_id IS NULL AND c.agent_run_id IS NULL AND c.agent_id IS NULL
+           AND c.requester_user_id IS NOT NULL AND c.correlation_ref IS NULL
+           AND c.work_id IS NULL AND c.work_attempt_id IS NULL AND c.process_run_id IS NULL
+           AND c.conversation_round_id IS NULL AND c.media_generation_id IS NULL
+           AND c.deep_session_id IS NULL AND c.deep_submission_id IS NULL
+           AND c.updated_at<=cutoff.at AND c.started_at<=cutoff.at
+           AND r.payload->>'kind'='request' AND NOT (r.payload ? 'runtime')
+           AND NOT EXISTS (SELECT 1 FROM llm_call_events e WHERE e.call_id=c.id AND
+              (e.inference_id IS NOT NULL OR e.created_at>cutoff.at OR e.payload->>'kind'='result'))
+           AND NOT EXISTS (SELECT 1 FROM llm_provider_permits p WHERE p.call_id=c.id AND p.expires_at>now())
+         ORDER BY c.updated_at,c.id LIMIT 100 FOR UPDATE OF c SKIP LOCKED",
+    )
+    .bind(timeout + 300)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut recovered = 0;
+    for (id, prompt, system_prompt) in calls {
+        // A provider can renew independently of the call row. Lock the
+        // permit and recheck after any concurrent renewal has committed.
+        let live: Option<bool> = sqlx::query_scalar(
+            "SELECT expires_at>clock_timestamp() FROM llm_provider_permits WHERE call_id=$1 FOR UPDATE",
+        ).bind(id).fetch_optional(&mut *tx).await?;
+        if live == Some(true) {
+            continue;
+        }
+        close_physical_call(
+            &mut tx,
+            None,
+            id,
+            &prompt,
+            &system_prompt,
+            "The previous runtime left this direct provider call inactive",
+        )
+        .await?;
+        recovered += 1;
+    }
+    tx.commit().await?;
     Ok(recovered)
 }
 
@@ -953,6 +1065,7 @@ pub(super) async fn restore_partial(
          )
          SELECT e.payload->'message' FROM llm_call_events e JOIN llm_calls c ON c.id=e.call_id
          WHERE c.inference_attempt_id=$1 AND e.payload->>'kind'='message'
+           AND c.finish_reason IS DISTINCT FROM 'manual_call_recovery'
            AND c.id=COALESCE((SELECT id FROM selected_alternate), c.id)
          ORDER BY e.inference_sequence",
     )
@@ -1031,7 +1144,29 @@ pub(super) async fn aggregate_usage(
     attempt_id: Uuid,
     result: &mut Value,
 ) -> Result<(), StoreError> {
-    let (cost, usage, ids) = summarize_usage(connection, Some(attempt_id), &[]).await?;
+    project_usage(connection, Some(attempt_id), &[], result).await
+}
+
+/// Recompute a domain result across resumed attempts. Select the same
+/// physical calls once, even when a previous projection was already folded.
+pub(crate) async fn account_run_calls(
+    connection: &mut PgConnection,
+    calls: &[Uuid],
+    result: &mut Value,
+) -> Result<(), StoreError> {
+    if calls.is_empty() {
+        return Ok(());
+    }
+    project_usage(connection, None, calls, result).await
+}
+
+async fn project_usage(
+    connection: &mut PgConnection,
+    attempt_id: Option<Uuid>,
+    calls: &[Uuid],
+    result: &mut Value,
+) -> Result<(), StoreError> {
+    let (cost, usage, ids) = summarize_usage(connection, attempt_id, calls).await?;
     let tool_calls = result["usage"]["tool_calls"].as_u64().unwrap_or(0);
     result["cost"] = json!(cost);
     result["usage"] = usage;

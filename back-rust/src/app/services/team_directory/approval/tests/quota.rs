@@ -59,7 +59,8 @@ async fn postgres_team_list_approver_quota_serializes_two_agents_without_blockin
                 submission_id: Uuid::new_v4(),
                 room_id: Uuid::new_v4(),
                 requester_user_id: owner,
-            },
+            }
+            .into(),
             scope: PolicyScope {
                 service_id,
                 connection_id,

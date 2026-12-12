@@ -42,7 +42,7 @@ pub(crate) async fn admit_observed_text(
     scope: Scope,
     source: Uuid,
 ) -> Result<Admission, IngressError> {
-    if scope.protocol != "telegram" {
+    if !matches!(scope.protocol, "telegram" | "whatsapp") {
         return Ok(Admission::Unavailable);
     }
     let mut admission = db.begin().await?;
@@ -56,7 +56,11 @@ async fn admit_in(db: &mut Tx<'_>, scope: Scope, source: Uuid) -> Result<Admissi
     // any round. Never infer identity from provider text or accept a receipt
     // from another account, room, participant or bot.
     let input = lock_input(db, scope, source).await?;
-    if !input.is_direct() || input.text().trim().is_empty() {
+    if !input.is_direct()
+        || (input.text().trim().is_empty()
+            && (scope.protocol != "whatsapp"
+                || !crate::app::messenger::external_ingress::push::has_media(db, scope, source).await?))
+    {
         return Ok(Admission::Unavailable);
     }
     let previous = linked_round(db, source, input.room()).await?;
@@ -91,7 +95,7 @@ async fn admit_in(db: &mut Tx<'_>, scope: Scope, source: Uuid) -> Result<Admissi
                 return Err(IngressError::Invalid);
             }
             let round = attach(db, &input, paused.as_ref(), true).await?;
-            let question = consent_question(db, manager, input.sender_id()).await?;
+            let question = consent_question(db, manager, input.sender_id(), scope.protocol).await?;
             let decision = ensure_pending_contact(db, scope, &input, &question).await?;
             Ok(Admission::AwaitingConsent { round, decision })
         }
@@ -319,11 +323,13 @@ async fn consent_question(
     db: &mut Tx<'_>,
     manager: i32,
     sender: &str,
+    protocol: &str,
 ) -> Result<String, sqlx::Error> {
+    let label = if protocol == "whatsapp" { "WhatsApp" } else { "Telegram" };
     Ok(match language(db, Some(manager)).await? {
-        "fr" => format!("Autoriser cet agent à répondre au contact Telegram {sender} ?"),
-        "zh" => format!("是否允许此代理回复 Telegram 联系人 {sender}？"),
-        _ => format!("Allow this agent to reply to Telegram contact {sender}?"),
+        "fr" => format!("Autoriser cet agent à répondre au contact {label} {sender} ?"),
+        "zh" => format!("是否允许此代理回复 {label} 联系人 {sender}？"),
+        _ => format!("Allow this agent to reply to {label} contact {sender}?"),
     })
 }
 

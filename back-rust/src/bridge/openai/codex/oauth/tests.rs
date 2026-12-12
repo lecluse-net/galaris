@@ -51,6 +51,17 @@ fn endpoints_and_legacy_access_tokens_follow_the_shared_contract() {
         Some("synthetic-account")
     );
     let opaque = json!({"access_token": "opaque-test"});
+    let key =
+        Encryption::from_master_key(Some("synthetic-only shared Codex master key"), false).unwrap();
+    let stored = key.encrypt(&credentials.to_string());
+    let renewed = |account: &str| {
+        json!({"access_token":jwt(account,2000.0),
+        "account_id":"untrusted-stale-metadata"})
+        .to_string()
+    };
+    assert!(same_account(&key, &stored, &renewed("synthetic-account")));
+    assert!(!same_account(&key, &stored, &renewed("unrelated-account")));
+    assert!(!same_account(&key, &stored, &opaque.to_string()));
     assert!(credentials_are_fresh(&opaque, 1000.0));
     assert!(
         session(&opaque, "encrypted-revision", scope)

@@ -463,7 +463,9 @@ async def working_set_context_provider(
 
 def register_working_set_context(resolve_document_access: DocumentAccessResolver, resolve_document_labels: DocumentLabelResolver) -> None:
     from app.agent import register_context_provider
+    from .project import project_context
 
+    register_context_provider("project_tasks", project_context, priority=16)
     register_context_provider(
         "work_working_set",
         partial(working_set_context_provider, resolve_document_access=resolve_document_access,

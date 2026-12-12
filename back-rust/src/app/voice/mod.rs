@@ -1,7 +1,10 @@
 use crate::modules::Module;
 
+mod deletion;
+pub(crate) use deletion::resume_deletions;
 mod hangup;
 mod history;
+pub(crate) use history::inspect_turn;
 pub(crate) mod history_notice;
 mod legacy_service_migration;
 mod models;

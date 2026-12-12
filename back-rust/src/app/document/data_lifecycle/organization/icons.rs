@@ -123,6 +123,10 @@ fn check(mut value: String) -> Result<Checked, ApiError> {
     // The pinned runtime already ships ffmpeg. Never let a user-supplied
     // MIME type select its demuxer. Only sniff supported in-memory formats.
     let (demuxer, retain_media) = match raw.as_slice() {
+        // Netpbm plain (P1–P3) and binary (P4–P6) share the same codecs.
+        [b'P', b'1' | b'4', sep, ..] if sep.is_ascii_whitespace() => ("pbm_pipe", None),
+        [b'P', b'2' | b'5', sep, ..] if sep.is_ascii_whitespace() => ("pgm_pipe", None),
+        [b'P', b'3' | b'6', sep, ..] if sep.is_ascii_whitespace() => ("ppm_pipe", None),
         [b'I', b'I', 42, 0, ..] | [b'M', b'M', 0, 42, ..] => ("tiff_pipe", None),
         [b'B', b'M', ..] => ("bmp_pipe", Some("image/bmp")),
         [0, 0, 1, 0, ..] => ("ico", Some("image/vnd.microsoft.icon")),
@@ -238,7 +242,7 @@ async fn decode_portable(raw: Vec<u8>, demuxer: &'static str) -> Result<Vec<u8>,
     ]);
     // The image demuxers must receive the full packet; TIFF may have its
     // directory after image data and the request provides exactly one file.
-    if matches!(demuxer, "tiff_pipe" | "bmp_pipe") {
+    if matches!(demuxer, "tiff_pipe" | "bmp_pipe" | "pbm_pipe" | "pgm_pipe" | "ppm_pipe") {
         cmd.arg("-frame_size").arg(raw.len().to_string());
     }
     let mut child = cmd
@@ -298,4 +302,30 @@ async fn decode_portable(raw: Vec<u8>, demuxer: &'static str) -> Result<Vec<u8>,
     })
     .await
     .map_err(|_| unsupported())?
+}
+
+#[tokio::test]
+async fn netpbm_icons_preserve_pixels_and_reject_truncated_input() {
+    let white = [255, 255, 255];
+    let red = [255, 0, 0];
+    let cases: &[(&[u8], [u8; 3])] = &[
+        (b"P1\n1 1\n0\n", white),
+        (b"P2\n1 1\n255\n255\n", white),
+        (b"P3\n1 1\n255\n255 0 0\n", red),
+        (b"P4\n1 1\n\x00", white),
+        (b"P5\n1 1\n255\n\xff", white),
+        (b"P6\n1 1\n255\n\xff\x00\x00", red),
+    ];
+    for &(raw, expected) in cases {
+        let value = validated(Some(data_url("image/octet-stream", raw)))
+            .await
+            .unwrap()
+            .unwrap();
+        let png = BASE64.decode(value.strip_prefix("data:image/png;base64,").unwrap()).unwrap();
+        let pixels = image::load_from_memory_with_format(&png, ImageFormat::Png).unwrap().to_rgb8();
+        assert_eq!(pixels.dimensions(), (1, 1));
+        assert_eq!(pixels.get_pixel(0, 0).0, expected);
+    }
+    let truncated = data_url("image/x-portable-pixmap", b"P6\n1 1\n255\n\xff");
+    assert!(validated(Some(truncated)).await.is_err());
 }

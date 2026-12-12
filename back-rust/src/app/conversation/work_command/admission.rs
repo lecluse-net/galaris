@@ -12,14 +12,14 @@ use super::{
 };
 use crate::{
     app::{
-        agent::{
-            contracts::{InferenceError, InferenceRequest, ModelParameters, Output, PromptRole},
-            inference::InferenceFacade,
-            policy::Effort,
-        },
         conversation::{
             inference::RoundClaim,
             text_admission::{self, TextRejection, TextTier},
+        },
+        dispatch::Effort,
+        harness::{
+            contracts::{InferenceError, InferenceRequest, ModelParameters, Output, PromptRole},
+            inference::InferenceFacade,
         },
         llm::store::{InferenceAuthority, InferenceStore},
         messenger::native_input::{self, Target},
@@ -50,6 +50,26 @@ pub(crate) async fn ready(
     if target.topic_id.is_some() {
         return Ok(false);
     }
+    if crate::app::harnesses::external::selected(db, target.agent_id).await? {
+        if crate::app::harnesses::external::resolve(db, target.agent_id, encryption)
+            .await?
+            .is_none()
+        {
+            return Ok(false);
+        }
+        return match text_admission::model_context(
+            db,
+            target.agent_id,
+            "en",
+            TextTier::StandardExecution,
+        )
+        .await
+        {
+            Ok(_) => Ok(true),
+            Err(TextRejection::Unsupported | TextRejection::ModelUnavailable) => Ok(false),
+            Err(error) => Err(error),
+        };
+    }
     match validate_auto_models_in(db, target.agent_id, target.requester, encryption).await {
         Ok(()) => Ok(true),
         Err(LaunchError::Storage(error)) => Err(TextRejection::Storage(error)),
@@ -78,16 +98,48 @@ pub(crate) async fn admit(
     {
         return Err(TextRejection::Busy);
     }
-    let internal_driver = sqlx::query_scalar::<_, bool>(
-        "SELECT agent_driver='internal' FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
+    let driver = sqlx::query_scalar::<_, String>(
+        "SELECT agent_driver FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
     )
     .bind(target.agent_id)
     .fetch_optional(&mut **db)
     .await?;
-    if internal_driver != Some(true) {
-        return Err(TextRejection::Unsupported);
-    }
-    if command.effort.is_none() && !ready(db, target, encryption).await? {
+    let route = crate::app::dispatch::requested_route(command.raw);
+    let plan = route == Some("PLAN");
+    let external_target = match driver.as_deref() {
+        Some("internal") => None,
+        Some(crate::app::harnesses::external::DRIVER)
+            if !plan
+                && command.effort != Some(Effort::High)
+                && command.reasoning_effort_override.is_none() =>
+        {
+            let endpoint =
+                crate::app::harnesses::external::resolve(db, target.agent_id, encryption)
+                    .await?
+                    .ok_or(TextRejection::Unsupported)?;
+            Some(endpoint.target)
+        }
+        _ => return Err(TextRejection::Unsupported),
+    };
+    if plan || (route.is_none() && command.effort == Some(Effort::High)) {
+        crate::app::work::chat_admission::validate_high_in(
+            db,
+            plan,
+            target.agent_id,
+            target.requester,
+            command.reasoning_effort_override,
+            encryption,
+        )
+        .await
+        .map_err(|error| match error {
+            LaunchError::Storage(error) => TextRejection::Storage(error),
+            LaunchError::Inference(InferenceError::Storage) => storage(),
+            _ => TextRejection::Unsupported,
+        })?;
+    } else if external_target.is_none()
+        && command.effort.is_none()
+        && !ready(db, target, encryption).await?
+    {
         return Err(TextRejection::ModelUnavailable);
     }
     let (model, _) = text_admission::model_context(
@@ -209,6 +261,7 @@ pub(crate) async fn admit(
         conversation_input_id: Some(command.message_id),
         origin_claim: Some(
             serde_json::to_value(WorkObjectiveSeal {
+                external_target,
                 kind: "work_objective".to_owned(),
                 round: claim,
                 input_id: command.message_id,

@@ -1,35 +1,39 @@
-//! Exact owned references on the existing ranked Memory API. The rest of
-//! the Python search remains unported by this standalone Rust backend.
+//! Canonical score-free search, including scoped recall and indexed resources.
+mod indexed;
 
 use std::collections::BTreeMap;
 
 use axum::{
-    Json, Router,
-    extract::State,
+    Extension, Json, Router,
+    extract::{State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
     routing::post,
 };
-use serde::Deserialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::core::{
     authorize,
     http::{ApiError, AppState, localized},
+    params,
     user::Actor,
 };
 
 use super::{
+    browse, federated,
     privileges::READ,
     recall::{MemorySearchItem, owned_reference},
 };
 
 pub(super) fn routes() -> Router<AppState> {
-    Router::new().route("/api/memory/search", post(search))
+    Router::new()
+        .route("/api/memory/search", post(search))
+        .route("/api/memory/recall", post(search))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct SearchRequest {
     agent_id: i32,
     #[serde(default)]
@@ -78,15 +82,15 @@ impl SearchRequest {
     }
 }
 
-fn unported(headers: &HeaderMap) -> ApiError {
+fn invalid(headers: &HeaderMap) -> ApiError {
     ApiError::new(
-        StatusCode::NOT_IMPLEMENTED,
+        StatusCode::UNPROCESSABLE_ENTITY,
         localized(
             headers,
             [
-                "This request requires the canonical Memory search.",
-                "Cette demande nécessite la recherche Mémoire canonique.",
-                "此请求需要使用标准记忆搜索。",
+                "Invalid Memory search.",
+                "Recherche Mémoire invalide.",
+                "记忆搜索无效。",
             ],
         ),
     )
@@ -95,36 +99,84 @@ fn unported(headers: &HeaderMap) -> ApiError {
 async fn search(
     State(state): State<AppState>,
     actor: Actor,
+    snapshots: Option<Extension<crate::app::documentation::Snapshots>>,
     headers: HeaderMap,
-    Json(request): Json<SearchRequest>,
-) -> Result<Json<Vec<MemorySearchItem>>, ApiError> {
+    input: Result<Json<SearchRequest>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
     let mut db = state.pool.begin().await?;
     require_read(&mut db, &actor, &headers).await?;
-    if request.agent_id <= 0
-        || request.query.chars().count() > 4_000
-        || request
-            .limit
-            .is_some_and(|limit| !(1..=500).contains(&limit))
-    {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            localized(
-                &headers,
-                [
-                    "Invalid Memory search.",
-                    "Recherche Mémoire invalide.",
-                    "记忆搜索无效。",
-                ],
-            ),
-        ));
+    let Json(mut request) = input.map_err(|_| invalid(&headers))?;
+    if request.other.iter().any(|(key, value)| match key.as_str() {
+        "target_at"
+        | "keyword"
+        | "filter_topic_item_id"
+        | "filter_contact_item_id"
+        | "memory_role"
+        | "work_id"
+        | "topic_item_id"
+        | "contact_item_id"
+        | "exclude_temporal"
+        | "strict_contact_scope" => false,
+        "semantic_query" => {
+            !value.is_null() && value.as_str().is_none_or(|s| s.chars().count() > 4000)
+        }
+        "require_personal_subject" | "contextual_resources" | "exclude_agent_projections" => {
+            !value.is_boolean()
+        }
+        _ => true,
+    }) {
+        return Err(invalid(&headers));
     }
+    // The HTTP facade does not forward these internal recall flags.
+    for field in [
+        "require_personal_subject",
+        "contextual_resources",
+        "exclude_agent_projections",
+    ] {
+        request.other.remove(field);
+    }
+    let names = ["MEMORY_CONTEXT_MAX_ITEMS", "MEMORY_RECALL_CANDIDATE_LIMIT"];
+    let stored = params::stored_values_in(&mut *db, &names).await?;
+    let setting = |name| {
+        params::normalized_runtime_value(name, stored.get(name).and_then(Option::as_deref))
+            .and_then(|v| v.parse::<u16>().ok())
+            .map(|n| n.clamp(1, 500))
+            .ok_or_else(ApiError::internal)
+    };
+    let limit = request.limit.unwrap_or(setting(names[0])?);
+    request.limit = Some(limit);
+    let candidates = setting(names[1])?.max(limit);
+    let wire = json!(request);
+    let search = browse::recall_input(wire.clone()).ok_or_else(|| invalid(&headers))?;
+    let started = std::time::Instant::now();
     require_agent_scope(&mut db, &actor, request.agent_id, &headers).await?;
-    let id = request.identity().ok_or_else(|| unported(&headers))?;
-    let hit = owned_reference(&mut db, request.agent_id, id)
-        .await?
-        .ok_or_else(|| unported(&headers))?;
+    if let Some(id) = request.identity()
+        && let Some(hit) = owned_reference(&mut db, request.agent_id, id).await?
+    {
+        db.commit().await?;
+        super::metrics::observe(started, 1, false, None, browse::RecallKind::Internal);
+        return Ok(Json(json!([MemorySearchItem::from(hit)])));
+    }
     db.commit().await?;
-    Ok(Json(vec![hit.into()]))
+    let federate = !request.query.trim().is_empty() && !request.exclude_source_managed;
+    let indexed = if federate {
+        indexed::search(&state, &actor, &headers, &wire).await?
+    } else {
+        Vec::new()
+    };
+    let options = browse::RecallOptions {
+        semantic: wire["semantic_query"].as_str().filter(|s| !s.is_empty()),
+        candidates,
+        kind: browse::RecallKind::Internal,
+    };
+    let hits = browse::recall(&state, snapshots, &actor, &headers, search, options).await?;
+    let memory = hits.iter().map(super::recall::public_item).collect();
+    let result = if federate {
+        federated::rank(&wire, memory, indexed)
+    } else {
+        memory
+    };
+    Ok(Json(Value::Array(result)))
 }
 
 pub(super) async fn require_read(

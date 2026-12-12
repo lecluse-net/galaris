@@ -120,7 +120,7 @@ pub(in super::super) async fn candidates(
            AND s.driver_code = 'claude_embedded'
            AND s.target#>'{metadata,rust_native_text}' = 'true'::jsonb
            AND a.runtime = 'internal' AND a.source = 'mcp' AND a.capability_kind = 'tool'
-           AND a.capability_name IN ('team_list','team_members') AND NOT a.dispatch_expected
+           AND a.capability_name IN ('team_list','team_members','agent_list') AND NOT a.dispatch_expected
            AND (a.mode='ask' OR (a.policy_source='connection' AND a.decision_source='human'
                 AND (a.mode='enabled' AND a.status IN ('approved','completed','expired','invalidated')
                      OR a.mode='disabled' AND a.status='denied')))

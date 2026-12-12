@@ -53,7 +53,8 @@ async fn postgres_team_list_inactive_proof_binds_the_original_request_after_revo
             submission_id: Uuid::new_v4(),
             room_id: Uuid::new_v4(),
             requester_user_id: owner,
-        },
+        }
+        .into(),
         scope: PolicyScope {
             service_id,
             connection_id,
@@ -119,7 +120,10 @@ async fn postgres_team_list_inactive_proof_binds_the_original_request_after_revo
     );
 
     let mut different_room = proposal.clone();
-    different_room.context.room_id = Uuid::new_v4();
+    let ApprovalContext::Deep(ref mut deep) = different_room.context else {
+        panic!()
+    };
+    deep.room_id = Uuid::new_v4();
     let mut different_args = proposal.clone();
     different_args.arguments = DirectoryApprovalInput::List(TeamList::default());
     let mut different_scope = proposal.clone();

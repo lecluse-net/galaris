@@ -32,9 +32,31 @@ const CALLBACK_BASE: &str = "PROCESS_GALARIS_BASE_URL";
 const CALLBACK_HEADER: &str = "PROCESS_N8N_CALLBACK_AUTH_HEADER";
 const START_TIMEOUT: &str = "PROCESS_START_TIMEOUT_SECONDS";
 const LANGUAGE: &str = "DEFAULT_LANGUAGE";
-const API_SETTINGS: &[&str] = &[BASE, API_KEY, START_TIMEOUT];
+pub(crate) const API_SETTINGS: &[&str] = &[BASE, API_KEY, START_TIMEOUT];
+pub(crate) const EXECUTION_LOOKUP: crate::app::process::ExecutionLookup =
+    crate::app::process::ExecutionLookup {
+        engine: super::SERVICE_CODE,
+        settings: API_SETTINGS,
+        fetch: |state, params, workflow, id| {
+            Box::pin(async move {
+                let unavailable =
+                    |error: Error| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, error.code);
+                let engine = configuration(state, params, "")
+                    .and_then(Engine::new)
+                    .map_err(unavailable)?;
+                let status = engine
+                    .correlated_status(workflow, id)
+                    .await
+                    .map_err(unavailable)?;
+                serde_json::to_value(status)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .ok_or_else(ApiError::internal)
+            })
+        },
+    };
 const DIAGNOSTIC_SETTINGS: &[&str] = &[BASE, API_KEY, START_TIMEOUT, LANGUAGE];
-const ENGINE_SETTINGS: &[&str] = &[
+pub(crate) const LAUNCH_SETTINGS: &[&str] = &[
     BASE,
     API_KEY,
     START_TIMEOUT,
@@ -126,7 +148,7 @@ pub(crate) async fn load_configuration(
     state: &AppState,
     app_host: &str,
 ) -> Result<Configuration, ApiError> {
-    let rows = stored_values_in(&state.pool, ENGINE_SETTINGS).await?;
+    let rows = stored_values_in(&state.pool, LAUNCH_SETTINGS).await?;
     configuration(state, &rows, app_host)
         .map_err(|error| ApiError::new(axum::http::StatusCode::SERVICE_UNAVAILABLE, error.code))
 }
@@ -167,6 +189,33 @@ fn configuration(
     values: &BTreeMap<String, Option<String>>,
     app_host: &str,
 ) -> Result<Configuration, Error> {
+    configuration_with_key(state.encryption.as_deref(), values, app_host)
+}
+
+pub(crate) fn prepare_discovery(
+    key: &crate::core::params::crypto::Encryption,
+    values: &BTreeMap<String, Option<String>>,
+) -> Option<Engine> {
+    configuration_with_key(Some(key), values, "")
+        .and_then(Engine::new)
+        .ok()
+}
+
+/// Build from the settings bound to the dispatch claim. Neither the workflow
+/// nor the caller can supply a webhook origin or choose the callback host.
+pub(crate) fn prepare_launch(
+    encryption: Option<&crate::core::params::crypto::Encryption>,
+    values: &BTreeMap<String, Option<String>>,
+    app_host: &str,
+) -> Result<Engine, Error> {
+    Engine::new(configuration_with_key(encryption, values, app_host)?)
+}
+
+fn configuration_with_key(
+    key: Option<&crate::core::params::crypto::Encryption>,
+    values: &BTreeMap<String, Option<String>>,
+    app_host: &str,
+) -> Result<Configuration, Error> {
     let value = |name| {
         values
             .get(name)
@@ -186,10 +235,7 @@ fn configuration(
         if value.is_empty() {
             return Ok(String::new());
         }
-        let encryption = state
-            .encryption
-            .as_deref()
-            .ok_or(Error::new("invalid_configuration", false))?;
+        let encryption = key.ok_or(Error::new("invalid_configuration", false))?;
         reveal_managed_secret(encryption, value)
             .map(|value| value.into_owned())
             .map_err(|_| Error::new("invalid_configuration", false))

@@ -7,8 +7,8 @@ use uuid::Uuid;
 use super::{RoundClaim, authorize_round, check_lease};
 use crate::{
     app::{
-        agent::contracts::{InferenceError, InferenceRequest, Output},
         conversation::execution::{NATIVE_TEXT_WORKER, OriginClaim},
+        harness::contracts::{InferenceError, InferenceRequest, Output},
         llm::store::InferenceAuthority,
     },
     core::authorize,

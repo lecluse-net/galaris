@@ -42,7 +42,6 @@ struct LockedCandidate {
     topic_id: Option<Uuid>,
     lock_version: i32,
     keywords: Json<Vec<String>>,
-    legacy: bool,
     can_write: bool,
 }
 
@@ -53,39 +52,21 @@ async fn lock_candidate(
     global_agents: bool,
     kind: TopicResourceKind,
 ) -> Result<LockedCandidate, TopicAssignmentError> {
-    // Choose the canonical row even if it is retired. A compatibility row
-    // cannot revive a deleted or inaccessible canonical Data document.
-    let canonical =
-        sqlx::query_scalar::<_, Uuid>("SELECT id FROM public.documents WHERE id=$1 FOR UPDATE")
-            .bind(id)
-            .fetch_optional(&mut *db)
-            .await?
-            .is_some();
-    let prelude = if canonical {
-        "SELECT d.id,d.topic_id,d.lock_version,d.keywords,d.document_format,
+    // Both resource kinds target canonical Documents. A legacy-only row
+    // is not a writable Data document.
+    let prelude = "SELECT d.id,d.topic_id,d.lock_version,d.keywords,d.document_format,
                 d.owner_user_id,d.owner_agent_id,d.share_id,d.read_only,s.global_access,s.group_access,
-                false AS orphan_process,false AS legacy
+                false AS orphan_process
          FROM public.documents d JOIN public.share_configs s ON s.id=d.share_id
          WHERE d.id=$1 AND d.deleted_at IS NULL AND s.deleted_at IS NULL
            AND s.resource_kind='document'
            AND CASE WHEN $7 THEN d.document_format='data'
-               ELSE d.document_format NOT IN ('data','dataset','process') END
-         FOR UPDATE OF d,s"
-    } else if kind == TopicResourceKind::Dataset {
-        "SELECT d.id,d.topic_id,d.lock_version,d.keywords,'data'::text AS document_format,
-                d.owner_user_id,d.owner_agent_id,d.share_id,d.read_only,s.global_access,s.group_access,
-                false AS orphan_process,true AS legacy
-         FROM public.datasets d JOIN public.share_configs s ON s.id=d.share_id
-         WHERE d.id=$1 AND d.deleted_at IS NULL AND s.deleted_at IS NULL AND s.resource_kind='dataset'
-           AND $7::boolean
-         FOR UPDATE OF d,s"
-    } else {
-        return Err(TopicAssignmentError::Missing);
-    };
+               ELSE d.document_format NOT IN ('dataset','process') END
+         FOR UPDATE OF d,s";
     let acl = live_acl::candidate_subquery();
     let sql = format!(
         "WITH candidate AS MATERIALIZED ({prelude})
-         SELECT candidate.topic_id,candidate.lock_version,candidate.keywords,candidate.legacy,acl.can_write
+         SELECT candidate.topic_id,candidate.lock_version,candidate.keywords,acl.can_write
          FROM candidate CROSS JOIN LATERAL ({acl}) acl"
     );
     let locked: LockedCandidate = sqlx::query_as(&sql)
@@ -158,30 +139,19 @@ pub(crate) async fn change_topic_assignment(
         .map(|keyword_move| move_keywords(locked.keywords.0, keyword_move))
         .transpose()?;
     let assignment = json!({"origin":"manual","topic_id":change.topic_id});
-    let version = if locked.legacy {
-        sqlx::query_scalar(
-            "UPDATE public.datasets SET topic_id=$2, metadata=jsonb_set(metadata,'{topic_assignment}',$3),
-               lock_version=lock_version+1 WHERE id=$1 RETURNING lock_version",
-        )
-        .bind(id)
-        .bind(change.topic_id)
-        .bind(assignment)
-        .fetch_one(&mut *db)
-        .await?
-    } else {
-        sqlx::query_scalar(
+    let version = sqlx::query_scalar(
             "UPDATE public.documents SET topic_id=$2, metadata=jsonb_set(metadata,'{topic_assignment}',$3),
                lock_version=lock_version+1, keywords=COALESCE($4,keywords),
-               updated_at=CASE WHEN $4::jsonb IS NULL THEN updated_at ELSE now() END
+               updated_at=now(), updated_by=$5
              WHERE id=$1 RETURNING lock_version",
         )
         .bind(id)
         .bind(change.topic_id)
         .bind(assignment)
         .bind(words)
+        .bind(user)
         .fetch_one(&mut *db)
-        .await?
-    };
+        .await?;
     if library_move {
         websocket::notify(
             db,
@@ -224,4 +194,41 @@ mod tests {
         .unwrap();
         assert!(cleared.0.is_empty());
     }
+}
+
+/// Resolve a displayed assignment under the same live rights as the topic
+/// catalogue. A changed assignment and an inaccessible resource are indistinguishable.
+pub(crate) async fn topic_assignment_manual(
+    db: &mut PgConnection,
+    id: Uuid,
+    topic: Uuid,
+    user: i32,
+    global_agents: bool,
+    kind: TopicResourceKind,
+) -> Result<Option<bool>, sqlx::Error> {
+    let sql = format!(
+        "WITH candidate AS (
+            SELECT d.id,d.document_format,d.owner_user_id,d.owner_agent_id,d.share_id,
+                   d.read_only,s.global_access,s.group_access,false AS orphan_process,
+                   d.metadata->'topic_assignment' AS assignment
+            FROM public.documents d JOIN public.share_configs s ON s.id=d.share_id
+            WHERE d.id=$1 AND d.topic_id=$7 AND d.deleted_at IS NULL AND s.deleted_at IS NULL
+              AND s.resource_kind='document' AND CASE WHEN $8 THEN d.document_format='data'
+                ELSE d.document_format NOT IN ('dataset','process') END
+         )
+         SELECT coalesce(candidate.assignment=jsonb_build_object('origin','manual','topic_id',$7::uuid),false)
+         FROM candidate JOIN LATERAL ({}) acl ON acl.allowed",
+        live_acl::candidate_subquery()
+    );
+    sqlx::query_scalar(&sql)
+        .bind(id)
+        .bind(user)
+        .bind(None::<i32>)
+        .bind(false)
+        .bind(global_agents)
+        .bind(true)
+        .bind(topic)
+        .bind(kind == TopicResourceKind::Dataset)
+        .fetch_optional(db)
+        .await
 }

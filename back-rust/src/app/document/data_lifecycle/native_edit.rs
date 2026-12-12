@@ -25,7 +25,7 @@ use crate::core::{
 };
 
 use super::{
-    Dataset, Metadata, conflict, forbidden, invalid, notice, replace_with_author, request_limit,
+    Dataset, Metadata, conflict, forbidden, invalid, replace_with_author, request_limit,
     scoped_transaction, unavailable, validated_title, write_metadata,
 };
 
@@ -138,9 +138,12 @@ async fn save(
         global,
     };
     if let Some(text) = text {
-        super::super::text_edit::publish(&mut tx, &actor, &editor, id, edit, text).await?;
+        let changed = super::super::text_edit::publish(&mut tx, &actor, &editor, id, edit, text).await?;
         let output = editor.public(&mut tx, id).await?;
         tx.commit().await?;
+        if changed {
+            super::super::after_document_updates(&state.pool, &[id], actor.user.id).await;
+        }
         return Ok(Json(output));
     }
     let format_version = lock_native_data(&mut tx, id).await?;
@@ -200,7 +203,7 @@ async fn save(
         false
     };
     let edited = write_metadata(&mut tx, &actor, &row, metadata, !saved).await?;
-    finish(tx, &editor, id, saved || edited).await
+    finish(&state, tx, &editor, id, saved || edited, saved).await
 }
 
 async fn restore(
@@ -215,6 +218,18 @@ async fn restore(
     if input.expected_revision < 1 || revision < 1 {
         return Err(invalid("Invalid document revision."));
     }
+    let text: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM public.documents WHERE id=$1
+           AND document_format='text' AND deleted_at IS NULL)"
+    ).bind(id).fetch_one(&mut *tx).await?;
+    if text {
+        let editor = Editor::for_restore(&mut tx, &actor, id).await?;
+        let source = editor.sealed_revision(&mut tx, id, revision).await?
+            .into_source(1, "text/html")?;
+        tx.commit().await?;
+        return restore_text(&state, &actor, &headers, id, revision,
+            input.expected_revision, editor, source).await;
+    }
     let format_version = lock_native_data(&mut tx, id).await?;
     let editor = Editor::for_restore(&mut tx, &actor, id).await?;
     let mut row = editor.record(&mut tx, id).await?;
@@ -224,7 +239,7 @@ async fn restore(
         ));
     }
     let version = editor.sealed_revision(&mut tx, id, revision).await?;
-    let source = version.into_source(format_version)?;
+    let source = version.into_source(format_version, "application/json")?;
     let changed = if source == row.content {
         false
     } else {
@@ -235,7 +250,54 @@ async fn restore(
         }
         replace_with_author(&mut tx, &actor, &mut row, &source, editor.author_user()).await?
     };
-    finish(tx, &editor, id, changed).await
+    finish(&state, tx, &editor, id, changed, changed).await
+}
+
+// Parse a sealed version outside the sharing lock, exactly as for autosave.
+// Publication must still see the same selected writer and immutable source.
+async fn restore_text(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    id: Uuid,
+    revision: i32,
+    expected: i32,
+    initial: Editor,
+    mut source: String,
+) -> Result<Json<Value>, ApiError> {
+    let digest = Sha256::digest(source.as_bytes());
+    if source.starts_with(r#"<pre data-html-page="true"><code class="language-html">"#) {
+        source = source.replacen(r#" data-html-page="true""#, "", 1);
+    }
+    let mut edit = Edit {
+        expected_revision: Some(expected),
+        expected_lock_version: None,
+        payload: Some(Payload { text: Some(source), base64: None }),
+        content_type: None,
+        media_type: None,
+        title: None,
+        keywords: None,
+    };
+    let prepared = super::super::text_edit::prepare(state, actor, id, initial.selected, &mut edit)
+        .await?.ok_or_else(unavailable)?;
+    let mut tx = scoped_transaction(state, actor, headers, EDIT, true).await?;
+    let editor = Editor::for_restore(&mut tx, actor, id).await?;
+    if editor.selected != initial.selected {
+        return Err(unavailable());
+    }
+    let source = editor.sealed_revision(&mut tx, id, revision).await?
+        .into_source(1, "text/html")?;
+    if Sha256::digest(source.as_bytes()) != digest {
+        return Err(conflict("The historical source changed during restoration."));
+    }
+    drop(source);
+    let changed = super::super::text_edit::publish(&mut tx, actor, &editor, id, edit, prepared).await?;
+    let output = editor.public(&mut tx, id).await?;
+    tx.commit().await?;
+    if changed {
+        super::super::after_document_updates(&state.pool, &[id], actor.user.id).await;
+    }
+    Ok(Json(output))
 }
 
 async fn lock_native_data(db: &mut PgConnection, id: Uuid) -> Result<i32, ApiError> {
@@ -249,17 +311,33 @@ async fn lock_native_data(db: &mut PgConnection, id: Uuid) -> Result<i32, ApiErr
 }
 
 async fn finish(
+    state: &AppState,
     mut tx: Transaction<'static, Postgres>,
     editor: &Editor,
     id: Uuid,
     changed: bool,
+    saved: bool,
 ) -> Result<Json<Value>, ApiError> {
+    if saved {
+        // The Document editor indexes the visible summary alongside the
+        // original source. Dataset-specific writes have a separate contract.
+        let row = editor.record(&mut tx, id).await?;
+        let source = row.summary_content.as_deref().unwrap_or_default();
+        let summary = super::super::summary_source::editorial_text(source)
+            .map_err(invalid)?;
+        sqlx::query(
+            "UPDATE public.documents SET search_text=left(content,2000000) ||
+             CASE WHEN summary_resource_id<>'' THEN chr(10)||$2 ELSE '' END WHERE id=$1"
+        ).bind(id).bind(summary).execute(&mut *tx).await?;
+    }
     if changed {
-        let updated = editor.record(&mut tx, id).await?;
-        notice(&mut tx, &updated, false).await?;
+        super::super::realtime::publish_update(&mut tx, id).await?;
     }
     let output = editor.public(&mut tx, id).await?;
     tx.commit().await?;
+    if changed {
+        super::super::after_document_updates(&state.pool, &[id], editor.user).await;
+    }
     Ok(Json(output))
 }
 
@@ -389,8 +467,8 @@ struct SealedRevision {
 }
 
 impl SealedRevision {
-    fn into_source(self, current_format: i32) -> Result<String, ApiError> {
-        let incompatible = || conflict("This historical version is not a compatible Data source.");
+    fn into_source(self, current_format: i32, media_type: &str) -> Result<String, ApiError> {
+        let incompatible = || conflict("This historical version is not a compatible document source.");
         let Some(DbJson(metadata)) = self.metadata else {
             return Err(incompatible());
         };
@@ -398,7 +476,7 @@ impl SealedRevision {
             || metadata.format_version != current_format
             || self.provider_code.as_deref() != Some("native")
             || self.content_type.as_deref() != Some("text")
-            || self.media_type.as_deref() != Some("application/json")
+            || self.media_type.as_deref() != Some(media_type)
             || self.file_id.is_some()
         {
             return Err(incompatible());

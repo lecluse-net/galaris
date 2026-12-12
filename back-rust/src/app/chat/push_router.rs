@@ -2,7 +2,7 @@ use axum::{
     Json, Router,
     extract::{State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -12,18 +12,26 @@ use crate::core::{
     authorize,
     http::{ApiError, AppState, localized},
     params::web_push,
-    user::Actor,
+    user::LocalizedAccount,
 };
 
 const ACCESS: &str = "CHAT_ACCESS";
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/chat/push/configuration", get(configuration))
+        .route("/api/chat/push/configuration", get(configuration::<true>))
         .route(
             "/api/chat/push/subscriptions",
             post(register).delete(disable),
         )
+}
+
+/// DbAdmin initializes the identity before Python takes its startup snapshot.
+/// Keep registration with the worker that owns delivery during coexistence.
+pub(crate) fn coexist_routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/chat/push/configuration", get(configuration::<false>))
+        .route("/api/chat/push/subscriptions", delete(disable))
 }
 
 #[derive(Serialize)]
@@ -64,13 +72,24 @@ struct MutationResult {
     ok: bool,
 }
 
-async fn configuration(
+async fn configuration<const INITIALIZE: bool>(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
 ) -> Result<Json<Configuration>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, &[ACCESS]).await?;
-    let identity = identity(&state).await;
+    let identity = if INITIALIZE {
+        identity(&state).await
+    } else if let Some(encryption) = state.encryption.as_deref() {
+        let mut connection = state.pool.acquire().await?;
+        web_push::read_locked(&mut connection, encryption)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "Shared Web Push identity unavailable");
+                None
+            })
+    } else {
+        None
+    };
     Ok(Json(Configuration {
         available: identity.is_some(),
         public_key: identity.map_or_else(String::new, |identity| identity.public_key().to_owned()),
@@ -79,8 +98,7 @@ async fn configuration(
 
 async fn register(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     body: Result<Json<Registration>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Subscription>), ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, &[ACCESS]).await?;
@@ -113,7 +131,17 @@ async fn register(
         &input.keys.auth,
         expiration,
     )
-    .await?;
+    .await
+    .map_err(|error| match error {
+        sqlx::Error::Database(ref cause) if cause.code().as_deref() == Some("55P03") => {
+            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, localized(&headers, [
+                "The Web Push subscription is busy. Please retry.",
+                "L’abonnement Web Push est occupé. Veuillez réessayer.",
+                "Web Push 订阅正忙，请重试。",
+            ]))
+        }
+        error => ApiError::from(error),
+    })?;
     db.commit().await?;
     Ok((
         StatusCode::CREATED,
@@ -123,8 +151,7 @@ async fn register(
 
 async fn disable(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     body: Result<Json<SubscriptionEndpoint>, JsonRejection>,
 ) -> Result<Json<MutationResult>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, &[ACCESS]).await?;

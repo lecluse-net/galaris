@@ -77,8 +77,16 @@ mod tests {
         .bind(format!("review-{marker}"))
         .fetch_one(&mut *tx)
         .await?;
-        let identifiers = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
-        for (index, status) in ["pending", "approved", "denied", "pending"].into_iter().enumerate() {
+        let identifiers = [
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        ];
+        for (index, status) in ["pending", "approved", "denied", "pending"]
+            .into_iter()
+            .enumerate()
+        {
             sqlx::query(
                 "INSERT INTO public.service_action_authorizations (
                     id,operation_key,agent_id,approver_user_id,source,capability_kind,capability_name,
@@ -99,7 +107,14 @@ mod tests {
             .await?;
         }
         let unrequested = Uuid::new_v4();
-        let requested = [identifiers[0], identifiers[1], identifiers[2], identifiers[3], identifiers[3], unrequested];
+        let requested = [
+            identifiers[0],
+            identifiers[1],
+            identifiers[2],
+            identifiers[3],
+            identifiers[3],
+            unrequested,
+        ];
         let rows = authorization_reviews(&mut tx, &requested).await?;
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[&identifiers[0]].status, "expired");
@@ -121,8 +136,68 @@ mod tests {
         .await?;
         assert_eq!(persisted, "approved");
         assert!(authorization_reviews(&mut tx, &[]).await?.is_empty());
-        assert!(authorization_reviews(&mut tx, &[unrequested; MAX_REVIEWS + 1]).await.is_err());
+        assert!(
+            authorization_reviews(&mut tx, &[unrequested; MAX_REVIEWS + 1])
+                .await
+                .is_err()
+        );
         tx.rollback().await?;
         Ok(())
     }
+}
+
+/// Resolve a prepared Python Mail operation. Native proposals use
+/// authorization_read::answer and their own sealed proof instead. Only the
+/// original caller may resume the prepared operation via the durable wake queue.
+pub(crate) async fn answer_once(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: &crate::core::user::Actor,
+    id: Uuid,
+    approved: bool,
+) -> Result<bool, sqlx::Error> {
+    let viewer = actor.user.id;
+    if !actor.web_session
+        || !crate::core::authorize::lock_any(tx, viewer, actor.role_id, &["PERMISSION_DECIDE"])
+            .await?
+    {
+        return Ok(false);
+    }
+    let agent: Option<i32> = sqlx::query_scalar(
+        "SELECT a.id FROM public.agents a
+         JOIN public.service_action_authorizations r ON r.agent_id=a.id
+         JOIN public.mail_outbound_deliveries d ON d.authorization_id=r.id AND d.agent_id=a.id
+         JOIN public.connections c ON c.id=d.connection_id AND c.agent_id=a.id
+             AND c.id=r.connection_id AND c.service_id=r.service_id
+         WHERE r.id=$1 AND r.approver_user_id=$2 AND d.approver_user_id=$2
+           AND a.deleted_at IS NULL AND (r.source='domain' OR (r.source='mcp' AND a.user_id=$2))
+           AND d.approval_required AND d.status IN ('claimed','pending_approval')
+           AND r.capability_kind='tool' AND r.capability_name='mail_'||d.delivery_kind
+           AND (NOT $3 OR c.active) FOR NO KEY UPDATE OF a,d FOR SHARE OF c",
+    )
+    .bind(id)
+    .bind(viewer)
+    .bind(approved)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(agent) = agent else { return Ok(false) };
+    let changed = sqlx::query(
+        "UPDATE public.service_action_authorizations SET
+            status=CASE WHEN $2 THEN 'approved' ELSE 'denied' END,
+            decision_source='human',decided_at=clock_timestamp(),wake_due_at=clock_timestamp(),
+            notification_due_at=NULL,encrypted_arguments=CASE WHEN $2 THEN encrypted_arguments END,
+            finished_at=CASE WHEN NOT $2 THEN clock_timestamp() END
+         WHERE id=$1 AND status='pending' AND approver_user_id=$3 AND agent_id=$4
+           AND (expires_at IS NULL OR expires_at>clock_timestamp())",
+    )
+    .bind(id)
+    .bind(approved)
+    .bind(viewer)
+    .bind(agent)
+    .execute(&mut **tx)
+    .await?;
+    if changed.rows_affected() != 1 {
+        return Ok(false);
+    }
+    crate::app::messenger::choices::settle_authorization(tx, agent, viewer, id, approved).await?;
+    Ok(true)
 }

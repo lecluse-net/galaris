@@ -8,13 +8,11 @@ use super::super::native_plan::{MAX_PLAN_LEAVES, planning_output};
 use super::{LaunchError, WorkDriver};
 use crate::{
     app::{
-        agent::{
-            contracts::{InferenceError, InferenceRequest, ModelParameters, Output},
-            policy::{
-                DispatchSelection, DriverPolicy, Effort, WorkConstraints, plan::PlanLimits,
-                work_dispatch,
-            },
+        dispatch::{
+            DispatchSelection, DriverPolicy, Effort, WorkConstraints, plan::PlanLimits,
+            work_dispatch,
         },
+        harness::contracts::{InferenceError, InferenceRequest, ModelParameters, Output},
         harnesses::configuration::{self, ExecutionPolicy, ReadError},
         llm::{
             model_admission::decision::{
@@ -45,6 +43,40 @@ pub(in crate::app::work) struct DispatchModel {
     pub decision: Option<DecisionProfileBinding>,
 }
 
+/// Freeze routing inputs, never provider credentials. This is separate from
+/// live model admission, which still checks access to the selected successor.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize, FromRow)]
+pub(super) struct DispatchTargets {
+    profile: i32,
+    decision: Option<i32>,
+    low: Option<i32>,
+    standard: Option<i32>,
+    high: Option<i32>,
+    high_effort: Option<String>,
+}
+
+pub(super) async fn dispatch_targets(
+    tx: &mut Transaction<'_, Postgres>,
+    agent_id: i32,
+) -> Result<DispatchTargets, LaunchError> {
+    let agent = load_agent_for(false, tx, agent_id).await?;
+    if agent.agent_driver != "internal" {
+        return Err(LaunchError::Unsupported);
+    }
+    let profile = effective_profile_id(tx, agent.profile_id).await?;
+    sqlx::query_as(
+        "SELECT id AS profile,decision_llm_id AS decision,text_low_llm_id AS low,
+           text_standard_llm_id AS standard,
+           (SELECT m.id FROM public.llms m WHERE m.id=p.text_high_llm_id AND m.deleted_at IS NULL
+            FOR SHARE) AS high, text_high_reasoning_effort AS high_effort
+         FROM public.llm_profiles p WHERE id=$1 FOR SHARE",
+    )
+    .bind(profile)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(LaunchError::Unsupported)
+}
+
 pub(in crate::app::work) struct PlannerTarget {
     pub model_id: i32,
     pub model_code: String,
@@ -63,7 +95,7 @@ pub(in crate::app::work) struct SynthesisTarget {
 }
 
 #[derive(FromRow)]
-struct AgentProfile {
+pub(super) struct AgentProfile {
     agent_driver: String,
     profile_id: Option<i32>,
     first_name: String,
@@ -132,7 +164,7 @@ pub(in crate::app::work) async fn resolve_execution(
     reasoning_override: Option<&str>,
     encryption: Option<&Encryption>,
 ) -> Result<Target, LaunchError> {
-    let agent = load_agent(tx, agent_id).await?;
+    let agent = load_agent_for(false, tx, agent_id).await?;
     let (driver, default_parallelism) = match agent.agent_driver.as_str() {
         "internal" => (WorkDriver::Internal, None),
         "claude_embedded" if encryption.is_some() => (WorkDriver::ClaudeEmbedded, Some(1_i64)),
@@ -186,8 +218,8 @@ pub(in crate::app::work) async fn resolve_dispatch(
     agent_id: i32,
     requester: i32,
     encryption: Option<&Encryption>,
-) -> Result<DispatchModel, LaunchError> {
-    let agent = load_agent(tx, agent_id).await?;
+) -> Result<Option<DispatchModel>, LaunchError> {
+    let agent = load_agent_for(false, tx, agent_id).await?;
     if agent.agent_driver != "internal" {
         return Err(LaunchError::Unsupported);
     }
@@ -195,12 +227,24 @@ pub(in crate::app::work) async fn resolve_dispatch(
     if let Some((binding, model_code)) =
         resolve_work_dispatch_decision_in(tx, encryption, profile, requester).await?
     {
-        return Ok(DispatchModel {
+        return Ok(Some(DispatchModel {
             model_id: binding.primary_llm_id(),
             model_code,
             reasoning_effort: binding.reasoning_effort.clone(),
             decision: Some(binding),
-        });
+        }));
+    }
+    // Missing configuration is the only case where a text-only direct answer
+    // may replace dispatch. A configured but unavailable model is an error.
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT decision_llm_id IS NULL AND text_low_llm_id IS NULL
+         FROM public.llm_profiles WHERE id=$1 FOR SHARE",
+    )
+    .bind(profile)
+    .fetch_one(&mut **tx)
+    .await?
+    {
+        return Ok(None);
     }
     let model = load_model(tx, Some(profile), requester, Tier::Dispatch).await?;
     let protocol = model.check_supported(WorkDriver::Internal, encryption.is_some())?;
@@ -219,12 +263,12 @@ pub(in crate::app::work) async fn resolve_dispatch(
         "agent.dispatch",
         0.0,
     )?;
-    Ok(DispatchModel {
+    Ok(Some(DispatchModel {
         model_id: model.id,
         model_code: model.code,
         reasoning_effort,
         decision: None,
-    })
+    }))
 }
 
 pub(in crate::app::work) async fn resolve_planner(
@@ -290,7 +334,7 @@ async fn load_internal_high(
     agent_id: i32,
     requester: i32,
 ) -> Result<(Model, ExecutionPolicy), LaunchError> {
-    let agent = load_agent(tx, agent_id).await?;
+    let agent = load_agent_for(false, tx, agent_id).await?;
     if agent.agent_driver != "internal" {
         return Err(LaunchError::Unsupported);
     }
@@ -299,7 +343,8 @@ async fn load_internal_high(
     Ok((model, policy))
 }
 
-async fn load_agent(
+pub(super) async fn load_agent_for(
+    external: bool,
     tx: &mut Transaction<'_, Postgres>,
     agent_id: i32,
 ) -> Result<AgentProfile, LaunchError> {
@@ -309,11 +354,12 @@ async fn load_agent(
         "SELECT agent_driver, profile_id, first_name, last_name, job_title,
                 left(personality, 4096) AS personality, left(job_description, 4096) AS job_description
          FROM public.agents a
-         WHERE a.id = $1 AND a.deleted_at IS NULL AND a.work_harness_id IS NULL
-           AND NOT EXISTS (SELECT FROM public.agent_harnesses h WHERE h.agent_id = a.id)
+         WHERE a.id = $1 AND a.deleted_at IS NULL AND ($2 OR (a.work_harness_id IS NULL
+           AND NOT EXISTS (SELECT FROM public.agent_harnesses h WHERE h.agent_id = a.id)))
          FOR SHARE OF a",
     )
     .bind(agent_id)
+    .bind(external)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(LaunchError::Unsupported)
@@ -392,7 +438,7 @@ async fn load_policy(
 }
 
 impl AgentProfile {
-    fn system_prompt(&self) -> String {
+    pub(super) fn system_prompt(&self) -> String {
         let name = format!("{} {}", self.first_name, self.last_name);
         format!(
             "Complete the Work objective with a self-contained written answer. \
@@ -574,7 +620,7 @@ mod tests {
         let provider: i32 = sqlx::query_scalar(
             "INSERT INTO public.llm_providers (name,catalog_code,base_url,api_key,user_id)
              VALUES ($1,'openai-api','http://127.0.0.1:1/v1','synthetic-planner-key',$2)
-             ON CONFLICT (catalog_code) WHERE deleted_at IS NULL DO UPDATE SET
+             ON CONFLICT (catalog_code) WHERE deleted_at IS NULL AND catalog_code <> 'openai-codex' DO UPDATE SET
                 provider_type=EXCLUDED.provider_type,base_url=EXCLUDED.base_url,
                 api_key=EXCLUDED.api_key,user_id=EXCLUDED.user_id,oauth_credentials=NULL,is_active=true
              RETURNING id",

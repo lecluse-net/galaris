@@ -15,10 +15,13 @@ pub(crate) struct Skill {
     pub(crate) name: String,
     pub(crate) description: String,
     pub(crate) eager: bool,
+    pub(crate) file_count: usize,
+    pub(crate) total_size: u64,
     pub(crate) source: Identity,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Identity {
     pub(crate) package_id: i32,
     pub(crate) source_code: String,
@@ -103,6 +106,18 @@ fn name(code: &str, kind: &str, identity: &str, occupied: &mut BTreeSet<String>)
     unreachable!()
 }
 
+pub(super) async fn eligible_ids(
+    db: &mut PgConnection,
+    agent: i32,
+    docs: bool,
+) -> Result<Vec<i32>, sqlx::Error> {
+    Ok(eligible(db, agent, docs)
+        .await?
+        .into_iter()
+        .map(|r| r.id)
+        .collect())
+}
+
 async fn eligible(
     db: &mut PgConnection,
     agent: i32,
@@ -132,6 +147,30 @@ async fn eligible(
         .fetch_all(db).await
 }
 
+#[cfg(test)]
+tokio::task_local! {static RUNTIME_LIBRARY: Library;}
+
+#[cfg(test)]
+pub(crate) async fn with_fixture<F: Future>(root: std::path::PathBuf, future: F) -> F::Output {
+    RUNTIME_LIBRARY
+        .scope(Library::synthetic(root), future)
+        .await
+}
+
+pub(super) fn runtime_library() -> Library {
+    #[cfg(test)]
+    if let Ok(local) = RUNTIME_LIBRARY.try_with(Clone::clone) {
+        return local;
+    }
+    Library::default()
+}
+
+pub(crate) async fn try_read_catalogue(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<bool, sqlx::Error> {
+    super::service::try_read_catalogue(tx).await
+}
+
 /// A checked caller supplies the live Galaris documentation grant. Passing
 /// false keeps the documentation skill hidden, even if its generic grant is on.
 pub(crate) async fn catalogue(
@@ -139,7 +178,7 @@ pub(crate) async fn catalogue(
     agent: i32,
     documentation_granted: bool,
 ) -> Result<Vec<Skill>, sqlx::Error> {
-    catalogue_in(db, agent, documentation_granted, Library::default()).await
+    catalogue_in(db, agent, documentation_granted, runtime_library()).await
 }
 
 pub(super) async fn catalogue_in(
@@ -183,6 +222,8 @@ pub(super) async fn catalogue_in(
                     name: runtime_name,
                     description,
                     eager,
+                    file_count: inspection.file_count,
+                    total_size: inspection.total_size,
                     source,
                 })
             })
@@ -207,7 +248,7 @@ pub(crate) async fn read_text(
         documentation_granted,
         source,
         path,
-        Library::default(),
+        runtime_library(),
     )
     .await
 }
@@ -221,7 +262,7 @@ pub(super) async fn read_text_in(
     library: Library,
 ) -> Result<Option<String>, sqlx::Error> {
     let db = &mut **tx;
-    super::service::lock_catalogue(db).await?;
+    super::service::read_catalogue(db).await?;
     if !eligible(db, agent, documentation_granted)
         .await?
         .into_iter()
@@ -234,9 +275,25 @@ pub(super) async fn read_text_in(
     tokio::task::spawn_blocking(move || {
         match library
             .package(&source.source_code, source.private_owner)
-            .and_then(|package| package.read_text(&path))
-        {
-            Ok(file) => Ok(Some(file.content)),
+            .and_then(|package| {
+                if !path.is_empty() {
+                    return package.read_text(&path).map(|file| file.content);
+                }
+                Ok(package
+                    .list()?
+                    .into_iter()
+                    .map(|file| {
+                        format!(
+                            "- {} ({} bytes, {})",
+                            file.path,
+                            file.size,
+                            if file.text { "text" } else { "binary" }
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"))
+            }) {
+            Ok(content) => Ok(Some(content)),
             Err(Error::Missing | Error::Invalid(_)) => Ok(None),
             Err(error) => Err(sqlx::Error::Protocol(format!(
                 "Skill content unavailable: {error:?}"

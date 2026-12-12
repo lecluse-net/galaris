@@ -25,7 +25,7 @@ use super::{
     },
 };
 use crate::{
-    app::agent::{
+    app::harness::{
         contracts::{InferenceError, InferenceOrigin, InferenceRequest, ModelParameters, Output},
         inference::InferenceFacade,
         structured_output::StructuredOutputSpec,
@@ -43,16 +43,46 @@ const STRUCTURED_REQUEST: &str = "galaris.structured-inference-request/v1";
 const EVENT_PAGE_SIZE: i64 = 500;
 const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-pub(crate) fn routes() -> Router<AppState> {
+/// Read the shared journal without creating, commanding or claiming an
+/// inference. The producer may be a separate process during coexistence.
+pub(crate) fn history_routes() -> Router<AppState> {
     Router::new()
+        .route("/api/llm/openai/inferences/{id}", get(read))
+        .route("/api/llm/openai/inferences/{id}/events", get(events))
+}
+
+/// Managed requests still belong to the issuing runtime during coexistence.
+/// The direct worker cannot claim them, so reject before creating an operation.
+pub(crate) fn pilot_protocol_routes() -> Router<AppState> {
+    super::chat_proxy::routes()
+        .merge(super::embedded_anthropic::routes())
+        .route_layer(middleware::from_fn(
+            |request: axum::extract::Request, next: middleware::Next| async move {
+                let path = request.uri().path();
+                if (request.headers().contains_key("x-galaris-run-context")
+                    || request.headers().contains_key("x-galaris-deep-context"))
+                    && !path.ends_with("/models")
+                    && !path.ends_with("/count_tokens")
+                {
+                    use axum::response::IntoResponse;
+                    return runtime_required(request.headers()).into_response();
+                }
+                next.run(request).await
+            },
+        ))
+}
+
+pub(crate) fn routes() -> Router<AppState> {
+    lifecycle_routes::<false>().merge(super::chat_proxy::routes())
+}
+
+pub(crate) fn lifecycle_routes<const PILOT: bool>() -> Router<AppState> {
+    history_routes()
         .route(
             "/api/llm/openai/inferences",
             post(create).layer(middleware::map_response(inference_retry_policy)),
         )
-        .route("/api/llm/openai/inferences/{id}", get(read))
-        .route("/api/llm/openai/inferences/{id}/commands", post(command))
-        .route("/api/llm/openai/inferences/{id}/events", get(events))
-        .merge(super::chat_proxy::routes())
+        .route("/api/llm/openai/inferences/{id}/commands", post(command::<PILOT>))
 }
 
 async fn inference_retry_policy(mut response: Response) -> Response {
@@ -71,7 +101,7 @@ struct CreateQuery {
 }
 
 #[derive(Deserialize, Serialize)]
-struct InferenceInput {
+pub(super) struct InferenceInput {
     #[serde(skip_serializing)]
     schema_version: Option<String>,
     #[serde(skip_serializing)]
@@ -126,7 +156,7 @@ fn request_limit() -> Option<u32> {
 }
 
 impl InferenceInput {
-    fn into_request(
+    pub(super) fn into_request(
         mut self,
         id: Uuid,
         headers: &HeaderMap,
@@ -354,7 +384,10 @@ async fn create(
         .validate_request(&admitted_request)
         .map_err(|error| map_admission_error(error, &headers))?;
 
-    let stored = stored_request(&request, api, agent_id)?;
+    let mut stored = stored_request(&request, api, agent_id)?;
+    if agent_id.is_some() {
+        stored["direct_agent_role"] = json!(actor.role_id);
+    }
     let store = InferenceStore::new(state.pool);
     let authority = InferenceAuthority {
         requester_user_id: Some(actor.user.id),
@@ -375,7 +408,7 @@ async fn create(
     Ok((StatusCode::ACCEPTED, Json(public_snapshot(snapshot))))
 }
 
-fn stored_request(
+pub(super) fn stored_request(
     request: &InferenceRequest,
     api: Value,
     agent_id: Option<i32>,
@@ -392,10 +425,11 @@ fn stored_request(
 
 async fn read(
     State(state): State<AppState>,
-    actor: Actor,
+    actor: Result<Actor, ApiError>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<InferenceSnapshot>, ApiError> {
+    let actor = history_actor(actor, &headers)?;
     let (_, snapshot) = visible_inference(&state, &actor, &headers, id).await?;
     Ok(Json(public_snapshot(snapshot)))
 }
@@ -407,7 +441,7 @@ struct CommandInput {
     expected_revision: Option<i32>,
 }
 
-async fn command(
+async fn command<const PILOT: bool>(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -445,12 +479,23 @@ async fn command(
             ),
         ));
     }
-    let receipt = store
-        .command(
+    if matches!(body.action, InferenceAction::Start | InferenceAction::Resume | InferenceAction::Replay)
+        && let Some(agent) = snapshot.request["agent_id"].as_i64().and_then(|id| i32::try_from(id).ok())
+    {
+        require_agent(&state, &actor, &headers, agent).await?;
+    }
+    let controller = if PILOT {
+        InferenceStore::for_pilot(state.pool.clone())
+    } else {
+        store
+    };
+    let receipt = controller
+        .command_owned(
             id,
             body.action,
             body.command_id.unwrap_or_else(Uuid::new_v4),
             body.expected_revision,
+            Some((actor.user.id, actor.role_id)),
         )
         .await
         .map_err(|error| map_store_error(error, &headers))?;
@@ -466,6 +511,8 @@ struct EventsQuery {
 
 #[derive(Serialize)]
 struct PublicEvent<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    producer: Option<crate::app::harness::events::Producer>,
     inference_id: Uuid,
     attempt_id: Uuid,
     sequence: i32,
@@ -484,6 +531,7 @@ impl<'a> From<&'a InferenceEvent> for PublicEvent<'a> {
             EventData::Result { result } => ("result", None, None, Some(result)),
         };
         Self {
+            producer: event.producer,
             inference_id: event.inference_id,
             attempt_id: event.attempt_id,
             sequence: event.sequence,
@@ -497,11 +545,12 @@ impl<'a> From<&'a InferenceEvent> for PublicEvent<'a> {
 
 async fn events(
     State(state): State<AppState>,
-    actor: Actor,
+    actor: Result<Actor, ApiError>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
     Query(query): Query<EventsQuery>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, io::Error>>>, ApiError> {
+    let actor = history_actor(actor, &headers)?;
     let (store, snapshot) = visible_inference(&state, &actor, &headers, id).await?;
     if query.after_sequence < 0 {
         return Err(invalid_request(&headers));
@@ -527,7 +576,7 @@ async fn events(
         )
     })?;
     let attempt_id = attempt.id;
-    let shutdown = state.shutdown;
+    let shutdown = state.shutdown.clone();
     let stream = async_stream::try_stream! {
         let mut cursor = query.after_sequence;
         loop {
@@ -539,6 +588,12 @@ async fn events(
                 .map_err(|_| io::Error::other("Could not read the inference event journal"))?;
             let terminal = batch.state.is_terminal();
             let empty = batch.events.is_empty();
+            // A stream can outlive the session or the role that opened it.
+            // Revalidate after an idle period, before publishing a new page;
+            // never hold a transaction while waiting for the producer.
+            if !empty && authorize_history(&state, &actor, &headers, id).await.is_err() {
+                return;
+            }
             for event in &batch.events {
                 let event = PublicEvent::from(event);
                 let terminal = event.result.is_some();
@@ -582,15 +637,11 @@ async fn require_agent(
     headers: &HeaderMap,
     agent_id: i32,
 ) -> Result<(), ApiError> {
-    let global = authorize::check_any(&state.pool, actor, &["AGENT_MANAGE_ALL"]).await?;
-    let visible = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM agents WHERE id = $1 AND deleted_at IS NULL AND (user_id = $2 OR $3))",
-    )
-    .bind(agent_id)
-    .bind(actor.user.id)
-    .bind(global)
-    .fetch_one(&state.pool)
-    .await?;
+    let mut tx = state.pool.begin().await?;
+    let visible = super::profile_selection::lock_direct_agent(
+        &mut tx, actor.user.id, actor.role_id, agent_id,
+    ).await?;
+    tx.commit().await?;
     if visible {
         return Ok(());
     }
@@ -603,25 +654,58 @@ async fn require_agent(
     ))
 }
 
-async fn visible_inference(
+pub(super) fn invalid_token(headers: &HeaderMap) -> ApiError {
+    ApiError::new(
+        StatusCode::UNAUTHORIZED,
+        localized(
+            headers,
+            [
+                "Invalid or missing LLM token",
+                "Jeton LLM absent ou invalide",
+                "Invalid or missing LLM token",
+            ],
+        ),
+    )
+}
+
+fn history_actor(actor: Result<Actor, ApiError>, headers: &HeaderMap) -> Result<Actor, ApiError> {
+    if headers.contains_key("x-galaris-run-context") {
+        return Err(runtime_required(headers));
+    }
+    actor.map_err(|err| {
+        if err.status() == StatusCode::UNAUTHORIZED {
+            invalid_token(headers)
+        } else {
+            err
+        }
+    })
+}
+
+async fn authorize_history(
     state: &AppState,
     actor: &Actor,
     headers: &HeaderMap,
     id: Uuid,
-) -> Result<(InferenceStore, InferenceSnapshot), ApiError> {
-    require_llm_api(state, actor, headers).await?;
-    let agent_ids = if authorize::check_any(&state.pool, actor, &["AGENT_MANAGE_ALL"]).await? {
-        None
-    } else {
-        Some(
-            sqlx::query_scalar::<_, i32>(
-                "SELECT id FROM agents WHERE user_id = $1 AND deleted_at IS NULL",
+) -> Result<InferenceStore, ApiError> {
+    let mut tx = state.pool.begin().await?;
+    actor
+        .lock_grant(&mut tx, headers, &["LLM_API_ACCESS"])
+        .await?;
+    let agent_ids =
+        if authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?
+        {
+            None
+        } else {
+            Some(
+                sqlx::query_scalar::<_, i32>(
+                    "SELECT id FROM agents WHERE user_id = $1 AND deleted_at IS NULL",
+                )
+                .bind(actor.user.id)
+                .fetch_all(&mut *tx)
+                .await?,
             )
-            .bind(actor.user.id)
-            .fetch_all(&state.pool)
-            .await?,
-        )
-    };
+        };
+    tx.commit().await?;
     let store = InferenceStore::new(state.pool.clone());
     let visible = store
         .can_access(id, Some(actor.user.id), agent_ids.as_deref())
@@ -630,12 +714,24 @@ async fn visible_inference(
     if !visible {
         return Err(not_found(headers));
     }
+    Ok(store)
+}
+
+async fn visible_inference(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    id: Uuid,
+) -> Result<(InferenceStore, InferenceSnapshot), ApiError> {
+    require_llm_api(state, actor, headers).await?;
+    let store = authorize_history(state, actor, headers, id).await?;
     let snapshot = store
         .read(id)
         .await
         .map_err(|error| map_store_error(error, headers))?;
     if snapshot.request["schema_version"] == NATIVE_REQUEST
         && (!snapshot.request["api_request"].is_object()
+            || snapshot.request["private_contact_capture"] == true
             || super::document_summary::is_private_request(&snapshot.request))
     {
         return Err(not_found(headers));
@@ -644,6 +740,12 @@ async fn visible_inference(
 }
 
 fn public_snapshot(mut snapshot: InferenceSnapshot) -> InferenceSnapshot {
+    // The historical gateway retained its original public envelope, including
+    // the empty purpose. The non-empty execution purpose is internal only.
+    if snapshot.request["frozen_public_protocol"]==true {
+        snapshot.request=snapshot.request["api_request"].take();
+        return snapshot;
+    }
     if snapshot.request["schema_version"] == NATIVE_REQUEST
         && let Some(request) = snapshot.request.get_mut("api_request")
     {

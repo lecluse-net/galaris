@@ -130,14 +130,24 @@ fn set_alarm(event: &mut Component, minutes: Option<i64>, clear: bool) {
         let mut alarm = Component::new("VALARM");
         alarm.set(Property::raw("ACTION", "DISPLAY"));
         alarm.set(Property::text("DESCRIPTION", &event.text("SUMMARY", 500)));
-        alarm.set(Property::raw(
-            "TRIGGER",
-            if minutes == 0 {
-                "P0D".into()
-            } else {
-                format!("-PT{minutes}M")
-            },
-        ));
+        let mut trigger = if minutes == 0 {
+            "P0D".to_owned()
+        } else {
+            "-P".to_owned()
+        };
+        if minutes >= 1440 {
+            trigger.push_str(&format!("{}D", minutes / 1440));
+        }
+        if minutes % 1440 != 0 {
+            trigger.push('T');
+            if minutes % 1440 >= 60 {
+                trigger.push_str(&format!("{}H", minutes % 1440 / 60));
+            }
+            if minutes % 60 != 0 {
+                trigger.push_str(&format!("{}M", minutes % 60));
+            }
+        }
+        alarm.set(Property::raw("TRIGGER", trigger));
         event.children.push(alarm);
     }
 }
@@ -161,7 +171,36 @@ fn recurrence_rule(value: &str) -> Result<Property, ApiError> {
     if !length(value, 1, 2000) || value.contains(['\n', '\r', '\0']) {
         return Err(invalid("Invalid Calendar recurrence rule"));
     }
-    Ok(Property::raw("RRULE", value.to_ascii_uppercase()))
+    // Keep the content digest stable across the Python and Rust writers.
+    const ORDER: &[&str] = &[
+        "RSCALE",
+        "FREQ",
+        "UNTIL",
+        "COUNT",
+        "INTERVAL",
+        "BYSECOND",
+        "BYMINUTE",
+        "BYHOUR",
+        "BYDAY",
+        "BYWEEKDAY",
+        "BYMONTHDAY",
+        "BYYEARDAY",
+        "BYWEEKNO",
+        "BYMONTH",
+        "BYSETPOS",
+        "WKST",
+        "SKIP",
+    ];
+    let rule = value.to_ascii_uppercase();
+    let mut parts = rule.split(';').collect::<Vec<_>>();
+    parts.sort_by_key(|part| {
+        let key = part.split('=').next().unwrap_or_default();
+        ORDER
+            .iter()
+            .position(|name| *name == key)
+            .unwrap_or(ORDER.len())
+    });
+    Ok(Property::raw("RRULE", parts.join(";")))
 }
 
 #[derive(Deserialize)]
@@ -176,7 +215,7 @@ pub(super) struct Create {
     end: Temporal,
     uid: Option<String>,
     contact_id: Option<Uuid>,
-    process_definition_id: Option<i32>,
+    pub(super) process_definition_id: Option<i32>,
     reminder_minutes_before: Option<i64>,
     #[serde(default = "default_zone")]
     timezone: String,
@@ -226,12 +265,19 @@ fn create_content(data: &Create, feed_zone: Tz) -> Result<Component, ApiError> {
         event.set(recurrence_rule(rule)?);
     }
     for (name, values) in [("RDATE", &data.rdates), ("EXDATE", &data.exdates)] {
+        let Some(first) = values.first() else {
+            continue;
+        };
+        let mut property = first.property(name, chrono_tz::UTC);
+        let mut dates = Vec::with_capacity(values.len());
         for value in values {
             if value.day().is_some() != data.start.day().is_some() {
                 return Err(invalid("Calendar recurrence date has a different type"));
             }
-            event.properties.push(value.property(name, chrono_tz::UTC));
+            dates.push(value.property(name, chrono_tz::UTC).value);
         }
+        property.value = dates.join(",");
+        event.properties.push(property);
     }
     set_alarm(&mut event, data.reminder_minutes_before, false);
     stamp(&mut event);
@@ -249,43 +295,82 @@ pub(super) async fn create(
 ) -> Result<(StatusCode, Json<Receipt>), ApiError> {
     let encryption = key(&state)?;
     let (mut tx, global) = begin_edit(&state, &actor, &headers).await?;
-    if data.process_definition_id.is_some() {
-        process_privilege(&mut tx, &actor).await?;
-    }
     // Contact merges lock the directory before touching Calendar references.
     let owner = store::feed(&mut tx, id, actor.user.id, global, false)
         .await?
         .agent_id;
+    if data.process_definition_id.is_some() {
+        process_privilege(&mut tx, &actor).await?;
+    }
     validate_contact(&mut tx, owner, data.contact_id).await?;
     let feed = store::feed(&mut tx, id, actor.user.id, global, true).await?;
     if feed.agent_id != owner {
         return Err(conflict("Calendar ownership changed"));
     }
-    writable(&feed)?;
+    let result = create_in(&mut tx, &feed, encryption, data, Some(actor.user.id)).await?;
+    tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(result)))
+}
+
+pub(super) async fn create_for_agent(
+    db: &mut PgConnection,
+    connections: &[i32],
+    id: i32,
+    encryption: &Encryption,
+    data: Create,
+) -> Result<Receipt, ApiError> {
+    let owner: i32 = sqlx::query_scalar(
+        "SELECT c.agent_id FROM public.calendar_feeds f
+        JOIN public.connections c ON c.id=f.connection_id
+        WHERE f.id=$1 AND c.id=ANY($2) AND c.active AND f.deleted_at IS NULL",
+    )
+    .bind(id)
+    .bind(connections)
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or_else(|| missing("Calendar not found"))?;
+    validate_contact(db, owner, data.contact_id).await?;
+    let feed = store::delegated_feed(db, connections, id, true)
+        .await?
+        .ok_or_else(|| missing("Calendar not found"))?;
+    if feed.agent_id != owner {
+        return Err(conflict("Calendar ownership changed"));
+    }
+    create_in(db, &feed, encryption, data, None).await
+}
+
+async fn create_in(
+    db: &mut PgConnection,
+    feed: &Feed,
+    encryption: &Encryption,
+    data: Create,
+    actor: Option<i32>,
+) -> Result<Receipt, ApiError> {
+    let id = feed.id;
+    writable(feed)?;
     let document = create_content(&data, feed.zone()?)?;
-    restrict_provider(&feed, ical::recurring(&document, 0))?;
+    restrict_provider(feed, ical::recurring(&document, 0))?;
     let uid = document.children[0].text("UID", 255);
-    if let Some(event) = store::by_uid(&mut tx, id, &uid).await? {
+    if let Some(event) = store::by_uid(db, id, &uid).await? {
         let same = event.content_hash == ical::content_hash(&document)
-            || ical::content_hash(&store::document(&mut tx, &event, encryption).await?)
+            || ical::content_hash(&store::document(db, &event, encryption).await?)
                 == ical::content_hash(&document);
         if event.deleted
             || !same
             || event.contact_id != data.contact_id
             || event.process_definition_id != data.process_definition_id
+            || (actor.is_none()
+                && data.process_definition_id.is_some()
+                && !event.process_scheduled_by_agent)
         {
             return Err(conflict("Event UID already exists with different content"));
         }
-        tx.commit().await?;
-        return Ok((
-            StatusCode::CREATED,
-            Json(store::receipt(&feed, &event, "created")),
-        ));
+        return Ok(store::receipt(feed, &event, "created"));
     }
-    validate_process(&mut tx, feed.agent_id, data.process_definition_id).await?;
+    validate_process(db, feed.agent_id, data.process_definition_id).await?;
     let result = store::save(
-        &mut tx,
-        &feed,
+        db,
+        feed,
         encryption,
         Save {
             document: &document,
@@ -293,17 +378,13 @@ pub(super) async fn create(
             contact: data.contact_id,
             process: data.process_definition_id,
             parent: None,
-            actor: Some(actor.user.id),
+            actor,
             local: true,
-            preserve_process_origin: false,
+            scheduled_by_agent: actor.is_none() && data.process_definition_id.is_some(),
         },
     )
     .await?;
-    tx.commit().await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(store::receipt(&feed, &result, "created")),
-    ))
+    Ok(store::receipt(feed, &result, "created"))
 }
 
 fn restrict_provider(feed: &Feed, recurring: bool) -> Result<(), ApiError> {
@@ -478,6 +559,13 @@ fn target(
     Ok(index)
 }
 
+pub(super) fn following_uid(uid: &str, key: &str) -> String {
+    format!(
+        "{}@galaris.local",
+        Uuid::new_v5(&Uuid::NAMESPACE_URL, format!("{uid}:{key}").as_bytes())
+    )
+}
+
 fn split_following(
     document: &Component,
     data: &Update,
@@ -499,10 +587,7 @@ fn split_following(
     let mut replacement = ical::find_occurrence(document, zone, key)
         .map_err(invalid)?
         .ok_or_else(|| missing("Calendar occurrence not found"))?;
-    let uid = format!(
-        "{}@galaris.local",
-        Uuid::new_v5(&Uuid::NAMESPACE_URL, format!("{uid}:{key}").as_bytes())
-    );
+    let uid = following_uid(uid, key);
     replacement.remove(&["RECURRENCE-ID", "RRULE", "RDATE", "EXDATE", "EXRULE"]);
     replacement.set(Property::text("UID", &uid));
     let mut before = master.clone();
@@ -573,26 +658,44 @@ pub(super) async fn update(
     actor: Actor,
     headers: HeaderMap,
     Path((id, event)): Path<(i32, Uuid)>,
-    Json(mut data): Json<Update>,
+    Json(data): Json<Update>,
 ) -> Result<Json<Receipt>, ApiError> {
     data.validate()?;
     let encryption = key(&state)?;
     let (mut tx, global) = begin_edit(&state, &actor, &headers).await?;
-    if data.process_definition_id.is_some() {
-        process_privilege(&mut tx, &actor).await?;
-    }
     let owner = store::feed(&mut tx, id, actor.user.id, global, false)
         .await?
         .agent_id;
+    if data.process_definition_id.is_some() {
+        process_privilege(&mut tx, &actor).await?;
+    }
     validate_contact(&mut tx, owner, data.contact_id.flatten()).await?;
     let feed = store::feed(&mut tx, id, actor.user.id, global, true).await?;
     if feed.agent_id != owner {
         return Err(conflict("Calendar ownership changed"));
     }
-    writable(&feed)?;
-    let event = store::by_id(&mut tx, id, event, true).await?;
+    let result = update_in(&mut tx, &feed, event, data, encryption, Some(actor.user.id)).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
+pub(super) async fn update_in(
+    tx: &mut PgConnection,
+    feed: &Feed,
+    event: Uuid,
+    mut data: Update,
+    encryption: &Encryption,
+    actor: Option<i32>,
+) -> Result<Receipt, ApiError> {
+    let id = feed.id;
+    data.validate()?;
+    if actor.is_none() {
+        validate_contact(tx, feed.agent_id, data.contact_id.flatten()).await?;
+    }
+    writable(feed)?;
+    let event = store::by_id(&mut *tx, id, event, true).await?;
     revision(&event, data.expected_revision)?;
-    restrict_provider(&feed, event.recurring || data.rrule.is_some())?;
+    restrict_provider(feed, event.recurring || data.rrule.is_some())?;
     let contact = if data.clear_contact {
         None
     } else {
@@ -612,16 +715,16 @@ pub(super) async fn update(
         .process_definition_id
         .unwrap_or(event.process_definition_id);
     if data.process_definition_id.is_some() {
-        validate_process(&mut tx, feed.agent_id, process).await?;
+        validate_process(&mut *tx, feed.agent_id, process).await?;
     }
-    let mut document = store::document(&mut tx, &event, encryption).await?;
+    let mut document = store::document(&mut *tx, &event, encryption).await?;
     let zone = feed.zone()?;
     let mut parent = None;
     if data.scope == Scope::Following && (data.rrule.is_some() || data.clear_recurrence) {
         if let Some((before, after)) = split_following(&document, &data, zone, &event.uid)? {
             store::save(
-                &mut tx,
-                &feed,
+                &mut *tx,
+                feed,
                 encryption,
                 Save {
                     document: &before,
@@ -629,9 +732,9 @@ pub(super) async fn update(
                     contact: event.contact_id,
                     process: event.process_definition_id,
                     parent: None,
-                    actor: Some(actor.user.id),
+                    actor,
                     local: true,
-                    preserve_process_origin: true,
+                    scheduled_by_agent: event.process_scheduled_by_agent,
                 },
             )
             .await?;
@@ -643,8 +746,8 @@ pub(super) async fn update(
     }
     update_content(&mut document, &data, zone)?;
     let result = store::save(
-        &mut tx,
-        &feed,
+        &mut *tx,
+        feed,
         encryption,
         Save {
             document: &document,
@@ -652,14 +755,17 @@ pub(super) async fn update(
             contact,
             process,
             parent,
-            actor: Some(actor.user.id),
+            actor,
             local: true,
-            preserve_process_origin: data.process_definition_id.is_none(),
+            scheduled_by_agent: if data.process_definition_id.is_some() {
+                actor.is_none() && process.is_some()
+            } else {
+                event.process_scheduled_by_agent
+            },
         },
     )
     .await?;
-    tx.commit().await?;
-    Ok(Json(store::receipt(&feed, &result, "updated")))
+    Ok(store::receipt(feed, &result, "updated"))
 }
 
 #[derive(Deserialize)]
@@ -681,22 +787,28 @@ pub(super) async fn delete(
     let encryption = key(&state)?;
     let (mut tx, global) = begin_edit(&state, &actor, &headers).await?;
     let feed = store::feed(&mut tx, id, actor.user.id, global, true).await?;
-    writable(&feed)?;
-    let event = store::by_id(&mut tx, id, event, true).await?;
+    let result = delete_in(&mut tx, &feed, event, data, encryption, Some(actor.user.id)).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
+pub(super) async fn delete_in(
+    tx: &mut PgConnection,
+    feed: &Feed,
+    event: Uuid,
+    data: Delete,
+    encryption: &Encryption,
+    actor: Option<i32>,
+) -> Result<Receipt, ApiError> {
+    let id = feed.id;
+    writable(feed)?;
+    let event = store::by_id(&mut *tx, id, event, true).await?;
     revision(&event, data.expected_revision)?;
     let result = if data.scope == Scope::Series {
-        store::delete(
-            &mut tx,
-            &feed,
-            &event,
-            encryption,
-            Some(actor.user.id),
-            true,
-        )
-        .await?
+        store::delete(&mut *tx, feed, &event, encryption, actor, true).await?
     } else {
-        restrict_provider(&feed, event.recurring)?;
-        let mut document = store::document(&mut tx, &event, encryption).await?;
+        restrict_provider(feed, event.recurring)?;
+        let mut document = store::document(&mut *tx, &event, encryption).await?;
         let delta = Update {
             expected_revision: data.expected_revision,
             scope: data.scope,
@@ -713,8 +825,8 @@ pub(super) async fn delete(
         )?;
         document.children[index].set(Property::raw("STATUS", "CANCELLED"));
         store::save(
-            &mut tx,
-            &feed,
+            &mut *tx,
+            feed,
             encryption,
             Save {
                 document: &document,
@@ -722,15 +834,14 @@ pub(super) async fn delete(
                 contact: event.contact_id,
                 process: event.process_definition_id,
                 parent: None,
-                actor: Some(actor.user.id),
+                actor,
                 local: true,
-                preserve_process_origin: true,
+                scheduled_by_agent: event.process_scheduled_by_agent,
             },
         )
         .await?
     };
-    tx.commit().await?;
-    Ok(Json(store::receipt(&feed, &result, "deleted")))
+    Ok(store::receipt(feed, &result, "deleted"))
 }
 
 #[derive(Deserialize)]
@@ -792,7 +903,7 @@ pub(super) async fn resolve(
                     parent: None,
                     actor: Some(actor.user.id),
                     local: true,
-                    preserve_process_origin: true,
+                    scheduled_by_agent: event.process_scheduled_by_agent,
                 },
             )
             .await?
@@ -813,12 +924,14 @@ pub(super) async fn resolve(
                     Save {
                         document: &document,
                         existing: Some(&event),
-                        contact: None,
-                        process: None,
+                        // The remote calendar owns the iCalendar fields only.
+                        // Keep local references and the authority of the scheduler.
+                        contact: event.contact_id,
+                        process: event.process_definition_id,
                         parent: None,
                         actor: Some(actor.user.id),
                         local: false,
-                        preserve_process_origin: false,
+                        scheduled_by_agent: event.process_scheduled_by_agent,
                     },
                 )
                 .await?
@@ -852,8 +965,8 @@ pub(super) async fn process_options(
     Path(id): Path<i32>,
 ) -> Result<Json<Vec<scheduled_definition::OptionView>>, ApiError> {
     let (mut tx, global) = begin_edit(&state, &actor, &headers).await?;
-    process_privilege(&mut tx, &actor).await?;
     let feed = store::feed(&mut tx, id, actor.user.id, global, false).await?;
+    process_privilege(&mut tx, &actor).await?;
     writable(&feed)?;
     let result = scheduled_definition::options(&mut tx, feed.agent_id, None).await?;
     tx.commit().await?;
@@ -947,6 +1060,33 @@ async fn write_action(
     action: Option<Uuid>,
     data: ActionWrite,
 ) -> Result<Action, ApiError> {
+    let key = key(&state)?;
+    let (mut tx, global) = begin_edit(&state, &actor, &headers).await?;
+    let feed = store::feed(&mut tx, id, actor.user.id, global, true).await?;
+    let saved = write_action_in(
+        &mut tx,
+        &feed,
+        event,
+        action,
+        data,
+        key,
+        Some(actor.user.id),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(saved)
+}
+
+pub(super) async fn write_action_in(
+    tx: &mut PgConnection,
+    feed: &Feed,
+    event: Uuid,
+    action: Option<Uuid>,
+    data: ActionWrite,
+    key: &Encryption,
+    actor: Option<i32>,
+) -> Result<Action, ApiError> {
+    let id = feed.id;
     if !length(&data.instructions, 1, 20_000)
         || !(-525600..=525600).contains(&data.offset_minutes)
         || !(0..=10080).contains(&data.max_lateness_minutes)
@@ -958,17 +1098,14 @@ async fn write_action(
     {
         return Err(invalid("Invalid Calendar action"));
     }
-    let key = key(&state)?;
-    let (mut tx, global) = begin_edit(&state, &actor, &headers).await?;
-    let feed = store::feed(&mut tx, id, actor.user.id, global, true).await?;
     if !feed.active || !feed.connection_active {
         return Err(forbidden("Calendar is unavailable"));
     }
-    let event = store::by_id(&mut tx, id, event, true).await?;
+    let event = store::by_id(&mut *tx, id, event, true).await?;
     if event.deleted {
         return Err(missing("Calendar event not found"));
     }
-    let document = store::document(&mut tx, &event, key).await?;
+    let document = store::document(&mut *tx, &event, key).await?;
     if let Some(recurrence) = &data.recurrence_key {
         if ical::find_occurrence(&document, feed.zone()?, recurrence)
             .map_err(invalid)?
@@ -1002,7 +1139,7 @@ async fn write_action(
                 instructions_encrypted=$5,active=$6,max_lateness_minutes=$7,revision=revision+1,updated_by=$8,
                 updated_at=clock_timestamp() WHERE id=$1 RETURNING {FIELDS}"))
                 .bind(id).bind(&data.recurrence_key).bind(data.anchor.code()).bind(data.offset_minutes)
-                .bind(encrypted).bind(data.active).bind(data.max_lateness_minutes).bind(actor.user.id).fetch_one(&mut *tx).await?
+                .bind(encrypted).bind(data.active).bind(data.max_lateness_minutes).bind(actor).fetch_one(&mut *tx).await?
         }
         (None,Some(mut previous))=>{
             previous.instructions=decrypt(previous.instructions,Some(key))?;
@@ -1011,7 +1148,6 @@ async fn write_action(
                 || previous.active!=data.active || previous.max_lateness_minutes!=data.max_lateness_minutes {
                 return Err(conflict("Calendar action request already exists with different content"));
             }
-            tx.commit().await?;
             return Ok(previous);
         }
         (None,None)=>{
@@ -1019,11 +1155,33 @@ async fn write_action(
                 instructions_encrypted,active,max_lateness_minutes,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
                 RETURNING {FIELDS}")).bind(id).bind(event.id).bind(&data.recurrence_key).bind(data.anchor.code())
                 .bind(data.offset_minutes).bind(encrypted).bind(data.active).bind(data.max_lateness_minutes)
-                .bind(actor.user.id).fetch_one(&mut *tx).await?
+                .bind(actor).fetch_one(&mut *tx).await?
         }
     };
-    store::project_revision(&mut tx, &feed, &event, &document, key).await?;
+    store::project_revision(&mut *tx, feed, &event, &document, key).await?;
     saved.instructions = data.instructions;
-    tx.commit().await?;
     Ok(saved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outbox_hash_matches_python_for_folded_recurring_reminders() {
+        // Generated with icalendar 7.3.0 and Calendar's _digest_parts. A
+        // different hash makes an acknowledged upload look like a conflict.
+        let data: Create = serde_json::from_value(serde_json::json!({
+            "uid":"test-meeting","summary":"Synthetic meeting","timezone":"UTC",
+            "description":format!("{}{}", "A".repeat(61), ",é".repeat(5)),
+            "start":"2030-01-07","end":"2030-01-08","reminder_minutes_before":90,
+            "rrule":"INTERVAL=2;COUNT=4;FREQ=WEEKLY","rdates":["2030-01-07","2030-01-08"]
+        }))
+        .unwrap();
+        let resource = create_content(&data, chrono_tz::UTC).unwrap();
+        assert_eq!(
+            ical::content_hash(&resource),
+            "02b2e3eb0147454373bdbd556c5ea68c6afda7c6a147b985ce7fa3c78493c8c9"
+        );
+    }
 }

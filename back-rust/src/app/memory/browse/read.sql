@@ -17,16 +17,16 @@ filtered AS MATERIALIZED (
         AND (s.anchor->>'minute' IS NULL OR (s.anchor->>'minute')::integer = extract(minute FROM c.wall))
     ) END
 ), summary AS (
-    SELECT count(*) AS total, coalesce(bool_or(requires_source_check), false) AS needs_provider FROM filtered
+    SELECT count(*) AS total FROM filtered
 ), page AS MATERIALIZED (
     SELECT f.*, row_number() OVER (ORDER BY /* page order */) AS slot
     FROM filtered f
     /* owner order join */
-    WHERE NOT (SELECT needs_provider FROM summary)
     ORDER BY slot OFFSET $3 LIMIT $4
 ), hydrated AS MATERIALIZED (
     SELECT p.*, urls.list AS urls, refs.list AS source_refs,
-           media.decision AS media_decision, media.console_checks, coalesce(
+           media.decision AS media_decision, media.remote_checks, media.local_checks,
+           media.contact_checks, media.catalogue_checks, coalesce(
         CASE WHEN p.item->>'node_kind' = 'document' THEN
             (SELECT left(d.search_text, 801) FROM public.documents d WHERE d.id = p.id)
         ELSE (SELECT left(m.search_text, 801) FROM public.memory_items m WHERE m.id = p.id) END,
@@ -62,23 +62,33 @@ filtered AS MATERIALIZED (
 )
 SELECT summary.*, coalesce((SELECT jsonb_agg(jsonb_build_object(
     'id', p.id,
+    'long_text', char_length(p.excerpt_text) > 800,
     'fingerprint', (SELECT m.semantic_fingerprint FROM public.memory_items m WHERE m.id = p.id),
     'media_decision', p.media_decision,
+    'contact_checks', p.contact_checks,
+    'local_checks', p.local_checks,
     'hit', jsonb_build_object(
-    'item', p.item || jsonb_build_object('urls', p.urls, 'primary_url',
+    'item', p.item || jsonb_build_object(
+        'temporal', CASE WHEN jsonb_typeof(p.anchor) = 'object' THEN
+            '{"year":null,"month":null,"day":null,"weekday":null,"hour":null,"minute":null}'::jsonb
+            || p.anchor END,
+        'urls', p.urls, 'primary_url',
         CASE WHEN p.item->>'primary_url' = ANY(p.urls) THEN p.item->>'primary_url' END),
     'excerpt', CASE WHEN char_length(p.excerpt_text) > 800 THEN
         regexp_replace(left(p.excerpt_text, 799), '[[:space:]]+$', '') || '…'
         ELSE p.excerpt_text END,
-    'score', 0.1, 'source_refs', p.source_refs, 'temporal_match_at', p.match_at,
+    'score', p.score, 'source_refs', p.source_refs, 'temporal_match_at', p.match_at,
     'semantic_similarity', NULL, 'structural_path', '[]'::jsonb, 'retrieval_sources', '[]'::jsonb,
     'conflicts', '[]'::jsonb, 'passages', '[]'::jsonb
     )
 ) ORDER BY p.slot) FROM hydrated p), '[]'::jsonb) AS hits,
 coalesce((SELECT jsonb_agg(to_jsonb(entry))
-    FROM visible_catalogue entry JOIN page p ON p.id = entry.node_id
-    WHERE p.item->>'managed_source_kind' = 'file_catalogue'), '[]'::jsonb) AS catalogue,
+    FROM visible_catalogue entry WHERE entry.node_id IN (
+        SELECT p.id FROM page p WHERE p.item->>'managed_source_kind' = 'file_catalogue'
+        UNION ALL
+        SELECT unnest(h.catalogue_checks) FROM hydrated h WHERE h.media_decision = 4
+    )), '[]'::jsonb) AS catalogue,
 coalesce((SELECT jsonb_agg(DISTINCT proof.entry)
-    FROM hydrated h CROSS JOIN LATERAL jsonb_array_elements(h.console_checks) proof(entry)
-    WHERE h.media_decision = 4), '[]'::jsonb) AS console_media
+    FROM hydrated h CROSS JOIN LATERAL jsonb_array_elements(h.remote_checks) proof(entry)
+    WHERE h.media_decision = 4), '[]'::jsonb) AS remote_media
 FROM summary

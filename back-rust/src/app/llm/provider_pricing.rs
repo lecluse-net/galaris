@@ -46,9 +46,17 @@ pub(crate) async fn serve(state: AppState) {
 }
 
 async fn claim(state: &AppState, zone: &str) -> Result<Vec<Claim>, sqlx::Error> {
+    claim_at(state, zone, None).await
+}
+
+async fn claim_at(
+    state: &AppState,
+    zone: &str,
+    reference: Option<DateTime<Utc>>,
+) -> Result<Vec<Claim>, sqlx::Error> {
     sqlx::query_as(
         "WITH wall AS (
-            SELECT now() AS at, COALESCE((SELECT name FROM pg_timezone_names WHERE name=$1),'UTC') AS zone
+            SELECT COALESCE($2::timestamptz,now()) AS at, COALESCE((SELECT name FROM pg_timezone_names WHERE name=$1),'UTC') AS zone
         ), bounds AS (
             SELECT at, (date_trunc('day', (at AT TIME ZONE zone) - interval '3 hours')
                 + interval '3 hours') AT TIME ZONE zone AS night FROM wall
@@ -65,7 +73,7 @@ async fn claim(state: &AppState, zone: &str) -> Result<Vec<Claim>, sqlx::Error> 
         ) UPDATE public.llms l SET pricing_last_attempt_at=s.at FROM selected s WHERE l.id=s.id
           RETURNING l.id,l.llm_provider_id,l.llm_name,l.primary_capability,l.updated_at,
                     l.pricing_last_attempt_at AS attempted_at,s.provider_revision",
-    ).bind(zone).fetch_all(&state.pool).await
+    ).bind(zone).bind(reference).fetch_all(&state.pool).await
 }
 
 async fn refresh(state: &AppState, zone: &str) -> Result<(), sqlx::Error> {
@@ -220,6 +228,14 @@ async fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::harness::contracts::{
+        InferenceOrigin, InferenceRequest, ModelParameters, Output,
+    };
+    use crate::app::llm::{
+        inference_router::ownership_tests::token,
+        store::{InferenceAuthority, InferenceStore},
+        worker::{execute, tests::stream_answer},
+    };
     use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::get};
     use futures_util::FutureExt;
     use sqlx::PgPool;
@@ -230,6 +246,36 @@ mod tests {
     };
     use tokio_util::sync::CancellationToken;
     use uuid::Uuid;
+
+    async fn priced_call(state: &AppState, user: i32, llm_id: i32) {
+        let run_id = Uuid::new_v4();
+        let request = InferenceRequest {
+            run_id,
+            llm_id,
+            origin: InferenceOrigin::Standalone,
+            prompt: "Synthetic price check".into(),
+            system_prompt: String::new(),
+            history: vec![],
+            parameters: ModelParameters::default(),
+            output: Output::Text,
+            purpose: "inference.fixture".into(),
+            deadline_seconds: Some(10.0),
+        };
+        let authority = InferenceAuthority {
+            requester_user_id: Some(user),
+            authenticated_direct: true,
+            ..Default::default()
+        };
+        let store = InferenceStore::new(state.pool.clone());
+        store
+            .create(run_id, &json!(request), &authority, false)
+            .await
+            .unwrap();
+        execute(run_id, &store, &state.pool, None, &state.shutdown)
+            .await
+            .unwrap();
+    }
+
     #[test]
     fn public_rates_are_only_replaced_by_valid_live_rates() {
         let mut rates = Prices::new();
@@ -273,11 +319,30 @@ mod tests {
             shutdown: CancellationToken::new(),
         };
         let marker = Uuid::new_v4();
+        let (user, _) = token(&state.pool, "price-check", false).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let api = Router::new()
+            .route(
+                "/v1/chat/completions",
+                axum::routing::post(|| async { stream_answer("current", "Price check") }),
+            )
+            .route(
+                "/v1/models",
+                get(|| async {
+                    Json(json!({"data":[
+                        {"id":"current","pricing":{"prompt":"0.000002","completion":"0.000001"}},
+                        {"id":"edited","pricing":{"prompt":"0.000002","completion":"0.000001"}}
+                    ]}))
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
         let provider: i32 = sqlx::query_scalar(
-            "INSERT INTO public.llm_providers(name,base_url)
-            VALUES($1,'https://provider.example.invalid/v1') RETURNING id",
+            "INSERT INTO public.llm_providers(name,base_url,provider_type,api_key)
+            VALUES($1,$2,'openai_compatible','synthetic') RETURNING id",
         )
         .bind(format!("Synthetic price provider {marker}"))
+        .bind(&base)
         .fetch_one(&state.pool)
         .await
         .unwrap();
@@ -285,7 +350,7 @@ mod tests {
         for variant in ["edited", "current"] {
             let id: i32 = sqlx::query_scalar(
                 "INSERT INTO public.llms(llm_provider_id,code,llm_name,label,
-                cost_per_input_token,pricing) VALUES($1,$2,$3,$3,1,'{\"input\":1}') RETURNING id",
+                cost_per_input_token,cost_per_output_token,pricing) VALUES($1,$2,$3,$3,1,1,'{\"input\":1}') RETURNING id",
             )
             .bind(provider)
             .bind(format!("{variant}-{marker}"))
@@ -295,6 +360,7 @@ mod tests {
             .unwrap();
             ids.push(id);
         }
+        priced_call(&state, user, ids[1]).await;
         let jobs: Vec<_> = claim(&state, "Europe/Paris")
             .await
             .unwrap()
@@ -317,14 +383,17 @@ mod tests {
         .execute(&state.pool)
         .await
         .unwrap();
-        let rates = ids
-            .iter()
-            .map(|id| (*id, BTreeMap::from([("input".into(), (2.0, "provider"))])))
-            .collect();
         let connection = provider_admin::read(&state.pool, provider)
             .await
             .ok()
             .unwrap();
+        let catalog = models_dev::Catalog::for_test(&base);
+        let rates = collect(&state, &connection, &jobs, &catalog).await;
+        assert_eq!(
+            rates.len(),
+            2,
+            "both HTTP rates must exist before testing stale edits"
+        );
         apply(&state, &connection, &jobs, &rates).await.unwrap();
         let rows: Vec<(Option<f64>, Value, Value)> = sqlx::query_as(
             "SELECT cost_per_input_token,pricing,pricing_provenance
@@ -338,6 +407,49 @@ mod tests {
         assert_eq!(rows[1].0, Some(2.0));
         assert_eq!(rows[1].1["input"], 2.0);
         assert_eq!(rows[1].2["input"]["source"], "provider");
+        priced_call(&state, user, ids[1]).await;
+        let paid:Vec<(i32, f64, f64)>=sqlx::query_as(
+            "SELECT total_tokens, round(cost::numeric,9)::float8, (usage#>>'{_galaris_cost,input_rate}')::float8
+             FROM public.llm_calls WHERE llm_id=$1 AND status='completed' ORDER BY started_at"
+        ).bind(ids[1]).fetch_all(&state.pool).await.unwrap();
+        assert_eq!(paid, vec![(10, 0.000010, 1.0), (10, 0.000017, 2.0)]);
+        server.abort();
+        // A restart before the next 03:00 local cutoff does not reprice the
+        // same model. Spring and autumn transitions use different UTC cutoffs.
+        for (previous, before, due) in [
+            (
+                "2026-03-28T02:00:00Z",
+                "2026-03-29T00:59:59Z",
+                "2026-03-29T01:00:00Z",
+            ),
+            (
+                "2026-10-24T01:00:00Z",
+                "2026-10-25T01:59:59Z",
+                "2026-10-25T02:00:00Z",
+            ),
+        ] {
+            sqlx::query(
+                "UPDATE public.llms SET pricing_updated_at=$1, pricing_last_attempt_at=NULL,
+                pricing_auto_update=(id=$2) WHERE id=ANY($3)",
+            )
+            .bind(previous.parse::<DateTime<Utc>>().unwrap())
+            .bind(ids[1])
+            .bind(&ids)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+            for (at, count) in [(before, 0), (due, 1), (due, 0)] {
+                let ready = claim_at(&state, "Europe/Paris", Some(at.parse().unwrap()))
+                    .await
+                    .unwrap();
+                let selected: Vec<_> = ready.iter().filter(|row| ids.contains(&row.id)).collect();
+                assert_eq!(selected.len(), count, "price refresh at {at}");
+                assert!(
+                    selected.iter().all(|row| row.id == ids[1]),
+                    "manual prices are excluded"
+                );
+            }
+        }
     }
 
     #[tokio::test]

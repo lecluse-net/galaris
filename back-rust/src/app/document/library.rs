@@ -273,6 +273,9 @@ async fn browse(
         .owners
         .0
         .sort_by_cached_key(|owner| (fold(&owner.label), owner.kind.clone(), owner.id));
+    for entry in &mut result.entries.0 {
+        super::source::normalize_dates(&mut entry["item"])?;
+    }
     let has_more = filters.offset.saturating_add(result.entries.0.len() as i64) < result.total;
     Ok(Json(Page {
         query: filters.query,

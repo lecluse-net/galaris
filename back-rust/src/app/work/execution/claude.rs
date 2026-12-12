@@ -8,8 +8,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::app::{
-    agent::contracts::{AIResult, AgentEvent, AgentStream, InferenceError, InferenceRequest},
     harness::claude_execution::{ClaudeClaim, ClaudeExecution},
+    harness::contracts::{AIResult, AgentEvent, AgentStream, InferenceError, InferenceRequest},
     llm::store::{Claim, ExecutionControl, InferenceStore},
 };
 
@@ -48,20 +48,7 @@ pub(crate) async fn stream_claude(
             .map_err(|_| InferenceError::Storage)?;
         return Ok(terminal(result));
     }
-    // Authenticating a Claude checkpoint does not restore its session or tool
-    // effects. An existing checkpoint belongs to its original execution path.
-    let has_checkpoint: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM public.work t JOIN public.work_attempts a ON a.work_id=t.id
-          WHERE t.id=$1 AND a.id=$2
-            AND (NULLIF(t.data->'_agent_run_checkpoint','null'::jsonb) IS NOT NULL
-                 OR NULLIF(a.data->'agent_checkpoint','null'::jsonb) IS NOT NULL))",
-    )
-    .bind(work.work_id)
-    .bind(work.attempt_id)
-    .fetch_one(&mut *transaction)
-    .await
-    .map_err(|_| InferenceError::Storage)?;
-    if has_checkpoint {
+    if super::super::inference::has_checkpoint(&mut transaction, work).await? {
         return Err(InferenceError::Unavailable(
             "Resume the existing Claude checkpoint before starting a turn.",
         ));
@@ -106,6 +93,7 @@ pub(crate) async fn stream_claude(
     }
     let cancellation = cancellation.child_token();
     let started = execution
+        .for_attempt(claim.lease.attempt_id)
         .stream_with_cancellation(
             ClaudeClaim::Work(work, work_lease),
             request.clone(),
@@ -147,7 +135,7 @@ fn observe(
     claim: Claim,
     work_lease: Uuid,
     request: InferenceRequest,
-    mut events: AgentStream,
+    events: AgentStream,
     cancellation: CancellationToken,
 ) -> AgentStream {
     Box::pin(async_stream::stream! {
@@ -156,6 +144,7 @@ fn observe(
         clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut control_error = None;
         let id = claim.lease.inference_id;
+        let mut events = crate::app::harness::events::AgentAttempt { call_id: request.run_id, attempt_id: claim.lease.attempt_id }.observe(&request, events);
         let mut result = loop {
             tokio::select! {
                 biased;
@@ -165,7 +154,7 @@ fn observe(
                         cancellation.cancel();
                     }
                 }
-                event = events.next() => match event {
+                event = events.next() => match event.map(|envelope| envelope.event) {
                     Some(AgentEvent::Message { message }) => yield AgentEvent::Message { message },
                     Some(AgentEvent::Result { result }) => break *result,
                     None => {

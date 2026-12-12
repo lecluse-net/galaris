@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::contracts::{InferenceRequest, ModelParameters},
+        harness::contracts::{InferenceRequest, ModelParameters},
         llm::store::InferenceStore,
         work::{
             execution,
@@ -59,14 +59,33 @@ pub(in crate::app::work) async fn valid_dispatch_source_in(
         r#"SELECT EXISTS (
             SELECT FROM public.work t JOIN public.work_attempts a ON a.work_id=t.id
             JOIN public.work_attempts dispatch ON dispatch.work_id=t.id
-                AND dispatch.attempt_number=a.attempt_number-1
+                AND dispatch.attempt_number=a.attempt_number-CASE WHEN a.data ? 'native_planner_resume' THEN 2 ELSE 1 END
             WHERE t.id=$1 AND a.id=$2
               AND dispatch.worker_id=$3 AND dispatch.phase='CREATE'
+              AND (NOT (a.data ? 'native_planner_resume') OR (a.phase='PLAN' AND a.attempt_number=3
+                  AND t.data->'native_planner_resume'=a.data->'native_planner_resume' AND EXISTS (
+                    SELECT FROM public.work_attempts earlier JOIN public.messenger_interactions i
+                    ON earlier.data->'native_planner_question'=to_jsonb(i.id)
+                    WHERE earlier.work_id=t.id AND earlier.attempt_number=2 AND earlier.worker_id=$3
+                      AND earlier.phase='PLAN' AND earlier.status='SUCCESS' AND earlier.finished_at IS NOT NULL
+                      AND to_jsonb(earlier.id)=a.data->'native_planner_resume'
+                      AND earlier.data->'native_chat_work_link'=a.data->'native_chat_work_link'
+                      AND earlier.data->'native_chat_work_role_id'=a.data->'native_chat_work_role_id'
+                      AND earlier.data#>ARRAY['agent_inference_receipts',earlier.data#>>'{agent_run,planning_inference_id}','status']='"completed"'::jsonb
+                      AND i.metadata->'work_id'=to_jsonb(t.id) AND i.status IN ('RESOLVED','EXPIRED')
+                      AND i.metadata->'native_dispatch_attempt'=to_jsonb(earlier.id)
+                      AND t.data#>'{clarifications,0,interaction_id}'=to_jsonb(i.id)
+                      AND ((i.status='RESOLVED' AND t.data#>'{clarifications,0,message_id}'=i.resolution->'message_id'
+                            AND t.data#>>'{clarifications,0,answer}'=btrim(i.resolution->>'text'))
+                           OR (i.status='EXPIRED' AND t.data#>'{clarifications,0,answer}'='null'::jsonb))
+                  )))
               AND dispatch.status='SUCCESS' AND dispatch.finished_at IS NOT NULL
               AND t.dispatch_result @> '{"success":true,"driver_code":"internal",
-                    "decision":{"route":"PLAN","effort":"high","organization":"direct"}}'::jsonb
+                    "decision":{"route":"PLAN","effort":"high"}}'::jsonb
+              AND (t.dispatch_result#>>'{decision,organization}'='direct' OR (t.forced_route IS NULL
+                    AND t.data->>'organization'='tracked' AND t.dispatch_result#>>'{decision,organization}'='tracked'))
               AND t.dispatch_result#>'{decision,clarification_questions}'='[]'::jsonb
-              AND ((a.attempt_number=2 AND t.forced_route='PLAN'
+              AND ((dispatch.attempt_number=1 AND t.forced_route='PLAN'
                     AND (t.forced_effort IS NULL OR t.forced_effort='high')
                     AND a.data->'native_plan_forced'='true'::jsonb
                     AND a.data->'native_plan_workflow'='true'::jsonb
@@ -76,6 +95,7 @@ pub(in crate::app::work) async fn valid_dispatch_source_in(
                     AND t.dispatch_result->'cost'='0'::jsonb
                     AND t.dispatch_result->'decision_inference'='null'::jsonb)
                    OR (NOT COALESCE(a.data ? 'native_plan_forced',false)
+                       AND t.forced_route IS NULL AND (t.forced_effort IS NULL OR t.forced_effort='high')
                        AND NOT COALESCE(dispatch.data ? 'native_plan_forced',false)
                        AND dispatch.data#>>'{agent_run,work_step}'='dispatch'
                        AND t.dispatch_result#>'{decision_inference,inference_id}'=dispatch.data#>'{native_text,inference_id}'
@@ -130,15 +150,21 @@ async fn reserve_locked(
            AND a.attempt_number=t.attempt_count AND NOT EXISTS (
                SELECT FROM public.work_attempts newer WHERE newer.work_id=t.id
                AND newer.attempt_number>a.attempt_number)
-           AND t.objective IS NOT NULL AND t.data IS NOT NULL AND t.messages IS NULL
-           AND t.parent_id IS NULL AND t.source_work_id IS NULL AND t.goal_id IS NULL
+           AND t.objective IS NOT NULL AND t.data IS NOT NULL
+           AND t.parent_id IS NULL AND t.goal_id IS NULL
+           AND (t.source_work_id IS NULL OR (t.data->'_replacement'->>'state'='confirmed'
+             AND EXISTS (SELECT FROM public.conversation_work_links replacement
+               WHERE replacement.work_id=t.id AND starts_with(replacement.action_key,'replace:')
+               AND t.data->'_replacement'->>'action_key'=replacement.action_key)))
            AND t.topic_id IS NULL AND t.requester_agent_id IS NULL
-           AND ((COALESCE(a.data ?| ARRAY['native_chat_work_link','native_chat_work_role_id'],false))
+           AND ((t.ai AND t.message_platform='openai' AND t.data ? 'native_openai')
+                OR (NOT t.ai AND t.messages IS NULL AND
+                ((COALESCE(a.data ?| ARRAY['native_chat_work_link','native_chat_work_role_id'],false))
                 OR (t.messenger_connection_id IS NULL AND t.messenger_message_id IS NULL
                     AND t.message_platform IS NULL AND t.message_group_id IS NULL
                     AND t.data->>'origin' IS DISTINCT FROM 'conversation'
-                    AND NOT EXISTS (SELECT FROM public.conversation_work_links l WHERE l.work_id=t.id)))
-           AND t.contact_memory_item_id IS NULL AND NOT t.ai AND NOT t.auto_approve
+                    AND NOT EXISTS (SELECT FROM public.conversation_work_links l WHERE l.work_id=t.id)))))
+           AND t.contact_memory_item_id IS NULL AND NOT t.auto_approve
          FOR UPDATE OF t,a",
     )
     .bind(lease.work_id)
@@ -171,12 +197,29 @@ async fn reserve_locked(
         )
         .await?
     } else {
-        if !text_metadata(&pending.data)
+        // A model-routed root already has its validated organization. This is
+        // dispatch evidence, not a field accepted on an unstarted Work draft.
+        let mut draft = pending.data.clone();
+        if let Some(organization) = draft.as_object_mut().and_then(|d| d.remove("organization"))
+            && !matches!(organization.as_str(), Some("direct" | "tracked"))
+        {
+            return Err(PlanPublishError::Unsupported);
+        }
+        let api = draft.get("native_openai").is_some();
+        if api {
+            super::super::native_text::openai::remove_metadata(&mut draft);
+        }
+        if !text_metadata(&draft)
             || plain_objective(&pending.objective, &pending.media_type).is_none()
         {
             return Err(PlanPublishError::Unsupported);
         }
-        pending.objective.clone()
+        if api {
+            super::super::native_text::openai::context(tx, lease.work_id, pending.objective.clone())
+                .await?
+        } else {
+            pending.objective.clone()
+        }
     };
     if !has_text_result_contract(&planning_objective) {
         return Err(PlanPublishError::Unsupported);
@@ -206,7 +249,7 @@ async fn reserve_locked(
         .map(str::trim)
         .filter(|base| !base.is_empty())
         .unwrap_or(include_str!("planner-default.md"));
-    let (prompt, system_prompt) = planner_prompts(PlannerPrompt {
+    let (prompt, mut system_prompt) = planner_prompts(PlannerPrompt {
         label: &pending.label,
         objective: &planning_objective,
         language,
@@ -214,6 +257,24 @@ async fn reserve_locked(
         limits: target.limits,
         base,
     })?;
+    let catalogue = crate::app::mcp::native::plan_catalogue(tx, pending.agent_id).await?;
+    if !catalogue.is_empty() {
+        let names = catalogue
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        system_prompt.push_str(&format!(
+            "\n\nAvailable tools: {names}. Select only the exact names needed in each leaf's tools array. Leave tools empty on groups. Access is checked again on execution. Reserve file_create exclusively for inventory_tools on a collection."
+        ));
+    }
+    if pending.chat_linked {
+        system_prompt.push_str(if pending.data.get("clarifications").is_some() {
+            "\n\nThe requester has already been asked for clarification. Produce the plan now using the recorded answers. If an answer is missing, state assumptions in the brief's constraints. Do not ask again or infer permission."
+        } else {
+            "\n\nIf essential information cannot be inferred from the conversation, ask up to three concise questions in clarification_questions and leave brief and steps empty. Ask only when needed to proceed."
+        });
+    }
     let evidence = PlanningEvidence {
         work_id: lease.work_id,
         attempt_id: lease.attempt_id,
@@ -252,10 +313,10 @@ async fn reserve_locked(
         "execution_scope":scope,
     });
     sqlx::query(
-        "UPDATE public.work_attempts SET data=COALESCE(data,'{}')||jsonb_build_object('agent_run',$2::jsonb)
+        "UPDATE public.work_attempts SET data=COALESCE(data,'{}')||jsonb_build_object('agent_run',$2::jsonb,'native_plan_catalogue',$3::jsonb)
          WHERE id=$1",
     )
-    .bind(lease.attempt_id).bind(&identity).execute(&mut **tx).await?;
+    .bind(lease.attempt_id).bind(&identity).bind(json!(catalogue)).execute(&mut **tx).await?;
     sqlx::query(
         "UPDATE public.work SET data=data||jsonb_build_object('_agent_run_identity',$2::jsonb),
              updated_at=clock_timestamp(),revision=revision+1 WHERE id=$1",

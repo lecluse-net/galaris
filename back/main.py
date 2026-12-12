@@ -4,6 +4,7 @@ FastAPI application entry point.
 This module composes the public API and runtime services.
 """
 
+import asyncio
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 from fastapi import FastAPI
@@ -51,10 +52,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from core.params import params_service
     async with get_db_session():
         from app.plugin.facade import (
-            RUNTIME_RECONCILE_INTERVAL, reconcile_executable_plugins, refresh_catalogue_revocations, restore_executable_plugins,
+            RUNTIME_RECONCILE_INTERVAL, publish_python_host, reconcile_executable_plugins,
+            refresh_catalogue_revocations, restore_executable_plugins,
         )
 
         await restore_executable_plugins()
+        await asyncio.to_thread(publish_python_host)
         # The deployment has already reconciled persistent datasets with Rust DbAdmin.
         # Runtime startup only hydrates the process-local parameter cache.
         await params_service.load_params()
@@ -164,13 +167,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         RuntimeProbe,
         runtime_supervisor,
     )
-    from app.messenger import start_listeners, stop_listeners, listeners_running
+    from app.messenger import start_listeners, stop_listeners, listeners_running, relay_chat_read_marker
     from app.llm.facade import (
         start_inference_worker,
         stop_inference_worker,
         inference_worker_running,
     )
     from app.document.automation import start_document_automation, stop_document_automation, document_automation_running
+    from app.lab import wake_queued_run
+    from app.memory import coexist_events
     from app.memory.automation import (
         memory_automation_running,
         start_memory_automation,
@@ -223,6 +228,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 start=websocket.start_session_monitor,
                 stop=websocket.stop_session_monitor,
                 is_running=websocket.session_monitor_running,
+            ),
+            RuntimeComponent(
+                name="contact_event_relay",
+                start=lambda: coexist_events.start(read_marker=relay_chat_read_marker, lab_wake=wake_queued_run),
+                stop=coexist_events.stop,
+                is_running=coexist_events.running,
+                critical=False,
             ),
             RuntimeComponent(
                 name="llm_inference_worker",
@@ -395,6 +407,9 @@ from app.file_share import register_contact_resource_provider, register_document
 from app.llm.facade import retrieve_prepared_document
 from app.topic.resource_facade import read_topic_resource, list_topic_resources
 register_contact_resource_provider(read_contact_resource, list_contact_resources, write_contact_resource)
+from app.file_share import register_project_resource_provider
+from app.project.facade import read_project_resource, list_project_resources
+register_project_resource_provider(read_project_resource, list_project_resources)
 register_topic_resource_provider(read_topic_resource, list_topic_resources)
 # File Sharing owns source access; the LLM domain supplies its document reader.
 register_document_retriever(retrieve_prepared_document)
@@ -439,6 +454,9 @@ register_web_thumbnail_capture(
 )
 from app.document.access import readable_document_labels, working_set_document_access
 from app.work import register_working_set_context
+from app.project.facade import project_for_user, project_request
+from app.work.facade import register_project_reads
+register_project_reads(project_request, project_for_user)
 register_working_set_context(working_set_document_access, readable_document_labels)
 from app.conversation import register_recent_conversation_document_context
 register_recent_conversation_document_context()

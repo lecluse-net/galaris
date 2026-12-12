@@ -24,16 +24,20 @@ getrandom = "0.4"
 gif = { version = "0.14.2", default-features = false, features = ["std"] }
 hex = "0.4"
 hmac = "0.12"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 idna = "=1.1.0"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 jsonschema = { version = "=0.46.0", default-features = false }
 jsonwebtoken = "9.3"
 libgssapi = { version = "0.11", default-features = false }
+mail-parser = { version = "=0.11.9", default-features = false }
 markup5ever = "=0.39.0"
+mime_guess = "2"
 p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "pkcs8"] }
 pbkdf2 = "0.12"
 png = "0.18.1"
-pulldown-cmark = { version = "=0.13.5", default-features = false }
+pulldown-cmark = { version = "=0.13.5", default-features = false, features = ["html"] }
 regex = "1"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "multipart"] }
 rig-core = { version = "=0.45.0", default-features = false }
@@ -46,8 +50,9 @@ rustls-native-certs = "0.8"
 scraper = { version = "=0.27.0", default-features = false }
 sec1 = { version = "0.7.3", default-features = false, features = ["der"] }
 serde = { version = "1", features = ["derive"] }
+num-bigint = "0.4"
 serde_json = { version = "1", features = ["arbitrary_precision", "raw_value"] }
-serde-saphyr = { version = "=3.0.0", default-features = false, features = ["deserialize"] }
+serde-saphyr = { version = "=3.0.0", default-features = false, features = ["deserialize", "serialize"] }
 sha1 = "0.10"
 sha2 = "0.10"
 socketioxide = { version = "=0.19.1", features = ["extensions", "state"] }
@@ -69,3 +74,6 @@ zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+reqwest = { version = "0.13.5", default-features = false, features = ["query"] }

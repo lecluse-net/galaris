@@ -11,8 +11,9 @@ use uuid::Uuid;
 use super::super::message_router::lock_chat_grant;
 use crate::{
     app::{
-        agent::{contracts::InferenceError, dialogue::lock_human_dialogue_for_role},
+        agent::dialogue::lock_human_dialogue_for_role,
         conversation::round_control::{self, Control, Receipt},
+        harness::contracts::InferenceError,
         llm::store::InferenceStore,
         messenger::native_input::{channel_enabled, lock_draft_target},
     },

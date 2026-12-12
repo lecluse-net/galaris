@@ -29,7 +29,7 @@ impl Parameter {
         )
     }
 
-    fn definition(&self, protocol: &str, order: usize) -> Value {
+    pub(super) fn definition(&self, protocol: &str, order: usize) -> Value {
         let name = &self.name;
         let mut definition = json!({
             "type": self.kind, "required": self.required, "default": self.default,
@@ -51,7 +51,9 @@ pub(super) struct Binding {
     pub role: String,
     pub legacy_parameter: String,
     #[serde(default)]
-    login_label: bool,
+    pub login_label: bool,
+    pub parameter: String,
+    pub section: Option<String>,
 }
 
 #[derive(Deserialize)]

@@ -1,0 +1,96 @@
+{
+  "schema": {
+    "description": "Work routing constrained by the selected harness's available choices.",
+    "properties": {
+      "effort": {
+        "default": "standard",
+        "description": "Executor effort policy. Drivers may map high to both a stronger model and a different managed execution strategy. Use standard for a bounded, explicit, deterministic operation with straightforward checks, including multiple tool calls, existing artifacts, named recipients, external side effects, or an authorized destructive action. Operational risk requires safety controls but does not itself require high. Use high only for material cognitive complexity: ambiguity, substantial context recovery, competing hypotheses, complex diagnosis or recovery, many coupled decisions, or challenging creative or technical work.",
+        "enum": [
+          "standard",
+          "high"
+        ],
+        "title": "Effort",
+        "type": "string"
+      },
+      "language": {
+        "default": "en",
+        "title": "Language",
+        "type": "string"
+      },
+      "route": {
+        "description": "Select one available Work execution path.",
+        "enum": [
+          "EXEC",
+          "PLAN"
+        ],
+        "title": "Route",
+        "type": "string"
+      },
+      "organization": {
+        "default": "direct",
+        "description": "Separate organization from route and model effort: direct for bounded work with straightforward checks; tracked for preparatory investigation, durable milestones and recovery within a long or complex mission, including one cohesive outcome; clarify when missing user intent prevents choosing the scope or organization. Do not ask when authorized inspection can resolve a technical unknown.",
+        "enum": [
+          "direct",
+          "tracked",
+          "clarify"
+        ],
+        "title": "Organization",
+        "type": "string"
+      },
+      "clarification_questions": {
+        "description": "For clarify only: concise questions about the missing scope or expected depth, in the user's language.",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 3,
+        "title": "Clarification Questions",
+        "type": "array"
+      }
+    },
+    "required": [
+      "route"
+    ],
+    "title": "WorkDispatchDecision",
+    "type": "object"
+  },
+  "goal_instructions": "GOAL RUNTIME CONTRACT (also applies with a customized system prompt):\nCONTINUE includes improvement without new external information and discovering an unknown method. Only CONTINUE and STOP are available. A blocker, an unavailable review or exhausted approach means CONTINUE with the limit and reassessment condition preserved in tracking. Never pause the Goal or request an automatic independent review. Existing schedules govern future cycles. STOP means only that the original completion criteria are satisfied. Do not redefine the objective or invent evidence. Use actual observations; distinguish author claims from verified effects. Return only the closed choice. Do not generate tracking, a reason, progress commentary or a review. Human pauses remain authoritative.",
+  "dispatcher": {
+    "dispatch": {
+      "type": "choice",
+      "instructions": "Choose the permitted route and effort best suited to the work item, following the dispatch policy.",
+      "criteria": {
+        "EXEC:standard": "A bounded direct operation or small known mechanical batch with simple checks; no substantial independent item processing or coordination.",
+        "EXEC:high": "ONE coherent demanding outcome with coupled decisions, synthesis or diagnosis. Sources and components serve that same outcome. Separate records each requiring their own transformation and verification need PLAN.",
+        "PLAN:high": "Several independent item outputs need separate completion, verification and recovery. This includes full-library migration or restoration before items are enumerated. A shared mission, sequential order or progress log does not merge those items into one executor. Tracked organization never replaces collection coordination. Restoring an entire collection or catalogue means recovering its separate records, their content, media and references, even when the collection is named as one outcome."
+      }
+    },
+    "language": {
+      "type": "choice",
+      "instructions": "Choose the response language matching the user's work.",
+      "criteria": {
+        "en": "en",
+        "fr": "fr",
+        "zh": "zh"
+      }
+    },
+    "organization": {
+      "type": "choice",
+      "instructions": "Choose executor bookkeeping independently of route and effort. Tracked never replaces PLAN for independent outputs or a migration collection. Ask only when missing user intent prevents choosing the scope or expected depth.",
+      "criteria": {
+        "direct": "Bounded work with straightforward completion checks; avoid planning overhead.",
+        "tracked": "Long or complex mission needing preparatory investigation, durable milestones and recovery, even for one coherent deliverable.",
+        "clarify": "Missing scope or expected depth leaves materially different interpretations; ask the requester before work."
+      }
+    }
+  },
+  "goal": {
+    "action": {
+      "type": "choice",
+      "instructions": "Judge the original Goal against the supplied observations, not the author's success claim.",
+      "criteria": {
+        "CONTINUE": "At least one original criterion remains unmet or unverified. This includes blockers, failed work, unknown methods and waiting dependencies. Preserve scheduled reassessment; never pause or claim completion.",
+        "STOP": "Every original completion criterion is satisfied by explicit observable evidence. No required work, verification or human decision remains. Mere activity or an author's success claim is insufficient."
+      }
+    }
+  }
+}

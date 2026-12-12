@@ -5,7 +5,7 @@ use chrono_tz::Tz;
 use serde::Deserialize;
 use serde_json::Value;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Anchor {
     year: Option<i32>,
@@ -179,4 +179,21 @@ mod tests {
         assert_eq!(next_match(&json!({"hour":0}), DateTime::<Utc>::MAX_UTC,
             DateTime::<Utc>::MAX_UTC, chrono_tz::Europe::Paris), None);
     }
+}
+
+/// The Gregorian calendar repeats every 400 years. With no fixed day, the
+/// first seven days of a month already cover all weekdays.
+pub(crate) fn canonical_anchor(input: &Value) -> Option<String> {
+    let anchor = Anchor::parse(input)?;
+    let years = anchor.year.map_or(2000..=2399, |y| y..=y);
+    for year in years {
+        for month in anchor.month.map_or(1..=12, |m| m..=m) {
+            for day in anchor.day.map_or(1..=7, |d| d..=d) {
+                if NaiveDate::from_ymd_opt(year,month,day).is_some_and(|date| anchor.matches_date(date)) {
+                    return serde_json::to_string(&anchor).ok();
+                }
+            }
+        }
+    }
+    None
 }

@@ -1,18 +1,26 @@
 //! Read-only catalogue and selection projections. No credentials enter either DTO.
 
-use std::collections::BTreeMap;
-
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection};
 use url::Url;
 use uuid::Uuid;
 
-use crate::core::http::AppState;
 
-use super::configuration::{PROVIDERS, Provider, driver_catalogue};
+use super::configuration::{PROVIDERS, Provider, execution_drivers};
+use super::ExecutionHost;
 
 const EXTERNAL: &str = "openai_messages";
+const ENDPOINT_CAPABILITIES: &[&str] = &["execute", "streaming"];
+
+pub(super) fn providers(host: ExecutionHost) -> Value {
+    let endpoint = provider(EXTERNAL).expect("external Harness provider declaration");
+    json!([{
+        "code": endpoint.code, "label": endpoint.label, "driver_code": endpoint.driver,
+        "containerized": false, "max_parallel_work_items": endpoint.max_parallel_tasks,
+        "capabilities": if host == ExecutionHost::Native { endpoint.capabilities } else { ENDPOINT_CAPABILITIES },
+    }])
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Scope {
@@ -28,7 +36,8 @@ pub(super) struct Entry {
     provider_label: &'static str,
     driver_code: &'static str,
     enabled: bool,
-    selectable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selectable: Option<bool>,
     base_url: Option<String>,
     model: Option<String>,
     token_configured: bool,
@@ -36,7 +45,7 @@ pub(super) struct Entry {
     revision: i32,
     capabilities: &'static [&'static str],
     containerized: bool,
-    max_parallel_tasks: Option<i64>,
+    max_parallel_work_items: Option<i64>,
     assigned_agents: i64,
     last_error: Option<&'static str>,
 }
@@ -52,6 +61,7 @@ struct External {
     streams_ai_messages: Option<bool>,
     revision: i32,
     has_error: bool,
+    assigned_agents: i64,
 }
 
 fn public_url(url: Option<String>) -> Option<String> {
@@ -77,38 +87,31 @@ fn provider(code: &str) -> Option<&'static Provider> {
 
 pub(super) async fn list(
     db: &mut PgConnection,
-    scope: Option<Scope>,
+    scope: Scope,
     enabled_only: bool,
+    target: Option<Uuid>,
+    host: ExecutionHost,
 ) -> Result<Vec<Entry>, sqlx::Error> {
-    let counts = if let Some(scope) = scope {
-        sqlx::query_as::<_, (String, Option<Uuid>, i64)>(
-            "SELECT h.provider_code, h.harness_id, count(*)
-             FROM public.agent_harnesses h JOIN public.agents a ON a.id=h.agent_id
-             WHERE a.deleted_at IS NULL AND ($1 OR a.user_id=$2)
-             GROUP BY h.provider_code, h.harness_id",
-        )
-        .bind(scope.global)
-        .bind(scope.user_id)
-        .fetch_all(&mut *db)
-        .await?
-        .into_iter()
-        .map(|(code, id, count)| ((code, id), count))
-        .collect::<BTreeMap<_, _>>()
-    } else {
-        BTreeMap::new()
-    };
-    let assigned = |code: &str, id| counts.get(&(code.to_owned(), id)).copied().unwrap_or(0);
     let external = provider(EXTERNAL).expect("external Harness provider declaration");
     let mut entries = sqlx::query_as::<_, External>(
         "SELECT id, name, enabled, base_url, model,
                 NULLIF(api_token_encrypted,'') IS NOT NULL AS token_configured,
                 CASE WHEN jsonb_typeof(settings->'streams_ai_messages')='boolean'
                      THEN (settings->>'streams_ai_messages')::boolean END AS streams_ai_messages,
-                revision, NULLIF(last_error,'') IS NOT NULL AS has_error
-         FROM public.harnesses WHERE provider_code=$1 AND deleted_at IS NULL AND (NOT $2 OR enabled)",
+                revision, NULLIF(last_error,'') IS NOT NULL AS has_error,
+                (SELECT count(*) FROM public.agent_harnesses h
+                 JOIN public.agents a ON a.id=h.agent_id
+                 WHERE h.harness_id=c.id AND h.provider_code=c.provider_code
+                   AND ($3 OR (a.deleted_at IS NULL AND a.user_id=$4))) AS assigned_agents
+         FROM public.harnesses c WHERE provider_code=$1 AND deleted_at IS NULL
+           AND (NOT $2 OR enabled) AND ($5::uuid IS NULL OR id=$5)
+         ORDER BY name",
     )
     .bind(EXTERNAL)
     .bind(enabled_only)
+    .bind(scope.global)
+    .bind(scope.user_id)
+    .bind(target)
     .fetch_all(&mut *db)
     .await?
     .into_iter()
@@ -119,21 +122,22 @@ pub(super) async fn list(
         provider_label: external.label,
         driver_code: external.driver,
         enabled: row.enabled,
-        // An existing definition does not make the Rust install path available.
-        selectable: false,
+        selectable: (host == ExecutionHost::Native).then_some(row.enabled
+            && row.base_url.as_deref().is_some_and(|url| super::endpoints::normalized(url).is_ok())
+            && row.model.as_ref().is_some_and(|model| !model.trim().is_empty())),
         base_url: public_url(row.base_url),
         model: row.model,
         token_configured: row.token_configured,
         settings: row.streams_ai_messages.map_or_else(|| json!({}), |value| json!({"streams_ai_messages": value})),
         revision: row.revision,
-        capabilities: external.capabilities,
+        capabilities: if host == ExecutionHost::Native { external.capabilities } else { ENDPOINT_CAPABILITIES },
         containerized: false,
-        max_parallel_tasks: external.max_parallel_tasks,
-        assigned_agents: assigned(EXTERNAL, Some(row.id)),
+        max_parallel_work_items: external.max_parallel_tasks,
+        assigned_agents: row.assigned_agents,
         last_error: assigned_error(row.has_error),
     })
     .collect::<Vec<_>>();
-    entries.sort_by_cached_key(|entry| (entry.name.to_lowercase(), entry.id));
+    entries.sort_by_cached_key(|entry| entry.name.to_lowercase());
     Ok(entries)
 }
 
@@ -151,9 +155,9 @@ pub(super) struct Selection {
     token_configured: bool,
     lifecycle_status: String,
     revision: i32,
-    capabilities: &'static [&'static str],
+    capabilities: Vec<&'static str>,
     containerized: bool,
-    max_parallel_tasks: Option<i64>,
+    max_parallel_work_items: Option<i64>,
     last_error: Option<&'static str>,
 }
 
@@ -172,20 +176,23 @@ struct Assigned {
     model: Option<String>,
     token_configured: bool,
     has_error: bool,
+    capabilities: Option<Value>,
 }
 
 #[derive(Debug)]
 pub(super) enum SelectionError {
     NotVisible,
     Inconsistent,
+    MissingHarness,
     Database(sqlx::Error),
 }
 
 pub(super) async fn selection(
     db: &mut PgConnection,
-    state: &AppState,
+    encryption_configured: bool,
     scope: Scope,
     agent_id: i32,
+    host: ExecutionHost,
 ) -> Result<Selection, SelectionError> {
     let row = sqlx::query_as::<_, Assigned>(
         "SELECT a.agent_driver, a.work_harness_id, ah.id AS assignment_id,
@@ -194,7 +201,8 @@ pub(super) async fn selection(
                 COALESCE(NULLIF(ah.runtime_base_url,''),h.base_url) AS base_url,
                 COALESCE(NULLIF(ah.runtime_model,''),h.model) AS model,
                 COALESCE(NULLIF(ah.runtime_token_encrypted,''),NULLIF(h.api_token_encrypted,'')) IS NOT NULL AS token_configured,
-                NULLIF(ah.last_error,'') IS NOT NULL AS has_error
+                NULLIF(ah.last_error,'') IS NOT NULL AS has_error,
+                COALESCE(NULLIF(ah.capabilities,'[]'::jsonb),h.capabilities) AS capabilities
          FROM public.agents a LEFT JOIN public.agent_harnesses ah ON ah.agent_id=a.id
          LEFT JOIN public.harnesses h ON h.id=ah.harness_id AND h.deleted_at IS NULL
          WHERE a.id=$1 AND a.deleted_at IS NULL AND ($2 OR a.user_id=$3) FOR SHARE OF a",
@@ -208,27 +216,37 @@ pub(super) async fn selection(
     .ok_or(SelectionError::NotVisible)?;
 
     if row.assignment_id.is_none() {
-        let registry = driver_catalogue(state);
+        let registry = execution_drivers(encryption_configured);
         let driver = registry.iter().find(|driver| driver.transport == "embedded" && driver.name == row.agent_driver);
-        let driver = driver.ok_or(SelectionError::Inconsistent)?;
+        let driver = driver.or_else(|| {
+            registry.iter().find(|driver| host == ExecutionHost::Python && driver.name == "internal")
+        }).ok_or(SelectionError::Inconsistent)?;
         let provider = provider(driver.name).expect("declared embedded Harness provider");
+        let ready = host == ExecutionHost::Python || driver.available;
+        let capabilities = match (host, driver.name) {
+            (ExecutionHost::Python, "internal") => {
+                vec!["execute", "streaming", "skills", "runtime_files", "mcp", "memory"]
+            }
+            _ if ready => provider.implemented(host).into_iter().collect(),
+            _ => Vec::new(),
+        };
         return Ok(Selection {
             id: None,
             harness_id: None,
             agent_id,
             internal: true,
-            name: if driver.name == "internal" { "Pydantic AI" } else { driver.label_key }.to_owned(),
+            name: match (host,driver.name) { (ExecutionHost::Python,"internal") => "Pydantic AI", (ExecutionHost::Native,"internal") => "Rig Core", _ => driver.label_key }.to_owned(),
             provider_code: driver.name,
             driver_code: driver.name,
             base_url: None,
             model: None,
             token_configured: false,
-            lifecycle_status: if driver.available { "ready" } else { "error" }.to_owned(),
+            lifecycle_status: if ready { "ready" } else { "error" }.to_owned(),
             revision: 1,
-            capabilities: if driver.available { provider.capabilities } else { &[] },
+            capabilities,
             containerized: false,
-            max_parallel_tasks: provider.max_parallel_tasks,
-            last_error: driver.reason,
+            max_parallel_work_items: provider.max_parallel_tasks,
+            last_error: if ready { None } else { driver.reason },
         });
     }
 
@@ -236,6 +254,9 @@ pub(super) async fn selection(
         return Err(SelectionError::Inconsistent);
     }
     let external = provider(EXTERNAL).expect("external Harness provider declaration");
+    if row.external_name.is_none() {
+        return Err(SelectionError::MissingHarness);
+    }
     if row.provider_code.as_deref() != Some(EXTERNAL)
         || row.external_driver_code.as_deref() != Some(external.driver)
         || row.agent_driver != external.driver
@@ -256,9 +277,27 @@ pub(super) async fn selection(
         token_configured: row.token_configured,
         lifecycle_status: row.lifecycle_status.ok_or(SelectionError::Inconsistent)?,
         revision: row.revision.ok_or(SelectionError::Inconsistent)?,
-        capabilities: &[],
+        capabilities: ENDPOINT_CAPABILITIES.iter().copied().filter(|name| {
+            (host == ExecutionHost::Python || external.capabilities.contains(name)) && row.capabilities.as_ref().and_then(Value::as_array)
+                .is_some_and(|values| values.iter().any(|value| {
+                    value == *name || (*name == "streaming" && value == "stream")
+                }))
+        }).collect(),
         containerized: false,
-        max_parallel_tasks: external.max_parallel_tasks,
+        max_parallel_work_items: external.max_parallel_tasks,
         last_error: assigned_error(row.has_error),
     })
+}
+
+impl Selection {
+    /// Explicit allowlist for a tool result that may become model input.
+    pub(super) fn administration(self) -> Value {
+        json!({
+            "agent_id":self.agent_id, "id":self.id, "harness_id":self.harness_id,
+            "internal":self.internal, "name":self.name, "provider_code":self.provider_code,
+            "driver_code":self.driver_code, "model":self.model,
+            "lifecycle_status":self.lifecycle_status, "revision":self.revision,
+            "capabilities":self.capabilities,
+        })
+    }
 }

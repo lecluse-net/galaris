@@ -10,6 +10,9 @@ from core.i18n import render_prompt, t
 from core.util import convert_to_html
 from core.database import get_db
 from .access import agent_work_filter as agent_work_filter
+from .project import admit_project_work as admit_project_work
+from .project import project_task_number as project_task_number
+from .project import register_project_reads as register_project_reads
 from .agent_adapter import authorize_internal_work_inference as authorize_internal_work_inference
 from .agent_adapter import authorize_work_inference as authorize_work_inference
 from .agent_adapter import authorize_work_tool_dispatch as authorize_work_tool_dispatch
@@ -211,3 +214,32 @@ async def request_peer_message(
     )
     runner.go_next(work_id, fast=True)
     return work_id
+
+
+async def observe_coexisting_stop(work_id: UUID, revision: int, *, terminal: bool) -> None:
+    """Deliver a committed Rust stop only while that same outcome is current."""
+    from app.agent import handle_terminal_work
+    from .agent_adapter import as_agent_work
+    from .models import Work, WorkStatus
+
+    work = await get_db().get(Work, work_id, execution_options={"include_historized": True})
+    if work is None or work.status != WorkStatus.ERROR or work.revision != revision:
+        return
+    from . import scheduler
+
+    scheduler.cancel(work_id)
+    if terminal and work.lease_token is None:
+        await handle_terminal_work(as_agent_work(work))
+
+
+async def observe_coexisting_deletion(work_id: UUID) -> None:
+    """Resolve the current tombstone before publishing it to authorized readers."""
+    from app.llm import llm_call_service
+    from core import websocket
+    from .models import Work
+
+    work = await get_db().get(Work, work_id, execution_options={"include_historized": True})
+    if work is None or work.deleted_at is None:
+        return
+    await websocket.emit("work", "delete", {"id": str(work_id), "agent_id": work.agent_id}, None)
+    await llm_call_service.cancel_running_calls_for_work_items([work_id])

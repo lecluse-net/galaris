@@ -154,7 +154,7 @@ def _message(language: str, key: str, **values: Any) -> str:
     return render_prompt(t(f"messenger_interactions.{key}", language), **values)
 
 
-def _render_choice_text(request: ChoiceRequest, reference: str | None = None) -> str:
+def render_choice_text(request: ChoiceRequest, reference: str | None = None) -> str:
     language = _language(request.language)
     lines: list[str] = [f"**{request.title.strip()}**"]
     body = request.body.strip()
@@ -345,7 +345,7 @@ async def _send_choice_prompt(
     try:
         sent = await messenger.send_to_room(
             str(record.room_id),
-            _render_choice_text(request, record.reference),
+            render_choice_text(request, record.reference),
             reply_to=reply_to,
         )
         record.prompt_message_id = str(sent.id)
@@ -831,7 +831,7 @@ async def deliver_choice_reminders(*, now: datetime | None = None) -> None:
                     body=choice.body, options=choice.options, free_text=choice.free_text, language=language,
                 )
                 await messenger.send_to_room(
-                    choice.room_id, _render_choice_text(reminder, choice.reference), reply_to=prompt,
+                    choice.room_id, render_choice_text(reminder, choice.reference), reply_to=prompt,
                     journal_metadata={_REMINDER_PROMPT_KEY: choice.prompt_message_id},
                 )
         except Exception:

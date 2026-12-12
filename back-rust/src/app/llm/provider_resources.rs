@@ -293,7 +293,7 @@ fn capability_matches(model: &Value, capability: &str) -> bool {
 pub(crate) fn fill_capability(model: &mut Value, capability: &str) {
     let (input, output): (&[&str], &[&str]) = match capability {
         "vision" => (&["text", "image"], &["text"]),
-        "embedding" => (&["text"], &[]),
+        "embedding" | "decision" => (&["text"], &[]),
         "transcription" => (&["audio"], &["text"]),
         "speech" => (&["text"], &["audio"]),
         "audio_understanding" => (&["text", "audio"], &["text"]),
@@ -304,8 +304,20 @@ pub(crate) fn fill_capability(model: &mut Value, capability: &str) {
         "realtime_conversation" => (&["text", "audio"], &["text", "audio"]),
         _ => (&["text"], &["text"]),
     };
+    // The HTTP response expands unknown fields to false. Only defaults
+    // implied by the requested capability become known, and an explicit
+    // refusal reported by the provider always wins.
+    let defaults = directional(&json!(input), &json!(output), false);
     if model["modalities"].is_null() {
-        model["modalities"] = directional(&json!(input), &json!(output), false);
+        model["modalities"] = defaults.clone();
+    }
+    for (field, enabled) in defaults.as_object().into_iter().flatten() {
+        if enabled.as_bool() == Some(true) && !list_contains(&model["known_modalities"], field) {
+            model["modalities"][field] = json!(true);
+            if let Some(known) = model["known_modalities"].as_array_mut() {
+                known.push(json!(field));
+            }
+        }
     }
     add_capability(model, capability);
 }
@@ -349,6 +361,9 @@ async fn standard_models(
             .append_pair("output_modalities", output);
     }
     let mut request = client()?.get(url).timeout(DISCOVERY_TIMEOUT);
+    if ollama {
+        request = request.header("content-type", "application/json");
+    }
     request = if code == Some("anthropic-api") {
         if let Some(key) = key {
             request
@@ -487,7 +502,10 @@ pub(super) async fn discover_live(
     if !provider.capabilities().contains(&capability) {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
-            "The provider does not support this capability",
+            format!(
+                "{} ne prend pas en charge la capacité {capability}",
+                provider.name
+            ),
         ));
     }
     if let Some(code) = provider.signed_code() {
@@ -531,7 +549,9 @@ pub(super) async fn discover_live(
         .then(|| bridge::perplexity::configured_base_url(base));
     let base = normalized.as_deref().unwrap_or(base);
     let mut models = match code {
-        Some(CODEX) => bridge::openai::codex::catalog::models(state, provider.id, provider.user_id).await?,
+        Some(CODEX) => {
+            bridge::openai::codex::catalog::models(state, provider.id, provider.user_id).await?
+        }
         Some("elevenlabs" | "google-cloud-tts" | "azure-speech" | "byteplus" | "sunoapi") => {
             super::provider_specialized::resources(provider, key.as_deref(), capability).await?
         }
@@ -635,6 +655,58 @@ pub(crate) fn safe_endpoint(value: &str) -> Result<Url, ApiError> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn byteplus_catalogue_advertises_only_supported_video_models() {
+        let profile = super::super::provider_catalog::by_code("byteplus").unwrap();
+        assert_eq!(profile.auth_type, "api_key");
+        assert_eq!(profile.provider_type, "byteplus");
+        assert_eq!(
+            profile.base_url,
+            "https://operator.las.ap-southeast-1.bytepluses.com/api/v1"
+        );
+        let provider = Provider {
+            id: 1,
+            name: "Synthetic provider".into(),
+            catalog_code: Some(profile.code.into()),
+            provider_type: profile.provider_type.into(),
+            base_url: profile.base_url.into(),
+            transcription_base_url: None,
+            api_key: None,
+            management_api_key: None,
+            oauth_credentials: None,
+            user_id: None,
+            subscription_acknowledged: false,
+            chatgpt_configured: false,
+            configuration: json!({}),
+            is_active: true,
+            max_concurrent_calls: None,
+            created_at: chrono::Utc::now(),
+            updated_at: None,
+        };
+        let state = AppState {
+            pool: sqlx::PgPool::connect_lazy("postgres://localhost/rust_test").unwrap(),
+            secure_cookies: false,
+            encryption: None,
+            shutdown: tokio_util::sync::CancellationToken::new(),
+        };
+        let models = discover(&state, &provider, "video_generation", false)
+            .await
+            .unwrap();
+        assert_eq!(models.len(), 4);
+        for (row, id) in models.iter().zip([
+            "dreamina-seedance-2-0-260128",
+            "dreamina-seedance-2-0-fast-260128",
+            "dreamina-seedance-2-0-mini-260615",
+            "dreamina-seedance-2-5-260628",
+        ]) {
+            assert_eq!(row["id"], id);
+            assert_eq!(row["name"], id);
+            assert_eq!(row["metadata_source"], "provider-catalog");
+            assert_eq!(row["service_capabilities"], json!(["video_generation"]));
+        }
+        assert!(discover(&state, &provider, "chat", false).await.is_err());
+    }
+
     use super::*;
     #[test]
     fn compatible_catalog_preserves_units_modalities_and_model_names() {
@@ -707,7 +779,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn perplexity_model_discovery_versions_only_explicitly_configured_connections() {
+    async fn discovery_versions_explicit_perplexity_only_and_preserves_nvidia_and_xai_paths() {
         use axum::{Json, Router, extract::OriginalUri, http::HeaderMap, routing::get};
 
         async fn catalog(OriginalUri(uri): OriginalUri, headers: HeaderMap) -> Json<Value> {
@@ -744,10 +816,26 @@ mod tests {
             assert_eq!(models[0]["id"], "sonar-versioned");
         }
         provider.catalog_code = None;
-        provider.base_url = root;
+        provider.base_url = root.clone();
         let models = discover_live(&state, &provider, "chat").await.unwrap();
         assert_eq!(models.len(), 1);
         assert_eq!(models[0]["id"], "sonar-custom");
+        for (profile, endpoint) in [
+            (
+                &bridge::nvidia::PROVIDER_PROFILE,
+                "https://integrate.api.nvidia.com/v1",
+            ),
+            (&bridge::xai::PROVIDER_PROFILE, "https://api.x.ai/v1"),
+        ] {
+            let mut configured = provider_admin::preview(profile).unwrap();
+            assert_eq!(configured.base_url, endpoint);
+            assert_eq!(configured.capabilities(), &["chat"]);
+            configured.api_key = Some("synthetic-only".into());
+            configured.base_url = format!("{root}/");
+            let models = discover_live(&state, &configured, "chat").await.unwrap();
+            assert_eq!(models.len(), 1);
+            assert_eq!(models[0]["id"], "sonar-custom");
+        }
         server.abort();
     }
 
@@ -768,11 +856,17 @@ mod tests {
         }
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/compatibility/v1/", listener.local_addr().unwrap());
+        let url = format!(
+            "http://{}/compatibility/v1/",
+            listener.local_addr().unwrap()
+        );
         let server = tokio::spawn(async move {
-            axum::serve(listener, Router::new().route("/compatibility/v1/models", get(catalog)))
-                .await
-                .unwrap();
+            axum::serve(
+                listener,
+                Router::new().route("/compatibility/v1/models", get(catalog)),
+            )
+            .await
+            .unwrap();
         });
         let state = AppState {
             pool: sqlx::postgres::PgPoolOptions::new()
@@ -787,7 +881,10 @@ mod tests {
         assert_eq!(provider.capabilities(), &["chat", "embedding"]);
         provider.base_url = url;
         provider.api_key = Some("synthetic-cohere-key".into());
-        for (capability, expected) in [("chat", "command-a-reasoning-08-2025"), ("embedding", "fixture-cohere-embed")] {
+        for (capability, expected) in [
+            ("chat", "command-a-reasoning-08-2025"),
+            ("embedding", "fixture-cohere-embed"),
+        ] {
             let rows = discover_live(&state, &provider, capability).await.unwrap();
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0]["id"], expected);

@@ -71,7 +71,7 @@ async fn openai_responses_image_preserves_prompt_bytes_and_usage_without_content
 
     for (media_type, encoded) in [("image/png", PNG), ("image/jpeg", JPEG)] {
         let bytes = STANDARD.decode(encoded).unwrap();
-        let image = RigImage::new(media_type, bytes.clone()).unwrap();
+        let image = RigMedia::new(media_type, bytes.clone()).unwrap();
         let call = driver.physical_image_call_for(Uuid::new_v4(), image);
         let mut input = request();
         input.parameters.temperature = Some(0.0);
@@ -157,7 +157,7 @@ async fn groq_responses_admits_vision_models_and_streams_image_results() {
     assert!(!driver(&provider, protocol, "llama-3.1-8b-instant").supports_image_input());
     let driver = driver(&provider, protocol, model);
     assert!(driver.supports_image_input());
-    let image = RigImage::new("image/png", STANDARD.decode(PNG).unwrap()).unwrap();
+    let image = RigMedia::new("image/png", STANDARD.decode(PNG).unwrap()).unwrap();
     let call = driver.physical_image_call_for(Uuid::new_v4(), image);
     let events = call
         .stream(request())
@@ -195,7 +195,7 @@ async fn unsupported_and_invalid_image_inputs_are_rejected_before_provider_http(
     ] {
         let driver = driver(&provider, protocol, model);
         assert!(!driver.supports_image_input(), "{model}");
-        let image = RigImage::new("image/png", png.clone()).unwrap();
+        let image = RigMedia::new("image/png", png.clone()).unwrap();
         let call = driver.physical_image_call_for(Uuid::new_v4(), image);
         assert!(matches!(
             call.stream(request()).next().await,
@@ -211,12 +211,12 @@ async fn unsupported_and_invalid_image_inputs_are_rejected_before_provider_http(
         ("image/png", vec![0; MAX_RIG_IMAGE_BYTES + 1]),
     ] {
         assert!(matches!(
-            RigImage::new(media_type, bytes),
+            RigMedia::new(media_type, bytes),
             Err(InferenceError::InvalidRequest(_))
         ));
     }
 
-    let image = RigImage::new("image/png", png).unwrap();
+    let image = RigMedia::new("image/png", png).unwrap();
     let call = driver.physical_image_call_for(Uuid::new_v4(), image);
     let mut input = request();
     input.output = Output::Json {

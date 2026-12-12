@@ -23,7 +23,7 @@ use crate::{
     app::{
         process::{scheduled_admission as process_admission, scheduled_status as process},
         work::{
-            scheduled_admission::{CalendarDraft, admit_calendar},
+            scheduled_admission::{CalendarDraft, admit_calendar, calendar_receipts},
             scheduled_status as work,
         },
     },
@@ -436,6 +436,9 @@ pub(super) async fn relaunch(
     Path((calendar, trigger)): Path<(i32, Uuid)>,
     Json(data): Json<Relaunch>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    if data.expected_event_revision < 1 {
+        return Err(invalid("Expected a positive Calendar event revision"));
+    }
     let key = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
     let (mut tx, global) = begin_edit(&state, &actor, &headers).await?;
     let feed = store::feed(&mut tx, calendar, actor.user.id, global, true).await?;
@@ -445,13 +448,15 @@ pub(super) async fn relaunch(
             "Calendar actions are unavailable",
         ));
     }
-    let original: Trigger = sqlx::query_as(&format!("{TRIGGER} WHERE id=$1 AND calendar_id=$2"))
-        .bind(trigger)
-        .bind(calendar)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| missing("Calendar execution not found"))?;
-    let event = store::by_id(&mut tx, calendar, original.event_id, true).await?;
+    let event_id = sqlx::query_scalar(
+        "SELECT event_id FROM public.calendar_triggers WHERE id=$1 AND calendar_id=$2",
+    )
+    .bind(trigger)
+    .bind(calendar)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| missing("Calendar execution not found"))?;
+    let event = store::by_id(&mut tx, calendar, event_id, true).await?;
     if event.deleted || event.conflict || event.revision != data.expected_event_revision {
         return Err(conflict("Calendar event changed"));
     }
@@ -468,11 +473,24 @@ pub(super) async fn relaunch(
             "Process launch permission is required",
         ));
     }
+    // Admission also locks the event before recording its receipt. A trigger
+    // observed before acquiring that lock may already have been delivered.
+    let original: Trigger = sqlx::query_as(&format!(
+        "{TRIGGER} WHERE id=$1 AND event_id=$2 AND calendar_id=$3 FOR UPDATE"
+    ))
+    .bind(trigger)
+    .bind(event.id)
+    .bind(calendar)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| missing("Calendar execution not found"))?;
     let id = Uuid::new_v5(&original.id, data.request_key.to_string().as_bytes());
-    if let Some(row) = sqlx::query_as::<_, Trigger>(&format!("{TRIGGER} WHERE id=$1"))
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?
+    if let Some(row) =
+        sqlx::query_as::<_, Trigger>(&format!("{TRIGGER} WHERE id=$1 AND event_id=$2"))
+            .bind(id)
+            .bind(original.event_id)
+            .fetch_optional(&mut *tx)
+            .await?
     {
         return Ok((
             StatusCode::CREATED,
@@ -483,6 +501,13 @@ pub(super) async fn relaunch(
             ),
         ));
     }
+    let previous_work = match (original.work_id, original.process_run_id) {
+        (None, None) => calendar_receipts(&mut tx, feed.agent_id, &[trigger])
+            .await?
+            .get(&trigger)
+            .copied(),
+        (work_id, _) => work_id,
+    };
     if let Some(run) = original.process_run_id {
         let states = process::inspect(&mut tx, feed.agent_id, &[run]).await?;
         if !states
@@ -491,7 +516,7 @@ pub(super) async fn relaunch(
         {
             return Err(conflict("The previous process is active or unavailable"));
         }
-    } else if let Some(id) = original.work_id {
+    } else if let Some(id) = previous_work {
         let states = work::inspect(&mut tx, feed.agent_id, &[id]).await?;
         if !states
             .get(&id)

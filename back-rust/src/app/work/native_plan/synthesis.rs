@@ -6,10 +6,10 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::{
+        harness::{
             contracts::{InferenceRequest, ModelParameters, Output},
-            policy::plan::PlanBrief,
         },
+        dispatch::plan::PlanBrief,
         llm::store::InferenceStore,
         work::{
             execution,
@@ -221,7 +221,8 @@ async fn start_locked(
          JOIN public.users u ON u.id=t.requester_user_id AND u.is_active
          WHERE t.id=$1 AND a.id=$2 AND t.revision=$3 AND t.status='PLAN' AND t.effort='high'
            AND t.lease_owner=$4 AND a.worker_id=$4 AND a.phase='PLAN' AND a.status='SUCCESS'
-           AND a.finished_at IS NOT NULL AND t.attempt_count=a.attempt_number
+           AND a.finished_at IS NOT NULL AND t.attempt_count=a.attempt_number+
+             CASE WHEN a.data->'native_plan_recovery'=t.data->'blocked_recovery' THEN 1 ELSE 0 END
            AND a.data->'native_plan_synthesis'=$5::jsonb AND t.data->'pause_reasons'=$6::jsonb
            AND t.paused AND NOT t.cancel_requested AND t.deleted_at IS NULL
            AND t.lease_token IS NULL AND t.lease_expires_at IS NULL AND t.execution_result IS NULL

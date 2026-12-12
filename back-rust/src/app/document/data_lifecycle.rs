@@ -16,14 +16,20 @@ use crate::core::{
     websocket,
 };
 
+pub(super) mod applications;
 mod codec;
 mod library;
+mod summary;
+pub(super) use summary::refresh_pending;
 pub(in crate::app::document) mod native_edit;
 pub(crate) mod organization;
 pub(super) mod revisions;
 pub(crate) mod sharing_reads;
+pub(crate) mod sharing_changes;
+#[cfg(target_os = "linux")]
+pub(crate) mod upload;
 
-pub(crate) use library::{Library, list};
+pub(crate) use library::{Library, list, query_bool};
 pub(super) use native_edit::routes as native_edit_routes;
 #[cfg(test)]
 pub(crate) use revisions::drain_for_test;
@@ -132,14 +138,14 @@ pub(crate) async fn request_limit(db: &sqlx::PgPool) -> Result<usize, ApiError> 
     )
 }
 
-fn source_limit(value: Option<String>) -> usize {
+pub(super) fn source_limit(value: Option<String>) -> usize {
     value
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|value| *value >= 1024)
         .unwrap_or(MAX_SOURCE_DEFAULT)
 }
 
-async fn validate_source(db: &mut PgConnection, source: &str) -> Result<String, ApiError> {
+pub(super) async fn validate_source(db: &mut PgConnection, source: &str) -> Result<String, ApiError> {
     let quota = source_limit(stored_value_in(db, "MEMORY_RESOURCE_MAX_BYTES").await?);
     if source.len() > quota {
         return Err(invalid(format!(
@@ -154,7 +160,7 @@ async fn validate_source(db: &mut PgConnection, source: &str) -> Result<String, 
     super::summary_source::canonical_data(source).map_err(invalid)
 }
 
-fn validated_title(value: &str) -> Result<&str, ApiError> {
+pub(super) fn validated_title(value: &str) -> Result<&str, ApiError> {
     let title = value.trim();
     if title.is_empty() || value.chars().count() > 500 || title.contains('\0') {
         return Err(invalid(
@@ -171,7 +177,11 @@ async fn transaction(
     write: bool,
 ) -> Result<Transaction<'static, Postgres>, ApiError> {
     let codes = if write { EDIT } else { READ };
-    scoped_transaction(state, actor, headers, codes, write).await
+    let mut tx = scoped_transaction(state, actor, headers, codes, write).await?;
+    if write && !actor.web_session {
+        actor.lock_identity(&mut tx, headers).await?;
+    }
+    Ok(tx)
 }
 
 pub(super) async fn scoped_transaction(
@@ -257,25 +267,86 @@ pub(crate) async fn create(
     owner_agent_id: Option<i32>,
 ) -> Result<Dataset, ApiError> {
     let mut tx = transaction(state, actor, headers, true).await?;
-    let title = validated_title(&title)?;
-    let normalized = validate_source(&mut tx, &content).await?;
+    let output = create_in(&mut tx, actor, &title, &content, owner_agent_id, None).await?;
+    tx.commit().await?;
+    Ok(output)
+}
+
+/// A feature with its own creation privilege can save a private human Data
+/// document and its reference atomically. The feature supplies a namespaced key.
+pub(crate) async fn create_personal_source(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    title: &str,
+    content: &str,
+    creation_key: &str,
+) -> Result<(Uuid, i32), ApiError> {
+    let dataset = create_in(tx, actor, title, content, None, Some(creation_key)).await?;
+    Ok((dataset.id, dataset.revision))
+}
+
+async fn create_in(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    title: &str,
+    content: &str,
+    owner_agent_id: Option<i32>,
+    creation_key: Option<&str>,
+) -> Result<Dataset, ApiError> {
+    let title = validated_title(title)?;
+    let normalized = validate_source(tx, content).await?;
     if let Some(owner) = owner_agent_id {
         if owner < 1 {
             return Err(invalid("Invalid Dataset owner"));
         }
-        super::create::lock_managed_agent(&mut tx, actor, owner).await?;
+        super::create::lock_managed_agent(tx, actor, owner).await.map_err(|error| {
+            if error.status() == StatusCode::NOT_FOUND {
+                forbidden("Agent not found in the current management scope.")
+            } else {
+                error
+            }
+        })?;
     }
-    let id = super::create::persist_data(&mut tx, actor, owner_agent_id, title, &content).await?;
-    let min_chars = summary_min_chars(&mut tx).await?;
-    if normalized.chars().count() > min_chars {
-        sqlx::query("UPDATE public.documents SET summary_pending=true WHERE id=$1")
-            .bind(id)
-            .execute(&mut *tx)
+    // Keep service.fingerprint's sorted compact JSON for legacy consumers.
+    let fingerprint = json!({
+        "content":content, "metadata":{}, "owner_agent":owner_agent_id,
+        "owner_user":owner_agent_id.is_none().then_some(actor.user.id), "title":title
+    }).to_string();
+    let fingerprint = hex::encode(Sha256::digest(fingerprint));
+    if let Some(key) = creation_key {
+        // Same transaction lock as document.creation_keys.lock_creation_key.
+        let lock = i64::from_be_bytes(Sha256::digest(key)[..8].try_into().expect("SHA256 prefix"));
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(lock)
+            .execute(&mut **tx)
             .await?;
+        let existing: Option<(Uuid, bool)> = sqlx::query_as(
+            "SELECT id,coalesce(creation_fingerprint=$2 AND owner_user_id=$3 AND owner_agent_id IS NULL
+                    AND document_format='data' AND deleted_at IS NULL,false)
+             FROM public.documents WHERE creation_key=$1 FOR UPDATE",
+        )
+        .bind(key)
+        .bind(&fingerprint)
+        .bind(actor.user.id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some((id, same)) = existing {
+            if !same {
+                return Err(conflict("Dataset creation key already has another request"));
+            }
+            return record(tx, actor, id, false).await;
+        }
     }
-    let output = record(&mut tx, actor, id, false).await?;
-    tx.commit().await?;
-    Ok(output)
+    let id = super::create::persist_data(tx, actor, owner_agent_id, title, content).await?;
+    let min_chars = summary_min_chars(tx).await?;
+    sqlx::query("UPDATE public.documents SET summary_pending=$2,creation_fingerprint=$3,creation_key=$4 WHERE id=$1")
+        .bind(id)
+        .bind(normalized.chars().count() > min_chars)
+        .bind(fingerprint)
+        .bind(creation_key)
+        .execute(&mut **tx)
+        .await?;
+    record(tx, actor, id, false).await
 }
 
 pub(crate) async fn read(
@@ -288,6 +359,17 @@ pub(crate) async fn read(
     let output = record(&mut tx, actor, id, false).await?;
     tx.commit().await?;
     Ok(output)
+}
+
+/// Read a Data source under the caller's existing feature privileges and
+/// transaction. A reference never bypasses the document's own live grants.
+pub(crate) async fn source_content(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    id: Uuid,
+    lock: bool,
+) -> Result<String, ApiError> {
+    Ok(record(tx, actor, id, lock).await?.content)
 }
 
 pub(crate) async fn save(
@@ -340,7 +422,7 @@ fn check_write(current: &Dataset, expected: i32, version: Option<i32>) -> Result
     Ok(())
 }
 
-async fn summary_min_chars(db: &mut PgConnection) -> Result<usize, ApiError> {
+pub(super) async fn summary_min_chars(db: &mut PgConnection) -> Result<usize, ApiError> {
     Ok(stored_value_in(db, "DREAM_RESOURCE_SUMMARY_MIN_CHARS")
         .await?
         .and_then(|value| value.parse().ok())
@@ -369,13 +451,7 @@ async fn replace_with_author(
     }
     let bytes = i32::try_from(source.len()).unwrap_or(i32::MAX);
     reserve_budget(tx, actor.user.id, row.id, bytes).await?;
-    let min_chars = summary_min_chars(tx).await?;
-    let pending = normalized.chars().count() > min_chars
-        && (row.summary_pending
-            || row
-                .summary_content
-                .as_deref()
-                .is_none_or(|value| value.trim().is_empty()));
+    let pending = summary::pending(tx, row, normalized).await?;
     let (revision, updated_lock_version) = sqlx::query_as::<_, (i32, i32)>(
         "UPDATE public.documents SET provider_code='native',resource_id=$2,content=$3,content_hash=$4,
             storage_kind='text',file_id=NULL,size_bytes=$5,revision=revision+1,lock_version=lock_version+1,
@@ -391,7 +467,7 @@ async fn replace_with_author(
     Ok(true)
 }
 
-async fn reserve_budget(
+pub(super) async fn reserve_budget(
     db: &mut PgConnection,
     user: i32,
     id: Uuid,
@@ -435,20 +511,65 @@ pub(crate) async fn patch(
     id: Uuid,
     version: i32,
     values: Metadata,
+    levels: (Option<i32>, Option<i32>),
 ) -> Result<Dataset, ApiError> {
     validate_revision(version)?;
     let mut tx = transaction(state, actor, headers, true).await?;
     let existing = record(&mut tx, actor, id, true).await?;
-    if (!existing.can_write && !(existing.can_manage && values.only_read_only()))
-        || (values.read_only.is_some() && !existing.can_manage)
-    {
+    let sharing = levels != (None, None);
+    if !(existing.can_write || existing.can_manage && !sharing && values.only_read_only()) {
         return Err(forbidden("Dataset is read only"));
     }
-    if version != existing.lock_version {
+    if version != existing.lock_version || version == i32::MAX {
         return Err(conflict("Dataset changed; reload its metadata"));
     }
-    let edited = apply_metadata(&mut tx, actor, &existing, values).await?;
-    outcome(tx, actor, id, edited, edited).await
+    if (sharing || values.read_only.is_some()) && !existing.can_manage {
+        return Err(unavailable());
+    }
+    if sharing {
+        sharing_changes::levels(&mut tx, &existing, levels).await?;
+    }
+    write_metadata(&mut tx, actor, &existing, values, false).await?;
+    // A PATCH always advances the lock once, even with no supplied fields
+    // or when the sharing projection already advanced it.
+    super::sharing_level::advance_version(&mut tx, actor.user.id, id, version).await?;
+    if sharing {
+        return sharing_outcome(tx, actor, &existing).await;
+    }
+    outcome(tx, actor, id, true, true).await
+}
+
+// Python describes the previously authorized Dataset after committing the
+// PATCH. An administrator may have just removed their own last grant. Never
+// roll back that revocation or relax access checks on any subsequent read.
+async fn sharing_outcome(
+    mut tx: Transaction<'static, Postgres>,
+    actor: &Actor,
+    locked: &Dataset,
+) -> Result<Dataset, ApiError> {
+    let output = match record(&mut tx, actor, locked.id, false).await {
+        Ok(updated) => updated,
+        Err(error) if error.status() == StatusCode::NOT_FOUND => {
+            sqlx::query_as(concat!(
+                "WITH authorized_data AS (
+                    SELECT d.id, s.global_access, s.group_access,
+                           false AS can_write, false AS can_manage
+                    FROM public.documents d JOIN public.share_configs s ON s.id=d.share_id
+                    WHERE d.id=$1 AND s.id=$2 AND d.document_format='data'
+                      AND d.deleted_at IS NULL AND s.deleted_at IS NULL
+                ) ",
+                include_str!("data_lifecycle/record.sql")
+            ))
+            .bind(locked.id)
+            .bind(locked.share_id)
+            .fetch_one(&mut *tx)
+            .await?
+        }
+        Err(error) => return Err(error),
+    };
+    notice(&mut tx, &output, true).await?;
+    tx.commit().await?;
+    Ok(output)
 }
 
 async fn apply_metadata(
@@ -594,6 +715,99 @@ pub(crate) async fn delete(
     Ok(())
 }
 
+// Keep the live ACL and the related read in the same repeatable-read
+// snapshot, without fetching or hashing the current document's JSON.
+async fn authorized_read(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    id: Uuid,
+) -> Result<Transaction<'static, Postgres>, ApiError> {
+    let mut tx = transaction(state, actor, headers, false).await?;
+    let (all_agents, admin) = access_scope(&mut tx, actor, false).await?;
+    sqlx::query(concat!(
+        include_str!("access.sql"),
+        include_str!("data_lifecycle/authorized.sql"),
+        "SELECT id FROM authorized_data"
+    ))
+    .bind(id)
+    .bind(actor.user.id)
+    .bind(None::<i32>)
+    .bind(false)
+    .bind(all_agents)
+    .bind(true)
+    .bind(admin)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(unavailable)?;
+    Ok(tx)
+}
+
+pub(crate) async fn attachments(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    id: Uuid,
+) -> Result<Vec<Value>, ApiError> {
+    let mut tx = authorized_read(state, actor, headers, id).await?;
+    // The attachment retains its receiving Service URI. The file registry
+    // supplies the current display name, never a new right to read its bytes.
+    let rows = sqlx::query_scalar(
+        "SELECT jsonb_build_object(
+            'id', a.id, 'uri', a.uri, 'name', COALESCE(f.name, a.name),
+            'media_type', a.media_type, 'size_bytes', a.size_bytes, 'sha256', a.sha256)
+         FROM public.dataset_attachments a
+         LEFT JOIN public.files f ON f.id=a.file_id AND f.deleted_at IS NULL
+         WHERE a.dataset_id=$1 AND a.deleted_at IS NULL
+         ORDER BY a.created_at, a.id",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(rows)
+}
+
+pub(crate) async fn rename_attachment(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    id: Uuid,
+    attachment: Uuid,
+    name: &str,
+) -> Result<(), ApiError> {
+    let name = crate::core::storage::display_name(name)
+        .ok_or_else(|| invalid("Invalid file name"))?;
+    let mut tx = transaction(state, actor, headers, true).await?;
+    if !record(&mut tx, actor, id, true).await?.can_write {
+        return Err(unavailable());
+    }
+    let file = sqlx::query_scalar::<_, Option<Uuid>>(
+        "SELECT file_id FROM public.dataset_attachments
+         WHERE dataset_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(id)
+    .bind(attachment)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Dataset attachment not found"))?
+    .ok_or_else(|| invalid("Only registered internal files can be renamed"))?;
+    sqlx::query(
+        "UPDATE public.files SET name=$2,
+            updated_at=CASE WHEN name<>$2 THEN clock_timestamp() ELSE updated_at END,
+            updated_by=CASE WHEN name<>$2 THEN $3 ELSE updated_by END
+         WHERE id=$1 AND deleted_at IS NULL RETURNING id",
+    )
+    .bind(file)
+    .bind(name)
+    .bind(actor.user.id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, file.to_string()))?;
+    tx.commit().await?;
+    Ok(())
+}
+
 pub(crate) async fn history(
     state: &AppState,
     actor: &Actor,
@@ -603,8 +817,7 @@ pub(crate) async fn history(
     size: i64,
 ) -> Result<Value, ApiError> {
     let offset = checked_page(page, size)?;
-    let mut tx = transaction(state, actor, headers, false).await?;
-    record(&mut tx, actor, id, false).await?;
+    let mut tx = authorized_read(state, actor, headers, id).await?;
     let history = revisions::list(&mut tx, id, offset, size).await?;
     tx.commit().await?;
     Ok(history)
@@ -626,9 +839,8 @@ pub(crate) async fn revision(
     id: Uuid,
     number: i32,
 ) -> Result<Value, ApiError> {
-    let mut tx = transaction(state, actor, headers, false).await?;
-    record(&mut tx, actor, id, false).await?;
-    let content = revisions::snapshot(&mut tx, id, number).await?;
+    let mut tx = authorized_read(state, actor, headers, id).await?;
+    let content = revisions::read(&mut tx, id, number).await?;
     tx.commit().await?;
     Ok(json!({"revision":number,"content":content}))
 }
@@ -644,7 +856,7 @@ pub(crate) async fn restore(
     validate_revision(expected)?;
     let mut tx = transaction(state, actor, headers, true).await?;
     let mut row = record(&mut tx, actor, id, true).await?;
-    let content = revisions::snapshot(&mut tx, id, number).await?;
+    let content = revisions::read(&mut tx, id, number).await?.unwrap_or_default();
     check_write(&row, expected, None)?;
     let changed = replace(&mut tx, actor, &mut row, &content).await?;
     outcome(tx, actor, id, changed, false).await

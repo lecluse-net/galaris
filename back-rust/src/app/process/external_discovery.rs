@@ -49,7 +49,6 @@ pub(crate) fn routes(
 ) -> Router<AppState> {
     Router::new()
         .route("/api/processes/definitions/sync", post(sync))
-        .route("/api/processus/definitions/sync", post(sync))
         .layer(Extension(Discoveries {
             providers,
             app_host,
@@ -95,9 +94,13 @@ async fn sync(
     }
     tx.commit().await?;
 
-    let code = request.service_code.as_deref().unwrap_or("n8n");
+    let code = request
+        .service_code
+        .as_deref()
+        .filter(|code| !code.is_empty())
+        .unwrap_or("n8n");
     // Neither built-in engine maintains a remote catalogue.
-    if matches!(code, "" | "galaris" | "fake") {
+    if matches!(code, "galaris" | "fake") {
         return Ok(Json(Vec::new()));
     }
     let provider = discoveries

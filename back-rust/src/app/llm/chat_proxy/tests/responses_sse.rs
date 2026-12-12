@@ -41,10 +41,25 @@ fn respond_fixture(state: Arc<ProviderState>, body: Value, model: String) -> Res
         )
             .into_response();
     }
-    let case = ["complete", "limited", "truncated", "duplicate", "cancelled"]
-        .into_iter()
-        .find(|case| input.contains(case))
-        .unwrap();
+    let case = [
+        "complete",
+        "limited",
+        "truncated",
+        "duplicate",
+        "cancelled",
+        "proposal",
+        "unoffered",
+        "rewritten",
+        "missing-field",
+        "suffix",
+        "item-only",
+        "contradiction",
+        "typed-json",
+        "invalid-json",
+    ]
+    .into_iter()
+    .find(|case| input.contains(case))
+    .unwrap();
     let id = format!("resp_native_{case}");
     let item_id = format!("msg_native_{case}");
     let stream = async_stream::stream! {
@@ -63,13 +78,32 @@ fn respond_fixture(state: Arc<ProviderState>, body: Value, model: String) -> Res
             Event::default().event(kind).data(json!(fields).to_string())
         };
         yield Ok::<_,std::convert::Infallible>(frame("response.created", 0, json!({"response":envelope("in_progress",json!([]))})));
+        if matches!(case,"proposal"|"unoffered"|"rewritten"|"missing-field"|"suffix"|"item-only"|"contradiction"){
+            let mut invocation=json!({"type":"function_call","id":item_id,"status":"in_progress",
+                "call_id":"call_synthetic","name":if case=="unoffered"{"contact_create"}else{"team_list"},"arguments":""});
+            yield Ok(frame("response.output_item.added",1,json!({"output_index":0,"item":invocation})));
+            if case!="item-only"{
+                let part=match case{"suffix"=>"{","contradiction"=>"[",_=>"{}"};
+                yield Ok(frame("response.function_call_arguments.delta",2,json!({"output_index":0,"item_id":item_id,"delta":part})));
+                yield Ok(frame("response.function_call_arguments.done",3,json!({"output_index":0,"item_id":item_id,"arguments":"{}"})));
+            }
+            invocation["arguments"]=json!("{}");
+            invocation["status"]=json!("completed");
+            yield Ok(frame("response.output_item.done",4,json!({"output_index":0,"item":invocation})));
+            if case=="rewritten"{invocation["call_id"]=json!("call_changed");}
+            let mut terminal=envelope("completed",json!([invocation]));
+            terminal["usage"]=json!({"input_tokens":13,"output_tokens":6,"total_tokens":19});
+            yield Ok(frame("response.completed",5,json!({"response":terminal})));
+            return;
+        }
         let mut started = item("", "in_progress");
+        let text=match case{"typed-json"=>r#"{"value":12}"#,"invalid-json"=>r#"["not-an-object"]"#,_=>"Texte natif"};
         started["content"] = json!([]);
         yield Ok(frame("response.output_item.added", 1, json!({"output_index":0,"item":started})));
         yield Ok(frame("response.content_part.added", 2, json!({"output_index":0,"content_index":0,"item_id":item_id,
             "part":{"type":"output_text","text":"","annotations":[]}})));
         yield Ok(frame("response.output_text.delta", 3, json!({"output_index":0,"content_index":0,"item_id":item_id,
-            "delta":"Texte natif"})));
+            "delta":text})));
         if matches!(case, "complete" | "cancelled") {
             state.release.acquire().await.unwrap().forget();
         }
@@ -77,9 +111,9 @@ fn respond_fixture(state: Arc<ProviderState>, body: Value, model: String) -> Res
         let limited = case == "limited";
         let status = if limited { "incomplete" } else { "completed" };
         yield Ok(frame("response.output_text.done", 4, json!({"output_index":0,"content_index":0,"item_id":item_id,
-            "text":"Texte natif"})));
-        yield Ok(frame("response.output_item.done", 5, json!({"output_index":0,"item":item("Texte natif",status)})));
-        let mut finish = envelope(status,json!([item("Texte natif",status)]));
+            "text":text})));
+        yield Ok(frame("response.output_item.done", 5, json!({"output_index":0,"item":item(text,status)})));
+        let mut finish = envelope(status,json!([item(text,status)]));
         finish["usage"] = json!({"input_tokens":13,"output_tokens":6,"total_tokens":19,
             "input_tokens_details":{"cached_tokens":2},"output_tokens_details":{"reasoning_tokens":0}});
         finish["incomplete_details"] = if limited { json!({"reason":"max_output_tokens"}) } else { Value::Null };
@@ -319,6 +353,101 @@ async fn check_sse(
             .contains("never-forward-provider-message")
     );
     assert_eq!(state.count.load(Ordering::SeqCst), 6);
+    for case in [
+        "proposal",
+        "unoffered",
+        "rewritten",
+        "missing-field",
+        "suffix",
+        "item-only",
+        "contradiction",
+    ] {
+        let parameters = if case == "missing-field" {
+            json!({"type":"object","properties":{"label":{"type":"string"}},"required":["label"],"additionalProperties":false})
+        } else {
+            json!({"type":"object","properties":{},"additionalProperties":false})
+        };
+        let mut request = json!({"model":code,"input":case,"max_output_tokens":64,"stream":true,
+            "tools":[{"type":"function","name":"team_list","strict":true,"parameters":parameters}]});
+        if case == "proposal" {
+            request["text"] = json!({"format":{"type":"json_object"}});
+        }
+        let mut response = client
+            .post(format!("{root}/responses"))
+            .bearer_auth(owner)
+            .json(&request)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut buffer = vec![];
+        let mut events = vec![];
+        let mut arguments = String::new();
+        let mut sequence = None;
+        while let Some((kind, value)) = event(&mut response, &mut buffer).await {
+            assert!(!value.to_string().contains("contact_create"));
+            if let Some(number) = value["sequence_number"].as_u64() {
+                assert!(sequence.is_none_or(|old| number > old));
+                sequence = Some(number);
+            }
+            if kind == "response.function_call_arguments.delta" {
+                arguments.push_str(value["delta"].as_str().unwrap());
+            }
+            if kind == "response.completed" {
+                assert_eq!(value["response"]["output"][0]["call_id"], "call_synthetic");
+            }
+            events.push(kind);
+        }
+        if matches!(case, "suffix" | "item-only") {
+            assert_eq!(arguments, "{}");
+            assert_eq!(events.last().unwrap(), "response.completed");
+            assert_eq!(sequence, Some(6));
+        } else if case == "proposal" {
+            assert_eq!(
+                events,
+                [
+                    "response.created",
+                    "response.output_item.added",
+                    "response.function_call_arguments.delta",
+                    "response.function_call_arguments.done",
+                    "response.output_item.done",
+                    "response.completed"
+                ]
+            );
+        } else {
+            assert_eq!(events, ["response.created", "error"], "{case}");
+        }
+    }
+    for (case, status) in [
+        ("typed-json", StatusCode::OK),
+        ("invalid-json", StatusCode::BAD_GATEWAY),
+    ] {
+        let mut request = json!({"model":code,"input":case,"max_output_tokens":64,"stream":true,
+            "text":{"format":{"type":"json_object"}}});
+        if case == "invalid-json" {
+            request["tools"] = json!([{"type":"function","name":"team_list","strict":true,
+                "parameters":{"type":"object","properties":{},"additionalProperties":false}}]);
+        }
+        let response = client
+            .post(format!("{root}/responses"))
+            .bearer_auth(owner)
+            .json(&request)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{case}");
+        let call: Uuid = response.headers()["x-galaris-llm-call-id"]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let text = response.text().await.unwrap();
+        assert_eq!(text.contains("response.completed"), case == "typed-json");
+        assert!(!text.contains("not-an-object"));
+        let leaked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM public.llm_call_events WHERE call_id=$1 AND payload::text LIKE '%not-an-object%')")
+            .bind(call).fetch_one(pool).await.unwrap();
+        assert!(!leaked);
+    }
     shutdown.cancel();
     worker.await.unwrap();
     server.abort();

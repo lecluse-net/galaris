@@ -101,3 +101,15 @@ fn event<'a>(
         Ok(allowed.then(|| data.clone()))
     })
 }
+
+pub(super) async fn publish_update(db: &mut sqlx::PgConnection, id: Uuid) -> Result<(), sqlx::Error> {
+    let notice: Value = sqlx::query_scalar(
+        "SELECT jsonb_build_object(
+            'id',id,'node_kind','document','owner_agent_id',owner_agent_id,'owner_user_id',owner_user_id,
+            'revision',revision,'lock_version',lock_version,'media_type',media_type,
+            'content_profile',CASE WHEN deletion_protected THEN 'rich-text' ELSE 'document' END,
+            'content_profile_version',content_profile_version)
+         FROM public.documents WHERE id=$1 AND deleted_at IS NULL"
+    ).bind(id).fetch_one(&mut *db).await?;
+    crate::core::websocket::notify(db, "document.update", None, notice).await
+}

@@ -139,7 +139,7 @@ Les valeurs secrètes sont masquées. La consultation nécessite `SERVICE_ACCESS
 | Section | Ce qu’on y trouve |
 |---|---|
 | **Configurer** | Fournisseurs & modèles, Agents, Services & connexions, Compétences |
-| **Agir** | Discussion, Objectifs, Processus |
+| **Agir** | Discussion, Objectifs, [Gestion de projet](project.md), Processus |
 | **Connaissances** | Documents, Fichiers, Mémoire, Agenda, Contacts, Sujets |
 | **Superviser** | Tableau de bord, Activité, Consommation, Dream, Permissions, Journal des mails, Journal des échecs |
 | **Administrer** | Préférences, Laboratoire, Console, Utilisateurs & Droits, Plugins |

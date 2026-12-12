@@ -37,11 +37,13 @@ RUN set -eu; \
 
 FROM release AS tests
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg poppler-utils \
+    && apt-get install -y --no-install-recommends ffmpeg poppler-utils smbclient \
+        libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-draw fonts-liberation fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=claude-package /package/claude /usr/local/bin/claude
 ENV GALARIS_TEST_CLAUDE_CLI=/usr/local/bin/claude
 COPY --from=skills_source . /opt/galaris/skills
+COPY --from=service_catalog_source . /opt/galaris/service-catalog
 RUN cargo test --release --locked --offline --no-run
 CMD ["sh", "-ec", "cargo test --release --locked --offline && cargo test --release --locked --offline official_cli_ -- --ignored --test-threads=1"]
 
@@ -100,12 +102,15 @@ ARG GALARIS_BUILD_VERSION=unknown
 ARG GALARIS_BUILD_REVISION=unknown
 LABEL org.opencontainers.image.revision=$GALARIS_BUILD_REVISION
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg libgssapi-krb5-2 libssl3t64 poppler-utils \
+    && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg libgssapi-krb5-2 libssl3t64 poppler-utils smbclient \
+        libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-draw fonts-liberation fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/* \
-    && printf '%s\n' "$GALARIS_BUILD_VERSION" > /opt/galaris-version
+    && printf '%s\n' "$GALARIS_BUILD_VERSION" > /opt/galaris-version \
+    && printf '%s\n' "$GALARIS_BUILD_REVISION" > /opt/galaris-revision
 COPY --from=release /build/target/release/galaris-backend /usr/local/bin/galaris-backend
 COPY --from=claude-package /package/claude /usr/local/bin/claude
 COPY --from=skills_source . /opt/galaris/skills
+COPY --from=service_catalog_source . /opt/galaris/service-catalog
 COPY --from=product_docs . /opt/galaris-documentation/docs/
 COPY --from=project_docs decisions/ /opt/galaris-documentation/project/decisions/
 COPY --from=project_docs plans/ /opt/galaris-documentation/project/plans/

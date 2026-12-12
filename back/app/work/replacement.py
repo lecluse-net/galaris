@@ -120,6 +120,7 @@ async def prepare_replacement(
         raise work_service.WorkEditConflict("Replacement requires resolved child and external waits.")
     successor.id = successor.id or uuid4()
     successor.source_work_id = predecessor.id
+    successor.project_task_id = predecessor.project_task_id
     state: dict[str, Any] = {
         "state": "pending", "action_key": action_key,
         "lease_token": str(predecessor.lease_token) if predecessor.lease_token else None,

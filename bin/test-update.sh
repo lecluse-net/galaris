@@ -6,7 +6,7 @@ case_dir=$(mktemp -d)
 trap 'status=$?; if [[ "$status" -ne 0 && -f "$case_dir/output.log" ]]; then tail -n 25 "$case_dir/output.log" >&2; fi; rm -rf "$case_dir"' EXIT
 cp "$repo_dir/Makefile" "$case_dir/Makefile"
 mkdir -p "$case_dir/bin"
-cp "$repo_dir/bin/"{start,update-source,update-runtime,update-journal,init-data-volume,uninstall,refresh-documentation,documentation,backup}.sh "$case_dir/bin/"
+cp "$repo_dir/bin/"{start,start-rust-only,update-source,update-runtime,update-journal,init-data-volume,uninstall,refresh-documentation,documentation,backup}.sh "$case_dir/bin/"
 cp "$repo_dir/bin/redact-update-log.awk" "$case_dir/bin/"
 cp -R "$repo_dir/tooling" "$case_dir/tooling"
 for script in update-secrets init-search-config update-release finalize-internal-secrets; do
@@ -64,6 +64,9 @@ case " $* " in
     *" app.documentation revision "*)
         [[ "${UPDATE_TEST_FAILURE:-}" != documentation_revision ]] || exit 1
         printf '%064d\n' 1 ;;
+    *" rust-backend documentation revision --root /prepared "*) printf '%064d\n' 1 ;;
+    *" galaris-backend documentation refresh --expected-revision "*)
+        [[ "${UPDATE_TEST_FAILURE:-}" != documentation ]] ;;
     *" app.documentation refresh "*)
         if [[ "${UPDATE_TEST_FAILURE:-}" == revision_mismatch ]]; then
             echo 'The running documentation differs from the prepared sources.' >&2
@@ -98,7 +101,12 @@ case " $* " in
     *" ps -q "*) echo "container-${@: -1}" ;;
     *" config --format json "*)
         echo '{"services":{"backend":{"image":"sha256:synthetic"},"rust-backend":{"image":"sha256:synthetic-rust"}}}' ;;
-    *validate_database_targets*)
+    *"id -u app"*) echo '102:103' ;;
+    *" rust-backend storage-compose 102:103 "*)
+        cat >/dev/null
+        [[ "${UPDATE_TEST_FAILURE:-}" != storage_mounts ]] || exit 1
+        echo '{"services":{"rust-backend":{"user":"102:103"}}}' ;;
+    *validate_backend_environment*)
         cat >/dev/null
         [[ "${UPDATE_TEST_FAILURE:-}" != database_target ]] ;;
     *" --compose-config "*)
@@ -107,11 +115,21 @@ case " $* " in
         [[ "$config" == *'"sha256:synthetic-rust"'* ]] && [[ "${UPDATE_TEST_FAILURE:-}" != release_config ]] ;;
     *" inspect --format "*)
         [[ "${UPDATE_TEST_FAILURE:-}" != inspect ]] || exit 1
+        if [[ "$*" == *com.docker.compose.project.config_files* ]]; then
+            echo "/synthetic/compose.yaml,/synthetic/compose.${UPDATE_TEST_FAILURE:-override}.yaml"
+            exit 0
+        fi
         if [[ "$*" == *NetworkSettings.Ports* ]]; then
             printf '%s\n' "${INSTALL_TEST_DOCKER_PORTS:-}"
             exit 0
         fi
         service=${@: -1}
+        if [[ "$*" == *'{{range .Mounts}}{{if .RW}}'* ]]; then
+            if [[ "${UPDATE_TEST_STACK:-}" != old_storage ]]; then
+                printf '%s\n' /data/files /data/memory /data/skills /data/thumbnails /data/service-catalog /data/plugins/catalog "ro: /data/chat"
+            fi
+            exit 0
+        fi
         if [[ "$*" == *'{{.Image}}'* ]]; then
             if [[ "$service" == container-backend && -n "${UPDATE_TEST_PREVIOUS_BACKEND:-}" ]]; then
                 printf '%s\n' "$UPDATE_TEST_PREVIOUS_BACKEND"
@@ -174,6 +192,7 @@ case " $* " in
         if [[ -n "${UPDATE_TEST_CONTAINER_STATE:-}" ]]; then echo removed > "$UPDATE_TEST_CONTAINER_STATE"; fi
         ;;
     *" rust-backend dbadmin synchronize --python-coexist "*)
+        [[ "$*" == *" -f artifacts/updates/compose.storage.json "* ]]
         [[ -z "${UPDATE_TEST_CONTAINER_STATE:-}" || "$(cat "$UPDATE_TEST_CONTAINER_STATE")" == stopped ]]
         if [[ "${UPDATE_TEST_FAILURE:-}" == rust_schema ]]; then
             echo 'Synthetic Rust DbAdmin stderr: PostgreSQL conversion refused (SQLSTATE XX000)' >&2
@@ -267,7 +286,7 @@ for app_mode in dev prod demo pp test custom DEV ''; do
 done
 
 for app_mode in dev prod; do
-    for failure in pull build database_target data_permissions quiescence reset readiness routed_readiness documentation documentation_revision editors; do
+    for failure in pull build database_target storage_mounts data_permissions quiescence reset readiness routed_readiness documentation documentation_revision editors; do
         export UPDATE_TEST_FAILURE="$failure"
         if run_update APP_ENV="$app_mode"; then
             echo "FAIL: $app_mode update hid a $failure failure" >&2
@@ -278,6 +297,7 @@ for app_mode in dev prod; do
         test -f "$case_dir/$journal"
         case "$failure" in
             database_target) phase=database-target ;;
+            storage_mounts) phase=storage-mounts ;;
             data_permissions) phase=data-volume ;;
             quiescence) phase=backend-stop ;;
             reset) phase=backend-reset ;;
@@ -287,7 +307,7 @@ for app_mode in dev prod; do
         esac
         grep -q "stage=$phase status=failed exit_code=1$" "$case_dir/$journal"
         test "$(stat -c %a "$case_dir/$journal")" = 600
-        if [[ "$failure" == pull || "$failure" == build || "$failure" == database_target || "$failure" == data_permissions ]]; then
+        if [[ "$failure" == pull || "$failure" == build || "$failure" == database_target || "$failure" == storage_mounts || "$failure" == data_permissions ]]; then
             # Failed image preparation must leave the running application alone.
             if grep -Eq ' (down|up|rm|stop)( |$)' "$UPDATE_TEST_LOG"; then
                 echo "FAIL: $app_mode update restarted after a $failure failure" >&2
@@ -555,14 +575,14 @@ for failure in none release_config rust_schema readiness editors; do
     fi
     grep -q 'first error: original conversion cause' "$release_case/$journal"
     grep -q 'final error: second independent action' "$release_case/$journal"
-    grep -q -- "-f $release_fixture/compose.release.yaml logs --no-color --timestamps --since " "$UPDATE_TEST_LOG"
+    grep -q -- "-f $release_fixture/compose.release.yaml -f artifacts/updates/compose.storage.json logs --no-color --timestamps --since " "$UPDATE_TEST_LOG"
     if [[ "$failure" == readiness ]]; then
         # This retry must still be treated as an upgrade of the installed pair.
         grep -Fq -- '--installed sha256:synthetic --installed-rust sha256:synthetic-rust --compose-config' "$UPDATE_TEST_LOG"
         grep -q 'stage=readiness status=failed exit_code=1$' "$release_case/$journal"
         continue
     fi
-    grep -q -- "-f $release_fixture/compose.release.yaml exec -T backend python -m code_editor_update" "$UPDATE_TEST_LOG"
+    grep -q -- "-f $release_fixture/compose.release.yaml -f artifacts/updates/compose.storage.json exec -T backend python -m code_editor_update" "$UPDATE_TEST_LOG"
     awk '
         / stop frontend backend rust-backend$/ { stop = NR }
         / run .*rust-backend dbadmin synchronize --python-coexist$/ { schema = NR }
@@ -725,6 +745,46 @@ if grep -Eq ' (up|start|stop|rm|down)( |$)' "$UPDATE_TEST_LOG"; then
 fi
 echo 'PASS: start recovery, simple stop/start, standalone build and inspection failures'
 
+# The standalone switch shares the update fence and must never start the old
+# API. A normal start must converge again before serving both backends.
+printf 'APP_ENV=dev\n' > "$case_dir/.env"
+rust_only() {
+    : > "$UPDATE_TEST_LOG"
+    UPDATE_TEST_STACK=healthy UPDATE_TEST_FAILURE="$1" env -u APP_ENV -u MAKEOVERRIDES MAKEFLAGS= \
+        make --no-print-directory -C "$case_dir" start-rust-only > "$case_dir/output.log" 2>&1
+}
+for failure in release inspect build database_target storage_mounts; do
+    if rust_only "$failure"; then echo "Standalone ignored $failure" >&2; exit 1; fi
+    if grep -Eq ' (stop|down|up|rm|restart) ' "$UPDATE_TEST_LOG"; then exit 1; fi
+done
+if rust_only rust_schema; then exit 1; fi
+test -d "$case_dir/artifacts/.dbadmin-pending"
+if grep -Eq ' (up|rm) ' "$UPDATE_TEST_LOG"; then exit 1; fi
+if rust_only none; then echo 'Standalone bypassed unfinished DbAdmin' >&2; exit 1; fi
+test ! -s "$UPDATE_TEST_LOG"
+rmdir "$case_dir/artifacts/.dbadmin-pending"
+for failure in readiness routed_readiness documentation; do
+    if rust_only "$failure"; then echo "Standalone ignored $failure" >&2; exit 1; fi
+    grep -Eq ' logs --no-color --timestamps --since [^ ]+ backend rust-backend$' "$UPDATE_TEST_LOG"
+done
+rust_only none
+grep -q 'compose.dev.yaml -f compose.rust-only.yaml build rust-backend frontend$' "$UPDATE_TEST_LOG"
+grep -q ' stop frontend backend rust-backend$' "$UPDATE_TEST_LOG"
+grep -q ' rust-backend dbadmin synchronize --python-coexist$' "$UPDATE_TEST_LOG"
+grep -q ' rm --force frontend backend rust-backend$' "$UPDATE_TEST_LOG"
+test "$(grep -c ' up ' "$UPDATE_TEST_LOG")" -eq 1
+grep -q 'compose.storage.json -f compose.rust-only.yaml up -d --no-build --no-recreate --pull never --wait' "$UPDATE_TEST_LOG"
+grep -q 'frontend wget .*api/health/ready$' "$UPDATE_TEST_LOG"
+grep -q 'rust-backend galaris-backend documentation refresh --expected-revision ' "$UPDATE_TEST_LOG"
+: > "$UPDATE_TEST_LOG"
+UPDATE_TEST_STACK=healthy UPDATE_TEST_DEPLOYMENT=rust-only-v1 \
+    env -u APP_ENV -u MAKEOVERRIDES MAKEFLAGS= \
+    make --no-print-directory -C "$case_dir" start > "$case_dir/output.log" 2>&1
+grep -q ' rust-backend dbadmin synchronize --python-coexist$' "$UPDATE_TEST_LOG"
+grep -q ' up -d --no-build --pull never --wait --wait-timeout 300$' "$UPDATE_TEST_LOG"
+if grep -q 'compose.rust-only.yaml' "$UPDATE_TEST_LOG"; then exit 1; fi
+echo 'PASS: standalone Rust switch, interrupted convergence and return to coexistence'
+
 # Old containers are not reusable even if healthy.
 printf 'APP_ENV=dev\n' > "$case_dir/.env"
 : > "$UPDATE_TEST_LOG"
@@ -734,6 +794,11 @@ UPDATE_TEST_STACK=healthy UPDATE_TEST_DEPLOYMENT= \
 grep -q ' rm --force frontend backend rust-backend$' "$UPDATE_TEST_LOG"
 grep -q ' rust-backend dbadmin synchronize --python-coexist$' "$UPDATE_TEST_LOG"
 ! grep -Eq 'python -m core\.dbadmin|up -d --no-build --no-recreate|compose\.rust(-dev)?\.yaml' "$UPDATE_TEST_LOG"
+: > "$UPDATE_TEST_LOG"
+UPDATE_TEST_STACK=old_storage env -u MAKEOVERRIDES MAKEFLAGS= \
+    make --no-print-directory -C "$case_dir" start APP_ENV=dev > "$case_dir/output.log" 2>&1
+grep -q ' rust-backend storage-compose 102:103$' "$UPDATE_TEST_LOG"
+grep -q ' -f artifacts/updates/compose.storage.json up -d --no-build --pull never ' "$UPDATE_TEST_LOG"
 : > "$UPDATE_TEST_LOG"
 env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" sync-db APP_ENV=dev \
     WEBRTC_TURN_MODE=disabled POSTGRES_MODE=embedded > "$case_dir/output.log" 2>&1

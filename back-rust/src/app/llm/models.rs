@@ -1,28 +1,22 @@
 use crate::core::dbadmin::model::{Column as C, Index as I, Model};
 
-macro_rules! models {
-    ($providers:ident $(, $extra:ident)*) => { &[
-        &LLM_CALL_EVENTS,
-        &LLM_CALLS,
-        &LLM_CREDIT_GRANTS,
-        &LLM_CREDIT_REQUESTS,
-        &LLM_DOCUMENT_ANALYSES,
-        &LLM_INFERENCE_ATTEMPTS,
-        &LLM_INFERENCE_COMMANDS,
-        &LLM_INFERENCES,
-        &LLM_PROFILES,
-        &LLM_PROVIDER_PERMITS,
-        &$providers,
-        &LLM_USER_BUDGETS,
-        &LLMS,
-        &USER_LLM_PREFERENCES,
-        $(&$extra,)*
-    ] };
-}
-
-pub(super) const MODELS: &[&Model] = models!(LLM_PROVIDERS);
-pub(super) const PYTHON_COEXIST_MODELS: &[&Model] =
-    models!(PYTHON_COEXIST_PROVIDERS, PYTHON_COEXIST_CHATGPT_SETTINGS);
+pub(super) const MODELS: &[&Model] = &[
+    &LLM_CALL_EVENTS,
+    &LLM_CALLS,
+    &LLM_CREDIT_GRANTS,
+    &LLM_CREDIT_REQUESTS,
+    &LLM_DOCUMENT_ANALYSES,
+    &LLM_INFERENCE_ATTEMPTS,
+    &LLM_INFERENCE_COMMANDS,
+    &LLM_INFERENCES,
+    &LLM_PROFILES,
+    &LLM_PROVIDER_PERMITS,
+    &LLM_PROVIDERS,
+    &LLM_CHATGPT_SETTINGS,
+    &LLM_USER_BUDGETS,
+    &LLMS,
+    &USER_LLM_PREFERENCES,
+];
 
 const LLM_CALL_EVENTS: Model = Model {
     table: "llm_call_events",
@@ -430,9 +424,7 @@ const LLM_PROVIDER_PERMITS: Model = Model {
     ],
 };
 
-// Only the hybrid schema keeps the Python provider storage contract.
-// Rust provider HTTP and workers are not started in coexistence mode.
-const PYTHON_COEXIST_CHATGPT_SETTINGS: Model = Model {
+const LLM_CHATGPT_SETTINGS: Model = Model {
     table: "llm_chatgpt_settings",
     columns: &[
         C::required("id", "integer"),
@@ -447,8 +439,7 @@ const PYTHON_COEXIST_CHATGPT_SETTINGS: Model = Model {
     indexes: &[],
 };
 
-macro_rules! provider_model {
-    (columns: [$($column:expr),*], indexes: [$($index:expr),*]) => { Model {
+const LLM_PROVIDERS: Model = Model {
     table: "llm_providers",
     columns: &[
         C::required("id", "serial"),
@@ -461,7 +452,8 @@ macro_rules! provider_model {
         C::optional("user_id", "integer"),
         C::required("subscription_acknowledged", "boolean").default("false"),
         C::optional("oauth_credentials", "text"),
-        $($column,)*
+        C::required("chatgpt_configured", "boolean").default("false"),
+        C::optional("oauth_device_challenge", "jsonb"),
         C::required("configuration", "jsonb").default("'{}'::jsonb"),
         C::optional("transcription_base_url", "varchar(500)"),
         C::optional("max_concurrent_calls", "integer"),
@@ -486,34 +478,23 @@ macro_rules! provider_model {
     indexes: &[
         I::new("ix_llm_providers_id", &["id"]),
         I::new("ix_llm_providers_user_id", &["user_id"]),
-        $($index,)*
+        I::sql(
+            "uq_llm_provider_catalog_code",
+            true,
+            "(catalog_code) WHERE deleted_at IS NULL AND catalog_code <> 'openai-codex'",
+        ),
+        I::sql(
+            "uq_llm_provider_chatgpt_owner",
+            true,
+            "(user_id) WHERE deleted_at IS NULL AND catalog_code = 'openai-codex'",
+        ),
         I::sql(
             "uq_llm_provider_name",
             true,
             "(name) WHERE deleted_at IS NULL",
         ),
     ],
-    } };
-}
-
-const LLM_PROVIDERS: Model = provider_model!(columns: [], indexes: [I::sql(
-    "uq_llm_provider_catalog_code",
-    true,
-    "(catalog_code) WHERE deleted_at IS NULL",
-)]);
-
-const PYTHON_COEXIST_PROVIDERS: Model = provider_model!(
-    columns: [
-        C::required("chatgpt_configured", "boolean").default("false"),
-        C::optional("oauth_device_challenge", "jsonb")
-    ],
-    indexes: [
-        I::sql("uq_llm_provider_catalog_code", true,
-            "(catalog_code) WHERE deleted_at IS NULL AND catalog_code <> 'openai-codex'"),
-        I::sql("uq_llm_provider_chatgpt_owner", true,
-            "(user_id) WHERE deleted_at IS NULL AND catalog_code = 'openai-codex'")
-    ]
-);
+};
 
 const LLM_USER_BUDGETS: Model = Model {
     table: "llm_user_budgets",

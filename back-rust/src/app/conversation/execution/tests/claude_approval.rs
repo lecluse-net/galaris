@@ -32,14 +32,13 @@ const PRIVATE_EMAIL: &str = "synthetic-members-ask-private";
 #[derive(Clone, Copy)]
 enum Scenario {
     Direct(DirectoryRead),
-    ListThenMembers,
+    ListThen(DirectoryRead),
 }
 
 impl Scenario {
     fn read(self) -> DirectoryRead {
         match self {
-            Self::Direct(read) => read,
-            Self::ListThenMembers => DirectoryRead::Members,
+            Self::Direct(read) | Self::ListThen(read) => read,
         }
     }
 }
@@ -70,7 +69,7 @@ impl ProviderProbe {
         match self.read {
             DirectoryRead::List => json!({"search":self.search,"limit":1}),
             DirectoryRead::Members => json!({"team_id":self.team_id,"kind":"user","limit":1}),
-            DirectoryRead::Agents => unreachable!("this fixture only tests Team approvals"),
+            DirectoryRead::Agents => json!({"team_id":self.team_id,"limit":1}),
         }
     }
 
@@ -82,7 +81,7 @@ impl ProviderProbe {
         match self.read {
             DirectoryRead::List => PROMPT.to_owned(),
             DirectoryRead::Members => format!("Consulte les membres de l’équipe {}.", self.team_id),
-            DirectoryRead::Agents => unreachable!("this fixture only tests Team approvals"),
+            DirectoryRead::Agents => format!("Consulte les agents de l’équipe {}.", self.team_id),
         }
     }
 
@@ -179,6 +178,16 @@ async fn postgres_agent_official_claude_deep_resumes_members_after_browser_appro
     .await;
 }
 
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
+async fn postgres_agent_official_claude_deep_resumes_agents_after_browser_approval_or_denial() {
+    qualify_browser_decisions(
+        Scenario::Direct(DirectoryRead::Agents),
+        &[BrowserDecision::Approve, BrowserDecision::Deny],
+    )
+    .await;
+}
+
 async fn qualify_browser_decisions(scenario: Scenario, decisions: &[BrowserDecision]) {
     let pool = test_pool().await;
     let binary = PathBuf::from(
@@ -228,10 +237,10 @@ async fn exercise_decision(
     let first_member_id = match read {
         DirectoryRead::List => None,
         DirectoryRead::Members => Some(seed_members(pool, team_id, &search).await),
-        DirectoryRead::Agents => unreachable!("this fixture only tests Team approvals"),
+        DirectoryRead::Agents => None,
     };
     let (mixed, roster_lock) = match scenario {
-        Scenario::ListThenMembers => {
+        Scenario::ListThen(_) => {
             let (sender, receiver) = oneshot::channel();
             (
                 Some(mixed::RosterLock::new(pool.clone(), sender)),
@@ -538,7 +547,18 @@ async fn qualify(fixture: BrowserFixture<'_>, queue: &mut Queue) {
     .execute(pool)
     .await
     .unwrap();
-    if probe.read == DirectoryRead::Members {
+    if probe.read == DirectoryRead::Agents {
+        sqlx::query("INSERT INTO public.agent_teams(agent_id,team_id) VALUES($1,$2)")
+            .bind(room.agent_id)
+            .bind(probe.team_id)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO public.connection_function_state(connection_id,function_name,enabled,state)
+            VALUES($1,'team_members',false,'disabled')")
+            .bind(connection).execute(pool).await.unwrap();
+    }
+    if probe.read != DirectoryRead::List {
         sqlx::query(
             "INSERT INTO public.connection_function_state(connection_id,function_name,enabled,state)
              VALUES($1,'team_list',$2,$3)",
@@ -581,7 +601,10 @@ async fn qualify(fixture: BrowserFixture<'_>, queue: &mut Queue) {
             "LOCK TABLE public.team_users IN ACCESS EXCLUSIVE MODE NOWAIT",
             "public.team_users",
         ),
-        DirectoryRead::Agents => unreachable!("this fixture only tests Team approvals"),
+        DirectoryRead::Agents => (
+            "LOCK TABLE public.agent_teams IN ACCESS EXCLUSIVE MODE NOWAIT",
+            "public.agent_teams",
+        ),
     };
     let mut directory_lock = None;
     if roster_lock.is_none() {
@@ -597,7 +620,7 @@ async fn qualify(fixture: BrowserFixture<'_>, queue: &mut Queue) {
         directory_lock = Some(
             tokio::time::timeout(Duration::from_secs(15), lock)
                 .await
-                .expect("List did not finish before Members")
+                .expect("List did not finish before the scoped request")
                 .expect("The provider did not take the roster lock"),
         );
     }
@@ -845,7 +868,14 @@ async fn qualify(fixture: BrowserFixture<'_>, queue: &mut Queue) {
                 );
                 assert!(!content.contains(PRIVATE_EMAIL));
             }
-            DirectoryRead::Agents => unreachable!("this fixture only tests Team approvals"),
+            DirectoryRead::Agents => {
+                assert_eq!(page["items"][0]["id"], room.agent_id);
+                assert_eq!(
+                    page["items"][0]["resource_uri"],
+                    format!("galaris://agent/{}", room.agent_id)
+                );
+                assert!(page["items"][0].get("email").is_none());
+            }
         }
         content.to_owned()
     } else {

@@ -1420,9 +1420,8 @@ Les fonctions `process_admin_*` du même service appliquent la portée de gestio
 Les portées d’équipe et globale nécessitent une délégation humaine. La découverte des moteurs,
 la synchronisation et l’association d’un workflow externe exigent la portée globale.
 
-L’API canonique est `/api/processes/...` et la page frontend est `/process`. L’ancien préfixe
-`/api/processus/...` reste un alias caché et déprécié pour ne pas casser les callbacks déjà
-déployés. N’utilisez jamais cet alias dans du nouveau code.
+L’API Process utilise uniquement `/api/processes/...`. La page reste accessible sous `/process`.
+Avant la mise à jour, remplacez `/api/processus/` par `/api/processes/` dans les URL de callback enregistrées et les favoris.
 
 Une reprise du démarrage peut répéter une soumission : toute intégration doit transmettre
 la corrélation stable au logiciel et dédupliquer ses effets. Le bridge n8n utilise

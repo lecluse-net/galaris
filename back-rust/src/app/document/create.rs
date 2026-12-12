@@ -32,29 +32,7 @@ enum OwnerKind {
     Agent,
 }
 
-#[derive(Clone, Copy, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Format {
-    #[default]
-    Text,
-    Data,
-    Mindmap,
-}
-
-impl Format {
-    fn initial(self) -> (&'static str, &'static str, &'static str, Option<i32>) {
-        match self {
-            Self::Text => ("text", "text/html", "", Some(1)),
-            Self::Data => ("data", "application/json", "[]", None),
-            Self::Mindmap => (
-                "mindmap",
-                "application/vnd.galaris.mindmap+json",
-                r#"{"version":1,"nodes":[{"id":"root","parent":null,"title":""}]}"#,
-                None,
-            ),
-        }
-    }
-}
+use super::formats::Format;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -75,13 +53,19 @@ struct Owner {
     agent: Option<i32>,
 }
 
+enum Purpose {
+    Ordinary,
+    GoalTracking(Uuid),
+    ChatRoom(Uuid),
+}
+
 struct NewDocument<'a> {
     owner: Owner,
     title: &'a str,
     folder: &'a str,
     format: Format,
-    data_source: Option<&'a str>,
-    goal_tracking: Option<Uuid>,
+    initial_source: Option<&'a str>,
+    purpose: Purpose,
 }
 
 async fn create(
@@ -120,6 +104,9 @@ async fn create(
     }
 
     let mut tx = state.pool.begin().await?;
+    if actor.web_session {
+        actor.lock_web_session(&mut tx, &headers).await?;
+    }
     if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, EDIT).await? {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
@@ -142,7 +129,7 @@ async fn create(
             agent: Some(input.owner_id),
         },
     };
-    let projection = persist(
+    let mut projection = persist(
         &mut tx,
         &actor,
         NewDocument {
@@ -150,12 +137,21 @@ async fn create(
             title,
             folder: &folder,
             format: input.document_format,
-            data_source: None,
-            goal_tracking: None,
+            initial_source: None,
+            purpose: Purpose::Ordinary,
         },
     )
     .await?;
+    let id = projected_id(&projection)?;
+    super::source::normalize_dates(&mut projection)?;
     tx.commit().await?;
+    if !matches!(input.document_format, Format::Data)
+        && crate::app::memory::enqueue_document_projection(&state.pool, id)
+            .await
+            .is_err()
+    {
+        tracing::warn!("Memory Document creation observer failed");
+    }
     Ok((StatusCode::CREATED, Json(projection)))
 }
 
@@ -214,17 +210,57 @@ async fn persist(
     actor: &Actor,
     input: NewDocument<'_>,
 ) -> Result<Value, ApiError> {
+    persist_as(tx, Some(actor.user.id), input).await
+}
+
+pub(super) async fn agent_document(
+    tx: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    title: &str,
+    source: &str,
+    format: Format,
+) -> Result<Uuid, ApiError> {
+    let value = persist_as(
+        tx,
+        None,
+        NewDocument {
+            owner: Owner {
+                user: None,
+                agent: Some(agent),
+            },
+            title,
+            folder: "",
+            format,
+            initial_source: Some(source),
+            purpose: Purpose::Ordinary,
+        },
+    )
+    .await?;
+    projected_id(&value)
+}
+
+async fn persist_as(
+    tx: &mut Transaction<'_, Postgres>,
+    creator: Option<i32>,
+    input: NewDocument<'_>,
+) -> Result<Value, ApiError> {
     let id = Uuid::new_v4();
     let share = Uuid::new_v4();
     let pointer = Uuid::new_v4().to_string();
     let (format, media, initial, profile) = input.format.initial();
-    let content = input.data_source.unwrap_or(initial);
+    let content = input.initial_source.unwrap_or(initial);
     let digest = hex::encode(Sha256::digest(content));
     let data = matches!(input.format, Format::Data);
-    let protected = input.goal_tracking.is_some();
-    let keywords = if protected { json!(["goal", "tracking"]) } else { json!([]) };
-    let metadata = if let Some(goal_id) = input.goal_tracking {
+    let protected = matches!(input.purpose, Purpose::GoalTracking(_));
+    let keywords = if protected {
+        json!(["goal", "tracking"])
+    } else {
+        json!([])
+    };
+    let metadata = if let Purpose::GoalTracking(goal_id) = input.purpose {
         json!({"goal_id":goal_id,"goal_document_kind":"tracking"})
+    } else if let Purpose::ChatRoom(room) = input.purpose {
+        json!({"conversation_room_id":room})
     } else if input.folder.is_empty() {
         json!({})
     } else {
@@ -235,21 +271,22 @@ async fn persist(
     } else {
         (String::new(), "text/html", "")
     };
-    let mut author_user = input
-        .owner
-        .user
-        .map(|owner| if data { owner } else { actor.user.id });
-    let mut author_agent = input.owner.agent;
-    if input.data_source.is_some() {
-        author_user = Some(actor.user.id);
-        author_agent = None;
-    }
-
+    let (author_user, author_agent) = if input.initial_source.is_some() && creator.is_some() {
+        (creator, None)
+    } else {
+        (
+            input
+                .owner
+                .user
+                .and_then(|owner| if data { Some(owner) } else { creator }),
+            input.owner.agent,
+        )
+    };
     sqlx::query(
         "INSERT INTO public.share_configs(id,resource_kind,created_by) VALUES($1,'document',$2)",
     )
     .bind(share)
-    .bind(actor.user.id)
+    .bind(creator)
     .execute(&mut **tx)
     .await?;
     sqlx::query(
@@ -259,7 +296,7 @@ async fn persist(
          VALUES($1,$2,'document',$3,$4,$5,$6,'native',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)",
     ).bind(id).bind(share).bind(input.title).bind(input.owner.user).bind(input.owner.agent)
         .bind(format).bind(&pointer).bind(content).bind(media).bind(profile).bind(&digest)
-        .bind(content.len() as i64).bind(&metadata).bind(actor.user.id)
+        .bind(content.len() as i64).bind(&metadata).bind(creator)
         .bind(summary_pointer).bind(summary_media).bind(search).bind(keywords).bind(protected).execute(&mut **tx).await?;
     sqlx::query(
         "INSERT INTO public.document_revisions(id,document_id,revision,provider_code,resource_id,content,
@@ -272,10 +309,15 @@ async fn persist(
     sqlx::query("INSERT INTO public.share_effective_access(share_id,agent_id,user_id,can_write) VALUES($1,$2,$3,true)")
         .bind(share).bind(input.owner.agent).bind(input.owner.user).execute(&mut **tx).await?;
 
-    let notice = json!({"id":id,"node_kind":"document","owner_agent_id":input.owner.agent,
+    let mut notice = json!({"id":id,"node_kind":"document","owner_agent_id":input.owner.agent,
         "owner_user_id":input.owner.user,"revision":1,"lock_version":1,"media_type":media,
         "content_profile":if protected { "rich-text" } else { "document" },"content_profile_version":profile});
     if data {
+        if let Some(fields) = notice.as_object_mut() {
+            fields.remove("media_type");
+            fields.remove("content_profile");
+            fields.remove("content_profile_version");
+        }
         websocket::notify(tx, "document.update", None, notice).await?;
         websocket::notify(tx, "document.invalidate", None, json!({})).await?;
     } else {
@@ -283,7 +325,7 @@ async fn persist(
     }
 
     // At creation this private document has precisely one owner and no grants.
-    let mine = input.owner.agent.is_some() || input.owner.user == Some(actor.user.id);
+    let mine = input.owner.agent.is_some() || input.owner.user == creator;
     Ok(sqlx::query_scalar(concat!("SELECT ", include_str!("public-fields.sql"),
         " FROM public.documents d CROSS JOIN (SELECT $2::boolean AS allowed, $2::boolean AS can_write, 0 AS global_access) a WHERE d.id = $1"
     )).bind(id).bind(mine).fetch_one(&mut **tx).await?)
@@ -307,8 +349,8 @@ pub(super) async fn persist_data(
             title,
             folder: "",
             format: Format::Data,
-            data_source: Some(source),
-            goal_tracking: None,
+            initial_source: Some(source),
+            purpose: Purpose::Ordinary,
         },
     )
     .await?;
@@ -324,20 +366,43 @@ pub(crate) async fn create_goal_tracking(
     owner_agent_id: i32,
     title: &str,
 ) -> Result<Uuid, ApiError> {
+    create_goal_tracking_as(tx, actor.user.id, goal_id, owner_agent_id, title).await
+}
+
+/// Goal supplies the already-authorized human author when a delegated
+/// creation has no web session.
+pub(crate) async fn create_goal_tracking_as(
+    tx: &mut Transaction<'_, Postgres>,
+    operator: i32,
+    goal_id: Uuid,
+    owner_agent_id: i32,
+    title: &str,
+) -> Result<Uuid, ApiError> {
     let goal_title = title.trim();
     let title = format!("{goal_title} — Suivi");
-    if goal_title.is_empty() || title.chars().count() > 500 || title.contains('\0')
-        || !super::safety::safe_text(&title) {
+    if goal_title.is_empty()
+        || title.chars().count() > 500
+        || title.contains('\0')
+        || !super::safety::safe_text(&title)
+    {
         return Err(invalid("Invalid Goal tracking document title."));
     }
-    let document = persist(tx, actor, NewDocument {
-        owner: Owner { user: None, agent: Some(owner_agent_id) },
-        title: &title,
-        folder: "",
-        format: Format::Text,
-        data_source: None,
-        goal_tracking: Some(goal_id),
-    }).await?;
+    let document = persist_as(
+        tx,
+        Some(operator),
+        NewDocument {
+            owner: Owner {
+                user: None,
+                agent: Some(owner_agent_id),
+            },
+            title: &title,
+            folder: "",
+            format: Format::Text,
+            initial_source: None,
+            purpose: Purpose::GoalTracking(goal_id),
+        },
+    )
+    .await?;
     projected_id(&document)
 }
 
@@ -351,4 +416,47 @@ fn projected_id(document: &Value) -> Result<Uuid, ApiError> {
 
 fn invalid(message: &str) -> ApiError {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message)
+}
+
+/// Create the first revision and its room reference in the same transaction.
+/// Chat has already checked membership and DOCUMENT_EDIT for this role.
+pub(crate) async fn create_room_document(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    room: Uuid,
+    agent: i32,
+    title: &str,
+) -> Result<Value, ApiError> {
+    let title = title.trim();
+    if title.is_empty()
+        || title.chars().count() > 500
+        || title.contains('\0')
+        || !super::safety::safe_text(title)
+    {
+        return Err(invalid("Invalid Chat document title."));
+    }
+    // Chat locked the member's room and resolved the owner from its connection.
+    // The caller cannot choose an owner and receives no implicit read grant.
+    let document = persist(
+        tx,
+        actor,
+        NewDocument {
+            owner: Owner {
+                user: None,
+                agent: Some(agent),
+            },
+            title,
+            folder: "",
+            format: Format::Text,
+            initial_source: None,
+            purpose: Purpose::ChatRoom(room),
+        },
+    )
+    .await?;
+    let id = projected_id(&document)?;
+    crate::app::memory::stage_document_structure(tx, &[id], &[]).await?;
+    Ok(json!({
+        "id":id,"uri":format!("document://{id}"),"label":title,
+        "revision":document["revision"],"updated_at":document["updated_at"],"source_work_id":null,
+    }))
 }

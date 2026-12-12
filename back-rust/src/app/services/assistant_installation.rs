@@ -25,7 +25,7 @@ const LEGACY_SERVICES: &[&str] = &[
     "tool_admin",
     "voice",
 ];
-const CONNECTIONS: &[&str] = &[
+pub(super) const CONNECTIONS: &[&str] = &[
     "agent",
     "browser",
     "calendar",
@@ -39,6 +39,7 @@ const CONNECTIONS: &[&str] = &[
     "memory",
     "multimedia",
     "process",
+    "project",
     "service",
     "skills",
     "topic",
@@ -70,8 +71,35 @@ pub(super) async fn seed_missing_optional_services(
     )
     .bind(include_str!("assistant_optional_services.json"))
     .bind(codes)
-    .execute(db)
+    .execute(&mut *db)
     .await?;
+    if codes.is_none() {
+        // Never attach existing agents to an unrelated, previously configured provider.
+        if sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM public.services WHERE code='project'
+             AND (NOT can_disable OR capabilities <> '[]'::jsonb
+                OR jsonb_strip_nulls(jsonb_build_object(
+                    'mcp',mcp_config,'rest',rest_config,'files',file_share_config,
+                    'messenger',messenger_config,'mail',mail_config,'calendar',calendar_config,
+                    'listener',listener_config,'work',work_config)) <> '{}'::jsonb))",
+        )
+        .fetch_one(&mut *db)
+        .await?
+        {
+            return Err(DbAdminError::Message(
+                "A custom Service occupies the Project code",
+            ));
+        }
+        sqlx::query(
+            "INSERT INTO public.connections(service_id,agent_id,singleton_key,active)
+             SELECT s.id,a.id,0,true FROM public.services s CROSS JOIN public.agents a
+             WHERE s.code='project' AND a.deleted_at IS NULL
+               AND NOT EXISTS(SELECT FROM public.connections c WHERE c.service_id=s.id AND c.agent_id=a.id)
+             ON CONFLICT (service_id,agent_id,singleton_key) DO NOTHING",
+        )
+        .execute(db)
+        .await?;
+    }
     Ok(())
 }
 
@@ -83,7 +111,9 @@ async fn legacy_pending(db: &mut PgConnection) -> Result<bool, sqlx::Error> {
 }
 
 /// No supported historical Service may silently survive coexistence convergence.
-pub(super) async fn verify_legacy_services_retired(db: &mut PgConnection) -> Result<(), DbAdminError> {
+pub(super) async fn verify_legacy_services_retired(
+    db: &mut PgConnection,
+) -> Result<(), DbAdminError> {
     let pending = sqlx::query_scalar::<_, String>(
         "SELECT code FROM public.services WHERE code=ANY($1) ORDER BY code",
     )
@@ -110,6 +140,21 @@ const CONFIGURED_MESSENGERS: &[&str] = &[
 type ToolFamilies = BTreeMap<String, Vec<String>>;
 static TOOLS: LazyLock<Result<ToolFamilies, serde_json::Error>> =
     LazyLock::new(|| serde_json::from_str(include_str!("assistant_tools.json")));
+
+/// During coexistence discovery is incomplete if a family still contains
+/// native tool names the Rust service cannot describe.
+pub(super) fn family_covered(code:&str, tools:&[&super::native_capabilities::Tool])->bool {
+    TOOLS.as_ref().is_ok_and(|families|families.get(code).is_some_and(|expected|
+        expected.iter().all(|name|tools.iter().any(|t|t.name==name))))
+}
+
+/// Keep unported native tools reserved during coexistence. If the seed
+/// cannot be parsed, no external namespace can be proven collision-free.
+pub(super) fn reserved_native_name(name: &str) -> bool {
+    TOOLS.as_ref().map_or(true, |families| {
+        families.values().flatten().any(|entry| entry == name)
+    })
+}
 
 pub(crate) async fn installation_assistant_ready(
     connection: &mut PgConnection,

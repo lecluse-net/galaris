@@ -2,15 +2,12 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 
-use super::{
-    AdmissionError, ConfiguredModel, ModelAccess, TokenPricing, budget, check_provider_capacity,
-    provider_credential,
-};
-use crate::{app::agent::contracts::InferenceError, core::params::crypto::Encryption};
+use super::{AdmissionError, ConfiguredModel, ModelAccess, TokenPricing, provider_credential};
+use crate::{app::harness::contracts::InferenceError, core::params::crypto::Encryption};
 
 use super::super::{
     audio_transport::TranscriptionDriver, profile_selection::CURRENT_PROFILE_PARAM,
-    speech_transport::SpeechDriver,
+    speech_transport::SpeechDriver, worker::arbitration::Ticket,
 };
 
 pub(in crate::app::llm) const PRIORITY: i32 = 0;
@@ -42,7 +39,10 @@ pub(in crate::app::llm) struct AdmittedAudio<Driver> {
     pub pricing: TokenPricing,
     pub started_at: DateTime<Utc>,
     pub driver: Driver,
+    pub ticket: Ticket,
 }
+
+pub(in crate::app::llm) use super::direct::PendingDirect as PendingAudio;
 
 #[derive(sqlx::FromRow)]
 struct Selected {
@@ -57,9 +57,10 @@ pub(in crate::app::llm) async fn admit_transcription_in(
     tx: &mut Transaction<'_, Postgres>,
     requester: i32,
     encryption: Option<&Encryption>,
+    pending: &mut Option<PendingAudio>,
 ) -> Result<AdmittedAudio<TranscriptionDriver>, AdmissionError> {
     let own = sqlx::query_scalar::<_, Option<i32>>(
-        "SELECT profile_id FROM public.user_llm_preferences WHERE user_id=$1",
+        "SELECT profile_id FROM public.user_llm_preferences WHERE user_id=$1 FOR SHARE",
     )
     .bind(requester)
     .fetch_optional(&mut **tx)
@@ -67,14 +68,14 @@ pub(in crate::app::llm) async fn admit_transcription_in(
     .flatten();
     let profile = match own {
         Some(id) => Some(id),
-        None => {
-            sqlx::query_scalar::<_, Option<String>>("SELECT value FROM public.params WHERE name=$1")
-                .bind(CURRENT_PROFILE_PARAM)
-                .fetch_optional(&mut **tx)
-                .await?
-                .flatten()
-                .and_then(|value| value.trim().parse::<i32>().ok())
-        }
+        None => sqlx::query_scalar::<_, Option<String>>(
+            "SELECT value FROM public.params WHERE name=$1 FOR SHARE",
+        )
+        .bind(CURRENT_PROFILE_PARAM)
+        .fetch_optional(&mut **tx)
+        .await?
+        .flatten()
+        .and_then(|value| value.trim().parse::<i32>().ok()),
     };
     let selected = select(
         tx,
@@ -94,7 +95,7 @@ pub(in crate::app::llm) async fn admit_transcription_in(
     )
     .map_err(AdmissionError::Inference)?;
     selected
-        .admit(tx, requester, AudioKind::Transcription, driver)
+        .admit(tx, requester, AudioKind::Transcription, driver, pending)
         .await
 }
 
@@ -102,6 +103,7 @@ pub(in crate::app::llm) async fn admit_speech_in(
     tx: &mut Transaction<'_, Postgres>,
     requester: i32,
     encryption: Option<&Encryption>,
+    pending: &mut Option<PendingAudio>,
 ) -> Result<AdmittedAudio<SpeechDriver>, AdmissionError> {
     let selected = select(tx, requester, requester, AudioKind::Speech).await?;
     let key = selected.credential(requester, encryption)?;
@@ -117,7 +119,7 @@ pub(in crate::app::llm) async fn admit_speech_in(
     )
     .map_err(AdmissionError::Inference)?;
     selected
-        .admit(tx, requester, AudioKind::Speech, driver)
+        .admit(tx, requester, AudioKind::Speech, driver, pending)
         .await
 }
 
@@ -152,7 +154,7 @@ async fn select(
          FROM {source} JOIN public.llm_providers p ON p.id=m.llm_provider_id
          WHERE {constraint} AND m.deleted_at IS NULL AND p.deleted_at IS NULL AND p.is_active
            AND m.service_capabilities ? $2 AND (p.user_id IS NULL OR p.user_id=$3)
-         FOR NO KEY UPDATE OF p, m",
+         FOR NO KEY UPDATE OF p, m FOR SHARE OF source",
     )).bind(selector).bind(cap).bind(requester).fetch_optional(&mut **tx).await?.ok_or(UNCONFIGURED)
 }
 
@@ -178,10 +180,19 @@ impl Selected {
         requester: i32,
         kind: AudioKind,
         driver: Driver,
+        pending: &mut Option<PendingAudio>,
     ) -> Result<AdmittedAudio<Driver>, AdmissionError> {
         let model = self.model;
-        check_provider_capacity(tx, model.provider_id, PRIORITY, self.provider_limit).await?;
-        let started_at = budget::admit(tx, Some(requester), None).await?;
+        let (ticket, started_at) = PendingAudio::admit(
+            pending,
+            tx,
+            requester,
+            &model,
+            serde_json::json!([self.resource_type, self.configuration]),
+            PRIORITY,
+            self.provider_limit,
+        )
+        .await?;
         let provider_code = model.catalog_code.or_else(|| {
             (model.provider_type != "openai_compatible").then_some(model.provider_type)
         });
@@ -195,6 +206,7 @@ impl Selected {
             model: model.model_name,
             started_at,
             driver,
+            ticket,
             pricing: TokenPricing {
                 input: model.input_rate,
                 cached_input: model.cached_input_rate,

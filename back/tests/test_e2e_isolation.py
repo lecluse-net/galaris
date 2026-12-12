@@ -19,6 +19,9 @@ def test_browser_stack_has_no_live_credentials_or_external_network():
         assert "ports" not in service
         assert service.get("network_mode") == ("service:frontend" if name == "runner" else None)
         for volume in service.get("volumes", []):
+            if volume == "e2e-data:/data":
+                assert name in {"backend", "rust-backend"}
+                continue
             assert volume in {
                 "./back:/repo/back:ro", "${GALARIS_E2E_ARTIFACT_DIR:-./artifacts/e2e}:/artifacts",
                 "./front/core/util/sanitizeHtml.ts:/front/core/util/sanitizeHtml.ts:ro",
@@ -26,7 +29,9 @@ def test_browser_stack_has_no_live_credentials_or_external_network():
                 "./e2e/fixtures/browser-token:/run/galaris-browser/token:ro",
                 "pwa-site:/usr/share/nginx/html", "pwa-site:/pwa-site",
             }
-    assert compose["volumes"] == {"pwa-site": None}
+    assert compose["volumes"] == {"pwa-site": None, "e2e-data": None}
+    for name in ("backend", "rust-backend"):
+        assert "e2e-data:/data" in compose["services"][name]["volumes"]
     env = compose["services"]["backend"]["environment"]
     assert (env["APP_ENV"], env["POSTGRES_DB"], env["POSTGRES_HOST"]) == ("test", "test_db", "db-e2e")
 

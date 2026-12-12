@@ -6,7 +6,7 @@ WITH page AS MATERIALIZED (
     OFFSET $2 LIMIT $3
 ), scope AS MATERIALIZED (
     SELECT id, first_name, last_name, code
-    FROM public.agents WHERE deleted_at IS NULL AND ($5 OR user_id = $4)
+    FROM public.agents WHERE deleted_at IS NULL AND ($5 OR user_id = $4) AND ($9::int IS NULL OR id=$9)
 ), attributed AS (
     /* topic attribution */
 ), usage AS (

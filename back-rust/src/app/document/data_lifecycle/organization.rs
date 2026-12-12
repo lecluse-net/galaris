@@ -79,6 +79,9 @@ async fn tree_write(
     // cannot commit in the middle of classification. PostgreSQL gives each
     // subsequent tree lookup a fresh snapshot once the tree lock is held.
     let mut tx = scoped_transaction(state, actor, headers, READ, true).await?;
+    if !actor.web_session {
+        actor.lock_identity(&mut tx, headers).await?;
+    }
     sqlx::query("SELECT pg_advisory_xact_lock(1195656264, $1)")
         .bind(actor.user.id)
         .execute(&mut *tx)

@@ -7,7 +7,7 @@ use axum::{
         rejection::{JsonRejection, PathRejection, QueryRejection},
     },
     http::{HeaderMap, StatusCode},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::{get, post, put},
 };
 use chrono::{Datelike, NaiveDate};
@@ -24,9 +24,10 @@ use crate::{
     },
 };
 
-use super::{hangup, history_notice::ACCESS as HISTORY};
+use super::{deletion as removal, hangup, history_notice::ACCESS as HISTORY};
 
 mod export;
+pub(crate) use export::inspect_turn;
 mod read;
 mod topic_assignment;
 
@@ -40,7 +41,14 @@ pub(crate) fn routes() -> Router<AppState> {
             "/api/voice/conversations/{conversation_id}",
             get(conversation),
         )
-        .route("/api/voice/conversations/turns/{turn_id}", get(turn))
+        .route(
+            "/api/voice/conversations/turns/{turn_id}",
+            get(turn).delete(delete_turn),
+        )
+        .route(
+            "/api/voice/conversations/turns/{turn_id}/force-hangup",
+            post(force_hangup),
+        )
         .route(
             "/api/voice/conversations/turns/{turn_id}/dataset",
             get(dataset),
@@ -50,8 +58,8 @@ pub(crate) fn routes() -> Router<AppState> {
             put(update_topic),
         )
         .route(
-            "/api/voice/conversations/turns/{turn_id}/force-hangup",
-            post(force_hangup),
+            "/api/voice/conversations/turns/{turn_id}/deletion",
+            get(deletion),
         )
 }
 
@@ -181,6 +189,58 @@ async fn turn(
         .ok_or_else(|| not_found(&headers))?;
     tx.commit().await?;
     Ok(Json(item))
+}
+
+async fn deletion(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+    path: Result<Path<Uuid>, PathRejection>,
+) -> Result<Json<read::Deletion>, ApiError> {
+    let (mut tx, owner) = scope(&state.pool, &actor, &headers).await?;
+    let Path(id) = path.map_err(|_| invalid(&headers))?;
+    let item = read::deletion(&mut tx, owner, id)
+        .await?
+        .ok_or_else(|| not_found(&headers))?;
+    tx.commit().await?;
+    Ok(Json(item))
+}
+
+async fn delete_turn(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+    path: Result<Path<Uuid>, PathRejection>,
+) -> Result<Response, ApiError> {
+    let (mut tx, global) = control_scope(&state.pool, &actor, &headers).await?;
+    let Path(id) = path.map_err(|_| invalid(&headers))?;
+    match removal::request(&mut tx, actor.user.id, global, id).await? {
+        removal::Request::Hidden => return Err(not_found(&headers)),
+        removal::Request::Absent => return Ok(StatusCode::NO_CONTENT.into_response()),
+        removal::Request::Pending => tx.commit().await?,
+    }
+
+    // Audio finalizers may need the session lock. Only probe once it is released.
+    removal::process(&state.pool, id).await?;
+    let (mut tx, owner) = scope(&state.pool, &actor, &headers).await?;
+    let request = read::deletion(&mut tx, owner, id)
+        .await?
+        .ok_or_else(|| not_found(&headers))?;
+    tx.commit().await?;
+    if request.status == "COMPLETED" {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "detail": localized(&headers, [
+                "Deletion registered. Audio teardown is pending and will be retried automatically.",
+                "Suppression enregistrée. Fermeture audio en cours. La demande sera reprise automatiquement et son état est consultable.",
+                "删除请求已登记。音频关闭后将自动重试。",
+            ]),
+            "deletion": request,
+        })),
+    ).into_response())
 }
 
 async fn dataset(

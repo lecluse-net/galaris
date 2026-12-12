@@ -2,7 +2,7 @@ use super::super::{NATIVE_TEXT_WORKER, enqueue_round, native_round_subscriber};
 use super::{Room, test_pool};
 use crate::{
     app::{
-        agent::contracts::{AIResult, InferenceError, InferenceRequest, ModelParameters, Output},
+        harness::contracts::{AIResult, InferenceError, InferenceRequest, ModelParameters, Output},
         llm::{
             model_admission::{AdmissionError, admit_direct_model, admit_native_codex_model},
             store::{CallAccounting, CallAdmission, InferenceStore, StoreError},

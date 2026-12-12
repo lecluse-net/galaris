@@ -5,8 +5,8 @@ use serde_json::{Map, Number, Value, json};
 use sqlx::{Postgres, Transaction};
 
 use crate::app::{
-    agent::contracts::InferenceError,
     documentation::{self, Corpus, PageInfo, SourceError},
+    harness::contracts::InferenceError,
     services::native_capabilities::documentation_file_navigation_access,
 };
 
@@ -94,7 +94,7 @@ fn default_page() -> Number {
     Number::from(DEFAULT_PAGE)
 }
 
-enum Operation {
+pub(super) enum Operation {
     Info,
     List { limit: usize, cursor: String },
 }
@@ -107,33 +107,42 @@ pub(crate) struct Request {
     catalogue: bool,
 }
 
+pub(super) fn parse_arguments(
+    tool: Tool,
+    arguments: Map<String, Value>,
+) -> Result<(String, Operation), Error> {
+    let value = Value::Object(arguments);
+    let (uri, operation) = match tool {
+        Tool::Info => {
+            let args: InfoArgs =
+                serde_json::from_value(value).map_err(|_| Error::InvalidArguments)?;
+            (args.uri, Operation::Info)
+        }
+        Tool::List => {
+            let args: ListArgs =
+                serde_json::from_value(value).map_err(|_| Error::InvalidArguments)?;
+            if args.cursor.len() > MAX_CURSOR_BYTES {
+                return Err(Error::InvalidCursor);
+            }
+            let limit = natural_saturated(&args.max_entries)
+                .map_err(|_| Error::InvalidArguments)?
+                .clamp(1, MAX_PAGE);
+            (
+                args.uri,
+                Operation::List {
+                    limit,
+                    cursor: args.cursor,
+                },
+            )
+        }
+    };
+
+    Ok((uri, operation))
+}
+
 impl Permit {
     pub(crate) fn prepare(self, arguments: Map<String, Value>) -> Result<Request, Error> {
-        let value = Value::Object(arguments);
-        let (uri, operation) = match self.tool {
-            Tool::Info => {
-                let args: InfoArgs =
-                    serde_json::from_value(value).map_err(|_| Error::InvalidArguments)?;
-                (args.uri, Operation::Info)
-            }
-            Tool::List => {
-                let args: ListArgs =
-                    serde_json::from_value(value).map_err(|_| Error::InvalidArguments)?;
-                if args.cursor.len() > MAX_CURSOR_BYTES {
-                    return Err(Error::InvalidCursor);
-                }
-                let limit = natural_saturated(&args.max_entries)
-                    .map_err(|_| Error::InvalidArguments)?
-                    .clamp(1, MAX_PAGE);
-                (
-                    args.uri,
-                    Operation::List {
-                        limit,
-                        cursor: args.cursor,
-                    },
-                )
-            }
-        };
+        let (uri, operation) = parse_arguments(self.tool, arguments)?;
         let location = documentation_uri::parse(&uri).map_err(|()| Error::InvalidArguments)?;
         if let Some(location) = &location {
             if !self.catalogue {
@@ -166,18 +175,23 @@ impl Request {
                 "application/vnd.galaris.collection+json",
                 json!({}),
             ),
-            (Operation::List { cursor, .. }, None) => {
+            (Operation::List { cursor, limit }, None) => {
                 let position = root_offset(&cursor)?;
-                let entries = if self.catalogue && position == 0 {
-                    vec![documentation_collection(
+                let mut entries = vec![super::agent_directory::collection()];
+                if self.catalogue {
+                    entries.push(documentation_collection(
                         DOCUMENTATION_ROOT,
                         "documentation",
                         None,
-                    )]
-                } else {
-                    Vec::new()
-                };
-                listing(ROOT, entries, false, None)
+                    ));
+                }
+                let more = entries.len().saturating_sub(position) > limit;
+                listing(
+                    ROOT,
+                    entries.into_iter().skip(position).take(limit).collect(),
+                    more,
+                    more.then(|| (position + limit).to_string()),
+                )
             }
             (Operation::Info, Some(location)) => {
                 describe_documentation(corpus.ok_or(Error::Operation)?, location)?
@@ -225,7 +239,7 @@ fn describe_documentation(corpus: &Corpus, location: Location) -> Result<Value, 
     ))
 }
 
-fn root_offset(cursor: &str) -> Result<usize, Error> {
+pub(super) fn root_offset(cursor: &str) -> Result<usize, Error> {
     if cursor.is_empty() {
         return Ok(0);
     }
@@ -263,7 +277,7 @@ fn documentation_collection(uri: &str, entry: &str, corpus: Option<&Corpus>) -> 
     )
 }
 
-fn collection_descriptor(
+pub(super) fn collection_descriptor(
     uri: &str,
     name: &str,
     label: &str,
@@ -287,7 +301,12 @@ fn page_descriptor(page: PageInfo<'_>) -> Value {
     })
 }
 
-fn listing(uri: &str, entries: Vec<Value>, truncated: bool, next_cursor: Option<String>) -> Value {
+pub(super) fn listing(
+    uri: &str,
+    entries: Vec<Value>,
+    truncated: bool,
+    next_cursor: Option<String>,
+) -> Value {
     let mut list = json!({
         "indexing_status": "excluded", "uri": uri, "entries": entries, "ancestors": [],
         "truncated": truncated

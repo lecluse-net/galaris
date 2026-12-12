@@ -379,3 +379,12 @@ pub(super) fn normalize(raw: &str, region: Option<&str>) -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+
+pub(super) fn country<'a>(phone:&str, default:Option<&'a str>) -> Option<&'a str> {
+    let digits = phone.strip_prefix('+')?.split(';').next()?;
+    let (code,_) = calling_code(digits).ok()?;
+    if let Some(region)=default && DATA.regions.get(region).is_some_and(|r| r.code==code) {
+        return Some(region);
+    }
+    DATA.main.get(&code).map(String::as_str)
+}

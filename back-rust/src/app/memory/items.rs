@@ -1,10 +1,20 @@
-//! Transactions for plain, independent native memories.
+//! Transactions for Memory reads and native paragraph writes.
 
+use crate::core::http::ApiError;
+use axum::http::StatusCode;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
 
 use super::projection::{digest, fingerprint, snapshot_revision, stage_index};
+use crate::{
+    app::llm::{
+        configured_embeddings::{self, ConfiguredEmbedding},
+        profile_selection,
+    },
+    core::params,
+};
 
 pub(super) struct Draft {
     pub html: String,
@@ -55,27 +65,45 @@ pub(super) async fn head(
     .await
 }
 
-/// The legacy workflow can consult its indexed sources before creating a
-/// manual memory. Do not silently skip that governed decision.
-pub(super) async fn any_vector_candidates(
+pub(super) async fn duplicate_probe(
     db: &mut PgConnection,
     agent: i32,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (
-           SELECT FROM public.params setting JOIN public.llm_profiles profile ON profile.id=
-              CASE WHEN pg_input_is_valid(btrim(setting.value),'integer') THEN btrim(setting.value)::integer END
-           WHERE setting.name='llm_profile_id' AND profile.vector_llm_id IS NOT NULL
-             AND EXISTS (SELECT FROM public.memory_embedding_chunks chunk
-                         JOIN public.memory_items m ON m.id=chunk.item_id
-                         WHERE m.deleted_at IS NULL AND m.semantic_fingerprint=chunk.source_fingerprint
-                           AND (m.owner_agent_id=$1 OR m.owner_agent_id IS NULL
-                                OR m.node_kind IN ('document','attachment','folder')))
-         )",
+) -> Result<Option<ConfiguredEmbedding>, sqlx::Error> {
+    let Some(model) = configured_embeddings::current(db).await? else {
+        return Ok(None);
+    };
+    Ok(profile_selection::has_memory_duplicate_decision(db, agent)
+        .await?
+        .then_some(model))
+}
+
+pub(super) async fn similar_notes(
+    db: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    agent: i32,
+    mail: bool,
+    key: &str,
+    vector: &[f32],
+) -> Result<(Vec<super::deduplication::Candidate>, f64), sqlx::Error> {
+    const THRESHOLD: &str = "MEMORY_DUPLICATE_SIMILARITY_THRESHOLD";
+    if vector.is_empty() || vector.len() > 16000 || vector.iter().all(|v| *v == 0.0) {
+        return Ok((Vec::new(), 0.0));
+    }
+    let values = params::lock_stored_values(db, &[THRESHOLD]).await?;
+    let threshold = params::normalized_runtime_value(
+        THRESHOLD,
+        values.get(THRESHOLD).and_then(|v| v.as_deref()),
     )
-        .bind(agent)
-        .fetch_one(db)
-        .await
+    .and_then(|value| value.parse::<f64>().ok())
+    .ok_or_else(|| sqlx::Error::Protocol("Invalid Memory duplicate threshold".into()))?;
+    let candidates = super::browse::semantic::duplicate_candidates(
+        db,
+        agent,
+        mail,
+        key,
+        Some((vector, threshold)),
+    )
+    .await?;
+    Ok((candidates, threshold))
 }
 
 pub(super) async fn exact_duplicate(
@@ -144,18 +172,22 @@ pub(super) async fn manual_acquisition(
     title: &str,
     read_only: bool,
     merged: bool,
+    decision: Option<(&super::deduplication::Decision, Option<Uuid>)>,
 ) -> Result<(), sqlx::Error> {
     let source_ref = format!("memory-admin:{}", Uuid::new_v4());
-    let hash = digest(&draft.html);
-    let source_metadata = json!({
+    let mut source_metadata = json!({
         "visibility":"private","read_only":read_only,"valid_from":null,"valid_until":null,
         "provider_code":"native","content_type":"text","media_type":"text/html","filename":null,
         "item_metadata":{},"requested_by":"memory_admin","temporal":null,
     });
+    use super::deduplication::Provenance;
+    let provenance = decision
+        .map(|(decision, target)| decision.record(&mut source_metadata, target))
+        .unwrap_or_default();
     let mut acquisition_metadata = source_metadata.clone();
     acquisition_metadata["resolution"] = json!("automatic");
     acquisition_metadata["result_memory_id"] = json!(item);
-    acquisition_metadata["result_source_backed"] = json!(false);
+    acquisition_metadata["result_source_backed"] = json!(provenance != Provenance::Personal);
     sqlx::query(
         "INSERT INTO public.memory_candidates
            (id,agent_id,action,target_item_id,title,content,keywords,source_kind,source_ref,
@@ -177,17 +209,23 @@ pub(super) async fn manual_acquisition(
     .bind(acquisition_metadata)
     .execute(&mut *db)
     .await?;
+    // Every reader of a public Topic sees its source_refs. Keep even the
+    // opaque manual reference in the private receipt, as for Documents.
+    if provenance == Provenance::Shared {
+        return Ok(());
+    }
     sqlx::query(
         "INSERT INTO public.memory_sources(id,item_id,source_kind,source_ref,excerpt,content_hash,metadata)
-         VALUES($1,$2,'manual',$3,$4,$5,$6)",
+         SELECT $1,id,'manual',$3,$4,content_hash,$5 FROM public.memory_items
+         WHERE id=$2 AND node_kind='memory' AND owner_agent_id=$6 AND deleted_at IS NULL RETURNING id",
     )
     .bind(Uuid::new_v4())
     .bind(item)
     .bind(source_ref)
     .bind(draft.html.chars().take(1_000).collect::<String>())
-    .bind(hash)
     .bind(source_metadata)
-    .execute(db)
+    .bind(agent)
+    .fetch_one(db)
     .await?;
     Ok(())
 }
@@ -254,35 +292,62 @@ pub(super) async fn public_item(
         .await
 }
 
-pub(super) async fn source_refs(
+#[derive(FromRow, PartialEq)]
+pub(super) struct ItemScope {
+    pub owner_agent_id: Option<i32>,
+    pub read_only: bool,
+    pub source_managed: bool,
+    pub catalogue: bool,
+    pub structural: bool,
+    pub public_projection: bool,
+    pub document: bool,
+    pub orphan_process: bool,
+    pub live_source: bool,
+}
+
+/// Revision metadata does not require the editable paragraph profile or
+/// loading any current content. Source-dependent rows need full admission.
+pub(super) async fn item_scope(
     db: &mut PgConnection,
     item: Uuid,
-) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT DISTINCT ref FROM (
-            SELECT s.source_ref AS ref FROM public.memory_sources s WHERE s.item_id=$1
-            UNION ALL SELECT u.url FROM public.memory_urls u WHERE u.memory_node_id=$1
-         ) sources ORDER BY ref",
+) -> Result<Option<ItemScope>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT m.owner_agent_id, m.read_only, m.source_managed,
+                m.managed_source_kind IS NOT DISTINCT FROM 'file_catalogue' AS catalogue,
+                m.node_kind IN ('attachment','folder') AS structural,
+                m.source_managed AND m.owner_agent_id IS NULL AND m.owner_user_id IS NULL AS public_projection,
+                m.node_kind='document' OR d.id IS NOT NULL AS document,
+                d.document_format IS NOT DISTINCT FROM 'process'
+                  AND NOT EXISTS (SELECT FROM public.agents a WHERE a.id=d.owner_agent_id AND a.deleted_at IS NULL)
+                  AND NOT EXISTS (SELECT FROM public.users u WHERE u.id=d.owner_user_id AND u.is_active) AS orphan_process,
+                m.node_kind IN ('attachment','folder')
+                  OR coalesce(m.managed_source_kind IN ('file_catalogue','media_analysis'),false)
+                  OR m.metadata ?| ARRAY['evidence_validator','source_evidence']
+                  OR EXISTS (SELECT FROM public.memory_sources s WHERE s.item_id=m.id
+                      AND s.metadata ?| ARRAY['evidence_validator','source_evidence'])
+                  OR coalesce(d.metadata ?| ARRAY['evidence_validator','source_evidence'],false)
+                  OR EXISTS (SELECT FROM public.document_sources s WHERE s.document_id=d.id
+                      AND s.metadata ?| ARRAY['evidence_validator','source_evidence']) AS live_source
+         FROM public.memory_items m
+         LEFT JOIN public.documents d ON d.id=m.id AND d.deleted_at IS NULL
+         WHERE m.id=$1 AND m.deleted_at IS NULL",
     )
     .bind(item)
-    .fetch_all(db)
+    .fetch_optional(db)
     .await
 }
 
-pub(super) async fn revision(
+pub(super) async fn document_access(
     db: &mut PgConnection,
+    agent: i32,
     item: Uuid,
-    revision: i32,
-) -> Result<Option<Value>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT jsonb_build_object('text',content,'revision',revision,'title',title,
-              'keywords',keywords,'content_hash',content_hash,'temporal',temporal)
-         FROM public.memory_revisions WHERE item_id=$1 AND revision=$2
-           AND provider_code='native' AND content_type='text' AND media_type='text/html'
-           AND content_profile_version=1 AND content IS NOT NULL",
-    )
+) -> Result<Option<bool>, sqlx::Error> {
+    sqlx::query_scalar(&format!(
+        "SELECT can_write FROM ({}) refs WHERE refs.id=$2 AND refs.node_kind='document'",
+        crate::app::document::agent_graph_references_sql(),
+    ))
+    .bind(agent)
     .bind(item)
-    .bind(revision)
     .fetch_optional(db)
     .await
 }
@@ -294,9 +359,12 @@ pub(super) async fn revisions(
     offset: i64,
 ) -> Result<Vec<Value>, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT jsonb_build_object('revision',revision,'task_id',work_id,'work_id',work_id,
+        "SELECT jsonb_build_object('revision',revision,'work_id',work_id,
               'content_hash',content_hash,'title',title,'keywords',keywords,'author_agent_id',author_agent_id,
-              'created_at',created_at,'temporal',temporal,'media_type',media_type,
+              'created_at',created_at,'temporal',CASE WHEN jsonb_typeof(temporal)='object' THEN
+                  jsonb_build_object('year',temporal->'year','month',temporal->'month','day',temporal->'day',
+                                     'weekday',temporal->'weekday','hour',temporal->'hour','minute',temporal->'minute')
+              END,'media_type',media_type,
               'content_profile_version',content_profile_version)
          FROM public.memory_revisions WHERE item_id=$1 ORDER BY revision LIMIT $2 OFFSET $3",
     )
@@ -305,4 +373,181 @@ pub(super) async fn revisions(
     .bind(offset)
     .fetch_all(db)
     .await
+}
+
+#[derive(FromRow)]
+struct Payload {
+    provider_code: String,
+    resource_id: String,
+    content: Option<String>,
+    fields: Value,
+}
+
+impl Payload {
+    async fn read(self, db: &mut PgConnection, output: &mut Value) -> Result<Vec<u8>, ApiError> {
+        output
+            .as_object_mut()
+            .ok_or_else(ApiError::internal)?
+            .extend(
+                self.fields
+                    .as_object()
+                    .ok_or_else(ApiError::internal)?
+                    .clone(),
+            );
+        if self.resource_id.is_empty() {
+            return Ok(Vec::new());
+        }
+        let hash = output["content_hash"]
+            .as_str()
+            .ok_or_else(ApiError::internal)?;
+        if self.provider_code != "native" {
+            return Err(ApiError::internal());
+        }
+        if let Some(content) = self.content {
+            if digest(&content) != hash {
+                return Err(ApiError::internal());
+            }
+            return Ok(content.into_bytes());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let id = Uuid::parse_str(&self.resource_id).map_err(|_| ApiError::internal())?;
+            crate::core::storage::read_memory_resource(db, id, hash)
+                .await
+                .map_err(|_| ApiError::internal())
+        }
+        #[cfg(not(target_os = "linux"))]
+        Err(ApiError::internal())
+    }
+}
+
+/// A Document companion only exposes its current synthesis here. Even when
+/// a revision is requested, document source bytes are never selected.
+async fn payload(
+    db: &mut PgConnection,
+    item: Uuid,
+    document: bool,
+    revision: Option<i32>,
+) -> Result<Payload, ApiError> {
+    if document {
+        return sqlx::query_as(
+            "SELECT summary_provider_code AS provider_code,
+                    CASE WHEN summary_size_bytes > 0 THEN summary_resource_id ELSE '' END AS resource_id,
+                    summary_content AS content,
+                    jsonb_build_object(
+                        'topic_id',topic_id,'document_id',id,'thumbnail_id',thumbnail_id,'document_revision',revision,
+                        'revision',revision,'lock_version',lock_version,'title',title,
+                        'summary_outdated',summary_pending AND summary_size_bytes>0,
+                        'provider_code',summary_provider_code,'content_type','text','media_type',summary_media_type,
+                        'content_profile_version',1,'filename',NULL,'visibility',visibility,'read_only',read_only,
+                        'content_hash',summary_content_hash,'size_bytes',summary_size_bytes,
+                        'keywords',keywords,'temporal',temporal,'valid_from',valid_from,'valid_until',valid_until
+                    ) AS fields
+             FROM public.documents WHERE id=$1 AND deleted_at IS NULL",
+        ).bind(item).fetch_optional(db).await?
+         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Memory not found."));
+    }
+    if let Some(revision) = revision {
+        return sqlx::query_as(
+            "SELECT provider_code,resource_id,content,jsonb_build_object('revision',revision,
+                    'title',title,'keywords',keywords,'content_hash',content_hash,'temporal',temporal,
+                    'content_type',content_type,'media_type',media_type,
+                    'content_profile_version',content_profile_version) AS fields
+             FROM public.memory_revisions WHERE item_id=$1 AND revision=$2",
+        ).bind(item).bind(revision).fetch_optional(db).await?
+         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Memory revision not found."));
+    }
+    Ok(sqlx::query_as(
+        "SELECT provider_code,resource_id,content,'{}'::jsonb AS fields
+         FROM public.memory_items WHERE id=$1 AND deleted_at IS NULL",
+    )
+    .bind(item)
+    .fetch_one(db)
+    .await?)
+}
+
+pub(super) async fn detail(
+    db: &mut PgConnection,
+    item: Uuid,
+    scope: &ItemScope,
+    write: bool,
+    revision: Option<i32>,
+) -> Result<Value, ApiError> {
+    let mut output = public_item(db, item, write).await?;
+    if scope.public_projection {
+        output["visibility"] = json!("public");
+    }
+    let bytes = if output["managed_source_kind"] == "messenger_contact" {
+        // A contact revision contains no address book snapshot.
+        let agent = scope.owner_agent_id.ok_or_else(ApiError::internal)?;
+        let text = crate::app::contact::resources::memory_json(db, agent, item)
+            .await?
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Contact not found."))?;
+        output["content_type"] = json!("text");
+        output["media_type"] = json!("application/json");
+        output["content_profile_version"] = Value::Null;
+        output["content_hash"] = json!(digest(&text));
+        output["size_bytes"] = json!(text.len());
+        text.into_bytes()
+    } else {
+        let selected = revision.filter(|r| !scope.document && output["revision"] != *r);
+        let source = payload(db, item, scope.document, selected).await?;
+        let bytes = source.read(db, &mut output).await?;
+        if selected.is_some() {
+            output["size_bytes"] = json!(bytes.len());
+        } else if !scope.document && output["media_type"] != "text/html" {
+            output["content_profile_version"] = Value::Null;
+        }
+        bytes
+    };
+    if let Some(anchor) = output["temporal"].as_object_mut() {
+        for key in ["year", "month", "day", "weekday", "hour", "minute"] {
+            anchor.entry(key).or_insert(Value::Null);
+        }
+    }
+    let textual = output["content_type"] == "text"
+        || output["media_type"]
+            .as_str()
+            .is_some_and(|media| media.starts_with("text/"));
+    output["payload"] = match std::str::from_utf8(&bytes) {
+        Ok(text) if textual && text.chars().count() > 2_000_000 => {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Memory text exceeds the character limit.",
+            ));
+        }
+        Ok(text) if textual => json!({"text":text,"base64":null}),
+        _ => json!({"text":null,"base64":STANDARD.encode(bytes)}),
+    };
+    let mut refs: Vec<String> = sqlx::query_scalar(
+        "SELECT source_ref FROM public.memory_sources WHERE item_id=$1
+         UNION ALL SELECT source_ref FROM public.document_sources WHERE document_id=$1 AND $2",
+    )
+    .bind(item)
+    .bind(scope.document)
+    .fetch_all(db)
+    .await?;
+    if let Some(urls) = output["urls"].as_array_mut() {
+        urls.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+        urls.dedup();
+        refs.extend(urls.iter().filter_map(|u| u.as_str().map(str::to_owned)));
+    }
+    let mut seen = std::collections::HashSet::new();
+    refs.retain(|s| seen.insert(s.clone()));
+    output["source_refs"] = json!(refs);
+    Ok(output)
+}
+
+pub(super) async fn links(
+    db: &mut PgConnection,
+    item: Uuid,
+) -> Result<Vec<(Uuid, Value)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT CASE WHEN source_item_id=$1 THEN target_item_id ELSE source_item_id END,
+                jsonb_build_object('id',id,'source_item_id',source_item_id,'target_item_id',target_item_id,
+                    'relation_type',relation_type,'confidence',confidence,'suggested',suggested,
+                    'created_by_agent_id',created_by_agent_id,'metadata',metadata,'created_at',created_at)
+         FROM public.memory_links WHERE (source_item_id=$1 OR target_item_id=$1) AND deleted_at IS NULL
+         ORDER BY relation_type,created_at",
+    ).bind(item).fetch_all(db).await
 }

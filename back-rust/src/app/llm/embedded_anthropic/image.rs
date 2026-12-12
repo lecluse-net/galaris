@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::app::agent::contracts::InferenceError;
+use crate::app::harness::contracts::InferenceError;
 
 pub(crate) const MAX_CLAUDE_IMAGE_BYTES: usize = 1_000_000;
 

@@ -1,3 +1,6 @@
+mod shared;
+pub(super) use shared::{activate, create_shared, update_shared};
+use shared::{validate_parent, validate_process};
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -103,6 +106,27 @@ pub(super) async fn create(
     global: bool,
     input: NewGoal,
 ) -> Result<Uuid, ApiError> {
+    create_as(tx, actor.user.id, global, input, Uuid::new_v4()).await
+}
+
+pub(super) async fn create_as(
+    tx: &mut Transaction<'_, Postgres>,
+    operator: i32,
+    global: bool,
+    input: NewGoal,
+    goal: Uuid,
+) -> Result<Uuid, ApiError> {
+    insert(tx, operator, global, input, goal, None).await
+}
+
+async fn insert(
+    tx: &mut Transaction<'_, Postgres>,
+    operator: i32,
+    global: bool,
+    input: NewGoal,
+    goal: Uuid,
+    shared: Option<&Actor>,
+) -> Result<Uuid, ApiError> {
     let title = input.title.trim();
     let referrer_name = input.referrer.display_name.trim();
     if title.is_empty()
@@ -127,7 +151,7 @@ pub(super) async fn create(
     if modes != 1 {
         return Err(invalid("A Goal requires exactly one trigger mode."));
     }
-    if input.parent_goal_id.is_some() || input.process_definition_id.is_some() {
+    if shared.is_none() && (input.parent_goal_id.is_some() || input.process_definition_id.is_some()) {
         return Err(conflict(
             "Native Goal creation currently requires a delay or fixed recurrence for a Work cycle.",
         ));
@@ -147,42 +171,45 @@ pub(super) async fn create(
         && sqlx::query_scalar::<_, i32>(
             "SELECT id FROM public.goal_categories WHERE id=$1 AND created_by=$2 AND deleted_at IS NULL FOR SHARE",
         )
-        .bind(category).bind(actor.user.id).fetch_optional(&mut **tx).await?.is_none()
+        .bind(category).bind(operator).fetch_optional(&mut **tx).await?.is_none()
     {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "Goal category not found"));
     }
-    lock_managed_agent(tx, input.agent_id, actor.user.id, global).await?;
-    let requester = referrers::lock_requester(
-        tx,
-        input.agent_id,
-        input.referrer.connection_id,
-        &input.referrer.user_id,
-    )
-    .await?
-    .ok_or_else(|| conflict("The selected Chat referrer or connection is not available."))?;
-    let goal = Uuid::new_v4();
-    let tracking = document::create_goal_tracking(tx, actor, goal, input.agent_id, title).await?;
+    lock_managed_agent(tx, input.agent_id, operator, global).await?;
+    let (requester, platform) = if let Some(actor) = shared {
+        validate_parent(tx, actor, global, goal, input.parent_goal_id, input.schedule_enabled).await?;
+        validate_process(tx, actor, input.agent_id, input.process_definition_id, true).await?;
+        input.referrer.resolve(tx, input.agent_id).await?
+    } else {
+        let user = referrers::lock_requester(tx, input.agent_id, input.referrer.connection_id, &input.referrer.user_id)
+            .await?.ok_or_else(|| conflict("The selected Chat referrer or connection is not available."))?;
+        (Some(user), referrers::PLATFORM.to_owned())
+    };
+    let tracking =
+        document::create_goal_tracking_as(tx, operator, goal, input.agent_id, title).await?;
     sqlx::query(
         "INSERT INTO public.goals
             (id,category_id,agent_id,requester_user_id,referrer_type,referrer_connection_id,
              referrer_user_id,referrer_display_name,referrer_platform,title,description,tracking_document_id,
              cycle_delay_seconds,referrer_max_reminders,status,pause_reason,next_cycle_at,created_by,
-             recurrence,schedule_enabled,schedule)
+             recurrence,schedule_enabled,schedule,parent_goal_id,process_definition_id)
          VALUES($1,$2,$3,$4,'MESSENGER',$5,$6,$7,$8,$9,$10,$11,$12,$13,
              CASE WHEN $14 THEN 'ACTIVE'::goalstatus ELSE 'PAUSED'::goalstatus END,
              CASE WHEN NOT $14 THEN 'MANUAL' END,
-             CASE WHEN $14 AND $12::integer IS NOT NULL THEN clock_timestamp() END,$15,$16,$17,$18)",
+             CASE WHEN $14 AND $12::integer IS NOT NULL THEN clock_timestamp() END,$15,$16,$17,$18,$19,$20)",
     )
     .bind(goal).bind(input.category_id).bind(input.agent_id).bind(requester)
-    .bind(input.referrer.connection_id).bind(&input.referrer.user_id).bind(referrer_name).bind(referrers::PLATFORM)
+    .bind(input.referrer.connection_id).bind(&input.referrer.user_id).bind(referrer_name).bind(platform)
     .bind(title).bind(description).bind(tracking).bind(input.cycle_delay_seconds)
-    .bind(input.referrer_max_reminders).bind(input.active).bind(actor.user.id)
+    .bind(input.referrer_max_reminders).bind(input.active).bind(operator)
     .bind(input.recurrence.as_ref().map(sqlx::types::Json)).bind(input.schedule_enabled)
     .bind(sqlx::types::Json(&input.schedule))
+    .bind(input.parent_goal_id).bind(input.process_definition_id)
     .execute(&mut **tx).await?;
     if input.recurrence.is_some() && input.active {
         calendar::sync_plan(tx, goal, true).await?;
     }
+    crate::app::memory::stage_goal_projections(tx, &[goal]).await?;
     Ok(goal)
 }
 
@@ -193,6 +220,7 @@ pub(super) struct Revision {
 }
 
 pub(super) enum Action {
+    Complete,
     Pause,
     Resume,
     RunNow,
@@ -207,7 +235,7 @@ pub(super) struct LockedGoal {
     pub(super) title: String,
     pub(super) description: String,
     pub(super) tracking_document_id: Uuid,
-    is_weekly_retrospective: bool,
+    pub(super) is_weekly_retrospective: bool,
     requester_user_id: Option<i32>,
     referrer_type: Option<String>,
     referrer_connection_id: Option<i32>,
@@ -286,6 +314,19 @@ impl LockedGoal {
             && self.process_definition_id.is_none()
     }
 
+    pub(super) fn review_mode(&self) -> bool {
+        self.is_weekly_retrospective
+            && self
+                .recurrence
+                .as_ref()
+                .is_some_and(|v| v["frequency"] == "WEEKLY")
+            && self.parent_goal_id.is_none()
+            && self.process_definition_id.is_none()
+            && self.cycle_delay_seconds.is_none()
+            && self.requester_user_id.is_none()
+            && self.referrer_type.is_none()
+    }
+
     pub(super) fn recurring_work_mode(&self) -> bool {
         self.work_mode() && self.recurrence.is_some() && self.cycle_delay_seconds.is_none()
     }
@@ -320,10 +361,30 @@ pub(super) async fn apply(
     expected: i32,
     action: Action,
 ) -> Result<(), ApiError> {
+    apply_as(
+        tx,
+        manual_run::Operator::from(actor),
+        global,
+        goal,
+        expected,
+        action,
+    )
+    .await
+}
+
+pub(super) async fn apply_as(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: manual_run::Operator,
+    global: bool,
+    goal: Uuid,
+    expected: i32,
+    action: Action,
+) -> Result<(), ApiError> {
+    let operator = actor.user;
     if expected < 1 {
         return Err(invalid("Expected Goal revision must be positive."));
     }
-    let target = lock_target(tx, actor.user.id, global, goal)
+    let target = lock_target(tx, operator, global, goal)
         .await?
         .ok_or_else(missing)?;
     if target.revision != expected {
@@ -331,23 +392,32 @@ pub(super) async fn apply(
             "Goal revision conflict. Read the current Goal before retrying.",
         ));
     }
-    if !target.work_mode() {
+    if !matches!(action, Action::Pause | Action::Complete) && !target.work_mode() {
         return Err(conflict(
             "This Goal scheduling mode is not available in the native runtime.",
         ));
     }
-    if matches!(action, Action::Pause) {
-        if target.status == "COMPLETED" {
-            return Err(conflict("A completed Goal cannot be paused."));
-        }
-        sqlx::query("UPDATE public.goals SET status='PAUSED',pause_reason='MANUAL',
+    if matches!(action, Action::Pause | Action::Complete) {
+        if matches!(action, Action::Complete) {
+            if target.is_weekly_retrospective {
+                return Err(conflict("The self-learning Goal can be paused instead of completed."));
+            }
+            super::cycles::stop_failed_judgement(tx, goal).await?;
+            sqlx::query("UPDATE public.goals SET status='COMPLETED',completed_at=clock_timestamp(),pause_reason=NULL,last_error=NULL,next_cycle_at=NULL,manual_run_requested_at=NULL,revision=revision+1,updated_by=$2,updated_at=clock_timestamp() WHERE id=$1").bind(goal).bind(operator).execute(&mut **tx).await?;
+        } else {
+            if target.status == "COMPLETED" {
+                return Err(conflict("A completed Goal cannot be paused."));
+            }
+            sqlx::query("UPDATE public.goals SET status='PAUSED',pause_reason='MANUAL',
             manual_run_requested_at=NULL,revision=revision+1,updated_by=$2,updated_at=clock_timestamp()
-            WHERE id=$1").bind(goal).bind(actor.user.id).execute(&mut **tx).await?;
+            WHERE id=$1").bind(goal).bind(operator).execute(&mut **tx).await?;
+        }
         sqlx::query("DELETE FROM public.goal_manual_runs WHERE goal_id=$1")
             .bind(goal)
             .execute(&mut **tx)
             .await?;
         calendar::sync_plan(tx, goal, false).await?;
+        crate::app::memory::stage_goal_projections(tx, &[goal]).await?;
         return Ok(());
     }
     if target.live_requester(tx).await?.is_none() {
@@ -416,12 +486,13 @@ pub(super) async fn apply(
     .bind(restart)
     .bind(previous.is_none())
     .bind(next)
-    .bind(actor.user.id)
+    .bind(operator)
     .fetch_one(&mut **tx)
     .await?;
     if target.recurrence.is_some() {
         calendar::sync_plan(tx, goal, true).await?;
     }
+    crate::app::memory::stage_goal_projections(tx, &[goal]).await?;
     if run_now {
         return manual_run::record(
             tx,
@@ -434,4 +505,62 @@ pub(super) async fn apply(
         .await;
     }
     Ok(())
+}
+
+/// Mirror the Goal observer after a Document classification commits.
+/// Ordered locks also serialize two concurrent batches touching the same Goals.
+pub(crate) async fn tracking_documents_changed(
+    pool: &sqlx::PgPool,
+    documents: &[Uuid],
+    author: i32,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let ids = sqlx::query_scalar::<_, Uuid>(
+        "WITH tracked AS (
+            SELECT id FROM public.goals
+            WHERE tracking_document_id = ANY($1) AND deleted_at IS NULL
+            ORDER BY id FOR UPDATE
+         )
+         UPDATE public.goals g
+         SET revision = g.revision + 1, updated_by = $2, updated_at = clock_timestamp()
+         FROM tracked t WHERE t.id = g.id RETURNING g.id",
+    )
+    .bind(documents)
+    .bind(author)
+    .fetch_all(&mut *tx)
+    .await?;
+    for id in &ids {
+        crate::core::websocket::notify(&mut tx, "goal.update", None, serde_json::json!({"id":id}))
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(ids)
+}
+
+pub(super) async fn remove(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    user: i32,
+) -> Result<bool, sqlx::Error> {
+    // Exclude concurrent FK insertion between the last check and soft deletion.
+    sqlx::query("SELECT id FROM public.goals WHERE id=$1 FOR UPDATE")
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await?;
+    let removed = sqlx::query(
+        "UPDATE public.goals SET deleted_at=clock_timestamp(),deleted_by=$2,
+            revision=revision+1,updated_by=$2,updated_at=clock_timestamp()
+         WHERE id=$1 AND deleted_at IS NULL AND NOT is_weekly_retrospective
+           AND NOT EXISTS(SELECT FROM public.goal_cycles WHERE goal_id=$1 AND verdict IS NULL)
+           AND NOT EXISTS(SELECT FROM public.goals WHERE parent_goal_id=$1 AND deleted_at IS NULL)",
+    ).bind(id).bind(user).execute(&mut **tx).await?;
+    if removed.rows_affected() == 0 {
+        return Ok(false);
+    }
+    sqlx::query("DELETE FROM public.goal_manual_runs WHERE goal_id=$1")
+        .bind(id).execute(&mut **tx).await?;
+    calendar::sync_plan(tx, id, false).await?;
+    crate::app::memory::stage_goal_projections(tx, &[id]).await?;
+    crate::core::websocket::notify(tx, "goal.delete", None, serde_json::json!({"id":id})).await?;
+    Ok(true)
 }

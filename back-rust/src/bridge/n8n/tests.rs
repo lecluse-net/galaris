@@ -145,7 +145,7 @@ async fn remote_response(State(state): State<Remote>, request: Request) -> Respo
             if first && state.lose_first_response {
                 return (StatusCode::SERVICE_UNAVAILABLE, "Receipt unavailable").into_response();
             }
-            json!({"executionId":42})
+            json!({"executionId":42,"note":format!("{KEY} {WEBHOOK} {CALLBACK}")})
         }
         (Method::GET, "/n8n/api/v1/executions/wrong") => {
             json!({"id":"different","status":"success"})
@@ -153,12 +153,14 @@ async fn remote_response(State(state): State<Remote>, request: Request) -> Respo
         (Method::GET, "/n8n/api/v1/executions/failed") => json!({"id":"failed","status":"crashed",
             "data":{"resultData":{"error":{"name":"NodeApiError","node":{"name":"Synthetic node"},
             "message":format!("Unreadable {KEY} {WEBHOOK} {CALLBACK}")}}}}),
-        (Method::GET, "/n8n/api/v1/executions/42") => json!({"id":"42","status":"success",
-        "data":{"resultData":{"lastNodeExecuted":"result","runData":{"result":[
-            {"data":{"main":[[{"json":{"invoice_id":"obsolete"}}]]}},
-            {"data":{"main":[null,[{"text":"skip"},{"json":{"invoice_id":"synthetic-42"}},
-                {"json":{"invoice_id":"later"}}]]}}
-        ]}}}}),
+        (Method::GET, "/n8n/api/v1/executions/42") => {
+            json!({"id":"42","status":"success","workflowId":"first",
+            "data":{"resultData":{"lastNodeExecuted":"result","runData":{"result":[
+                {"data":{"main":[[{"json":{"invoice_id":"obsolete"}}]]}},
+                {"data":{"main":[null,[{"text":"skip"},{"json":{"invoice_id":"synthetic-42"}},
+                    {"json":{"invoice_id":"later"}}]]}}
+            ]}}}})
+        }
         (Method::POST, "/n8n/api/v1/executions/42/stop") => match state.stop_mode {
             "unsupported" => return (StatusCode::NOT_FOUND, "Not exposed").into_response(),
             "acknowledgement" => json!({}),
@@ -270,12 +272,15 @@ async fn replays_only_under_stable_correlation_and_follows_the_exact_execution()
         .unwrap_err();
     assert_eq!(missing.code, "engine_unreachable");
     assert!(missing.retryable);
+    assert!(missing.webhook_attempted);
     assert_eq!(remote.lock().await.requests.len(), 2, "no implicit retry");
-    let external = engine
+    let receipt = engine
         .start_run("first", &run, input(), &files)
         .await
         .unwrap();
+    let external = receipt.engine_run_id;
     assert_eq!(external, "42");
+    assert_eq!(receipt.raw, json!({"executionId":42,"note":"*** *** ***"}));
     {
         let state = remote.lock().await;
         assert_eq!(state.receipt_by_key.len(), 1);
@@ -315,6 +320,28 @@ async fn replays_only_under_stable_correlation_and_follows_the_exact_execution()
             .unwrap()
             .1
             .ends_with("?includeData=true")
+    );
+    assert_eq!(
+        engine.correlated_status("first", "42").await.unwrap(),
+        RunStatus::Success
+    );
+    assert!(
+        remote
+            .lock()
+            .await
+            .requests
+            .last()
+            .unwrap()
+            .1
+            .ends_with("?includeData=false")
+    );
+    assert_eq!(
+        engine
+            .correlated_status("other", "42")
+            .await
+            .unwrap_err()
+            .code,
+        "invalid_response"
     );
     let unrelated = RunReference {
         engine_run_id: Some("wrong"),
@@ -387,6 +414,7 @@ async fn invalid_launch_is_not_replayed_or_redirected() {
         .unwrap_err();
     assert_eq!(failure.code, "missing_execution_id");
     assert!(!failure.retryable);
+    assert!(failure.webhook_attempted);
     let mut config = configuration(&server.url);
     config.callback_auth_header = "Idempotency-Key".into();
     let engine = Engine::new(config).unwrap();
@@ -395,7 +423,105 @@ async fn invalid_launch_is_not_replayed_or_redirected() {
         .await
         .unwrap_err();
     assert_eq!(failure.code, "invalid_auth_header");
+    assert!(!failure.webhook_attempted);
     assert_eq!(remote.lock().await.requests.len(), 3);
+}
+
+#[tokio::test]
+async fn prepared_launch_can_be_abandoned_and_does_not_restart_the_timeout() {
+    let (server, remote) = provider().await;
+    let mut config = configuration(&server.url);
+    config.timeout = Duration::from_secs(1);
+    let engine = Engine::new(config).unwrap();
+    let run = RunReference {
+        id: Uuid::new_v4(),
+        engine_run_id: None,
+        correlation_id: "synthetic-pending",
+        callback_token: CALLBACK,
+    };
+    let cancelled = engine.prepare_start("first", &run).await.unwrap();
+    drop(cancelled);
+    let pending = engine.prepare_start("first", &run).await.unwrap();
+    // The local recheck uses the same deadline as discovery and delivery.
+    tokio::time::sleep(engine.timeout()).await;
+    let error = engine
+        .deliver_start(pending, Default::default(), &[])
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "engine_timeout");
+    assert!(!error.webhook_attempted);
+    let state = remote.lock().await;
+    assert_eq!(state.requests.len(), 2);
+    assert!(
+        state
+            .requests
+            .iter()
+            .all(|(method, _, _, _)| *method == Method::GET)
+    );
+}
+
+#[tokio::test]
+async fn launch_binds_encrypted_settings_and_keeps_api_credentials_off_the_webhook() {
+    let (api, discovery) = provider().await;
+    let (hook, delivery) = provider().await;
+    delivery.lock().await.webhook_has_id = true;
+    let encryption =
+        Encryption::from_master_key(Some("synthetic transport fixture master key"), false).unwrap();
+    let mut settings: BTreeMap<String, Option<String>> = [
+        ("PROCESS_N8N_BASE_URL", format!("{}/n8n", api.url)),
+        ("PROCESS_N8N_API_TOKEN", encryption.encrypt(KEY)),
+        ("PROCESS_N8N_WEBHOOK_BASE_URL", format!("{}/n8n", hook.url)),
+        (
+            "PROCESS_N8N_WEBHOOK_AUTH_TOKEN",
+            encryption.encrypt(WEBHOOK),
+        ),
+        ("PROCESS_START_TIMEOUT_SECONDS", "2".to_owned()),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_owned(), Some(value)))
+    .collect();
+    settings.retain(|name, _| super::LAUNCH_SETTINGS.contains(&name.as_str()));
+    let run = RunReference {
+        id: Uuid::new_v4(),
+        engine_run_id: None,
+        correlation_id: "synthetic-correlation",
+        callback_token: CALLBACK,
+    };
+    let host = "https://example.invalid/local/";
+    let engine = super::prepare_launch(Some(&encryption), &settings, host).unwrap();
+    let failure = engine
+        .start_run("unavailable", &run, Default::default(), &[])
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, "not_found");
+    assert!(!failure.webhook_attempted);
+    assert!(delivery.lock().await.requests.is_empty());
+    let receipt = engine
+        .start_run("first", &run, Default::default(), &[])
+        .await
+        .unwrap();
+    assert_eq!(receipt.engine_run_id, "42");
+    assert_eq!(receipt.raw["note"], "*** *** ***");
+    let api = discovery.lock().await;
+    assert_eq!(api.requests.len(), 2);
+    for (method, _, headers, _) in &api.requests {
+        assert_eq!(method, Method::GET);
+        assert_eq!(headers["x-n8n-api-key"], KEY);
+        assert!(!headers.contains_key("x-galaris-callback-token"));
+        assert!(!headers.contains_key("x-galaris-webhook-token"));
+    }
+    let hook = delivery.lock().await;
+    assert_eq!(hook.requests.len(), 1);
+    let (_, path, headers, body) = &hook.requests[0];
+    assert_eq!(path, "/n8n/webhook/invoice/intake");
+    assert_eq!(headers["x-galaris-webhook-token"], WEBHOOK);
+    assert_eq!(headers["x-galaris-callback-token"], CALLBACK);
+    assert_eq!(
+        headers["x-galaris-callback-url"],
+        format!("{host}api/processes/runs/{}/events", run.id)
+    );
+    assert!(!headers.contains_key("x-n8n-api-key"));
+    assert_eq!(body, &json!({}));
 }
 
 #[tokio::test]
@@ -449,6 +575,7 @@ async fn public_api_client_preserves_control_methods_and_classifies_safely() {
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_n8n_diagnostics_and_process_catalogue_enforce_rights_and_do_not_launch() {
+    let _settings = super::TEST_SETTINGS.lock().await;
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

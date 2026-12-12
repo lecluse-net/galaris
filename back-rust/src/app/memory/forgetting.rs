@@ -143,13 +143,14 @@ async fn forget<T>(
     .ok_or(ContactForgetError::NotFound)?;
     let sealed = lock_sealed(&mut **tx, agent, contact).await?;
     let ids: Vec<_> = sealed.iter().map(|(item, _)| *item).collect();
-    let (resources_deleted, files) = inventory_storage(&mut **tx, contact, &ids).await?;
+    let (resources_deleted, files) =
+        inventory_storage(&mut **tx, contact, &ids, Projection::Contact).await?;
 
     let cleared = clear(&mut **tx, agent, contact).await?;
     let hashes: Vec<_> = sealed.iter().map(|(_, hash)| hash.as_str()).collect();
     if !ids.is_empty() {
-        retain_forget_receipts(&mut **tx, agent, contact, &ids, &hashes).await?;
-        scrub_private_memory(&mut **tx, user, &ids).await?;
+        retain_forget_receipts(&mut **tx, agent, Some(contact), &ids, &hashes).await?;
+        scrub_private_memory(&mut **tx, Some(user), &ids).await?;
     }
     scrub_candidates(&mut **tx, &[contact], &[&contact_hash], "retention").await?;
     delete_index_jobs(&mut **tx, &[contact]).await?;
@@ -257,14 +258,23 @@ async fn lock_sealed(
     Ok(rows.into_iter().map(|(id, hash, _)| (id, hash)).collect())
 }
 
-async fn inventory_storage(
+pub(super) enum Projection {
+    Contact,
+    Topic,
+    PrivateHtml,
+    Personal,
+}
+
+pub(super) async fn inventory_storage(
     db: &mut PgConnection,
-    contact: Uuid,
+    projection: Uuid,
     ids: &[Uuid],
+    kind: Projection,
 ) -> Result<(i64, managed_cleanup::Files), ContactForgetError> {
     let supported: bool = sqlx::query_scalar(include_str!("forgetting/storage.sql"))
-        .bind(contact)
+        .bind(projection)
         .bind(ids)
+        .bind(matches!(kind, Projection::Personal))
         .fetch_one(&mut *db)
         .await?;
     if !supported {
@@ -272,39 +282,56 @@ async fn inventory_storage(
     }
     // Revision and current content may share the same locator. Count once
     // inside each forgotten Memory as in the Python resource contract.
-    let inline = sqlx::query_scalar(
+    let protected = if matches!(kind, Projection::Personal)
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT to_regclass('galaris_migration.memory_document_split_rows') IS NOT NULL",
+        )
+        .fetch_one(&mut *db)
+        .await?
+    {
+        "WHERE NOT EXISTS (SELECT FROM galaris_migration.memory_document_split_rows a
+            WHERE a.snapshot->>'provider_code'='native'
+            AND a.snapshot->>'resource_id'=inline.resource_id)"
+    } else {
+        ""
+    };
+    let inline = sqlx::query_scalar(&format!(
         "SELECT count(*) FROM (
             SELECT id,resource_id FROM public.memory_items
                 WHERE (id=$2 OR id=ANY($1)) AND resource_id<>'' AND content IS NOT NULL
             UNION
             SELECT item_id,resource_id FROM public.memory_revisions
                 WHERE (item_id=$2 OR item_id=ANY($1)) AND resource_id<>'' AND content IS NOT NULL
-         ) inline",
-    )
+         ) inline {protected}"
+    ))
     .bind(ids)
-    .bind(contact)
+    .bind(projection)
     .fetch_one(&mut *db)
     .await?;
     // Contact snapshots copy generated locators and projection hashes. Neither
     // the head nor its snapshots can establish ownership of a managed file.
     let external: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT resource_id, CASE WHEN id<>$2 THEN content_hash END FROM public.memory_items
+        "SELECT resource_id, CASE WHEN id<>$2 OR $3 THEN content_hash END FROM public.memory_items
             WHERE (id=$2 OR id=ANY($1)) AND content IS NULL AND resource_id<>''
          UNION
-         SELECT resource_id,CASE WHEN item_id<>$2 THEN content_hash END FROM public.memory_revisions
+         SELECT resource_id,CASE WHEN item_id<>$2 OR $3 THEN content_hash END FROM public.memory_revisions
             WHERE (item_id=$2 OR item_id=ANY($1)) AND content IS NULL AND resource_id<>''",
     )
     .bind(ids)
-    .bind(contact)
+    .bind(projection)
+    .bind(!matches!(kind, Projection::Contact))
     .fetch_all(&mut *db)
     .await?;
     let pointers = external
         .into_iter()
         .map(|(value, hash)| {
-            Ok((canonical_ref(&value).ok_or(ContactForgetError::UnsupportedStorage)?, hash))
+            Ok((
+                canonical_ref(&value).ok_or(ContactForgetError::UnsupportedStorage)?,
+                hash,
+            ))
         })
         .collect::<Result<_, ContactForgetError>>()?;
-    let files = managed_cleanup::inventory(db, contact, ids, pointers)
+    let files = managed_cleanup::inventory(db, projection, ids, pointers)
         .await?
         .ok_or(ContactForgetError::UnsupportedStorage)?;
     Ok((inline, files))
@@ -313,7 +340,7 @@ async fn inventory_storage(
 async fn retain_forget_receipts(
     db: &mut PgConnection,
     agent: i32,
-    contact: Uuid,
+    contact: Option<Uuid>,
     ids: &[Uuid],
     hashes: &[&str],
 ) -> Result<(), sqlx::Error> {
@@ -364,14 +391,14 @@ async fn delete_index_jobs(db: &mut PgConnection, ids: &[Uuid]) -> Result<(), sq
 
 async fn scrub_private_memory(
     db: &mut PgConnection,
-    user: i32,
+    user: Option<i32>,
     ids: &[Uuid],
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE public.memory_items SET deleted_at=statement_timestamp(),deleted_by=$2,
           title='Forgotten memory',search_text='',content_hash=$3,semantic_fingerprint='',
           content='',size_bytes=0,keywords='[]'::jsonb,metadata='{}'::jsonb,primary_url=NULL,
-          file_sha256=NULL,file_media_type=NULL,file_size_bytes=NULL,resource_id='forgotten'
+          file_sha256=NULL,file_media_type=NULL,file_size_bytes=NULL,resource_id='forgotten',temporal=NULL
          WHERE id=ANY($1)",
     )
     .bind(ids)
@@ -400,5 +427,147 @@ async fn scrub_private_memory(
     delete_index_jobs(db, ids).await
 }
 
+/// This port is called under the active agent's Work transaction. Keep a
+/// tombstone to prevent automatic acquisition from the same source.
+pub(crate) async fn forget_personal(
+    db: &mut PgConnection,
+    agent: i32,
+    id: Uuid,
+) -> Result<i64, ContactForgetError> {
+    Ok(forget_personal_in(db, agent, id, true).await?.resources_deleted)
+}
+
+pub(super) struct PersonalForget {
+    pub resources_deleted: i64,
+    pub legacy_jobs: Vec<Uuid>,
+    pub managed_jobs: Vec<Uuid>,
+}
+
+/// HTTP can attempt only its own receipts, once the owning transaction commits.
+/// A Work caller leaves them to the background worker after its later commit.
+pub(super) async fn forget_personal_in(
+    db: &mut PgConnection,
+    agent: i32,
+    id: Uuid,
+    cleanup_available: bool,
+) -> Result<PersonalForget, ContactForgetError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(38172,$1)")
+        .bind(agent)
+        .execute(&mut *db)
+        .await?;
+    let hash: String = sqlx::query_scalar(
+        "SELECT content_hash FROM public.memory_items
+        WHERE id=$1 AND owner_agent_id=$2 AND node_kind='memory' AND deleted_at IS NULL
+          AND NOT source_managed AND NOT deletion_protected FOR UPDATE",
+    )
+    .bind(id)
+    .bind(agent)
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or(ContactForgetError::NotFound)?;
+    let foreign: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM public.memory_contact_items
+                    WHERE item_id=$1 AND owner_agent_id<>$2)
+            OR EXISTS(SELECT FROM public.memory_topic_contact_items i
+                    JOIN public.memory_topic_contact_scopes s ON s.id=i.scope_id
+                    WHERE i.item_id=$1 AND s.owner_agent_id<>$2)",
+    )
+    .bind(id)
+    .bind(agent)
+    .fetch_one(&mut *db)
+    .await?;
+    if foreign {
+        return Err(ContactForgetError::NotFound);
+    }
+    let (deleted, files) = inventory_storage(db, id, &[], Projection::Personal).await?;
+    if !cleanup_available && (!files.legacy.is_empty() || !files.managed.is_empty()) {
+        return Err(ContactForgetError::UnsupportedStorage);
+    }
+    retain_forget_receipts(db, agent, None, &[id], &[&hash]).await?;
+    scrub_private_memory(db, None, &[id]).await?;
+    sqlx::query("DELETE FROM public.memory_contact_items WHERE item_id=$1")
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query("DELETE FROM public.memory_topic_contact_items WHERE item_id=$1")
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
+    let legacy_jobs = enqueue(db, &files.legacy).await?;
+    let managed_jobs = managed_cleanup::enqueue(db, &files.managed).await?;
+    super::realtime::invalidate_agent(db, agent).await?;
+    Ok(PersonalForget { resources_deleted: deleted, legacy_jobs, managed_jobs })
+}
+
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, target_os = "linux"))]
+pub(super) use tests::verify_storage;
+
+/// Source-owner hook. A native file UUID is globally unique, so all of its
+/// links are affected. Alternative locations keep their memories intact.
+#[cfg(target_os = "linux")]
+pub(crate) async fn retire_managed_file(
+    db: &mut PgConnection,
+    file: Uuid,
+    user: i32,
+) -> Result<(), ContactForgetError> {
+    let uri = format!("file://{file}");
+    let rows: Vec<(Uuid, Option<i32>, String, String)> = sqlx::query_as(
+        "SELECT id,owner_agent_id,content_hash,node_kind FROM public.memory_items m
+         WHERE deleted_at IS NULL AND node_kind<>'document' AND EXISTS (
+           SELECT FROM public.memory_urls u WHERE u.memory_node_id=m.id AND u.url=$1
+         ) ORDER BY id FOR UPDATE",
+    )
+    .bind(&uri)
+    .fetch_all(&mut *db)
+    .await?;
+    for (id, agent, hash, kind) in rows {
+        let deleted =
+            sqlx::query("DELETE FROM public.memory_urls WHERE memory_node_id=$1 AND url=$2")
+                .bind(id)
+                .bind(&uri)
+                .execute(&mut *db)
+                .await?;
+        if deleted.rows_affected() == 0 {
+            continue;
+        }
+        let remaining = sqlx::query(
+            "UPDATE public.memory_items m SET primary_url=(
+                SELECT u.url FROM public.memory_urls u WHERE u.memory_node_id=m.id
+                ORDER BY (u.url=m.primary_url) DESC, u.url COLLATE \"C\" LIMIT 1
+             ) WHERE id=$1 AND EXISTS(SELECT FROM public.memory_urls WHERE memory_node_id=$1)",
+        )
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
+        if remaining.rows_affected() == 0 {
+            // Refuse to discard external pointers unless the storage inventory
+            // can transactionally schedule their cleanup.
+            if kind == "memory" {
+                let (_, files) = inventory_storage(db, id, &[], Projection::Personal).await?;
+                enqueue(db, &files.legacy).await?;
+                managed_cleanup::enqueue(db, &files.managed).await?;
+            } else {
+                let external: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT FROM public.memory_items WHERE id=$1 AND
+                       (provider_code<>'native' OR (content IS NULL AND resource_id<>'')))
+                     OR EXISTS(SELECT FROM public.memory_revisions WHERE item_id=$1 AND
+                       (provider_code<>'native' OR (content IS NULL AND resource_id<>'')))",
+                )
+                .bind(id)
+                .fetch_one(&mut *db)
+                .await?;
+                if external {
+                    return Err(ContactForgetError::UnsupportedStorage);
+                }
+            }
+            scrub_candidates(db, &[id], &[&hash], "retention").await?;
+            scrub_private_memory(db, Some(user), &[id]).await?;
+        }
+        if let Some(agent) = agent {
+            super::realtime::invalidate_agent(db, agent).await?;
+        }
+    }
+    Ok(())
+}

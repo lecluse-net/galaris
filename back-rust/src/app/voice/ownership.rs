@@ -81,10 +81,7 @@ async fn active(connection: &mut PgConnection, session: Uuid) -> Result<bool, sq
 /// Reading them before the probe could miss an error the last owner just stored.
 pub(crate) async fn audio_stopped(pool: &PgPool, session: Uuid) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let exclusive: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
-        .bind(lock_key(session))
-        .fetch_one(&mut *tx)
-        .await?;
+    let exclusive = try_exclusive(&mut tx, session).await?;
     let stopped = if exclusive {
         sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM public.voice_sessions
@@ -98,6 +95,16 @@ pub(crate) async fn audio_stopped(pool: &PgPool, session: Uuid) -> Result<bool, 
     };
     tx.commit().await?;
     Ok(stopped)
+}
+
+pub(super) async fn try_exclusive(
+    db: &mut PgConnection,
+    session: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+        .bind(lock_key(session))
+        .fetch_one(db)
+        .await
 }
 
 #[cfg(test)]

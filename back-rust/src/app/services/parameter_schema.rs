@@ -8,7 +8,7 @@ use std::{
     sync::OnceLock,
 };
 
-fn rest_parameter_references(config: &Value) -> Result<BTreeSet<String>, &'static str> {
+pub(super) fn rest_parameter_references(config: &Value) -> Result<BTreeSet<String>, &'static str> {
     let mut names = BTreeSet::new();
     if config.is_null() {
         return Ok(names);
@@ -53,7 +53,7 @@ const PEER_DESC: &str = "services.connectionParamDescriptions.peerCommunication"
 const KNOWN: &[&str] = &["excluded", "known_uris"];
 const EXCLUDED: &[&str] = &["excluded"];
 
-fn references(value: &Value, literal: bool, names: &mut BTreeSet<String>) {
+pub(super) fn references(value: &Value, literal: bool, names: &mut BTreeSet<String>) {
     match value {
         Value::String(value) => {
             if literal {
@@ -80,7 +80,7 @@ fn references(value: &Value, literal: bool, names: &mut BTreeSet<String>) {
     }
 }
 
-fn mcp_refs<'a>(
+pub(super) fn mcp_refs<'a>(
     config: &'a Value,
     preserve: &mut BTreeSet<String>,
 ) -> Result<Option<&'a str>, &'static str> {

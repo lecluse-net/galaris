@@ -526,6 +526,17 @@ pub(super) async fn set_document_global_access(
     manager: Option<i32>,
     global_access: i32,
 ) -> Result<(), UpdateError> {
+    // Explicit global access replaces the legacy group level.
+    set_document_access_levels(db, document, manager, Some(global_access), Some(0)).await
+}
+
+pub(super) async fn set_document_access_levels(
+    db: &mut PgConnection,
+    document: Uuid,
+    manager: Option<i32>,
+    global: Option<i32>,
+    group: Option<i32>,
+) -> Result<(), UpdateError> {
     edit_placement_intent(
         db,
         Node {
@@ -534,12 +545,17 @@ pub(super) async fn set_document_global_access(
         },
         manager,
         |policy| {
+            let global_access = global.unwrap_or(policy.own_global);
+            let group_access = group.unwrap_or(policy.own_group);
+            if !matches!((global_access, group_access), (0..=2, 0) | (0, 1..=2)) {
+                return Err(UpdateError::Invalid(
+                    "Choose global or owner-team access with level 0, 1 or 2",
+                ));
+            }
             Ok(Some(Intent {
                 share_id: policy.share_id,
                 global_access,
-                // Explicit global access replaces the legacy group level but keeps
-                // every direct grant. Ancestor grants are projected separately.
-                group_access: 0,
+                group_access,
                 grants: policy.recorded_grants.0.clone(),
             }))
         },
@@ -613,7 +629,7 @@ pub(super) struct OwnerTransfer {
     pub(super) document: Uuid,
     pub(super) previous_manager: Option<i32>,
     pub(super) owner: DocumentOwner,
-    pub(super) editor: Principal,
+    pub(super) editor: Option<Principal>,
 }
 
 #[derive(Serialize)]
@@ -670,8 +686,13 @@ pub(super) async fn transfer_documents(
         let target = transfer.owner.principal();
         let mut grants = grant_map(&policy.recorded_grants.0);
         grants.remove(&target);
-        if transfer.editor != target {
-            grants.insert(transfer.editor, true);
+        if let Some(editor) = transfer.editor {
+            if editor != target {
+                grants.insert(editor, true);
+            }
+        } else {
+            // Goal reassignment starts with no direct grants from the old agent.
+            grants.clear();
         }
         intents.push(Intent {
             share_id: policy.share_id,
@@ -984,3 +1005,17 @@ async fn valid_principals(
 
 #[cfg(test)]
 mod tests;
+
+/// Refresh one locked personal folder tree after rebuilding its Memory links.
+/// Neither a graph edge nor the agent requesting maintenance can grant access.
+pub(crate) async fn reconcile_folder_placements(
+    db: &mut PgConnection,
+    user: i32,
+    folders: &[Uuid],
+) -> Result<(), sqlx::Error> {
+    let before = PlacementSnapshot::load(db, user).await?;
+    if before.reconcile_tree(db, user, &[], folders, &HashSet::new()).await? {
+        websocket::notify(db, "document.invalidate", None, serde_json::json!({})).await?;
+    }
+    Ok(())
+}

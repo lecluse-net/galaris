@@ -87,7 +87,10 @@ impl Fixture {
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_services_and_connections_http_permission_options_exclude_inactive_before_pagination()
  {
-    let fixture = fixture().await;
+    let fixture = fixture(crate::app::connection::coexist_routes(
+        "https://app.example.invalid".into(),
+    ))
+    .await;
     let Fixture {
         client,
         token,
@@ -130,6 +133,33 @@ async fn postgres_services_and_connections_http_permission_options_exclude_inact
         .unwrap();
     assert_eq!(second, json!([]));
 
+    // A failed parameter batch cannot accidentally activate a connection.
+    let failed = client
+        .patch(format!("{base}/{}", accounts[0]))
+        .bearer_auth(token)
+        .json(&json!({"active":true,"params":{"host":"example.invalid","password":"********"}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(failed.status(), 422);
+    let after_failure: Value = options(0).await.unwrap().json().await.unwrap();
+    assert_eq!(after_failure, before);
+    let foreign = client
+        .delete(format!("{base}/{}", accounts[1]))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign.status(), 404);
+    let reset = client
+        .put(format!("{base}/{}/management-scope", accounts[3]))
+        .bearer_auth(token)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reset.status(), 422);
+
     client
         .patch(format!("{base}/{}", accounts[0]))
         .bearer_auth(token)
@@ -163,7 +193,10 @@ async fn postgres_services_and_connections_http_permission_options_exclude_inact
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_services_and_connections_http_lookup_uses_effective_values_and_hides_secrets() {
-    let fixture = fixture().await;
+    let fixture = fixture(crate::app::connection::coexist_routes(
+        "https://app.example.invalid".into(),
+    ))
+    .await;
     let [managed, outsider, archived, inherited]: [i32; 4] =
         fixture.accounts.clone().try_into().unwrap();
     sqlx::query(
@@ -180,6 +213,40 @@ async fn postgres_services_and_connections_http_lookup_uses_effective_values_and
     .execute(&fixture.pool)
     .await
     .unwrap();
+    let get = |path: &str| {
+        fixture
+            .client
+            .get(format!("{}{path}", fixture.base))
+            .bearer_auth(&fixture.token)
+            .send()
+    };
+    let active: Value = get("?active_only=1").await.unwrap().json().await.unwrap();
+    assert_eq!(
+        active,
+        json!([{
+            "id":inherited,"service_id":fixture.service_id,"agent_id":fixture.agents[3],"active":true
+        }])
+    );
+    assert_eq!(get("?limit=501").await.unwrap().status(), 422);
+    assert_eq!(get("?active_only=bad").await.unwrap().status(), 422);
+    let overview: Value = get("/overview").await.unwrap().json().await.unwrap();
+    assert_eq!(overview.as_array().unwrap().len(), 2);
+    assert_eq!(overview[0]["id"], managed);
+    let redacted = json!({"host":"local.example.invalid","password":null,"retired":null});
+    assert_eq!(overview[0]["params"], redacted);
+    let params: Value = get(&format!("/{managed}/params?decrypt=true"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(params["params"], redacted);
+    assert_eq!(params["configured_params"], json!(["password", "retired"]));
+    for id in [outsider, archived] {
+        for suffix in ["", "/params", "/params/host"] {
+            assert_eq!(get(&format!("/{id}{suffix}")).await.unwrap().status(), 404);
+        }
+    }
     assert_eq!(
         fixture.find("host", "local.example.invalid").await,
         json!({"agent_ids":[fixture.agents[0]],"count":1})
@@ -207,10 +274,33 @@ async fn postgres_services_and_connections_http_lookup_uses_effective_values_and
         fixture.find("host", "shared.example.invalid").await,
         json!({"agent_ids":[fixture.agents[0],fixture.agents[3]],"count":2})
     );
+    // The global management scope retains historical function decisions.
+    sqlx::query(
+        "INSERT INTO public.connection_function_state (connection_id,function_name,enabled,state)
+         VALUES ($1,'synthetic_read',true,'enabled')",
+    )
+    .bind(archived)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    let path = format!("/function-permissions?agent_id={}", fixture.agents[2]);
+    let local: Value = get(&path).await.unwrap().json().await.unwrap();
+    assert_eq!(local, json!({"total":0, "items":[]}));
+    sqlx::query(
+        "INSERT INTO public.role_privileges (role_id,privilege_id)
+         SELECT $1,id FROM public.privileges WHERE code='AGENT_MANAGE_ALL'",
+    )
+    .bind(fixture.role)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    let global: Value = get(&path).await.unwrap().json().await.unwrap();
+    assert_eq!(global["total"], 1);
+    assert_eq!(global["items"][0]["connection_id"], archived);
     fixture.close().await;
 }
 
-async fn fixture() -> Fixture {
+async fn fixture(router: Router<AppState>) -> Fixture {
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();
@@ -323,7 +413,7 @@ async fn fixture() -> Fixture {
         shutdown,
     };
     let server = tokio::spawn(async move {
-        axum::serve(listener, routes().with_state(state))
+        axum::serve(listener, router.with_state(state))
             .with_graceful_shutdown(stop.cancelled_owned())
             .await
             .unwrap();
@@ -347,4 +437,528 @@ async fn fixture() -> Fixture {
         other,
         retired_fixture,
     }
+}
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL"]
+async fn postgres_services_and_connections_http_oauth_rechecks_scope_and_consumes_callbacks() {
+    let f = fixture(crate::app::connection::oauth::routes()).await;
+    let id = f.accounts[3];
+    let oauth = format!("{}/{id}/oauth", f.base);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let issuer = origin.clone();
+    let devices = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mode = devices.clone();
+    let provider = Router::new()
+        .route("/mcp",axum::routing::get(||async{StatusCode::UNAUTHORIZED}))
+        .route("/.well-known/oauth-authorization-server",axum::routing::get(move||async move{
+            if mode.load(std::sync::atomic::Ordering::SeqCst){
+                return Json(json!({"issuer":issuer,"authorization_endpoint":format!("{issuer}/authorize"),
+                "token_endpoint":format!("{issuer}/token"),"registration_endpoint":format!("{issuer}/register"),
+                "device_authorization_endpoint":format!("{issuer}/device"),
+                "grant_types_supported":["urn:ietf:params:oauth:grant-type:device_code"]}));
+            }
+            Json(json!({"issuer":issuer,"authorization_endpoint":format!("{issuer}/authorize"),
+                "token_endpoint":format!("{issuer}/token"),"registration_endpoint":format!("{issuer}/register"),
+                "response_types_supported":["code"],"code_challenge_methods_supported":["S256"]}))
+        }))
+        .route("/register",axum::routing::post(|Json(mut data):Json<Value>|async move{
+            data["client_id"]=json!("synthetic-client");
+            Json(data)
+        }))
+        .route("/device",axum::routing::post(||async {
+            Json(json!({"device_code":"synthetic-private-device","user_code":"ABCD",
+                "verification_uri":"https://example.invalid/confirm","expires_in":300,"interval":60}))
+        }))
+        .route("/token",axum::routing::post(|body:String|async move{
+            assert!(body.contains("code_verifier="));
+            Json(json!({"token_type":"Bearer","access_token":"synthetic-private-grant","expires_in":900}))
+        }));
+    let server = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+    sqlx::query("UPDATE services SET mcp_config=$1, can_disable=true WHERE id=$2")
+        .bind(json!({"type":"http","url":format!("{origin}/mcp"),"auth":{"type":"oauth"}}))
+        .bind(f.service_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let status = || f.client.get(&oauth).bearer_auth(&f.token).send();
+    let get = || async {
+        status()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    assert_eq!(get().await["connected"], false);
+    assert_eq!(
+        f.client
+            .get(format!("{}/{}/oauth", f.base, f.accounts[1]))
+            .bearer_auth(&f.token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let started: Value = f
+        .client
+        .post(format!("{oauth}/start"))
+        .bearer_auth(&f.token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let url = url::Url::parse(started["authorization_url"].as_str().unwrap()).unwrap();
+    let params = url
+        .query_pairs()
+        .collect::<std::collections::HashMap<_, _>>();
+    assert_eq!(params["code_challenge_method"], "S256");
+    assert_eq!(get().await["pending"], true);
+    let body = json!({"code":"synthetic-code","state":params["state"]});
+    let callback = || {
+        f.client
+            .post(format!("{oauth}/callback"))
+            .bearer_auth(&f.token)
+            .json(&body)
+            .send()
+    };
+    assert_eq!(callback().await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert!(!callback().await.unwrap().status().is_success());
+    let after = get().await;
+    assert_eq!(after["connected"], true);
+    assert!(!after.to_string().contains("synthetic-private-grant"));
+    let stored: String =
+        sqlx::query_scalar("SELECT \"grant\" FROM connection_oauth WHERE connection_id=$1")
+            .bind(id)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert!(!stored.contains("synthetic-private-grant"));
+    assert_eq!(
+        f.client
+            .delete(&oauth)
+            .bearer_auth(&f.token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(get().await["connected"], false);
+    devices.store(true, std::sync::atomic::Ordering::SeqCst);
+    let prompt: Value = f
+        .client
+        .post(format!("{oauth}/start"))
+        .bearer_auth(&f.token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(prompt["method"], "device");
+    assert!(!prompt.to_string().contains("synthetic-private-device"));
+    let poll = || {
+        f.client
+            .post(format!("{oauth}/device"))
+            .bearer_auth(&f.token)
+            .json(&json!({"state":prompt["device"]["state"]}))
+            .send()
+    };
+    let waiting: Value = poll()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(waiting["connected"], false);
+    assert_eq!(get().await["pending"], true);
+    assert_eq!(
+        f.client
+            .delete(&oauth)
+            .bearer_auth(&f.token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(poll().await.unwrap().status(), StatusCode::BAD_REQUEST);
+    server.abort();
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_services_and_connections_http_inventory_rechecks_permission_kind_and_grants() {
+    use axum::response::IntoResponse;
+    async fn inventory(Json(call): Json<Value>) -> axum::response::Response {
+        let result = match call["method"].as_str().unwrap() {
+            "initialize" => {
+                json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{},"prompts":{},"resources":{}}})
+            }
+            "notifications/initialized" => return StatusCode::ACCEPTED.into_response(),
+            "tools/list" => json!({"tools":[{"name":"lookup","description":"Synthetic lookup"}]}),
+            "resources/list" => json!({"resources":[{"uri":"example://record/1"}]}),
+            "resources/templates/list" => json!({"resourceTemplates":[]}),
+            "prompts/list" => json!({"prompts":[{"name":"lookup"}]}),
+            _ => return StatusCode::BAD_REQUEST.into_response(),
+        };
+        Json(json!({"jsonrpc":"2.0","id":call["id"],"result":result})).into_response()
+    }
+    let fixture = fixture(
+        crate::app::connection::coexist_routes("https://app.example.invalid".into())
+            .merge(crate::app::services::coexist_routes()),
+    )
+    .await;
+    // Managing accounts alone does not grant access to Service configuration.
+    let catalogue = fixture
+        .base
+        .replace("/api/connections", "/api/services/capabilities");
+    assert_eq!(
+        fixture
+            .client
+            .get(&catalogue)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        fixture
+            .client
+            .get(&catalogue)
+            .bearer_auth(&fixture.token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    for (service, message) in [
+        (-1, "Service -1 not found".to_owned()),
+        (
+            fixture.service_id,
+            format!("Service {} has no MCP configuration", fixture.service_id),
+        ),
+    ] {
+        let preview: Value = fixture
+            .client
+            .post(format!("{}/test-mcp-tools", fixture.base))
+            .bearer_auth(&fixture.token)
+            .header("Accept-Language", "en")
+            .json(&json!({"service_id":service}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            preview,
+            json!({"success":false,"tools":[],"message":message})
+        );
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, Router::new().route("/mcp", post(inventory)))
+            .await
+            .unwrap();
+    });
+    sqlx::query("UPDATE public.services SET mcp_config=$1 WHERE id=$2")
+        .bind(json!({"type":"http","url":url}))
+        .bind(fixture.service_id)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    let check = |id: i32| {
+        fixture
+            .client
+            .post(format!("{}/{id}/test", fixture.base))
+            .bearer_auth(&fixture.token)
+            .send()
+    };
+    assert_eq!(check(fixture.accounts[1]).await.unwrap().status(), 404);
+    let diagnostic: Value = check(fixture.accounts[0])
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(diagnostic["status"], "success");
+    assert_eq!(diagnostic["checks"][0]["protocol"], "mcp");
+    assert!(
+        !sqlx::query_scalar::<_, bool>("SELECT active FROM public.connections WHERE id=$1")
+            .bind(fixture.accounts[0])
+            .fetch_one(&fixture.pool)
+            .await
+            .unwrap()
+    );
+    let preview: Value = fixture
+        .client
+        .post(format!("{}/test-mcp-tools", fixture.base))
+        .bearer_auth(&fixture.token)
+        .json(&json!({"service_id":fixture.service_id}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        preview["tools"],
+        json!([{"name":"lookup","description":"Synthetic lookup"}])
+    );
+    let id = fixture.accounts[3];
+    let set = |state: &str| {
+        fixture
+            .client
+            .put(format!("{}/{id}/capabilities", fixture.base))
+            .bearer_auth(&fixture.token)
+            .json(&json!({"function_name":"lookup","capability_kind":"prompt","state":state}))
+            .send()
+    };
+    assert_eq!(set("disabled").await.unwrap().status(), 403);
+    sqlx::query(
+        "INSERT INTO public.role_privileges (role_id,privilege_id)
+        SELECT $1,id FROM public.privileges WHERE code='PERMISSION_REVOKE'",
+    )
+    .bind(fixture.role)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    assert_eq!(set("disabled").await.unwrap().status(), 200);
+    assert_eq!(set("enabled").await.unwrap().status(), 403);
+    let list: Value = fixture
+        .client
+        .get(format!("{}/{id}/functions", fixture.base))
+        .bearer_auth(&fixture.token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let items = list["functions"].as_array().unwrap();
+    let find = |kind: &str| {
+        items
+            .iter()
+            .find(|row| row["name"] == "lookup" && row["capability_kind"] == kind)
+            .unwrap()
+    };
+    assert_eq!(find("prompt")["effective_state"], "disabled");
+    assert_eq!(find("tool")["effective_state"], "enabled");
+    assert!(items.iter().any(|row| row["name"] == "example://record/1"));
+    sqlx::query(
+        "INSERT INTO public.role_privileges (role_id,privilege_id)
+        SELECT $1,id FROM public.privileges WHERE code='SERVICE_ACCESS'",
+    )
+    .bind(fixture.role)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    let catalogue: Vec<Value> = fixture
+        .client
+        .get(&catalogue)
+        .bearer_auth(&fixture.token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(catalogue.iter().any(|item| item["code"] == "mail"
+        && item["protocols"][0]["value"] == "imap_smtp.mail"));
+    let discover = || {
+        fixture
+            .client
+            .post(format!(
+                "{}/api/services/{}/conversation-tools/discover",
+                fixture.base.trim_end_matches("/api/connections"),
+                fixture.service_id
+            ))
+            .bearer_auth(&fixture.token)
+            .send()
+    };
+    assert_eq!(discover().await.unwrap().status(), 403);
+    sqlx::query(
+        "INSERT INTO public.role_privileges (role_id,privilege_id)
+        SELECT $1,id FROM public.privileges WHERE code='SERVICE_EDIT'",
+    )
+    .bind(fixture.role)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    let public: Value = discover()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        public["tools"],
+        json!([{"source":"external","name":"lookup","enabled":false}])
+    );
+    assert_eq!(public["discovery_incomplete"], false);
+    sqlx::query("UPDATE public.services SET mcp_config=mcp_config || $1 WHERE id=$2")
+        .bind(json!({"headers":{"X-Marker":"lookup"}}))
+        .bind(fixture.service_id)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    let guarded: Value = discover()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(guarded["tools"], json!([]));
+    assert_eq!(guarded["discovery_incomplete"], true);
+    server.abort();
+    fixture.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL"]
+async fn postgres_services_and_connections_http_refresh_is_scoped_and_repeatable() {
+    let f = fixture(crate::app::connection::routes()).await;
+    let url = format!("{}/refresh-tools", f.base);
+    assert_eq!(f.client.post(&url).send().await.unwrap().status(), 401);
+    sqlx::query("UPDATE public.services SET rest_config=$2,mail_config='{}'::jsonb WHERE id=$1")
+        .bind(f.service_id)
+        .bind(json!({"base_url":"https://synthetic.example.invalid"}))
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO public.connection_params(connection_id,param_name,param_value)
+        VALUES ($1,'email_address','public@example.invalid'),($2,'email_address','foreign@example.invalid'),
+               ($1,'password','private@example.invalid')")
+        .bind(f.accounts[3]).bind(f.accounts[1]).execute(&f.pool).await.unwrap();
+    // Local consent overrides a service-level refusal for this account alone.
+    sqlx::query(
+        "INSERT INTO public.service_function_state(service_id,function_name,enabled)
+        VALUES ($1,'rest_request',false)",
+    )
+    .bind(f.service_id)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO public.connection_function_state(connection_id,function_name,enabled,state)
+        VALUES ($1,'rest_request',true,'ask')",
+    )
+    .bind(f.accounts[3])
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    for route in ["refresh-tools", "sync-integrated"] {
+        let response: Value = f
+            .client
+            .post(format!("{}/{route}", f.base))
+            .bearer_auth(&f.token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(response["agents_scanned"], 2);
+        assert_eq!(response["agents_refreshed"], 2, "{response}");
+        assert_eq!(response["documents_pruned"], 0);
+        assert!(
+            response["documents_indexed"].as_u64().unwrap() > 0,
+            "{response}"
+        );
+        if route == "refresh-tools" {
+            assert!(response["created"].as_u64().unwrap() > 0);
+            sqlx::query("DELETE FROM public.connection_function_state WHERE connection_id=$1")
+                .bind(f.accounts[3])
+                .execute(&f.pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE public.connection_params SET param_value='blocked@example.invalid'
+                WHERE connection_id=$1 AND param_name='email_address'",
+            )
+            .bind(f.accounts[3])
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        } else {
+            assert_eq!(response["created"], 0);
+        }
+    }
+    let descriptions = sqlx::query_scalar::<_, String>(
+        "DELETE FROM public.tool_search_documents WHERE name='rest_request'
+         AND strpos(description,$1)>0 RETURNING description",
+    )
+    .bind(&f.service_code)
+    .fetch_all(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(descriptions.len(), 1);
+    assert!(descriptions[0].ends_with(&format!(
+        "service_code={}, account_email=public@example.invalid",
+        f.service_code
+    )));
+    sqlx::query("DELETE FROM public.role_privileges WHERE role_id=$1")
+        .bind(f.role)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.client
+            .post(url)
+            .bearer_auth(&f.token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    let untouched = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM public.connections WHERE agent_id=ANY($1)",
+    )
+    .bind(vec![f.agents[1], f.agents[2]])
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(untouched, 2);
+    sqlx::query("DELETE FROM public.connections WHERE agent_id=ANY($1) AND NOT(id=ANY($2))")
+        .bind(&f.agents)
+        .bind(&f.accounts)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    f.close().await;
 }

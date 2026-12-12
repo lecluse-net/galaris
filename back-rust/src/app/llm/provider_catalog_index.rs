@@ -1,4 +1,4 @@
-//! Replace the historical global provider identity only for Python coexistence.
+//! Preserve personal ChatGPT accounts across both DbAdmin targets.
 
 use sqlx::PgConnection;
 

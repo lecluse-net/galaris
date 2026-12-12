@@ -50,7 +50,7 @@ impl From<ProjectionError> for EditError {
 }
 
 impl Draft {
-    fn validate(mut self) -> Result<Self, EditError> {
+    pub(super) fn validate(mut self) -> Result<Self, EditError> {
         if self.title.chars().count() > 500
             || self.description.chars().count() > 4_000
             || self.keywords.len() > 20
@@ -109,70 +109,52 @@ fn language(value: Option<&str>) -> &'static str {
         .unwrap_or("en")
 }
 
-fn escape_into(target: &mut String, value: &str) {
-    for character in value.chars() {
-        match character {
-            '<' => target.push_str("&lt;"),
-            '>' => target.push_str("&gt;"),
-            '&' => target.push_str("&amp;"),
-            _ => target.push(character),
-        }
-    }
-}
+fn projection_body(draft: &Draft, locale: &str) -> Result<(String, String), EditError> {
+    use crate::core::editorial::fragment::{Profile, normalize_fragment, parse_fragment};
+    use pulldown_cmark::{Event, Options, Parser, html};
 
-fn projection_body(draft: &Draft, locale: &str) -> (String, String) {
-    // Topics own plain metadata. Build the public representation using only
-    // escaped values rather than trusting description or keyword HTML.
-    let keyword_label = match locale {
-        "fr" => "Mots-clés",
-        "zh" => "关键词",
-        _ => "Keywords",
-    };
-    let mut html = String::from("<h1>");
-    escape_into(&mut html, &draft.title);
-    html.push_str("</h1>");
-    let mut visible = draft.title.clone();
+    let mut markdown = format!("# {}", draft.title);
     if !draft.description.is_empty() {
-        let text = draft.description.replace("\r\n", "\n").replace('\r', "\n");
-        for paragraph in text
-            .split("\n\n")
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            html.push_str("<p>");
-            for (position, line) in paragraph.lines().enumerate() {
-                if position != 0 {
-                    html.push_str("<br>");
-                }
-                escape_into(&mut html, line);
-            }
-            html.push_str("</p>");
-            visible.push('\n');
-            visible.push_str(paragraph);
-        }
+        markdown.push_str("\n\n");
+        markdown.push_str(&draft.description);
     }
     if !draft.keywords.is_empty() {
-        let summary = format!("{keyword_label}: {}", draft.keywords.join(", "));
-        html.push_str("<p>");
-        escape_into(&mut html, &summary);
-        html.push_str("</p>");
-        visible.push('\n');
-        visible.push_str(&summary);
+        let label = match locale {
+            "fr" => "Mots-clés",
+            "zh" => "关键词",
+            _ => "Keywords",
+        };
+        markdown.push_str(&format!("\n\n{label}: {}", draft.keywords.join(", ")));
     }
-    (html, visible)
+    // The historical Markdown source disables raw HTML. Never promote user
+    // tags to executable markup, even if they look like safe editorial nodes.
+    let events = Parser::new_ext(&markdown, Options::ENABLE_TABLES).map(|event| match event {
+        Event::Html(value) | Event::InlineHtml(value) => Event::Text(value),
+        other => other,
+    });
+    let mut rendered = String::new();
+    html::push_html(&mut rendered, events);
+    let html = normalize_fragment(&rendered, Profile::RichText, true)
+        .map_err(|_| EditError::InvalidDraft)?;
+    let search_text = parse_fragment(&html, Profile::RichText, true)
+        .and_then(|fragment| fragment.visible_text())
+        .map_err(|_| EditError::InvalidDraft)?;
+    Ok((html, search_text))
 }
 
 async fn project(
     db: &mut PgConnection,
+    author: i32,
     topic: Uuid,
     current: Option<Uuid>,
     draft: &Draft,
     locale: &str,
 ) -> Result<Uuid, EditError> {
-    let (html, search_text) = projection_body(draft, locale);
+    let (html, search_text) = projection_body(draft, locale)?;
     Ok(sync_topic_projection(
         db,
         TopicProjection {
+            author,
             topic,
             current,
             title: &draft.title,
@@ -194,7 +176,7 @@ pub(super) async fn create(
     create_record(db, draft, author, locale, "manual").await
 }
 
-async fn create_record(
+pub(super) async fn create_record(
     db: &mut PgConnection,
     draft: Draft,
     author: i32,
@@ -216,7 +198,7 @@ async fn create_record(
     .bind(author)
     .execute(&mut *db)
     .await?;
-    let item = project(db, id, None, &draft, locale).await?;
+    let item = project(db, author, id, None, &draft, locale).await?;
     sqlx::query(
         "UPDATE public.topics SET memory_item_id=$2, revision=revision+1,
                  updated_at=now(), updated_by=$3 WHERE id=$1",
@@ -268,6 +250,7 @@ async fn ensure_projection(
     .validate()?;
     let item = project(
         db,
+        author,
         record.id,
         None,
         &draft,
@@ -279,18 +262,47 @@ async fn ensure_projection(
     Ok(item)
 }
 
+pub(crate) async fn ensure_memory(
+    db: &mut PgConnection,
+    topic: Uuid,
+    author: i32,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let Some(record) = lock_records(db, &[topic]).await?.pop() else {
+        return Ok(None);
+    };
+    match ensure_projection(db, record, author).await {
+        Ok(item) => Ok(Some(item)),
+        Err(EditError::Storage(error)) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Older Topics may predate their Memory projection. Recheck under the
+/// Topic row lock so simultaneous openings share one projection and revision.
+pub(super) async fn materialize_projection(
+    db: &mut PgConnection,
+    topic: &mut Topic,
+    author: i32,
+) -> Result<(), EditError> {
+    if topic.memory_item_id.is_none() {
+        let record = lock_records(db, &[topic.id]).await?.pop().ok_or(EditError::Missing)?;
+        topic.memory_item_id = Some(ensure_projection(db, record, author).await?);
+    }
+    Ok(())
+}
+
 #[derive(Serialize)]
 pub(super) struct MutationResult {
     topic: Topic,
     moved_memory_links: u64,
-    reassigned_tasks: u64,
+    reassigned_work_items: u64,
     reassigned_voice_sessions: u64,
     reassigned_voice_turns: u64,
     reassigned_messages: u64,
     reassigned_conversation_rounds: u64,
 }
 
-async fn add_relation(
+pub(super) async fn add_relation(
     db: &mut PgConnection,
     topic: Uuid,
     key: &str,
@@ -343,7 +355,7 @@ pub(super) async fn split(
     Ok(MutationResult {
         topic,
         moved_memory_links,
-        reassigned_tasks: 0,
+        reassigned_work_items: 0,
         reassigned_voice_sessions: 0,
         reassigned_voice_turns: 0,
         reassigned_messages: 0,
@@ -352,7 +364,7 @@ pub(super) async fn split(
 }
 
 struct Reassigned {
-    tasks: u64,
+    work_items: u64,
     messages: u64,
     conversation_rounds: u64,
 }
@@ -364,7 +376,7 @@ async fn reassign_relations(
 ) -> Result<Reassigned, sqlx::Error> {
     reassign_retired_topic(db, source, replacement).await?;
     let change = |query| sqlx::query(query).bind(source).bind(replacement);
-    let tasks = change("UPDATE public.work SET topic_id=$2 WHERE topic_id=$1")
+    let work_items = change("UPDATE public.work SET topic_id=$2 WHERE topic_id=$1")
         .execute(&mut *db)
         .await?
         .rows_affected();
@@ -385,7 +397,7 @@ async fn reassign_relations(
             .await?
             .rows_affected();
     Ok(Reassigned {
-        tasks,
+        work_items,
         messages,
         conversation_rounds,
     })
@@ -396,8 +408,9 @@ async fn retire(
     source: Uuid,
     projection: Option<Uuid>,
     author: i32,
+    cleanup_available: bool,
 ) -> Result<(), EditError> {
-    purge_topic_projection(db, source, projection).await?;
+    purge_topic_projection(db, source, projection, cleanup_available).await?;
     sqlx::query(
         "UPDATE public.topics SET memory_item_id=NULL,revision=revision+1,deleted_at=now(),
            updated_at=now(),deleted_by=$2,updated_by=$2 WHERE id=$1",
@@ -414,6 +427,7 @@ pub(super) async fn merge(
     source: Uuid,
     target: Uuid,
     author: i32,
+    cleanup_available: bool,
 ) -> Result<MutationResult, EditError> {
     if source == target {
         return Err(EditError::Conflict);
@@ -431,13 +445,13 @@ pub(super) async fn merge(
     let moved_memory_links =
         move_topic_links(db, (source, source_item), (target, target_item), None).await?;
     let reassigned = reassign_relations(db, source, Some(target)).await?;
-    retire(db, source, Some(source_item), author).await?;
+    retire(db, source, Some(source_item), author, cleanup_available).await?;
     add_relation(db, target, "merged_topic_ids", source, author).await?;
     let topic = detail(db, target).await?.ok_or(EditError::Missing)?;
     Ok(MutationResult {
         topic,
         moved_memory_links,
-        reassigned_tasks: reassigned.tasks,
+        reassigned_work_items: reassigned.work_items,
         reassigned_voice_sessions: 0,
         reassigned_voice_turns: 0,
         reassigned_messages: reassigned.messages,
@@ -445,13 +459,18 @@ pub(super) async fn merge(
     })
 }
 
-pub(super) async fn delete(db: &mut PgConnection, id: Uuid, author: i32) -> Result<(), EditError> {
+pub(super) async fn delete(
+    db: &mut PgConnection,
+    id: Uuid,
+    author: i32,
+    cleanup_available: bool,
+) -> Result<(), EditError> {
     let record = lock_records(db, &[id])
         .await?
         .pop()
         .ok_or(EditError::Missing)?;
     reassign_relations(db, id, None).await?;
-    retire(db, id, record.memory_item_id, author).await
+    retire(db, id, record.memory_item_id, author, cleanup_available).await
 }
 
 pub(super) async fn update(
@@ -479,6 +498,7 @@ pub(super) async fn update(
     }
     let item = project(
         db,
+        author,
         id,
         current,
         &draft,
@@ -503,17 +523,17 @@ mod tests {
     fn normalized_metadata_produces_an_inert_public_projection() {
         let draft = Draft {
             title: " Thème & détails ".into(),
-            description: "Bonjour\n\n<tag>& second paragraphe".into(),
+            description: "**Bonjour**\n\n<tag>& second paragraphe".into(),
             keywords: vec![" classe ".into(), "classe".into(), " ".into()],
         }
         .validate()
         .ok()
         .unwrap();
         assert_eq!(draft.keywords, ["classe"]);
-        let (html, text) = projection_body(&draft, "fr");
+        let (html, text) = projection_body(&draft, "fr").ok().unwrap();
         assert_eq!(
             html,
-            "<h1>Thème &amp; détails</h1><p>Bonjour</p><p>&lt;tag&gt;&amp; second paragraphe</p><p>Mots-clés: classe</p>"
+            "<h1>Thème &amp; détails</h1><p><strong>Bonjour</strong></p><p>&lt;tag&gt;&amp; second paragraphe</p><p>Mots-clés: classe</p>"
         );
         assert_eq!(
             text,

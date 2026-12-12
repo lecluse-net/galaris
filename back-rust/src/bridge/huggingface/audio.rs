@@ -2,7 +2,7 @@
 use serde_json::Value;
 use url::Url;
 
-use crate::app::{agent::contracts::InferenceError, llm::provider_resources};
+use crate::app::{harness::contracts::InferenceError, llm::provider_resources};
 
 pub(crate) struct AudioRoute {
     pub endpoint: Url,

@@ -26,6 +26,9 @@ pub(crate) const EVENTS: EventPolicy = EventPolicy {
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Status {
+    Waiting,
+    Unknown,
+    Cancelling,
     Queued,
     Running,
     Success,
@@ -38,6 +41,17 @@ pub(super) enum Status {
 struct Change {
     id: Uuid,
     status: Status,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Removed {
+    id: Uuid,
+    launcher_agent_id: i32,
+}
+
+pub(super) async fn waiting(db: &mut PgConnection, id: Uuid) -> Result<(), sqlx::Error> {
+    notify(db, "process_run.create", id, Status::Waiting).await
 }
 
 pub(super) async fn created(db: &mut PgConnection, id: Uuid) -> Result<(), sqlx::Error> {
@@ -69,12 +83,9 @@ fn event<'a>(
     data: &'a Value,
 ) -> BoxFuture<'a, Result<Option<Value>, sqlx::Error>> {
     Box::pin(async move {
-        if room.is_some() || !matches!(action, "create" | "update") {
+        if room.is_some() || !matches!(action, "create" | "update" | "delete") {
             return Ok(None);
         }
-        let Ok(Change { id, status }) = Change::deserialize(data) else {
-            return Ok(None);
-        };
         let mut tx = pool
             .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .await?;
@@ -84,6 +95,23 @@ fn event<'a>(
             return Ok(None);
         }
         let global = authorize::check_any_in(&mut *tx, actor, &["AGENT_MANAGE_ALL"]).await?;
+        if action == "delete" {
+            let Ok(Removed {
+                id,
+                launcher_agent_id,
+            }) = Removed::deserialize(data)
+            else {
+                return Ok(None);
+            };
+            let allowed:bool=sqlx::query_scalar("SELECT NOT EXISTS(SELECT FROM public.process_runs WHERE id=$1)
+               AND EXISTS(SELECT FROM public.agents WHERE id=$2 AND deleted_at IS NULL AND (user_id=$3 OR $4))")
+               .bind(id).bind(launcher_agent_id).bind(actor.user.id).bind(global).fetch_one(&mut *tx).await?;
+            tx.commit().await?;
+            return Ok(allowed.then(|| json!({"id":id,"launcher_agent_id":launcher_agent_id})));
+        }
+        let Ok(Change { id, status }) = Change::deserialize(data) else {
+            return Ok(None);
+        };
         let admin = authorize::check_any_in(&mut *tx, actor, &["PROCESS_ADMIN"]).await?;
         let permitted = sqlx::query_scalar::<_, bool>(&visible_run_query("TRUE", ""))
             .bind(id)

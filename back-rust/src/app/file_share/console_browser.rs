@@ -1,4 +1,4 @@
-//! The native Console projection of File Share's existing browser API.
+//! File Share browser router and Console provider implementation.
 
 use axum::{
     Json, Router,
@@ -20,30 +20,137 @@ use crate::{
     },
 };
 
-mod content;
+mod chat;
+pub(super) mod content;
+mod documents;
+#[cfg(target_os = "linux")]
+pub(crate) use documents::agent_resource;
+#[cfg(target_os = "linux")]
+mod https;
+mod mail;
+mod native;
+pub(super) mod reads;
 pub(super) mod uri;
 
 const READ: &[&str] = &["FILE_ACCESS", "FILE_EDIT"];
+/// Chosen by the caller in Rust, never by the browser's management query.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MetadataAccess {
+    Browser,
+    Attachment,
+    DatasetAttachment,
+}
+
+impl MetadataAccess {
+    pub(super) fn grants(self) -> &'static [&'static str] {
+        match self {
+            Self::Browser => READ,
+            Self::Attachment => &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"],
+            Self::DatasetAttachment => crate::app::document::data_lifecycle::EDIT,
+        }
+    }
+}
+
+/// Dataset references use the selected agent's own connections and grants,
+/// even if the manager can also access the source personally.
+#[cfg(target_os = "linux")]
+pub(crate) async fn dataset_attachment(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    agent: i32,
+    uri: &str,
+) -> Result<Value, ApiError> {
+    let query = Download {
+        agent_id: agent,
+        uri: uri.into(),
+        management: false,
+        preview: false,
+    };
+    let Json(item) = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        describe(state, actor, headers, query, MetadataAccess::DatasetAttachment),
+    )
+    .await
+    .map_err(|_| unavailable(headers))??;
+    if item["is_collection"] == true {
+        return Err(invalid(headers));
+    }
+    Ok(item)
+}
+
+/// The Document caller checks the parent. Each provider separately verifies
+/// the selected agent and the source before its metadata can be attached.
+pub(crate) async fn internal_attachment(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    agent: i32,
+    uri: &str,
+) -> Result<Value, ApiError> {
+    let query = Download {
+        agent_id: agent,
+        uri: uri.into(),
+        management: true,
+        preview: false,
+    };
+    let Json(item) = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        describe(state, actor, headers, query, MetadataAccess::Attachment),
+    )
+    .await
+    .map_err(|_| unavailable(headers))?
+    .map_err(|error| match error.status() {
+        StatusCode::FORBIDDEN | StatusCode::BAD_GATEWAY | StatusCode::GATEWAY_TIMEOUT => unavailable(headers),
+        _ => error,
+    })?;
+    if !attachable(&item) {
+        return Err(invalid(headers));
+    }
+    Ok(item)
+}
+
+fn attachable(item: &Value) -> bool {
+    let (Some(uri), Some(caps)) = (item["uri"].as_str(), item["capabilities"].as_array()) else {
+        return false;
+    };
+    let folder = uri.starts_with("document://folders/");
+    (folder && caps.iter().any(|c| c == "list"))
+        || (item["is_collection"] != true && caps.iter().any(|c| c == "read"))
+}
+
+#[test]
+fn attachable_resources_require_read_or_document_folder_listing() {
+    let mut entry = json!({"uri":"console://examples","capabilities":["info"]});
+    assert!(!attachable(&entry));
+    entry["capabilities"] = json!(["info", "read", "list"]);
+    assert!(attachable(&entry));
+    entry["is_collection"] = json!(true);
+    assert!(!attachable(&entry));
+    entry["uri"] = json!("document://folders/");
+    entry["capabilities"] = json!(["list"]);
+    assert!(attachable(&entry));
+    entry["capabilities"] = json!(["read"]);
+    assert!(!attachable(&entry));
+}
+
 const EDIT: &[&str] = &["FILE_EDIT"];
 const GLOBAL: &[&str] = &["AGENT_MANAGE_ALL"];
 const CAPABILITIES: &[&str] = &["delete", "info", "list", "move", "rename", "read", "search"];
 
 pub(crate) fn routes() -> Router<AppState> {
+    Router::new().route(
+        "/api/file-share/browser/entry",
+        axum::routing::patch(rename).delete(remove),
+    )
+}
+
+pub(super) fn read_routes() -> Router<AppState> {
     Router::new()
-        .route("/api/file-share/browser/schemes", get(schemes))
         .route("/api/file-share/browser/entries", get(entries))
         .route("/api/file-share/browser/info", get(info))
         .route("/api/file-share/browser/search", get(search))
         .route("/api/file-share/browser/content", get(download))
-        .route(
-            "/api/file-share/browser/entry",
-            axum::routing::patch(rename).delete(remove),
-        )
-}
-
-#[derive(Deserialize)]
-struct Agent {
-    agent_id: i32,
 }
 
 #[derive(Deserialize)]
@@ -54,6 +161,8 @@ struct Reference {
 
 #[derive(Deserialize)]
 struct Listing {
+    #[serde(default)]
+    management: bool,
     agent_id: i32,
     uri: String,
     #[serde(default = "page_size")]
@@ -67,6 +176,8 @@ fn page_size() -> usize {
 
 #[derive(Deserialize)]
 struct Search {
+    #[serde(default)]
+    management: bool,
     agent_id: i32,
     uri: String,
     query: String,
@@ -75,6 +186,8 @@ struct Search {
 
 #[derive(Deserialize)]
 struct Download {
+    #[serde(default)]
+    management: bool,
     agent_id: i32,
     uri: String,
     #[serde(default = "preview_default")]
@@ -99,6 +212,9 @@ struct Remove {
 }
 
 struct Binding {
+    access: MetadataAccess,
+    stamp: Option<String>,
+    started_at: chrono::DateTime<chrono::Utc>,
     id: i32,
     files: ConsoleFiles,
     indexing: String,
@@ -110,9 +226,10 @@ async fn access<'a>(
     headers: &HeaderMap,
     agent: i32,
     edit: bool,
+    access: MetadataAccess,
 ) -> Result<(Transaction<'a, Postgres>, Option<Binding>), ApiError> {
     let mut tx = state.pool.begin().await?;
-    let grants = if edit { EDIT } else { READ };
+    let grants = if edit { EDIT } else { access.grants() };
     if !edit {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *tx)
@@ -155,11 +272,23 @@ async fn access<'a>(
             ),
         ));
     }
+    let started_at = chrono::Utc::now();
     let selection =
         ConsoleFiles::open_for_agent(&mut tx, agent, state.encryption.as_deref(), edit).await?;
+    let stamp: Option<String> = if let Some((id, _, mode)) = &selection
+        && mode == "known_uris"
+    {
+        sqlx::query_scalar(concat!(include_str!("live_bindings.sql"),"SELECT binding_stamp FROM live_bindings WHERE connection_id=$2 AND indexing_mode='known_uris'"))
+            .bind(agent).bind(id).fetch_optional(&mut *tx).await?
+    } else {
+        None
+    };
     Ok((
         tx,
         selection.map(|(id, files, indexing)| Binding {
+            access,
+            stamp,
+            started_at,
             id,
             files,
             indexing,
@@ -173,7 +302,17 @@ async fn read(
     headers: &HeaderMap,
     reference: Reference,
 ) -> Result<(Binding, String), ApiError> {
-    let (tx, binding) = access(state, actor, headers, reference.agent_id, false).await?;
+    read_with_access(state, actor, headers, reference, MetadataAccess::Browser).await
+}
+
+async fn read_with_access(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    reference: Reference,
+    rights: MetadataAccess,
+) -> Result<(Binding, String), ApiError> {
+    let (tx, binding) = access(state, actor, headers, reference.agent_id, false, rights).await?;
     tx.commit().await?;
     Ok((
         binding.ok_or_else(|| unavailable(headers))?,
@@ -277,7 +416,7 @@ fn failure(error: FileError, headers: &HeaderMap) -> ApiError {
     }
 }
 
-fn descriptor(entry: FileEntry) -> Value {
+fn descriptor(entry: &FileEntry) -> Value {
     let name = entry
         .path
         .rsplit('/')
@@ -288,23 +427,9 @@ fn descriptor(entry: FileEntry) -> Value {
         "uri":uri::resource(&entry.path,entry.is_dir), "name":name, "entry_name":name,
         "is_collection":entry.is_dir, "media_type":if entry.is_dir { "inode/directory" } else { entry.mime_type },
         "modified_at": entry.modified_at, "size":entry.size,
-        "checksum": (!entry.sha256.is_empty()).then_some(entry.sha256),
+        "checksum": (!entry.sha256.is_empty()).then_some(&entry.sha256),
         "indexing_status":"excluded", "metadata":{}, "capabilities":CAPABILITIES,
     })
-}
-
-async fn schemes(
-    State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
-    Query(query): Query<Agent>,
-) -> Result<Json<Vec<Value>>, ApiError> {
-    let (tx, binding) = access(&state, &actor, &headers, query.agent_id, false).await?;
-    tx.commit().await?;
-    Ok(Json(binding.into_iter().map(|binding| json!({
-        "scheme":"console", "label":"Local files (SSH console home)", "example":"console://reports/result.pdf",
-        "capabilities":CAPABILITIES, "native":true, "root_listable":true, "file_indexing_mode":binding.indexing,
-    })).collect()))
 }
 
 async fn entries(
@@ -313,6 +438,42 @@ async fn entries(
     headers: HeaderMap,
     Query(query): Query<Listing>,
 ) -> Result<Json<Value>, ApiError> {
+    if !(1..=500).contains(&query.limit) || query.cursor.as_ref().is_some_and(|c| c.len() > 8192) {
+        return Err(invalid(&headers));
+    }
+    reads::domain!(
+        &state,
+        &actor,
+        query,
+        entries,
+        query.limit,
+        query.cursor.as_deref()
+    );
+    #[cfg(target_os = "linux")]
+    if query.uri.starts_with("file://") {
+        return super::downloads::listing(
+            &state,
+            &actor,
+            &headers,
+            query.agent_id,
+            &query.uri,
+            query.limit,
+            query.cursor.as_deref(),
+            None,
+        )
+        .await;
+    }
+    if super::browser::connected(&query.uri) {
+        return super::browser::entries(
+            &state,
+            &actor,
+            query.agent_id,
+            &query.uri,
+            query.limit,
+            query.cursor.as_deref(),
+        )
+        .await;
+    }
     let (binding, path) = read(
         &state,
         &actor,
@@ -331,25 +492,52 @@ async fn entries(
         .file_list(path, false, query.limit, query.cursor)
         .await
         .map_err(|error| failure(error, &headers))?;
-    Ok(Json(json!({
-        "uri":uri::resource(&listing.path,true), "entries":listing.entries.into_iter().map(descriptor).collect::<Vec<_>>(),
+    let result = json!({
+        "uri":uri::resource(&listing.path,true), "entries":listing.entries.iter().map(descriptor).collect::<Vec<_>>(),
         "next_cursor":listing.next_cursor, "truncated":listing.truncated, "ancestors":[], "indexing_status":"excluded",
-    })))
+    });
+    record(&state, &actor, &headers, query.agent_id, &binding, &result).await?;
+    Ok(Json(result))
 }
 
 async fn info(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-    Query(reference): Query<Reference>,
+    Query(reference): Query<Download>,
 ) -> Result<Json<Value>, ApiError> {
-    let (binding, path) = read(&state, &actor, &headers, reference).await?;
+    describe(&state, &actor, &headers, reference, MetadataAccess::Browser).await
+}
+
+async fn describe(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    reference: Download,
+    rights: MetadataAccess,
+) -> Result<Json<Value>, ApiError> {
+    reads::domain!(state, actor, reference, info, rights);
+    let agent = reference.agent_id;
+    let reference = Reference {
+        agent_id: agent,
+        uri: reference.uri,
+    };
+    #[cfg(target_os = "linux")]
+    if reference.uri.starts_with("file://") {
+        return super::downloads::info(state, actor, headers, agent, &reference.uri, rights).await;
+    }
+    if super::browser::connected(&reference.uri) {
+        return super::browser::info(state, actor, agent, &reference.uri, rights).await;
+    }
+    let (binding, path) = read_with_access(state, actor, headers, reference, rights).await?;
     let entry = binding
         .files
         .file_info(path, false, 0)
         .await
-        .map_err(|error| failure(error, &headers))?;
-    Ok(Json(descriptor(entry)))
+        .map_err(|error| failure(error, headers))?;
+    let result = descriptor(&entry);
+    record(state, actor, headers, agent, &binding, &result).await?;
+    Ok(Json(result))
 }
 
 async fn search(
@@ -358,6 +546,45 @@ async fn search(
     headers: HeaderMap,
     Query(query): Query<Search>,
 ) -> Result<Json<Value>, ApiError> {
+    if query.query.is_empty()
+        || query.query.chars().count() > 500
+        || query.cursor.as_ref().is_some_and(|c| c.len() > 8192)
+    {
+        return Err(invalid(&headers));
+    }
+    reads::domain!(
+        &state,
+        &actor,
+        query,
+        search,
+        &query.query,
+        query.cursor.as_deref()
+    );
+    #[cfg(target_os = "linux")]
+    if query.uri.starts_with("file://") {
+        return super::downloads::listing(
+            &state,
+            &actor,
+            &headers,
+            query.agent_id,
+            &query.uri,
+            50,
+            query.cursor.as_deref(),
+            Some(&query.query),
+        )
+        .await;
+    }
+    if super::browser::connected(&query.uri) {
+        return super::browser::search(
+            &state,
+            &actor,
+            query.agent_id,
+            &query.uri,
+            &query.query,
+            query.cursor.as_deref(),
+        )
+        .await;
+    }
     let (binding, path) = read(
         &state,
         &actor,
@@ -401,16 +628,18 @@ async fn search(
         .skip(offset);
     let hits = (&mut matches)
         .take(50)
-        .map(|entry| json!({"resource":descriptor(entry),"excerpt":""}))
+        .map(|entry| json!({"resource":descriptor(&entry),"excerpt":""}))
         .collect::<Vec<_>>();
     let next = matches
         .next()
         .is_some()
         .then(|| (offset + hits.len()).to_string());
-    Ok(Json(json!({
+    let result = json!({
         "uri":uri::resource(&page.path,true), "query":name, "mode":"name", "hits":hits,
         "truncated":next.is_some() || page.truncated, "next_cursor":next, "indexing_status":"excluded",
-    })))
+    });
+    record(&state, &actor, &headers, query.agent_id, &binding, &result).await?;
+    Ok(Json(result))
 }
 
 async fn download(
@@ -419,11 +648,44 @@ async fn download(
     headers: HeaderMap,
     Query(query): Query<Download>,
 ) -> Result<Response, ApiError> {
+    load(&state, &actor, &headers, query).await
+}
+
+async fn load(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    query: Download,
+) -> Result<Response, ApiError> {
+    reads::domain!(state, actor, query, content, query.preview, headers);
+    #[cfg(target_os = "linux")]
+    if query.uri.starts_with("file://") {
+        return super::downloads::content(
+            state,
+            actor,
+            headers,
+            query.agent_id,
+            &query.uri,
+            query.preview,
+        )
+        .await;
+    }
+    if super::browser::connected(&query.uri) {
+        return super::browser::content(
+            state,
+            actor,
+            query.agent_id,
+            &query.uri,
+            query.preview,
+            headers,
+        )
+        .await;
+    }
     let agent = query.agent_id;
     let (binding, path) = read(
-        &state,
-        &actor,
-        &headers,
+        state,
+        actor,
+        headers,
         Reference {
             agent_id: query.agent_id,
             uri: query.uri,
@@ -434,13 +696,9 @@ async fn download(
         .files
         .file_info(path, false, 0)
         .await
-        .map_err(|error| failure(error, &headers))?;
-    let (tx, current) = access(&state, &actor, &headers, agent, false).await?;
-    tx.commit().await?;
-    if current.is_none_or(|value| value.id != binding.id || value.files != binding.files) {
-        return Err(unavailable(&headers));
-    }
-    content::response(binding.files, entry, query.preview, &headers)
+        .map_err(|error| failure(error, headers))?;
+    record(state, actor, headers, agent, &binding, &descriptor(&entry)).await?;
+    content::response(binding.files, entry, query.preview, headers)
 }
 
 async fn rename(
@@ -450,7 +708,18 @@ async fn rename(
     Query(reference): Query<Reference>,
     Json(request): Json<Rename>,
 ) -> Result<Json<Value>, ApiError> {
-    let (tx, binding) = access(&state, &actor, &headers, reference.agent_id, true).await?;
+    if super::browser::connected(&reference.uri) {
+        return super::browser::mutate(
+            &state,
+            &actor,
+            reference.agent_id,
+            &reference.uri,
+            Some(&request.name),
+            false,
+        )
+        .await;
+    }
+    let (tx, binding) = access(&state, &actor, &headers, reference.agent_id, true, MetadataAccess::Browser).await?;
     let binding = binding.ok_or_else(|| unavailable(&headers))?;
     let path = parse(&reference.uri, &headers)?;
     let name = uri::rename_name(&request.name).ok_or_else(|| invalid(&headers))?;
@@ -471,11 +740,22 @@ async fn rename(
         .file_move(source.path.clone(), destination, false)
         .await
         .map_err(|error| failure(error, &headers))?;
-    tx.commit().await?;
-    Ok(Json(json!({
+    let result = json!({
         "indexing_status":"excluded", "source_uri":uri::resource(&source.path,source.is_dir),
         "uri":uri::resource(&moved.path,source.is_dir), "size":moved.size, "moved":true,
-    })))
+    });
+    Ok(Json(
+        super::observations::finish_mutation(
+            tx,
+            reference.agent_id,
+            binding.id,
+            binding.stamp.as_deref(),
+            binding.started_at,
+            false,
+            result,
+        )
+        .await,
+    ))
 }
 
 async fn remove(
@@ -484,7 +764,30 @@ async fn remove(
     headers: HeaderMap,
     Query(query): Query<Remove>,
 ) -> Result<Json<Value>, ApiError> {
-    let (tx, binding) = access(&state, &actor, &headers, query.agent_id, true).await?;
+    if super::browser::connected(&query.uri) {
+        return super::browser::mutate(
+            &state,
+            &actor,
+            query.agent_id,
+            &query.uri,
+            None,
+            query.recursive,
+        )
+        .await;
+    }
+    #[cfg(target_os = "linux")]
+    if query.uri.starts_with("file://") || query.uri.starts_with("document://") {
+        return super::downloads::remove(
+            &state,
+            &actor,
+            &headers,
+            query.agent_id,
+            &query.uri,
+            query.recursive,
+        )
+        .await;
+    }
+    let (tx, binding) = access(&state, &actor, &headers, query.agent_id, true, MetadataAccess::Browser).await?;
     let binding = binding.ok_or_else(|| unavailable(&headers))?;
     let path = parse(&query.uri, &headers)?;
     let entry = binding
@@ -504,9 +807,58 @@ async fn remove(
         binding.files.file_delete(entry.path).await
     }
     .map_err(|error| failure(error, &headers))?;
-    tx.commit().await?;
-    Ok(Json(json!({
+    let result = json!({
         "indexing_status":"excluded","uri":uri::resource(&removed.path,false),
         "operation":"delete","state":removed.state,"size":removed.size,
-    })))
+    });
+    Ok(Json(
+        super::observations::finish_mutation(
+            tx,
+            query.agent_id,
+            binding.id,
+            binding.stamp.as_deref(),
+            binding.started_at,
+            query.recursive,
+            result,
+        )
+        .await,
+    ))
+}
+/// Check the exact account again after SSH I/O. Only keep bounded metadata.
+/// Shared acquisitions can replay these observations without contacting SSH.
+async fn record(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    agent: i32,
+    binding: &Binding,
+    result: &Value,
+) -> Result<(), ApiError> {
+    let (tx, current) = access(state, actor, headers, agent, false, binding.access).await?;
+    if current.is_none_or(|value| {
+        value.id != binding.id || value.files != binding.files || value.indexing != binding.indexing
+    }) {
+        return Err(unavailable(headers));
+    }
+    tx.commit().await?;
+    if binding.indexing != "known_uris" {
+        return Ok(());
+    }
+    let payload = if let Some(hits) = result["hits"].as_array() {
+        let entries = hits.iter().map(|hit| &hit["resource"]).collect::<Vec<_>>();
+        json!({"kind":"ResourceListing","recursive":true,"result":{"uri":result["uri"],"entries":entries,"truncated":true}})
+    } else if result["entries"].is_array() {
+        json!({"kind":"ResourceListing","recursive":false,"result":result})
+    } else {
+        json!({"kind":"ResourceDescriptor","recursive":false,"result":result})
+    };
+    sqlx::query(concat!(include_str!("live_bindings.sql"),"
+        INSERT INTO public.file_observation_repairs
+            (id,agent_id,connection_id,binding_stamp,runtime,started_at,payload,status,attempts,next_attempt_at)
+        SELECT gen_random_uuid(),agent_id,connection_id,binding_stamp,'internal',$3,$4,'pending',0,statement_timestamp()
+        FROM live_bindings WHERE connection_id=$2 AND service_code='console'
+           AND indexing_mode='known_uris' AND binding_stamp=$5
+    ")).bind(agent).bind(binding.id).bind(binding.started_at).bind(payload).bind(&binding.stamp)
+        .execute(&state.pool).await?;
+    Ok(())
 }

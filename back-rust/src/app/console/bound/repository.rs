@@ -37,6 +37,10 @@ pub(crate) struct RepositoryTarget {
 }
 
 impl BoundConsole {
+    pub(crate) fn same_account(&self, other: &Self) -> bool {
+        self.connection == other.connection && self.fingerprint == other.fingerprint
+    }
+
     pub(crate) async fn list_repositories(&self) -> Result<RepositoryListing, ConsoleError> {
         sftp::with_session_for(
             self.credentials.clone(),

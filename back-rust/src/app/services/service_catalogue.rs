@@ -5,14 +5,14 @@ use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 
 use crate::{
-    app::{agent::contracts::InferenceError, connection::runtime::MANAGEMENT_SCOPE},
+    app::{connection::runtime::MANAGEMENT_SCOPE, harness::contracts::InferenceError},
     core::dbadmin::DbAdminError,
 };
 
 use super::{configuration_fields::integrated_codes, native_capabilities as native};
 
 pub(super) const CODE: &str = "service";
-const SCOPES: [&str; 4] = ["usage", "personal", "team", "all"];
+pub(super) const SCOPES: [&str; 4] = ["usage", "personal", "team", "all"];
 
 /// Install the reserved definition without connecting agents or delegating access.
 pub(crate) async fn synchronize_definition(db: &mut PgConnection) -> Result<(), DbAdminError> {
@@ -39,9 +39,18 @@ pub(crate) async fn synchronize_definition(db: &mut PgConnection) -> Result<(), 
 }
 
 /// A checked grant for this read, held within the transport's transaction.
-pub(crate) struct Permit(());
+pub(crate) struct Permit(pub(crate) Grant);
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Grant {
+    pub(crate) service: i32,
+    pub(crate) connection: i32,
+    pub(super) scope: Scope,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum Scope {
     Personal,
     Team,
@@ -54,20 +63,21 @@ pub(crate) async fn authorize(
 ) -> Result<Permit, InferenceError> {
     // The global catalogue itself contains metadata only. Personal and team
     // delegation do not authorize any cross-agent or settings reads here.
-    authorize_scope(tx, agent_id, &native::SERVICE_LIST).await?;
-    Ok(Permit(()))
+    authorize_scope(tx, agent_id, &native::SERVICE_LIST)
+        .await
+        .map(Permit)
 }
 
 pub(super) async fn authorize_scope(
     tx: &mut Transaction<'_, Postgres>,
     agent_id: i32,
     tool: &native::Tool,
-) -> Result<Scope, InferenceError> {
+) -> Result<Grant, InferenceError> {
     native::lock_active_manager(tx, agent_id).await?;
     native::lock_internal_execute(tx).await?;
     let (service, connection) = native::lock_native_account(tx, agent_id, CODE).await?;
     native::require_enabled(tx, service, connection, tool).await?;
-    match native::local_management_scope(tx, connection)
+    let scope = match native::local_management_scope(tx, connection)
         .await?
         .as_deref()
     {
@@ -75,7 +85,12 @@ pub(super) async fn authorize_scope(
         Some("team") => Ok(Scope::Team),
         Some("all") => Ok(Scope::All),
         _ => Err(InferenceError::Forbidden),
-    }
+    }?;
+    Ok(Grant {
+        service,
+        connection,
+        scope,
+    })
 }
 
 const DEFAULT_LIMIT: i64 = 50;

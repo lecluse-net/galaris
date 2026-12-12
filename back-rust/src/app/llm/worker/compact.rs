@@ -48,7 +48,7 @@ pub(super) async fn execute(
         }
     };
     let timeout = call_timeout_minutes(pool).await?;
-    let Some((call_id, _)) = wait_for_call(
+    let Some((call_id, _scope)) = wait_for_call(
         store, pool, encryption, claim, request, &model, None, shutdown,
     )
     .await?
@@ -65,6 +65,7 @@ pub(super) async fn execute(
     let mut clock = tokio::time::interval(WORKER_INTERVAL);
     clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut interrupted = false;
+    let mut awaiting_grant = claim.authority.work_gateway.is_some();
     let outcome = loop {
         tokio::select! {
             biased;
@@ -81,8 +82,9 @@ pub(super) async fn execute(
                 if let Err(error) = check_origin(pool, encryption, claim, request).await {
                     break Err((error, None));
                 }
+                awaiting_grant = false;
             }
-            outcome = &mut call => break outcome,
+            outcome = &mut call, if !awaiting_grant => break outcome,
         }
     };
     result.execution_time = start.elapsed().as_secs_f64();
@@ -105,6 +107,22 @@ pub(super) async fn execute(
         }
     }
     let accounting = account_physical(&mut result, model.pricing, model.is_subscription);
+    if let Some(gateway) = &claim.authority.work_gateway {
+        let mut tx = pool.begin().await?;
+        authorize_gateway_result(&mut tx, gateway, encryption, &mut result).await?;
+        store
+            .settle_call_in(
+                &mut tx,
+                &claim.lease,
+                call_id,
+                &result,
+                accounting,
+                interrupted,
+            )
+            .await?;
+        tx.commit().await?;
+        return Ok(());
+    }
     store
         .settle_call(&claim.lease, call_id, &result, accounting, interrupted)
         .await?;

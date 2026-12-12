@@ -11,7 +11,8 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::{contracts::InferenceError, dialogue::lock_human_dialogue_for_role},
+        agent::dialogue::lock_human_dialogue_for_role,
+        harness::contracts::InferenceError,
         messenger::{
             native_input::lock_target,
             native_reply::{Reply, ReplySource, publish_reply, work_reply_remote_id},
@@ -113,9 +114,11 @@ async fn pending_after(pool: &PgPool, cursor: Option<Cursor>) -> Result<Vec<Pend
            AND attempt.worker_id=work.lease_owner
            AND (attempt.phase='DISPATCH'
                 OR (attempt.phase='CREATE' AND work.status='ERROR'
-                    AND work.forced_route IS NULL AND work.forced_effort IS NULL
+                    AND ((work.forced_route IS NULL AND (work.forced_effort IS NULL OR work.forced_effort='high'))
+                         OR (work.forced_route='EXEC' AND work.forced_effort IS NULL))
                     AND attempt.data#>>'{agent_run,work_step}'='dispatch')
-                OR (attempt.phase='PLAN' AND work.forced_route IS NULL AND work.forced_effort IS NULL
+                OR (attempt.phase='PLAN' AND ((work.forced_route IS NULL AND (work.forced_effort IS NULL OR work.forced_effort='high'))
+                         OR (work.forced_route='PLAN' AND (work.forced_effort IS NULL OR work.forced_effort='high')))
                     AND attempt.data#>>'{agent_run,work_step}' IN ('planning','synthesis')))
            AND attempt.finished_at IS NOT NULL AND attempt.retryable IS FALSE
            AND attempt.data->'native_chat_work_link'=to_jsonb(link.id)
@@ -124,7 +127,8 @@ async fn pending_after(pool: &PgPool, cursor: Option<Cursor>) -> Result<Vec<Pend
                 OR (work.status='ERROR' AND attempt.phase='CREATE' AND attempt.status='SUCCESS'
                     AND work.data->'native_dispatch_handoff_failure'=to_jsonb(attempt.id))
                 OR (work.status='ERROR' AND attempt.phase='PLAN' AND attempt.status='SUCCESS'
-                    AND work.plan->'failure_work_id' IS NOT NULL))
+                    AND (work.plan->'failure_work_id' IS NOT NULL
+                         OR work.data->'native_planner_resume_failure'=to_jsonb(attempt.id))))
            AND ($1::timestamptz IS NULL OR (link.created_at,link.id)>($1,$2::uuid))
          ORDER BY link.created_at,link.id LIMIT $3",
     )
@@ -153,6 +157,7 @@ struct Terminal {
     work_id: Uuid,
     attempt_id: Uuid,
     bare: bool,
+    external: bool,
     phase: String,
     success: bool,
     input_id: Uuid,
@@ -188,7 +193,7 @@ async fn publish_locked(db: &mut Tx<'_>, link_id: Uuid) -> Result<Option<Uuid>, 
     let Some(source) = sqlx::query_as::<_, Source>(
         "SELECT r.id AS round_id,r.room_id,r.requester_user_id AS requester
          FROM public.conversation_work_links l JOIN public.conversation_rounds r ON r.id=l.round_id
-         WHERE l.id=$1 AND starts_with(l.action_key,$2) AND r.requester_user_id IS NOT NULL",
+         WHERE l.id=$1 AND (starts_with(l.action_key,$2) OR l.action_key ~ '^(submit|replace):') AND r.requester_user_id IS NOT NULL",
     )
     .bind(link_id)
     .bind(ACTION_PREFIX)
@@ -233,7 +238,10 @@ async fn publish_locked(db: &mut Tx<'_>, link_id: Uuid) -> Result<Option<Uuid>, 
         return Err(InferenceError::Forbidden);
     }
 
-    let message = if terminal.attempt_status == "CANCELLED" {
+    let already_delivered=terminal.success && crate::app::messenger::native_history::delivery::delivered(
+        db,&target,terminal.work_id,terminal.attempt_id,terminal.result.as_deref().unwrap_or_default(),
+    ).await?;
+    let message = if terminal.attempt_status == "CANCELLED" || already_delivered {
         None
     } else {
         let text = notification_text(&terminal);
@@ -314,7 +322,9 @@ async fn terminal(
 ) -> Result<Option<Terminal>, InferenceError> {
     let result: Option<Terminal> = sqlx::query_as(
         "SELECT t.id AS work_id,a.id AS attempt_id,a.phase,t.status='SUCCESS' AS success,
-                (a.data->'native_exec_forced' IS DISTINCT FROM 'true'::jsonb) AS bare,
+                (a.data->'native_exec_forced' IS DISTINCT FROM 'true'::jsonb
+                  AND (a.phase<>'PLAN' OR t.forced_route IS DISTINCT FROM 'PLAN')) AS bare,
+                (a.data ? 'native_external') AS external,
                 m.id AS input_id,r.language,t.label,t.attempt_count,
                 a.status AS attempt_status,a.data->'native_chat_work_role_id' AS role_id,
                 t.execution_result->>'result' AS result,t.feedback,
@@ -334,12 +344,19 @@ async fn terminal(
               AND human.external_id=m.user_id AND human.external_id='user:' || $5::integer::text
          JOIN public.work t ON t.id=l.work_id
          JOIN public.work_attempts a ON a.work_id=t.id AND a.attempt_number=t.attempt_count
-         WHERE l.id=$1 AND l.action_key ~ ('^' || $2::text || '[0-9a-f]{32}$')
+         WHERE l.id=$1
            AND r.id=$3 AND r.room_id=$4 AND r.requester_user_id=$5
            AND r.status='SUCCEEDED' AND r.finished_at IS NOT NULL AND r.voice_session_id IS NULL
            AND r.delivery_state='DELIVERED' AND r.lease_token IS NULL AND r.lease_expires_at IS NULL
            AND r.control_action IS NULL AND r.effect_started
-           AND r.execution_result#>'{metadata,deterministic_control}'='true'::jsonb
+           AND ((l.action_key ~ ('^' || $2::text || '[0-9a-f]{32}$')
+                  AND r.execution_result#>'{metadata,deterministic_control}'='true'::jsonb)
+             OR (l.action_key ~ '^(submit|replace):[0-9a-f]{32}$'
+                 AND t.data->>'conversation_action_key'=l.action_key
+                 AND t.data#>>'{native_chat_submission,source_digest}'=encode(sha256(convert_to(m.text,'UTF8')),'hex')
+                 AND EXISTS(SELECT FROM public.conversation_round_attempts proof
+                    WHERE proof.round_id=r.id AND proof.attempt_number=r.attempt_count AND proof.status='SUCCESS'
+                    AND proof.inference_admission->'native_submissions'->(t.id::text)=t.data#>'{native_chat_submission,operation}')))
            AND NOT EXISTS (SELECT FROM public.conversation_round_messages other
                            WHERE other.round_id=r.id AND other.role='input' AND other.message_id<>m.id)
            AND EXISTS (
@@ -365,8 +382,12 @@ async fn terminal(
            AND a.worker_id=t.lease_owner AND a.finished_at IS NOT NULL
            AND a.retryable IS FALSE AND a.data->'native_chat_work_link'=to_jsonb(l.id)
            AND ((a.phase='DISPATCH' AND a.data->'native_exec_forced'='true'::jsonb)
-                OR (NOT (a.data ? 'native_exec_forced') AND t.forced_route IS NULL
-                    AND t.forced_effort IS NULL
+                OR (a.phase='PLAN' AND t.forced_route='PLAN'
+                    AND (t.forced_effort IS NULL OR t.forced_effort='high')
+                    AND t.data->>'conversation_action_key'=l.action_key)
+                OR (NOT (a.data ? 'native_exec_forced')
+                    AND ((t.forced_route IS NULL AND (t.forced_effort IS NULL OR t.forced_effort='high'))
+                         OR (t.forced_route='EXEC' AND t.forced_effort IS NULL AND a.phase<>'PLAN'))
                     AND t.data->>'conversation_action_key'=l.action_key
                     AND (a.phase='PLAN' OR
                          (t.plan IS NULL AND (a.phase='DISPATCH' OR (a.phase='CREATE' AND t.status='ERROR'))))))
@@ -384,7 +405,8 @@ async fn terminal(
                 OR (t.status='ERROR' AND a.phase='CREATE' AND a.status='SUCCESS'
                     AND t.data->'native_dispatch_handoff_failure'=to_jsonb(a.id))
                 OR (t.status='ERROR' AND a.phase='PLAN' AND a.status='SUCCESS'
-                    AND t.plan->'failure_work_id' IS NOT NULL))
+                    AND (t.plan->'failure_work_id' IS NOT NULL
+                         OR t.data->'native_planner_resume_failure'=to_jsonb(a.id))))
            AND l.notification_lease_token IS NULL AND l.notification_lease_expires_at IS NULL
          FOR UPDATE OF l FOR SHARE OF r,input,m,human,t,a",
     )
@@ -398,7 +420,11 @@ async fn terminal(
     .await
     .map_err(storage)?;
     if let Some(terminal) = &result {
-        if terminal.bare && !has_bare_dispatch_proof(db, terminal).await? {
+        if terminal.external {
+            if !has_external_dispatch_proof(db, terminal).await? {
+                return Ok(None);
+            }
+        } else if terminal.bare && !has_bare_dispatch_proof(db, terminal).await? {
             return Ok(None);
         }
         if terminal.phase == "PLAN" && !has_plan_terminal_proof(db, terminal).await? {
@@ -408,17 +434,65 @@ async fn terminal(
     Ok(result)
 }
 
+/// An external executor uses the deterministic decision in CREATE. Bind the
+/// terminal result to the same assignment sealed before objective preparation.
+async fn has_external_dispatch_proof(
+    db: &mut Tx<'_>,
+    terminal: &Terminal,
+) -> Result<bool, InferenceError> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS (
+            SELECT FROM public.work w
+            JOIN public.work_attempts a ON a.work_id=w.id AND a.id=$2
+            JOIN public.work_attempts d ON d.work_id=w.id AND d.attempt_number=1
+            JOIN public.conversation_work_links l ON l.work_id=w.id
+                AND a.data->'native_chat_work_link'=to_jsonb(l.id)
+            JOIN public.conversation_round_attempts prepared ON prepared.round_id=l.round_id
+                AND prepared.status='SUCCESS' AND prepared.worker_id=$3
+            JOIN public.llm_inferences i ON i.id=prepared.id AND i.status='completed'
+            WHERE w.id=$1 AND w.attempt_count=2 AND a.attempt_number=2 AND a.phase='DISPATCH'
+                AND d.phase='CREATE' AND d.worker_id=a.worker_id AND d.status='SUCCESS'
+                AND d.finished_at IS NOT NULL AND d.retryable IS FALSE
+                AND d.data->'native_chat_work_link'=a.data->'native_chat_work_link'
+                AND d.data->'native_chat_work_role_id'=a.data->'native_chat_work_role_id'
+                AND d.data->>'driver_code'='openai_messages' AND d.data->'executor_attempt'=to_jsonb(a.id)
+                AND w.dispatch_result @> '{"success":true,"driver_code":"openai_messages",
+                    "decision":{"route":"EXEC","effort":"standard"},"decision_inference":null}'
+                AND w.plan IS NULL AND (w.status='ERROR' OR a.data->'external_sent'='true')
+                AND a.data#>>'{agent_run,driver_code}'='openai_messages'
+                AND a.data#>'{native_external,context,chat_link}'=to_jsonb(l.id)
+                AND a.data#>'{native_external,context,role}'=a.data->'native_chat_work_role_id'
+                AND a.data#>'{native_external,context,requester}'=to_jsonb(w.requester_user_id)
+                AND a.data#>'{native_external,context,agent}'=to_jsonb(w.agent_id)
+                AND i.request->>'purpose'='conversation.work_objective'
+                AND i.authority#>'{origin_claim,input_id}'=to_jsonb(w.messenger_message_id)
+                AND i.authority#>'{origin_claim,role_id}'=a.data->'native_chat_work_role_id'
+                AND i.authority#>'{origin_claim,external_target}'=a.data#>'{native_external,target}'
+        )"#,
+    )
+    .bind(terminal.work_id)
+    .bind(terminal.attempt_id)
+    .bind(super::work_command::worker::WORKER)
+    .fetch_one(&mut **db)
+    .await
+    .map_err(storage)
+}
+
 /// Match the dispatch journal receipt and the execution it authorized.
 /// The caller already holds both the latest Work attempt and its link.
 async fn has_bare_dispatch_proof(
     db: &mut Tx<'_>,
     terminal: &Terminal,
 ) -> Result<bool, InferenceError> {
+    let contributed=terminal.phase=="DISPATCH" && terminal.attempt_count==3 &&
+        crate::app::work::native_text::delegation::synthesis(db,terminal.work_id,terminal.attempt_id,true)
+        .await.map_err(storage)?;
     sqlx::query_scalar(
         r#"SELECT EXISTS (
            SELECT FROM public.work t
            JOIN public.work_attempts a ON a.work_id=t.id AND a.id=$2
-           JOIN public.work_attempts dispatch ON dispatch.work_id=t.id AND dispatch.attempt_number=1
+           JOIN public.work_attempts dispatch ON dispatch.work_id=t.id
+              AND to_jsonb(dispatch.attempt_number)=COALESCE(t.data->'native_dispatch_number','1'::jsonb)
            CROSS JOIN LATERAL (
                SELECT dispatch.data#>'{native_text,inference_id}' AS inference_id,
                       dispatch.data#>'{agent_run,request_run_id}' AS run_id,
@@ -457,10 +531,11 @@ async fn has_bare_dispatch_proof(
                            "disposition":"completed","metadata":{"stage":"dispatch"}}'::jsonb
                        AND t.execution_result#>'{metadata,dispatch_inference_id}'=frozen.inference_id)))
                  OR
-                 (a.phase='DISPATCH' AND a.attempt_number=2 AND dispatch.status='SUCCESS'
+                 (a.phase='DISPATCH' AND a.attempt_number=dispatch.attempt_number+CASE WHEN $3 THEN 2 ELSE 1 END AND dispatch.status='SUCCESS'
                   AND receipts.dispatch->'run_id'=frozen.run_id AND receipts.dispatch->>'status'='completed'
                   AND t.dispatch_result @> '{"success":true,"driver_code":"internal",
-                      "decision":{"route":"EXEC","organization":"direct","clarification_questions":[]}}'::jsonb
+                      "decision":{"route":"EXEC","clarification_questions":[]}}'::jsonb
+                  AND t.dispatch_result#>>'{decision,organization}' IN ('direct','tracked')
                   AND t.dispatch_result#>'{decision_inference,inference_id}'=frozen.inference_id
                   AND t.dispatch_result#>'{decision_inference,run_id}'=frozen.run_id
                   AND t.dispatch_result#>'{decision,effort}'=to_jsonb(t.effort)
@@ -477,7 +552,7 @@ async fn has_bare_dispatch_proof(
                   AND a.data#>'{native_text,claim,work_id}'=to_jsonb(t.id)
                   AND a.data#>'{native_text,claim,attempt_id}'=to_jsonb(a.id)
                   AND a.data#>'{native_text,claim,agent_id}'=to_jsonb(t.agent_id)
-                  AND ((t.effort='standard' AND a.data#>>'{agent_run,executor_profile_effort}'='standard'
+                  AND ($3 OR (t.effort='standard' AND a.data#>>'{agent_run,executor_profile_effort}'='standard'
                         AND a.data#>'{native_text,claim}'=frozen.executor->'executor_claim'
                         AND a.data#>'{native_text,inference_id}'=frozen.executor->'executor_id')
                        OR (t.effort='high' AND a.data#>>'{agent_run,executor_profile_effort}' IN ('high','standard')))
@@ -487,10 +562,11 @@ async fn has_bare_dispatch_proof(
                                 OR (a.status='ERROR'
                                     AND receipts.execution->>'status' IN ('failed','interrupted','stopped'))))))
                  OR
-                 (a.phase='PLAN' AND a.attempt_number IN (2,3) AND dispatch.status='SUCCESS'
+                 (a.phase='PLAN' AND a.attempt_number-dispatch.attempt_number-CASE WHEN t.data ? 'native_planner_resume' THEN 1 ELSE 0 END IN (1,2) AND dispatch.status='SUCCESS'
                   AND receipts.dispatch->'run_id'=frozen.run_id AND receipts.dispatch->>'status'='completed'
                   AND t.dispatch_result @> '{"success":true,"driver_code":"internal",
-                      "decision":{"route":"PLAN","effort":"high","organization":"direct","clarification_questions":[]}}'::jsonb
+                      "decision":{"route":"PLAN","effort":"high","clarification_questions":[]}}'::jsonb
+                  AND t.dispatch_result#>>'{decision,organization}' IN ('direct','tracked')
                   AND t.dispatch_result#>'{decision_inference,inference_id}'=frozen.inference_id
                   AND t.dispatch_result#>'{decision_inference,run_id}'=frozen.run_id)
              )
@@ -499,6 +575,7 @@ async fn has_bare_dispatch_proof(
     )
     .bind(terminal.work_id)
     .bind(terminal.attempt_id)
+    .bind(contributed)
     .fetch_one(&mut **db)
     .await
     .map_err(storage)
@@ -514,19 +591,46 @@ async fn has_plan_terminal_proof(
         r#"SELECT EXISTS (
            SELECT FROM public.work t
            JOIN public.work_attempts a ON a.work_id=t.id AND a.id=$2
-           JOIN public.work_attempts planner ON planner.work_id=t.id AND planner.attempt_number=2
+           JOIN public.work_attempts planner ON planner.work_id=t.id
+              AND to_jsonb(planner.attempt_number-CASE WHEN t.data ? 'native_planner_resume' THEN 2 ELSE 1 END)=COALESCE(t.data->'native_dispatch_number','1'::jsonb)
+           LEFT JOIN public.work_attempts recovery ON recovery.work_id=t.id
+              AND recovery.attempt_number=planner.attempt_number+1
+              AND recovery.worker_id=planner.worker_id AND recovery.phase='PLAN'
+              AND recovery.status IN ('SUCCESS','ERROR') AND recovery.finished_at IS NOT NULL
+              AND recovery.retryable IS FALSE AND recovery.data#>>'{agent_run,work_step}'='planning_recovery'
+              AND recovery.data->'native_chat_work_link'=planner.data->'native_chat_work_link'
+              AND recovery.data->'native_chat_work_role_id'=planner.data->'native_chat_work_role_id'
+              AND recovery.data#>'{agent_run,execution_scope}'=t.data->'execution_scope'
+              AND planner.data->'native_plan_recovery'=t.data->'blocked_recovery'
+              AND planner.data#>'{native_plan_recovery,attempt_id}'=to_jsonb(recovery.id)
+              AND planner.data#>'{native_plan_recovery,inference_id}'=recovery.data#>'{agent_run,recovery_inference_id}'
+              AND recovery.data#>'{native_plan_recovery,publication}'=to_jsonb(planner.id)
            CROSS JOIN LATERAL (
                SELECT planner.data->'agent_run' AS planning,
+                      COALESCE(recovery.id,planner.id) AS last_planner,
+                      COALESCE(recovery.attempt_number,planner.attempt_number) AS planning_number,
                       a.data->'agent_run' AS active,
                       planner.data->'native_plan_publication' AS publication,
                       planner.data->'native_plan_synthesis' AS stage,
-                      a.data->'native_plan_synthesis_result' AS completion
+                      CASE WHEN a.id=recovery.id THEN planner.data->'native_plan_synthesis_result'
+                           ELSE a.data->'native_plan_synthesis_result' END AS completion
            ) proof
            CROSS JOIN LATERAL (
                SELECT planner.data->'agent_inference_receipts'->(proof.planning->>'planning_inference_id') AS planning,
                       a.data->'agent_inference_receipts'->(proof.active->>'synthesis_inference_id') AS synthesis
            ) receipts
            WHERE t.id=$1 AND t.effort='high'
+             AND (t.forced_route IS NULL OR (t.forced_route='PLAN'
+                AND t.dispatch_result @> '{"success":true,"cost":0,"decision_inference":null,
+                    "decision":{"route":"PLAN","effort":"high","organization":"direct"}}'::jsonb
+                AND planner.data->'native_plan_forced'='true'::jsonb
+                AND EXISTS (SELECT FROM public.work_attempts dispatch
+                    WHERE dispatch.work_id=t.id AND dispatch.attempt_number=1 AND dispatch.worker_id=a.worker_id
+                      AND dispatch.phase='CREATE' AND dispatch.status='SUCCESS' AND dispatch.cost=0
+                      AND dispatch.finished_at IS NOT NULL AND NOT dispatch.retryable
+                      AND dispatch.data->'native_plan_forced'='true'::jsonb
+                      AND dispatch.data->'native_chat_work_link'=a.data->'native_chat_work_link'
+                      AND dispatch.data->'native_chat_work_role_id'=a.data->'native_chat_work_role_id')))
              AND t.data#>'{execution_scope,grants}'='[]'::jsonb
              AND planner.worker_id=a.worker_id AND planner.phase='PLAN'
              AND planner.finished_at IS NOT NULL AND planner.retryable IS FALSE
@@ -539,8 +643,9 @@ async fn has_plan_terminal_proof(
              AND proof.planning->'execution_scope'=t.data->'execution_scope'
              AND jsonb_typeof(proof.planning->'planning_inference_id')='string'
              AND jsonb_typeof(proof.planning->'request_run_id')='string'
-             AND (a.id=planner.id OR (
-                   a.attempt_number=3 AND proof.active->>'work_step'='synthesis'
+             AND (NOT (planner.data ? 'native_plan_recovery') OR recovery.id IS NOT NULL)
+             AND (a.id=proof.last_planner OR (
+                   a.attempt_number=proof.planning_number+1 AND proof.active->>'work_step'='synthesis'
                    AND proof.active->>'driver_code'='internal'
                    AND proof.active->'execution_scope'=t.data->'execution_scope'
                    AND proof.stage=a.data->'native_plan_synthesis'
@@ -558,6 +663,17 @@ async fn has_plan_terminal_proof(
                      AND (
                          (t.status='ERROR' AND a.id=planner.id AND a.status='ERROR' AND t.plan IS NULL
                           AND receipts.planning->>'status' IN ('completed','failed','interrupted','stopped'))
+                         OR (t.status='ERROR' AND a.id=planner.id AND a.status='SUCCESS' AND t.plan IS NULL
+                             AND receipts.planning->>'status'='completed'
+                             AND t.data->'native_planner_resume_failure'=to_jsonb(a.id)
+                             AND t.execution_result#>>'{metadata,stage}'='planner_resume'
+                             AND t.execution_result#>'{metadata,interaction_id}'=a.data->'native_planner_question'
+                             AND EXISTS (SELECT FROM public.messenger_interactions i
+                                 WHERE to_jsonb(i.id)=a.data->'native_planner_question'
+                                   AND i.kind='planner_clarification' AND i.status='EXPIRED'
+                                   AND i.resolved_at IS NOT NULL AND i.expires_at<=clock_timestamp()
+                                   AND i.metadata->'native_dispatch_attempt'=to_jsonb(a.id)
+                                   AND i.metadata->'work_id'=to_jsonb(t.id)))
                          OR (
                              planner.status='SUCCESS' AND receipts.planning->>'status'='completed'
                              AND proof.publication->>'schema_version'='galaris.native-task-plan-publication/v1'
@@ -569,7 +685,7 @@ async fn has_plan_terminal_proof(
                              AND proof.publication->'children'<>'[]'::jsonb
                              AND t.execution_result#>'{metadata,child_work_ids}'=proof.publication->'children'
                              AND (
-                                 (t.status='ERROR' AND a.id=planner.id
+                                 (t.status='ERROR' AND a.id=proof.last_planner
                                   AND t.plan->'accounted_child_cost'=t.execution_result->'cost'
                                   AND EXISTS (
                                       SELECT FROM jsonb_array_elements(CASE
@@ -577,7 +693,9 @@ async fn has_plan_terminal_proof(
                                           THEN proof.publication->'children' ELSE '[]'::jsonb END)
                                           WITH ORDINALITY AS child(id,position)
                                       WHERE child.id=t.plan->'failure_work_id'
-                                        AND to_jsonb(child.position-1)=t.plan->'cursor'))
+                                        AND (to_jsonb(child.position-1)=t.plan->'cursor'
+                                             OR (planner.data#>'{native_plan_progress,closing,0,work_id}'=child.id
+                                                AND t.plan#>ARRAY['steps',t.plan->>'cursor','run_after_failure']='true'::jsonb))))
                                  OR (
                                      t.status='SUCCESS' AND a.status='SUCCESS'
                                      AND proof.stage->'publication'=proof.publication->'evidence'
@@ -585,7 +703,7 @@ async fn has_plan_terminal_proof(
                                      AND proof.stage->'execution_scope'=t.data->'execution_scope'
                                      AND jsonb_typeof(t.plan->'accounted_child_cost')='number'
                                      AND (
-                                         (a.id=planner.id
+                                         (a.id=proof.last_planner
                                           AND proof.stage->'parent_revision'=to_jsonb(t.revision-1)
                                           AND proof.completion->>'kind'='preflight_fallback'
                                           AND proof.completion->'reservation'=proof.stage->'run_id'
@@ -593,7 +711,7 @@ async fn has_plan_terminal_proof(
                                           AND t.execution_result->'cost'=t.plan->'accounted_child_cost'
                                           AND t.execution_result->'result'=proof.stage->'aggregate')
                                          OR
-                                         (a.attempt_number=3
+                                         (a.attempt_number=proof.planning_number+1
                                           AND proof.stage->'parent_revision'=to_jsonb(t.revision-2)
                                           AND proof.completion->'inference_id'=proof.stage->'inference_id'
                                           AND proof.completion->'run_id'=proof.stage->'run_id'

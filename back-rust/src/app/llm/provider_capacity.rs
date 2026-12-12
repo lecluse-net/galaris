@@ -1,0 +1,38 @@
+//! All personal ChatGPT connections compete for one pool of physical calls.
+//! Lock and notification identities are shared with the legacy workers.
+use sqlx::PgConnection;
+
+pub(super) async fn lock(db: &mut PgConnection) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(5497933, 1)")
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub(super) async fn limit(db: &mut PgConnection) -> Result<i32, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT coalesce(
+            (SELECT max_concurrent_calls FROM llm_chatgpt_settings WHERE id = 1),
+            (SELECT max_concurrent_calls FROM llm_providers
+              WHERE catalog_code = 'openai-codex' AND deleted_at IS NULL
+                AND max_concurrent_calls IS NOT NULL ORDER BY id LIMIT 1), 10)",
+    )
+    .fetch_one(db)
+    .await
+}
+
+pub(super) async fn configure(db: &mut PgConnection, limit: i32) -> Result<(), sqlx::Error> {
+    lock(db).await?;
+    sqlx::query(
+        "INSERT INTO llm_chatgpt_settings (id, max_concurrent_calls)
+         VALUES (1,$1) ON CONFLICT (id) DO UPDATE
+         SET max_concurrent_calls = excluded.max_concurrent_calls",
+    )
+    .bind(limit)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query("SELECT pg_notify('llm_provider_capacity', '0')")
+        .execute(db)
+        .await?;
+    Ok(())
+}

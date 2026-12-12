@@ -1,6 +1,8 @@
 use crate::modules::Module;
 
 mod bound;
+#[cfg(test)]
+pub(crate) use bound::fixture;
 mod deployment;
 mod files;
 mod keys;
@@ -10,16 +12,19 @@ mod models;
 mod native;
 mod privileges;
 mod provision;
+pub(crate) use provision::initialize_console;
 mod router;
 mod sftp;
 mod transport;
 
 pub(crate) use bound::{
-    BoundConsole, CheckoutObservation, ConsoleError, RecoveredRun, RepositoryListing,
+    Probe,
+    BoundConsole, CheckoutObservation, ConsoleError, EditorEndpoint, EditorStream,
+    RecoveredRun, RepositoryListing,
     RepositoryTarget, TerminalState,
 };
 pub(crate) use files::{ConsoleFiles, FileEntry, FileError};
-pub(crate) use router::routes;
+pub(crate) use router::{routes, test_saved_connection};
 pub(crate) use sftp::ReadError as ConsoleReadError;
 
 pub(crate) const MODULE: Module = Module {

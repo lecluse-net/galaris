@@ -1,3 +1,4 @@
+mod deletion;
 use std::sync::Arc;
 
 use chrono::{TimeDelta, Utc};
@@ -110,21 +111,48 @@ async fn postgres_services_and_connections_http_preserves_settings_and_authority
     .await
     .unwrap();
     let work_scope = || {
-        call(Method::PUT, format!("/api/connections/{work}/management-scope"), &owner_token)
-            .json(&json!({"value":"team"}))
+        call(
+            Method::PUT,
+            format!("/api/connections/{work}/management-scope"),
+            &owner_token,
+        )
+        .json(&json!({"value":"team"}))
     };
     let work_delegation = |value: Option<&str>| {
-        call(Method::PUT, format!("/api/connections/{work}/work-delegation-scope"), &owner_token)
-            .json(&json!({"value":value}))
+        call(
+            Method::PUT,
+            format!("/api/connections/{work}/work-delegation-scope"),
+            &owner_token,
+        )
+        .json(&json!({"value":value}))
     };
-    assert_eq!(work_scope().send().await.unwrap().status(), StatusCode::FORBIDDEN);
-    assert_eq!(work_delegation(Some("all")).send().await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        work_scope().send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        work_delegation(Some("all")).send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
     sqlx::query("INSERT INTO public.role_privileges (role_id,privilege_id)
                  SELECT $1,id FROM public.privileges WHERE code IN ('AGENT_MANAGE_ALL','PERMISSION_DECIDE','PERMISSION_REVOKE')")
         .bind(role).execute(&pool).await.unwrap();
-    assert_eq!(work_scope().send().await.unwrap().status(), StatusCode::NO_CONTENT);
-    assert_eq!(work_delegation(Some("personal")).send().await.unwrap().status(), StatusCode::NO_CONTENT);
-    assert_eq!(work_delegation(Some("none")).send().await.unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        work_scope().send().await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        work_delegation(Some("personal"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        work_delegation(Some("none")).send().await.unwrap().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
     let contact: i32 = sqlx::query_scalar(
         "INSERT INTO public.connections (service_id,agent_id,singleton_key,active)
          SELECT id,$1,0,true FROM public.services WHERE code='contact' RETURNING id",
@@ -133,42 +161,166 @@ async fn postgres_services_and_connections_http_preserves_settings_and_authority
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(call(Method::PUT, format!("/api/connections/{contact}/work-delegation-scope"), &owner_token)
-        .json(&json!({"value":"all"})).send().await.unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let choices: Value = call(Method::GET, "/api/connections/service-options".into(), &owner_token)
-        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
-    let work_schema = &choices.as_array().unwrap().iter()
-        .find(|service| service["code"] == "work").expect("Work Service")["connection_schema"]["params"];
-    assert_eq!(work_schema["services.management_scope"]["default"], "personal");
-    assert_eq!(work_schema["services.work_delegation_scope"]["default"], "team");
-    let params: Value = call(Method::GET, format!("/api/connections/{work}/params"), &owner_token)
-        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(
+        call(
+            Method::PUT,
+            format!("/api/connections/{contact}/work-delegation-scope"),
+            &owner_token
+        )
+        .json(&json!({"value":"all"}))
+        .send()
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let choices: Value = call(
+        Method::GET,
+        "/api/connections/service-options".into(),
+        &owner_token,
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    let work_schema = &choices
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|service| service["code"] == "work")
+        .expect("Work Service")["connection_schema"]["params"];
+    assert_eq!(
+        work_schema["services.management_scope"]["default"],
+        "personal"
+    );
+    assert_eq!(
+        work_schema["services.work_delegation_scope"]["default"],
+        "team"
+    );
+    let params: Value = call(
+        Method::GET,
+        format!("/api/connections/{work}/params"),
+        &owner_token,
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
     assert_eq!(params["params"]["services.management_scope"], "team");
-    assert_eq!(params["params"]["services.work_delegation_scope"], "personal");
-    assert_eq!(work_delegation(Some("all")).send().await.unwrap().status(), StatusCode::NO_CONTENT);
-    assert_eq!(work_delegation(None).send().await.unwrap().status(), StatusCode::NO_CONTENT);
-    let reset: Value = call(Method::GET, format!("/api/connections/{work}/params"), &owner_token)
-        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(
+        params["params"]["services.work_delegation_scope"],
+        "personal"
+    );
+    assert_eq!(
+        work_delegation(Some("all")).send().await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        work_delegation(None).send().await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    let reset: Value = call(
+        Method::GET,
+        format!("/api/connections/{work}/params"),
+        &owner_token,
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
     assert_eq!(reset["params"]["services.management_scope"], "team");
-    assert_eq!(reset["params"]["services.work_delegation_scope"], Value::Null);
-    let functions: Value = call(Method::GET, format!("/api/connections/{work}/functions"), &owner_token)
-        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
-    let work_run = functions["functions"].as_array().unwrap().iter()
-        .find(|function| function["name"] == "work_run").expect("Work policy in the native API");
+    assert_eq!(
+        reset["params"]["services.work_delegation_scope"],
+        Value::Null
+    );
+    let functions: Value = call(
+        Method::GET,
+        format!("/api/connections/{work}/functions"),
+        &owner_token,
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    let work_run = functions["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|function| function["name"] == "work_run")
+        .expect("Work policy in the native API");
     assert_eq!(work_run["default_state"], "enabled");
     assert_eq!(work_run["effective_state"], "enabled");
     assert_eq!(work_run["state_source"], "native_default");
-    let override_policy: Value = call(Method::PUT, format!("/api/connections/{work}/capabilities"), &owner_token)
-        .json(&json!({"function_name":"work_run","capability_kind":"tool","state":"ask"}))
-        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let override_policy: Value = call(
+        Method::PUT,
+        format!("/api/connections/{work}/capabilities"),
+        &owner_token,
+    )
+    .json(&json!({"function_name":"work_run","capability_kind":"tool","state":"ask"}))
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
     assert_eq!(override_policy["default_state"], "enabled");
     assert_eq!(override_policy["effective_state"], "ask");
+    let permissions = format!("/api/services/agents/{agent}/permissions?connection_id={work}");
+    let dashboard: Value = call(Method::GET, permissions.clone(), &owner_token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(dashboard["connections"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        dashboard["connections"][0]["management_scope"]["value"],
+        "team"
+    );
+    let decision = dashboard["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "work_run")
+        .unwrap();
+    assert_eq!(decision["effective_state"], "ask");
+    assert_eq!(decision["policy_source"], "connection");
     sqlx::query("DELETE FROM public.role_privileges r USING public.privileges p
                  WHERE r.role_id=$1 AND r.privilege_id=p.id AND p.code IN ('AGENT_MANAGE_ALL','PERMISSION_DECIDE','PERMISSION_REVOKE')")
         .bind(role).execute(&pool).await.unwrap();
+    assert_eq!(
+        call(Method::GET, permissions, &owner_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
     let response = call(Method::POST, "/api/services".into(), &owner_token)
         .json(&json!({
             "code":code, "label":"Synthetic calendar", "description":"",
+            "work_config":{"objective":"<p>Schedule an appointment.</p>"},
             "connection_schema":{"params":{"url":{"type":"password"},"label":{"type":"string"}}},
             "calendar_config":{"settings":{"source_kind":"ical"},"param_map":{"url":"url","label":"label"}}
         }))
@@ -176,13 +328,50 @@ async fn postgres_services_and_connections_http_preserves_settings_and_authority
     let status = response.status();
     let definition: Value = response.json().await.unwrap();
     assert_eq!(status, StatusCode::CREATED, "{definition}");
+    assert_eq!(
+        definition["work_config"]["objective"],
+        "<p>Schedule an appointment.</p>"
+    );
     let service = definition["id"].as_i64().unwrap();
+    let conversation = format!("/api/services/{service}/conversation-tools");
+    let change = json!({"source":"native","name":"calendar_events","enabled":true});
+    let saved = call(Method::PATCH, conversation.clone(), &owner_token)
+        .json(&change)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(saved.status(), StatusCode::OK);
+    let reopened: Value = call(Method::GET, conversation.clone(), &owner_token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        reopened["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "calendar_events" && tool["enabled"] == true)
+    );
+    let rejected = call(Method::PATCH, conversation, &owner_token)
+        .json(&json!({"source":"external","name":"calendar_events","enabled":true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let updated = call(
         Method::PUT,
         format!("/api/services/{service}"),
         &owner_token,
     )
-    .json(&json!({"description":"Updated synthetic calendar"}))
+    .json(&json!({
+        "description":"Updated synthetic calendar",
+        "work_config":{"objective":"<p>Confirm the appointment.</p>"}
+    }))
     .send()
     .await
     .unwrap();
@@ -190,6 +379,10 @@ async fn postgres_services_and_connections_http_preserves_settings_and_authority
     let updated: Value = updated.json().await.unwrap();
     assert_eq!(status, StatusCode::OK, "{updated}");
     assert_eq!(updated["description"], "Updated synthetic calendar");
+    assert_eq!(
+        updated["work_config"]["objective"],
+        "<p>Confirm the appointment.</p>"
+    );
     let response = call(
         Method::PUT,
         format!("/api/services/{service}/global-params"),
@@ -218,6 +411,239 @@ async fn postgres_services_and_connections_http_preserves_settings_and_authority
         .await
         .unwrap();
     assert!(!index.contains("secret-ics-path"));
+    // Import, overwrite and export the same binding without copying its credentials.
+    let bridge = format!("bridge-{}", Uuid::new_v4().simple());
+    let definition = json!({
+        "code":bridge, "label":"Synthetic gateway",
+        "connection_schema":{"params":{"access_token":{"type":"password"},"phone_number_id":{"type":"string"},
+            "obsolete":{"type":"password"}}},
+        "mcp_config":{"type":"http","url":"https://synthetic.invalid/mcp",
+            "auth":{"type":"bearer","param":"obsolete"}},
+        "messenger_config":{"service":"whatsapp","settings":{"verify_token":"synthetic-private-value",
+            "app_secret":"synthetic-signing-value"},"param_map":{"access_token":"access_token","phone_number_id":"phone_number_id"}},
+        "file_share_config":{"service":"nextcloud","base_url":"https://synthetic.invalid/files"}
+    });
+    let upload = |overwrite: bool, body: String| {
+        call(
+            Method::POST,
+            format!("/api/services/import?overwrite={overwrite}"),
+            &owner_token,
+        )
+        .header("content-type", "text/plain")
+        .body(body)
+    };
+    let created = upload(false, definition.to_string()).send().await.unwrap();
+    let status = created.status();
+    let created: Value = created.json().await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created["created"], true);
+    let id = created["id"].as_i64().unwrap() as i32;
+    assert_eq!(
+        created["messenger_config"]["settings"]["app_secret"],
+        "********"
+    );
+    assert_eq!(created["file_share_config"]["service"], "nextcloud");
+    let stored =
+        || {
+            sqlx::query_scalar::<_, String>(
+        "SELECT messenger_config #>> '{settings,app_secret}' FROM public.services WHERE id=$1")
+        .bind(id).fetch_one(&pool)
+        };
+    let secret = stored().await.unwrap();
+    assert_ne!(secret, "synthetic-signing-value");
+    let exported = call(
+        Method::GET,
+        format!("/api/services/{id}/export"),
+        &owner_token,
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .text()
+    .await
+    .unwrap();
+    assert!(!exported.contains("synthetic-private-value"));
+    assert!(!exported.contains(&secret));
+    assert!(!exported.contains("global_params"));
+    assert_eq!(
+        upload(false, exported.clone())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let overwritten = upload(true, exported).send().await.unwrap();
+    let status = overwritten.status();
+    let overwritten: Value = overwritten.json().await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{overwritten}");
+    assert_eq!(overwritten["created"], false);
+    assert_eq!(stored().await.unwrap(), secret);
+    let connection: i32 = sqlx::query_scalar(
+        "INSERT INTO public.connections(service_id,agent_id,singleton_key,active)
+        VALUES($1,$2,0,true) RETURNING id",
+    )
+    .bind(id)
+    .bind(agent)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO public.connection_params(connection_id,param_name,param_value)
+        VALUES($1,'obsolete','synthetic-retired')",
+    )
+    .bind(connection)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let entry = Uuid::new_v4();
+    let root = Uuid::new_v4();
+    let uri = format!("{bridge}://");
+    sqlx::query("INSERT INTO public.memory_items(id,owner_agent_id,resource_id,title,node_kind,
+        source_managed,managed_source_kind,managed_source_ref,content_hash,deletion_protected)
+        VALUES($1,$2,'synthetic-root','Old name','directory',true,'file_catalogue',$3,repeat('a',64),true)")
+        .bind(root).bind(agent).bind(entry.to_string()).execute(&pool).await.unwrap();
+    let url = Uuid::new_v4();
+    sqlx::query("INSERT INTO public.memory_urls(id,memory_node_id,url) VALUES($1,$2,$3)")
+        .bind(url)
+        .bind(root)
+        .bind(&uri)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO public.file_catalog_entries(id,agent_id,connection_id,binding_stamp,runtime,uri,
+        uri_key,generation,descriptor,notes,enrichment_text,present,operation_started_at,last_seen_at,memory_url_id)
+        VALUES($1,$2,$3,repeat('a',64),'synthetic',$4,repeat('b',64),1,'{}','','',true,now(),now(),$5)")
+        .bind(entry).bind(agent).bind(connection).bind(&uri).bind(url).execute(&pool).await.unwrap();
+    let change = |mode: &str| {
+        call(Method::PUT, format!("/api/services/{id}"), &owner_token).json(
+            &json!({"label":"Updated gateway","expected_mcp_auth_type":mode,"mcp_config":null}),
+        )
+    };
+    assert_eq!(
+        change("none").send().await.unwrap().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    change("bearer")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(!sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM public.connection_params WHERE connection_id=$1 AND param_name='obsolete')")
+        .bind(connection).fetch_one(&pool).await.unwrap());
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT title FROM public.memory_revisions WHERE item_id=$1 AND revision=2"
+        )
+        .bind(root)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        "Updated gateway"
+    );
+    let system: i32 = sqlx::query_scalar("SELECT id FROM public.services WHERE code='work'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        call(
+            Method::GET,
+            format!("/api/services/{system}/export"),
+            &owner_token
+        )
+        .send()
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    assert_eq!(
+        call(
+            Method::GET,
+            format!("/api/services/{system}/deletion-impact"),
+            &owner_token
+        )
+        .send()
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    let impact = || {
+        call(
+            Method::GET,
+            format!("/api/services/{id}/deletion-impact"),
+            &owner_token,
+        )
+        .send()
+    };
+    let remove = |version: &str| {
+        call(
+            Method::DELETE,
+            format!("/api/services/{id}?cascade=true&expected_version={version}"),
+            &owner_token,
+        )
+        .send()
+    };
+    assert_eq!(
+        call(Method::DELETE, format!("/api/services/{id}"), &owner_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let waits = deletion::Waits::seed(&pool, id, connection, owner, agent).await;
+    let first: Value = impact()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(first["service_id"], id);
+    waits.check_impact(&first);
+    sqlx::query("INSERT INTO public.connection_params(connection_id,param_name,param_value) VALUES($1,'reviewed','synthetic')")
+        .bind(connection).execute(&pool).await.unwrap();
+    assert_eq!(
+        remove(first["version"].as_str().unwrap())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let second: Value = impact()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        remove(second["version"].as_str().unwrap())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    waits.check_rollback_and_suspend(&pool).await;
+    assert_eq!(
+        remove(second["version"].as_str().unwrap())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert!(sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM public.memory_items WHERE id=$1) AND NOT EXISTS(SELECT FROM public.connections WHERE id=$2)")
+        .bind(root).bind(connection).fetch_one(&pool).await.unwrap());
+
+    waits.check_settled(&pool).await;
 
     let create = |agent_id, params: Value| {
         call(Method::POST, "/api/connections".into(), &owner_token)
@@ -892,7 +1318,7 @@ async fn postgres_services_and_connections_http_preserves_settings_and_authority
     );
     assert_eq!(
         callback(&owner_token).send().await.unwrap().status(),
-        StatusCode::UNPROCESSABLE_ENTITY
+        StatusCode::BAD_REQUEST
     );
     let pending = read_calendar(
         call(Method::GET, oauth_state.clone(), &owner_token)

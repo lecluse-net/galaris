@@ -6,7 +6,7 @@ pub(super) const LIST_CALL: &str = "toolu_synthetic_directory_prefix";
 #[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_agent_official_claude_deep_resumes_members_ask_after_enabled_list() {
     qualify_browser_decisions(
-        Scenario::ListThenMembers,
+        Scenario::ListThen(DirectoryRead::Members),
         &[
             BrowserDecision::Approve,
             BrowserDecision::Deny,
@@ -47,10 +47,14 @@ impl RosterLock {
         }
         let sender = self.sender.lock().unwrap().take().unwrap();
         let mut tx = self.pool.begin().await.unwrap();
-        sqlx::query("LOCK TABLE public.team_users IN ACCESS EXCLUSIVE MODE NOWAIT")
-            .execute(&mut *tx)
-            .await
-            .unwrap();
+        sqlx::query(if probe.read == DirectoryRead::Agents {
+            "LOCK TABLE public.agent_teams IN ACCESS EXCLUSIVE MODE NOWAIT"
+        } else {
+            "LOCK TABLE public.team_users IN ACCESS EXCLUSIVE MODE NOWAIT"
+        })
+        .execute(&mut *tx)
+        .await
+        .unwrap();
         assert!(sender.send(tx).is_ok());
     }
 }
@@ -159,10 +163,34 @@ pub(super) async fn assert_revoked(
     }).await.expect("revoking List after the human decision should close the parked submission");
     assert_eq!((state.as_str(), lease, reply), ("failed", None, None));
     assert_eq!(probe.traffic(), parked_traffic);
-    assert!(!directory_read_waiting(pool, "public.team_users").await);
+    assert!(
+        !directory_read_waiting(
+            pool,
+            if probe.read == DirectoryRead::Agents {
+                "public.agent_teams"
+            } else {
+                "public.team_users"
+            }
+        )
+        .await
+    );
     assert_eq!(tool_uses(pool, deep).await, 2);
     let decided = decision(pool, deep).await;
-    assert_eq!(decided.capability_name, DirectoryRead::Members.name());
+    assert_eq!(decided.capability_name, probe.read.name());
     assert!(!decided.claimed && decided.encrypted_receipt.is_none());
     assert_eq!(operations(pool, deep).await, (1, 1, 2, 1));
+}
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
+async fn postgres_agent_official_claude_deep_resumes_agents_ask_after_enabled_list() {
+    qualify_browser_decisions(
+        Scenario::ListThen(DirectoryRead::Agents),
+        &[
+            BrowserDecision::Approve,
+            BrowserDecision::Deny,
+            BrowserDecision::RevokeListAfterApproval,
+        ],
+    )
+    .await;
 }

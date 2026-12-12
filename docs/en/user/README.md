@@ -104,6 +104,7 @@ The sidebar shows only the screens authorized by your role:
 | Agents | learn the role, personality, and capabilities of each Agent |
 | Activity | separately track text conversations, calls, work items, Processes, and LLM calls in real time |
 | Goals | track long-running missions, their cycles, evidence, and results |
+| [Project management](project.md) | assign tasks and track branches, dates and time |
 | Topics | find global topics and related knowledge across multiple channels |
 | Memory | search, read and correct an Agent’s private memories and authorised document syntheses; forget only standalone memories |
 | [Files](files.md) | choose an Agent, browse their locations and open their files, with the full listing loading automatically before thumbnails |

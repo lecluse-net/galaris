@@ -38,7 +38,7 @@ const STEPS: [LeafSpec; 4] = [
     },
     LeafSpec {
         label: "Synthetic sequence verification",
-        objective: "Verify the synthetic sequence revision.",
+        objective: "Verify both supplied synthetic markers in the sequence revision.",
         result: "Synthetic verification evidence.",
         output_tokens: 9,
         cost: 0.025,
@@ -47,8 +47,10 @@ const STEPS: [LeafSpec; 4] = [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
+    Inspect,
     Dispatch,
     Planning,
+    Milestone,
     Leaf(usize),
     Synthesis,
 }
@@ -56,7 +58,25 @@ enum Stage {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Outcome {
     Success,
+    Grouped,
     FailSecond,
+    FailAfterUpdate,
+    Closing,
+    RetryClosing,
+}
+
+impl Outcome {
+    fn closing(self) -> bool {
+        matches!(self, Self::Closing | Self::RetryClosing)
+    }
+
+    fn tracked(self) -> Option<usize> {
+        match self {
+            Self::Grouped => Some(2),
+            Self::FailAfterUpdate | Self::Closing => Some(1),
+            _ => None,
+        }
+    }
 }
 
 struct Sequence {
@@ -65,6 +85,8 @@ struct Sequence {
     outcome: Outcome,
     first_started: Semaphore,
     release_first: Semaphore,
+    middle_started: Semaphore,
+    release_middle: Semaphore,
     observed: Mutex<Vec<Stage>>,
 }
 
@@ -76,6 +98,8 @@ struct Fixture {
     token: String,
     agent: i32,
     shutdown: CancellationToken,
+    work_shutdown: CancellationToken,
+    encryption: Arc<Encryption>,
     work_worker: JoinHandle<()>,
     inference_worker: JoinHandle<()>,
     server: JoinHandle<()>,
@@ -99,80 +123,174 @@ struct Leaf {
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_work_http_plan_sequence_runs_ordered_leaves() {
-    let fixture = Fixture::new(Outcome::Success).await;
+    for outcome in [Outcome::Success, Outcome::Grouped] {
+        successful_sequence(outcome).await;
+    }
+}
+
+async fn successful_sequence(outcome: Outcome) {
+    let mut fixture = Fixture::new(outcome).await;
     let root = fixture.start().await;
     let child_ids @ [first, second, third, fourth] = fixture.while_first_runs(root).await;
+    if outcome == Outcome::Grouped {
+        tokio::time::timeout(
+            Duration::from_secs(25),
+            fixture.sequence.middle_started.acquire(),
+        )
+        .await
+        .expect("second group reached")
+        .unwrap()
+        .forget();
+        fixture.work_shutdown.cancel();
+        (&mut fixture.work_worker).await.unwrap();
+        fixture.sequence.release_middle.add_permits(1);
+        fixture.work_shutdown = fixture.shutdown.child_token();
+        fixture.work_worker = tokio::spawn(native_text::serve(
+            fixture.sequence.pool.clone(),
+            Some(fixture.encryption.clone()),
+            fixture.work_shutdown.clone(),
+        ));
+    }
     let work = fixture.terminal(root).await;
     assert_eq!(work["status"], "SUCCESS", "{work}");
     assert_eq!(work["plan"]["cursor"], json!(STEPS.len()));
     assert_eq!(work["execution_result"]["result"], FINAL_RESULT);
+    let update_cost = if outcome == Outcome::Grouped {
+        0.026
+    } else {
+        0.0
+    };
     assert_cost(
         work["plan"]["accounted_child_cost"].as_f64().unwrap(),
-        0.076,
+        0.076 + update_cost,
     );
-    assert_cost(work["cost"].as_f64().unwrap(), 0.113);
-    assert_cost(work["execution_result"]["cost"].as_f64().unwrap(), 0.087);
+    assert_cost(work["cost"].as_f64().unwrap(), 0.113 + update_cost);
+    assert_cost(
+        work["execution_result"]["cost"].as_f64().unwrap(),
+        0.087 + update_cost,
+    );
     assert_eq!(
         work["execution_result"]["metadata"]["child_work_ids"],
         json!(child_ids)
     );
     let (low, standard, high) = fixture.models;
+    let mut expected = vec![
+        receipt(root, "agent.dispatch", low, "completed"),
+        receipt(root, "agent.planning", high, "completed"),
+        receipt(first, "agent.exec", standard, "completed"),
+        receipt(second, "agent.exec", standard, "completed"),
+        receipt(third, "agent.exec", standard, "completed"),
+        receipt(fourth, "agent.exec", standard, "completed"),
+        receipt(root, "agent.synthesis", high, "completed"),
+    ];
+    if outcome == Outcome::Grouped {
+        expected.insert(4, receipt(third, "agent.exec", standard, "completed"));
+        expected.insert(4, receipt(third, "agent.exec", standard, "completed"));
+    }
     assert_eq!(
         receipts(
             &fixture.sequence.pool,
             &[root, first, second, third, fourth]
         )
         .await,
-        [
-            receipt(root, "agent.dispatch", low, "completed"),
-            receipt(root, "agent.planning", high, "completed"),
-            receipt(first, "agent.exec", standard, "completed"),
-            receipt(second, "agent.exec", standard, "completed"),
-            receipt(third, "agent.exec", standard, "completed"),
-            receipt(fourth, "agent.exec", standard, "completed"),
-            receipt(root, "agent.synthesis", high, "completed"),
-        ]
+        expected
     );
     let leaves = leaves(&fixture.sequence.pool, root).await;
     assert_eq!(leaves.len(), STEPS.len());
     for (ordinal, (leaf, step)) in leaves.iter().zip(&STEPS).enumerate() {
         assert_eq!(leaf.result.as_ref().unwrap()["result"], step.result);
-        assert_eq!((leaf.attempts, leaf.calls), (1, 1));
-        assert_eq!(leaf.data["plan_path"], json!([ordinal]));
-        assert_cost(leaf.cost, step.cost);
+        if outcome == Outcome::Grouped && ordinal == 2 {
+            assert_eq!((leaf.attempts, leaf.calls), (1, 3));
+            assert_eq!(leaf.data["work_plan_revision"], 1);
+            let milestones = leaf.data["work_plan"]["milestones"].as_array().unwrap();
+            assert_eq!(milestones.len(), 1);
+            assert_eq!(milestones[0]["key"], "revision");
+            assert_eq!(milestones[0]["state"], "done");
+            assert_eq!(
+                leaf.result.as_ref().unwrap()["tools_used"],
+                json!(["work_get", "work_update"])
+            );
+        } else {
+            assert_eq!((leaf.attempts, leaf.calls), (1, 1));
+        }
+        if outcome == Outcome::Grouped {
+            assert_eq!(leaf.data["plan_path"], json!([ordinal / 2, ordinal % 2]));
+            if ordinal == 3 {
+                assert_eq!(leaf.data["plan_root_steps"][1]["steps"][1]["item_count"], 2);
+            }
+            assert_eq!(
+                leaf.data["plan_root_steps"][ordinal / 2]["steps"][ordinal % 2]["label"],
+                step.label
+            );
+        } else {
+            assert_eq!(leaf.data["plan_path"], json!([ordinal]));
+        }
+        assert_cost(
+            leaf.cost,
+            step.cost + if ordinal == 2 { update_cost } else { 0.0 },
+        );
     }
-    assert_eq!(
-        *fixture.sequence.observed.lock().unwrap(),
-        [
-            Stage::Dispatch,
-            Stage::Planning,
-            Stage::Leaf(0),
-            Stage::Leaf(1),
-            Stage::Leaf(2),
-            Stage::Leaf(3),
-            Stage::Synthesis
-        ]
-    );
+    let mut stages = vec![
+        Stage::Dispatch,
+        Stage::Planning,
+        Stage::Leaf(0),
+        Stage::Leaf(1),
+        Stage::Leaf(2),
+        Stage::Leaf(3),
+        Stage::Synthesis,
+    ];
+    if outcome == Outcome::Grouped {
+        stages.insert(4, Stage::Milestone);
+        stages.insert(4, Stage::Inspect);
+    }
+    assert_eq!(*fixture.sequence.observed.lock().unwrap(), stages);
     fixture.stop().await;
 }
 
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_work_http_plan_sequence_failed_leaf_closes_unused_suffix() {
-    let fixture = Fixture::new(Outcome::FailSecond).await;
+    for outcome in [
+        Outcome::FailSecond,
+        Outcome::FailAfterUpdate,
+        Outcome::Closing,
+    ] {
+        failed_sequence(outcome).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_work_http_plan_sequence_retries_failure_before_closing_report() {
+    failed_sequence(Outcome::RetryClosing).await;
+}
+
+async fn failed_sequence(outcome: Outcome) {
+    let fixture = Fixture::new(outcome).await;
+    let updated = outcome.tracked().is_some();
+    let closing = outcome.closing();
+    let closing_cost = if closing { STEPS[3].cost } else { 0.0 };
+    let update_cost = if updated { 0.013 } else { 0.0 };
     let root = fixture.start().await;
     let [first, second, third, fourth] = fixture.while_first_runs(root).await;
     let work = fixture.terminal(root).await;
     assert_eq!(work["status"], "ERROR", "{work}");
-    assert_eq!(work["plan"]["cursor"], 1);
+    assert_eq!(work["plan"]["cursor"], if closing { 3 } else { 1 });
     assert_eq!(work["plan"]["failure_work_id"], json!(second));
     assert_eq!(work["execution_result"]["success"], false);
     assert_cost(
         work["plan"]["accounted_child_cost"].as_f64().unwrap(),
-        0.013,
+        0.013 + update_cost + closing_cost,
     );
-    assert_cost(work["cost"].as_f64().unwrap(), 0.039);
-    assert_cost(work["execution_result"]["cost"].as_f64().unwrap(), 0.013);
+    let planning_cost = if closing { 0.013 } else { 0.026 };
+    assert_cost(
+        work["cost"].as_f64().unwrap(),
+        planning_cost + 0.013 + update_cost + closing_cost,
+    );
+    assert_cost(
+        work["execution_result"]["cost"].as_f64().unwrap(),
+        0.013 + update_cost + closing_cost,
+    );
     let leaves = leaves(&fixture.sequence.pool, root).await;
     let [completed, failed, suffix @ ..] = leaves.as_slice() else {
         panic!("the failed plan is missing its executed prefix")
@@ -185,13 +303,37 @@ async fn postgres_work_http_plan_sequence_failed_leaf_closes_unused_suffix() {
     assert_cost(completed.cost, STEPS[0].cost);
     assert_eq!(failed.status, "ERROR");
     assert_eq!(failed.result.as_ref().unwrap()["success"], false);
-    assert_eq!((failed.attempts, failed.calls), (1, 1));
-    assert_eq!(failed.cost, 0.0);
+    assert_eq!(
+        (failed.attempts, failed.calls),
+        (1, if updated { 2 } else { 1 })
+    );
+    assert_cost(failed.cost, update_cost);
+    if updated {
+        assert_eq!(failed.data["work_plan_revision"], 1);
+        assert_eq!(
+            failed.result.as_ref().unwrap()["failure"]["effects"],
+            "possible"
+        );
+    }
     assert_eq!(
         suffix.iter().map(|leaf| leaf.id).collect::<Vec<_>>(),
         [third, fourth]
     );
-    for skipped in suffix {
+    let unstarted = if closing {
+        let last = &suffix[1];
+        assert_eq!(last.status, "SUCCESS");
+        assert_eq!((last.attempts, last.calls), (1, 1));
+        assert!(
+            work["execution_result"]["result"]
+                .as_str()
+                .unwrap()
+                .contains(STEPS[3].result)
+        );
+        &suffix[..1]
+    } else {
+        suffix
+    };
+    for skipped in unstarted {
         assert_eq!(skipped.status, "ERROR");
         assert!(!skipped.paused);
         assert!(skipped.lease_token.is_none());
@@ -208,34 +350,96 @@ async fn postgres_work_http_plan_sequence_failed_leaf_closes_unused_suffix() {
         "SELECT count(*) FROM public.llm_inferences
          WHERE authority->>'source_kind'='work' AND authority->>'source_id'=ANY($1)",
     )
-    .bind([third.to_string(), fourth.to_string()].as_slice())
+    .bind(
+        unstarted
+            .iter()
+            .map(|l| l.id.to_string())
+            .collect::<Vec<_>>(),
+    )
     .fetch_one(&fixture.sequence.pool)
     .await
     .unwrap();
     assert_eq!(unused, 0);
     let (low, standard, high) = fixture.models;
+    let mut expected = vec![
+        receipt(root, "agent.dispatch", low, "completed"),
+        receipt(root, "agent.planning", high, "completed"),
+        receipt(first, "agent.exec", standard, "completed"),
+        receipt(second, "agent.exec", standard, "failed"),
+    ];
+    let mut stages = vec![
+        Stage::Dispatch,
+        Stage::Planning,
+        Stage::Leaf(0),
+        Stage::Leaf(1),
+    ];
+    if updated {
+        let mut first_turn = receipt(second, "agent.exec", standard, "completed");
+        first_turn.4 = Some("failed".into());
+        expected.insert(3, first_turn);
+        stages.insert(3, Stage::Milestone);
+    }
+    if closing {
+        assert_eq!(work["forced_route"], "PLAN");
+        assert!(work["dispatch_result"]["decision_inference"].is_null());
+        expected.remove(0);
+        stages.remove(0);
+        expected.push(receipt(fourth, "agent.exec", standard, "completed"));
+        stages.push(Stage::Leaf(3));
+    }
     assert_eq!(
         receipts(
             &fixture.sequence.pool,
             &[root, first, second, third, fourth]
         )
         .await,
-        [
-            receipt(root, "agent.dispatch", low, "completed"),
-            receipt(root, "agent.planning", high, "completed"),
-            receipt(first, "agent.exec", standard, "completed"),
-            receipt(second, "agent.exec", standard, "failed"),
-        ]
+        expected
     );
-    assert_eq!(
-        *fixture.sequence.observed.lock().unwrap(),
-        [
-            Stage::Dispatch,
-            Stage::Planning,
-            Stage::Leaf(0),
-            Stage::Leaf(1)
-        ]
-    );
+    assert_eq!(*fixture.sequence.observed.lock().unwrap(), stages);
+    if closing {
+        let transport = provider_transport().unwrap();
+        let retry = transport
+            .inner()
+            .unwrap()
+            .post(format!("{}/{root}/retry", fixture.base))
+            .bearer_auth(&fixture.token)
+            .json(&json!({"expected_revision": work["revision"]}));
+        if updated {
+            // An acknowledged milestone must not silently run again.
+            json_response(retry, StatusCode::CONFLICT).await;
+            assert_eq!(*fixture.sequence.observed.lock().unwrap(), stages);
+        } else {
+            json_response(retry, StatusCode::OK).await;
+            let current = fixture.terminal(root).await;
+            assert_eq!(current["status"], "SUCCESS", "{current}");
+            assert_eq!(current["execution_result"]["result"], FINAL_RESULT);
+            assert!(current["plan"]["failure_work_id"].is_null());
+            assert_cost(current["cost"].as_f64().unwrap(), 0.125);
+            assert_cost(
+                current["plan"]["accounted_child_cost"].as_f64().unwrap(),
+                0.101,
+            );
+            let children = self::leaves(&fixture.sequence.pool, root).await;
+            assert_eq!(children.len(), 4);
+            for ((leaf, id), calls) in children
+                .iter()
+                .zip([first, second, third, fourth])
+                .zip([1, 2, 1, 2])
+            {
+                assert_eq!(leaf.id, id);
+                assert_eq!(leaf.status, "SUCCESS");
+                assert_eq!((leaf.attempts, leaf.calls), (calls, calls));
+                assert!(leaf.data["plan_skipped"].is_null());
+            }
+            stages.extend([
+                Stage::Leaf(1),
+                Stage::Leaf(2),
+                Stage::Leaf(3),
+                Stage::Synthesis,
+            ]);
+            assert_eq!(*fixture.sequence.observed.lock().unwrap(), stages);
+        }
+    }
     fixture.stop().await;
 }
 
@@ -294,6 +498,8 @@ impl Fixture {
             outcome,
             first_started: Semaphore::new(0),
             release_first: Semaphore::new(0),
+            middle_started: Semaphore::new(0),
+            release_middle: Semaphore::new(0),
             observed: Mutex::new(Vec::new()),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -304,6 +510,29 @@ impl Fixture {
         let upstream =
             tokio::spawn(async move { axum::serve(listener, upstream_app).await.unwrap() });
         let (agent, models) = seed_models(&pool, owner, &upstream_url, &key.to_string()).await;
+        if outcome.tracked().is_some() {
+            // These tools are available to the agent, but the text leaves
+            // inherit no authority to explore its directory or contacts.
+            for code in ["agent", "work", "contact"] {
+                sqlx::query(
+                    "INSERT INTO public.services(code,label,description,connection_schema)
+                    VALUES($1,$1,'','{}') ON CONFLICT(code) DO NOTHING",
+                )
+                .bind(code)
+                .execute(&pool)
+                .await
+                .unwrap();
+                sqlx::query(
+                    "INSERT INTO public.connections(service_id,agent_id,active)
+                    SELECT id,$1,true FROM public.services WHERE code=$2",
+                )
+                .bind(agent)
+                .bind(code)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        }
 
         let master = std::env::var("ENCRYPTION_MASTER_KEY")
             .unwrap_or_else(|_| "synthetic legacy master passphrase 01".to_owned());
@@ -324,13 +553,17 @@ impl Fixture {
                 .await
                 .unwrap()
         });
+        let work_shutdown = shutdown.child_token();
         let work_worker = tokio::spawn(native_text::serve(
             pool.clone(),
             Some(encryption.clone()),
+            work_shutdown.clone(),
+        ));
+        let inference_worker = tokio::spawn(worker::serve(
+            pool,
+            Some(encryption.clone()),
             shutdown.clone(),
         ));
-        let inference_worker =
-            tokio::spawn(worker::serve(pool, Some(encryption), shutdown.clone()));
         Self {
             sequence,
             models,
@@ -339,6 +572,8 @@ impl Fixture {
             token,
             agent,
             shutdown,
+            work_shutdown,
+            encryption,
             work_worker,
             inference_worker,
             server,
@@ -349,13 +584,18 @@ impl Fixture {
     async fn start(&self) -> Uuid {
         let transport = provider_transport().unwrap();
         let client = transport.inner().unwrap();
+        let objective = if self.sequence.outcome.closing() {
+            "<p>@plan Complete the synthetic ordered plan. Report verified markers even after failure.</p>"
+        } else {
+            "<p>Complete the synthetic ordered plan.</p>"
+        };
         let draft = json_response(
             client
                 .post(&self.base)
                 .bearer_auth(&self.token)
                 .header(CONTENT_TYPE, "application/json")
                 .header("X-Editorial-Profile-Version", "1")
-                .body(json!({"label":"Synthetic ordered plan", "objective":"<p>Complete the synthetic ordered plan.</p>", "agent_id":self.agent}).to_string()),
+                .body(json!({"label":"Synthetic ordered plan", "objective":objective, "agent_id":self.agent}).to_string()),
             StatusCode::CREATED,
         )
         .await;
@@ -372,14 +612,25 @@ impl Fixture {
     }
 
     async fn while_first_runs(&self, root: Uuid) -> [Uuid; STEPS.len()] {
-        tokio::time::timeout(
+        let started = tokio::time::timeout(
             Duration::from_secs(25),
             self.sequence.first_started.acquire(),
         )
-        .await
-        .expect("the first leaf must reach its provider")
-        .unwrap()
-        .forget();
+        .await;
+        let Ok(started) = started else {
+            let state: (String, i32, Option<String>) = sqlx::query_as(
+                "SELECT status::text,attempt_count,last_error FROM public.work WHERE id=$1",
+            )
+            .bind(root)
+            .fetch_one(&self.sequence.pool)
+            .await
+            .unwrap();
+            panic!(
+                "First leaf did not reach provider, parent {state:?}, calls {:?}",
+                self.sequence.observed.lock().unwrap()
+            );
+        };
+        started.unwrap().forget();
         let leaves = leaves(&self.sequence.pool, root).await;
         assert_eq!(leaves.len(), STEPS.len());
         let first = &leaves[0];
@@ -390,10 +641,9 @@ impl Fixture {
             assert_eq!(held.label, step.label);
             assert_held(held);
         }
-        assert_eq!(
-            *self.sequence.observed.lock().unwrap(),
-            [Stage::Dispatch, Stage::Planning, Stage::Leaf(0)]
-        );
+        let expected = [Stage::Dispatch, Stage::Planning, Stage::Leaf(0)];
+        let start = usize::from(self.sequence.outcome.closing());
+        assert_eq!(*self.sequence.observed.lock().unwrap(), expected[start..]);
         let frozen_cap: Value = sqlx::query_scalar(
             "SELECT data#>'{agent_run,planning_limits,max_leaves}' FROM public.work_attempts
              WHERE work_id=$1 AND data#>>'{agent_run,work_step}'='planning'",
@@ -595,9 +845,39 @@ async fn assert_leaf_context(sequence: &Sequence, ordinal: usize, messages: &[Va
     assert_eq!(current.len(), STEPS.len());
     assert_eq!(current[ordinal].status, "EXEC");
     for held in &current[ordinal + 1..] {
-        assert_held(held);
+        if sequence.outcome == Outcome::RetryClosing && held.attempts == 1 {
+            assert_eq!(held.label, STEPS[3].label);
+            assert_eq!(held.status, "DISPATCH");
+            assert!(held.paused && held.result.is_none());
+            assert_eq!(held.calls, 1);
+        } else {
+            assert_held(held);
+        }
     }
     let system = system_text(messages);
+    if sequence.outcome.closing() && ordinal == 3 && current[3].attempts == 1 {
+        assert_eq!(current[1].status, "ERROR");
+        assert_eq!(current[2].data["plan_skipped"], true);
+        assert!(
+            system.contains(&format!("galaris://work/{}; ERROR", current[1].id)),
+            "{system}"
+        );
+        assert!(
+            system.contains(&format!("galaris://work/{}; SKIPPED", current[2].id)),
+            "{system}"
+        );
+        assert!(system.contains(STEPS[0].result));
+        assert!(!system.contains(STEPS[2].result));
+        return;
+    }
+    if sequence.outcome == Outcome::Grouped {
+        let objective = if ordinal < 2 {
+            "Prepare the first pair."
+        } else {
+            "Check the second pair."
+        };
+        assert!(system.contains(objective), "{system}");
+    }
     assert!(
         system.contains(&format!("<current_step>\nNumber: {}", ordinal + 1)),
         "{system}"
@@ -649,6 +929,34 @@ async fn model(
         "sequence-low" => Stage::Dispatch,
         "sequence-high" if request["tools"][0]["function"]["name"].is_string() => Stage::Planning,
         "sequence-high" => Stage::Synthesis,
+        "sequence-standard" if messages.last().unwrap()["role"] == "tool" => {
+            if messages.last().unwrap()["tool_call_id"] == "revision_read" {
+                let view: Value = serde_json::from_str(prompt).expect(prompt);
+                assert_eq!(view["progress"]["done"], 2);
+                assert_eq!(view["progress"]["total"], 4);
+                assert_eq!(view["progress"]["percent"], 50);
+                assert_eq!(view["progress"]["current"], STEPS[2].label);
+                assert_eq!(view["work_plan_revision"], 0);
+                assert!(view.get("lease_token").is_none());
+                Stage::Milestone
+            } else {
+                assert_eq!(messages.last().unwrap()["tool_call_id"], "revision_update");
+                assert!(prompt.contains("recorded"), "{prompt}");
+                Stage::Leaf(sequence.outcome.tracked().unwrap())
+            }
+        }
+        "sequence-standard"
+            if sequence
+                .outcome
+                .tracked()
+                .is_some_and(|i| prompt.contains(STEPS[i].objective)) =>
+        {
+            if sequence.outcome == Outcome::Grouped {
+                Stage::Inspect
+            } else {
+                Stage::Milestone
+            }
+        }
         "sequence-standard" => Stage::Leaf(
             STEPS
                 .iter()
@@ -669,16 +977,78 @@ async fn model(
             &request,
             json!({
                 "brief":{"objective":"<p>Complete the synthetic ordered plan.</p>"},
-                "steps":STEPS.iter().map(leaf).collect::<Vec<_>>(),
+                "steps": if sequence.outcome==Outcome::Grouped {
+                    let mut tracked = leaf(&STEPS[2]);
+                    tracked["organization"] = json!("tracked");
+                    let mut batch = leaf(&STEPS[3]);
+                    batch["item_count"] = json!(2);
+                    batch["item_work"] = json!("mechanical");
+                    json!([
+                        {"label":"Preparation","objective":"Prepare the first pair.","requirement_ids":["demand"],
+                            "effort":"standard","tools":[],"item_count":2,"item_work":"substantial","collection":null,
+                            "steps":[leaf(&STEPS[0]),leaf(&STEPS[1])]},
+                        {"label":"Checks","objective":"Check the second pair.","requirement_ids":["demand"],
+                            "effort":"standard","tools":[],"item_count":3,"item_work":"substantial","collection":null,
+                            "steps":[tracked,batch]}
+                    ])
+                } else {
+                    let mut steps=STEPS.iter().map(leaf).collect::<Vec<_>>();
+                    if let Some(i)=sequence.outcome.tracked() {
+                        steps[i]["organization"]=json!("tracked");
+                    }
+                    if sequence.outcome.closing(){
+                        steps[3]["run_after_failure"]=json!(true);
+                    }
+                    json!(steps)
+                },
             }),
         ),
+        Stage::Inspect => {
+            assert_tracking_tools(&request);
+            let current = leaves(&sequence.pool, *sequence.root.get().unwrap()).await;
+            let args = json!({"work_id":format!("galaris://work/{}",current[2].id)});
+            (
+                json!({"role":"assistant","tool_calls":[{"index":0,"id":"revision_read",
+                "type":"function","function":{"name":"work_get","arguments":args.to_string()}}]}),
+                "tool_calls",
+            )
+        }
+        Stage::Milestone => {
+            assert_leaf_context(&sequence, sequence.outcome.tracked().unwrap(), messages).await;
+            assert_tracking_tools(&request);
+            let args = json!({"plan":{"key":"revision","label":"Review draft","state":"done",
+                "observation":"Applied the synthetic corrections."}});
+            (
+                json!({"role":"assistant","tool_calls":[{"index":0,"id":"revision_update",
+                "type":"function","function":{"name":"work_update","arguments":args.to_string()}}]}),
+                "tool_calls",
+            )
+        }
         Stage::Leaf(ordinal) => {
+            if sequence.outcome.tracked() == Some(ordinal) {
+                assert_tracking_tools(&request);
+            } else {
+                assert!(request["tools"].is_null() || request["tools"] == json!([]));
+            }
             assert_leaf_context(&sequence, ordinal, messages).await;
             if ordinal == 0 {
                 sequence.first_started.add_permits(1);
                 sequence.release_first.acquire().await.unwrap().forget();
             }
-            if ordinal == 1 && sequence.outcome == Outcome::FailSecond {
+            if ordinal == 1
+                && (matches!(
+                    sequence.outcome,
+                    Outcome::FailSecond | Outcome::FailAfterUpdate | Outcome::Closing
+                ) || (sequence.outcome == Outcome::RetryClosing
+                    && sequence
+                        .observed
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|s| **s == Stage::Leaf(1))
+                        .count()
+                        == 1))
+            {
                 return (
                     StatusCode::UNPROCESSABLE_ENTITY,
                     Json(json!({
@@ -687,14 +1057,18 @@ async fn model(
                 )
                     .into_response();
             }
-            assert!(ordinal < 2 || sequence.outcome == Outcome::Success);
+            assert!(ordinal < 2 || sequence.outcome != Outcome::FailSecond);
+            if ordinal == 2 && sequence.outcome == Outcome::Grouped {
+                sequence.middle_started.add_permits(1);
+                sequence.release_middle.acquire().await.unwrap().forget();
+            }
             (
                 json!({"role":"assistant","content":STEPS[ordinal].result}),
                 "stop",
             )
         }
         Stage::Synthesis => {
-            assert!(sequence.outcome == Outcome::Success);
+            assert!(sequence.outcome != Outcome::FailSecond);
             let root = *sequence.root.get().unwrap();
             let completed = leaves(&sequence.pool, root).await;
             assert_eq!(completed.len(), STEPS.len());
@@ -740,6 +1114,17 @@ fn system_text(messages: &[Value]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn assert_tracking_tools(request: &Value) {
+    let mut names = request["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["function"]["name"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    assert_eq!(names, ["work_get", "work_update"]);
 }
 
 fn tool_delta(request: &Value, arguments: Value) -> (Value, &'static str) {

@@ -81,6 +81,42 @@ async fn postgres_calendar_sync_preserves_pending_revisions_and_rejects_stale_le
     let job = claim(&db, feed).await.unwrap().unwrap();
     assert!(claim(&db, feed).await.unwrap().is_none());
     let mut progress = Progress::default();
+    let url = Url::parse("https://calendar.example.invalid/collection/incoming.ics").unwrap();
+    let dav = Provider::new("caldav", Authorization::Bearer("synthetic-token")).unwrap();
+    progress.stage(&db, &job, "read").await.unwrap();
+    transport::fixture::exercise(
+        |request| {
+            assert_eq!(
+                request.headers()[header::AUTHORIZATION],
+                "Bearer synthetic-token"
+            );
+            transport::fixture::reply(200, "snapshot")
+        },
+        async {
+            let response = progress
+                .observe(&db, &job, dav.fetch(&url))
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(response.content, b"snapshot");
+        },
+    )
+    .await;
+    let progress_row: serde_json::Value = sqlx::query_scalar(
+        "SELECT progress FROM public.calendar_sync_runs WHERE id=$1 AND state='running'",
+    )
+    .bind(job.run)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(progress_row["steps"][0]["stage"], "read");
+    assert_eq!(progress_row["network_phase"], "receiving");
+    assert_eq!(progress_row["transfer_completed"], 8);
+    assert_eq!(progress_row["http_requests"], 1);
+    assert_eq!(progress_row["last_http_status"], 200);
+    assert_eq!(progress_row["bytes_received"], 8);
+    assert!(!progress_row.to_string().contains("synthetic-token"));
     let incoming = |changes, full| {
         prepare(
             Changes {
@@ -110,13 +146,10 @@ async fn postgres_calendar_sync_preserves_pending_revisions_and_rejects_stale_le
     .await
     .unwrap();
     assert_eq!(progress.applied, 3);
-    {
+    let edit = async |uid: &str| {
         let mut tx = db.begin().await.unwrap();
         let calendar = fence(&mut tx, &job).await.unwrap();
-        let event = store::by_uid(&mut tx, feed, "pending")
-            .await
-            .unwrap()
-            .unwrap();
+        let event = store::by_uid(&mut tx, feed, uid).await.unwrap().unwrap();
         let mut updated = store::document(&mut tx, &event, &key).await.unwrap();
         updated.children[0].set(ical::Property::text("SUMMARY", "local pending edit"));
         store::save(
@@ -131,13 +164,14 @@ async fn postgres_calendar_sync_preserves_pending_revisions_and_rejects_stale_le
                 parent: None,
                 actor: None,
                 local: true,
-                preserve_process_origin: true,
+                scheduled_by_agent: false,
             },
         )
         .await
         .unwrap();
         tx.commit().await.unwrap();
-    }
+    };
+    edit("pending").await;
     let mut deleted = remote("removed", "initial");
     deleted.deleted = true;
     deleted.content = None;
@@ -164,8 +198,71 @@ async fn postgres_calendar_sync_preserves_pending_revisions_and_rejects_stale_le
             ("unchanged".into(), false, false, 1, 1)
         ]
     );
+    edit("unchanged").await;
+    let base = Url::parse("https://calendar.example.invalid/collection/").unwrap();
+    let different = String::from_utf8(
+        remote("unchanged", "provider rewrote the event")
+            .content
+            .unwrap(),
+    )
+    .unwrap();
+    let received = different.len();
+    let mut replied = false;
+    progress.stage(&db, &job, "push").await.unwrap();
+    transport::fixture::exercise(
+        move |request| {
+            assert_eq!(request.url().path(), "/collection/unchanged.ics");
+            let mut response = if std::mem::replace(&mut replied, true) {
+                assert_eq!(request.method(), Method::GET);
+                transport::fixture::reply(200, different.clone())
+            } else {
+                assert_eq!(request.method(), Method::PUT);
+                assert_eq!(request.headers()[header::IF_MATCH], r#""initial""#);
+                transport::fixture::reply(201, "")
+            };
+            response
+                .headers_mut()
+                .insert(header::ETAG, HeaderValue::from_static(r#""ack""#));
+            response
+        },
+        async {
+            push(&db, &job, &key, &dav, &base, &mut progress)
+                .await
+                .unwrap();
+        },
+    )
+    .await;
+    let stored:(String,String,i32,i32,bool,String) = sqlx::query_as(
+        "SELECT e.content_encrypted,e.remote_content_encrypted,e.revision,e.synced_revision,e.conflict,s.state
+         FROM public.calendar_events e JOIN public.calendar_sync_operations s ON s.event_id=e.id
+         WHERE e.calendar_id=$1 AND e.uid='unchanged' AND s.revision=e.revision"
+    ).bind(feed).fetch_one(&db).await.unwrap();
+    assert!(
+        decrypt(stored.0, Some(&key))
+            .unwrap()
+            .contains("local pending edit")
+    );
+    assert!(
+        decrypt(stored.1, Some(&key))
+            .unwrap()
+            .contains("provider rewrote the event")
+    );
+    assert_eq!(
+        (stored.2, stored.3, stored.4, stored.5),
+        (2, 1, true, "conflict".into())
+    );
     sqlx::query("UPDATE public.calendar_feeds SET source_revision=source_revision+1,lease_token=NULL,lease_expires_at=NULL WHERE id=$1")
         .bind(feed).execute(&db).await.unwrap();
+    transport::fixture::exercise(
+        |_| panic!("a lost lease must prevent the provider call"),
+        async {
+            assert!(matches!(
+                progress.observe(&db, &job, dav.fetch(&url)).await,
+                Err(SyncError::Stale)
+            ));
+        },
+    )
+    .await;
     assert!(matches!(
         apply(&db, &job, &key, incoming(vec![], true), &mut progress).await,
         Err(SyncError::Stale)
@@ -178,4 +275,25 @@ async fn postgres_calendar_sync_preserves_pending_revisions_and_rejects_stale_le
     .await
     .unwrap();
     assert_eq!(retained, 2);
+    record(&db, &job, SyncError::Stale, &progress)
+        .await
+        .unwrap();
+    let terminal: serde_json::Value = sqlx::query_scalar(
+        "SELECT progress FROM public.calendar_sync_runs WHERE id=$1 AND state='interrupted'",
+    )
+    .bind(job.run)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(terminal["http_requests"], 3);
+    assert_eq!(terminal["bytes_received"], 8 + received);
+    assert!(terminal["bytes_sent"].as_u64().unwrap() > 0);
+    for transient in [
+        "steps",
+        "network_phase",
+        "transfer_completed",
+        "transfer_total",
+    ] {
+        assert!(terminal.get(transient).is_none());
+    }
 }

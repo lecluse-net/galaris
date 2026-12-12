@@ -1,0 +1,19 @@
+SELECT d.id,d.title,d.document_format AS format,d.format_version,d.media_type,d.revision,d.lock_version,
+       d.size_bytes,d.content_hash,d.updated_at,d.temporal,d.deletion_protected,d.content_profile_version,
+       d.metadata->>'document_path' AS folder,d.metadata->>'goal_document_kind' AS goal,
+       CASE WHEN $1::uuid IS NOT NULL THEN d.metadata->'document_attachments' END AS attachments,
+       acl.can_write, CASE WHEN $3::integer IS NOT NULL THEN coalesce(d.owner_agent_id=$3,false) ELSE acl.can_manage_owner END AS can_manage_owner,d.file_id,
+       CASE WHEN $7 AND d.provider_code='native' AND octet_length(d.content)<=536870912 THEN d.content END AS content,d.provider_code,d.resource_id,
+       ARRAY(SELECT source_ref::text FROM public.document_sources r WHERE r.document_id=d.id
+             AND $8::text<>'' ORDER BY r.created_at,r.id) AS sources
+FROM public.documents d
+JOIN public.share_configs s ON s.id=d.share_id AND s.deleted_at IS NULL AND s.resource_kind='document'
+CROSS JOIN LATERAL (
+    SELECT d.id,d.document_format,d.owner_user_id,d.owner_agent_id,d.share_id,d.read_only,
+           s.global_access,s.group_access,false AS orphan_process
+) candidate
+CROSS JOIN LATERAL (/* live access */) acl
+WHERE d.deleted_at IS NULL AND d.document_format NOT IN ('dataset','process') AND acl.allowed
+  AND ($1 IS NULL OR d.id=$1) AND (NOT $9::boolean OR d.document_format='data')
+  AND strpos(lower(d.title),lower($8))>0 AND ($10::uuid IS NULL OR d.id>$10)
+ORDER BY CASE WHEN NOT $9 THEN lower(d.title) END,d.id OFFSET $11 LIMIT $12

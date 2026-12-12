@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     app::{
-        agent::contracts::{AIResult, InferenceError, ModelParameters},
+        harness::contracts::{AIResult, InferenceError, ModelParameters},
         llm::{
             store::{CallAccounting, CallAdmission, InferenceAuthority},
             worker,

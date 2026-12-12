@@ -170,6 +170,53 @@ fn event_access<'a>(
                 .await?;
                 Ok(belongs.then(|| json!({"room_id":room, "message_id":message, "is_new":is_new, "personal_room":personal})))
             }
+            "repository_show" if personal => Box::pin(crate::app::code::presentation::event(
+                pool, room, actor.user.id, actor.role_id, data,
+            )).await,
+            "document_show" if personal && data["requester"] == actor.user.id => {
+                let Some(document) = data["document_id"]
+                    .as_str()
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                else {
+                    return Ok(None);
+                };
+                let mut db = pool.begin().await?;
+                let Ok(Some(target)) =
+                    crate::app::messenger::native_input::text_target(&mut db, room, actor.user.id)
+                        .await
+                else {
+                    return Ok(None);
+                };
+                if data["agent"] != target.agent_id
+                    || target.topic_id.is_some()
+                    || !crate::app::messenger::native_input::channel_enabled(&mut db).await?
+                    || !crate::app::messenger::native_input::target_enabled(&mut db, &target)
+                        .await?
+                {
+                    return Ok(None);
+                }
+                use crate::app::services::native_capabilities as caps;
+                let Ok((_, connection, scope)) =
+                    caps::document_access(&mut db, target.agent_id, &caps::DOCUMENT_SHOW).await
+                else {
+                    return Ok(None);
+                };
+                if data["connection"] != connection
+                    || data["scope"] != scope
+                    || !crate::app::document::may_display(
+                        &mut db,
+                        actor.user.id,
+                        actor.role_id,
+                        target.agent_id,
+                        document,
+                        &scope,
+                    )
+                    .await?
+                {
+                    return Ok(None);
+                }
+                Ok(Some(json!({"room_id":room,"document_id":document})))
+            }
             "deep" => Ok(Some(json!({"room_id":room}))),
             "activity" => {
                 let Some(round) = data

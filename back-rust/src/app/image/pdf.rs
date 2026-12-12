@@ -1,5 +1,5 @@
 //! Physical PDF page → immutable PNG, through the authorized File Share facade.
-//! A future MCP adapter must supply the actual live Multimedia tool permit.
+//! The MCP adapter supplies a live Multimedia permit through the Authority port.
 
 use std::{fmt, path::Path};
 
@@ -17,12 +17,18 @@ use crate::app::file_share::{
     open_owned_managed_file, read_operation_memo, store_conversion_memo,
 };
 
+pub(crate) mod approval;
 mod render;
+pub(crate) use render::extract_text;
 
 const MAX_PDF: u64 = 64_000_000;
 const MAX_PNG: usize = 32_000_000;
 const PNG_MIME: &str = "image/png";
 static ACTIVE_RENDERERS: Semaphore = Semaphore::const_new(2);
+#[cfg(test)]
+pub(crate) async fn occupy_renderers() -> tokio::sync::SemaphorePermit<'static> {
+    ACTIVE_RENDERERS.acquire_many(2).await.unwrap()
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Error {
@@ -96,6 +102,14 @@ pub(crate) trait Authority {
         context: Context<'_>,
         request: Request<'_>,
     ) -> Result<bool, sqlx::Error>;
+    /// Persist the authorization receipt atomically with publication or cache reuse.
+    async fn record(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _receipt: &Receipt,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -275,6 +289,9 @@ pub(crate) async fn convert_owned_pdf<A: Authority>(
         return Err(Error::ChangedSource);
     }
     let cached_result = cached(&mut lookup, root, context, request, &key).await?;
+    if let Some(receipt) = &cached_result {
+        auth.record(&mut lookup, receipt).await?;
+    }
     lookup.commit().await?;
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
@@ -303,6 +320,7 @@ pub(crate) async fn convert_owned_pdf<A: Authority>(
     // Both concurrent callers may have rendered, but the second may only
     // reuse the verified receipt published by the first.
     if let Some(receipt) = cached(&mut write, root, context, request, &key).await? {
+        auth.record(&mut write, &receipt).await?;
         write.commit().await?;
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
@@ -345,9 +363,12 @@ pub(crate) async fn convert_owned_pdf<A: Authority>(
         serde_json::to_value(&memo).map_err(|_| Error::Unavailable)?,
     )
     .await?;
+    auth.record(&mut write, &memo.receipt).await?;
     write.commit().await?;
     Ok(memo.receipt)
 }
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::physical_pages;

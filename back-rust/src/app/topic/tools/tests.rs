@@ -47,7 +47,7 @@ async fn topic_reads_are_bounded_by_live_function_policy_and_the_exact_account()
         .fetch_one(&mut *db)
         .await
         .unwrap();
-    assert!(!authorize(&mut db, agent, Read::List).await.unwrap());
+    assert!(!authorize(&mut db, agent, Operation::List).await.unwrap());
     let connection: i32 = sqlx::query_scalar(
         "INSERT INTO connections(agent_id,service_id,active,singleton_key)
          VALUES($1,$2,TRUE,NULL) RETURNING id",
@@ -66,11 +66,16 @@ async fn topic_reads_are_bounded_by_live_function_policy_and_the_exact_account()
         .await
         .unwrap();
     let linked = Uuid::new_v4();
-    sqlx::query("INSERT INTO work(id,label,objective,ai,cost,topic_id) VALUES($1,'Workbench','Synthetic\nobjective',TRUE,0,$2)")
-        .bind(linked).bind(topic).execute(&mut *db).await.unwrap();
-    let page = execute(&mut db, agent, Read::List, json!({"search":topic_title}))
-        .await
-        .unwrap();
+    sqlx::query("INSERT INTO work(id,label,objective,ai,cost,topic_id,agent_id) VALUES($1,'Workbench','Synthetic\nobjective',TRUE,0,$2,$3), (gen_random_uuid(),'Other','Private',TRUE,0,$2,NULL)")
+        .bind(linked).bind(topic).bind(agent).execute(&mut *db).await.unwrap();
+    let page = execute(
+        &mut db,
+        agent,
+        Operation::List,
+        json!({"search":topic_title}),
+    )
+    .await
+    .unwrap();
     assert_eq!(page["total"], 1);
     assert_eq!(
         page["items"][0]["resource_uri"],
@@ -79,8 +84,8 @@ async fn topic_reads_are_bounded_by_live_function_policy_and_the_exact_account()
     let items = execute(
         &mut db,
         agent,
-        Read::Items,
-        json!({"topic_id":topic,"item_type":" Task "}),
+        Operation::Items,
+        json!({"topic_id":topic,"item_type":" Work "}),
     )
     .await
     .unwrap();
@@ -92,7 +97,7 @@ async fn topic_reads_are_bounded_by_live_function_policy_and_the_exact_account()
         execute(
             &mut db,
             agent,
-            Read::Items,
+            Operation::Items,
             json!({"topic_id":topic,"offset":1})
         )
         .await
@@ -107,12 +112,12 @@ async fn topic_reads_are_bounded_by_live_function_policy_and_the_exact_account()
     .execute(&mut *db)
     .await
     .unwrap();
-    assert!(!authorize(&mut db, agent, Read::List).await.unwrap());
+    assert!(!authorize(&mut db, agent, Operation::List).await.unwrap());
     assert_eq!(
-        execute(&mut db, agent, Read::List, json!({})).await,
+        execute(&mut db, agent, Operation::List, json!({})).await,
         Err(InferenceError::Forbidden)
     );
-    assert!(authorize(&mut db, agent, Read::Items).await.unwrap());
+    assert!(authorize(&mut db, agent, Operation::Items).await.unwrap());
     sqlx::query(
         "INSERT INTO connections(agent_id,service_id,active,singleton_key) VALUES($1,$2,TRUE,NULL)",
     )
@@ -121,6 +126,6 @@ async fn topic_reads_are_bounded_by_live_function_policy_and_the_exact_account()
     .execute(&mut *db)
     .await
     .unwrap();
-    assert!(!authorize(&mut db, agent, Read::Items).await.unwrap());
+    assert!(!authorize(&mut db, agent, Operation::Items).await.unwrap());
     db.rollback().await.unwrap();
 }

@@ -1,0 +1,385 @@
+//! Native File Sharing adapter for a Work turn. A later model turn may
+//! consume a receipt only after the same operation returns the same result.
+pub(crate) mod data;
+use crate::{
+    app::harness::contracts::InferenceError,
+    core::{
+        authorize,
+        editorial::fragment::{Profile, parse_fragment},
+    },
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
+
+type Tx<'a> = Transaction<'a, Postgres>;
+const INVALID: InferenceError = InferenceError::InvalidRequest("Invalid Document request.");
+const TOO_SMALL: InferenceError =
+    InferenceError::InvalidRequest("Increase max_chars to read the next complete HTML block.");
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    uri: String,
+    #[serde(default)]
+    include_checksum: bool,
+    #[serde(default)]
+    cursor: String,
+    #[serde(default)]
+    recursive: bool,
+    max_entries: Option<u32>,
+    #[serde(default)]
+    offset: usize,
+    max_chars: Option<usize>,
+    revision: Option<i32>,
+    selector: Option<String>,
+}
+
+pub(super) fn uuid(text: &str) -> Result<Uuid, InferenceError> {
+    let id = Uuid::parse_str(text).map_err(|_| INVALID)?;
+    if id.to_string() != text {
+        return Err(INVALID);
+    }
+    Ok(id)
+}
+
+/// A pinned analysis may outlive edits to its source. Use the same sealed
+/// versions as the history API and the live Work ACL for both principals.
+pub(crate) async fn sealed_text(
+    tx: &mut Tx<'_>,
+    requester: i32,
+    agent: i32,
+    document: Uuid,
+    revision: i32,
+) -> Result<(String, String, String), InferenceError> {
+    let sql = format!(
+        "WITH access AS (
+            SELECT candidate.id,candidate.document_format,acl.allowed FROM (
+                SELECT d.*,s.global_access,s.group_access,false AS orphan_process
+                FROM public.documents d JOIN public.share_configs s ON s.id=d.share_id
+                WHERE d.id=$1 AND d.deleted_at IS NULL AND s.deleted_at IS NULL
+                  AND s.resource_kind='document' AND d.document_format='text'
+                  AND d.provider_code='native' AND d.storage_kind='text' AND d.revision>$4
+            ) candidate CROSS JOIN LATERAL ({}) acl
+        ), sealed AS ({})
+        SELECT metadata->>'content_hash',content,media_type FROM sealed WHERE allowed AND provider_code='native'
+            AND file_id IS NULL AND content_type='text' AND octet_length(content)<=8000000
+            AND encode(sha256(convert_to(content,'UTF8')),'hex')=metadata->>'content_hash'",
+        super::live_acl::work_read_subquery(),
+        include_str!("history-detail.sql").replace("$7", "$4")
+    );
+    sqlx::query_as(&sql)
+        .bind(document)
+        .bind(requester)
+        .bind(agent)
+        .bind(revision)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|_| InferenceError::Storage)?
+        .ok_or(InferenceError::Forbidden)
+}
+
+pub(crate) async fn read(
+    tx: &mut Tx<'_>,
+    requester: i32,
+    agent: i32,
+    work: impl Into<Option<Uuid>>,
+    name: &str,
+    args: Value,
+    record_access: bool,
+) -> Result<Value, InferenceError> {
+    let input: Request = serde_json::from_value(args).map_err(|_| INVALID)?;
+
+    if !authorize::lock_any(
+        tx,
+        requester,
+        None,
+        &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"],
+    )
+    .await
+    .map_err(|_| InferenceError::Storage)?
+    {
+        return Err(InferenceError::Forbidden);
+    }
+    if let Some(path) = input.uri.strip_prefix("data://") {
+        return data::read(tx, agent, requester, work.into(), name, &input, path).await;
+    }
+    let path = input.uri.strip_prefix("document://").ok_or(INVALID)?;
+    if let Some(folder) = path.strip_prefix("folders/") {
+        let id = if folder.is_empty() {
+            None
+        } else {
+            Some(uuid(folder.strip_suffix('/').unwrap_or(folder))?)
+        };
+        return listing(tx, requester, agent, name, &input, id).await;
+    }
+    if !matches!(name, "file_info" | "file_read") || input.selector.is_some() {
+        return Err(INVALID);
+    }
+    let id = uuid(path)?;
+    let sql=format!("SELECT candidate.title,candidate.media_type,candidate.revision,candidate.lock_version,
+      candidate.content_hash,candidate.size_bytes,candidate.deletion_protected,to_jsonb(candidate.updated_at),candidate.temporal,
+      CASE WHEN $4 AND octet_length(candidate.content)<=8000000 THEN candidate.content END
+      FROM (SELECT d.*,s.global_access,s.group_access,false AS orphan_process FROM public.documents d
+        JOIN public.share_configs s ON s.id=d.share_id AND s.deleted_at IS NULL AND s.resource_kind='document'
+        WHERE d.id=$1 AND d.deleted_at IS NULL AND d.document_format='text'
+        AND d.provider_code='native' AND d.storage_kind='text') candidate
+      CROSS JOIN LATERAL ({}) acl WHERE acl.allowed OR (candidate.owner_agent_id=$3 AND $5::text IS NOT NULL AND starts_with(candidate.creation_key,$5))",super::live_acl::work_read_subquery());
+    type Row = (
+        String,
+        String,
+        i32,
+        i32,
+        String,
+        i64,
+        bool,
+        Option<Value>, // An unedited Document has no updated_at.
+        Option<Value>,
+        Option<String>,
+    );
+    let (title, media, revision, lock_version, hash, size, protected, updated_at, temporal, body) =
+        sqlx::query_as::<_, Row>(&sql)
+            .bind(id)
+            .bind(requester)
+            .bind(agent)
+            .bind(name == "file_read")
+            .bind(
+                work.into()
+                    .map(|w| format!("work-file-create:v1:{agent}:{w}:")),
+            )
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|_| InferenceError::Storage)?
+            .ok_or(InferenceError::Forbidden)?;
+    let profile = if protected { "rich-text" } else { "document" };
+    if name == "file_info" {
+        if input.revision.is_some_and(|number| number != revision) {
+            return Err(INVALID);
+        }
+        return Ok(descriptor(
+            json!({"uri":input.uri,"name":title,"is_collection":false,"media_type":media,"size":size,
+            "modified_at":updated_at,"revision":revision,"lock_version":lock_version,"checksum":input.include_checksum.then_some(hash),
+            "capabilities":["info","read"],"metadata":{"document_format":"text","temporal":temporal,"content_profile":profile}}),
+        ));
+    }
+    let selected = input.revision.unwrap_or(revision);
+    let (body, media) = if selected == revision {
+        let body = body.ok_or(INVALID)?;
+        if hex::encode(Sha256::digest(body.as_bytes())) != hash {
+            return Err(InferenceError::Forbidden);
+        }
+        (body, media)
+    } else {
+        if selected < 1 || selected > revision {
+            return Err(INVALID);
+        }
+        let (_, body, media) = sealed_text(tx, requester, agent, id, selected).await?;
+        (body, media)
+    };
+    let limit = input.max_chars.unwrap_or(20000).clamp(1, 2_000_000);
+    let mut result = page(&body, &media, profile, input.offset, limit)?;
+    result["uri"] = json!(input.uri);
+    result["revision"] = json!(selected);
+    if record_access {
+        let update=sqlx::query("UPDATE public.documents SET access_count=access_count+1,last_accessed_at=clock_timestamp()
+            WHERE id=$1 AND deleted_at IS NULL AND revision=$2 AND content_hash=$3 AND lock_version=$4")
+            .bind(id).bind(revision).bind(hash).bind(lock_version).execute(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
+        if update.rows_affected() != 1 {
+            return Err(InferenceError::Forbidden);
+        }
+    }
+    Ok(result)
+}
+
+pub(super) fn page(
+    body: &str,
+    media: &str,
+    profile: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<Value, InferenceError> {
+    let mut result = json!({"indexing_status":"excluded","encoding":"utf-8","etag":null,"selector":null,"media_type":media});
+    let (start, end, total, content) = if media == "text/html" {
+        let parsed = parse_fragment(body, Profile::Document, true).map_err(|_| INVALID)?;
+        let mut total = 0;
+        let mut content = String::new();
+        let mut blocks = Vec::new();
+        let mut remaining = limit;
+        for (i, html) in parsed.blocks().enumerate() {
+            total += 1;
+            if i < offset || i - offset != blocks.len() {
+                continue;
+            }
+            let length = html.chars().count();
+            if length > remaining {
+                if blocks.is_empty() {
+                    return Err(TOO_SMALL);
+                }
+                continue;
+            }
+            content.push_str(&html);
+            blocks.push(json!({"number":i+1,"html":html}));
+            remaining -= length;
+        }
+        let start = offset.min(total);
+        result["offset_unit"] = json!("block");
+        result["content_profile"] = json!(profile);
+        result["content_profile_version"] = json!(1);
+        let end = start + blocks.len();
+        result["blocks"] = Value::Array(blocks);
+        (start, end, total, content)
+    } else {
+        let total = body.chars().count();
+        let start = offset.min(total);
+        (
+            start,
+            (start + limit).min(total),
+            total,
+            body.chars().skip(start).take(limit).collect(),
+        )
+    };
+    result["start"] = json!(start);
+    result["end"] = json!(end);
+    result["total"] = json!(total);
+    result["next_offset"] = json!((end < total).then_some(end));
+    result["content"] = Value::String(content);
+    Ok(result)
+}
+
+pub(super) fn descriptor(mut value: Value) -> Value {
+    let entry = value["uri"]
+        .as_str()
+        .unwrap_or("")
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(':')
+        .to_owned();
+    value["entry_name"] = json!(entry);
+    value["indexing_status"] = json!("excluded");
+    for key in [
+        "label_code",
+        "modified_at",
+        "revision",
+        "lock_version",
+        "checksum",
+        "etag",
+        "size",
+    ] {
+        if value.get(key).is_none() {
+            value[key] = Value::Null;
+        }
+    }
+    if value["is_collection"] == true {
+        value["capabilities"] = json!(["info", "list"]);
+        if let Some(metadata) = value["metadata"].as_object_mut() {
+            metadata.remove("read_page_size");
+            metadata.remove("offset_unit");
+        }
+    }
+    value
+}
+
+async fn listing(
+    tx: &mut Tx<'_>,
+    requester: i32,
+    agent: i32,
+    name: &str,
+    input: &Request,
+    id: Option<Uuid>,
+) -> Result<Value, InferenceError> {
+    if input.recursive || !matches!(name, "file_info" | "file_list") {
+        return Err(INVALID);
+    }
+    let start = if input.cursor.is_empty() {
+        0
+    } else {
+        input.cursor.parse::<u32>().map_err(|_| INVALID)?
+    };
+    let limit = input.max_entries.unwrap_or(100).clamp(1, 500);
+    let prefix = include_str!("folder_collections.sql")
+        .split_once("), branch AS (")
+        .expect("folder visibility")
+        .0;
+    let sql = format!("{prefix}{}", include_str!("work_files.sql"))
+        .replace("/* live access */", &super::live_acl::work_read_subquery());
+    let (info, entries, lineage) = sqlx::query_as::<_, (Value, Value, Value)>(&sql)
+        .bind(id)
+        .bind(requester)
+        .bind(agent)
+        .bind(i64::from(start))
+        .bind(i64::from(limit) + 1)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|_| InferenceError::Storage)?
+        .ok_or(InferenceError::Forbidden)?;
+    if name == "file_info" {
+        return Ok(descriptor(info));
+    }
+    let entries = entries.as_array().ok_or(InferenceError::Storage)?;
+    let truncated = entries.len() > limit as usize;
+    let next = truncated.then(|| (u64::from(start) + u64::from(limit)).to_string());
+    let mut ancestors = vec![descriptor(
+        json!({"uri":"document://","name":"Documents","label_code":"scheme_document","is_collection":true,"media_type":"inode/directory","metadata":{}}),
+    )];
+    ancestors.extend(
+        lineage
+            .as_array()
+            .ok_or(InferenceError::Storage)?
+            .iter()
+            .cloned()
+            .map(descriptor),
+    );
+    Ok(
+        json!({"uri":info["uri"],"indexing_status":"excluded","ancestors":ancestors,
+        "entries":entries.iter().take(limit as usize).cloned().map(descriptor).collect::<Vec<_>>(),
+        "next_cursor":next,"truncated":truncated}),
+    )
+}
+
+/// Export the exact private JSON created by this Work. A read grant on
+/// another Document does not authorize delivery of an independent copy.
+pub(crate) async fn export_data(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    requester: i32,
+    work: Uuid,
+    uri: &str,
+) -> Result<(String, Vec<u8>), InferenceError> {
+    let id = uuid(uri.strip_prefix("data://").ok_or(INVALID)?)?;
+    let (name,hash):(String,String)=sqlx::query_as(
+        "SELECT title,content_hash FROM public.documents WHERE id=$1 AND owner_agent_id=$2 AND owner_user_id IS NULL
+          AND starts_with(creation_key,$3) AND deleted_at IS NULL AND document_format='data' AND provider_code='native'
+          AND storage_kind='text' AND octet_length(content)<=2000000 FOR SHARE")
+        .bind(id).bind(agent).bind(format!("work-file-create:v1:{agent}:{work}:")).fetch_optional(&mut **tx).await
+        .map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;
+    let value = read(
+        tx,
+        requester,
+        agent,
+        work,
+        "file_read",
+        json!({"uri":uri,"max_chars":2000000}),
+        false,
+    )
+    .await?;
+    let content = value["content"]
+        .as_str()
+        .ok_or(INVALID)?
+        .as_bytes()
+        .to_vec();
+    if hex::encode(Sha256::digest(&content)) != hash {
+        return Err(InferenceError::Forbidden);
+    }
+    let mut name = crate::core::storage::display_name(&name).ok_or(INVALID)?;
+    if !name.to_ascii_lowercase().ends_with(".json") {
+        name.push_str(".json")
+    }
+    Ok((
+        crate::core::storage::display_name(&name).ok_or(INVALID)?,
+        content,
+    ))
+}

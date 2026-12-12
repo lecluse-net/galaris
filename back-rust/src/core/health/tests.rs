@@ -362,6 +362,10 @@ async fn health_http_liveness_does_not_depend_on_the_pool_but_readiness_does() {
     );
     assert_eq!(body["checks"]["runtime_supervisor"]["status"], "ok");
     assert!(!body.to_string().contains("runtime_health_synthetic"));
+    let (proxied_code, proxied_body) = request(address, "/internal/health/coexist/ready").await;
+    assert_eq!(proxied_code, code);
+    assert_eq!(proxied_body["checks"]["database"], body["checks"]["database"]);
+    assert!(proxied_body["checks"].get("python").is_none());
 
     shutdown.cancel();
     server.await.unwrap();

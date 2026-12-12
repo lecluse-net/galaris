@@ -14,7 +14,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 
-use super::{Authority, BotApi, Error, Incoming, Journal, Policy, poll_once};
+use super::{Authority, BotApi, BotIdentity, Error, Incoming, Journal, Policy, poll_once};
 
 const NOW: i64 = 70_000;
 const TOKEN: &str = "123456:synthetic_token_only";
@@ -26,6 +26,7 @@ struct Log {
     cursor: Option<i64>,
     messages: Vec<Incoming>,
     fail_next: bool,
+    revoke_on_identity: bool,
     deliveries: VecDeque<(StatusCode, Value)>,
 }
 
@@ -95,6 +96,9 @@ async fn server(State(fixture): State<Fixture>, request: Request) -> (StatusCode
         let (status, body) = log.deliveries.pop_front().expect("unexpected sendMessage");
         return (status, Json(body));
     } else if path.ends_with("/getMe") {
+        if log.revoke_on_identity {
+            fixture.revoked.store(true, Ordering::SeqCst);
+        }
         user(123_456, true)
     } else if path.ends_with("/deleteWebhook") {
         json!(true)
@@ -174,10 +178,31 @@ async fn api(fixture: Fixture) -> (BotApi, tokio::task::JoinHandle<()>) {
 }
 
 #[tokio::test]
+async fn telegram_identity_is_discarded_if_the_account_changes_during_get_me() {
+    let fixture = Fixture::default();
+    fixture.log.lock().unwrap().revoke_on_identity = true;
+    let (api, server) = api(fixture.clone()).await;
+    assert!(matches!(
+        api.get_me(&fixture).await,
+        Err(Error::NoLongerAuthorized)
+    ));
+    assert_eq!(fixture.log.lock().unwrap().requests.len(), 1);
+    server.abort();
+}
+
+#[tokio::test]
 async fn telegram_poll_acknowledges_only_persisted_cursor_and_rechecks_revocation() {
     let fixture = Fixture::default();
     let (api, server) = api(fixture.clone()).await;
     let bot = api.get_me(&fixture).await.unwrap();
+    assert_eq!(
+        bot.diagnostic(),
+        ("123456".to_owned(), "@ProofBot".to_owned())
+    );
+    let mut unnamed = user(123_456, true);
+    unnamed["username"] = Value::Null;
+    let unnamed: BotIdentity = serde_json::from_value(unnamed).unwrap();
+    assert_eq!(unnamed.diagnostic().1, "Synthetic User");
     api.prepare_polling(&fixture).await.unwrap();
     let policy = Policy::new("20; 21", "-33", true, 300, 20_000_000).unwrap();
     let mut old = update(12, 20, "private", 20, "too old");

@@ -1,5 +1,15 @@
 SELECT
     d.id,
+    CASE WHEN search.literal IS NOT NULL THEN
+        lexical.vector @@ search.memory_query
+        OR strpos(lower(d.title), lower(search.literal)) > 0
+        OR strpos(lower(d.search_text), lower(search.literal)) > 0
+    END AS lexical_match,
+    CASE WHEN search.literal IS NOT NULL THEN
+        CASE WHEN search.entity_prefix IS NOT NULL AND lower(d.title) = lower(search.literal) THEN 2
+             ELSE ts_rank_cd(lexical.vector, search.memory_query) END
+        + CASE WHEN lexical.vector @@ search.entity_query THEN 1 ELSE 0 END
+    END AS lexical_rank,
     jsonb_build_object(
         'id', d.id, 'document_id', d.id, 'topic_id', d.topic_id, 'thumbnail_id', d.thumbnail_id,
         'revision', d.revision, 'document_revision', d.revision, 'lock_version', d.lock_version,
@@ -29,6 +39,15 @@ SELECT
     acl.requires_source_check
 FROM document_refs acl
 JOIN public.documents d ON d.id = acl.id AND acl.node_kind = 'document'
+CROSS JOIN criteria search
+-- Build the weighted vector once per authorized Document and only on the
+-- lexical pass. The final ranked page and vector lookup already have IDs.
+CROSS JOIN LATERAL (
+    SELECT CASE WHEN search.literal IS NOT NULL AND search.exact_id IS NULL
+                     AND search.ranked IS NULL THEN /* folded vector */ END AS vector
+    FROM (SELECT d.title, d.keywords, d.search_text) fields
+    OFFSET 0
+) lexical
 LEFT JOIN public.memory_items companion ON companion.id = d.id
 LEFT JOIN LATERAL (
     -- A retained graph node may have been classified or owned by another

@@ -93,6 +93,51 @@ pub(crate) struct State {
 }
 
 impl State {
+    /// Project a new private resource without creating a share record.
+    pub(crate) fn preview(directory: &[Collaborator], owner: Principal) -> Self {
+        Self::from_directory(directory, Some(owner), true, 1)
+    }
+
+    fn from_directory(
+        directory: &[Collaborator],
+        owner: Option<Principal>,
+        can_manage: bool,
+        lock_version: i32,
+    ) -> Self {
+        let owner_record = directory
+            .iter()
+            .find(|p| Some(p.principal()) == owner)
+            .cloned();
+        let owner_groups = directory
+            .iter()
+            .filter(|p| {
+                p.kind == Kind::Team
+                    && owner_record
+                        .as_ref()
+                        .is_some_and(|o| o.group_ids.contains(&p.id))
+            })
+            .cloned()
+            .collect();
+        Self {
+            lock_version,
+            can_manage,
+            grants: Vec::new(),
+            options: if can_manage {
+                directory
+                    .iter()
+                    .filter(|p| owner != Some(p.principal()))
+                    .cloned()
+                    .collect()
+            } else {
+                vec![]
+            },
+            level: Level::Private,
+            can_write: false,
+            owner: owner_record,
+            owner_groups,
+        }
+    }
+
     pub(crate) fn offers_recipient(&self, principal: Principal) -> bool {
         self.options
             .iter()
@@ -156,20 +201,7 @@ impl Policy {
     ) -> State {
         let directory_by_id: BTreeMap<_, _> =
             directory.iter().map(|p| (p.principal(), p)).collect();
-        let owner_record = owner
-            .and_then(|key| directory_by_id.get(&key))
-            .copied()
-            .cloned();
-        let owner_groups: Vec<_> = directory
-            .iter()
-            .filter(|p| {
-                p.kind == Kind::Team
-                    && owner_record
-                        .as_ref()
-                        .is_some_and(|o| o.group_ids.contains(&p.id))
-            })
-            .cloned()
-            .collect();
+        let state = State::from_directory(directory, owner, can_manage, lock_version);
         let mut grants: Vec<Collaborator> = self
             .grants
             .0
@@ -189,7 +221,7 @@ impl Policy {
             })
             .collect();
         if self.group_access != 0 {
-            for group in &owner_groups {
+            for group in &state.owner_groups {
                 if let Some(grant) = grants
                     .iter_mut()
                     .find(|p| p.principal() == group.principal())
@@ -210,23 +242,41 @@ impl Policy {
             Level::Private
         };
         State {
-            lock_version,
-            can_manage,
             grants,
-            options: if can_manage {
-                directory
-                    .iter()
-                    .filter(|p| owner != Some(p.principal()))
-                    .cloned()
-                    .collect()
-            } else {
-                vec![]
-            },
             level,
             can_write: self.global_access == 2,
-            owner: owner_record,
-            owner_groups,
+            ..state
         }
+    }
+
+    /// Amend just one explicit grant without rewriting inherited groups.
+    pub(crate) async fn set_agent(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        current: &State,
+        target: i32,
+        access: Option<bool>,
+    ) -> Result<(), UpdateError> {
+        if !current.can_manage {
+            return Err(UpdateError::NotManager);
+        }
+        if !current.offers_recipient((Kind::Agent, target)) {
+            return Err(UpdateError::UnknownRecipient);
+        }
+        if sqlx::query("UPDATE public.share_configs SET revision=revision+1 WHERE id=$1 AND revision=$2 AND deleted_at IS NULL")
+            .bind(self.id).bind(self.revision).execute(&mut **tx).await?.rows_affected()!=1{return Err(UpdateError::Conflict)}
+        if let Some(write) = access {
+            sqlx::query("INSERT INTO public.share_grants(id,share_id,agent_id,can_write) VALUES(gen_random_uuid(),$1,$2,$3)
+               ON CONFLICT(share_id,agent_id) DO UPDATE SET can_write=EXCLUDED.can_write")
+              .bind(self.id).bind(target).bind(write).execute(&mut **tx).await?;
+        } else {
+            sqlx::query("DELETE FROM public.share_grants WHERE share_id=$1 AND agent_id=$2")
+                .bind(self.id)
+                .bind(target)
+                .execute(&mut **tx)
+                .await?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn replace(

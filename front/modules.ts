@@ -20,6 +20,7 @@ export const modules = [
     'app/dream',
     'app/topic',
     'app/goal',
+    'app/project',
     'app/share',
     'app/document',
     'app/memory',

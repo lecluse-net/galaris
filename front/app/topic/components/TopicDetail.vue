@@ -91,11 +91,16 @@
         >
           <q-tab name="spaces" icon="hub" :label="t('topic.detail.participants')" />
           <q-tab name="work_items" icon="psychology" :label="t('topic.detail.work_items')" />
+          <q-tab v-for="section in visibleSections" :key="section.name" :name="section.name"
+            :icon="section.icon" :label="t(section.label)" />
           <q-tab name="memories" icon="memory" :label="t('topic.detail.memories')" />
         </q-tabs>
         <q-separator />
 
         <q-tab-panels v-model="activeTab" animated class="bg-transparent">
+          <q-tab-panel v-for="section in visibleSections" :key="section.name" :name="section.name" class="q-pa-none">
+            <component :is="section.component" v-if="!loading" :topic-id="topicId" />
+          </q-tab-panel>
           <q-tab-panel name="work_items" class="q-pa-none">
             <TopicSectionLimit :shown="content.work_items.length" :total="content.summary.work_items" />
             <q-list v-if="content.work_items.length" separator>
@@ -195,6 +200,8 @@
 <script setup lang="ts">
 import { WorkingDocumentIcon as DocumentIcon } from '@/core/util'
 import { navigationIcon } from '@/core/navigation'
+import { usePrivilegeStore } from '@/core/authorize'
+import { topicSections } from '@/topicContributions'
 import { computed, defineComponent, h, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -203,7 +210,9 @@ import { CopyResourceReference, ResourceReferenceMenu, PageHeader, ResourceDetai
 import { topicService } from '../services/topicService'
 import type { TopicContent, TopicTarget } from '../types'
 
-type DetailTab = 'work_items' | 'memories' | 'spaces'
+type DetailTab = 'work_items' | 'memories' | 'spaces' | typeof topicSections[number]['name']
+const privileges = usePrivilegeStore()
+const visibleSections = computed(() => topicSections.filter(section => privileges.hasAnyPrivilege(section.privileges)))
 
 const { topicId, embedded = false } = defineProps<{ topicId: string; embedded?: boolean }>()
 const emit = defineEmits<{ loaded: [title: string] }>()
@@ -213,6 +222,10 @@ const content = ref<TopicContent | null>(null)
 const loading = ref(false)
 const error = ref('')
 const activeTab = ref<DetailTab>('spaces')
+watch(visibleSections, (current, previous) => {
+  if (previous.some(section => section.name === activeTab.value)
+    && !current.some(section => section.name === activeTab.value)) activeTab.value = 'spaces'
+})
 const selectedTarget = ref<TopicTarget | null>(null)
 
 const metrics = computed(() => content.value ? [

@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    app::agent::contracts::{
+    app::harness::contracts::{
         InferenceOrigin, InferenceRequest, ModelParameters, Output, StreamMode,
     },
     app::llm::profile_selection::FallbackModel,
@@ -153,14 +153,49 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
         [
             PendingInference {
                 id: interactive_id,
+                nested: false,
                 interactive: true
             },
             PendingInference {
                 id,
+                nested: false,
                 interactive: false
             },
         ]
     );
+    let pilot = InferenceStore::for_pilot(pool.clone());
+    let direct = Uuid::new_v4();
+    let mut direct_request = stored.clone();
+    direct_request["run_id"] = json!(direct);
+    store
+        .create(
+            direct,
+            &direct_request,
+            &InferenceAuthority {
+                requester_user_id: Some(user_id),
+                authenticated_direct: true,
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    let eligible: Vec<_> = pilot
+        .pending()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.id)
+        .filter(|entry| [interactive_id, id, direct].contains(entry))
+        .collect();
+    assert_eq!(eligible, [direct]);
+    assert!(pilot.claim(interactive_id).await.unwrap().is_none());
+    assert!(pilot.claim(id).await.unwrap().is_none());
+    let personal = pilot.claim(direct).await.unwrap().unwrap();
+    pilot
+        .finish(&personal.lease, &manual_result, false)
+        .await
+        .unwrap();
     let interactive = store.claim(interactive_id).await.unwrap().unwrap();
     store
         .finish(&interactive.lease, &manual_result, false)
@@ -213,6 +248,10 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
             .await
             .unwrap();
     assert!(request_event["request"].get("origin_claim").is_none());
+    assert_eq!(
+        request_event["producer"],
+        json!({"level":"llm_call","call_id":call_id})
+    );
     store
         .append_message(
             &lease,
@@ -234,9 +273,24 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
         store.append_message(&lease, call_id, &snapshot).await,
         Err(StoreError::LostLease)
     ));
+    assert_eq!(pilot.recover_expired().await.unwrap(), 0);
     assert_eq!(store.recover_expired().await.unwrap(), 1);
     assert_eq!(store.recover_expired().await.unwrap(), 0);
     let expired = store.read_events(id, lease.attempt_id, 0, 2).await.unwrap();
+    assert!(expired.events.iter().all(|event| event.producer.is_none()));
+    let identities: Vec<Value> = sqlx::query_scalar(
+        "SELECT payload->'producer' FROM llm_call_events WHERE call_id=$1 ORDER BY sequence",
+    )
+    .bind(call_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(identities.len() >= 3);
+    assert!(
+        identities
+            .iter()
+            .all(|identity| identity == &request_event["producer"])
+    );
     assert_eq!(expired.state, InferenceState::Interrupted);
     assert_eq!(expired.events.len(), 2);
     let cursor = expired.events.last().unwrap().sequence;
@@ -333,7 +387,13 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
     detached_request["reasoning_effort"] = json!("low");
     let mut transaction = pool.begin().await.unwrap();
     let detached = store
-        .start_detached_call_in(&mut transaction, &authority, &detached_request, &admission)
+        .start_detached_call_in(
+            &mut transaction,
+            &authority,
+            &detached_request,
+            &admission,
+            None,
+        )
         .await
         .unwrap();
     transaction.commit().await.unwrap();
@@ -356,6 +416,7 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
         store.renew_detached_call(&detached).await,
         Err(StoreError::LostLease)
     ));
+    assert_eq!(journal::recover_detached(&pool, true).await.unwrap(), 0);
     assert_eq!(store.recover_expired().await.unwrap(), 1);
     let detached_result: Value = sqlx::query_scalar(
         "SELECT payload->'result' FROM llm_call_events WHERE call_id=$1 AND payload->>'kind'='result'",
@@ -363,6 +424,59 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
     assert_eq!(detached_result["result"], "Partial updated");
     assert_eq!(detached_result["success"], false);
     assert_eq!(detached_result["usage"]["requests"], 1);
+    check_late_accounting(&store, &pool, &detached, &request).await;
+
+    // A prior Python HTTP call can survive the final runtime change. Its
+    // sequence-zero request, persisted partial text and usage must survive too.
+    let mut tx = pool.begin().await.unwrap();
+    let legacy = store
+        .start_detached_call_in(&mut tx, &authority, &stored, &admission, None)
+        .await
+        .unwrap()
+        .id();
+    sqlx::query("UPDATE llm_call_events SET sequence=0, payload=jsonb_build_object('kind','request','request',payload->'request'),
+                 created_at=clock_timestamp()-interval '2 days' WHERE call_id=$1")
+        .bind(legacy).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE llm_calls SET agent_run_id=NULL, updated_at=clock_timestamp()-interval '2 days',
+                 started_at=clock_timestamp()-interval '2 days', response_text='partial', input_tokens=8, cost=0.25 WHERE id=$1")
+        .bind(legacy).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(store.recover_expired().await.unwrap(), 0, "live permit");
+    sqlx::query("UPDATE llm_provider_permits SET expires_at=clock_timestamp()-interval '1 second' WHERE call_id=$1")
+        .bind(legacy).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE llm_calls SET updated_at=clock_timestamp() WHERE id=$1")
+        .bind(legacy)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(store.recover_expired().await.unwrap(), 0, "recent activity");
+    sqlx::query("UPDATE llm_calls SET updated_at=clock_timestamp()-interval '2 days',agent_run_id=$2 WHERE id=$1")
+        .bind(legacy).bind(id).execute(&pool).await.unwrap();
+    assert_eq!(store.recover_expired().await.unwrap(), 0, "owned by a run");
+    sqlx::query("UPDATE llm_calls SET agent_run_id=NULL WHERE id=$1")
+        .bind(legacy)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(journal::recover_detached(&pool, true).await.unwrap(), 0);
+    assert_eq!(
+        store.recover_expired().await.unwrap(),
+        1,
+        "abandoned direct call"
+    );
+    assert_eq!(store.recover_expired().await.unwrap(), 0);
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT status='cancelled' AND response_text='partial' AND input_tokens=8 AND cost=0.25
+         AND NOT EXISTS(SELECT 1 FROM llm_provider_permits WHERE call_id=$1)
+         AND (SELECT count(*) FROM llm_call_events WHERE call_id=$1 AND payload->>'kind'='result')=1
+         FROM llm_calls WHERE id=$1",
+        )
+        .bind(legacy)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    );
 
     let fallback_id = Uuid::new_v4();
     let mut fallback_request = stored;
@@ -469,6 +583,70 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
     assert_eq!(result["usage"]["requests"], 2);
     assert_eq!(result["usage"]["input_tokens"], 13);
     assert_eq!(result["cost"], 0.125);
+}
+
+async fn check_late_accounting(
+    store: &InferenceStore,
+    pool: &PgPool,
+    call: &DetachedCall,
+    request: &InferenceRequest,
+) {
+    use crate::app::harness::contracts::UsageQuality;
+    let id = call.id();
+    let end: String = sqlx::query_scalar(
+        "UPDATE public.llm_calls SET deleted_at=clock_timestamp(),response_text='',
+         usage=usage||'{\"trace_retention\":\"expired\"}'::jsonb
+         WHERE id=$1 AND status='cancelled' RETURNING completed_at::text",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let mut result = AIResult::new(request);
+    result.result = "private late result".into();
+    result.usage.input_tokens = 100;
+    result.usage.output_tokens = 20;
+    result.usage.token_quality = UsageQuality::Exact;
+    for (source, cost, expected) in [
+        ("pricing", 0.00028, 0.00028),
+        ("pricing", 0.012, 0.00028),
+        ("provider", 0.4, 0.4),
+        ("provider", 0.9, 0.4),
+    ] {
+        let estimated = source == "pricing";
+        result.usage.cost = cost;
+        result.usage.cost_quality = if estimated {
+            UsageQuality::Estimated
+        } else {
+            UsageQuality::Exact
+        };
+        if !estimated {
+            result.usage.input_tokens = 0;
+            result.usage.output_tokens = 0;
+            result.usage.token_quality = UsageQuality::Unknown;
+        }
+        let accounting = CallAccounting {
+            cost,
+            inference_cost: cost,
+            cost_estimated: estimated,
+            cost_evidence: Some(json!({"version":"llm-cost/v1","currency":"USD","source":source})),
+            ..Default::default()
+        };
+        assert!(matches!(
+            store
+                .settle_detached_call(call, &result, accounting, false)
+                .await,
+            Err(StoreError::LostLease)
+        ));
+        let actual:(f64,bool,String,i32,i32,i64)=sqlx::query_as(
+            "SELECT cost,cost_estimated,coalesce(usage#>>'{_galaris_cost,source}','unknown'),input_tokens,output_tokens,
+              (SELECT count(*) FROM llm_call_events WHERE call_id=$1 AND payload->>'kind'='result')
+             FROM public.llm_calls WHERE id=$1 AND deleted_at IS NOT NULL AND completed_at::text=$2
+               AND status='cancelled' AND response_text='' AND usage->>'trace_retention'='expired'
+               AND NOT EXISTS(SELECT FROM llm_provider_permits WHERE call_id=$1)"
+        ).bind(id).bind(&end).fetch_one(pool).await.unwrap();
+        assert_eq!(actual, (expected, estimated, source.into(), 100, 20, 1));
+    }
 }
 
 #[tokio::test]

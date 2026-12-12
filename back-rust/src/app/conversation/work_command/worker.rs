@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::{
+        harness::{
             contracts::{InferenceError, InferenceRequest, Output},
             inference::OutputValidator,
         },

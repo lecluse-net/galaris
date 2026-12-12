@@ -17,7 +17,7 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use subtle::ConstantTimeEq;
 use url::Url;
 
-use super::{administration, management_read};
+use super::{administration, management_read, oauth};
 use crate::{
     app::services::{calendar, management_read as services},
     bridge::calendar::transport::{self, Authorization, Request},
@@ -44,11 +44,11 @@ fn incorrect(message: &'static str) -> ApiError {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message)
 }
 
-fn secret(state: &AppState) -> Result<&Encryption, ApiError> {
+pub(super) fn secret(state: &AppState) -> Result<&Encryption, ApiError> {
     state.encryption.as_deref().ok_or_else(ApiError::internal)
 }
 
-async fn browser_write<'a>(
+pub(super) async fn browser_write<'a>(
     state: &'a AppState,
     actor: &Actor,
     headers: &HeaderMap,
@@ -68,17 +68,17 @@ async fn browser_write<'a>(
     Ok((tx, global))
 }
 
-fn hash(value: &str) -> String {
+pub(super) fn hash(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
 }
 
-fn random<const N: usize>() -> Result<String, ApiError> {
+pub(super) fn random<const N: usize>() -> Result<String, ApiError> {
     let mut buffer = [0; N];
     getrandom::fill(&mut buffer).map_err(|_| ApiError::internal())?;
     Ok(URL_SAFE_NO_PAD.encode(buffer))
 }
 
-fn same_value(left: &str, right: &str) -> bool {
+pub(super) fn same_value(left: &str, right: &str) -> bool {
     bool::from(left.as_bytes().ct_eq(right.as_bytes()))
 }
 
@@ -86,7 +86,7 @@ fn endpoint(value: &str) -> Result<Url, ApiError> {
     transport::parse_https(value).map_err(|_| incorrect("Invalid Calendar OAuth endpoint"))
 }
 
-fn redirect_uri(requested: Option<&str>) -> Result<String, ApiError> {
+pub(super) fn redirect_uri(requested: Option<&str>) -> Result<String, ApiError> {
     let settings = Settings::from_env().map_err(|_| ApiError::internal())?;
     let configured =
         Url::parse(&settings.app_host).map_err(|_| incorrect("Invalid application origin"))?;
@@ -354,34 +354,38 @@ struct Selection {
     purpose: Option<Purpose>,
 }
 impl Selection {
-    fn calendar(self) -> Result<(), ApiError> {
-        if matches!(self.purpose, Some(Purpose::Calendar)) {
-            Ok(())
-        } else {
-            Err(incorrect("This OAuth route requires a Calendar provider"))
-        }
+    fn is_calendar(&self) -> bool {
+        matches!(self.purpose, Some(Purpose::Calendar))
     }
 }
 
 #[derive(FromRow)]
 struct Row {
+    mcp_grant: Option<String>,
     calendar_grant: Option<String>,
     pending: Option<String>,
     state_hash: Option<String>,
     expires_at: Option<DateTime<Utc>>,
 }
-async fn row(db: &mut PgConnection, connection: i32, lock: bool) -> Result<Option<Row>, ApiError> {
+async fn row(
+    db: &mut PgConnection,
+    connection: i32,
+    lock: bool,
+) -> Result<Option<Row>, sqlx::Error> {
     let tail = if lock { " FOR UPDATE" } else { "" };
-    Ok(sqlx::query_as(&format!("SELECT calendar_grant,pending,state_hash,expires_at FROM public.connection_oauth WHERE connection_id=$1{tail}"))
+    Ok(sqlx::query_as(&format!("SELECT \"grant\" AS mcp_grant,calendar_grant,pending,state_hash,expires_at FROM public.connection_oauth WHERE connection_id=$1{tail}"))
         .bind(connection).fetch_optional(db).await?)
 }
 
-fn read<T: serde::de::DeserializeOwned>(value: &str, key: &Encryption) -> Result<T, ApiError> {
+pub(super) fn read<T: serde::de::DeserializeOwned>(
+    value: &str,
+    key: &Encryption,
+) -> Result<T, ApiError> {
     let clear = key.decrypt(value).map_err(|_| ApiError::internal())?;
     serde_json::from_str(&clear).map_err(|_| incorrect("Invalid stored Calendar authorization"))
 }
 
-fn write<T: Serialize>(value: &T, key: &Encryption) -> Result<String, ApiError> {
+pub(super) fn write<T: Serialize>(value: &T, key: &Encryption) -> Result<String, ApiError> {
     Ok(key.encrypt(&serde_json::to_string(value).map_err(|_| ApiError::internal())?))
 }
 
@@ -392,7 +396,7 @@ async fn status(
     Path(id): Path<i32>,
     Query(selection): Query<Selection>,
 ) -> Result<Json<Value>, ApiError> {
-    selection.calendar()?;
+    let calendar = selection.is_calendar();
     authorize::require_any(
         &state.pool,
         &actor,
@@ -414,9 +418,16 @@ async fn status(
             && row
                 .pending
                 .as_ref()
-                .and_then(|value| read::<Pending>(value, key).ok())
-                .is_some_and(|p| p.grant.purpose == "calendar");
-        if let Some(stored) = row.calendar_grant {
+                .and_then(|value| read::<Value>(value, key).ok())
+                .is_some_and(|p| (p["grant"]["purpose"] == "calendar") == calendar);
+        if !calendar {
+            let resource = oauth::resource(&mut tx, &account, key).await?;
+            if let Some(stored) = row.mcp_grant {
+                let grant = read::<Value>(&stored, key)?;
+                connected = oauth::usable(&grant, &resource);
+                reconnect = !connected;
+            }
+        } else if let Some(stored) = row.calendar_grant {
             let grant = read::<Grant>(&stored, key)?;
             let fresh = account.active
                 && registration(&mut tx, id, account.agent_id, account.service_id, key)
@@ -441,6 +452,7 @@ async fn status(
 
 #[derive(Deserialize)]
 struct Start {
+    client: Option<Value>,
     browser_origin: Option<String>,
 }
 
@@ -452,7 +464,6 @@ async fn start(
     Query(selection): Query<Selection>,
     body: Option<Json<Start>>,
 ) -> Result<Json<Value>, ApiError> {
-    selection.calendar()?;
     actor.require_web_session(&headers)?;
     let key = secret(&state)?;
     let (mut tx, global) = browser_write(&state, &actor, &headers).await?;
@@ -461,6 +472,23 @@ async fn start(
         .await?
         .ok_or_else(|| administration::missing(&headers))?;
     administration::editable(&config, None, &headers)?;
+    if !selection.is_calendar() {
+        let origin = body.as_ref().and_then(|b| b.browser_origin.as_deref());
+        let callback = redirect_uri(origin)?;
+        return oauth::start(
+            &state,
+            &actor,
+            &headers,
+            tx,
+            account,
+            callback,
+            body.and_then(|b| b.0.client),
+        )
+        .await;
+    }
+    if !account.active {
+        return Err(oauth::invalid());
+    }
     let mut registration =
         registration(&mut tx, id, account.agent_id, account.service_id, key).await?;
     let redirect = redirect_uri(
@@ -511,14 +539,14 @@ async fn start(
 }
 
 #[derive(Deserialize)]
-struct Callback {
+pub(super) struct Callback {
     state: String,
     #[serde(default)]
-    code: String,
+    pub(super) code: String,
     #[serde(default)]
-    error: String,
+    pub(super) error: String,
     #[serde(default)]
-    iss: String,
+    pub(super) iss: String,
 }
 
 async fn exchange(grant: &Grant, arguments: &[(&str, &str)]) -> Result<Token, ApiError> {
@@ -580,6 +608,7 @@ async fn exchange(grant: &Grant, arguments: &[(&str, &str)]) -> Result<Token, Ap
 }
 
 async fn complete(
+    worker: super::refresh::Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -588,7 +617,7 @@ async fn complete(
 ) -> Result<StatusCode, ApiError> {
     actor.require_web_session(&headers)?;
     let key = secret(&state)?;
-    let invalid_state = || incorrect("Invalid Calendar OAuth state");
+    let invalid_state = oauth::invalid;
     if !(20..=256).contains(&data.state.len())
         || data.code.len() > 8192
         || data.error.len() > 256
@@ -608,7 +637,16 @@ async fn complete(
     {
         return Err(invalid_state());
     }
-    let mut pending = read::<Pending>(&saved.pending.ok_or_else(invalid_state)?, key)?;
+    let stored = saved.pending.ok_or_else(invalid_state)?;
+    let raw = read::<Value>(&stored, key)?;
+    let config = services::connection_configuration(&mut tx, account.service_id)
+        .await?
+        .ok_or_else(|| administration::missing(&headers))?;
+    administration::editable(&config, None, &headers)?;
+    if raw["grant"]["purpose"] != "calendar" {
+        return oauth::complete(worker, &state, &actor, &headers, tx, account, raw, &hash, data).await;
+    }
+    let mut pending = read::<Pending>(&stored, key)?;
     if pending.user_id != actor.user.id || pending.grant.purpose != "calendar" {
         return Err(invalid_state());
     }
@@ -618,7 +656,10 @@ async fn complete(
         .bind(id).bind(&generation).execute(&mut *tx).await?;
     tx.commit().await?;
     if !data.error.is_empty() {
-        return Err(incorrect("Calendar authorization was declined"));
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Authorization was declined",
+        ));
     }
     if data.code.is_empty()
         || !same_value(&config.grant.binding, &pending.grant.binding)
@@ -656,6 +697,7 @@ async fn complete(
         .bind(id).bind(write(&pending.grant,key)?).execute(&mut *tx).await?;
     authorization_changed(&mut tx, id).await?;
     tx.commit().await?;
+    Box::pin(super::refresh::after_change(worker, &state, &[account.agent_id])).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -667,13 +709,14 @@ async fn authorization_changed(db: &mut PgConnection, id: i32) -> Result<(), Api
 }
 
 async fn disconnect(
+    worker: super::refresh::Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<i32>,
     Query(selection): Query<Selection>,
 ) -> Result<StatusCode, ApiError> {
-    selection.calendar()?;
+    let calendar = selection.is_calendar();
     actor.require_web_session(&headers)?;
     let key = secret(&state)?;
     let (mut tx, global) = browser_write(&state, &actor, &headers).await?;
@@ -682,28 +725,45 @@ async fn disconnect(
         .await?
         .ok_or_else(|| administration::missing(&headers))?;
     administration::editable(&config, None, &headers)?;
-    if let Some(row) = row(&mut tx, id, true).await? {
+    clear_authorization(&mut tx, id, calendar, Some(key)).await?;
+    if calendar {
+        authorization_changed(&mut tx, id).await?;
+    }
+    tx.commit().await?;
+    Box::pin(super::refresh::after_change(worker, &state, &[account.agent_id])).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) async fn clear_authorization(
+    db: &mut PgConnection,
+    id: i32,
+    calendar: bool,
+    key: Option<&Encryption>,
+) -> Result<(), sqlx::Error> {
+    if let Some(row) = row(db, id, true).await? {
         let own = if let Some(value) = row.pending {
-            read::<Pending>(&value, key)?.grant.purpose == "calendar"
+            let pending = key
+                .and_then(|key| read::<Value>(&value, key).ok())
+                .ok_or_else(|| sqlx::Error::Protocol("Invalid pending authorization".into()))?;
+            (pending["grant"]["purpose"] == "calendar") == calendar
         } else {
             row.state_hash
-                .is_none_or(|value| value.starts_with("calendar:"))
+                .is_none_or(|value| !value.starts_with(if calendar { "mcp:" } else { "calendar:" }))
         };
-        sqlx::query("UPDATE public.connection_oauth SET calendar_grant=NULL,
+        sqlx::query("UPDATE public.connection_oauth SET calendar_grant=CASE WHEN $3 THEN NULL ELSE calendar_grant END,
+          \"grant\"=CASE WHEN $3 THEN \"grant\" ELSE NULL END,
           pending=CASE WHEN $2 THEN NULL ELSE pending END,state_hash=CASE WHEN $2 THEN NULL ELSE state_hash END,
           expires_at=CASE WHEN $2 THEN NULL ELSE expires_at END WHERE connection_id=$1")
-          .bind(id).bind(own).execute(&mut *tx).await?;
+          .bind(id).bind(own).bind(calendar).execute(&mut *db).await?;
         sqlx::query(
             r#"DELETE FROM public.connection_oauth WHERE connection_id=$1
            AND "grant" IS NULL AND calendar_grant IS NULL AND state_hash IS NULL AND pending IS NULL"#,
         )
         .bind(id)
-        .execute(&mut *tx)
+        .execute(db)
         .await?;
     }
-    authorization_changed(&mut tx, id).await?;
-    tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 /// Resolve one active Calendar grant by an exact account binding. A refresh

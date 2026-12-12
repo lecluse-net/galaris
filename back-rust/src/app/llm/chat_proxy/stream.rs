@@ -1,3 +1,5 @@
+mod messages;
+pub(super) use messages::respond_messages;
 use std::{
     collections::{HashMap, VecDeque},
     convert::Infallible,
@@ -20,7 +22,7 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::contracts::{AIMessage, AIResult, MessageType, StreamMode, Usage},
+        harness::contracts::{AIMessage, AIResult, MessageType, StreamMode, Usage},
         llm::store::{
             EventData, InferenceAction, InferenceAuthority, InferenceEvent, InferenceStore,
             StoreError,
@@ -58,6 +60,8 @@ async fn launch(
             return;
         }
         if let Err(error) = store.create(id, &request, &authority, false).await {
+            #[cfg(test)]
+            eprintln!("Chat request creation failed for {id}: {error}");
             let _ = ready.send(Err(error));
             return;
         }
@@ -68,7 +72,12 @@ async fn launch(
                 .map(|attempt| attempt.id)
                 .ok_or(StoreError::NotFound)
         });
-        let should_cancel = attempt.is_err() || ready.send(attempt).is_err();
+        #[cfg(test)]
+        if let Err(error) = &attempt {
+            eprintln!("Chat initial attempt read failed for {id}: {error}");
+        }
+        let failed = attempt.is_err();
+        let should_cancel = ready.send(attempt).is_err() || failed;
         if !should_cancel {
             tokio::select! {
                 biased;
@@ -483,6 +492,10 @@ pub(super) async fn respond(
                     if !tail.is_empty() {
                         yield Ok(frame(wire.chunk(json!({"content": tail}), None)));
                     }
+                    if finish_reason(&result) == "tool_calls" {
+                        let calls=super::client_tools::proposals(&result,true);
+                        yield Ok(frame(wire.chunk(json!({"tool_calls":calls}),None)));
+                    }
                     yield Ok(frame(wire.chunk(json!({}), Some(finish_reason(&result)))));
                     if include_usage { yield Ok(frame(wire.usage_chunk(result.usage))); }
                     yield Ok(Event::default().data("[DONE]"));
@@ -515,6 +528,7 @@ fn unsuccessful(result: &AIResult) -> bool {
         || result.messages.iter().any(|message| {
             message.message_type == MessageType::Tool
                 && message.tool_name.as_deref() != Some("thinking")
+                && !(finish_reason(result) == "tool_calls" && message.tool_arguments.is_some())
         })
 }
 
@@ -542,6 +556,7 @@ fn call_id(result: &AIResult) -> Option<Uuid> {
 fn finish_reason(result: &AIResult) -> &str {
     match result.metadata.get("finish_reason").and_then(Value::as_str) {
         Some("length" | "max_tokens" | "max_output_tokens" | "max_completion_tokens") => "length",
+        Some("tool_calls") => "tool_calls",
         Some("content_filter" | "safety") => "content_filter",
         _ => "stop",
     }
@@ -552,8 +567,11 @@ fn usage(usage: Usage) -> Value {
         "prompt_tokens": usage.input_tokens, "completion_tokens": usage.output_tokens,
         "total_tokens": usage.input_tokens.saturating_add(usage.output_tokens),
     });
-    if usage.cache_read_tokens > 0 {
+    if usage.cache_read_tokens > 0 || usage.cache_write_tokens > 0 {
         value["prompt_tokens_details"] = json!({"cached_tokens":usage.cache_read_tokens});
+        if usage.cache_write_tokens > 0 {
+            value["prompt_tokens_details"]["cache_write_tokens"] = json!(usage.cache_write_tokens);
+        }
     }
     if usage.reasoning_tokens > 0 {
         value["completion_tokens_details"] = json!({"reasoning_tokens":usage.reasoning_tokens});
@@ -604,9 +622,16 @@ impl Wire {
     }
 
     fn completion(&self, result: &AIResult) -> Value {
+        let mut message = json!({"role":"assistant","content":result.result});
+        if finish_reason(result) == "tool_calls" {
+            message["tool_calls"] = json!(super::client_tools::proposals(result, false));
+            if result.result.is_empty() {
+                message["content"] = Value::Null;
+            }
+        }
         json!({
             "id": self.completion, "object":"chat.completion", "created":self.created, "model":self.model,
-            "choices":[{"index":0,"message":{"role":"assistant","content":result.result},"finish_reason":finish_reason(result)}],
+            "choices":[{"index":0,"message":message,"finish_reason":finish_reason(result)}],
             "usage":usage(result.usage),
         })
     }

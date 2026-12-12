@@ -14,7 +14,7 @@ fn observation(value: Value) -> Result<keys::Key, sqlx::Error> {
         .map_err(|_| sqlx::Error::Protocol("Invalid Contact observation comparison key".into()))
 }
 
-fn contact_keys(
+pub(super) fn contact_keys(
     contact: &directory::Contact,
     default_region: &str,
 ) -> Result<std::collections::BTreeSet<keys::Key>, sqlx::Error> {

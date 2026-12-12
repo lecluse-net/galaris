@@ -2,6 +2,7 @@ use crate::modules::Module;
 
 mod agent_run;
 mod capture;
+pub(crate) mod inspection;
 mod models;
 mod observation;
 mod privileges;

@@ -2,9 +2,32 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::{PgConnection, PgPool};
 
-use crate::app::agent::contracts::InferenceRequest;
+use crate::app::harness::contracts::InferenceRequest;
 
 pub(super) const CURRENT_PROFILE_PARAM: &str = "llm_profile_id";
+
+/// A standalone request attributed to an agent requires current management,
+/// even if the request was prepared before a transfer or an archive.
+pub(super) async fn lock_direct_agent(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    requester: i32,
+    role: Option<i32>,
+    agent: i32,
+) -> Result<bool, sqlx::Error> {
+    let global =
+        crate::core::authorize::lock_any(tx, requester, role, &["AGENT_MANAGE_ALL"]).await?;
+    Ok(sqlx::query_scalar::<_, bool>(
+        "SELECT true FROM public.agents a JOIN public.users u ON u.id=$2 AND u.is_active
+         WHERE a.id=$1 AND a.deleted_at IS NULL AND (a.user_id=u.id OR $3)
+         FOR SHARE OF a,u",
+    )
+    .bind(agent)
+    .bind(requester)
+    .bind(global)
+    .fetch_optional(&mut **tx)
+    .await?
+    .is_some())
+}
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct StandaloneProfileSelection {
@@ -149,7 +172,8 @@ impl<'a> ProfileChatSelector<'a> {
         let row: Option<(i32, Option<String>)> = sqlx::query_as(
             "SELECT m.id, to_jsonb(p)->>($3::text) FROM public.llm_profiles p
              JOIN public.llms m ON m.id=(to_jsonb(p)->>($2::text))::integer AND m.deleted_at IS NULL
-             JOIN public.llm_providers c ON c.id=m.llm_provider_id AND c.deleted_at IS NULL AND c.is_active
+             JOIN public.llm_providers c ON c.id=m.llm_provider_id AND c.deleted_at IS NULL
+                AND (c.is_active OR c.catalog_code='openai-codex')
              WHERE p.code=$1 AND (m.primary_capability='chat' OR m.service_capabilities ? 'chat')",
         )
         .bind(self.code)
@@ -175,7 +199,7 @@ pub(super) async fn resolve_chat_proxy_model(
     let mut tx = pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
-    let query = "SELECT m.id, p.is_active FROM public.llms m
+    let query = "SELECT m.id, (p.is_active OR p.catalog_code IS NOT DISTINCT FROM 'openai-codex') FROM public.llms m
          LEFT JOIN public.llm_providers p ON p.id=m.llm_provider_id AND p.deleted_at IS NULL
          WHERE m.deleted_at IS NULL AND ";
     let mut matched: Option<(i32, Option<bool>)> = if exact_id {
@@ -222,7 +246,28 @@ pub(super) async fn resolve_chat_proxy_model(
     }))
 }
 
-async fn current_profile_id(connection: &mut PgConnection) -> Result<Option<i32>, sqlx::Error> {
+/// Public agent profile projection, without provider credentials or fallback.
+pub(crate) async fn executor_label(
+    db: &mut PgConnection,
+    profile: Option<i32>,
+) -> Result<Option<(String, String)>, sqlx::Error> {
+    let selected = match profile {
+        Some(id) => Some(id),
+        None => current_profile_id(db).await?,
+    };
+    sqlx::query_as(
+        "SELECT model.label, model.llm_name FROM public.llm_profiles profile
+         JOIN public.llms model ON model.id=profile.text_standard_llm_id
+         WHERE profile.id=$1 AND model.deleted_at IS NULL FOR SHARE OF profile,model",
+    )
+    .bind(selected)
+    .fetch_optional(db)
+    .await
+}
+
+pub(crate) async fn current_profile_id(
+    connection: &mut PgConnection,
+) -> Result<Option<i32>, sqlx::Error> {
     Ok(
         sqlx::query_scalar::<_, Option<String>>("SELECT value FROM params WHERE name = $1")
             .bind(CURRENT_PROFILE_PARAM)
@@ -257,13 +302,49 @@ impl Profile {
     }
 }
 
-fn normalized_profile_effort(value: Option<&str>) -> Option<String> {
+pub(crate) fn normalized_profile_effort(value: Option<&str>) -> Option<String> {
     let value = value?.trim().to_ascii_lowercase();
     match value.as_str() {
         "minimal" => Some("low".to_owned()),
         "none" | "low" | "medium" | "high" | "xhigh" | "max" => Some(value),
         _ => None,
     }
+}
+
+pub(super) async fn process_tier(
+    db: &mut PgConnection,
+    profile: Option<i32>,
+    tier: &str,
+) -> Result<Option<FallbackModel>, sqlx::Error> {
+    let Some(field) = [ULTRA_LOW, LOW, STANDARD, HIGH]
+        .into_iter()
+        .find(|f| f.model == tier)
+    else {
+        return Ok(None);
+    };
+    let id = match profile {
+        Some(id) => id,
+        None => {
+            let Some(id) = current_profile_id(db).await? else {
+                return Ok(None);
+            };
+            id
+        }
+    };
+    let Some(profile) = sqlx::query_as::<_, Profile>(
+        "SELECT p.id,to_jsonb(p) AS fields FROM public.llm_profiles p WHERE id=$1 FOR SHARE",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await?
+    else {
+        return Ok(None);
+    };
+    Ok(profile.model_id(field).map(|llm_id| FallbackModel {
+        profile_id: id,
+        llm_id,
+        reasoning_effort: profile.reasoning_effort(field),
+    }))
 }
 
 /// Read the Dream slot and its alternate from the same profile snapshot.
@@ -352,6 +433,24 @@ pub(super) async fn effective_goal_profile_id(
         }
     };
     Ok(Some(profile))
+}
+
+/// A Memory similarity match can only request a merge when both a
+/// decision model and its Dream text companion are configured.
+pub(crate) async fn has_memory_duplicate_decision(
+    db: &mut PgConnection,
+    agent_id: i32,
+) -> Result<bool, sqlx::Error> {
+    let Some(profile) = effective_goal_profile_id(db, agent_id, true).await? else {
+        return Ok(false);
+    };
+    sqlx::query_scalar(
+        "SELECT decision_llm_id IS NOT NULL AND text_ultra_low_llm_id IS NOT NULL
+         FROM public.llm_profiles WHERE id=$1 FOR SHARE",
+    )
+    .bind(profile)
+    .fetch_one(db)
+    .await
 }
 
 pub(crate) async fn goal_decision_model_id(

@@ -42,8 +42,8 @@ pub(crate) fn agent_graph_references_sql() -> String {
 /// Browse also needs to check live parent provenance before exposing structure.
 /// The caller supplies the source owner's fixed SQL for `source.metadata`.
 pub(crate) fn agent_browse_graph_references_sql(evidence_sql: &str) -> String {
-    let provenance = include_str!("browse_provenance.sql")
-        .replace("/* source admission */", evidence_sql);
+    let provenance =
+        include_str!("browse_provenance.sql").replace("/* source admission */", evidence_sql);
     graph_references_sql(&provenance)
 }
 
@@ -90,4 +90,35 @@ fn project_candidate(helpers: &str, output: &str) -> String {
         ), teams AS ({helpers}
         {output}"
     )
+}
+
+/// A Work receipt may be returned to its human requester. Both principals
+/// must independently be able to see the same resource in this statement.
+pub(super) fn work_read_subquery() -> String {
+    work_access("SELECT count(*)=2 AND bool_and(COALESCE(level,0)>0) AS allowed FROM permissions")
+}
+
+pub(super) fn work_write_subquery() -> String {
+    work_access("SELECT count(*)=2 AND bool_and(COALESCE(level,0)=2) AS allowed FROM permissions")
+}
+
+pub(super) fn work_sharing_subquery() -> String {
+    work_access(
+        "SELECT count(*)=2 AND bool_and(COALESCE(level,0)>0) AS allowed,
+        COALESCE(bool_or(agent_id=$3 AND level>=2),false) AS agent_write FROM permissions",
+    )
+}
+
+fn work_access(projection: &str) -> String {
+    let (teams, rest) = candidate_helpers()
+        .split_once("), candidates AS (")
+        .expect("candidate ACL");
+    let (_, permissions) = rest
+        .split_once("), permissions AS (")
+        .expect("permission ACL");
+    let helpers=format!("{teams}), candidates AS (
+        SELECT NULL::integer AS agent_id,u.id AS user_id,false AS orphan_admin FROM public.users u WHERE u.id=$2 AND u.is_active
+        UNION ALL SELECT a.id,NULL::integer,false FROM public.agents a WHERE a.id=$3 AND a.deleted_at IS NULL
+    ), permissions AS ({permissions}");
+    project_candidate(&helpers, projection)
 }

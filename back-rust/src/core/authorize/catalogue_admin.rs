@@ -14,8 +14,12 @@ use super::{
 };
 use crate::core::{
     http::{ApiError, AppState, localized},
-    user::{Actor, UserAccessObserver, notify_access_changed},
+    user::{Actor, LocalizedAccount, UserAccessObserver, notify_access_changed},
 };
+
+pub(super) fn read_routes() -> Router<AppState> {
+    Router::new().route("/api/authorize/privilege-lists", get(lists))
+}
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -32,7 +36,7 @@ pub(super) fn routes() -> Router<AppState> {
         )
         .route(
             "/api/authorize/privilege-lists",
-            get(lists).post(create_list),
+            post(create_list),
         )
         .route(
             "/api/authorize/privilege-lists/{id}",
@@ -99,8 +103,7 @@ struct NewPrivilege {
 
 async fn create_privilege(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     body: Result<Json<NewPrivilege>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
     let mut tx = admin_write(&state.pool, &actor, &headers, MANAGE_PRIVILEGE).await?;
@@ -116,8 +119,7 @@ async fn create_privilege(
 
 async fn delete_privilege(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     Path(id): Path<i32>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = admin_write(&state.pool, &actor, &headers, MANAGE_PRIVILEGE).await?;
@@ -145,8 +147,7 @@ struct NewRole {
 
 async fn create_role(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     body: Result<Json<NewRole>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
     let mut tx = admin_write(&state.pool, &actor, &headers, MANAGE_ROLE).await?;
@@ -183,8 +184,7 @@ struct RoleChange {
 
 async fn update_role(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     Path(id): Path<i32>,
     body: Result<Json<RoleChange>, JsonRejection>,
 ) -> Result<Json<Role>, ApiError> {
@@ -210,8 +210,7 @@ async fn update_role(
 async fn delete_role(
     State(state): State<AppState>,
     observer: Option<Extension<UserAccessObserver>>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     Path(id): Path<i32>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = admin_write(&state.pool, &actor, &headers, MANAGE_ROLE).await?;
@@ -245,8 +244,7 @@ struct PrivilegeIds {
 async fn add_to_role(
     State(state): State<AppState>,
     observer: Option<Extension<UserAccessObserver>>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     Path(id): Path<i32>,
     body: Result<Json<PrivilegeIds>, JsonRejection>,
 ) -> Result<Json<RoleWithPrivileges>, ApiError> {
@@ -265,8 +263,7 @@ async fn add_to_role(
 async fn remove_from_role(
     State(state): State<AppState>,
     observer: Option<Extension<UserAccessObserver>>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     Path(id): Path<i32>,
     body: Result<Json<PrivilegeIds>, JsonRejection>,
 ) -> Result<Json<RoleWithPrivileges>, ApiError> {
@@ -362,8 +359,7 @@ async fn list_item(db: impl PgExecutor<'_>, id: i32) -> Result<PrivilegeList, Ap
 
 async fn lists(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
 ) -> Result<Json<Vec<PrivilegeList>>, ApiError> {
     require_any(
         &state.pool,
@@ -380,8 +376,7 @@ async fn lists(
 
 async fn create_list(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     body: Result<Json<ListName>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
     let mut tx = admin_write(&state.pool, &actor, &headers, MANAGE_PRIVILEGE).await?;
@@ -407,8 +402,7 @@ async fn create_list(
 
 async fn update_list(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     Path(id): Path<i32>,
     body: Result<Json<ListChange>, JsonRejection>,
 ) -> Result<Json<PrivilegeList>, ApiError> {
@@ -425,8 +419,7 @@ async fn update_list(
 
 async fn delete_list(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     Path(id): Path<i32>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = admin_write(&state.pool, &actor, &headers, MANAGE_PRIVILEGE).await?;
@@ -443,8 +436,7 @@ async fn delete_list(
 
 async fn add_to_list(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     Path(id): Path<i32>,
     body: Result<Json<PrivilegeIds>, JsonRejection>,
 ) -> Result<Json<PrivilegeList>, ApiError> {
@@ -453,8 +445,7 @@ async fn add_to_list(
 
 async fn remove_from_list(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     Path(id): Path<i32>,
     body: Result<Json<PrivilegeIds>, JsonRejection>,
 ) -> Result<Json<PrivilegeList>, ApiError> {

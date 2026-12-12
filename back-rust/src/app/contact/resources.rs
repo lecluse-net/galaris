@@ -10,6 +10,9 @@ use uuid::Uuid;
 use super::{directory, edits};
 use crate::core::http::ApiError;
 
+mod memory;
+pub(crate) use memory::{memory_checksums, memory_contains_fact, memory_json};
+
 fn invalid(detail: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, detail)
 }
@@ -126,5 +129,5 @@ pub(crate) async fn write(
         "coordinates": coordinates,
     }))
     .map_err(|_| invalid("Invalid editable contact data."))?;
-    payload(edits::update(db, actor_agent_id, contact, input).await?)
+    payload(edits::update(db, None, actor_agent_id, contact, input).await?)
 }

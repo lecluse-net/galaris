@@ -104,14 +104,8 @@ async fn change_membership(
     })?;
     let mut db = state.pool.begin().await?;
     lock_account_sharing(&mut db).await?;
-    if actor.web_session {
-        actor.lock_web_session(&mut db, &headers).await?;
-    }
-    for privilege in [ACCESS, MEMBERS_EDIT] {
-        if !authorize::lock_any(&mut db, actor.user.id, actor.role_id, &[privilege]).await? {
-            return Err(missing_privilege(&headers, privilege));
-        }
-    }
+    actor.lock_grant(&mut db, &headers, &[ACCESS]).await?;
+    super::creation::require_locked(&mut db, &actor, &headers, &[MEMBERS_EDIT]).await?;
     set_membership(&mut db, projection.0, actor.user.id, team, agent, body.present).await?;
     db.commit().await?;
     Ok(StatusCode::NO_CONTENT)
@@ -158,6 +152,7 @@ pub(super) async fn set_membership(
         .rows_affected() != 0;
     if changed {
         project(db, team, agent).await?;
+        crate::app::memory::realtime::invalidate_team_access(db).await?;
     }
     let before = if changed { !present } else { present };
     audit_agent_membership(db, actor, team, agent, before, present).await?;

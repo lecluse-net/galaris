@@ -31,9 +31,9 @@ use tokio::sync::Semaphore;
 use super::{authorize, http::AppState, user::Actor};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
-const CHANNEL: &str = "galaris_realtime";
+pub(crate) const CHANNEL: &str = "galaris_realtime";
 const MAX_TOKEN_LENGTH: usize = 8192;
 const MAX_NOTICE_BYTES: usize = 7900;
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
@@ -70,9 +70,18 @@ pub(crate) struct Registry {
     pub rooms: &'static [RoomPolicy],
     pub events: &'static [EventPolicy],
     pub other_subjects: &'static [&'static str],
+    /// Translate a database channel subject to its public Socket.IO name
+    /// before applying subscriptions and the resource's delivery policy.
+    pub notification_subjects: &'static [(&'static str, &'static str)],
 }
 
 impl Registry {
+    fn public_name(&self, name: &str) -> Option<String> {
+        let (subject, action) = event_name(name)?;
+        let (_, public) = self.notification_subjects.iter().find(|(source, _)| *source == subject)?;
+        Some(format!("{public}.{action}"))
+    }
+
     fn room<'n>(&self, name: &'n str) -> Option<(&RoomPolicy, &'n str)> {
         let (kind, resource) = name.split_once(':')?;
         if resource.is_empty() || resource.len() > 512 || resource.contains('\0') {
@@ -85,7 +94,7 @@ impl Registry {
         self.events.iter().find(|event| event.subject == subject)
     }
 
-    fn subscriptions(&self, raw: &Value) -> Option<BTreeSet<String>> {
+    pub(crate) fn subscriptions(&self, raw: &Value) -> Option<BTreeSet<String>> {
         let names = raw.as_array()?;
         if names.len() > 128 {
             return None;
@@ -542,7 +551,10 @@ async fn consume(io: &SocketIo, context: &Context) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-async fn deliver(io: &SocketIo, context: &Context, notice: Notice<'_>) {
+async fn deliver(io: &SocketIo, context: &Context, mut notice: Notice<'_>) {
+    if let Some(name) = context.registry.public_name(&notice.name) {
+        notice.name = name.into();
+    }
     let Some((subject, action)) = event_name(&notice.name) else {
         return;
     };

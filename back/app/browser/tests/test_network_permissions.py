@@ -568,3 +568,87 @@ async def test_revoked_decision_right_rejects_buttons_and_text_without_consuming
     await db.refresh(decision)
     assert choice.status == "PENDING" and choice.resolution is None
     assert decision.allowed is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["sent", "transferred", "receipt_lost"])
+async def test_queued_browser_choice_reclaims_expired_lease_and_delivers_once(db, monkeypatch, outcome):
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    from app.messenger import facade
+    from app.messenger._observations import ObservedMessengerMessage, ObservedMessengerRoom, ObservedMessengerUser
+    from app.messenger.permission_delivery import deliver_queued_permission
+
+    agents, users, _ = await setup_scope(db, create_rooms=False)
+    agent = agents[0]
+    chat = await db.scalar(select(Service).where(Service.code == "chat"))
+    direct = await db.scalar(select(Connection).where(Connection.agent_id == agent.id, Connection.service_id == chat.id))
+    direct.active = False
+    external = Service(code=f"notify-{uuid4().hex}", label="Synthetic notification", description="",
+                       connection_schema={}, messenger_config={"service": "telegram"})
+    db.add(external)
+    await db.flush()
+    account = Connection(agent_id=agent.id, service_id=external.id, active=True)
+    identity = MessengerUser(service_id=external.id, external_id="101", is_ai=False, galaris_user_id=users[0].id)
+    db.add_all([account, identity])
+    await db.flush()
+    calls = []
+
+    async def room(user_id):
+        assert user_id == identity.external_id
+        if outcome == "transferred":
+            agent.user_id = users[1].id
+            await db.commit()
+        return ObservedMessengerRoom(id="101", kind="direct", connection_id=account.id, service_id=external.id,
+                                     users=[ObservedMessengerUser(id=user_id)])
+
+    async def send(room_id, text, reply):
+        calls.append((room_id, text))
+        if outcome == "receipt_lost":
+            raise TimeoutError("Synthetic lost receipt")
+        return ObservedMessengerMessage(
+            id="out-1", platform="telegram", service_id=external.id,
+            sender=ObservedMessengerUser(id="bot", agent_id=agent.id),
+            room=await room(room_id), text=text, time=200,
+        )
+
+    async def provider(connection_id):
+        assert connection_id == account.id
+        return facade.MessengerFacade(SimpleNamespace(
+            service_id=external.id, kind="telegram", self_id="bot", ensure_direct_room=room, send_to_room=send,
+        ), account.id)
+
+    monkeypatch.setattr(facade, "get_messenger", provider)
+    monkeypatch.setattr(facade, "is_kind_enabled", lambda kind: kind == "telegram")
+    decision = PermissionDecision(agent_id=agent.id, approver_user_id=users[0].id,
+                                  permission_key="browser:v1:post:https://a.example.test:443", question="Synthetic prompt")
+    db.add(decision)
+    await db.flush()
+    choice = Interaction(
+        reference=uuid4().hex[:8].upper(), agent_id=agent.id, kind="remembered_permission", status="QUEUED",
+        title="Synthetic", body=decision.question, options=[{"id": "allow", "label": "Allow"}],
+        metadata_={"permission_decision_id": str(decision.id), "language": "en"},
+        processing_token=uuid4(), processing_expires_at=datetime.now(timezone.utc) + timedelta(seconds=60),
+    )
+    db.add(choice)
+    await db.flush()
+    decision.interaction_id = choice.id
+    await db.commit()
+    assert not await deliver_queued_permission()
+    choice.processing_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    await db.commit()
+    if outcome == "receipt_lost":
+        with pytest.raises(TimeoutError):
+            await deliver_queued_permission()
+        assert not await deliver_queued_permission()
+        assert len(calls) == 1 and choice.status == "PENDING" and not choice.prompt_message_id
+        return
+    assert await deliver_queued_permission()
+    assert not await deliver_queued_permission()
+    if outcome == "transferred":
+        assert calls == [] and not choice.prompt_message_id
+        return
+    assert len(calls) == 1 and calls[0][0] == "101" and decision.question in calls[0][1]
+    assert choice.status == "PENDING" and choice.prompt_message_id
+    assert choice.connection_id == account.id and choice.user_id == identity.external_id
+    assert await db.get(Message, UUID(choice.prompt_message_id)) is not None

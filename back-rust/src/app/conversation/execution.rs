@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::{
+        harness::{
             contracts::{AIResult, InferenceError, InferenceOrigin, InferenceRequest, Output},
             inference::InferenceFacade,
         },
@@ -34,6 +34,9 @@ mod claude;
 pub(super) mod claude_history;
 mod claude_queue;
 mod deep_stream;
+pub(crate) mod directory;
+pub(super) mod external_deep;
+pub(crate) use external_deep::{managed_deep_snapshot, serve_external_deep};
 mod incident;
 mod recovery;
 pub(crate) use claude_queue::{enqueue_claude_deep, serve_claude_deep};
@@ -155,6 +158,7 @@ impl OriginClaim {
 }
 
 pub(crate) struct CallScope {
+    pub directory: Option<crate::app::mcp::native::Context>,
     pub agent_id: i32,
     pub conversation_round_id: Option<Uuid>,
     pub deep_session_id: Option<Uuid>,
@@ -419,7 +423,7 @@ pub(crate) async fn authorize_profile_follow_up(
     .await
 }
 
-async fn authorize_bound_call(
+pub(crate) async fn authorize_bound_call(
     transaction: &mut Transaction<'_, Postgres>,
     inference_id: Uuid,
     request: &InferenceRequest,
@@ -459,6 +463,20 @@ async fn authorize_bound_call(
     }
     Ok(match claim {
         OriginClaim::Round(claim) => CallScope {
+            directory: if authority.has_conversation_inputs()
+                && authority.conversation_image.is_none()
+                && matches!(request.output, Output::Text)
+                && claim.request_limit.is_some_and(|n| n > 1)
+                && let Some(requester) = current.requester_user_id
+                && super::inference::allows_directory(transaction, &claim, requester).await?
+            {
+                Some(crate::app::mcp::native::Context::Conversation {
+                    claim: claim.clone(),
+                    requester,
+                })
+            } else {
+                None
+            },
             agent_id: claim.agent_id,
             conversation_round_id: Some(claim.round_id),
             deep_session_id: None,
@@ -466,6 +484,20 @@ async fn authorize_bound_call(
             lease_until: current.lease_until,
         },
         OriginClaim::Deep(claim) => CallScope {
+            directory: if claim.driver == DeepDriver::Internal
+                && authority.conversation_image.is_none()
+                && matches!(request.output, Output::Text)
+                && claim.request_limit.is_some_and(|n| n > 1)
+                && let Some(requester) = current.requester_user_id
+                && super::inference::allows_deep_directory(transaction, &claim, requester).await?
+            {
+                Some(crate::app::mcp::native::Context::Deep {
+                    claim: claim.clone(),
+                    requester,
+                })
+            } else {
+                None
+            },
             agent_id: claim.agent_id,
             conversation_round_id: None,
             deep_session_id: Some(claim.session_id),
@@ -624,6 +656,7 @@ pub(crate) async fn project_terminal(
                 &authority,
                 state,
                 &result,
+                encryption,
                 completed_at,
             )
             .await?
@@ -824,6 +857,10 @@ pub(super) fn store_error(error: StoreError) -> InferenceError {
 
 #[derive(sqlx::FromRow)]
 struct RoundProjection {
+    language: String,
+    objective: Option<String>,
+    directory: Option<Value>,
+    committed_effect: bool,
     room_id: Uuid,
     delivery_state: String,
     effect_started: bool,
@@ -841,6 +878,7 @@ async fn project_round(
     authority: &InferenceAuthority,
     state: InferenceState,
     result: &AIResult,
+    encryption: Option<&Encryption>,
     completed_at: DateTime<Utc>,
 ) -> Result<Projection, InferenceError> {
     let Some(room_id): Option<Uuid> =
@@ -875,7 +913,10 @@ async fn project_round(
     }
     let Some(active) = sqlx::query_as::<_, RoundProjection>(
         "SELECT r.room_id, r.delivery_state, r.effect_started, r.contact_memory_item_id AS contact_id,
-                r.attempt_count, r.execution_result,
+                r.language, (SELECT m.text FROM public.conversation_round_messages l JOIN public.messenger_messages m ON m.id=l.message_id
+                    WHERE l.round_id=r.id AND l.role='input' ORDER BY l.sequence DESC LIMIT 1) AS objective,
+                coalesce(a.inference_admission ? 'native_effect',false) AS committed_effect,
+                r.attempt_count, r.execution_result, a.inference_admission->'native_directory' AS directory,
                 (SELECT l.message_id FROM public.conversation_round_messages l
                  WHERE l.round_id = r.id AND l.role = 'input' ORDER BY l.sequence DESC LIMIT 1) AS anchor_id
          FROM public.conversation_rounds r
@@ -893,14 +934,58 @@ async fn project_round(
     let current =
         check_bound_authority(transaction, claim, authority, None, Some(completed_at)).await?;
     claim.require_fresh_text(transaction).await?;
-    if let Some(image) = &authority.conversation_image
-        && !image_input::can_read(transaction, &current, round.agent_id, image).await?
+    let rejected = if let Some(receipts) = &active.directory {
+        match directory::verify(
+            transaction,
+            claim,
+            current.requester_user_id,
+            receipts,
+            encryption,
+        )
+        .await
+        {
+            Ok(()) => false,
+            Err(InferenceError::Storage) => return Err(InferenceError::Storage),
+            Err(_) => true,
+        }
+    } else {
+        false
+    };
+    let image_denied = if let Some(image) = &authority.conversation_image {
+        !image_input::can_read(transaction, &current, round.agent_id, image).await?
+    } else {
+        false
+    };
+    if rejected
+        || image_denied
+        || (active.committed_effect && (state != InferenceState::Completed || !result.success))
     {
         let mut denied = result.clone();
-        denied.fail(InferenceError::Forbidden);
+        if rejected || image_denied {
+            denied.fail(InferenceError::Forbidden);
+        }
         denied.messages.clear();
+        if active.committed_effect {
+            sqlx::query(
+                "UPDATE public.conversation_round_messages SET consumed_at=clock_timestamp()
+                         WHERE round_id=$1 AND role='input' AND consumed_at IS NULL",
+            )
+            .bind(round.round_id)
+            .execute(&mut **transaction)
+            .await
+            .map_err(|_| InferenceError::Storage)?;
+        }
         let mut execution = serde_json::to_value(denied).map_err(|_| InferenceError::Storage)?;
         execution["schema_version"] = json!("galaris.execution-result/v1");
+        if active.attempt_count > 1 {
+            account_retry(
+                transaction,
+                round.round_id,
+                round.attempt_id,
+                &mut execution,
+            )
+            .await?;
+        }
         finish_round(
             transaction,
             round,
@@ -915,6 +1000,12 @@ async fn project_round(
         return Ok(Projection::Recorded);
     }
     let mut execution = serde_json::to_value(result).map_err(|_| InferenceError::Storage)?;
+    if current.requester_user_id.is_some() {
+        execution["metadata"]["dispatch_result"] = super::routing::human_trace(
+            active.objective.as_deref().unwrap_or_default(),
+            &active.language,
+        )?;
+    }
     execution["schema_version"] = json!("galaris.execution-result/v1");
     let failed =
         state == InferenceState::Failed || (state == InferenceState::Completed && !result.success);
@@ -924,6 +1015,15 @@ async fn project_round(
             &mut execution,
             active.attempt_count,
         );
+    }
+    if active.attempt_count > 1 {
+        account_retry(
+            transaction,
+            round.round_id,
+            round.attempt_id,
+            &mut execution,
+        )
+        .await?;
     }
     if authority.conversation_image.is_some()
         && (state != InferenceState::Completed || !result.success)
@@ -942,7 +1042,7 @@ async fn project_round(
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|_| InferenceError::Storage)?;
-    if let Some(successor) = successor {
+    if let Some(successor) = successor.filter(|_| !active.committed_effect) {
         merge_inputs(transaction, round.round_id, successor).await?;
         finish_round(
             transaction,
@@ -1075,6 +1175,47 @@ async fn project_round(
         }
     };
     Ok(outcome)
+}
+
+/// Rebuild the totals from this round's physical calls. The preceding
+/// projection may already include multiple attempts or a profile fallback.
+/// Never add a stored subtotal to the same calls on replay.
+pub(super) async fn account_retry(
+    tx: &mut Transaction<'_, Postgres>,
+    round: Uuid,
+    attempt: Uuid,
+    outcome: &mut Value,
+) -> Result<(), InferenceError> {
+    let row = sqlx::query_as::<_, (i32, Option<Value>, Vec<Uuid>)>(
+        "SELECT a.attempt_number, a.inference_admission->'tool_calls_used',
+                ARRAY(SELECT c.id FROM public.llm_calls c
+                      JOIN public.llm_inference_attempts ia ON ia.id=c.inference_attempt_id
+                      JOIN public.conversation_round_attempts p ON p.id=ia.inference_id
+                      WHERE c.conversation_round_id=$1 AND c.agent_run_id=$1
+                        AND c.purpose='conversation.text' AND c.work_id IS NULL
+                        AND p.round_id=a.round_id AND p.worker_id=a.worker_id
+                        AND p.attempt_number<=a.attempt_number
+                      ORDER BY c.started_at,c.id)
+         FROM public.conversation_round_attempts a
+         WHERE a.round_id=$1 AND a.id=$2 AND a.worker_id=$3 AND a.attempt_number>1",
+    )
+    .bind(round)
+    .bind(attempt)
+    .bind(NATIVE_TEXT_WORKER)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| InferenceError::Storage)?;
+    let Some((number, operations, ids)) = row else {
+        return Ok(());
+    };
+    if let Some(count) = operations.as_ref().and_then(Value::as_u64) {
+        outcome["usage"]["tool_calls"] = json!(count);
+    }
+    crate::app::llm::store::account_run_calls(tx, &ids, outcome)
+        .await
+        .map_err(store_error)?;
+    outcome["metadata"]["conversation_attempt_count"] = json!(number);
+    Ok(())
 }
 
 fn merge_failure(previous: Option<&Value>, current: &mut Value, attempt_count: i32) {
@@ -1232,9 +1373,10 @@ async fn project_deep(
     } else {
         true
     };
-    let active: Option<(Uuid, bool, bool, bool)> = sqlx::query_as(
+    let active: Option<(Uuid, bool, bool, bool, Option<Value>)> = sqlx::query_as(
         "SELECT d.message_id, d.stop_requested, coalesce(d.lease_until > $4,false),
-                coalesce(s.target#>'{metadata,rust_native_text}'='true'::jsonb,false)
+                coalesce(s.target#>'{metadata,rust_native_text}'='true'::jsonb,false),
+                d.inference_admission->'native_directory'
          FROM public.deep_submissions d
          JOIN public.deep_sessions s ON s.id = d.session_id AND s.closed_at IS NULL
          WHERE d.id = $1 AND s.id = $2 AND d.lease_token = $3
@@ -1248,7 +1390,7 @@ async fn project_deep(
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|_| InferenceError::Storage)?;
-    let Some((anchor_id, stopped, completed_within_lease, native_text)) = active else {
+    let Some((anchor_id, stopped, completed_within_lease, native_text, directory)) = active else {
         return Ok(Projection::NoLongerOwned);
     };
     if native_text
@@ -1295,7 +1437,17 @@ async fn project_deep(
         && state == InferenceState::Completed
         && result.success
     {
-        let verified_read = if resumed {
+        let verified_read = if let Some(proof) = &directory {
+            directory::verify(
+                transaction,
+                claim,
+                scope.requester_user_id,
+                proof,
+                encryption,
+            )
+            .await
+            .map(|()| false)
+        } else if resumed {
             match encryption {
                 Some(encryption) => {
                     async {

@@ -3,8 +3,8 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::app::{
-    agent::{contracts::InferenceRequest, inference::ValidationRetry},
     conversation::work_command::worker::is_preparation_operation,
+    harness::{contracts::InferenceRequest, inference::ValidationRetry},
     work::execution::is_planning_operation,
 };
 
@@ -171,7 +171,7 @@ async fn output_retry_availability(
     let standalone = operation.request["origin"]["kind"] == "standalone"
         && operation.request["output"]["kind"] == "registered";
     let planning = operation.request["origin"]["kind"] == "work"
-        && operation.request["purpose"] == "agent.planning"
+        && matches!(operation.request["purpose"].as_str(),Some("agent.planning"|"agent.planning_recovery"))
         && is_planning_operation(
             lease.inference_id,
             &operation.request,

@@ -62,18 +62,26 @@ def validate_compose(directory: Path, config: dict[str, Any]) -> None:
     for service, prefix in (("backend", "galaris-release-back:"), ("rust-backend", "galaris-release-rust-back:")):
         if services.get(service, {}).get("image") != backend_image(directory, prefix):
             raise ValueError(f"Effective Compose must select the qualified immutable image for {service}")
-    validate_database_targets(config)
+    validate_backend_environment(config)
 
 
-def validate_database_targets(config: dict[str, Any]) -> None:
+def validate_backend_environment(config: dict[str, Any]) -> None:
     services = config.get("services", {})
     python = services.get("backend", {}).get("environment", {})
     rust = services.get("rust-backend", {}).get("environment", {})
+    # Both runtimes must use the same relay settings when issuing temporary ICE credentials.
+    # Empty values are significant, including APP_ENV where only "dev" enables development.
+    allow_empty = {
+        "POSTGRES_PASSWORD", "APP_ENV", "APP_HOST", "WEBRTC_ICE_URLS", "WEBRTC_TURN_HOST",
+        "WEBRTC_TURN_RELAY_IP_RESOLVED", "WEBRTC_TURN_SHARED_SECRET",
+    }
     for name in (
         "POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "ENCRYPTION_MASTER_KEY",
+        "APP_ENV", "APP_HOST", "WEBRTC_TURN_MODE", "WEBRTC_ICE_URLS", "WEBRTC_TURN_HOST", "WEBRTC_TURN_PORT",
+        "WEBRTC_TURN_RELAY_IP_RESOLVED", "WEBRTC_TURN_SHARED_SECRET", "WEBRTC_TURN_TTL_SECONDS",
     ):
         value = python.get(name)
-        if not isinstance(value, str) or (not value and name != "POSTGRES_PASSWORD") or value != rust.get(name):
+        if not isinstance(value, str) or (not value and name not in allow_empty) or value != rust.get(name):
             raise ValueError(f"Effective Compose must supply the same {name} to the Python and Rust backends")
 
 

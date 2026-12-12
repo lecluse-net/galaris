@@ -37,7 +37,8 @@ SELECT CASE
     END
     -- Other Dataset attachments delegate to the underlying resource provider.
     ELSE 2
-END AS decision
+END AS decision,
+CASE WHEN attachment.uri LIKE 'file://%' THEN managed_file.id ELSE common_file.id END AS file_id
 FROM request
 LEFT JOIN public.dataset_aliases alias ON request.scheme = 'document'
     AND alias.legacy_document_id = request.document_id

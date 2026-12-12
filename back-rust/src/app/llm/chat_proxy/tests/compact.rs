@@ -44,6 +44,10 @@ async fn postgres_responses_compact_keeps_opaque_output_and_never_uses_generatio
             assert_eq!(body["input"][0]["role"],"user");
             assert_eq!(body["input"][1]["encrypted_content"],"synthetic-previous-opaque-item");
             assert_eq!(body["input"][2]["role"],"assistant");
+            assert_eq!(body["input"][3]["encrypted_content"],"synthetic-reasoning");
+            assert_eq!(body["input"][4]["name"],"team_list");
+            assert_eq!(body["input"][5]["output"],"Synthetic directory");
+            assert_eq!(body["input"][4]["call_id"],body["input"][5]["call_id"]);
             if body["input"][0]["content"] == "provider-overload" {
                 return (StatusCode::TOO_MANY_REQUESTS,Json(json!({"error":{"message":"never-forward-compact-error"}}))).into_response();
             }
@@ -89,7 +93,10 @@ async fn postgres_responses_compact_keeps_opaque_output_and_never_uses_generatio
             "temperature":0.8,"top_p":0.9,"max_output_tokens":64,"reasoning":{"effort":"high"},"store":true,
             "input":[{"role":"user","content":text},
                 {"type":"compaction","encrypted_content":"synthetic-previous-opaque-item"},
-                {"role":"assistant","content":[{"type":"output_text","text":"Prior answer"}]}],
+                {"role":"assistant","content":[{"type":"output_text","text":"Prior answer"}]},
+                {"type":"reasoning","id":"rs_synthetic","summary":[],"encrypted_content":"synthetic-reasoning"},
+                {"type":"function_call","status":"completed","call_id":"call_synthetic","name":"team_list","arguments":"{}"},
+                {"type":"function_call_output","call_id":"call_synthetic","output":"Synthetic directory"}],
         });
         let request = |route:&str, key:&str, body:Value| client.post(format!("{root}/{route}/openai/responses/compact"))
             .bearer_auth(key).json(&body).send();
@@ -103,6 +110,9 @@ async fn postgres_responses_compact_keeps_opaque_output_and_never_uses_generatio
         let mut forged = body(&selector,"fixture");
         forged["galaris_work_id"] = json!(Uuid::new_v4());
         assert_eq!(request("profile",owner,forged).await.unwrap().status(),StatusCode::FORBIDDEN);
+        let mut orphan=body(&selector,"fixture");
+        orphan["input"][5]["call_id"]=json!("other");
+        assert_eq!(request("profile",owner,orphan).await.unwrap().status(),StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(seen.load(Ordering::SeqCst),0);
 
         let response = request("profile",owner,body(&selector,"fixture")).await.unwrap();

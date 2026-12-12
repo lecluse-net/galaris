@@ -10,7 +10,10 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 use crate::{
     app::{
-        chat::message_router::tests::{new_user, token},
+        chat::{
+            message_router::tests::{new_user, token},
+            push_delivery::{self, Outcome, tests::Fixture},
+        },
         llm::rig::provider_transport,
     },
     core::params::{self, crypto::Encryption},
@@ -55,17 +58,37 @@ async fn postgres_chat_push_routes_keep_the_shared_identity_and_manage_only_the_
         .await
         .unwrap();
     assert_eq!(database, "rust_test");
+    let master = std::env::var("ENCRYPTION_MASTER_KEY")
+        .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
+    let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
+    let mut startup = pool.begin().await.unwrap();
+    web_push::prepare_python_startup(&mut startup, &encryption).await.unwrap();
+    startup.commit().await.unwrap();
     let stamp = Uuid::new_v4().simple().to_string()[..12].to_owned();
-    let (owner, owner_email) = new_user(&pool, &format!("push-owner-{stamp}")).await;
+    let fixture = Fixture::new(&pool).await;
+    let owner = fixture.viewer;
+    let owner_email: String = sqlx::query_scalar("SELECT email FROM public.users WHERE id=$1")
+        .bind(owner)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE public.chat_push_subscriptions SET enabled=false WHERE id=$1")
+        .bind(fixture.device)
+        .execute(&pool)
+        .await
+        .unwrap();
     let (other, other_email) = new_user(&pool, &format!("push-other-{stamp}")).await;
     let (outsider, outsider_email) = new_user(&pool, &format!("push-outsider-{stamp}")).await;
-    let granted = role(&pool, &format!("push-granted-{stamp}"), true).await;
-    let denied = role(&pool, &format!("push-denied-{stamp}"), false).await;
+    let granted = fixture.role;
+    let denied: i32 = sqlx::query_scalar("INSERT INTO public.roles(code) VALUES($1) RETURNING id")
+        .bind(format!("push-denied-{stamp}"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     sqlx::query(
         "INSERT INTO public.assignments (user_id,role_id,is_default)
-        VALUES ($1,$4,true),($2,$4,true),($3,$5,true)",
+        VALUES ($1,$3,true),($2,$4,true)",
     )
-    .bind(owner)
     .bind(other)
     .bind(outsider)
     .bind(granted)
@@ -73,9 +96,6 @@ async fn postgres_chat_push_routes_keep_the_shared_identity_and_manage_only_the_
     .execute(&pool)
     .await
     .unwrap();
-    let master = std::env::var("ENCRYPTION_MASTER_KEY")
-        .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
-    let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
     let key = params::auth_key(&pool, &encryption).await.unwrap();
     let owner_token = token(owner, &owner_email, granted, &key);
     let other_token = token(other, &other_email, granted, &key);
@@ -88,8 +108,10 @@ async fn postgres_chat_push_routes_keep_the_shared_identity_and_manage_only_the_
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let root = format!("http://{}/api/chat/push", listener.local_addr().unwrap());
+    let coexist = format!("http://{}/coexist/api/chat/push", listener.local_addr().unwrap());
     let worker = tokio::spawn(async move {
-        axum::serve(listener, routes().with_state(state))
+        let app = routes().nest("/coexist", coexist_routes()).with_state(state);
+        axum::serve(listener, app)
             .await
             .unwrap()
     });
@@ -97,6 +119,8 @@ async fn postgres_chat_push_routes_keep_the_shared_identity_and_manage_only_the_
     let client = transport.inner().unwrap();
     let config = format!("{root}/configuration");
     let subscriptions = format!("{root}/subscriptions");
+    let shared_config = format!("{coexist}/configuration");
+    let shared_subscriptions = format!("{coexist}/subscriptions");
     let endpoint = format!("https://push.example.invalid/device/{stamp}?opaque=keep%2f");
     let payload = json!({"endpoint": format!(" {endpoint} "), "expiration_time": 1_800_000_000_123.125,
         "keys":{"p256dh":"synthetic-device-public-key","auth":"synthetic-device-secret"}});
@@ -108,8 +132,10 @@ async fn postgres_chat_push_routes_keep_the_shared_identity_and_manage_only_the_
     );
     for (method, url, data) in [
         (Method::GET, &config, None),
+        (Method::GET, &shared_config, None),
         (Method::POST, &subscriptions, Some(&payload)),
         (Method::DELETE, &subscriptions, Some(&disable)),
+        (Method::DELETE, &shared_subscriptions, Some(&disable)),
     ] {
         assert_eq!(
             request(&client, method, url, Some(&outsider_token), data)
@@ -118,8 +144,13 @@ async fn postgres_chat_push_routes_keep_the_shared_identity_and_manage_only_the_
             StatusCode::FORBIDDEN
         );
     }
-    let (status, identity) = request(&client, Method::GET, &config, Some(&owner_token), None).await;
+    let (status, identity) = request(&client, Method::GET, &shared_config, Some(&owner_token), None).await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        client.post(&shared_subscriptions).bearer_auth(&owner_token)
+            .json(&payload).send().await.unwrap().status(),
+        StatusCode::METHOD_NOT_ALLOWED
+    );
     let public = identity["public_key"].as_str().unwrap();
     let point = URL_SAFE_NO_PAD.decode(public).unwrap();
     assert_eq!(point.len(), 65);
@@ -185,12 +216,32 @@ async fn postgres_chat_push_routes_keep_the_shared_identity_and_manage_only_the_
     }
     assert_eq!(durable.5.timestamp_micros(), 1_800_000_000_123_125);
 
+    let mut permanent = payload.clone();
+    permanent["expiration_time"] = Value::Null;
+    assert_eq!(
+        request(&client, Method::POST, &subscriptions, Some(&owner_token), Some(&permanent)).await,
+        first
+    );
+    let claimed = fixture.next().await;
+    let mut producer = pool.begin().await.unwrap();
+    let message = fixture.append(&mut producer, fixture.sender, true).await;
+    assert_eq!(push_delivery::enqueue(&mut producer, fixture.room, message).await.unwrap(), 1);
+    producer.commit().await.unwrap();
+    let pending: Uuid = sqlx::query_scalar(
+        "SELECT id FROM public.chat_push_deliveries WHERE subscription_id=$1 AND message_id=$2",
+    )
+    .bind(id)
+    .bind(message)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
     let ok = (StatusCode::OK, json!({"ok":true}));
     assert_eq!(
         request(
             &client,
             Method::DELETE,
-            &subscriptions,
+            &shared_subscriptions,
             Some(&other_token),
             Some(&disable)
         )
@@ -202,7 +253,7 @@ async fn postgres_chat_push_routes_keep_the_shared_identity_and_manage_only_the_
         request(
             &client,
             Method::DELETE,
-            &subscriptions,
+            &shared_subscriptions,
             Some(&owner_token),
             Some(&disable)
         )
@@ -226,6 +277,19 @@ async fn postgres_chat_push_routes_keep_the_shared_identity_and_manage_only_the_
         .bind(id).execute(&pool).await.unwrap();
     // The original browser may opt in again after switching accounts. Its old
     // account loses the ability to disable the newly opted-in subscription.
+    let mut busy = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM public.chat_push_deliveries WHERE id=$1 FOR UPDATE")
+        .bind(claimed.id)
+        .fetch_one(&mut *busy)
+        .await
+        .unwrap();
+    assert_eq!(
+        request(&client, Method::POST, &subscriptions, Some(&other_token), Some(&payload)).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(subscription(&pool, id).await.0, owner);
+    assert_eq!(fixture.state(pending).await.0, "pending");
+    busy.rollback().await.unwrap();
     assert_eq!(
         request(
             &client,
@@ -249,6 +313,13 @@ async fn postgres_chat_push_routes_keep_the_shared_identity_and_manage_only_the_
         ok
     );
     assert_eq!(subscription(&pool, id).await, (other, true, 0, None));
+    for delivery in [pending, claimed.id] {
+        assert_eq!(fixture.state(delivery).await.0, "cancelled");
+    }
+    let mut late = pool.begin().await.unwrap();
+    assert!(!push_delivery::finish(&mut late, &claimed, Outcome::Gone).await.unwrap());
+    late.commit().await.unwrap();
+    assert_eq!(subscription(&pool, id).await, (other, true, 0, None));
     assert_eq!(
         request(&client, Method::GET, &config, Some(&other_token), None)
             .await
@@ -262,15 +333,6 @@ async fn postgres_chat_push_routes_keep_the_shared_identity_and_manage_only_the_
             .unwrap();
     assert_eq!(unchanged, stored_identity);
     worker.abort();
-}
-
-async fn role(pool: &PgPool, code: &str, chat_access: bool) -> i32 {
-    sqlx::query_scalar(
-        "WITH role AS (INSERT INTO public.roles(code) VALUES($1) RETURNING id),
-         grant_chat AS (INSERT INTO public.role_privileges (role_id,privilege_id)
-           SELECT role.id,p.id FROM role CROSS JOIN public.privileges p WHERE $2 AND p.code='CHAT_ACCESS')
-         SELECT id FROM role",
-    ).bind(code).bind(chat_access).fetch_one(pool).await.unwrap()
 }
 
 async fn subscription(pool: &PgPool, id: Uuid) -> (i32, bool, i32, Option<DateTime<Utc>>) {

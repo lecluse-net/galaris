@@ -52,6 +52,20 @@ async def test_protected_voice_and_text_capacity_and_live_limit_changes():
     for permit in unlimited:
         permit.release()
 
+    # A provider edit in another process reaches us through the next database
+    # admission. Lowering its limit must preserve already granted permits.
+    first = await queue.acquire(1, 0, 0)
+    held = queue.enqueue(1, 1, 0)
+    await asyncio.sleep(0)
+    assert not held.future.done()
+    assert not first.released
+    another = queue.enqueue(1, 3, 0)
+    for ticket in (held, another):
+        granted = await asyncio.wait_for(asyncio.shield(ticket.future), 1)
+        assert not first.released
+        granted.release()
+    first.release()
+
 
 @pytest.mark.asyncio
 async def test_cancelling_an_acquisition_does_not_leak_a_place():

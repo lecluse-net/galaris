@@ -225,13 +225,13 @@ async fn postgres_multimedia_submission_delivery_and_repair_never_repeat_an_unce
         provider_uri: format!("file://{}", Uuid::new_v4()),
         settlements: AtomicUsize::new(0),
     };
-    let (base, api) = start(router::routes().with_state(AppState {
+    let state = AppState {
         pool: pool.clone(),
         encryption: None,
         secure_cookies: false,
         shutdown: CancellationToken::new(),
-    }))
-    .await;
+    };
+    let (base, api) = start(router::coexist_routes().with_state(state)).await;
     let client = provider_resources::client().unwrap();
     let callback = format!("{base}/api/multimedia/callback/{run}");
     let status = |value: &'static str| {
@@ -241,10 +241,24 @@ async fn postgres_multimedia_submission_delivery_and_repair_never_repeat_an_unce
             .send()
     };
     assert_eq!(status("bad").await.unwrap().status(), StatusCode::NOT_FOUND);
+    let unknown = Uuid::new_v4();
+    assert_eq!(
+        client
+            .post(format!(
+                "{base}/api/multimedia/callback/{unknown}/synthetic-callback"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
     for _ in 0..2 {
+        let response = status("synthetic-callback").await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
-            status("synthetic-callback").await.unwrap().status(),
-            StatusCode::OK
+            serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(),
+            json!({"received": true})
         );
     }
     assert_eq!(calls.load(SeqCst), 0);
@@ -306,21 +320,79 @@ async fn postgres_multimedia_submission_delivery_and_repair_never_repeat_an_unce
     sqlx::query("UPDATE multimedia_output_receipts SET delivery_lease_until=now()-interval '1 second' WHERE id=$1")
         .bind(receipt).execute(&pool).await.unwrap();
     assert_eq!(
+        client
+            .post(&resolve)
+            .header("content-type", "application/json")
+            .body("{}")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        repair(&unprivileged, "Checked by an unprivileged user")
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let short = repair(&token, "short").await.unwrap();
+    assert_eq!(short.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let detail: Value = serde_json::from_slice(&short.bytes().await.unwrap()).unwrap();
+    assert_eq!(detail["detail"][0]["loc"], json!(["body", "evidence"]));
+    for (id, attempt, uri, status) in [
+        (Uuid::new_v4(), 1, None, StatusCode::NOT_FOUND),
+        (receipt, 2, None, StatusCode::CONFLICT),
+        (
+            receipt,
+            1,
+            Some("console://wrong.mp3"),
+            StatusCode::CONFLICT,
+        ),
+    ] {
+        let response = client
+            .post(format!("{list}/{id}/resolve"))
+            .bearer_auth(&token)
+            .header("content-type", "application/json")
+            .body(
+                json!({"attempt_number":attempt,"decision":"retry_absent","uri":uri,
+                "evidence":"Checked the synthetic destination"})
+                .to_string(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+    }
+    assert_eq!(
         repair(&outsider, "Checked the synthetic destination")
             .await
             .unwrap()
             .status(),
         StatusCode::NOT_FOUND
     );
-    for _ in 0..2 {
+    let (first, duplicate) = tokio::join!(
+        repair(&token, "Checked the synthetic destination"),
+        repair(&token, "Checked the synthetic destination")
+    );
+    for response in [first, duplicate] {
+        let response = response.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
-            repair(&token, "Checked the synthetic destination")
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::OK
+            serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(),
+            json!({"resolved":true})
         );
     }
+    let audit: Vec<(i32, i32, String)> = sqlx::query_as(
+        "SELECT actor_user_id,attempt_number,decision
+         FROM multimedia_delivery_resolutions WHERE receipt_id=$1",
+    )
+    .bind(receipt)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audit, vec![(owner, 1, String::from("retry_absent"))]);
     assert_eq!(
         repair(&token, "Conflicting synthetic evidence")
             .await
@@ -355,12 +427,42 @@ async fn postgres_multimedia_submission_delivery_and_repair_never_repeat_an_unce
     .unwrap();
     assert!(redacted[0].get("content").is_none());
     assert_eq!(redacted[0]["delivery_attempts"], 2);
+    assert_eq!(redacted[0]["uri"], effects.provider_uri);
     assert_eq!(
         repair(&token, "Checked the synthetic destination")
             .await
             .unwrap()
             .status(),
         StatusCode::CONFLICT
+    );
+    let (new_owner, reader) = actor(&pool, Some("SERVICE_ACCESS")).await;
+    sqlx::query(
+        "UPDATE agents SET user_id=$1
+         WHERE id=(SELECT agent_id FROM multimedia_generations WHERE id=$2)",
+    )
+    .bind(new_owner)
+    .bind(run)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (bearer, expected) in [(&token, StatusCode::NOT_FOUND), (&reader, StatusCode::OK)] {
+        assert_eq!(
+            client
+                .get(&list)
+                .bearer_auth(bearer)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            expected
+        );
+    }
+    assert_eq!(
+        repair(&reader, "Checked the synthetic destination")
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
     );
 
     let interrupted = insert_run(
@@ -715,6 +817,7 @@ async fn postgres_multimedia_managed_files_publish_once_and_prove_recovered_cont
     };
     let run = seed(owner).await;
     let crashed = seed(owner).await;
+    let shared = seed(owner).await;
     let other = seed(stranger).await;
     let bytes = b"ID3synthetic managed content";
     async fn prepared(pool: &PgPool, run: Uuid, lost: bool, bytes: &[u8]) -> (Uuid, i32) {
@@ -733,6 +836,7 @@ async fn postgres_multimedia_managed_files_publish_once_and_prove_recovered_cont
     }
     let (receipt, agent) = prepared(&pool, run, false, bytes).await;
     let (lost, crashed_agent) = prepared(&pool, crashed, true, bytes).await;
+    let (unconfirmed, recipient) = prepared(&pool, shared, true, bytes).await;
     let (_, other_agent) = prepared(&pool, other, false, bytes).await;
     let effects = Sandbox {
         kind: Provider::ElevenLabs,
@@ -830,9 +934,17 @@ async fn postgres_multimedia_managed_files_publish_once_and_prove_recovered_cont
         StatusCode::CONFLICT
     );
     tokio::fs::write(&path, bytes).await.unwrap();
+    let supplied = allowed_uri.to_ascii_uppercase();
     for _ in 0..2 {
-        assert_eq!(attach(&allowed_uri).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(attach(&supplied).await.unwrap().status(), StatusCode::OK);
     }
+    let submitted: String =
+        sqlx::query_scalar("SELECT uri FROM multimedia_delivery_resolutions WHERE receipt_id=$1")
+            .bind(lost)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(submitted, supplied);
     turn(&pool, crashed, &effects).await.unwrap();
     let (status, result): (String, Value) =
         sqlx::query_as("SELECT status,output FROM multimedia_generations WHERE id=$1")
@@ -843,6 +955,102 @@ async fn postgres_multimedia_managed_files_publish_once_and_prove_recovered_cont
     assert_eq!(status, "success");
     assert_eq!(result["files"][0]["uri"], allowed_uri);
     assert_eq!(effects.writes.load(SeqCst), 0);
+
+    // Sharing the parent authorizes its attachment, without transferring file ownership.
+    let doc = Uuid::new_v4();
+    let share: Uuid = sqlx::query_scalar(
+        "WITH config AS (
+            INSERT INTO public.share_configs(id,resource_kind)
+            VALUES(gen_random_uuid(),'document') RETURNING id
+         )
+         INSERT INTO public.documents(id,share_id,share_kind,title,owner_agent_id,provider_code,
+             resource_id,content,content_hash,content_profile_version,search_text,
+             summary_resource_id,summary_content,summary_content_hash,summary_size_bytes,metadata)
+         SELECT $1,id,'document','Synthetic recording',$2,'native',$1::uuid::text,'',
+             encode(sha256(''::bytea),'hex'),1,'','summary','',encode(sha256(''::bytea),'hex'),0,$3
+         FROM config RETURNING share_id",
+    )
+    .bind(doc)
+    .bind(other_agent)
+    .bind(
+        json!({"document_attachments":[{"id":other_file,"name":"Other synthetic.mp3",
+        "media_type":"audio/mpeg","size_bytes":bytes.len(),"created_at":"2026-02-02T09:30:15Z"}]}),
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO public.document_attachments(id,document_id,active) VALUES($1,$2,true)",
+    )
+    .bind(other_file)
+    .bind(doc)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let reference = format!("document://{doc}/attachments/{other_file}");
+    journal_delivery::exercise(
+        &pool,
+        shared,
+        unconfirmed,
+        recipient,
+        other_file,
+        bytes.len(),
+    )
+    .await;
+    let recover = |uri: &str| {
+        client
+            .post(format!(
+                "{base}/api/multimedia/runs/{shared}/deliveries/{unconfirmed}/resolve"
+            ))
+            .bearer_auth(&token)
+            .header("content-type", "application/json")
+            .body(
+                json!({"attempt_number":1,"decision":"attach","uri":uri,
+                "evidence":"Verified the shared recording."})
+                .to_string(),
+            )
+            .send()
+    };
+    for denied in [
+        reference.clone(),
+        format!("chat://{doc}/{other_file}"),
+        format!("galaris://processes/runs/{doc}/attachments/{other_file}"),
+        format!("data://{doc}/attachments/{other_file}"),
+    ] {
+        assert_eq!(
+            recover(&denied).await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+    }
+    sqlx::query(
+        "INSERT INTO public.share_grants(id,share_id,agent_id,can_write)
+                 VALUES(gen_random_uuid(),$1,$2,false)",
+    )
+    .bind(share)
+    .bind(recipient)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let path = root.join(storage::file_key(other_file));
+    tokio::fs::write(&path, vec![0; bytes.len()]).await.unwrap();
+    assert_eq!(
+        recover(&reference).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    tokio::fs::write(&path, bytes).await.unwrap();
+    for _ in 0..2 {
+        assert_eq!(recover(&reference).await.unwrap().status(), StatusCode::OK);
+    }
+    let proof: (String, bool, i64) = sqlx::query_as(
+        "SELECT uri,content IS NULL,
+                (SELECT count(*) FROM multimedia_delivery_resolutions WHERE receipt_id=r.id)
+         FROM multimedia_output_receipts r WHERE id=$1",
+    )
+    .bind(unconfirmed)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(proof, (reference, true, 1));
     api.abort();
 }
 
@@ -1488,3 +1696,7 @@ async fn native_provider_flow(read_only: Option<&std::path::Path>) {
     );
     remote.abort();
 }
+
+mod connected_delivery;
+#[cfg(target_os = "linux")]
+mod journal_delivery;

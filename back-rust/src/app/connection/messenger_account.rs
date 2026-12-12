@@ -123,7 +123,7 @@ pub(crate) async fn messenger_values_in(
             Some(Value::String(reference)) if reference.is_empty() => None,
             Some(Value::String(reference)) => Some(reference.clone()),
             Some(_) => return Ok(None),
-            None if role == "token" => None,
+            None if matches!(role, "token" | "access_token") => None,
             // Legacy optional settings under ordinary names remain valid for
             // modern Services. Credentials must have an explicit mapping.
             None => Some(role.to_owned()),
@@ -140,7 +140,7 @@ pub(crate) async fn messenger_values_in(
     let Some(protected) = protected.get(&service_id) else {
         return Ok(None);
     };
-    if let Some(token_ref) = references.get("token")
+    if let Some(token_ref) = references.get("token").or_else(|| references.get("access_token"))
         && token_ref
             .as_ref()
             .is_none_or(|name| !protected.contains(name))

@@ -33,7 +33,7 @@ class ShareConfig(HistoryMixin, Base):
     __table_args__ = (
         UniqueConstraint("id", "resource_kind"),
         CheckConstraint(
-            "resource_kind IN ('document','dataset','process')",
+            "resource_kind IN ('document','dataset','process','project_task')",
             name="ck_share_configs_kind",
         ),
         CheckConstraint(

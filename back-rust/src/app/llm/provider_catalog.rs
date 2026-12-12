@@ -55,14 +55,14 @@ pub(super) const PROFILES: &[&ProviderProfile] = &[
     &bridge::azure_speech::PROVIDER_PROFILE,
 ];
 
-pub(super) fn by_code(code: &str) -> Option<&'static ProviderProfile> {
+pub(crate) fn by_code(code: &str) -> Option<&'static ProviderProfile> {
     PROFILES
         .iter()
         .copied()
         .find(|profile| profile.code == code)
 }
 
-pub(super) fn by_endpoint(endpoint: &str) -> Option<&'static ProviderProfile> {
+pub(crate) fn by_endpoint(endpoint: &str) -> Option<&'static ProviderProfile> {
     let endpoint = endpoint.trim().trim_end_matches('/');
     PROFILES.iter().copied().find(|profile| {
         std::iter::once(profile.base_url)

@@ -1,6 +1,7 @@
 use crate::modules::Module;
 
 pub(crate) mod caldav;
+pub(crate) mod monitor;
 mod rest;
 pub(crate) mod transport;
 

@@ -15,12 +15,42 @@ use super::{
     Actor, ApiError, AppState, MessageCreate, Rejection, SEND, Tx, authorize, journal,
     lock_chat_grant, lock_human_dialogue_for_role,
 };
-use crate::app::agent::contracts::InferenceError;
+use crate::app::harness::contracts::InferenceError;
+
+#[cfg(target_os = "linux")]
+mod files;
+mod promote;
+#[cfg(target_os = "linux")]
+mod upload;
+use promote::alias;
+pub(super) use promote::{claim_image, release_image};
+#[cfg(target_os = "linux")]
+pub(super) use upload::Incoming;
 
 const CONFLICT: &str = "Draft changed in another session; the local draft was preserved.";
 
+/// Drafts and private uploads share the Python tables. Publishing a message
+/// with attachments stays with the worker that owns message submission.
+pub(crate) fn snapshot_routes() -> Router<AppState> {
+    private_routes(Some("/data/chat".into()))
+}
+
+pub(super) fn private_routes(chat_root: Option<std::path::PathBuf>) -> Router<AppState> {
+    let routes = Router::new().route("/api/chat/rooms/{room_id}/draft", get(read).put(write));
+    #[cfg(target_os = "linux")]
+    let routes = routes.merge(files::routes(chat_root));
+    routes
+}
+
 pub(super) fn routes() -> Router<AppState> {
-    Router::new().route("/api/chat/rooms/{room_id}/draft", get(read).put(write))
+    let routes = private_routes(None);
+    #[cfg(target_os = "linux")]
+    let routes = routes.route(
+        "/api/chat/rooms/{room_id}/attachments",
+        axum::routing::post(upload::direct)
+            .layer(axum::extract::DefaultBodyLimit::max(1_001_300_000)),
+    );
+    routes
 }
 
 #[derive(Deserialize, Serialize)]
@@ -63,7 +93,7 @@ impl Content {
     }
 }
 
-#[derive(Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct File {
     key: Uuid,
@@ -88,7 +118,6 @@ struct Snapshot {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Update {
     expected_revision: i32,
     mutation_key: Uuid,
@@ -151,11 +180,15 @@ async fn write(
     actor: Actor,
     Path(room): Path<Uuid>,
     headers: HeaderMap,
-    Json(input): Json<Update>,
+    input: Result<Json<Update>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<Snapshot>, DraftHttpError> {
     let mut db = authorize_draft(&state, &actor, room, &headers).await?;
-    let result = save(&mut db, Scope::for_actor(&actor, room), input).await?;
+    let Json(input) = input.map_err(|_| Rejection::Invalid("Invalid Chat draft content."))?;
+    let mut retired = Vec::new();
+    let result = save(&mut db, Scope::for_actor(&actor, room), input, &mut retired).await?;
     db.commit().await?;
+    #[cfg(target_os = "linux")]
+    files::purge(&state.pool, retired).await;
     Ok(Json(result))
 }
 
@@ -195,12 +228,21 @@ async fn authorize_draft(
         .await
         .map_err(DraftHttpError::Api)?;
     let mut db = state.pool.begin().await?;
-    let target = journal::lock_draft_target(&mut db, room, actor.user.id)
+    let agent = match journal::lock_draft_target(&mut db, room, actor.user.id)
         .await
         .map_err(Rejection::Inference)?
-        .ok_or(Rejection::Denied)?;
+    {
+        Some(target) => target.agent_id,
+        // Historical Chat identities can predate the linked account column.
+        // Require the native user:<id> owner even if the room cannot send.
+        None => crate::app::messenger::native_history::direct_room_agent(
+            &mut db, room, actor.user.id,
+        )
+        .await?
+        .ok_or(Rejection::Denied)?,
+    };
     if lock_chat_grant(&mut db, actor, SEND).await?.is_none()
-        || !lock_human_dialogue_for_role(&mut db, target.agent_id, target.requester, actor.role_id)
+        || !lock_human_dialogue_for_role(&mut db, agent, actor.user.id, actor.role_id)
             .await?
     {
         return Err(Rejection::Denied.into());
@@ -224,7 +266,12 @@ fn snapshot(row: Option<&Draft>) -> Result<Snapshot, Rejection> {
     })
 }
 
-async fn save(db: &mut Tx<'_>, scope: Scope<'_>, input: Update) -> Result<Snapshot, Rejection> {
+async fn save(
+    db: &mut Tx<'_>,
+    scope: Scope<'_>,
+    input: Update,
+    retired: &mut Vec<Uuid>,
+) -> Result<Snapshot, Rejection> {
     if input.expected_revision < 0 {
         return Err(Rejection::Invalid("A valid draft revision is required."));
     }
@@ -251,12 +298,12 @@ async fn save(db: &mut Tx<'_>, scope: Scope<'_>, input: Update) -> Result<Snapsh
     }
     let old = current.content.as_ref();
     let new = input.content.as_ref();
-    // Files still need the Storage lifecycle to add or retire private references.
-    // Resource selections here are only draft metadata, not grants; the send
-    // path resolves and authorizes the URI again before publishing it.
-    if old.map(|item| item.files.as_slice()).unwrap_or_default()
-        != new.map(|item| item.files.as_slice()).unwrap_or_default()
-    {
+    let previous = old.map(|item| item.files.as_slice()).unwrap_or_default();
+    let selected = new.map(|item| item.files.as_slice()).unwrap_or_default();
+    if previous != selected {
+        #[cfg(target_os = "linux")]
+        files::reconcile(db, scope, previous, selected, retired).await?;
+        #[cfg(not(target_os = "linux"))]
         return Err(Rejection::Unsupported);
     }
     let revision = current.revision + 1;
@@ -320,6 +367,11 @@ async fn lock_draft(db: &mut Tx<'_>, scope: Scope<'_>) -> Result<Option<Draft>, 
     }
     sqlx::query("UPDATE public.chat_draft_files SET session_key = $3 WHERE user_id = $1 AND room_id = $2 AND session_key = ''")
         .bind(scope.user).bind(scope.room).bind(scope.family).execute(&mut **db).await?;
+    // A concurrent Python upload may already have adopted the same row
+    // while we waited on the legacy key. Re-read the destination in that case.
+    if legacy.is_none() {
+        return scoped(db, scope).await;
+    }
     Ok(legacy)
 }
 
@@ -327,59 +379,6 @@ pub(super) enum Completion {
     Preserve,
     Clear(i32),
     EmptyRevision,
-}
-
-pub(super) async fn verify(
-    db: &mut Tx<'_>,
-    actor: &Actor,
-    room: Uuid,
-    body: &MessageCreate,
-) -> Result<Completion, Rejection> {
-    let Some(revision) = body.draft_revision else {
-        return Ok(Completion::Preserve);
-    };
-    let saved = lock_draft(db, Scope::for_actor(actor, room)).await?;
-    let explicit = body.draft_file_keys.is_some();
-    let Some(saved) = saved else {
-        return if explicit {
-            Ok(if revision == 0 {
-                Completion::EmptyRevision
-            } else {
-                Completion::Preserve
-            })
-        } else {
-            Err(Rejection::DraftConflict("Draft changed before sending."))
-        };
-    };
-    let content = saved.content()?;
-    let same_snapshot = content
-        .as_ref()
-        .is_some_and(|item| item.client_message_id == body.client_message_id);
-    if saved.revision != revision as i32 && (!explicit || !same_snapshot) {
-        // An explicit payload is not tied to the autosave cursor. Preserve a
-        // different snapshot, but clear an unacknowledged save of this message.
-        return if explicit {
-            Ok(Completion::Preserve)
-        } else {
-            Err(Rejection::DraftConflict("Draft changed before sending."))
-        };
-    }
-    if !explicit && !same_snapshot {
-        return Err(Rejection::DraftConflict(
-            "Draft identity changed before sending.",
-        ));
-    }
-    if saved.revision == i32::MAX {
-        return Err(Rejection::DraftConflict(CONFLICT));
-    }
-    if content.as_ref().is_some_and(|item| !item.files.is_empty()) {
-        return if explicit {
-            Ok(Completion::Preserve)
-        } else {
-            Err(Rejection::Unsupported)
-        };
-    }
-    Ok(Completion::Clear(saved.id))
 }
 
 pub(super) async fn finish(
@@ -413,4 +412,98 @@ pub(super) async fn finish(
         }
     }
     Ok(())
+}
+
+pub(super) async fn verify(
+    db: &mut Tx<'_>,
+    actor: &Actor,
+    room: Uuid,
+    body: &MessageCreate,
+    upload: Option<&serde_json::Value>,
+) -> Result<(Completion, Option<Uuid>), Rejection> {
+    let Some(revision) = body.draft_revision else {
+        return Ok((Completion::Preserve, None));
+    };
+    let saved = lock_draft(db, Scope::for_actor(actor, room)).await?;
+    let explicit = body.draft_file_keys.is_some();
+    let key = body.draft_key();
+    let Some(saved) = saved else {
+        return if explicit {
+            Ok((
+                if revision == 0 {
+                    Completion::EmptyRevision
+                } else {
+                    Completion::Preserve
+                },
+                key,
+            ))
+        } else {
+            Err(Rejection::DraftConflict("Draft changed before sending."))
+        };
+    };
+    let content = saved.content()?;
+    let same_snapshot = content
+        .as_ref()
+        .is_some_and(|item| item.client_message_id == body.client_message_id);
+    let files = content
+        .as_ref()
+        .map(|item| item.files.as_slice())
+        .unwrap_or_default();
+    let selected = key.is_some_and(|id| files.iter().any(|file| file.key == id));
+    if saved.revision != revision as i32 && (!explicit || !same_snapshot) {
+        // Never consume an upload referenced by a newer, unrelated draft.
+        return if selected {
+            Err(Rejection::DraftConflict(CONFLICT))
+        } else if explicit {
+            Ok((Completion::Preserve, key))
+        } else {
+            Err(Rejection::DraftConflict("Draft changed before sending."))
+        };
+    }
+    if !explicit && !same_snapshot {
+        return Err(Rejection::DraftConflict(
+            "Draft identity changed before sending.",
+        ));
+    }
+    if saved.revision == i32::MAX {
+        return Err(Rejection::DraftConflict(CONFLICT));
+    }
+    if let ([file], Some(upload)) = (files, upload) {
+        if !same_snapshot || saved.revision != revision as i32 {
+            return Ok((Completion::Preserve, None));
+        }
+        // The composer may send before its private upload completes. Reuse an
+        // identical upload if it won the race, otherwise publish the staged bytes.
+        if upload["name"] != file.name || upload["size"] != file.size {
+            return Err(Rejection::DraftConflict(CONFLICT));
+        }
+        let scope = Scope::for_actor(actor, room);
+        let existing = sqlx::query_scalar::<_, bool>(
+            "SELECT f.sha256=$5 AND f.media_type=$6 AND f.name=$7
+             FROM public.chat_draft_files d JOIN public.files f ON f.id=d.file_id
+             WHERE d.id=$1 AND d.user_id=$2 AND d.room_id=$3 AND d.session_key=$4 FOR SHARE OF d,f",
+        )
+        .bind(file.key)
+        .bind(scope.user)
+        .bind(room)
+        .bind(scope.family)
+        .bind(upload["sha256"].as_str())
+        .bind(upload["mime"].as_str())
+        .bind(&file.name)
+        .fetch_optional(&mut **db)
+        .await?;
+        return match existing {
+            Some(false) => Err(Rejection::DraftConflict(CONFLICT)),
+            _ => Ok((Completion::Clear(saved.id), existing.map(|_| file.key))),
+        };
+    }
+    match files {
+        [] if key.is_some() && content.is_some() && !same_snapshot => {
+            Ok((Completion::Preserve, key))
+        }
+        [] => Ok((Completion::Clear(saved.id), key)),
+        [file] if selected || !explicit => Ok((Completion::Clear(saved.id), Some(file.key))),
+        _ if explicit && !selected => Ok((Completion::Preserve, key)),
+        _ => Err(Rejection::Unsupported),
+    }
 }

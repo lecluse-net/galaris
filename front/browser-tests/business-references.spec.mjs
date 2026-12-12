@@ -313,3 +313,52 @@ test('an object remains selectable while a debounced search starts during the cl
   await expect.poll(() => page.evaluate(() => window.testApp.events.filter(event => event.name === 'select').map(event => event.value.uri))).toEqual([`galaris://topic/${id}`])
   release()
 })
+
+test('project references discard pasted metadata and reauthorize the current document at export', async ({ page }) => {
+  const uri = 'galaris://project_task/4517'
+  const privileges = ['PROJECT_ACCESS']
+  let denied = false
+  await page.route('**/api/project/get', route => {
+    expect(route.request().postDataJSON()).toEqual({ id: 4517 })
+    return denied
+      ? route.fulfill({ status: 404, json: { detail: 'Unavailable' } })
+      : route.fulfill({ json: { id: 4517, title: 'Synthetic workshop', status: 'NEW', status_label: 'task_status.new' } })
+  })
+  await mount(page, 'core/util/components/RichTextEditor.vue', { privileges })
+  await page.evaluate(async reference => {
+    window.snapshots = []
+    await window.testApp.mount({ component: 'core/util/components/RichTextEditor.vue', privileges: ['PROJECT_ACCESS'], props: {
+      profile: 'document',
+      modelValue: `<p>Keep this paragraph</p><blockquote class="galaris-link-card" data-resource-mode="card"><p><a href="${reference}">Previous title</a></p><p>Previous status</p></blockquote>`,
+      exportPdf: async html => {
+        window.snapshots.push(html)
+        return new Blob(['%PDF-1.7 synthetic'], { type: 'application/pdf' })
+      },
+    } })
+  }, uri)
+  const editor = page.locator('[data-editor-surface]')
+  await expect(editor).toContainText('Synthetic workshop · New')
+  const stored = await editorHtml(page)
+  expect(stored).toContain(uri)
+  expect(stored).toContain('Keep this paragraph')
+  expect(stored).not.toMatch(/Previous title|Previous status|Synthetic workshop/)
+  const button = page.getByRole('button', { name: 'Export as PDF', exact: true })
+  await button.click()
+  await expect.poll(() => page.evaluate(() => window.snapshots[0])).toContain('Synthetic workshop')
+  denied = true
+  await button.click()
+  await expect.poll(() => page.evaluate(() => window.snapshots[1])).toContain('Task unavailable')
+  expect(await page.evaluate(() => window.snapshots[1])).not.toMatch(/Synthetic workshop|Previous title/)
+  await setPrivileges(page, [])
+  await expect(editor).toContainText('Task unavailable')
+  expect(await editorHtml(page)).toBe(stored)
+
+  await jsonRoute(page, '**/api/chat/rooms/room/messages/msg/previews', [
+    { uri, title: 'Stale chat preview', kind: 'resource', metadata: {} },
+  ])
+  await mount(page, 'app/chat/components/MessageResourcePreviews.vue', {
+    props: { roomId: 'room', messageId: 'msg', messageText: uri }, privileges,
+  })
+  await expect(page.getByText('Task unavailable')).toBeVisible()
+  await expect(page.getByText('Stale chat preview')).toHaveCount(0)
+})

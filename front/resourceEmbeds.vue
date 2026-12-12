@@ -1,5 +1,6 @@
 <template>
-  <ContactResourceCard v-if="contactId" ref="contactCard" :contact-id="contactId" />
+  <ProjectResourceCard v-if="taskId" ref="taskCard" :task-id="taskId" />
+  <ContactResourceCard v-else-if="contactId" ref="contactCard" :contact-id="contactId" />
   <div v-else-if="target && display === 'card'" ref="processThumbnail" class="process-citation-thumbnail"><ProcessThumbnail :uri="uri" :agent-id="agentId" :title="title" compact /></div>
   <ProcessPreview v-else-if="target" ref="process" :uri="uri" :agent-id="agentId" inline :embedded="display === 'embed'" :register-actions="registerActions" />
   <div v-else-if="agent !== null" ref="avatar" class="agent-citation-avatar"><ResourceThumbnail :uri="uri" :title="title" /></div>
@@ -19,6 +20,7 @@ import { DocumentResourceEmbed } from '@/app/document'
 import { agentResourceId } from '@/app/agent'
 import { processResourceTarget } from '@/app/process/interface'
 import { contactResourceId } from '@/app/memory'
+import { projectTaskId, ProjectResourceCard } from '@/app/project/interface'
 import type { RegisterDocumentReferenceActions } from '@/core/util/facade'
 const { uri, agentId = null, title = '', registerSnapshot, registerActions, display = 'legacy' } = defineProps<{
   uri: string; agentId?: number | null; title?: string; registerSnapshot?: RegisterDocumentCapture
@@ -27,6 +29,8 @@ const { uri, agentId = null, title = '', registerSnapshot, registerActions, disp
 const ProcessPreview = defineAsyncView(async () => (await import('@/app/process')).ProcessPreview)
 const ProcessThumbnail = defineAsyncView(async () => (await import('@/app/process')).ProcessThumbnail)
 const ContactResourceCard = defineAsyncView(async () => (await import('@/app/memory')).ContactResourceCard)
+const taskId = computed(() => projectTaskId(uri))
+const taskCard = useTemplateRef<{ capture: RenderedDocumentCapture }>('taskCard')
 const contactId = computed(() => contactResourceId(uri))
 const contactCard = useTemplateRef<{ capture: RenderedDocumentCapture }>('contactCard')
 const target = computed(() => processResourceTarget(uri))
@@ -44,6 +48,7 @@ async function copyIdentifier(): Promise<void> {
 }
 const process = useTemplateRef<{ capture: RenderedDocumentCapture }>('process'), avatar = useTemplateRef('avatar')
 async function capture(signal: AbortSignal): Promise<string> {
+  if (taskId.value && taskCard.value) return taskCard.value.capture(signal)
   if (contactId.value && contactCard.value) return contactCard.value.capture(signal)
   if (folderId.value && folderThumbnail.value) return captureElementRendering(folderThumbnail.value, signal)
   if (target.value && process.value) return process.value.capture(signal)

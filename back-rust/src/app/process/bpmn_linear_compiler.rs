@@ -27,6 +27,7 @@ mod human;
 mod timers;
 #[path = "bpmn_legacy_variables.rs"]
 mod variables;
+pub(super) mod validation;
 
 use calls::CalledElement;
 use collections::{Binding, Scopes};
@@ -714,7 +715,11 @@ fn node<'xml>(
     } else {
         None
     };
-    if matches!(kind, "task" | "human_task") {
+    if matches!(kind,"if"|"task") && super::execution_plan::model_condition(&config,kind=="task"){
+        if !settings.typed() || repeated.is_some() || kind=="if" && !selections.outputs.is_empty() {
+            return None;
+        }
+    }else if matches!(kind, "task" | "human_task") {
         let prompt = config.get("prompt")?.as_str()?;
         if trim_legacy(prompt).is_empty()
             || config
@@ -878,7 +883,7 @@ fn topology(nodes: &[Node], flows: &[Flow], token_semantics: &str) -> Option<()>
             if nodes[source].kind != "if" {
                 return None;
             }
-            if nodes[source].config.get("mode").and_then(Value::as_str) == Some("human")
+            if matches!(nodes[source].config.get("mode").and_then(Value::as_str), Some("human"|"ai"))
                 && flow.condition.as_deref() != Some("decision")
             {
                 return None;

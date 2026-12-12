@@ -71,6 +71,9 @@ async fn change_owners(
         }
     })?;
     let updates = batch.checked()?;
+    let ids: Vec<_> = updates.keys().copied().collect();
+    let keywords: Vec<_> = updates.iter()
+        .filter_map(|(&id, update)| update.keywords.is_some().then_some(id)).collect();
     let mut tx = scoped_transaction(&state, &actor, &headers, EDIT, true).await?;
     let prepared = prepare_batch(&mut tx, &actor, updates).await?;
     if !prepared.is_empty() {
@@ -79,7 +82,11 @@ async fn change_owners(
         // identities or writing thousands of notifications in the transaction.
         websocket::notify(&mut tx, "document.invalidate", None, json!({})).await?;
     }
+    if !keywords.is_empty() {
+        crate::app::memory::stage_document_structure(&mut tx, &keywords, &[]).await?;
+    }
     tx.commit().await?;
+    super::super::after_document_updates(&state.pool, &ids, actor.user.id).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -1,6 +1,6 @@
 use axum::{
-    Json, Router,
-    extract::{OriginalUri, Path, Query, State},
+    Extension, Json, Router,
+    extract::{OriginalUri, Path, Query, State, rejection::{JsonRejection, QueryRejection}},
     http::{HeaderMap, StatusCode},
     routing::get,
 };
@@ -46,13 +46,22 @@ const REFS: &[&str] = &[
     "DATASET_ADMIN",
 ];
 
-pub(crate) fn routes() -> Router<AppState> {
+pub(crate) fn routes(cleanup_available: bool) -> Router<AppState> {
     Router::new()
         .route("/api/topics", get(topic_page).post(create_topic))
         .route("/api/topics/refs", get(topic_refs))
         .route("/api/topics/keywords", get(topic_keywords))
         .route("/api/topics/conversation", get(conversation_topics))
         .route("/api/topics/document-library", get(document_library))
+        .route("/api/topics/{id}/content", get(topic_content))
+        .route("/api/topics/{id}/memories", get(topic_memories))
+        .route("/api/topics/{id}/split", axum::routing::post(split_topic))
+        .route("/api/topics/{id}/merge", axum::routing::post(merge_topic))
+        .route("/api/topics/{id}", get(topic_detail).put(update_topic).delete(delete_topic))
+        .route(
+            "/api/topics/resources/{kind}/{id}",
+            axum::routing::put(assignment::change_resource),
+        )
         .route(
             "/api/topics/documents/classification-batch",
             axum::routing::post(assignment::move_documents),
@@ -61,18 +70,26 @@ pub(crate) fn routes() -> Router<AppState> {
             "/api/topics/documents/{id}/classification",
             axum::routing::put(assignment::move_document),
         )
-        .route(
-            "/api/topics/resources/{kind}/{id}",
-            axum::routing::put(assignment::change_resource),
-        )
-        .route("/api/topics/{id}/content", get(topic_content))
-        .route("/api/topics/{id}/memories", get(topic_memories))
-        .route("/api/topics/{id}/split", axum::routing::post(split_topic))
-        .route("/api/topics/{id}/merge", axum::routing::post(merge_topic))
-        .route(
-            "/api/topics/{id}",
-            get(topic_detail).put(update_topic).delete(delete_topic),
-        )
+        .layer(Extension(StorageCleanup(cleanup_available)))
+}
+
+#[derive(Clone, Copy)]
+struct StorageCleanup(bool);
+
+fn invalid_query(_: QueryRejection) -> ApiError {
+    ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid Topic query.")
+}
+
+fn input<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+    body.map(|Json(input)| input).map_err(|error| match error {
+        JsonRejection::JsonSyntaxError(_) => ApiError::invalid_body("json_invalid", "JSON decode error"),
+        JsonRejection::MissingJsonContentType(_) => ApiError::invalid_body(
+            "model_attributes_type",
+            "Input should be a valid dictionary or object to extract fields from",
+        ),
+        JsonRejection::JsonDataError(_) => ApiError::invalid_body("value_error", "Invalid Topic data"),
+        other => ApiError::new(other.status(), "Unable to read Topic request."),
+    })
 }
 
 #[derive(Deserialize)]
@@ -86,11 +103,13 @@ async fn merge_topic(
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-    Json(data): Json<TopicMerge>,
+    Extension(StorageCleanup(cleanup)): Extension<StorageCleanup>,
+    body: Result<Json<TopicMerge>, JsonRejection>,
 ) -> Result<Json<edit::MutationResult>, ApiError> {
+    let data = input(body)?;
     let mut db = transaction(&state, &actor, &headers, EDIT, false).await?;
     require_global(&mut db, &actor, &headers).await?;
-    let result = edit::merge(&mut db, id, data.target_topic_id, actor.user.id)
+    let result = edit::merge(&mut db, id, data.target_topic_id, actor.user.id, cleanup)
         .await
         .map_err(|error| edit_error(&headers, error))?;
     db.commit().await?;
@@ -102,10 +121,11 @@ async fn delete_topic(
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
+    Extension(StorageCleanup(cleanup)): Extension<StorageCleanup>,
 ) -> Result<StatusCode, ApiError> {
     let mut db = transaction(&state, &actor, &headers, EDIT, false).await?;
     require_global(&mut db, &actor, &headers).await?;
-    edit::delete(&mut db, id, actor.user.id)
+    edit::delete(&mut db, id, actor.user.id, cleanup)
         .await
         .map_err(|error| edit_error(&headers, error))?;
     db.commit().await?;
@@ -128,8 +148,9 @@ async fn split_topic(
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-    Json(split): Json<TopicSplit>,
+    body: Result<Json<TopicSplit>, JsonRejection>,
 ) -> Result<(StatusCode, Json<edit::MutationResult>), ApiError> {
+    let split = input(body)?;
     let mut db = transaction(&state, &actor, &headers, EDIT, false).await?;
     require_global(&mut db, &actor, &headers).await?;
     let draft = edit::Draft {
@@ -179,8 +200,9 @@ async fn topic_content(
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-    Query(query): Query<TopicContentQuery>,
+    query: Result<Query<TopicContentQuery>, QueryRejection>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let Query(query) = query.map_err(invalid_query)?;
     if !(1..=500).contains(&query.limit) {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -234,14 +256,19 @@ async fn topic_memories(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Vec<content::LinkedMemory>>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, EDIT, true).await?;
+    // At READ COMMITTED a concurrent first opening sees the projection
+    // created by the previous lock holder instead of failing serialization.
+    let mut db = transaction(&state, &actor, &headers, EDIT, false).await?;
     if !granted(&mut db, &actor, MEMORY_READ).await? {
         db.commit().await?;
         return Ok(Json(Vec::new()));
     }
-    let topic = read::detail(&mut db, id)
+    let mut topic = read::detail(&mut db, id)
         .await?
         .ok_or_else(|| not_found(&headers))?;
+    edit::materialize_projection(&mut db, &mut topic, actor.user.id)
+        .await
+        .map_err(|error| edit_error(&headers, error))?;
     let global = global_scope(&mut db, &actor).await?;
     let mut documents = Vec::new();
     if granted(&mut db, &actor, DOCUMENT_READ).await? {
@@ -293,8 +320,9 @@ async fn topic_page(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-    Query(query): Query<TopicQuery>,
+    query: Result<Query<TopicQuery>, QueryRejection>,
 ) -> Result<Json<catalogue::Page>, ApiError> {
+    let Query(query) = query.map_err(invalid_query)?;
     let invalid = || {
         ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -326,6 +354,7 @@ async fn topic_page(
             user: actor.user.id,
             global,
         },
+        None,
         month,
         query.q.as_deref(),
         query.skip,
@@ -384,7 +413,7 @@ async fn document_library(
         .filter_map(|topic| {
             let group = groups.remove(&topic.id)?;
             let mut keywords: Vec<_> = group.keywords.into_iter().collect();
-            keywords.sort_by_cached_key(|value| value.to_lowercase());
+            keywords.sort_by_cached_key(|value| read::casefold(value));
             Some(TopicBranch {
                 topic,
                 keywords,
@@ -429,8 +458,9 @@ async fn create_topic(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-    Json(draft): Json<edit::Draft>,
+    body: Result<Json<edit::Draft>, JsonRejection>,
 ) -> Result<(StatusCode, Json<read::Topic>), ApiError> {
+    let draft = input(body)?;
     let mut db = transaction(&state, &actor, &headers, EDIT, false).await?;
     require_global(&mut db, &actor, &headers).await?;
     let topic = edit::create(
@@ -461,8 +491,9 @@ async fn update_topic(
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-    Json(update): Json<TopicUpdate>,
+    body: Result<Json<TopicUpdate>, JsonRejection>,
 ) -> Result<Json<read::Topic>, ApiError> {
+    let update = input(body)?;
     let mut db = transaction(&state, &actor, &headers, EDIT, false).await?;
     require_global(&mut db, &actor, &headers).await?;
     let draft = edit::Draft {
@@ -597,8 +628,9 @@ async fn conversation_topics(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-    Query(query): Query<ConversationQuery>,
+    query: Result<Query<ConversationQuery>, QueryRejection>,
 ) -> Result<Json<Vec<read::Topic>>, ApiError> {
+    let Query(query) = query.map_err(invalid_query)?;
     let mut db = transaction(&state, &actor, &headers, READ, true).await?;
     if query.connection_id <= 0
         || query.room_id.is_empty()

@@ -58,6 +58,7 @@ impl<'a> Journey<'a> {
     }
 
     pub(super) async fn check_partial(&self, client: &reqwest::Client) -> i64 {
+        let mut last = None;
         let page = tokio::time::timeout(Duration::from_secs(8), async {
             loop {
                 let (status, page) = get(client, &self.activity, self.token).await;
@@ -65,11 +66,16 @@ impl<'a> Journey<'a> {
                 if page["runtime"]["result"]["result"] == "Réponse " {
                     break page;
                 }
+                last = Some((
+                    page["items"][0]["status"].clone(),
+                    page["runtime"]["sequence"].clone(),
+                    page["runtime"]["result"]["result"].as_str().map(str::len),
+                ));
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
         })
         .await
-        .expect("GET activity must expose partial text while the provider remains open");
+        .unwrap_or_else(|_| panic!("No partial text while the provider was open. Last status, sequence and text length {last:?}"));
         let current = &page["runtime"];
         assert_eq!(current["kind"], "snapshot");
         assert_eq!(current["attempt"], 1);

@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::app::calendar::provider_codec::{self as codec, GRAPH_PROPERTY};
 
+use super::monitor::{Event, report};
 use super::{
     caldav::{Change, Changes, Collection, Error},
     transport::{self, Authorization, Request, Response},
@@ -227,6 +228,7 @@ impl<'a> Provider<'a> {
         if result.is_empty() {
             return Err(Error::InvalidResponse);
         }
+        report(Event::Discover(result.len())).await;
         Ok(result)
     }
 
@@ -292,6 +294,7 @@ impl<'a> Provider<'a> {
         }
         let mut size = 0usize;
         let mut changes = Vec::new();
+        let total = originals.len();
         for mut value in originals {
             let href = add_segments(url.clone(), &[identity(&value)?])?;
             if !self.google && value["type"] == "seriesMaster" {
@@ -317,7 +320,11 @@ impl<'a> Provider<'a> {
                 content: Some(content),
                 deleted: false,
             });
+            if changes.len() % 100 == 0 {
+                report(Event::Download(changes.len(), Some(total))).await;
+            }
         }
+        report(Event::Download(changes.len(), Some(total))).await;
         Ok(Changes {
             changes,
             token: None,
@@ -438,13 +445,22 @@ impl<'a> Provider<'a> {
             if self.etag(&current)? != tag {
                 return Err(Error::Conflict);
             }
-            let before =
+            let mut before =
                 codec::projection(&current, self.google).map_err(|_| Error::InvalidResponse)?;
             if !before["recurrence"].is_null() {
                 return Err(Error::InvalidResponse);
             }
             let after =
                 codec::projection(&payload, self.google).map_err(|_| Error::InvalidResponse)?;
+            // Compare reminders as the editor received them. Calendar defaults
+            // have no VALARM in iCalendar and must survive unrelated edits.
+            if before["reminders"] != after["reminders"] {
+                let mut imported = codec::decode(&current, self.google, &[])
+                    .and_then(|bytes| codec::encode(&bytes, self.google))
+                    .and_then(|payload| codec::projection(&payload, self.google))
+                    .map_err(|_| Error::InvalidResponse)?;
+                before["reminders"] = imported["reminders"].take();
+            }
             let fields = if self.google {
                 [
                     ("summary", &["summary"][..]),

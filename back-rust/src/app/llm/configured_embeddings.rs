@@ -6,7 +6,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 
-use crate::{app::agent::contracts::InferenceError, core::params::crypto::Encryption};
+use crate::{app::harness::contracts::InferenceError, core::params::crypto::Encryption};
 
 use super::{
     embedding::{EmbeddingBatch, EmbeddingDriver},
@@ -47,6 +47,14 @@ pub(crate) async fn current(
 }
 
 impl ConfiguredEmbedding {
+    pub(crate) fn has_api_key(&self) -> bool {
+        self.api_key.as_deref().is_some_and(|key| !key.is_empty())
+    }
+
+    pub(crate) fn code(&self) -> &str {
+        &self.model_code
+    }
+
     fn service_code(&self) -> &str {
         self.catalog_code
             .as_deref()
@@ -100,7 +108,7 @@ impl ConfiguredEmbedding {
     }
 
     pub(crate) async fn embed(
-        self,
+        &self,
         encryption: Option<&Encryption>,
         texts: Vec<String>,
         timeout: Duration,
@@ -116,9 +124,9 @@ impl ConfiguredEmbedding {
         let ollama = self.service_code() == "ollama";
         let key = provider_credential(self.api_key.as_deref(), encryption)?;
         let driver = if huggingface {
-            EmbeddingDriver::huggingface(self.model_name, &key, None)?
+            EmbeddingDriver::huggingface(self.model_name.clone(), &key, None)?
         } else {
-            EmbeddingDriver::new(&base, self.model_name, key, ollama, None)?
+            EmbeddingDriver::new(&base, self.model_name.clone(), key, ollama, None)?
         };
         let batch = EmbeddingBatch::new(texts, None)?;
         let output = tokio::time::timeout(timeout, driver.run(batch))

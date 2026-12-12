@@ -34,6 +34,14 @@ while IFS= read -r service; do
                 [[ "$deployment" == coexistence-v1 ]] || needs_update "$service predates the shared Rust/Python deployment"
                 ;;
         esac
+        if [[ "$service" == rust-backend ]]; then
+            storage=$(docker inspect --format '{{range .Mounts}}{{if .RW}}{{println .Destination}}{{else}}{{println "ro:" .Destination}}{{end}}{{end}}' "$container") || exit 1
+            if ! grep -Fxq "ro: /data/chat" <<< "$storage" || ! grep -Fxq /data/files <<< "$storage" || ! grep -Fxq /data/memory <<< "$storage" ||
+                ! grep -Fxq /data/skills <<< "$storage" || ! grep -Fxq /data/service-catalog <<< "$storage" ||
+                ! grep -Fxq /data/thumbnails <<< "$storage" || ! grep -Fxq /data/plugins/catalog <<< "$storage"; then
+                needs_update "The Rust backend is missing its required storage mounts"
+            fi
+        fi
         [[ "$oom" != true ]] || needs_update "$service was killed by an out-of-memory condition"
         case "$status" in
             running)

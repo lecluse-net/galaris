@@ -1,0 +1,186 @@
+//! Use the supervision projection, including its private inference filter.
+//! Delegation may only narrow the manager's supervision scope.
+use super::*;
+use crate::app::harness::contracts::InferenceError as Error;
+
+/// Keep work dossiers on the same public projection, ownership predicates,
+/// and private inference exclusions as Work supervision.
+pub(crate) async fn work_evidence(
+    db: &mut PgConnection,
+    owner: Option<i32>,
+    ids: &[Uuid],
+) -> Result<Vec<CallRead>, sqlx::Error> {
+    super::list(
+        db,
+        owner,
+        super::Selection {
+            work_ids: Some(ids.to_vec()),
+            limit: Some(200),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Window {
+    date_debut: DateTime<Utc>,
+    date_fin: DateTime<Utc>,
+    #[serde(default = "default_limit")]
+    limit: i64,
+}
+
+fn default_limit() -> i64 {
+    20
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    llm_call_id: String,
+}
+
+const LIST: &str = concat!(
+    include_str!("../call_visibility.sql"),
+    "
+    SELECT c.id FROM supervisable_calls s JOIN public.llm_calls c USING(id)
+    JOIN public.agents a ON c.agent_id=a.id AND a.deleted_at IS NULL
+    WHERE ($3::integer[] IS NULL OR a.id=ANY($3)) AND c.status <> 'running'
+    AND c.started_at BETWEEN $4 AND $5 ORDER BY c.started_at DESC,c.id DESC LIMIT $6
+    FOR SHARE OF c,a"
+);
+const DETAIL:&str=concat!(include_str!("../call_visibility.sql"),",
+    candidates AS MATERIALIZED (
+      SELECT c.id FROM supervisable_calls s JOIN public.llm_calls c USING(id)
+      JOIN public.agents a ON c.agent_id=a.id AND a.deleted_at IS NULL
+      WHERE ($3::integer[] IS NULL OR a.id=ANY($3)) AND c.status <> 'running'
+      AND c.id::text LIKE $4 LIMIT 2 FOR SHARE OF c,a
+    ),visible AS (
+      SELECT c.id FROM candidates JOIN public.llm_calls c USING(id)
+      WHERE (SELECT count(*) FROM candidates)=1 AND octet_length(to_jsonb(c)::text)<=1048576
+    ), body AS (",include_str!("../physical_call_projection.sql"),")
+    SELECT body.*,
+      jsonb_build_object('id',a.id,'first_name',a.first_name,'last_name',a.last_name,
+          'code',a.code,'job_title',a.job_title) AS agent,
+      CASE WHEN w.id IS NOT NULL THEN jsonb_build_object('id',w.id,'label',w.label,
+          'objective',w.objective,'status',w.status,'resource_uri','galaris://work/'||w.id) END AS work,
+      CASE WHEN m.id IS NOT NULL THEN jsonb_build_object('id',m.id,'code',m.code,'llm_name',m.llm_name,
+          'label',m.label,'resource_type',m.resource_type,'primary_capability',m.primary_capability,
+          'service_capabilities',m.service_capabilities,'context_length',m.context_length) END AS llm,
+      CASE WHEN p.id IS NOT NULL THEN jsonb_build_object('id',p.id,'process_id',p.process_id,
+          'work_id',p.work_id,'engine_code',p.engine_code,'engine_run_id',p.engine_run_id,
+          'status',p.status,'started_at',p.started_at,'finished_at',p.finished_at) END AS process_run
+    FROM body JOIN public.agents a ON a.id=body.agent_id
+    LEFT JOIN public.work w ON w.id=body.work_id AND w.deleted_at IS NULL
+    LEFT JOIN public.llms m ON m.id=body.llm_id
+    LEFT JOIN public.process_runs p ON p.id=body.process_run_id AND p.deleted_at IS NULL");
+
+#[derive(FromRow)]
+struct Trace {
+    #[sqlx(flatten)]
+    raw: RawCall,
+    agent: Value,
+    work: Option<Value>,
+    llm: Option<Value>,
+    process_run: Option<Value>,
+}
+
+pub(crate) async fn inspect(
+    db: &mut PgConnection,
+    owner: Option<i32>,
+    members: Option<Vec<i32>>,
+    list: bool,
+    args: Value,
+) -> Result<String, Error> {
+    let invalid = || Error::InvalidRequest("Invalid inspection arguments.");
+    if list {
+        let w: Window = serde_json::from_value(args).map_err(|_| invalid())?;
+        if w.date_debut > w.date_fin || !(1..=100).contains(&w.limit) {
+            return Err(invalid());
+        }
+        let ids = sqlx::query_scalar::<_, Uuid>(LIST)
+            .bind(owner)
+            .bind(PRIVATE_REQUEST_FIELD)
+            .bind(members)
+            .bind(w.date_debut)
+            .bind(w.date_fin)
+            .bind(w.limit)
+            .fetch_all(db)
+            .await
+            .map_err(|_| Error::Storage)?;
+        return Ok(json!(ids).to_string());
+    }
+    let input: Selection = serde_json::from_value(args).map_err(|_| invalid())?;
+    let raw = input.llm_call_id.trim();
+    let prefix = match Uuid::parse_str(raw) {
+        Ok(id) => id.to_string(),
+        Err(_)
+            if (8..36).contains(&raw.len())
+                && raw.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') =>
+        {
+            raw.to_ascii_lowercase()
+        }
+        _ => return Err(invalid()),
+    };
+    let trace = sqlx::query_as::<_, Trace>(DETAIL)
+        .bind(owner)
+        .bind(PRIVATE_REQUEST_FIELD)
+        .bind(members)
+        .bind(format!("{prefix}%"))
+        .fetch_optional(db)
+        .await
+        .map_err(|_| Error::Storage)?
+        .ok_or(Error::Forbidden)?;
+    let mut body = json!(trace.raw.public());
+    if let Some(id) = body["work_id"].as_str() {
+        body["work_uri"] = json!(format!("galaris://work/{id}"));
+    }
+    body["agent"] = trace.agent.clone();
+    body["owner"] = trace.agent;
+    body["work"] = json!(trace.work);
+    body["llm"] = json!(trace.llm);
+    body["process_run"] = json!(trace.process_run);
+    let text = body.to_string();
+    if text.len() > 1048576 {
+        return Err(Error::Forbidden);
+    }
+    Ok(text)
+}
+
+/// Resolve exact text-round lineage before returning any physical trace.
+pub(crate) async fn round_calls(
+    db: &mut sqlx::PgConnection,
+    owner: Option<i32>,
+    agent: i32,
+    round: Uuid,
+) -> Result<Vec<Value>, Error> {
+    use futures_util::TryStreamExt;
+    const SQL:&str=concat!(include_str!("../call_visibility.sql"),",
+      visible AS (
+        SELECT c.id FROM supervisable_calls s JOIN public.llm_calls c USING(id)
+        JOIN public.conversation_rounds t ON t.id=c.conversation_round_id AND t.voice_session_id IS NULL
+        WHERE t.id=$3 AND (c.agent_id IS NULL OR c.agent_id=$4)
+          AND (c.work_id IS NULL OR EXISTS (SELECT FROM public.work w WHERE w.id=c.work_id AND w.agent_id=$4))
+          AND (c.process_run_id IS NULL OR EXISTS (SELECT FROM public.process_runs p WHERE p.id=c.process_run_id AND p.launcher_agent_id=$4))
+          AND (c.deep_session_id IS NULL OR EXISTS (SELECT FROM public.deep_sessions d WHERE d.id=c.deep_session_id AND d.agent_id=$4 AND d.room_id=t.room_id))
+          AND (c.deep_submission_id IS NULL OR EXISTS (SELECT FROM public.deep_submissions sub JOIN public.deep_sessions d ON d.id=sub.session_id WHERE sub.id=c.deep_submission_id AND d.agent_id=$4 AND d.room_id=t.room_id))
+      ) ",include_str!("../physical_call_projection.sql")," ORDER BY c.started_at,c.id");
+    let mut calls = sqlx::query_as::<_, super::RawCall>(SQL)
+        .bind(owner)
+        .bind(super::PRIVATE_REQUEST_FIELD)
+        .bind(round)
+        .bind(agent)
+        .fetch(db);
+    let mut output = vec![];
+    let mut size = 0;
+    while let Some(call) = calls.try_next().await.map_err(|_| Error::Storage)? {
+        let body = json!(call.public());
+        size += body.to_string().len();
+        if size > 1_000_000 {
+            return Err(Error::Forbidden);
+        }
+        output.push(body);
+    }
+    Ok(output)
+}

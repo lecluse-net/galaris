@@ -33,6 +33,7 @@ GalarisResourceKind = Literal[
     "text",
     "goal",
     "goal_cycle",
+    "project_task",
     "agent",
     "process",
     "calendar",
@@ -47,6 +48,7 @@ _KINDS: tuple[GalarisResourceKind, ...] = (
     "text",
     "goal",
     "goal_cycle",
+    "project_task",
     "agent",
     "process",
     "calendar",
@@ -65,6 +67,28 @@ _calendar_lister: Callable[[int, str, int, int], Awaitable[list[dict[str, object
 _calendar_event_label: Callable[[int, str, frozenset[int] | None], Awaitable[str | None]] | None = None
 _topic_reader: Callable[[UUID, int], Awaitable[dict[str, object] | None]] | None = None
 _topic_lister: Callable[[int, str, int, int], Awaitable[list[dict[str, object]]]] | None = None
+
+
+_project_reader: Callable[[int, int, bool], Awaitable[dict[str, object] | None]] | None = None
+_project_lister: Callable[[int, str, int, int, bool], Awaitable[list[dict[str, object]]]] | None = None
+
+
+def register_project_resource_provider(
+    reader: Callable[[int, int, bool], Awaitable[dict[str, object] | None]],
+    lister: Callable[[int, str, int, int, bool], Awaitable[list[dict[str, object]]]],
+) -> None:
+    global _project_reader, _project_lister
+    _project_reader, _project_lister = reader, lister
+
+
+async def project_conversation_access(task_id: int, agent_id: int) -> bool:
+    """Check both readers via the registered Project provider. Return joint edit access."""
+    if _project_reader is not None:
+        sender = await _project_reader(task_id, agent_id, True)
+        agent = await _project_reader(task_id, agent_id, False) if sender else None
+        if sender and agent:
+            return sender.get("can_write") is True and agent.get("can_write") is True
+    raise PermissionError("Project task unavailable for this conversation.")
 
 
 def register_topic_resource_provider(
@@ -134,7 +158,7 @@ def _route(reference: ResourceUri) -> _Route:
         raise PermissionError("Official Galaris documentation is read-only; use documentation_search or file_read.")
     if raw_kind not in _KINDS:
         raise ResourceUriError(
-            "galaris:// supports contact, code, work, voice, text, goal, goal_cycle, agent, process, calendar, topic, and skill."
+            "galaris:// supports contact, code, work, voice, text, goal, goal_cycle, project_task, agent, process, calendar, topic, and skill."
         )
     kind = raw_kind
     if len(segments) == 1 and reference.is_collection:
@@ -153,7 +177,7 @@ def _route(reference: ResourceUri) -> _Route:
         raise ResourceUriError(
             f"galaris://{kind}/ requires a collection or one exact identifier."
         )
-    if kind in {"agent", "calendar"}:
+    if kind in {"agent", "calendar", "project_task"}:
         if not segments[1].isdecimal() or int(segments[1]) < 1:
             raise ResourceUriError(f"galaris://{kind}/ requires a positive integer.")
         return _Route(kind=kind, identifier=segments[1], avatar=avatar)
@@ -221,6 +245,8 @@ def _item_name(kind: GalarisResourceKind, payload: dict[str, Any]) -> str:
         return f"{medium} conversation round {identifier}"
     if kind == "topic":
         return str(payload.get("title") or f"Topic {identifier}")
+    if kind == "project_task":
+        return str(payload["title"])
     if kind in {"goal", "agent"}:
         return str(payload.get("title") or f"Goal {identifier}")
     if kind == "process":
@@ -311,6 +337,7 @@ def _collection_descriptor(kind: GalarisResourceKind) -> ResourceDescriptor:
         "voice": "Voice conversations",
         "text": "Text conversations",
         "goal": "Goals",
+        "project_task": "Project tasks",
         "agent": "Agent profiles",
         "goal_cycle": "Goal cycles",
         "process": "Processes",
@@ -395,6 +422,8 @@ async def _read_payload(
 ) -> dict[str, Any] | None:
     if kind == "calendar":
         return await _calendar_reader(int(str(identifier)), ctx.agent_id) if _calendar_reader is not None else None
+    if kind == "project_task":
+        return await _project_reader(int(str(identifier)), ctx.agent_id, ctx.browser_navigation) if _project_reader is not None else None
     if kind == "topic":
         assert isinstance(identifier, UUID)
         return await _topic_reader(identifier, ctx.agent_id) if _topic_reader is not None else None
@@ -455,6 +484,8 @@ async def _list_payloads(
 ) -> list[dict[str, Any]]:
     if kind == "calendar":
         return await _calendar_lister(ctx.agent_id, query, offset, limit) if _calendar_lister is not None else []
+    if kind == "project_task":
+        return await _project_lister(ctx.agent_id, query, offset, limit, ctx.browser_navigation) if _project_lister is not None else []
     if kind == "topic":
         return await _topic_lister(ctx.agent_id, query, offset, limit) if _topic_lister is not None else []
     if kind == "contact":

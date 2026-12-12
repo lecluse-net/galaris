@@ -1,3 +1,9 @@
+mod documents;
+mod calls_http;
+mod emojis;
+mod identities;
+mod topics;
+
 use std::sync::Arc;
 
 use reqwest::Client;
@@ -6,6 +12,7 @@ use sqlx::{PgPool, postgres::PgPoolOptions};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
+use crate::app::chat::history_router::tests::get_during_write;
 use crate::{
     app::{
         chat::message_router::tests::{new_user, token},
@@ -17,6 +24,7 @@ use crate::{
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
 async fn postgres_chat_recipient_search_uses_contact_scope_and_current_channel_status() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let url = std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap();
     let pool = PgPoolOptions::new()
         .max_connections(5)
@@ -37,16 +45,26 @@ async fn postgres_chat_recipient_search_uses_contact_scope_and_current_channel_s
     let wide = role(
         &pool,
         &format!("catalogue-wide-{stamp}"),
-        &["CHAT_ACCESS", "AGENT_MANAGE_ALL"],
+        &[
+            "CHAT_ACCESS",
+            "AGENT_MANAGE_ALL",
+            "CHAT_IMPERSONATE",
+            "TOPIC_EDIT",
+        ],
     )
     .await;
     let config = role(
         &pool,
         &format!("catalogue-config-{stamp}"),
-        &["MESSAGING_CONFIG_EDIT"],
+        &["MESSAGING_CONFIG_EDIT", "CHAT_IMPERSONATE"],
     )
     .await;
-    let call = role(&pool, &format!("catalogue-call-{stamp}"), &["CHAT_CALL"]).await;
+    let call = role(
+        &pool,
+        &format!("catalogue-call-{stamp}"),
+        &["CHAT_CALL", "TOPIC_EDIT"],
+    )
+    .await;
     sqlx::query(
         "INSERT INTO assignments (user_id,role_id,is_default)
          VALUES($1,$2,true),($1,$3,false),($1,$4,false),($1,$5,false),($6,$5,true)",
@@ -86,7 +104,7 @@ async fn postgres_chat_recipient_search_uses_contact_scope_and_current_channel_s
         true,
     )
     .await;
-    let (shared, _) = candidate(
+    let (shared, shared_connection) = candidate(
         &pool,
         service,
         stranger,
@@ -153,6 +171,7 @@ async fn postgres_chat_recipient_search_uses_contact_scope_and_current_channel_s
         .await
         .unwrap();
     let room = seed_room_label(&pool, service, owner, personal, private_connection).await;
+    let other_room = seed_room_label(&pool, service, stranger, shared, shared_connection).await;
 
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
         .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
@@ -167,9 +186,18 @@ async fn postgres_chat_recipient_search_uses_contact_scope_and_current_channel_s
         shutdown: CancellationToken::new(),
     };
     let worker_handle = tokio::spawn(async move {
-        axum::serve(listener, routes().with_state(state))
-            .await
-            .unwrap()
+        axum::serve(
+            listener,
+            routes()
+                .nest("/coexist", crate::app::chat::profile_routes())
+                .nest("/relay", calls::configured(calls_http::settings))
+                .merge(crate::app::chat::history_router::routes())
+                .merge(crate::app::chat::room_router::routes())
+                .merge(crate::app::chat::room_list_router::routes())
+                .with_state(state),
+        )
+        .await
+        .unwrap()
     });
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
@@ -178,8 +206,113 @@ async fn postgres_chat_recipient_search_uses_contact_scope_and_current_channel_s
     let config_role = token(owner, &owner_email, config, &key);
     let call_role = token(owner, &owner_email, call, &key);
     let stranger_call = token(stranger, &stranger_email, call, &key);
+    identities::exercise(
+        &pool,
+        &client,
+        &endpoint,
+        &authorized,
+        &call_role,
+        owner,
+        stranger,
+    )
+    .await;
+    emojis::exercise(
+        &pool,
+        &client,
+        &endpoint,
+        &authorized,
+        &global_role,
+        &call_role,
+        stranger,
+    )
+    .await;
+    topics::exercise(
+        &pool,
+        &client,
+        &endpoint,
+        room,
+        &authorized,
+        &global_role,
+        &stranger_call,
+    )
+    .await;
     let catalogue = format!("{endpoint}/recipients");
     let status_url = format!("{endpoint}/status");
+    let viewers = format!("{endpoint}/viewer-agents");
+    assert_eq!(
+        get(&client, &viewers, &authorized).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        get(&client, &viewers, &config_role).await,
+        (
+            StatusCode::OK,
+            json!([{"agent_id":personal,"code":format!("chat-{stamp}-alpha"),"display_name":"Alpha Catalogue"}])
+        )
+    );
+    let (status, all) = get(&client, &viewers, &global_role).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        all.as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["agent_id"] == shared)
+    );
+    let profile = format!("{endpoint}/agents/{shared}/profile");
+    let avatar = format!("{endpoint}/agents/{shared}/avatar");
+    assert_eq!(
+        get(&client, &profile, &config_role).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        get(&client, &avatar, &authorized).await.0,
+        StatusCode::NOT_FOUND
+    );
+    for agent in [disabled, offline] {
+        assert_eq!(
+            get(
+                &client,
+                &format!("{endpoint}/agents/{agent}/profile"),
+                &authorized
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    let bytes = b"\x89PNGsynthetic";
+    sqlx::query("UPDATE public.agents SET avatar=$2,job_title='Synthetic role',job_description=NULL,personality='Synthetic description' WHERE id=$1")
+        .bind(shared).bind(bytes.as_slice()).execute(&pool).await.unwrap();
+    let external_code = format!("fixture-{stamp}");
+    sqlx::query(
+        "WITH external AS (
+        INSERT INTO public.services(code,label,description,connection_schema,rest_config)
+        VALUES($1,'Synthetic integration','','{}','{\"secret\":\"do-not-return\"}') RETURNING id)
+        INSERT INTO public.connections(service_id,agent_id,active) SELECT id,$2,true FROM external",
+    )
+    .bind(&external_code)
+    .bind(shared)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        get(&client, &profile, &authorized).await,
+        (
+            StatusCode::OK,
+            json!({"job_title":"Synthetic role","job_description":null,"personality":"Synthetic description",
+            "external_services":[{"code":external_code,"label":"Synthetic integration"}]})
+        )
+    );
+    let image = client
+        .get(&avatar)
+        .bearer_auth(&authorized)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(image.status(), StatusCode::OK);
+    assert_eq!(image.headers()["content-type"], "image/png");
+    assert_eq!(image.headers()["cache-control"], "private, max-age=86400");
+    assert_eq!(image.bytes().await.unwrap().as_ref(), bytes);
 
     assert_eq!(
         client.get(&catalogue).send().await.unwrap().status(),
@@ -193,12 +326,32 @@ async fn postgres_chat_recipient_search_uses_contact_scope_and_current_channel_s
         get(&client, &status_url, &config_role).await.0,
         StatusCode::OK
     );
+    assert_eq!(
+        get(&client, &status_url, &call_role).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let prefix = "é".repeat(239);
+    sqlx::query("UPDATE public.agents SET personality=$2 WHERE id=$1")
+        .bind(shared)
+        .bind(format!("<p><strong>{prefix}</strong> trailing text</p>"))
+        .execute(&pool)
+        .await
+        .unwrap();
     let (status, page) = get(&client, &catalogue, &authorized).await;
     assert_eq!(status, StatusCode::OK, "{page:?}");
     assert_eq!(page["total"], 2);
     assert_eq!(ids(&page), vec![personal, shared]);
     assert_eq!(page["agents"][0]["active"], true);
     assert_eq!(page["agents"][0]["display_name"], "Alpha Catalogue");
+    assert_eq!(page["agents"][0]["personality_preview"], "");
+    assert_eq!(page["agents"][1]["job_title"], "Synthetic role");
+    assert_eq!(page["agents"][1]["personality_preview"], format!("{prefix}…"));
+    assert!(page["agents"][1].get("personality").is_none());
+    // Neither endpoint accepts an impersonation scope from the query string.
+    assert_eq!(
+        get(&client, &format!("{catalogue}?agent_id={unrelated}"), &authorized).await,
+        (StatusCode::OK, page.clone())
+    );
     assert_eq!(
         page["agents"][0]["suggested_room_label"],
         "Alpha Catalogue (2)"
@@ -253,6 +406,7 @@ async fn postgres_chat_recipient_search_uses_contact_scope_and_current_channel_s
             .0,
         StatusCode::UNPROCESSABLE_ENTITY
     );
+    documents::exercise(&pool, &client, &endpoint, &authorized, read, room, personal).await;
     sqlx::query("DELETE FROM team_users WHERE team_id = $1 AND user_id = $2")
         .bind(team)
         .bind(owner)
@@ -261,6 +415,15 @@ async fn postgres_chat_recipient_search_uses_contact_scope_and_current_channel_s
         .unwrap();
     let (_, revoked) = get(&client, &catalogue, &authorized).await;
     assert_eq!(ids(&revoked), vec![personal]);
+    assert_eq!(
+        get(&client, &profile, &authorized).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        get(&client, &avatar, &authorized).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(get(&client, &profile, &global_role).await.0, StatusCode::OK);
 
     let previous: Option<Value> =
         sqlx::query_scalar("SELECT global_params FROM services WHERE id=$1")
@@ -287,6 +450,10 @@ async fn postgres_chat_recipient_search_uses_contact_scope_and_current_channel_s
     assert!(ids(&forced.1).is_empty());
 
     let (_, ready) = get(&client, &status_url, &authorized).await;
+    assert_eq!(
+        get(&client, &format!("{status_url}?agent_id={unrelated}"), &authorized).await,
+        (StatusCode::OK, ready.clone())
+    );
     assert_eq!(ready["enabled"], true);
     assert_eq!(ready["chat_enabled"], true);
     assert_eq!(ready["page_sizes"], json!([10, 20, 50, 100, 500]));
@@ -318,6 +485,36 @@ async fn postgres_chat_recipient_search_uses_contact_scope_and_current_channel_s
         get(&client, &commands, &call_role).await.0,
         StatusCode::FORBIDDEN
     );
+    let coexist = format!("{}/coexist/api/chat/rooms", endpoint.trim_end_matches("/api/chat"));
+    let composer = format!("{coexist}/{room}/commands");
+    let status = format!("{coexist}/{room}/calls/status");
+    assert_eq!(get(&client, &status, &authorized).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(get(&client, &status, &stranger_call).await.0, StatusCode::NOT_FOUND);
+    calls_http::exercise(&pool, &client, &status.replace("/coexist/", "/relay/"),
+        &call_role, personal, owner).await;
+    assert_eq!(
+        get(&client, &composer, &call_role).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        get(&client, &format!("{coexist}/{other_room}/commands"), &global_role).await.0,
+        StatusCode::FORBIDDEN
+    );
+    // The Python composer advertises directives before CHAT_SEND is granted.
+    // A concurrent message can update the room while commands waits for its
+    // share lock. The fresh snapshot must still see the owner's directives.
+    let mut update = pool.begin().await.unwrap();
+    sqlx::query("UPDATE messenger_rooms SET label='Updated fixture' WHERE id=$1")
+        .bind(room)
+        .execute(&mut *update)
+        .await
+        .unwrap();
+    assert_eq!(
+        get_during_write(&pool, update, get(&client, &composer, &authorized)).await,
+        (StatusCode::OK, json!({"commands": [
+            "work", "exec", "plan", "standard", "high", "effort", "approve", "deep"
+        ]}))
+    );
     assert_commands(
         &pool,
         &client,
@@ -328,6 +525,24 @@ async fn postgres_chat_recipient_search_uses_contact_scope_and_current_channel_s
         &stamp,
     )
     .await;
+    // assert_commands ends with a non-internal driver and Deep enabled.
+    assert_eq!(
+        get(&client, &composer, &authorized).await,
+        (StatusCode::OK, json!({"commands": [
+            "work", "standard", "high", "effort", "approve", "deep"
+        ]}))
+    );
+    // A retry must also re-evaluate direct room ownership.
+    let mut revoke = pool.begin().await.unwrap();
+    sqlx::query("UPDATE messenger_room_users SET role='member' WHERE room_id=$1 AND role='owner'")
+        .bind(room)
+        .execute(&mut *revoke)
+        .await
+        .unwrap();
+    assert_eq!(
+        get_during_write(&pool, revoke, get(&client, &composer, &authorized)).await.0,
+        StatusCode::FORBIDDEN
+    );
 
     let params = ["MESSENGER_ENABLED_CHANNELS", "MESSENGER_CONTENT_MAX_MB"];
     let previous: Vec<(String, Option<String>)> =
@@ -347,6 +562,7 @@ async fn postgres_chat_recipient_search_uses_contact_scope_and_current_channel_s
     .unwrap();
     let stopped = get(&client, &status_url, &config_role).await;
     let closed = get(&client, &catalogue, &authorized).await;
+    let disabled_profile = get(&client, &profile, &global_role).await;
     for parameter in params {
         if let Some((_, value)) = previous.iter().find(|(name, _)| name == parameter) {
             sqlx::query("UPDATE params SET value=$2 WHERE name=$1")
@@ -368,6 +584,7 @@ async fn postgres_chat_recipient_search_uses_contact_scope_and_current_channel_s
     assert_eq!(stopped.1["chat_enabled"], false);
     assert_eq!(stopped.1["max_attachment_bytes"], 9_000_000);
     assert_eq!(closed.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(disabled_profile.0, StatusCode::SERVICE_UNAVAILABLE);
     worker_handle.abort();
 }
 
@@ -481,14 +698,15 @@ async fn assert_commands(
     .fetch_one(pool)
     .await
     .unwrap();
+    let mut update = pool.begin().await.unwrap();
     sqlx::query("UPDATE agents SET profile_id=$2 WHERE id=$1")
         .bind(agent)
         .bind(profile)
-        .execute(pool)
+        .execute(&mut *update)
         .await
         .unwrap();
     assert_eq!(
-        get(client, endpoint, owner).await,
+        get_during_write(pool, update, get(client, endpoint, owner)).await,
         (StatusCode::OK, json!({"commands": []}))
     );
 
@@ -543,9 +761,11 @@ async fn assert_commands(
         .execute(pool)
         .await
         .unwrap();
+    // With CHAT_SEND and a standard model, Work can run directly when
+    // neither a decision model nor a low-tier dispatcher is configured.
     assert_eq!(
         get(client, endpoint, owner).await,
-        (StatusCode::OK, json!({"commands": ["deep"]}))
+        (StatusCode::OK, json!({"commands": ["work", "deep"]}))
     );
     sqlx::query("UPDATE llm_profiles SET text_low_llm_id=$2 WHERE id=$1")
         .bind(profile)

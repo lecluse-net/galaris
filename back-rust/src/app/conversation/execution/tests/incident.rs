@@ -186,3 +186,102 @@ async fn postgres_deep_journals_one_redacted_agent_failure_without_changing_the_
         assert_eq!(result.metadata["error"], full_error);
     }
 }
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
+async fn postgres_deep_native_sources_recheck_agent_and_requester()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::app::{
+        harness::checkpoint::effects::{EffectCall, EffectPolicy},
+        mcp::native::{self, Context},
+    };
+    let pool = test_pool().await;
+    let room = Room::create(&pool, "http://127.0.0.1:1/v1").await;
+    let (claim, _) = room.deep(&pool, DeepDriver::Internal).await;
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO services(code,label,description,connection_schema) VALUES('galaris','Galaris','','{}'),('file_sharing','File sharing','','{}') ON CONFLICT(code) DO NOTHING").execute(&mut *tx).await?;
+    let ctx = Context::Deep {
+        claim,
+        requester: room.requester,
+    };
+    let call = EffectCall {
+        turn_id: Uuid::new_v4(),
+        operation_id: Uuid::new_v4(),
+        tool_call_id: "deep-source".into(),
+        tool_name: "file_read".into(),
+        arguments: Default::default(),
+        policy: EffectPolicy::Read,
+    };
+    Box::pin(
+        crate::app::conversation::inference::postgres_tests::sources::check(
+            &mut tx,
+            &ctx,
+            &call,
+            room.agent_id,
+            room.requester,
+        ),
+    )
+    .await?;
+    sqlx::query("INSERT INTO services(code,label,description,connection_schema) VALUES('work','Work','','{}') ON CONFLICT(code) DO NOTHING").execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO connections(agent_id,service_id,active) SELECT $1,id,true FROM services WHERE code='work'").bind(room.agent_id).execute(&mut *tx).await?;
+    let task = Uuid::new_v4();
+    sqlx::query("INSERT INTO work(id,label,agent_id,status,ai,cost,messenger_connection_id,message_group_id)
+        VALUES($1,'Deep task',$2,'EXEC',true,0,$3,$4),(gen_random_uuid(),'Other room',$2,'EXEC',true,0,$3,'other')")
+        .bind(task).bind(room.agent_id).bind(room.connection_id).bind(room.id.to_string()).execute(&mut *tx).await?;
+    let tools = native::catalogue(&mut tx, &ctx).await?;
+    assert!(
+        !tools
+            .iter()
+            .any(|d| matches!(d.name.as_str(), "work_run" | "work_pause" | "work_cancel"))
+    );
+    for name in ["work_list", "work_get"] {
+        let mut read = call.clone();
+        read.tool_name = name.into();
+        if name == "work_get" {
+            read.arguments
+                .insert("work_id".into(), json!(format!("galaris://work/{task}")));
+        }
+        let binding = &tools
+            .iter()
+            .find(|d| d.name == name)
+            .expect("Deep Work read")
+            .binding;
+        let native::Outcome::Completed(value) =
+            Box::pin(native::invoke(&mut tx, &ctx, binding, &read)).await?
+        else {
+            panic!("missing Work result")
+        };
+        assert!(value.to_string().contains("Deep task"), "{value}");
+        assert!(!value.to_string().contains("Other room"));
+        Box::pin(native::verify_receipt(
+            &mut tx, &ctx, binding, &read, &value,
+        ))
+        .await?;
+        sqlx::query("UPDATE work SET deleted_at=now() WHERE id=$1")
+            .bind(task)
+            .execute(&mut *tx)
+            .await?;
+        assert!(
+            Box::pin(native::verify_receipt(
+                &mut tx, &ctx, binding, &read, &value
+            ))
+            .await
+            .is_err()
+        );
+        sqlx::query("UPDATE work SET deleted_at=null WHERE id=$1")
+            .bind(task)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("DELETE FROM messenger_room_users WHERE room_id=$1 AND user_id=$2")
+        .bind(room.id)
+        .bind(room.requester_identity)
+        .execute(&mut *tx)
+        .await?;
+    assert!(matches!(
+        native::catalogue(&mut tx, &ctx).await,
+        Err(InferenceError::Forbidden)
+    ));
+    tx.rollback().await?;
+    Ok(())
+}

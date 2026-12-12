@@ -30,7 +30,7 @@ pub(super) fn routes() -> Router<AppState> {
 struct Agent {
     agent_id: i32,
     #[serde(default)]
-    details: bool,
+    details: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -154,7 +154,8 @@ async fn folders(
     query: Result<Query<Agent>, QueryRejection>,
 ) -> Result<Json<Folders>, ApiError> {
     let (mut tx, global, query) = scoped(&state, &actor, &headers, query).await?;
-    let fields = if query.details {
+    let details = crate::core::http::query_flag(query.details.as_deref())?.unwrap_or_default();
+    let fields = if details {
         "d.metadata->'document_path',
          (d.visibility='public' OR v.global_access>0 OR (
             SELECT count(*) FROM (
@@ -180,7 +181,7 @@ async fn folders(
         .fetch_all(&mut *tx)
         .await?;
     tx.commit().await?;
-    if query.details {
+    if details {
         let mut paths = BTreeMap::<String, bool>::new();
         for (raw, shared) in rows {
             let Some(raw) = raw.as_str() else { continue };

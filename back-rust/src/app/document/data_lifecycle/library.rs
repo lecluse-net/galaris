@@ -65,7 +65,16 @@ pub(crate) struct Library {
     updated_from: Option<DateTime<Utc>>,
     updated_until: Option<DateTime<Utc>>,
     sort_by: Sort,
+    #[serde(deserialize_with = "query_bool")]
     sort_desc: bool,
+}
+
+pub(crate) fn query_bool<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
+    match String::deserialize(input)?.to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" | "t" | "y" => Ok(true),
+        "false" | "0" | "no" | "off" | "f" | "n" => Ok(false),
+        _ => Err(serde::de::Error::custom("Invalid Dataset query parameter")),
+    }
 }
 
 impl Default for Library {

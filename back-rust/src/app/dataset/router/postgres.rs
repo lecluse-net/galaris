@@ -9,8 +9,9 @@ use super::*;
 
 mod organization;
 mod sharing;
+mod usages;
 
-async fn user(pool: &PgPool, grants: &[&str]) -> (i32, String) {
+pub(super) async fn user(pool: &PgPool, grants: &[&str]) -> (i32, String) {
     let nonce = Uuid::new_v4().simple().to_string();
     let id = sqlx::query_scalar(
         "INSERT INTO public.users(email,hashed_password,is_active)
@@ -53,7 +54,7 @@ async fn user(pool: &PgPool, grants: &[&str]) -> (i32, String) {
     (id, token)
 }
 
-async fn value(reply: reqwest::Response, status: StatusCode) -> Value {
+pub(super) async fn value(reply: reqwest::Response, status: StatusCode) -> Value {
     let code = reply.status();
     let body = reply.text().await.unwrap();
     assert_eq!(code, status, "{body}");
@@ -81,7 +82,8 @@ async fn postgres_dataset_legacy_http_mutates_the_document_and_seals_only_quiet_
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/api", listener.local_addr().unwrap());
     let app = crate::app::document::routes()
-        .merge(routes())
+        .merge(coexist_routes())
+        .nest("/standalone", routes())
         .with_state(AppState {
             pool: pool.clone(),
             secure_cookies: false,
@@ -124,6 +126,25 @@ async fn postgres_dataset_legacy_http_mutates_the_document_and_seals_only_quiet_
     assert_eq!(created["revision"], 1);
     assert_eq!(created["lock_version"], 1);
     assert_eq!(created["can_manage"], true);
+    let fingerprint: String = sqlx::query_scalar(
+        "SELECT creation_fingerprint FROM public.documents WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        fingerprint,
+        hex::encode(Sha256::digest(format!(
+            r#"{{"content":{},"metadata":{{}},"owner_agent":null,"owner_user":{owner},"title":"{title}"}}"#,
+            json!(source)
+        )))
+    );
+    assert_eq!(
+        post("/datasets", json!({"title":"Unmanaged","owner_agent_id":2147483647}))
+            .send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
     let legacy_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM public.datasets WHERE id=$1")
         .bind(id)
         .fetch_one(&pool)
@@ -358,6 +379,53 @@ async fn postgres_dataset_legacy_http_mutates_the_document_and_seals_only_quiet_
     );
     assert_eq!(sealed["items"][0]["author_user_id"], owner);
     assert_eq!(sealed["items"][1]["revision"], 1);
+    // Historical Python rows can predate the text-document version flag.
+    sqlx::query(
+        "UPDATE public.document_revisions
+         SET document_content_version=NULL, created_at='2025-01-02T03:04:05.123400+00:00'
+         WHERE document_id=$1 AND revision IN (1,3)",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let shared = |suffix: &str| {
+        client
+            .get(format!("{history_url}{suffix}"))
+            .bearer_auth(&reader_token)
+    };
+    let page = value(
+        shared("?page_size=500").send().await.unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(page["total"], 2);
+    assert_eq!(
+        page["items"][0]["created_at"],
+        "2025-01-02T03:04:05.123400+00:00"
+    );
+    assert_eq!(page["items"][1]["size"], source.len());
+    assert!(page["items"][0].get("content").is_none());
+    assert_eq!(
+        value(shared("/3").send().await.unwrap(), StatusCode::OK).await,
+        json!({"revision":3,"content":latest})
+    );
+    for suffix in ["?page_size=501", "?page=bad", "/bad"] {
+        assert_eq!(
+            shared(suffix).send().await.unwrap().status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    assert_eq!(
+        client
+            .get(&history_url)
+            .bearer_auth(&unprivileged_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
     let historical = value(
         client
             .get(format!("{history_url}/1"))
@@ -369,6 +437,14 @@ async fn postgres_dataset_legacy_http_mutates_the_document_and_seals_only_quiet_
     )
     .await;
     assert_eq!(historical["content"], source);
+    assert_eq!(
+        post(
+            &format!("/datasets/{id}/revisions/1/restore"),
+            json!({"expected_revision":2}),
+        )
+        .send().await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
     let rollback = value(
         post(
             &format!("/datasets/{id}/revisions/1/restore"),
@@ -384,6 +460,16 @@ async fn postgres_dataset_legacy_http_mutates_the_document_and_seals_only_quiet_
     assert_eq!(rollback["revision"], 4);
     assert_eq!(rollback["title"], "Edited dataset");
     assert_eq!(rollback["keywords"], json!(["field"]));
+    assert_eq!(
+        sqlx::query_scalar::<_, i32>(
+            "SELECT writes FROM public.dataset_write_budgets WHERE dataset_id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        3
+    );
     let version = rollback["lock_version"].as_i64().unwrap();
     let metadata = |body: Value| {
         client
@@ -437,6 +523,10 @@ async fn postgres_dataset_legacy_http_mutates_the_document_and_seals_only_quiet_
     .await;
     assert_eq!(revoked, json!({"total": 0, "items": []}));
     assert_eq!(
+        shared("").send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
         client
             .get(format!("{history_url}/1"))
             .bearer_auth(&reader_token)
@@ -447,9 +537,62 @@ async fn postgres_dataset_legacy_http_mutates_the_document_and_seals_only_quiet_
         StatusCode::NOT_FOUND
     );
     let version = unfrozen["lock_version"].as_i64().unwrap();
+    let published = value(
+        metadata(json!({"global_access":1, "expected_lock_version":version}))
+            .send().await.unwrap(),
+        StatusCode::OK,
+    ).await;
+    assert_eq!(published["global_access"], 1);
+    assert_eq!(published["lock_version"], version + 1);
+    assert_eq!(shared("").send().await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        metadata(json!({"group_access":2, "expected_lock_version":version+1}))
+            .send().await.unwrap().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let restricted = value(
+        metadata(json!({
+            "global_access":0,"group_access":0,"summary_content":null,
+            "expected_lock_version":version+1
+        })).send().await.unwrap(),
+        StatusCode::OK,
+    ).await;
+    assert!(restricted["summary_content"].is_null());
+    assert_eq!(shared("").send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    let version = restricted["lock_version"].as_i64().unwrap();
+    // An admin relying solely on public write access may revoke that access.
+    // The PATCH returns the locked document, subsequent reads must be denied.
+    let (_, admin_token) = user(&pool, &["DATASET_ADMIN"]).await;
+    let public = value(
+        metadata(json!({"global_access":2,"expected_lock_version":version}))
+            .send().await.unwrap(),
+        StatusCode::OK,
+    ).await;
+    assert_eq!(shared("").send().await.unwrap().status(), StatusCode::OK);
+    let denied = value(
+        client.patch(&base)
+            .bearer_auth(&admin_token)
+            .header("content-type", "application/json")
+            .body(json!({
+                "global_access":0,"expected_lock_version":public["lock_version"]
+            }).to_string())
+            .send().await.unwrap(),
+        StatusCode::OK,
+    ).await;
+    assert_eq!(denied["global_access"], 0);
+    assert_eq!(denied["can_write"], false);
+    assert_eq!(denied["can_manage"], false);
+    assert_eq!(denied["can_delete"], false);
+    assert_eq!(shared("").send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        client.get(&base).bearer_auth(&admin_token).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    let version = denied["lock_version"].as_i64().unwrap();
+    let standalone = base.replacen("/api/", "/standalone/api/", 1);
     assert_eq!(
         client
-            .delete(format!("{base}?expected_lock_version={version}"))
+            .delete(format!("{standalone}?expected_lock_version={version}"))
             .bearer_auth(&owner_token)
             .send()
             .await
@@ -467,6 +610,7 @@ async fn postgres_dataset_legacy_http_mutates_the_document_and_seals_only_quiet_
             .status(),
         StatusCode::NOT_FOUND
     );
+    assert_eq!(history().send().await.unwrap().status(), StatusCode::NOT_FOUND);
     let rows_retained = sqlx::query_scalar::<_, i64>(
         "SELECT count(*) FROM public.document_revisions WHERE document_id=$1",
     )
@@ -478,5 +622,36 @@ async fn postgres_dataset_legacy_http_mutates_the_document_and_seals_only_quiet_
         rows_retained, 2,
         "soft deletion must not erase the sealed history"
     );
+    // A summary produced by Python stays current across formatting-only
+    // edits and is queued again once the underlying JSON values change.
+    let baseline = json!({"value":"é".repeat(1500)}).to_string();
+    sqlx::query(
+        "UPDATE public.documents SET content=$2,summary_source_text=$2,
+         summary_content='Synthetic generated summary',summary_generated=true
+         WHERE id=$1",
+    )
+    .bind(private_id)
+    .bind(&baseline)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (revision, content, pending) in [
+        (1, format!(" {baseline}\n"), false),
+        (2, baseline.replace('é', "a"), true),
+        (3, baseline, false),
+    ] {
+        let updated = value(
+            client
+                .put(format!("{url}/datasets/{private_id}/content"))
+                .bearer_auth(&owner_token)
+                .header("content-type", "application/json")
+                .body(json!({"content":content,"expected_revision":revision}).to_string())
+                .send()
+                .await
+                .unwrap(),
+            StatusCode::OK,
+        ).await;
+        assert_eq!(updated["summary_pending"], pending);
+    }
     listener_task.abort();
 }

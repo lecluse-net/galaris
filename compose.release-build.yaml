@@ -21,6 +21,7 @@ services:
         galaris_exec_source: ${RELEASE_BUILD_SOURCE}/galaris-exec
         code_executor: ${RELEASE_BUILD_SOURCE}/code-executor
         skills_source: ${RELEASE_BUILD_SOURCE}/back/app/skill/system_skills
+        service_catalog_source: ${RELEASE_BUILD_SOURCE}/back/app/services/service_catalog
         product_docs: ${RELEASE_BUILD_SOURCE}/docs
         project_docs: ${RELEASE_BUILD_SOURCE}/project
       args:

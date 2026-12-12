@@ -131,7 +131,7 @@ async fn postgres_agent_claude_deep_approval_parks_and_resolves_exactly_once() {
     };
     let mut db = pool.begin().await.unwrap();
     let physical = store
-        .start_detached_call_in(&mut db, &original.authority, &json!({}), &admission)
+        .start_detached_call_in(&mut db, &original.authority, &json!({}), &admission, None)
         .await
         .unwrap();
     db.commit().await.unwrap();
@@ -483,7 +483,13 @@ async fn postgres_agent_claude_deep_approval_parks_and_resolves_exactly_once() {
     // back the extra fixture so the same test can then qualify reservation.
     let mut exhausted = db.begin().await.unwrap();
     store
-        .start_detached_call_in(&mut exhausted, &original.authority, &json!({}), &admission)
+        .start_detached_call_in(
+            &mut exhausted,
+            &original.authority,
+            &json!({}),
+            &admission,
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -564,7 +570,13 @@ async fn postgres_agent_claude_deep_approval_parks_and_resolves_exactly_once() {
 
     let mut billed = db.begin().await.unwrap();
     store
-        .start_detached_call_in(&mut billed, &original.authority, &json!({}), &admission)
+        .start_detached_call_in(
+            &mut billed,
+            &original.authority,
+            &json!({}),
+            &admission,
+            None,
+        )
         .await
         .unwrap();
     expire_lease(&mut billed, deep.submission_id).await;
@@ -593,6 +605,29 @@ async fn postgres_agent_claude_deep_approval_parks_and_resolves_exactly_once() {
     assert!(!has_live_lease(&mut overdue, &next).await);
     overdue.rollback().await.unwrap();
 
+    // The receipt and the decision still look genuine in isolation, but a
+    // journal attached to another request cannot resume the SDK operation.
+    let mut conflicting = db.begin().await.unwrap();
+    let saved: String =
+        sqlx::query_scalar("SELECT encrypted_checkpoint FROM deep_submissions WHERE id=$1")
+            .bind(deep.submission_id)
+            .fetch_one(&mut *conflicting)
+            .await
+            .unwrap();
+    let mut payload: Value = serde_json::from_str(&encryption.decrypt(&saved).unwrap()).unwrap();
+    payload["data"]["rust_effect_journal"]["effects"][0]["approval_request_id"] =
+        json!(Uuid::new_v4());
+    sqlx::query("UPDATE deep_submissions SET encrypted_checkpoint=$2 WHERE id=$1")
+        .bind(deep.submission_id)
+        .bind(encryption.encrypt(&payload.to_string()))
+        .execute(&mut *conflicting)
+        .await
+        .unwrap();
+    assert!(matches!(
+        open_resume(&mut conflicting, &encryption, &next).await,
+        Err(InferenceError::Forbidden)
+    ));
+    conflicting.rollback().await.unwrap();
     let continuation = open_resume(&mut db, &encryption, &next).await.unwrap();
     assert_eq!(continuation.id, sdk_id);
     assert_eq!(continuation.historical_tool_ids, [call.provider_id.clone()]);

@@ -1,0 +1,36 @@
+WHERE (m.valid_from IS NULL OR m.valid_from <= statement_timestamp())
+  AND (m.valid_until IS NULL OR m.valid_until > statement_timestamp())
+  AND CASE WHEN m.node_kind IN ('document', 'attachment', 'folder') THEN EXISTS (
+          SELECT FROM refs WHERE refs.id=m.id AND refs.node_kind=m.node_kind
+      ) ELSE m.owner_agent_id=$1 OR (m.source_managed AND m.owner_agent_id IS NULL AND m.owner_user_id IS NULL)
+      END
+  AND m.managed_source_kind IS DISTINCT FROM 'agent'
+  AND (m.node_kind <> 'document' OR EXISTS (
+      SELECT FROM public.documents d WHERE d.id = m.id AND d.deleted_at IS NULL
+        AND d.document_format NOT IN ('data','dataset','process')
+  ))
+  AND (m.managed_source_kind IS DISTINCT FROM 'topic' OR EXISTS (
+      SELECT FROM public.memory_links link
+      JOIN public.memory_items related ON related.id = link.target_item_id AND related.deleted_at IS NULL
+      WHERE link.source_item_id = m.id AND link.relation_type = 'topic_contains'
+        AND NOT link.suggested AND link.deleted_at IS NULL
+        AND (related.owner_agent_id = $1 OR EXISTS (
+            SELECT FROM refs acl
+            WHERE acl.node_kind = 'document' AND acl.id = related.id
+        ))
+  ))
+  AND ($3::uuid IS NULL OR EXISTS (
+      SELECT FROM public.memory_links link
+      WHERE link.source_item_id = $3 AND link.target_item_id = m.id
+        AND link.relation_type = 'topic_contains' AND NOT link.suggested AND link.deleted_at IS NULL
+  ))
+  AND ($4::uuid IS NULL OR EXISTS (
+      SELECT FROM public.memory_contact_items d
+      WHERE d.item_id = m.id AND d.owner_agent_id = $1 AND d.contact_item_id = $4
+  ) OR EXISTS (
+      SELECT FROM public.memory_topic_contact_items link
+      JOIN public.memory_topic_contact_scopes scope ON scope.id = link.scope_id
+      WHERE link.item_id = m.id AND scope.owner_agent_id = $1 AND scope.contact_item_id = $4
+  ))
+  AND ($5::text = '' OR m.search_vector @@ websearch_to_tsquery('simple', $5)
+       OR m.title ILIKE '%' || $5 || '%' OR m.search_text ILIKE '%' || $5 || '%')

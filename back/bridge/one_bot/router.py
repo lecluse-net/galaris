@@ -20,6 +20,7 @@ from core.util import as_dict
 
 from app.messenger.inbound import dispatch_incoming
 
+from . import coexist
 from .client import OneBotMessage, hub
 from .messenger import onebot_to_message
 
@@ -180,6 +181,7 @@ async def onebot_endpoint(websocket: WebSocket, platform: str, user_id: str) -> 
         await websocket.close(code=1008)
         return
     await hub.register(platform, user_id, websocket, connection_id=connection_id, token=token)
+    coexist.start()
     events: asyncio.Queue[OneBotMessage] = asyncio.Queue(maxsize=64)
     drain_events = False
 
@@ -247,3 +249,4 @@ async def onebot_endpoint(websocket: WebSocket, platform: str, user_id: str) -> 
         finally:
             worker.cancel()
             await asyncio.gather(worker, return_exceptions=True)
+            await coexist.stop_if_idle()

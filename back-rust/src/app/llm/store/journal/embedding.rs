@@ -4,10 +4,10 @@ use uuid::Uuid;
 
 use super::{
     CallAccounting, CallAdmission, DetachedCall, InferenceAuthority, InferenceStore, StoreError,
-    finish_call_in, insert_physical_call, validate_authority, verify_detached_permit,
+    finish_call_in, insert_physical_call, validate_authority,
 };
 use crate::app::{
-    agent::contracts::AIResult,
+    harness::contracts::AIResult,
     llm::{
         embedding::EmbeddingReceipt,
         model_admission::embedding::{AdmittedEmbedding, PRIORITY},
@@ -28,7 +28,17 @@ impl InferenceStore {
         trace: &Value,
     ) -> Result<DetachedCall, StoreError> {
         validate_authority(authority)?;
-        if authority.requester_user_id != Some(model.requester()) || !authority.authenticated_direct
+        let agent_id = if authority.source_kind.as_deref() == Some("file_search") {
+            authority
+                .source_id
+                .as_deref()
+                .and_then(|id| id.parse::<i32>().ok())
+                .filter(|id| *id > 0)
+        } else {
+            None
+        };
+        if authority.requester_user_id != Some(model.requester())
+            || (!authority.authenticated_direct && agent_id.is_none())
         {
             return Err(StoreError::Conflict("Invalid embedding request authority"));
         }
@@ -45,13 +55,13 @@ impl InferenceStore {
             conversation_round_id: None,
             deep_session_id: None,
             deep_submission_id: None,
-            agent_id: None,
+            agent_id,
             purpose: PURPOSE,
             codex: None,
         };
         let id = insert_physical_call(
             transaction,
-            None,
+            super::CallOwner::Standalone,
             authority,
             trace,
             &admission,
@@ -75,8 +85,9 @@ impl InferenceStore {
         receipt: Option<&EmbeddingReceipt>,
         cancelled: bool,
     ) -> Result<(), StoreError> {
-        let mut transaction = self.pool.begin().await?;
-        verify_detached_permit(&mut transaction, call.id()).await?;
+        let mut transaction = self
+            .detached_settlement(call, Some(PURPOSE), result, &accounting)
+            .await?;
         let claimed = sqlx::query(
             "UPDATE llm_calls SET effective_model=COALESCE($2,effective_model),
                  upstream_request_id=$3 WHERE id=$1 AND purpose=$4",

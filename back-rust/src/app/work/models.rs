@@ -103,6 +103,7 @@ const TASKS: Model = Model {
         C::required("auto_approve", "boolean").default("'false'"),
         C::optional("agent_id", "integer"),
         C::optional("goal_id", "uuid"),
+        C::optional("project_task_id", "integer").references("project_tasks(id)"),
         C::optional("topic_id", "uuid"),
         C::optional("contact_memory_item_id", "uuid"),
         C::optional("requester_agent_id", "integer"),
@@ -172,6 +173,11 @@ const TASKS: Model = Model {
         I::unique("ix_work_messenger_message_id", &["messenger_message_id"]),
         I::new("ix_work_next_attempt_at", &["next_attempt_at"]),
         I::new("ix_work_parent_id", &["parent_id"]),
+        I::sql(
+            "ix_work_project_task",
+            false,
+            "(project_task_id) WHERE project_task_id IS NOT NULL",
+        ),
         I::sql(
             "ix_work_items_recent",
             false,

@@ -499,7 +499,7 @@ pub(crate) fn validate(value: &Value) -> Result<()> {
     if let Some(fields) = service.object_default("connection_schema")? {
         connection_schema(fields)?;
     }
-    if let Some(value) = service.optional("task_config") {
+    if let Some(value) = service.optional("work_config") {
         Fields::new(value)?.strings(&[], &[], &["label", "objective"])?;
     }
     Ok(())

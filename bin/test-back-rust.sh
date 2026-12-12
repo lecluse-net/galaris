@@ -6,8 +6,8 @@ set -Eeuo pipefail
 
 cd "$(dirname "$0")/.."
 scope="${1:-}"
-if (($# > 1)) || [[ "$scope" != "" && "$scope" != "--agentic" && "$scope" != "--work" && "$scope" != "--calendar" && "$scope" != "--dbadmin" && "$scope" != "--auth" && "$scope" != "--checkout" && "$scope" != "--document" && "$scope" != "--console-admin" && "$scope" != "--upgrade" ]]; then
-    printf 'Usage: %s [--agentic|--work|--calendar|--dbadmin|--auth|--checkout|--document|--console-admin|--upgrade]\n' "$0" >&2
+if (($# > 1)) || [[ "$scope" != "" && "$scope" != "--agentic" && "$scope" != "--work" && "$scope" != "--project" && "$scope" != "--memory" && "$scope" != "--calendar" && "$scope" != "--dbadmin" && "$scope" != "--auth" && "$scope" != "--checkout" && "$scope" != "--document" && "$scope" != "--console-admin" && "$scope" != "--upgrade" ]]; then
+    printf 'Usage: %s [--agentic|--work|--project|--memory|--calendar|--dbadmin|--auth|--checkout|--document|--console-admin|--upgrade]\n' "$0" >&2
     exit 2
 fi
 if [[ "$scope" == "--upgrade" ]]; then
@@ -132,9 +132,45 @@ agent_database_tests() {
                     return 1
                 fi
             }
+            if [ "$1" = "--project" ]; then
+                cargo test --release --locked --offline app::project::
+                required_test app::project::tests::postgres_project_tasks
+                exit 0
+            fi
             if [ "$1" = "--work" ]; then
                 cargo test --release --locked --offline app::work::
                 exec cargo test --release --locked --offline app::work:: -- --ignored --test-threads=1
+            fi
+            if [ "$1" = "--memory" ]; then
+                export TZ=Europe/Paris
+                cargo test --release --locked --offline --bin galaris-backend -- \
+                    app::memory::browse:: app::memory::router:: app::memory::indexing:: --test-threads=1
+                required_test app::memory::browse::semantic::tests::postgres_complete_current_semantic_candidates
+                required_test app::memory::router::tests::hybrid::postgres_memory_browse_hybrid_rechecks_authorization_after_embedding
+                exec cargo test --release --locked --offline --bin galaris-backend \
+                    app::memory::router:: -- --ignored --test-threads=1 \
+                    --skip app::memory::router::tests::hybrid::postgres_memory_browse_hybrid_rechecks_authorization_after_embedding
+            fi
+            if [ "$1" = "--auth" ]; then
+                required_test core::user::session_reads::postgres_auth_session_reads_recheck_credentials
+                required_test core::authorize::access_observer_tests::postgres_role_access_hook_observes_committed_changes_without_reversing_them
+                required_test core::team::tests::postgres_team_management_preserves_membership_authorization_projection_and_audits
+                required_test app::agent::preparation::tests::postgres_agent_preparation_http_limits_catalogues_and_manager_scope
+                required_test app::agent::management_read::tests::postgres_agent_management_http_separates_owner_dialogue_and_live_role_scope
+                required_test app::agent::team_membership::tests::postgres_agent_team_membership_http_preserves_roles_projection_and_audit
+                required_test app::agent::avatar::tests::postgres_agent_avatar_http_checks_live_scope_and_preserves_revisions
+                required_test app::agent::avatar::tests::generation_tests::postgres_public_portrait_generation_admits_journals_and_guards_publication
+                required_test app::agent::creation::tests::postgres_agent_creation_http_is_scoped_and_atomic
+                required_test app::agent::edit::tests::postgres_agent_edit_http_keeps_omissions_and_rolls_back_manager_and_memberships
+                required_test app::agent::archive::tests::postgres_agent_archive_http_releases_code_and_revokes_derived_access_atomically
+                required_test app::llm::model_admission::tests::postgres_codex_rechecks_confirmation_owner_and_credential_before_permit
+                required_test app::llm::model_admission::tests::postgres_capped_requester_and_provider_limits_are_enforced_before_physical_admission
+                required_test app::llm::call_router::tests::postgres_running_calls_http_keeps_live_scope_filters_and_private_traces
+                required_test core::params::routes::tests::postgres_params_http_preserves_legacy_secrets_and_enforces_domain_grants
+                required_test app::lab::routes::tests::postgres_lab_judge_repeatability_checks_live_rights_and_reads_only_historical_evidence
+                required_test app::lab::routes::tests::postgres_lab_work_follows_agent_ownership_without_copying_work
+                required_test app::lab::routes::tests::postgres_lab_datasets_isolate_mechanisms_and_retain_run_evidence
+                exit 0
             fi
             if [ "$1" = "--calendar" ]; then
                 cargo test --release --locked --offline app::calendar::
@@ -250,11 +286,12 @@ if [[ "$scope" == "--auth" ]]; then
     source back-rust/tests/auth.sh
     "${compose[@]}" exec -T python-reference python - < back-rust/tests/realtime.py
     source back-rust/tests/auth_cutover.sh
+    agent_database_tests
     exit 0
 fi
 
 "${compose[@]}" build unit backend
-if [[ "$scope" == "--agentic" || "$scope" == "--work" || "$scope" == "--calendar" ]]; then
+if [[ "$scope" == "--agentic" || "$scope" == "--work" || "$scope" == "--project" || "$scope" == "--memory" || "$scope" == "--calendar" ]]; then
     "${compose[@]}" up --detach --wait --wait-timeout 60 postgres
     "${compose[@]}" run --rm --no-deps backend dbadmin synchronize --mode test
     agent_database_tests
@@ -3924,6 +3961,7 @@ test "$(database -c "SELECT value FROM params WHERE name = 'PLATFORM_SMTP_USERNA
 source back-rust/tests/dbadmin/serial-sequence-aliases.sh
 source back-rust/tests/dbadmin/final-convergence.sh
 source back-rust/tests/dbadmin/privilege-lists.sh
+source back-rust/tests/dbadmin/project.sh
 source back-rust/tests/dbadmin/module-actions.sh
 source back-rust/tests/dbadmin/document-capabilities.sh
 source back-rust/tests/dbadmin/mail-module-actions.sh

@@ -20,7 +20,7 @@ const SHARE_CONFIGS: Model = Model {
     ],
     constraints: &[
         "CONSTRAINT ck_share_configs_access CHECK (global_access IN (0,1,2) AND group_access IN (0,1,2))",
-        "CONSTRAINT ck_share_configs_kind CHECK (resource_kind IN ('document','dataset','process'))",
+        "CONSTRAINT ck_share_configs_kind CHECK (resource_kind IN ('document','dataset','process','project_task'))",
         "CONSTRAINT ck_share_configs_revision CHECK (revision > 0)",
         "PRIMARY KEY (id)",
         "UNIQUE (id, resource_kind)",

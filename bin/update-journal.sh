@@ -2,6 +2,32 @@
 # Persist startup evidence on the host, independently of the backend and database.
 
 update_dbadmin_pending=artifacts/.dbadmin-pending
+update_storage_file=artifacts/updates/compose.storage.json
+
+# Resolve the actual application identity from the selected backend image
+# (different for source builds, development and immutable releases). Never
+# write the full Compose configuration, which includes database credentials.
+update_storage_overlay() (
+    set -o pipefail
+    local identity draft
+    identity=$(docker compose "$@" run --rm --no-deps -T --pull never --entrypoint sh backend \
+        -ec 'printf "%s:%s" "$(id -u app)" "$(id -g app)"') || return
+    if [[ ! "$identity" =~ ^[1-9][0-9]*:[1-9][0-9]*$ ]]; then
+        echo 'Unable to determine the non-root backend application identity.' >&2
+        return 2
+    fi
+    draft=$(mktemp "$update_storage_file.XXXXXX") || return
+    trap 'rm -f -- "$draft"' EXIT
+    docker compose "$@" config --format json |
+        docker compose "$@" run --rm --no-deps -T --pull never \
+            --entrypoint /usr/local/bin/galaris-backend rust-backend storage-compose "$identity" >"$draft" || return
+    if [[ ! -s "$draft" ]]; then
+        echo 'Missing generated Rust storage configuration.' >&2
+        return 2
+    fi
+    docker compose "$@" -f "$draft" config --quiet || return
+    mv -fT -- "$draft" "$update_storage_file"
+)
 
 update_maintenance_lock() {
     if [[ -L artifacts || -L artifacts/.maintenance.lock ]]; then

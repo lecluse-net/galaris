@@ -230,7 +230,7 @@ fn ffmpeg() -> Command {
     command
 }
 
-fn codec_command(executable: &str) -> Command {
+pub(crate) fn codec_command(executable: &str) -> Command {
     let mut command = Command::new(executable);
     command.kill_on_drop(true).env_clear().stderr(Stdio::null());
     #[cfg(target_os = "linux")]

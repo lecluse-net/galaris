@@ -1,0 +1,230 @@
+//! Serialize MCP mutations on the same catalogue as browser edits and runtime reads.
+pub(crate) mod files;
+use super::{authorization as policy, personal, service, storage::Library};
+use crate::{
+    app::{
+        harness::contracts::InferenceError, services::native_capabilities::SkillChange as Change,
+    },
+    core::authorize::lock_any,
+};
+use serde_json::{Value, json};
+use sqlx::{Postgres, Transaction};
+use std::sync::LazyLock;
+type Tx<'a> = Transaction<'a, Postgres>;
+const DENIED: InferenceError = InferenceError::Forbidden;
+const INVALID: InferenceError = InferenceError::InvalidRequest("Invalid Skill selection");
+fn db(_: sqlx::Error) -> InferenceError {
+    InferenceError::Storage
+}
+fn id(value: &Value) -> Result<i32, InferenceError> {
+    value
+        .as_i64()
+        .and_then(|v| i32::try_from(v).ok())
+        .filter(|v| *v > 0)
+        .ok_or(INVALID)
+}
+pub(crate) fn schema(op: Change) -> Value {
+    static INPUTS: LazyLock<Value> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("change_inputs.json")).expect("Skills schemas")
+    });
+    INPUTS[op.tool().name].clone()
+}
+pub(crate) fn preview(op: Change, args: &Value) -> String {
+    let mut fields = vec![op.tool().name.to_owned()];
+    for key in [
+        "source",
+        "destination",
+        "overwrite",
+        "uri",
+        "agent_id",
+        "skill_id",
+        "category_id",
+        "administration",
+        "enabled",
+        "state",
+        "expected_revision",
+        "label",
+        "new_code",
+        "operation_id",
+    ] {
+        if !args[key].is_null() {
+            fields.push(format!("{}={}", key, args[key]))
+        }
+    }
+    fields.join(" · ")
+}
+pub(crate) async fn snapshot(
+    tx: &mut Tx<'_>,
+    caller: i32,
+    manager: i32,
+    level: &str,
+    op: Change,
+    args: &Value,
+) -> Result<Value, InferenceError> {
+    use crate::app::agent::directory::management::lock_shared_team;
+    if !service::try_lock_agent_assignment_catalogue(tx)
+        .await
+        .map_err(db)?
+    {
+        return Err(DENIED);
+    }
+    if op == Change::Rename
+        && args["label"]
+            .as_str()
+            .is_none_or(|s| s.trim().is_empty() || s.chars().count() > 255 || s.contains('\0'))
+    {
+        return Err(INVALID);
+    }
+    let change = op
+        .auxiliary()
+        .then(|| files::Auxiliary::parse(op, args))
+        .transpose()?;
+    let entry = if op == Change::Category {
+        sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'label',label,'members',
+          (SELECT coalesce(jsonb_agg(jsonb_build_array(id,revision) ORDER BY id),'[]') FROM public.skills WHERE category_id=c.id AND deleted_at IS NULL AND owner_agent_id IS NULL))
+          FROM public.skill_categories c WHERE id=$1 AND deleted_at IS NULL FOR SHARE")
+           .bind(id(&args["category_id"])?).fetch_optional(&mut **tx).await.map_err(db)?.ok_or(DENIED)?
+    } else {
+        let key = if let Some(aux) = change.as_ref() {
+            aux.lock(tx).await?
+        } else {
+            id(&args["skill_id"])?
+        };
+        sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'code',code,'label',label,'revision',revision,'owner',owner_agent_id,
+        'system',system,'enabled',enabled,'global',global_enabled,'category',category_id,'deleted',deleted_at IS NOT NULL) FROM public.skills WHERE id=$1 AND ($2 OR deleted_at IS NULL) FOR UPDATE SKIP LOCKED")
+           .bind(key).bind(op==Change::Delete).fetch_optional(&mut **tx).await.map_err(db)?.ok_or(DENIED)?
+    };
+    let global = lock_any(tx, manager, None, &["AGENT_MANAGE_ALL"])
+        .await
+        .map_err(db)?;
+    let administration = args["administration"] == true
+        || op == Change::Release
+        || (op.auxiliary() && matches!(level, "team" | "all"));
+    if op == Change::Release && (level != "all" || !global) {
+        return Err(DENIED);
+    }
+    let target = if op.assignment() {
+        if !entry["owner"].is_null() || !matches!(level, "team" | "all") {
+            return Err(DENIED);
+        }
+        Some(id(&args["agent_id"])?)
+    } else {
+        if (op == Change::Rename || op.files()) && entry["system"] == true
+            || administration && !matches!(level, "team" | "all")
+        {
+            return Err(DENIED);
+        }
+        if entry["owner"].is_null() {
+            if level != "all" || !global || op == Change::Enable && !administration {
+                return Err(DENIED);
+            }
+            None
+        } else {
+            let owner = id(&entry["owner"])?;
+            if owner != caller && (!administration || !matches!(level, "team" | "all")) {
+                return Err(DENIED);
+            }
+            Some(owner)
+        }
+    };
+    let mut agent = Value::Null;
+    let mut assignment = None;
+    if let Some(target) = target {
+        if target != caller && level == "team" {
+            lock_shared_team(tx, caller, target).await?;
+        }
+        agent=sqlx::query_scalar("SELECT jsonb_build_array(id,user_id,authorization_version,agent_driver) FROM public.agents
+            WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3) AND agent_driver=ANY($4) FOR SHARE")
+            .bind(target).bind(manager).bind(global).bind(service::REGISTERED_DRIVERS).fetch_optional(&mut **tx).await.map_err(db)?.ok_or(DENIED)?;
+        assignment=sqlx::query_scalar::<_,Option<bool>>(if op==Change::Category{
+            "SELECT active FROM public.agent_skill_categories WHERE agent_id=$1 AND category_id=$2 FOR SHARE"
+        }else{"SELECT active FROM public.agent_skills WHERE agent_id=$1 AND skill_id=$2 FOR SHARE"})
+            .bind(target).bind(id(&entry["id"])?).fetch_optional(&mut **tx).await.map_err(db)?.flatten();
+    }
+    let mut eligible = op.assignment() || entry["revision"] == args["expected_revision"];
+    let package = if op.files() && entry["deleted"] != true {
+        let (digest, exists) = files::digest(&entry, change).await?;
+        if op.auxiliary() {
+            eligible = exists;
+        }
+        Some(digest)
+    } else {
+        None
+    };
+    Ok(
+        json!({"entry":entry,"digest":package,"agent":agent,"assignment":assignment,"manager":manager,"global":global,
+        "eligible":entry["deleted"]!=true&&eligible}),
+    )
+}
+pub(crate) async fn apply(
+    tx: &mut Tx<'_>,
+    op: Change,
+    args: &Value,
+    state: &Value,
+) -> Result<Value, InferenceError> {
+    if op.files() || state["eligible"] != true {
+        return Err(DENIED);
+    }
+    let entry = &state["entry"];
+    let key = id(&entry["id"])?;
+    let user = id(&state["manager"])?;
+    let global = state["global"] == true;
+    if op.assignment() {
+        let agent = id(&args["agent_id"])?;
+        let value: policy::State =
+            serde_json::from_value(args["state"].clone()).map_err(|_| INVALID)?;
+        let target = if op == Change::Category {
+            policy::Assignment::Category(key)
+        } else {
+            policy::Assignment::Skill(key)
+        };
+        policy::assign(tx, target, agent, value).await.map_err(db)?;
+        if op == Change::Category {
+            return Ok(json!({"state":value,"affected_agent_ids":[]}));
+        }
+        let selected = policy::matrix(
+            tx,
+            &policy::Filters {
+                skill_id: Some(key),
+                agent_id: Some(agent),
+                category_id: None,
+            },
+            user,
+            global,
+        )
+        .await
+        .map_err(db)?
+        .pop()
+        .ok_or(DENIED)?;
+        return tokio::task::spawn_blocking(move || {
+            let inspection = Library::default().inspect(&selected.code, None);
+            json!(selected.describe(&inspection))
+        })
+        .await
+        .map_err(|_| InferenceError::Storage);
+    }
+    let label = args["label"].as_str().map(str::trim);
+    let enabled = args["enabled"].as_bool();
+    if !entry["owner"].is_null() {
+        let row = personal::detail(tx, &personal::Scope { user, global }, key, false)
+            .await
+            .map_err(db)?
+            .ok_or(DENIED)?;
+        let revision = personal::update(tx, &row, label, enabled, false, user)
+            .await
+            .map_err(db)?;
+        return Ok(json!(row.reference(revision)));
+    }
+    if let Some(enabled) = enabled {
+        service::enable_shared(tx, key, enabled, user)
+            .await
+            .map_err(db)?;
+    } else {
+        sqlx::query("UPDATE public.skills SET revision=revision+1,label=$2,updated_at=now(),updated_by=$3 WHERE id=$1 AND NOT system")
+        .bind(key).bind(label.ok_or(INVALID)?).bind(user).execute(&mut **tx).await.map_err(db)?;
+    }
+    let code = entry["code"].as_str().ok_or(DENIED)?;
+    Ok(
+        json!({"id":key,"code":code,"owner_agent_id":null,"kind":"generic","revision":id(&entry["revision"])?.checked_add(1).ok_or(DENIED)?,"uri":format!("galaris://skill/{code}/")}),
+    )
+}

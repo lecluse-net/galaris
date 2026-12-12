@@ -88,66 +88,46 @@ pub(super) async fn resources(
             Ok(static_models(&["music_v1", "music_v2", "music_v2_5"]))
         }
         (Some("elevenlabs"), "sound_generation") => Ok(static_models(&["eleven_text_to_sound_v2"])),
-        (Some("elevenlabs"), "transcription") => Ok(vec![
-            resource("scribe_v2", "Scribe v2", "model", "provider-catalog"),
-            resource(
+        (Some("elevenlabs"), "transcription") => Ok([
+            (
+                "scribe_v2",
+                "Scribe v2",
+                "Transcription multilingue avec diarisation.",
+            ),
+            (
                 "scribe_v2_realtime",
                 "Scribe v2 Realtime",
-                "model",
-                "provider-catalog",
+                "Transcription temps réel à faible latence.",
             ),
-        ]),
+        ]
+        .into_iter()
+        .map(|(id, name, description)| {
+            let mut item = resource(id, name, "model", "provider-catalog");
+            item["description"] = json!(description);
+            item
+        })
+        .collect()),
         (Some("elevenlabs"), "speech") => elevenlabs(p, key).await,
         (Some("azure-speech"), "speech") => {
             let Some(key) = key else {
-                return public_voices(true).await;
+                static PUBLIC: AzureCatalog = AzureCatalog::new();
+                return PUBLIC.voices(bridge::azure_speech::PUBLIC_VOICES).await;
             };
-            let region = p.configuration["region"]
-                .as_str()
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase();
-            if region.is_empty()
-                || region.len() > 40
-                || !region
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-            {
-                return Err(ApiError::new(
+            let endpoint = bridge::azure_speech::endpoint(
+                bridge::azure_speech::PROVIDER_PROFILE.base_url,
+                &p.configuration,
+            )
+            .ok_or_else(|| {
+                ApiError::new(
                     StatusCode::BAD_REQUEST,
                     "A valid Azure Speech region is required",
-                ));
-            }
-            let response = request_json(
-                client()?
-                    .get(format!(
-                        "https://{region}.tts.speech.microsoft.com/cognitiveservices/voices/list"
-                    ))
-                    .header("Ocp-Apim-Subscription-Key", key)
-                    .timeout(DISCOVERY_TIMEOUT),
-            )
-            .await?;
-            Ok(array(&response)
-                .iter()
-                .filter_map(|row| {
-                    let id = present(&row["ShortName"]).or_else(|| present(&row["Name"]))?;
-                    let name = present(&row["DisplayName"]).unwrap_or(id);
-                    let locale = present(&row["LocaleName"])
-                        .or_else(|| present(&row["Locale"]))
-                        .unwrap_or("");
-                    let styles = texts(&row["StyleList"]);
-                    let description = [locale, styles.as_str()]
-                        .into_iter()
-                        .filter(|s| !s.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" · ");
-                    Some(voice(id, name, description, "provider"))
-                })
-                .collect())
+                )
+            })?;
+            azure_voices(&endpoint, key).await
         }
         (Some("google-cloud-tts"), "speech") => {
             let Some(key) = key else {
-                return public_voices(false).await;
+                return google_public_voices().await;
             };
             let mut url = provider_resources::safe_endpoint(&format!(
                 "{}/voices",
@@ -180,7 +160,10 @@ async fn elevenlabs(p: &Provider, key: Option<&str>) -> Result<Vec<Value>, ApiEr
     let client = client()?;
     let base = p.base_url.trim_end_matches('/');
     let req = |url: reqwest::Url| {
-        let request = client.get(url).timeout(DISCOVERY_TIMEOUT);
+        let request = client
+            .get(url)
+            .header("Content-Type", "application/json")
+            .timeout(DISCOVERY_TIMEOUT);
         if let Some(key) = key {
             request.header("xi-api-key", key)
         } else {
@@ -221,11 +204,36 @@ async fn elevenlabs(p: &Provider, key: Option<&str>) -> Result<Vec<Value>, ApiEr
             else {
                 continue;
             };
-            let description = [present(&row["description"]), present(&row["category"])]
+            let labels = row["labels"]
+                .as_object()
                 .into_iter()
                 .flatten()
+                .filter_map(|(name, value)| {
+                    let value = match value {
+                        Value::String(text) => text.clone(),
+                        Value::Bool(v) => {
+                            if *v {
+                                "True".into()
+                            } else {
+                                "False".into()
+                            }
+                        }
+                        Value::Number(number) => number.to_string(),
+                        _ => return None,
+                    };
+                    Some(format!("{name}: {value}"))
+                })
                 .collect::<Vec<_>>()
-                .join(" · ");
+                .join(", ");
+            let description = [
+                present(&row["description"]),
+                present(&row["category"]),
+                (!labels.is_empty()).then_some(labels.as_str()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
             data.push(voice(
                 id,
                 present(&row["name"]).unwrap_or(id),
@@ -245,14 +253,75 @@ async fn elevenlabs(p: &Provider, key: Option<&str>) -> Result<Vec<Value>, ApiEr
     Err(upstream("The voice catalog did not finish paginating"))
 }
 
-async fn public_voices(azure: bool) -> Result<Vec<Value>, ApiError> {
-    let url = if azure {
-        "https://learn.microsoft.com/en-us/azure/ai-services/speech-service/language-support"
-    } else {
-        "https://docs.cloud.google.com/text-to-speech/docs/list-voices-and-types?hl=en"
-    };
+async fn azure_voices(base: &str, key: &str) -> Result<Vec<Value>, ApiError> {
+    let response = request_json(
+        client()?
+            .get(format!("{base}/voices/list"))
+            .header("Ocp-Apim-Subscription-Key", key)
+            .timeout(DISCOVERY_TIMEOUT),
+    )
+    .await?;
+    Ok(array(&response)
+        .iter()
+        .filter_map(|row| {
+            let id = present(&row["ShortName"]).or_else(|| present(&row["Name"]))?;
+            let name = present(&row["DisplayName"]).unwrap_or(id);
+            let locale = present(&row["LocaleName"])
+                .or_else(|| present(&row["Locale"]))
+                .unwrap_or("");
+            let styles = texts(&row["StyleList"]);
+            let description = [locale, styles.as_str()]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            Some(voice(id, name, description, "provider"))
+        })
+        .collect())
+}
+
+struct AzureCatalog(tokio::sync::Mutex<Option<(std::time::Instant, Vec<String>)>>);
+
+impl AzureCatalog {
+    const fn new() -> Self {
+        Self(tokio::sync::Mutex::const_new(None))
+    }
+    async fn voices(&self, url: &str) -> Result<Vec<Value>, ApiError> {
+        let mut cache = self.0.lock().await;
+        if cache
+            .as_ref()
+            .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(6 * 3600))
+        {
+            let html = public_voice_page(url).await?;
+            let names = bridge::azure_speech::public_voices(&html);
+            if names.len() > 100_000 {
+                return Err(upstream("The public voice catalog is too large"));
+            }
+            *cache = Some((
+                std::time::Instant::now(),
+                names.into_iter().map(str::to_owned).collect(),
+            ));
+        }
+        let (_, names) = cache.as_ref().expect("public catalog loaded");
+        Ok(names
+            .iter()
+            .map(|name| {
+                let locale = name.splitn(3, '-').take(2).collect::<Vec<_>>().join("-");
+                voice(
+                    name,
+                    name,
+                    format!("Catalogue public · {locale}"),
+                    "public-catalog",
+                )
+            })
+            .collect())
+    }
+}
+
+async fn public_voice_page(url: &str) -> Result<String, ApiError> {
     let mut response = client()?
         .get(url)
+        .header("Accept", "text/html")
         .timeout(DISCOVERY_TIMEOUT)
         .send()
         .await
@@ -271,10 +340,17 @@ async fn public_voices(azure: bool) -> Result<Vec<Value>, ApiError> {
         }
         body.extend_from_slice(&chunk);
     }
-    let text = std::str::from_utf8(&body).map_err(|_| upstream("Invalid public voice catalog"))?;
+    String::from_utf8(body).map_err(|_| upstream("Invalid public voice catalog"))
+}
+
+async fn google_public_voices() -> Result<Vec<Value>, ApiError> {
+    let text = public_voice_page(
+        "https://docs.cloud.google.com/text-to-speech/docs/list-voices-and-types?hl=en",
+    )
+    .await?;
     let voices: BTreeSet<_> = text
         .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | ':'))
-        .filter(|id| public_voice_name(id, azure))
+        .filter(|id| google_voice_name(id))
         .collect();
     if voices.is_empty() {
         return Err(upstream(
@@ -287,7 +363,7 @@ async fn public_voices(azure: bool) -> Result<Vec<Value>, ApiError> {
         .collect())
 }
 
-fn public_voice_name(id: &str, azure: bool) -> bool {
+fn google_voice_name(id: &str) -> bool {
     let mut parts = id.splitn(3, '-');
     let (Some(lang), Some(country), Some(tail)) = (parts.next(), parts.next(), parts.next()) else {
         return false;
@@ -299,9 +375,7 @@ fn public_voice_name(id: &str, azure: bool) -> bool {
     {
         return false;
     }
-    if azure {
-        (tail.ends_with("Neural") || tail.ends_with("NeuralHD")) && !tail.contains('-')
-    } else {
+    {
         [
             "Chirp3-HD-",
             "Chirp-HD-",
@@ -707,6 +781,8 @@ pub(super) async fn quota(state: &AppState, p: &Provider) -> Result<Value, ApiEr
             scope = "api_key";
         }
         "deepseek" => {
+            let base = p.base_url.trim_end_matches('/');
+            let root = base.strip_suffix("/v1").unwrap_or(base);
             let data = quota_payload(root, "user/balance", key.as_deref(), false).await?;
             for row in array(&data["balance_infos"]) {
                 if let Some(currency @ ("USD" | "CNY")) = row["currency"].as_str() {
@@ -722,7 +798,13 @@ pub(super) async fn quota(state: &AppState, p: &Provider) -> Result<Value, ApiEr
             }
         }
         "elevenlabs" => {
-            let data = quota_payload(base, "user/subscription", key.as_deref(), true).await?;
+            let data = quota_payload(
+                p.base_url.trim_end_matches('/'),
+                "user/subscription",
+                key.as_deref(),
+                true,
+            )
+            .await?;
             windows.extend(amount(
                 "credits",
                 "credits",
@@ -733,7 +815,13 @@ pub(super) async fn quota(state: &AppState, p: &Provider) -> Result<Value, ApiEr
             ));
         }
         "sunoapi" => {
-            let data = quota_payload(base, "generate/credit", key.as_deref(), false).await?;
+            let data = quota_payload(
+                p.base_url.trim_end_matches('/'),
+                "generate/credit",
+                key.as_deref(),
+                false,
+            )
+            .await?;
             if data["code"] != 200 {
                 return Err(upstream("SunoAPI quota is unavailable"));
             }
@@ -809,4 +897,237 @@ fn amount(
         json!({"name":name,"unit":unit,"used":used,"limit":limit,"remaining":remaining,
         "used_percent":percent,"resets_at":at,"window_seconds":null}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Json, Router, http::HeaderMap, routing::get};
+
+    #[tokio::test]
+    async fn sunoapi_separates_music_and_sounds_and_reads_remaining_credits() {
+        let mut provider = provider_admin::preview(&bridge::sunoapi::PROVIDER_PROFILE).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        provider.base_url = format!("http://{}/api/v1", listener.local_addr().unwrap());
+        let router = Router::new().route(
+            "/api/v1/generate/credit",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer synthetic-key");
+                Json(json!({"code":200,"data":"12.5"}))
+            }),
+        );
+        let service = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let state = AppState {
+            pool: sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgres://unused@127.0.0.1:1/unused")
+                .unwrap(),
+            secure_cookies: false,
+            encryption: None,
+            shutdown: tokio_util::sync::CancellationToken::new(),
+        };
+        assert!(quota(&state, &provider).await.is_err());
+        provider.api_key = Some("synthetic-key".into());
+        for (capability, kind, ids) in [
+            (
+                "music_generation",
+                "model",
+                &["V4", "V4_5", "V4_5PLUS", "V4_5ALL", "V5", "V5_5"][..],
+            ),
+            ("sound_generation", "service", &["sound:V5"][..]),
+        ] {
+            let rows = provider_resources::discover(&state, &provider, capability, false)
+                .await
+                .unwrap();
+            assert_eq!(rows.len(), ids.len());
+            for (row, id) in rows.iter().zip(ids) {
+                assert_eq!(row["id"], *id);
+                assert_eq!(row["resource_type"], kind);
+                assert_eq!(row["metadata_source"], "provider-catalog");
+            }
+        }
+        let result = quota(&state, &provider).await.unwrap();
+        assert_eq!(result["windows"][0]["unit"], "credits");
+        assert_eq!(result["windows"][0]["remaining"], 12.5);
+        service.abort();
+    }
+
+    #[tokio::test]
+    async fn elevenlabs_discovers_all_voices_models_and_signed_remaining_credit() {
+        use axum::extract::Query;
+        let mut provider = provider_admin::preview(&bridge::elevenlabs::PROVIDER_PROFILE).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        provider.base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
+        provider.api_key = Some("synthetic-key".into());
+        let router=Router::new()
+            .route("/v1/models",get(|headers:HeaderMap|async move{
+                assert_eq!(headers["content-type"],"application/json");
+                assert_eq!(headers["xi-api-key"],"synthetic-key");
+                Json(json!([{"model_id":"fixture","can_do_text_to_speech":true,"model_rates":{"character_cost_multiplier":2}},{"model_id":"not-speech"}]))
+            }))
+            .route("/v2/voices",get(|headers:HeaderMap,Query(query):Query<BTreeMap<String,String>>|async move{
+                assert_eq!(headers["xi-api-key"],"synthetic-key");
+                assert_eq!(query["page_size"],"100");
+                assert_eq!(query["include_total_count"],"false");
+                let mut voices=vec![json!({"voice_id":"one","description":"Example","category":"generated","labels":{"age":"adult","text":true,"omit":[]}})];
+                if let Some(page)=query.get("next_page_token"){
+                    assert_eq!(page,"page 2");
+                    voices.push(json!({"voice_id":"two","name":"Second"}));
+                }
+                Json(json!({"voices":voices,"has_more":true,"next_page_token":"page 2"}))
+            }))
+            .route("/v1/user/subscription",get(|headers:HeaderMap|async move{
+                assert_eq!(headers["xi-api-key"],"synthetic-key");
+                Json(json!({"character_count":12000,"character_limit":10000,"next_character_count_reset_unix":2000000000}))
+            }));
+        let service = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let state = AppState {
+            pool: sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgres://unused@127.0.0.1:1/unused")
+                .unwrap(),
+            secure_cookies: false,
+            encryption: None,
+            shutdown: tokio_util::sync::CancellationToken::new(),
+        };
+        let rows = provider_resources::discover(&state, &provider, "speech", false)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["pricing"]["character_multiplier"], 2);
+        assert_eq!(
+            rows[1]["description"],
+            "Example · generated · age: adult, text: True"
+        );
+        assert_eq!(rows[2]["id"], "voice:two");
+        for (capability, ids) in [
+            ("transcription", &["scribe_v2", "scribe_v2_realtime"][..]),
+            (
+                "music_generation",
+                &["music_v1", "music_v2", "music_v2_5"][..],
+            ),
+            ("sound_generation", &["eleven_text_to_sound_v2"][..]),
+        ] {
+            let rows = provider_resources::discover(&state, &provider, capability, false)
+                .await
+                .unwrap();
+            assert_eq!(
+                rows.iter()
+                    .map(|row| row["id"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                ids
+            );
+            if capability == "transcription" {
+                assert!(rows.iter().all(|row| row["description"].is_string()));
+            }
+        }
+        let result = quota(&state, &provider).await.unwrap();
+        let credits = &result["windows"][0];
+        assert_eq!(credits["unit"], "credits");
+        assert_eq!(credits["remaining"], -2000.0);
+        assert_eq!(credits["used_percent"], 120.0);
+        assert_eq!(credits["resets_at"], "2033-05-18T03:33:20Z");
+        service.abort();
+    }
+
+    #[tokio::test]
+    async fn azure_public_and_regional_voice_descriptors_have_distinct_sources() {
+        let profile = &bridge::azure_speech::PROVIDER_PROFILE;
+        assert_eq!(profile.auth_type, "optional_api_key");
+        assert_eq!(profile.capabilities, ["speech"]);
+        let provider = provider_admin::preview(profile).unwrap();
+        assert!(
+            resources(&provider, Some("fixture"), "speech")
+                .await
+                .is_err()
+        );
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counter = calls.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router=Router::new()
+            .route("/public",get(move |headers:HeaderMap| async move{
+                assert_eq!(headers["accept"],"text/html");
+                assert!(headers.get("ocp-apim-subscription-key").is_none());
+                counter.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+                "fr-FR-AliceNeuralHD, fr-FR-AliceNeuralHD en-US-Noah:DragonHDLatestNeural de-DE-Lena:DragonHDOmniLatestNeural fake fr-FR-8VoiceNeural"
+            }))
+            .route("/voices/list",get(|headers:HeaderMap| async move{
+                assert_eq!(headers["ocp-apim-subscription-key"],"fixture");
+                Json(json!([{"ShortName":"fr-FR-AliceNeural","DisplayName":"Alice","LocaleName":"French","StyleList":["cheerful","calm"]},{"Name":"en-US-NoahNeural","Locale":"en-US"},{}]))
+            }));
+        let service = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let cache = AzureCatalog::new();
+        let url = format!("{base}/public");
+        let (first, second) = tokio::join!(cache.voices(&url), cache.voices(&url));
+        let mut first = first.unwrap();
+        first[0]["name"] = json!("changed");
+        let second = second.unwrap();
+        assert_eq!(second.len(), 3);
+        assert_eq!(second[0]["name"], "de-DE-Lena:DragonHDOmniLatestNeural");
+        assert_eq!(second[1]["description"], "Catalogue public · en-US");
+        assert_eq!(second[2]["metadata_source"], "public-catalog");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let voices = azure_voices(&base, "fixture").await.unwrap();
+        assert_eq!(voices.len(), 2);
+        assert_eq!(voices[0]["id"], "voice:fr-FR-AliceNeural");
+        assert_eq!(voices[0]["description"], "French · cheerful, calm");
+        assert_eq!(voices[0]["name"], "Alice");
+        assert_eq!(voices[1]["name"], "en-US-NoahNeural");
+        assert_eq!(voices[1]["metadata_source"], "provider");
+        assert_eq!(voices[1]["resource_type"], "voice");
+        service.abort();
+    }
+
+    #[tokio::test]
+    async fn deepseek_reads_signed_balances_and_chat_models_from_the_authorized_connection() {
+        let profile = &bridge::deepseek::PROVIDER_PROFILE;
+        let mut provider = provider_admin::preview(profile).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        provider.base_url = format!("http://{}/gateway/v1/", listener.local_addr().unwrap());
+        let router = Router::new()
+            .route(
+                "/gateway/v1/models",
+                get(|headers: HeaderMap| async move {
+                    assert_eq!(headers["authorization"], "Bearer synthetic-deepseek-key");
+                    Json(json!({"data":[{"id":"deepseek-v4-pro"}]}))
+                }),
+            )
+            .route(
+                "/gateway/user/balance",
+                get(|headers: HeaderMap| async move {
+                    assert_eq!(headers["authorization"], "Bearer synthetic-deepseek-key");
+                    Json(json!({"balance_infos":[
+                        {"currency":"USD","total_balance":"-0.25"},
+                        {"currency":"EUR","total_balance":7},
+                        {"currency":"CNY","total_balance":"NaN"},
+                        {"currency":"CNY","total_balance":0}
+                    ]}))
+                }),
+            );
+        let service = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let state = AppState {
+            pool: sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgres://unused@127.0.0.1:1/unused")
+                .unwrap(),
+            secure_cookies: false,
+            encryption: None,
+            shutdown: tokio_util::sync::CancellationToken::new(),
+        };
+        assert!(quota(&state, &provider).await.is_err());
+        provider.api_key = Some("synthetic-deepseek-key".into());
+        let models = provider_resources::discover_live(&state, &provider, "chat")
+            .await
+            .unwrap();
+        assert_eq!(models[0]["id"], "deepseek-v4-pro");
+        let value = quota(&state, &provider).await.unwrap();
+        assert_eq!(value["scope"], "account");
+        assert_eq!(value["windows"].as_array().unwrap().len(), 2);
+        for (i, (unit, remaining)) in [("USD", -0.25), ("CNY", 0.0)].into_iter().enumerate() {
+            let window = &value["windows"][i];
+            assert_eq!(window["unit"], unit);
+            assert_eq!(window["remaining"], remaining);
+            assert!(window["limit"].is_null() && window["used_percent"].is_null());
+        }
+        assert!(!value.to_string().contains("synthetic-deepseek-key"));
+        service.abort();
+    }
 }

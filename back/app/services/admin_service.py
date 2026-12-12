@@ -19,7 +19,7 @@ from core.database import get_db, release_db_transaction
 from core.util import SECRET_MASK
 
 from . import service
-from .admin_candidates import resolve_candidate, validate_credential_schema
+from .admin_candidates import resolve_prepared_candidate, validate_credential_schema
 from .admin_contracts import (
     AdminServiceCreate, AdminServiceUpdate, AdministrationContext, AdministrationError,
     CandidatePreview, FunctionState, PageRequest, ParamWrite,
@@ -357,7 +357,7 @@ async def create(actor: AdministrationContext, definition: dict[str, Any] | None
                  candidate_reference: str = "") -> dict[str, Any]:
     await actor.require()
     actor.require_global()
-    candidate = resolve_candidate(candidate_reference, actor.agent_id or 0) if candidate_reference else None
+    candidate = await resolve_prepared_candidate(candidate_reference, actor.agent_id or 0) if candidate_reference else None
     if candidate is not None and definition is not None:
         raise AdministrationError("configuration_invalid", "Choose a definition or a prepared candidate.")
     data = candidate.definition if candidate is not None else AdminServiceCreate.model_validate(definition)
@@ -430,7 +430,7 @@ async def _param_writes(actor: AdministrationContext, tool: Service, params: dic
             if write.value is not None:
                 raise AdministrationError("configuration_invalid", "Secret values must use a human-prepared reference.")
             if write.secret_reference:
-                candidate = resolve_candidate(write.secret_reference, actor.agent_id or 0)
+                candidate = await resolve_prepared_candidate(write.secret_reference, actor.agent_id or 0)
                 config = candidate.definition.mcp_config
                 if candidate.definition.code != tool.code or config is None or config.url != (tool.mcp_config or {}).get("url"):
                     raise AdministrationError("access_denied", "Secret reference is bound to a different Service or endpoint.")
@@ -483,7 +483,7 @@ async def mcp_test(actor: AdministrationContext, service_id: int | None = None, 
     existing = None
     mcp_auth = None
     if candidate_reference:
-        prepared = resolve_candidate(candidate_reference, actor.agent_id or 0)
+        prepared = await resolve_prepared_candidate(candidate_reference, actor.agent_id or 0)
         config = prepared.definition.mcp_config
         assert config is not None
         request = ServiceMcpTestRequest(code=prepared.definition.code, mcp_config=config, params=prepared.params)

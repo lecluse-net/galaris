@@ -17,7 +17,7 @@ from sqlalchemy import func, select, text, update
 
 from core.database import get_db
 from core.i18n import render_prompt, tr
-from core.params import params_service
+from core.params import Param, params_service
 from core.params.consts import Params
 from . import model_usages
 from .profile_models import (
@@ -159,7 +159,9 @@ async def get_current_profile_id() -> Optional[int]:
     The value is a free-form string in the ``params`` table; an unset, blank,
     or unparseable value resolves to ``None`` without raising.
     """
-    raw = await params_service.get(Params.LLM_PROFILE_ID)
+    # During coexistence Rust owns activation and replacement on deletion.
+    # Read the pointer in the same database session as the profile columns.
+    raw = await get_db().scalar(select(Param.value).where(Param.name == Params.LLM_PROFILE_ID))
     if raw is None or not raw.strip():
         return None
     try:

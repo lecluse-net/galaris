@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     app::{
-        agent::contracts::InferenceError,
+        harness::contracts::InferenceError,
         llm::{
             store::{InferenceAuthority, InferenceState},
             worker,

@@ -1,0 +1,405 @@
+use std::sync::Arc;
+
+use chrono::Utc;
+use jsonwebtoken::{EncodingKey, Header, encode};
+use reqwest::{Client, Method, StatusCode};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::core::{
+    http::AppState,
+    params::{self, crypto::Encryption},
+};
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::error::Error>> {
+    let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?).await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&pool)
+            .await?,
+        "rust_test"
+    );
+    let key = Arc::new(Encryption::from_master_key(
+        Some("synthetic legacy master passphrase 01"),
+        false,
+    )?);
+    let signature = params::auth_key(&pool, &key).await?;
+    let code = format!("agenda-{}", Uuid::new_v4().simple());
+    let email = format!("{code}@example.invalid");
+    let (user, role, agent): (i32, i32, i32) = sqlx::query_as(
+        "WITH u AS (
+           INSERT INTO users(email,hashed_password,is_active) VALUES($1,'synthetic',true) RETURNING id
+         ), r AS (
+           INSERT INTO roles(code) VALUES($2) RETURNING id
+         ), membership AS (
+           INSERT INTO assignments(user_id,role_id,is_default) SELECT u.id,r.id,true FROM u,r
+         ), t AS (
+           INSERT INTO titles(label,gender) VALUES($2,'N') RETURNING id
+         ), a AS (
+           INSERT INTO agents(user_id,title_id,code,first_name,last_name)
+           SELECT u.id,t.id,$2,'Synthetic','Calendar' FROM u,t RETURNING id
+         ) SELECT u.id,r.id,a.id FROM u,r,a",
+    )
+    .bind(&email)
+    .bind(&code)
+    .fetch_one(&pool)
+    .await?;
+    let token = encode(
+        &Header::default(),
+        &json!({"sub":email,"user_id":user,"role_id":role,"exp":Utc::now().timestamp()+120}),
+        &EncodingKey::from_secret(signature.as_bytes()),
+    )?;
+    let (feed, connection): (i32, i32) = sqlx::query_as(
+        "WITH s AS (
+           INSERT INTO services(code,label,description,connection_schema,calendar_config)
+           VALUES($1,'Provider','','{}','{\"settings\":{\"source_kind\":\"caldav\"},\"param_map\":{}}')
+           RETURNING id
+         ), c AS (
+           INSERT INTO connections(agent_id,service_id,active) SELECT $2,s.id,true FROM s RETURNING id
+         ) INSERT INTO calendar_feeds(connection_id,label,source_kind,writable,url_encrypted)
+           SELECT c.id,'Synthetic 50%','caldav',true,$3 FROM c RETURNING id,connection_id",
+    )
+    .bind(&code)
+    .bind(agent)
+    .bind(key.encrypt("https://calendar.example.invalid/private?token=synthetic"))
+    .fetch_one(&pool)
+    .await?;
+    let state = AppState {
+        pool: pool.clone(),
+        encryption: Some(key.clone()),
+        secure_cookies: false,
+        shutdown: CancellationToken::new(),
+    };
+    // A connection diagnostic must reject a non-HTTPS feed before network
+    // access and leave scheduling to the explicit Calendar test endpoint.
+    sqlx::query("UPDATE calendar_feeds SET source_root_encrypted=$1 WHERE id=$2")
+        .bind(key.encrypt("http://calendar.example.invalid/"))
+        .bind(feed)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        crate::app::calendar::test_saved_connection(&state, connection).await,
+        Some(false)
+    );
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM calendar_sync_runs WHERE calendar_id=$1)"
+        )
+        .bind(feed)
+        .fetch_one(&pool)
+        .await?
+    );
+    sqlx::query("UPDATE calendar_feeds SET source_root_encrypted=NULL WHERE id=$1")
+        .bind(feed)
+        .execute(&pool)
+        .await?;
+    let api = super::routes().with_state(state);
+    let socket = TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}/api/calendars", socket.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(socket, api).await });
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = Client::builder().no_proxy().build()?;
+    let get = |path: &str| client.get(format!("{base}{path}")).bearer_auth(&token);
+    let write = async |method: Method,
+                       path: &str,
+                       body: Value,
+                       status: StatusCode|
+           -> Result<Value, Box<dyn std::error::Error>> {
+        let response = client
+            .request(method, format!("{base}{path}"))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+            .await?;
+        let actual = response.status();
+        let content = response.text().await?;
+        assert_eq!(actual, status, "{content}");
+        Ok(if content.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&content)?
+        })
+    };
+    let resources = "/resources?query=50%25&limit=500";
+    assert_eq!(get(resources).send().await?.status(), StatusCode::FORBIDDEN);
+    sqlx::query(
+        "INSERT INTO role_privileges(role_id,privilege_id)
+         SELECT $1,id FROM privileges WHERE code='CALENDAR_ACCESS'",
+    )
+    .bind(role)
+    .execute(&pool)
+    .await?;
+    let read = async |path: &str| -> Result<Value, Box<dyn std::error::Error>> {
+        let response = get(path).send().await?.error_for_status()?;
+        Ok(serde_json::from_slice(&response.bytes().await?)?)
+    };
+    let entries = read(resources).await?;
+    assert_eq!(entries[0]["uri"], format!("galaris://calendar/{feed}"));
+    assert_eq!(read("/connection-options").await?[0]["id"], connection);
+    let feeds = read(&format!("?agent_id={agent}")).await?;
+    assert_eq!(read(&format!("?connection_id={connection}")).await?, feeds);
+    assert_eq!(feeds[0]["resource_uri"], entries[0]["uri"]);
+    assert_eq!(feeds[0]["origin"], "calendar.example.invalid");
+    assert!(!feeds.to_string().contains("private"));
+    let detail = read(&format!("/{feed}")).await?;
+    assert_eq!(detail["resource_uri"], entries[0]["uri"]);
+    assert_eq!(read(&format!("/{feed}/sync-runs")).await?, json!([]));
+    assert_eq!(read(&format!("/{feed}/conflicts")).await?, json!([]));
+    assert_eq!(
+        read(&format!("/reminders?connection_id={connection}")).await?,
+        json!({"items":[],"total":0})
+    );
+    assert_eq!(
+        get(&format!("/{feed}/process-options"))
+            .send()
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let events = format!("/{feed}/events");
+    let create = json!({"summary":"Synthetic meeting","uid":"test-meeting","timezone":"UTC",
+        "start":"2030-01-07T09:00:00Z","end":"2030-01-07T10:00:00Z","reminder_minutes_before":90});
+    write(Method::POST, &events, create.clone(), StatusCode::FORBIDDEN).await?;
+    sqlx::query(
+        "INSERT INTO role_privileges(role_id,privilege_id)
+         SELECT $1,id FROM privileges WHERE code='CALENDAR_EDIT'",
+    )
+    .bind(role)
+    .execute(&pool)
+    .await?;
+    // An editor without permission to launch processes only sees this refusal
+    // inside their management scope. Other calendars stay undiscoverable.
+    assert_eq!(
+        get(&format!("/{feed}/process-options"))
+            .send()
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let receipt = write(Method::POST, &events, create.clone(), StatusCode::CREATED).await?;
+    assert_eq!(receipt["sync_state"], "pending");
+    assert_eq!(
+        write(Method::POST, &events, create, StatusCode::CREATED).await?,
+        receipt
+    );
+    let event: Uuid = serde_json::from_value(receipt["event_id"].clone())?;
+    let hash: String =
+        sqlx::query_scalar("SELECT content_hash FROM calendar_sync_operations WHERE event_id=$1")
+            .bind(event)
+            .fetch_one(&pool)
+            .await?;
+    // Python icalendar 7.3.0 normalizes -PT90M to -PT1H30M before hashing.
+    assert_eq!(
+        hash,
+        "21a0223df2f06548425cdcc4c9cef84b021593648881577a2ed506e1ae6adb60"
+    );
+    let grid = read(&format!("/events?agent_id={agent}&calendar_ids={feed}&start=2030-01-07T00:00:00Z&end=2030-01-08T00:00:00Z")).await?;
+    assert_eq!(grid["items"][0]["event_id"], receipt["event_id"]);
+    let path = format!("/{feed}/events/{event}");
+    assert_eq!(read(&path).await?["summary"], "Synthetic meeting");
+    assert_eq!(read(&format!("{path}/history")).await?[0]["revision"], 1);
+    assert_eq!(read(&format!("{path}/actions")).await?, json!([]));
+    let selection = json!({"connection_id":connection,
+        "occurrences":[{"event_id":event,"recurrence_key":""}]});
+    let states = client
+        .post(format!("{base}/execution-states"))
+        .bearer_auth(&token)
+        .header("content-type", "application/json")
+        .body(selection.to_string())
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&states.bytes().await?)?,
+        json!([{"event_id":event,"recurrence_key":"","total":0,"states":{}}])
+    );
+    // The Python scheduler committed Work and lost the admission response.
+    let trigger: Uuid = sqlx::query_scalar(
+        "UPDATE calendar_triggers SET status='error' WHERE event_id=$1 RETURNING id",
+    )
+    .bind(event)
+    .fetch_one(&pool)
+    .await?;
+    let work_id = Uuid::new_v5(
+        &Uuid::NAMESPACE_URL,
+        format!("galaris:work:{agent}:calendar:{trigger}").as_bytes(),
+    );
+    sqlx::query(
+        "INSERT INTO work(id,agent_id,label,status,ai,cost,data)
+        VALUES($1,$2,'Synthetic delivery','CREATE',true,0,$3)",
+    )
+    .bind(work_id)
+    .bind(agent)
+    .bind(json!({"calendar_trigger_id":trigger}))
+    .execute(&pool)
+    .await?;
+    let relaunch = format!("/{feed}/executions/{trigger}/relaunch");
+    let mut request = json!({"expected_event_revision":1,"request_key":Uuid::new_v4()});
+    write(
+        Method::POST,
+        &relaunch,
+        request.clone(),
+        StatusCode::CONFLICT,
+    )
+    .await?;
+    let contact = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO memory_items(id,owner_agent_id,resource_id,content_hash,read_only,
+         source_managed,managed_source_kind,managed_source_ref)
+         VALUES($1,$2,$3,'synthetic',true,true,'messenger_contact',$3)",
+    )
+    .bind(contact)
+    .bind(agent)
+    .bind(&code)
+    .execute(&pool)
+    .await?;
+    let update = json!({"expected_revision":1,"description":"New context","contact_id":contact});
+    let revised = write(Method::PUT, &path, update.clone(), StatusCode::OK).await?;
+    assert_eq!(revised["revision"], 2);
+    write(Method::PUT, &path, update, StatusCode::CONFLICT).await?;
+    let admitted: (String, Uuid) =
+        sqlx::query_as("SELECT status,work_id FROM calendar_triggers WHERE id=$1")
+            .bind(trigger)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(admitted, ("submitted".to_string(), work_id));
+    sqlx::query("UPDATE work SET status='ERROR' WHERE id=$1")
+        .bind(work_id)
+        .execute(&pool)
+        .await?;
+    request["expected_event_revision"] = json!(2);
+    let replay = write(
+        Method::POST,
+        &relaunch,
+        request.clone(),
+        StatusCode::CREATED,
+    )
+    .await?;
+    assert_eq!(
+        write(Method::POST, &relaunch, request, StatusCode::CREATED).await?,
+        replay
+    );
+    let actions = format!("{path}/actions");
+    let action = json!({"instructions":"Synthetic reminder","request_key":Uuid::new_v4()});
+    let created = write(Method::POST, &actions, action.clone(), StatusCode::CREATED).await?;
+    assert_eq!(
+        write(Method::POST, &actions, action, StatusCode::CREATED).await?,
+        created
+    );
+    let action_id: Uuid = serde_json::from_value(created["id"].clone())?;
+    let lease = Uuid::new_v4();
+    sqlx::query(
+        "UPDATE calendar_triggers SET lease_token=$3,lease_expires_at=now()+interval '5 minutes'
+        WHERE event_id=$1 AND action_key=$2",
+    )
+    .bind(event)
+    .bind(action_id.to_string())
+    .bind(lease)
+    .execute(&pool)
+    .await?;
+    let edit = json!({"instructions":"Updated reminder","expected_revision":1});
+    write(
+        Method::PUT,
+        &format!("{actions}/{action_id}"),
+        edit,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(read(&actions).await?[0]["instructions"], "Updated reminder");
+    let leased: (Uuid, i32) = sqlx::query_as(
+        "SELECT lease_token,action_revision FROM calendar_triggers
+        WHERE event_id=$1 AND action_key=$2",
+    )
+    .bind(event)
+    .bind(action_id.to_string())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(leased, (lease, 2));
+    let remote = key.encrypt(concat!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:test-meeting\r\n",
+        "DTSTART:20300107T090000Z\r\nDTEND:20300107T100000Z\r\n",
+        "SUMMARY:Remote meeting\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    ));
+    sqlx::query("UPDATE calendar_events SET conflict=true,remote_content_encrypted=$2 WHERE id=$1")
+        .bind(event)
+        .bind(remote)
+        .execute(&pool)
+        .await?;
+    let resolution = json!({"expected_revision":2,"choice":"remote"});
+    let resolved = write(
+        Method::POST,
+        &format!("{path}/resolve"),
+        resolution,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(resolved["sync_state"], "synced");
+    assert_eq!(resolved["contact_id"], json!(contact));
+    assert_eq!(read(&path).await?["summary"], "Remote meeting");
+    write(
+        Method::DELETE,
+        &path,
+        json!({"expected_revision":3}),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(read(&path).await?["deleted"], true);
+    let feed_path = format!("/{feed}");
+    write(
+        Method::POST,
+        "",
+        json!({"connection_id":connection,"label":"Extra"}),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await?;
+    write(
+        Method::PUT,
+        &feed_path,
+        json!({"label":"Revised 50%"}),
+        StatusCode::OK,
+    )
+    .await?;
+    let test_feed = format!("{feed_path}/test");
+    let run = write(Method::POST, &test_feed, json!({}), StatusCode::OK).await?;
+    assert!(run["sync_run_id"].is_string());
+    assert_eq!(
+        write(Method::POST, &test_feed, json!({}), StatusCode::OK).await?,
+        run
+    );
+    sqlx::query("UPDATE connections SET active=false WHERE id=$1")
+        .bind(connection)
+        .execute(&pool)
+        .await?;
+    assert_eq!(read(resources).await?, json!([]));
+    write(
+        Method::DELETE,
+        &feed_path,
+        json!({}),
+        StatusCode::NO_CONTENT,
+    )
+    .await?;
+    sqlx::query("UPDATE agents SET deleted_at=now() WHERE id=$1")
+        .bind(agent)
+        .execute(&pool)
+        .await?;
+    assert_eq!(read("/connection-options").await?, json!([]));
+    assert_eq!(
+        get(&format!("/{feed}")).send().await?.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get(&format!("/{feed}/process-options"))
+            .send()
+            .await?
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    server.abort();
+    Ok(())
+}

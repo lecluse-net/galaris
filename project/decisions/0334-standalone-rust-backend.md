@@ -11,11 +11,37 @@ the Rust DbAdmin. Its PostgreSQL engine compares catalogues directly and exchang
 declarative DDL as JSON. Unicaen BddAdmin is the functional reference for this engine.
 Rig Core is the target LLM integration.
 
-Standard deployment uses fixed coexistence. The Rust `rust-backend` service serves
-the qualified Dashboard, Onboarding, Incident, n8n setup and health routes. The
-Python `backend` service keeps the other routes, WebSockets, workers and data mounts.
+Standard deployment uses fixed coexistence. Nginx and Vite route the methods and
+paths in `front/coexist-routes.conf` to `rust-backend`. These include account,
+authorization, team, harness configuration, contact, topic, personal model
+preferences and budget operations.
+Python `backend` serves the remaining routes, WebSockets and background jobs.
+It relays committed Memory invalidations from Rust after checking each recipient's
+current access. The native indexing worker runs only in the standalone server.
+During an update, Rust receives the same Memory and FileStore storage roots as
+Python for durable deletion and cleanup. A private tmpfs owned by the runtime
+UID holds temporary Claude workspaces. Both APIs mount the executor control
+directory read-only and use its reserved group. The Rust service has no mount
+for the executor registry, host keys or home directories.
+Both database targets use the same provider catalogue. ChatGPT connections
+are unique per assigned owner and share one admission limit across workers.
+Other catalogue providers retain their global uniqueness. The transition keeps
+the existing provider index migration and its postcondition.
 Public readiness requires both backends. On failure of a Rust route the proxy does
 not retry on Python.
+
+An existing source installation can explicitly run the standalone application
+with `make start-rust-only`. The override removes the Python API service and
+assigns its frontend network aliases to the standalone Rust server. Both proxy
+destinations then reach the same server, including Socket.IO and the public
+readiness check. The installed Python image still supplies one-off preparation
+commands for storage and configuration. Rust DbAdmin retains the coexistence
+catalogue and signing key. The regular `make start` rebuilds the standard stack
+through the update workflow. Immutable releases keep their paired images.
+
+This option supports qualification of individual journeys. Finish active
+Python jobs before switching. The native worker cannot take ownership of
+arbitrary Python checkpoints or replay effects whose outcome is unknown.
 
 Only native Rust DbAdmin, using its coexistence catalogue, converges PostgreSQL schema,
 migration actions, reference datasets and privileges. It runs from the candidate image
@@ -42,6 +68,14 @@ publishes Chat message invalidations on transaction commit. It never publishes m
 content through the notification channel. The Socket.IO test covers polling and
 WebSocket, revoked sessions and API tokens, room grants and real message delivery.
 Other real-time event producers require their own migration and qualification.
+
+The neutral execution contracts and inference stream live in `app.harness`.
+Consumers import these contracts directly from `app.harness`.
+An agent stream identifies the logical call, the admitted attempt and its local
+sequence. A physical model call has its own identifier and accounting. A
+standalone inference has no agent parent. Work and Conversation keep control
+of authorization, business settlement and delivery. A provider tool proposal
+does not attest that an effect occurred.
 
 Console administration uses the same Connection records and encrypted SSH
 credentials in both backends. The Rust backend verifies the configured SSH

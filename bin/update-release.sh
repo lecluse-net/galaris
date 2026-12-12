@@ -44,8 +44,11 @@ expected_docs=$(docker run --rm --network none --entrypoint python \
   -e ENCRYPTION_MASTER_KEY=documentation-offline-check-key-0001 "$candidate_id" \
   -m app.documentation revision)
 [[ "$expected_docs" =~ ^[0-9a-f]{64}$ ]] || { echo 'Invalid release documentation revision' >&2; exit 1; }
+update_stage storage-mounts
+update_journal_command storage-compose update_storage_overlay "${release_compose[@]}"
+release_compose+=(-f "$update_storage_file")
 update_stage data-volume
-bash bin/init-data-volume.sh "${release_compose[@]}"
+update_journal_command initialize-data-volume bash bin/init-data-volume.sh "${release_compose[@]}"
 update_converge_coexistence "${release_compose[@]}"
 update_wait_coexistence "${release_compose[@]}"
 update_stage image-identities

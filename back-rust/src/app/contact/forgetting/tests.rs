@@ -69,6 +69,7 @@ async fn account(db: &mut PgConnection) -> Result<(i32, Actor), sqlx::Error> {
             session_family: None,
             auth_version: 0,
             api_token_label: None,
+            api_token_hash: None,
         },
     ))
 }
@@ -86,14 +87,16 @@ async fn job(
     lease: Option<Uuid>,
     seconds: i32,
 ) -> Result<Uuid, sqlx::Error> {
+    // The global acquisition worker may be running in a sibling test. These
+    // pending/retry observations exercise cancellation, never admission.
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO public.contact_discovery_jobs
              (id,agent_id,source_kind,source_ref,observation_key,coordinate,context,status,
-              lease_token,lease_expires_at,prepared)
+              lease_token,lease_expires_at,prepared,available_at)
          VALUES ($1,$2,'synthetic','test',$3,$4,'{}'::jsonb,$5,$6,
                  CASE WHEN $6::uuid IS NULL THEN NULL ELSE clock_timestamp()+$7::int*interval '1 second' END,
-                 '{\"action\":\"known\"}'::jsonb)",
+                 '{\"action\":\"known\"}'::jsonb,clock_timestamp()+interval '1 day')",
     ).bind(id).bind(owner).bind(id.simple().to_string()).bind(coordinate).bind(status).bind(lease)
         .bind(seconds).execute(db).await?;
     Ok(id)
@@ -171,7 +174,7 @@ async fn postgres_contact_forget_revokes_matching_phone_leases_and_fences_late_r
         json!({"agent_id":owner,"display_name":"Synthetic UK card",
         "coordinates":{"phone_numbers":[{"number":"020 7946 0958 ext. 004","country":"United Kingdom"}]}}),
     )?;
-    let card = edits::create(&mut setup, input)
+    let card = edits::create(&mut setup, None, input)
         .await
         .map_err(|_| "contact fixture creation failed")?;
     let contact = card.memory_item_id;
@@ -179,7 +182,7 @@ async fn postgres_contact_forget_revokes_matching_phone_leases_and_fences_late_r
         json!({"agent_id":owner,"display_name":"Synthetic retained card",
         "email":"retained@example.org"}),
     )?;
-    let retained = edits::create(&mut setup, other_card_input)
+    let retained = edits::create(&mut setup, None, other_card_input)
         .await
         .map_err(|_| "retained contact fixture creation failed")?
         .memory_item_id;

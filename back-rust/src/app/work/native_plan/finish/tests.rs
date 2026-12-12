@@ -4,7 +4,7 @@ use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
 use crate::app::{
-    agent::contracts::{InferenceError, InferenceRequest},
+    harness::contracts::{InferenceError, InferenceRequest},
     llm::{
         store::{CallAccounting, CallAdmission},
         worker,
@@ -12,7 +12,7 @@ use crate::app::{
 };
 
 use super::{
-    super::{MAX_PLAN_LEAVES, synthesis::start_synthesis_in},
+    super::{MAX_PUBLISHED_LEAVES, synthesis::start_synthesis_in},
     *,
 };
 
@@ -157,19 +157,19 @@ fn sequence_projection_keeps_published_order_and_all_costs() {
     ));
 
     third["remaining_leaves"] = json!(
-        (1..MAX_PLAN_LEAVES)
+        (1..MAX_PUBLISHED_LEAVES)
             .map(|ordinal| following(1000 + ordinal as u128 * 5, 0.0))
             .collect::<Vec<_>>()
     );
-    third["parent_revision"] = json!(2 + MAX_PLAN_LEAVES);
+    third["parent_revision"] = json!(2 + MAX_PUBLISHED_LEAVES);
     let maximum: SynthesisStage =
         serde_json::from_value(third.clone()).expect("decode ceiling stage");
     maximum.validate_shape().expect("accept shared ceiling");
     third["remaining_leaves"]
         .as_array_mut()
         .expect("remaining receipts")
-        .push(following(1000 + MAX_PLAN_LEAVES as u128 * 5, 0.0));
-    third["parent_revision"] = json!(3 + MAX_PLAN_LEAVES);
+        .push(following(1000 + MAX_PUBLISHED_LEAVES as u128 * 5, 0.0));
+    third["parent_revision"] = json!(3 + MAX_PUBLISHED_LEAVES);
     let oversized: SynthesisStage =
         serde_json::from_value(third).expect("decode stage beyond ceiling");
     assert!(matches!(

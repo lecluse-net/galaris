@@ -47,7 +47,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePrivilegeStore, privileges } from '@/core/authorize'
-import { apiErrorDetail } from '@/core/api'
+import { apiErrorDetail, sessionGeneration } from '@/core/api'
+import { useLlmInvalidation } from '@/app/llm'
 import { websocket } from '@/core/websocket'
 import { conversationService, ConversationExecutionDetails, useConversationCallProgress, type ConversationRoundDetail } from '@/app/conversation'
 import { ExecutionResultComponent, reconcileAIResult, type ExecutionResult } from '@/app/work'
@@ -213,11 +214,15 @@ const onLlmCallDelete = (response: { data?: { id: string } } | { id: string }) =
   llmCalls.value = llmCalls.value.filter(call => call.id !== id)
 }
 const onLlmCallCleanup = () => { if (expanded.value) void loadDetail() }
+useLlmInvalidation(() => expanded.value && roundId.value ? `${props.roomId}/${roundId.value}` : null, loadDetail)
 
 async function loadDetail(): Promise<void> {
   const currentRoundId = roundId.value
+  const room = props.roomId
   if (!currentRoundId) return
   const request = ++detailRequest
+  const session = sessionGeneration()
+  const previous = new Map(llmCalls.value.map(call => [call.id, call]))
   loading.value = true
   llmCallsLoading.value = true
   loadError.value = ''
@@ -226,22 +231,26 @@ async function loadDetail(): Promise<void> {
     conversationService.getRound(currentRoundId),
     conversationService.llmCalls(currentRoundId),
   ])
-  if (request !== detailRequest || currentRoundId !== roundId.value) return
+  if (request !== detailRequest || currentRoundId !== roundId.value || room !== props.roomId || session !== sessionGeneration()) return
   if (roundResult.status === 'fulfilled') {
     roundDetail.value = roundResult.value
   } else {
     loadError.value = apiErrorDetail(roundResult.reason) ?? t('chat.error')
   }
   if (callsResult.status === 'fulfilled') {
-    llmCalls.value = mergeLlmCalls(callsResult.value, llmCalls.value)
+    // Keep only events newer than this snapshot request. Older local rows can
+    // otherwise mask a terminal state or resurrect a call no longer visible.
+    const changed = llmCalls.value.filter(call => previous.get(call.id) !== call)
+    llmCalls.value = mergeLlmCalls(callsResult.value, changed)
   } else {
+    llmCalls.value = []
     llmCallsError.value = apiErrorDetail(callsResult.reason) ?? t('chat.error')
   }
   loading.value = false
   llmCallsLoading.value = false
 }
 
-watch(roundId, () => {
+watch([() => props.roomId, roundId], () => {
   pendingAction.value = null
   controlError.value = ''
   detailRequest += 1

@@ -45,13 +45,17 @@ async fn postgres_dataset_personal_tree_preserves_other_classification_and_canon
     let (reader, reader_token) = user(&pool, &["DATASET_READ"]).await;
     let (_, denied_token) = user(&pool, &[]).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}/api/datasets", listener.local_addr().unwrap());
-    let site = routes().with_state(AppState {
-        pool: pool.clone(),
-        secure_cookies: false,
-        encryption: None,
-        shutdown: CancellationToken::new(),
-    });
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let base = format!("{origin}/api/datasets");
+    let fixture = format!("{origin}/standalone/api/datasets");
+    let site = coexist_routes()
+        .nest("/standalone", routes())
+        .with_state(AppState {
+            pool: pool.clone(),
+            secure_cookies: false,
+            encryption: None,
+            shutdown: CancellationToken::new(),
+        });
     let server = tokio::spawn(async move { axum::serve(listener, site).await.unwrap() });
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -59,8 +63,15 @@ async fn postgres_dataset_personal_tree_preserves_other_classification_and_canon
         .build()
         .unwrap();
     let request = |method, path: &str, token: &str| {
+        // Creation and metadata edits only prepare the fixture. All personal
+        // organization operations must be available during coexistence.
+        let endpoint = if path.is_empty() || method == reqwest::Method::PATCH {
+            &fixture
+        } else {
+            &base
+        };
         client
-            .request(method, format!("{base}{path}"))
+            .request(method, format!("{endpoint}{path}"))
             .bearer_auth(token)
     };
     let get = |path: &str, token: &str| request(reqwest::Method::GET, path, token);
@@ -393,7 +404,7 @@ async fn postgres_dataset_personal_tree_preserves_other_classification_and_canon
         StatusCode::OK
     );
     let page = value(
-        get("?classification=root", &reader_token)
+        get("?classification=root&sort_desc=0", &reader_token)
             .send()
             .await
             .unwrap(),

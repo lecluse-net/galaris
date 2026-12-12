@@ -14,7 +14,7 @@ use super::coordinates::{Coordinates, clean_space};
 const CONTACTS: &str = "FROM public.memory_items contact
     WHERE contact.owner_agent_id IS NOT NULL AND ($1::int[] IS NULL OR contact.owner_agent_id=ANY($1))
       AND contact.deleted_at IS NULL AND contact.source_managed
-      AND contact.managed_source_kind='messenger_contact' AND ($2::uuid IS NULL OR contact.id=$2)
+      AND contact.managed_source_kind='messenger_contact' AND ($2::uuid[] IS NULL OR contact.id=ANY($2))
       AND ($3::text IS NULL OR contact.title ILIKE $3 OR contact.search_text ILIKE $3 OR EXISTS (
         SELECT FROM public.memory_contact_identities identity
         WHERE identity.contact_item_id=contact.id AND identity.owner_agent_id=contact.owner_agent_id
@@ -150,7 +150,7 @@ pub(super) async fn get_for_owners(
     owners: Option<&[i32]>,
     id: Uuid,
 ) -> Result<Option<Contact>, sqlx::Error> {
-    Ok(load(db, owners, Some(id), None, 1, 0).await?.pop())
+    Ok(load(db, owners, Some(&[id]), None, 1, 0).await?.pop())
 }
 
 pub(super) async fn list(
@@ -175,7 +175,7 @@ pub(super) async fn list_for_owners(
     let pattern = (!needle.is_empty()).then(|| format!("%{needle}%"));
     let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {CONTACTS}"))
         .bind(owners)
-        .bind(None::<Uuid>)
+        .bind(None::<&[Uuid]>)
         .bind(pattern.as_deref())
         .fetch_one(&mut *db)
         .await?;
@@ -205,10 +205,18 @@ pub(super) async fn identities(
     .await
 }
 
+pub(super) async fn selected(
+    db: &mut PgConnection,
+    agent: i32,
+    contacts: &[Uuid],
+) -> Result<Vec<Contact>, sqlx::Error> {
+    load(db, Some(&[agent]), Some(contacts), None, contacts.len() as i64, 0).await
+}
+
 async fn load(
     db: &mut PgConnection,
     owners: Option<&[i32]>,
-    contact: Option<Uuid>,
+    contact: Option<&[Uuid]>,
     pattern: Option<&str>,
     limit: i64,
     offset: i64,

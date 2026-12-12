@@ -74,6 +74,11 @@ $1 == "file" && NF == 2 { add_file($2); next }
 $1 == "receipt" && NF == 2 {
     if ($2 in received) invalid("réception dupliquée : " $2)
     received[$2] = 1
+    receipt_order[++recorded] = $2
+    next
+}
+$1 == "proxy" {
+    routes[++route_count] = substr($0, 7)
     next
 }
 $1 == "contract" && NF == 7 {
@@ -103,6 +108,7 @@ END {
         if (sources[key] != "-" && !(sources[key] in seen))
             invalid("fichier de preuve introuvable : " sources[key])
         scope[module]++
+        totals[stages[key]]++
         if (stages[key] == "wired") native[module]++
         if (stages[key] == "wired" && status[gates[key]] == "passed") verified[module]++
     }
@@ -112,6 +118,7 @@ END {
         if (!(module in declared) && !(counts[module, "py"] && counts[module, "rs"] && scope[module]))
             invalid("module reçu absent de l’inventaire : " module)
         receipt_count++
+        if (module in declared) active_receipts++
     }
     if (!revision || !snapshot || !length(declared) || errors) exit 2
 
@@ -129,13 +136,34 @@ END {
         declared_count += declared[module]
         if (scope[module]) inventoried++
     }
-    printf "\n**%d modules déclarés côté Python**. %d lignes disposent d’un périmètre fonctionnel recensé.\n",
-        declared_count, inventoried
+    printf "\nLe registre couvre **%d modules déclarés côté Python**, dont **%d reçus à 100 %%** et **%d à qualifier**. ", declared_count, active_receipts, declared_count - active_receipts
+    if (receipt_count > active_receipts) printf "Réceptions hors liste d’activation **%d**.\n", receipt_count - active_receipts
+    else print ""
+    if (recorded) {
+        print "\n### Modules reçus, du plus récent au plus ancien dans le registre\n"
+        for (i = recorded; i >= 1; i--) {
+            module = receipt_order[i]
+            printf "%s`%s`%s", i == recorded ? "" : ", ", module, declared[module] ? "" : " (hors liste)"
+        }
+        print ".\n"
+    }
+    printf "Le relevé couvre %d périmètres fonctionnels.\n", inventoried
     printf "**%d fichiers Rust / %d Python** hors tests, soit **%s** des fichiers de code dans ce périmètre.\n",
         rs, py, share(rs, rs + py)
     if (legacy_python || legacy_rust) {
         location = legacy_python && legacy_rust ? "Python et Rust" : (legacy_python ? "Python" : "Rust")
         printf "\nLes fichiers historiques `app/task` (%s) sont attribués à `app.work`. Les API et schémas ne sont pas déclarés équivalents.\n", location
+    }
+    printf "\nLe serveur Rust autonome expose **%d contrats**. Le registre en classe %d comme partiels et %d comme absents.\n",
+        totals["wired"], totals["candidate"], totals["absent"]
+    print "\n## Routage de l’application\n"
+    printf "Le [relais commun à Nginx et Vite](front/coexist-routes.conf) contient **%d règles** vers Rust. ", route_count
+    print "Une règle peut couvrir plusieurs méthodes et chemins. Les autres appels API restent sur Python."
+    print "Ce relevé décrit la configuration du dépôt. Il ne vérifie ni le déploiement ni les réponses HTTP."
+    if (route_count) {
+        print "\n<details>\n<summary>Afficher les règles de routage</summary>\n\n```nginx"
+        for (i = 1; i <= route_count; i++) print routes[i]
+        print "```\n\n</details>"
     }
     print "\n## Inventaire par module\n"
     print "Branché et vérifié portent sur les contrats recensés. « N/D » signifie que le périmètre fonctionnel n’est pas encore recensé."

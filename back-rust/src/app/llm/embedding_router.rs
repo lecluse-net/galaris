@@ -12,9 +12,10 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use crate::{
-    app::agent::contracts::{AIResult, InferenceError, Usage},
+    app::harness::contracts::{AIResult, InferenceError, Usage},
     core::{
         http::{ApiError, AppState, localized},
         user::Actor,
@@ -24,7 +25,7 @@ use crate::{
 use super::{
     embedding::EmbeddingBatch,
     inference_router::{map_admission_error, map_store_error, require_llm_api},
-    model_admission::embedding::admit_embedding_in,
+    model_admission::{AdmissionError, embedding::admit_embedding_in},
     store::{InferenceAuthority, InferenceStore, StoreError},
     worker::account_physical,
 };
@@ -87,101 +88,293 @@ async fn embeddings(
     };
     let batch = EmbeddingBatch::new(texts, input.dimensions)
         .map_err(|error| map_admission_error(error, &headers))?;
-    let mut transaction = state.pool.begin().await?;
-    let model = admit_embedding_in(
-        &mut transaction,
-        actor.user.id,
-        &input.model,
-        state.encryption.as_deref(),
-        batch.dimensions(),
+    let selector = input.model.clone();
+    let (id, response) = execute_embedding(
+        &state,
+        &actor,
+        &headers,
+        Some(input.model),
+        batch,
+        input.encoding_format,
+        move |vectors, usage| format_response(&selector, vectors, usage, input.encoding_format),
     )
-    .await
-    .map_err(|error| map_store_error(StoreError::Admission(error), &headers))?;
-    let authority = InferenceAuthority {
-        requester_user_id: Some(actor.user.id),
-        api_token_label: actor.api_token_label,
-        authenticated_direct: true,
-        ..Default::default()
-    };
-    let store = InferenceStore::new(state.pool);
-    let call = store
-        .start_embedding_call_in(
-            &mut transaction,
-            &authority,
-            &model,
-            &input.model,
-            &json!({"correlation_ref": input.model, "input_count": batch.len(),
-            "dimensions": batch.dimensions(), "encoding_format": input.encoding_format.name()}),
-        )
-        .await
-        .map_err(|error| map_store_error(error, &headers))?;
-
-    let id = call.id();
-    let cancelled = CancellationToken::new();
-    let _stop_on_disconnect = cancelled.clone().drop_guard();
-    // Own the transaction and permit in the same work so a disconnect during
-    // COMMIT still releases the committed permit and closes the physical call.
-    let response = tokio::spawn(async move {
-        transaction.commit().await?;
-        let started = Instant::now();
-        let mut result = AIResult {
-            prompt: String::new(),
-            system_prompt: String::new(),
-            messages: Vec::new(),
-            execution_time: 0.0,
-            result: String::new(),
-            structured_output: None,
-            cost: 0.0,
-            usage: Usage::default(),
-            tools_used: Vec::new(),
-            metadata: Map::new(),
-            success: true,
-        };
-        let mut receipt = None;
-        let output = tokio::select! {
-            biased;
-            _ = cancelled.cancelled() => Err(InferenceError::Cancelled),
-            _ = state.shutdown.cancelled() => Err(InferenceError::Cancelled),
-            output = tokio::time::timeout(EMBEDDING_DEADLINE, model.driver.run(batch)) =>
-                output.unwrap_or(Err(InferenceError::Deadline)),
-        };
-        let response = output.and_then(|output| {
-            result.usage = output.usage;
-            receipt = Some(output.receipt);
-            format_response(
-                &input.model,
-                output.vectors,
-                output.raw_usage,
-                input.encoding_format,
-            )
-        });
-        if let Err(error) = response {
-            result.fail(error);
-        }
-        result.execution_time = started.elapsed().as_secs_f64();
-        let accounting = account_physical(&mut result, model.pricing, false);
-        store
-            .settle_embedding_call(
-                &call,
-                &result,
-                accounting,
-                receipt.as_ref(),
-                matches!(response, Err(InferenceError::Cancelled)),
-            )
-            .await?;
-        Ok::<_, StoreError>(response)
-    })
-    .await
-    .map_err(|_| ApiError::internal())?
-    .map_err(|error| map_store_error(error, &headers))?
-    .map_err(|error| embedding_failure(error, &headers))?;
-
+    .await?;
     let mut response_headers = HeaderMap::new();
     response_headers.insert(
         "x-galaris-llm-call-id",
         HeaderValue::from_str(&id.to_string()).map_err(|_| ApiError::internal())?,
     );
     Ok((response_headers, Json(response)))
+}
+
+/// A retrieval batch uses only the configured installation-wide profile.
+/// A missing, private or unavailable vector service leaves lexical retrieval available.
+pub(super) async fn document_vectors(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    texts: Vec<String>,
+) -> Result<(Uuid, Vec<Vec<f64>>), ApiError> {
+    let batch =
+        EmbeddingBatch::new(texts, None).map_err(|error| map_admission_error(error, headers))?;
+    execute_embedding(
+        state,
+        actor,
+        headers,
+        None,
+        batch,
+        Encoding::Float,
+        |vectors, _| Ok(vectors),
+    )
+    .await
+}
+
+async fn execute_embedding<T: Send + 'static>(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    selector: Option<String>,
+    batch: EmbeddingBatch,
+    encoding: Encoding,
+    project: impl FnOnce(Vec<Vec<f64>>, Option<Map<String, Value>>) -> Result<T, InferenceError>
+    + Send
+    + 'static,
+) -> Result<(Uuid, T), ApiError> {
+    let retrieval = selector.is_none();
+    let mut pending = None;
+    let deadline = tokio::time::Instant::now() + EMBEDDING_DEADLINE;
+    let (transaction, selector, model) = loop {
+        let mut transaction = state.pool.begin().await?;
+        actor
+            .lock_grant(&mut transaction, headers, &["LLM_API_ACCESS"])
+            .await?;
+        let selected = match selector.clone() {
+            Some(explicit) => explicit,
+            None => shared_selector(&mut transaction).await?.ok_or_else(|| {
+                ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "No shared vector profile")
+            })?,
+        };
+        let error = match admit_embedding_in(
+            &mut transaction,
+            actor.user.id,
+            &selected,
+            state.encryption.as_deref(),
+            batch.dimensions(),
+            &mut pending,
+        )
+        .await
+        {
+            Ok(model) => break (transaction, selected, model),
+            Err(error) => error,
+        };
+        transaction.rollback().await?;
+        if matches!(
+            error,
+            AdmissionError::ProviderCapacity | AdmissionError::BudgetBusy
+        ) && let Some(waiting) = &pending
+        {
+            tokio::select! {
+                biased;
+                _=state.shutdown.cancelled()=>{}
+                _=tokio::time::sleep_until(deadline)=>{}
+                _=waiting.wake()=>continue,
+            }
+        }
+        return Err(map_store_error(StoreError::Admission(error), headers));
+    };
+    let authority = InferenceAuthority {
+        requester_user_id: Some(actor.user.id),
+        api_token_label: actor.api_token_label.clone(),
+        authenticated_direct: true,
+        ..Default::default()
+    };
+    Accepted {
+        authority,
+        model,
+        selector,
+        batch,
+        encoding,
+        retrieval,
+    }
+    .execute(state, headers, transaction, project)
+    .await
+}
+
+async fn shared_selector(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT f.code||'/embedding/default' FROM public.params v
+         JOIN public.llm_profiles f ON f.id::text=btrim(v.value)
+         JOIN public.llms m ON m.id=f.vector_llm_id
+         JOIN public.llm_providers p ON p.id=m.llm_provider_id
+         WHERE v.name=$1 AND p.user_id IS NULL AND NOT m.is_subscription
+           AND p.is_active AND p.deleted_at IS NULL AND m.deleted_at IS NULL
+         FOR SHARE OF v,f FOR NO KEY UPDATE OF m,p",
+    )
+    .bind(super::profile_selection::CURRENT_PROFILE_PARAM)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+pub(crate) struct Accepted {
+    authority: InferenceAuthority,
+    model: super::model_admission::embedding::AdmittedEmbedding,
+    selector: String,
+    batch: EmbeddingBatch,
+    encoding: Encoding,
+    retrieval: bool,
+}
+
+/// Authorize one shared provider in the same transaction that owns the
+/// private file, the agent token and the current tool permissions.
+pub(crate) async fn search_profile(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    requester: i32,
+) -> Result<Option<String>, sqlx::Error> {
+    if !crate::core::authorize::lock_any(tx, requester, None, &["LLM_API_ACCESS"]).await?
+        || shared_selector(tx).await?.is_none()
+    {
+        return Ok(None);
+    }
+    Ok(super::configured_embeddings::current(tx)
+        .await?
+        .map(|m| m.key()))
+}
+
+impl Accepted {
+    pub(crate) async fn for_file_search(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        key: Option<&crate::core::params::crypto::Encryption>,
+        requester: i32,
+        agent: i32,
+        texts: Vec<String>,
+    ) -> Result<Option<Self>, ApiError> {
+        let Some(selector) = shared_selector(tx).await? else {
+            return Ok(None);
+        };
+        let Ok(batch) = EmbeddingBatch::new(texts, None) else {
+            return Ok(None);
+        };
+        let model = match admit_embedding_in(tx, requester, &selector, key, None, &mut None).await {
+            Ok(model) => model,
+            Err(AdmissionError::Inference(InferenceError::Storage)) => {
+                return Err(ApiError::internal());
+            }
+            Err(_) => return Ok(None),
+        };
+        let authority = InferenceAuthority {
+            requester_user_id: Some(requester),
+            source_kind: Some("file_search".into()),
+            source_id: Some(agent.to_string()),
+            ..Default::default()
+        };
+        Ok(Some(Self {
+            authority,
+            model,
+            selector,
+            batch,
+            encoding: Encoding::Float,
+            retrieval: true,
+        }))
+    }
+
+    pub(crate) async fn search(
+        self,
+        state: &AppState,
+        tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    ) -> Result<(Uuid, Vec<Vec<f64>>), ApiError> {
+        self.execute(state, &HeaderMap::new(), tx, |v, _| Ok(v))
+            .await
+    }
+
+    async fn execute<T: Send + 'static>(
+        self,
+        state: &AppState,
+        headers: &HeaderMap,
+        mut transaction: sqlx::Transaction<'static, sqlx::Postgres>,
+        project: impl FnOnce(Vec<Vec<f64>>, Option<Map<String, Value>>) -> Result<T, InferenceError>
+        + Send
+        + 'static,
+    ) -> Result<(Uuid, T), ApiError> {
+        let Self {
+            authority,
+            model,
+            selector,
+            batch,
+            encoding,
+            retrieval,
+        } = self;
+        let store = InferenceStore::new(state.pool.clone());
+        let shutdown = state.shutdown.clone();
+        let mut trace = json!({"correlation_ref": selector, "input_count": batch.len(),
+            "dimensions": batch.dimensions(), "encoding_format": encoding.name()});
+        if retrieval {
+            trace["document_retrieval"] = json!(true);
+        }
+        let call = store
+            .start_embedding_call_in(&mut transaction, &authority, &model, &selector, &trace)
+            .await
+            .map_err(|error| map_store_error(error, &headers))?;
+
+        let id = call.id();
+        let cancelled = CancellationToken::new();
+        let _stop_on_disconnect = cancelled.clone().drop_guard();
+        // Own the transaction and permit in the same work so a disconnect during
+        // COMMIT still releases the committed permit and closes the physical call.
+        let response = tokio::spawn(async move {
+            transaction.commit().await?;
+            model.ticket.admitted();
+            let started = Instant::now();
+            let mut result = AIResult {
+                prompt: String::new(),
+                system_prompt: String::new(),
+                messages: Vec::new(),
+                execution_time: 0.0,
+                result: String::new(),
+                structured_output: None,
+                cost: 0.0,
+                usage: Usage::default(),
+                tools_used: Vec::new(),
+                metadata: Map::new(),
+                success: true,
+            };
+            let mut receipt = None;
+            let output = tokio::select! {
+                biased;
+                _ = cancelled.cancelled() => Err(InferenceError::Cancelled),
+                _ = shutdown.cancelled() => Err(InferenceError::Cancelled),
+                output = tokio::time::timeout(EMBEDDING_DEADLINE, model.driver.run(batch)) =>
+                    output.unwrap_or(Err(InferenceError::Deadline)),
+            };
+            let response = output.and_then(|output| {
+                result.usage = output.usage;
+                receipt = Some(output.receipt);
+                project(output.vectors, output.raw_usage)
+            });
+            if let Err(error) = response {
+                result.fail(error);
+            }
+            result.execution_time = started.elapsed().as_secs_f64();
+            let accounting = account_physical(&mut result, model.pricing, false);
+            store
+                .settle_embedding_call(
+                    &call,
+                    &result,
+                    accounting,
+                    receipt.as_ref(),
+                    matches!(response, Err(InferenceError::Cancelled)),
+                )
+                .await?;
+            Ok::<_, StoreError>(response)
+        })
+        .await
+        .map_err(|_| ApiError::internal())?
+        .map_err(|error| map_store_error(error, &headers))?
+        .map_err(|error| embedding_failure(error, &headers))?;
+
+        Ok((id, response))
+    }
 }
 
 fn embedding_failure(error: InferenceError, headers: &HeaderMap) -> ApiError {

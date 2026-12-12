@@ -9,6 +9,7 @@ services:
         galaris_exec_source: ./galaris-exec
         code_executor: ./code-executor
         skills_source: ./back/app/skill/system_skills
+        service_catalog_source: ./back/app/services/service_catalog
         product_docs: ./docs
         project_docs: ./project
     command: [dbadmin, synchronize, --python-coexist, --mode, test]

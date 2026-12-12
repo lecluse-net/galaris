@@ -282,11 +282,18 @@ impl Readiness {
 }
 
 pub(crate) fn routes(pool: PgPool, runtime: Runtime) -> Router {
+    public_routes()
+        // The same Vite and Nginx builds can front either server. Their
+        // readiness rewrite must never probe Python on a standalone server.
+        .route("/internal/health/coexist/ready", get(ready))
+        .with_state((pool, runtime))
+}
+
+fn public_routes() -> Router<(PgPool, Runtime)> {
     Router::new()
         .route("/api/health", get(live))
         .route("/api/health/live", get(live))
         .route("/api/health/ready", get(ready))
-        .with_state((pool, runtime))
 }
 
 async fn live() -> Json<Health> {

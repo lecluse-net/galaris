@@ -1,8 +1,8 @@
 use std::{fs, path::Path};
 
+use crate::app::file_share::test_support::{agent, user};
 use axum::http::header;
 use reqwest::Client;
-use sha2::{Digest, Sha256};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use tokio_util::sync::CancellationToken;
 
@@ -26,7 +26,7 @@ async fn postgres_managed_file_download_keeps_owner_scope_and_streams_existing_b
     );
     let (owner, owner_token) = user(&pool, &["FILE_ACCESS"]).await;
     let (outsider, outsider_token) = user(&pool, &["FILE_ACCESS"]).await;
-    let (_, admin_token) = user(&pool, &["FILE_EDIT", "AGENT_MANAGE_ALL"]).await;
+    let (admin, admin_token) = user(&pool, &["FILE_EDIT", "AGENT_MANAGE_ALL"]).await;
     let (_, denied_token) = user(&pool, &[]).await;
     let agent_id = agent(&pool, owner).await;
     let outsider_agent = agent(&pool, outsider).await;
@@ -53,18 +53,127 @@ async fn postgres_managed_file_download_keeps_owner_scope_and_streams_existing_b
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let router = routes_with_root(Some(fixture.0.clone())).with_state(AppState {
-        pool: pool.clone(),
-        encryption: None,
-        secure_cookies: false,
-        shutdown: CancellationToken::new(),
-    });
+    let router = routes_with_root(Some(fixture.0.clone()))
+        .merge(crate::app::file_share::console_browser::read_routes())
+        .merge(crate::app::file_share::uploads::routes_with_root(Some(
+            fixture.0.clone(),
+        )))
+        .with_state(AppState {
+            pool: pool.clone(),
+            encryption: None,
+            secure_cookies: false,
+            shutdown: CancellationToken::new(),
+        });
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
     let prefix = format!("http://{address}/api/file-share/files");
     let content = |id: Uuid, agent: i32| format!("{prefix}/{id}/content?agent_id={agent}");
     let path = content(id, agent_id);
+    let post = |token: &str| {
+        client
+            .post(format!("{prefix}?agent_id={agent_id}"))
+            .bearer_auth(token)
+            .multipart(
+                reqwest::multipart::Form::new().part(
+                    "upload",
+                    reqwest::multipart::Part::bytes(bytes.clone())
+                        .file_name("Report.txt")
+                        .mime_str("text/plain")
+                        .unwrap(),
+                ),
+            )
+    };
+    assert_eq!(
+        post(&owner_token).send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    let response = post(&admin_token).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let uploaded: serde_json::Value =
+        serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    let upload_id = managed::file_id(uploaded["uri"].as_str().unwrap()).unwrap();
+    let rename = |token: &str, name: &str| {
+        client
+            .patch(format!("{prefix}/{upload_id}?agent_id={agent_id}"))
+            .bearer_auth(token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(json!({"name":name}).to_string())
+    };
+    assert_eq!(
+        rename(&owner_token, "Renamed.txt")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        rename(&admin_token, "../bad")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let response = rename(&admin_token, "Renamed.txt").send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let item: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(item["uri"], uploaded["uri"]);
+    assert_eq!(item["checksum"], uploaded["checksum"]);
+    assert_eq!(item["name"], "Renamed.txt");
+    let search = format!(
+        "http://{address}/api/file-share/browser/search?agent_id={agent_id}&uri=file%3A%2F%2F&query=renamed"
+    );
+    let response = client
+        .get(&search)
+        .bearer_auth(&owner_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let result: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(result["hits"][0]["resource"], item);
+    let thumb = format!("{prefix}/{upload_id}/thumbnail?agent_id={agent_id}");
+    assert_eq!(
+        status(client, &thumb, &outsider_token).await,
+        StatusCode::NOT_FOUND
+    );
+    let response = client
+        .get(&thumb)
+        .bearer_auth(&owner_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/webp");
+    let image = image::load_from_memory(&response.bytes().await.unwrap()).unwrap();
+    assert!(image.width().max(image.height()) <= 320);
+    assert_eq!(
+        uploaded["metadata"]["content_search"]["uri"],
+        uploaded["uri"]
+    );
+    assert_eq!(uploaded["size"], bytes.len());
+    assert_eq!(
+        sqlx::query_scalar::<_, i32>("SELECT created_by FROM public.files WHERE id=$1")
+            .bind(upload_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        admin
+    );
+    let replay = client
+        .get(content(upload_id, agent_id))
+        .bearer_auth(&owner_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(replay.status(), StatusCode::OK);
+    assert_eq!(&replay.bytes().await.unwrap()[..], bytes.as_slice());
+    assert_eq!(
+        status(client, &content(upload_id, outsider_agent), &admin_token).await,
+        StatusCode::NOT_FOUND
+    );
 
     assert_eq!(
         client.get(&path).send().await.unwrap().status(),
@@ -144,6 +253,81 @@ async fn postgres_managed_file_download_keeps_owner_scope_and_streams_existing_b
         format!("bytes */{}", bytes.len())
     );
 
+    let state = AppState {
+        pool: pool.clone(),
+        encryption: None,
+        secure_cookies: false,
+        shutdown: CancellationToken::new(),
+    };
+    let alias = format!("document://{}/attachments/{upload_id}", Uuid::new_v4());
+    sqlx::query("INSERT INTO public.file_aliases(id,file_id,uri) VALUES(gen_random_uuid(),$1,$2)")
+        .bind(upload_id)
+        .bind(&alias)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        retire(
+            &state,
+            pool.begin().await.unwrap(),
+            &fixture.0,
+            agent_id,
+            upload_id,
+            admin,
+            &HeaderMap::new()
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        status(client, &content(upload_id, agent_id), &owner_token).await,
+        StatusCode::OK
+    );
+    sqlx::query("DELETE FROM public.file_aliases WHERE file_id=$1 AND uri=$2")
+        .bind(upload_id)
+        .bind(alias)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // The primary URL foreign key is checked at commit, after both rows exist.
+    let mut tx = pool.begin().await.unwrap();
+    let node:Uuid=sqlx::query_scalar("INSERT INTO public.memory_items(id,owner_agent_id,resource_id,content_hash,content,primary_url)
+            VALUES(gen_random_uuid(),$1,'synthetic',repeat('0',64),'demo',$2) RETURNING id")
+        .bind(agent_id).bind(format!("file://{upload_id}")).fetch_one(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO public.memory_urls(id,memory_node_id,url) VALUES(gen_random_uuid(),$1,$2),(gen_random_uuid(),$1,$3)")
+        .bind(node).bind(format!("file://{upload_id}")).bind("https://example.invalid/synthetic").execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    retire(
+        &state,
+        pool.begin().await.unwrap(),
+        &fixture.0,
+        agent_id,
+        upload_id,
+        admin,
+        &HeaderMap::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        status(client, &content(upload_id, agent_id), &owner_token).await,
+        StatusCode::NOT_FOUND
+    );
+    assert!(
+        !fixture
+            .0
+            .join(crate::core::storage::file_key(upload_id))
+            .exists()
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT primary_url FROM public.memory_items WHERE id=$1 AND deleted_at IS NULL"
+        )
+        .bind(node)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        "https://example.invalid/synthetic"
+    );
     access_revocation(&pool, owner).await;
     assert_eq!(
         status(client, &path, &owner_token).await,
@@ -166,10 +350,10 @@ async fn postgres_managed_file_download_keeps_owner_scope_and_streams_existing_b
     server.abort();
 }
 
-struct StoreFixture(PathBuf);
+pub(in crate::app::file_share) struct StoreFixture(pub(in crate::app::file_share) PathBuf);
 
 impl StoreFixture {
-    async fn new(pool: &PgPool) -> Self {
+    pub(in crate::app::file_share) async fn new(pool: &PgPool) -> Self {
         let root = configured_file_root()
             .expect("configured disposable file store")
             .join(format!("file-download-{}", Uuid::new_v4()));
@@ -199,75 +383,6 @@ async fn status(client: &Client, path: &str, token: &str) -> StatusCode {
         .await
         .unwrap()
         .status()
-}
-
-async fn user(pool: &PgPool, privileges: &[&str]) -> (i32, String) {
-    let name = format!("file-download-{}", Uuid::new_v4());
-    let id: i32 = sqlx::query_scalar(
-        "INSERT INTO public.users (email,hashed_password,is_active)
-        VALUES ($1,'synthetic',true) RETURNING id",
-    )
-    .bind(format!("{name}@example.invalid"))
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    let token = format!("ut_{}", Uuid::new_v4().simple());
-    sqlx::query(
-        "INSERT INTO public.user_tokens (user_id,token_encrypted,token_hash,enabled)
-        VALUES ($1,'synthetic',$2,true)",
-    )
-    .bind(id)
-    .bind(hex::encode(Sha256::digest(token.as_bytes())))
-    .execute(pool)
-    .await
-    .unwrap();
-    if !privileges.is_empty() {
-        let role: i32 =
-            sqlx::query_scalar("INSERT INTO public.roles(code) VALUES ($1) RETURNING id")
-                .bind(name)
-                .fetch_one(pool)
-                .await
-                .unwrap();
-        let seeded = sqlx::query(
-            "INSERT INTO public.role_privileges (role_id,privilege_id)
-            SELECT $1,id FROM public.privileges WHERE code=ANY($2)",
-        )
-        .bind(role)
-        .bind(privileges)
-        .execute(pool)
-        .await
-        .unwrap();
-        assert_eq!(seeded.rows_affected(), privileges.len() as u64);
-        sqlx::query(
-            "INSERT INTO public.assignments (user_id,role_id,is_default) VALUES ($1,$2,true)",
-        )
-        .bind(id)
-        .bind(role)
-        .execute(pool)
-        .await
-        .unwrap();
-    }
-    (id, token)
-}
-
-async fn agent(pool: &PgPool, owner: i32) -> i32 {
-    let title: i32 = sqlx::query_scalar(
-        "INSERT INTO public.titles (label,gender)
-        VALUES ('Synthetic file download','X') RETURNING id",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    sqlx::query_scalar(
-        "INSERT INTO public.agents (user_id,title_id,first_name,last_name,code)
-        VALUES ($1,$2,'Synthetic','File',$3) RETURNING id",
-    )
-    .bind(owner)
-    .bind(title)
-    .bind(format!("download-{}", Uuid::new_v4()))
-    .fetch_one(pool)
-    .await
-    .unwrap()
 }
 
 async fn access_revocation(pool: &PgPool, owner: i32) {

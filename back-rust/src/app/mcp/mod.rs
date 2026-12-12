@@ -2,14 +2,18 @@ use crate::modules::Module;
 
 pub(crate) mod documentation;
 mod models;
+pub(crate) mod native;
 mod principal;
 mod privileges;
+pub(crate) mod system;
+pub(crate) mod tokens;
 mod tools;
 mod transport;
 
 #[cfg(test)]
 mod tests;
 
+pub(crate) use principal::accounting_agent;
 pub(crate) use transport::routes;
 
 pub(crate) const MODULE: Module = Module {
@@ -17,3 +21,10 @@ pub(crate) const MODULE: Module = Module {
     privileges: privileges::DEFINITIONS,
     ..Module::new("app.mcp")
 };
+
+#[cfg(test)]
+pub(crate) use tests::exercise_project;
+#[cfg(all(test,target_os = "linux"))]
+pub(crate) use tests::file_search::exercise as exercise_file_search;
+#[cfg(test)]
+pub(crate) use tests::response as test_response;

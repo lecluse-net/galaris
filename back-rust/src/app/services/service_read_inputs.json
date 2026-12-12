@@ -1,0 +1,172 @@
+{
+  "service_connection_function_list": {
+    "additionalProperties": false,
+    "properties": {
+      "service_code": {
+        "type": "string"
+      },
+      "agent_id": {
+        "type": "integer"
+      },
+      "offset": {
+        "default": 0,
+        "type": "integer"
+      },
+      "limit": {
+        "default": 50,
+        "type": "integer"
+      },
+      "runtime": {
+        "default": "internal",
+        "type": "string"
+      },
+      "conversation_only": {
+        "default": false,
+        "type": "boolean"
+      },
+      "account_email": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "service_code",
+      "agent_id"
+    ],
+    "type": "object"
+  },
+  "service_connection_get": {
+    "additionalProperties": false,
+    "properties": {
+      "service_code": {
+        "type": "string"
+      },
+      "agent_id": {
+        "type": "integer"
+      },
+      "account_email": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "service_code",
+      "agent_id"
+    ],
+    "type": "object"
+  },
+  "service_function_get": {
+    "additionalProperties": false,
+    "properties": {
+      "service_code": {
+        "type": "string"
+      },
+      "function_name": {
+        "type": "string"
+      },
+      "agent_id": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "account_email": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "service_code",
+      "function_name"
+    ],
+    "type": "object"
+  },
+  "service_function_list": {
+    "additionalProperties": false,
+    "properties": {
+      "service_code": {
+        "type": "string"
+      },
+      "agent_id": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "account_email": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "offset": {
+        "default": 0,
+        "type": "integer"
+      },
+      "limit": {
+        "default": 50,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "service_code"
+    ],
+    "type": "object"
+  },
+  "service_impact": {
+    "additionalProperties": false,
+    "properties": {
+      "service_code": {
+        "type": "string"
+      },
+      "offset": {
+        "default": 0,
+        "type": "integer"
+      },
+      "limit": {
+        "default": 50,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "service_code"
+    ],
+    "type": "object"
+  }
+}

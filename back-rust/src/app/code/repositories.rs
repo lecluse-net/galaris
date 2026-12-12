@@ -27,9 +27,15 @@ use crate::{
 };
 
 const ACCESS: &[&str] = &["CODE_ACCESS"];
+mod rooms;
 
 pub(crate) fn routes() -> Router<AppState> {
+    coexist_routes()
+}
+
+pub(crate) fn coexist_routes() -> Router<AppState> {
     Router::new()
+        .merge(rooms::routes())
         .route("/api/code/agents/{agent}/repository", post(register))
         .route("/api/code/workspaces/{id}", get(workspace))
         .route("/api/code/rooms/{room}", get(room_workspaces))
@@ -81,35 +87,81 @@ async fn register(
 ) -> Result<Json<Workspace>, ApiError> {
     actor.require_active_web_session(&headers)?;
     authorize::require_any(&state.pool, &actor, &headers, ACCESS).await?;
-    if !body.uri.starts_with("console://") {
+    register_for(&state, &actor, &headers, agent, &body, None).await
+}
+
+async fn register_for(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    agent: i32,
+    body: &Repository,
+    room: Option<rooms::Room<'_>>,
+) -> Result<Json<Workspace>, ApiError> {
+    if body.uri.chars().count() > 4096
+        || !body.uri.starts_with("console://")
+        || body.uri[10..]
+            .split('/')
+            .next()
+            .is_some_and(|s| s.contains('@'))
+    {
         return Err(invalid());
     }
-    let path = file_share::console_path(&body.uri).ok_or_else(invalid)?;
+    let preview = room.is_some_and(|room| room.preview.is_some());
+    let path = file_share::console_path(&body.uri)
+        .ok_or_else(|| if preview { rooms::missing() } else { invalid() })?;
     let encryption = state.encryption.as_deref().ok_or_else(offline)?;
 
     let mut tx = state.pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .execute(&mut *tx)
         .await?;
-    let (connection, owner) = registration_context(&mut tx, &actor, agent, false).await?;
+    let files = if preview {
+        let (_, files, _) = crate::app::console::ConsoleFiles::open_for_agent(
+            &mut tx,
+            agent,
+            Some(encryption),
+            false,
+        )
+        .await?
+        .ok_or_else(rooms::missing)?;
+        Some(files)
+    } else {
+        None
+    };
+    let (connection, owner) = registration_context(&mut tx, actor, agent, false).await?;
     let console = BoundConsole::resolve(&mut tx, connection, agent, encryption)
         .await
         .map_err(|_| offline())?;
     tx.commit().await?;
+    if let Some(files) = files
+        && !files
+            .file_info(path.clone(), false, 0)
+            .await
+            .is_ok_and(|entry| entry.is_dir)
+    {
+        return Err(rooms::missing());
+    }
     let target = console
         .discover_repository(path)
         .await
         .map_err(|error| match error {
             ConsoleError::Changed | ConsoleError::Configuration => invalid(),
             ConsoleError::Unavailable => unavailable(),
-            ConsoleError::Transport | ConsoleError::Storage => offline(),
+            ConsoleError::Transport => {
+                ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "code_console_unreachable")
+            }
+            ConsoleError::Storage => offline(),
         })?;
 
     let mut tx = state.pool.begin().await?;
-    if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, ACCESS).await? {
+    actor.lock_grant(&mut tx, headers, ACCESS).await?;
+    if let Some(room) = room
+        && room.agent(&mut tx, actor).await? != agent
+    {
         return Err(unavailable());
     }
-    let current = registration_context(&mut tx, &actor, agent, true).await?;
+    let current = registration_context(&mut tx, actor, agent, true).await?;
     if current != (connection, owner)
         || !BoundConsole::resolve(&mut tx, connection, agent, encryption)
             .await
@@ -132,7 +184,7 @@ async fn register(
     ).bind(connection).bind(&checkout.root).bind(&checkout.generation).fetch_optional(&mut *tx).await?;
     let (id, mode) = if let Some(id) = existing {
         let grants:Option<(String,bool)> = sqlx::query_as(
-            "SELECT g.mode,EXISTS(SELECT FROM public.code_grants a WHERE a.workspace_id=$1 AND a.agent_id=$2)
+            "SELECT g.mode,EXISTS(SELECT FROM public.code_grants a WHERE a.workspace_id=$1 AND a.agent_id=$2 FOR SHARE)
              FROM public.code_grants g WHERE g.workspace_id=$1 AND g.user_id=$3 FOR SHARE OF g",
         ).bind(id).bind(agent).bind(actor.user.id).fetch_optional(&mut *tx).await?;
         let (mode, true) = grants.ok_or_else(unavailable)? else {
@@ -172,6 +224,9 @@ async fn register(
         (id, "edit".to_owned())
     };
     let label = label(&checkout.home, &checkout.root).ok_or_else(invalid)?;
+    if let Some(room) = room {
+        super::presentation::link(&mut tx, id, room.id, None, None, "files").await?;
+    }
     tx.commit().await?;
     Ok(Json(Workspace::new(id, label, mode)))
 }
@@ -203,7 +258,7 @@ async fn registration_context(
     Ok((id, owner))
 }
 
-fn label(home: &str, root: &str) -> Option<String> {
+pub(super) fn label(home: &str, root: &str) -> Option<String> {
     let path = LocalPath::new(root).strip_prefix(home).ok()?;
     path.to_str()
         .filter(|part| !part.is_empty())
@@ -244,11 +299,17 @@ async fn room_workspaces(
     Path(room): Path<Uuid>,
 ) -> Result<Json<Vec<Workspace>>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, ACCESS).await?;
+    // The room history is bounded before applying per-repository access.
+    // Revoking a grant must not bring older links back into the list.
     let found: Vec<WorkspaceRow> = sqlx::query_as(
-        "SELECT w.id,w.home,w.root,g.mode FROM public.code_conversation_links l
+        "WITH recent AS (
+             SELECT workspace_id,requested_at FROM public.code_conversation_links
+             WHERE room_id=$1 ORDER BY requested_at DESC,workspace_id LIMIT 50
+         )
+         SELECT w.id,w.home,w.root,g.mode FROM recent l
          JOIN public.code_workspaces w ON w.id=l.workspace_id
          JOIN public.code_grants g ON g.workspace_id=w.id AND g.user_id=$2
-         WHERE l.room_id=$1 ORDER BY l.requested_at DESC,w.id LIMIT 50",
+         ORDER BY l.requested_at DESC,w.id",
     )
     .bind(room)
     .bind(actor.user.id)
@@ -256,3 +317,6 @@ async fn room_workspaces(
     .await?;
     Ok(Json(found.into_iter().filter_map(project).collect()))
 }
+
+#[cfg(test)]
+mod tests;

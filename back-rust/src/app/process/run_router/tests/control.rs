@@ -4,6 +4,9 @@ use crate::app::process::{scheduled_admission::admit_calendar, scheduled_worker}
 
 use super::{realtime::seed_definition, *};
 
+mod decision;
+mod activity;
+
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_process_pause_resume_replays_and_keeps_terminal_run_immutable() {

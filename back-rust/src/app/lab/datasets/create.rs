@@ -1,0 +1,210 @@
+//! Dataset-owned prompts are resolved only at creation. Subsequent changes to
+//! production settings must not change the conditions of an experiment.
+use super::{Dataset, access, cases::Case, configuration, missing_dataset};
+use crate::core::{
+    authorize,
+    http::{ApiError, AppState},
+    params,
+    user::Actor,
+};
+use axum::{
+    Json,
+    extract::{Path, State, rejection::JsonRejection},
+    http::{HeaderMap, StatusCode},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, sync::LazyLock};
+use uuid::Uuid;
+
+#[derive(Deserialize)]
+pub(super) struct Template {
+    pub(super) system_prompt: Option<String>,
+    pub(super) input_data: Value,
+    pub(super) expected_output: Value,
+}
+
+pub(super) fn template(mechanism: &str) -> Result<&'static Template, ApiError> {
+    static TEMPLATES: LazyLock<BTreeMap<String, Template>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("templates.json")).expect("packaged Lab templates")
+    });
+    TEMPLATES.get(mechanism).ok_or_else(ApiError::internal)
+}
+
+const OPERATING: &str = "ai.galaris-operating-prompt";
+const EXECUTORS: [(&str, &str); 3] = [
+    ("work", "ai.executor-system-prompt"),
+    ("conversation", "ai.conversation-executor-system-prompt"),
+    ("voice", "ai.voice-executor-system-prompt"),
+];
+
+pub(super) async fn suffixes(db: &mut sqlx::PgConnection) -> Result<BTreeMap<&'static str, String>, ApiError> {
+    let names = [OPERATING, EXECUTORS[0].1, EXECUTORS[1].1, EXECUTORS[2].1];
+    let stored = params::stored_values_in(db, &names).await?;
+    let effective = |key: &str| {
+        stored
+            .get(key)
+            .and_then(Option::as_deref)
+            .or_else(|| params::prompt_default(key))
+            .unwrap_or_default()
+            .trim()
+    };
+    let common = effective(OPERATING);
+    Ok(EXECUTORS
+        .into_iter()
+        .map(|(executor, key)| {
+            let text = [common, effective(key)]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            (executor, text)
+        })
+        .collect())
+}
+
+pub(super) async fn executor_prompts(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let codes = EXECUTORS
+        .into_iter()
+        .flat_map(|(name, _)| {
+            super::read_privileges(&format!("{name}_executor")).expect("executor privileges")
+        })
+        .collect::<Vec<_>>();
+    authorize::require_any(&state.pool, &actor, &headers, &codes).await?;
+    let mut db = state.pool.acquire().await?;
+    let defaults = suffixes(&mut db).await?;
+    Ok(Json(json!({"defaults":defaults})))
+}
+
+pub(super) fn invalid() -> ApiError {
+    ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid evaluation input")
+}
+
+pub(super) fn valid_name(name: &str, max: usize) -> bool {
+    !name.trim().is_empty() && !name.contains('\0') && name.chars().count() <= max
+}
+
+#[derive(Deserialize)]
+pub(super) struct NewDataset {
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default = "work")]
+    purpose: String,
+    prompt_suffix: Option<String>,
+    #[serde(default = "dispatcher")]
+    mechanism: String,
+}
+
+fn work() -> String {
+    "work".into()
+}
+fn dispatcher() -> String {
+    "dispatcher".into()
+}
+
+pub(super) async fn preview(
+    tx: &mut sqlx::PgConnection,
+    mechanism: &str,
+    prompt_suffix: Option<String>,
+) -> Result<(Value, Option<String>), ApiError> {
+    let template = template(mechanism)?;
+    let mut suffix = None;
+    let config = match mechanism {
+        "planner" | "memory_extraction" | "topic_classification" => {
+            configuration::defaults(tx, mechanism).await?
+        }
+        "goal_tracking" => {
+            let key = "ai.goal-tracking-system-prompt";
+            let value = params::stored_value_in(&mut *tx, key).await?;
+            let prompt = value
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .or_else(|| params::prompt_default(key))
+                .ok_or_else(ApiError::internal)?;
+            json!({"system_prompt":prompt})
+        }
+        key if key.ends_with("_executor") => {
+            suffix = Some(match prompt_suffix {
+                Some(text) => text.trim().to_owned(),
+                None => suffixes(tx)
+                    .await?
+                    .remove(key.trim_end_matches("_executor"))
+                    .ok_or_else(ApiError::internal)?,
+            });
+            json!({})
+        }
+        _ => {
+            json!({"system_prompt":template.system_prompt.as_deref().ok_or_else(ApiError::internal)?})
+        }
+    };
+    Ok((config, suffix))
+}
+
+pub(super) async fn dataset(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+    Path(mechanism): Path<String>,
+    body: Result<Json<NewDataset>, JsonRejection>,
+) -> Result<(StatusCode, Json<Dataset>), ApiError> {
+    let Json(input) = body.map_err(|_| invalid())?;
+    if !valid_name(&input.name, 300)
+        || input.description.chars().count() > 10000
+        || input.description.contains('\0')
+        || !matches!(input.purpose.as_str(), "work" | "validation" | "holdout")
+        || (mechanism == "dispatcher" && input.mechanism != "dispatcher")
+        || input
+            .prompt_suffix
+            .as_ref()
+            .is_some_and(|s| s.chars().count() > 50000 || s.contains('\0'))
+    {
+        return Err(invalid());
+    }
+    let mut tx = access(&state, &actor, &headers, &mechanism, true).await?;
+    let (config, suffix) = preview(&mut tx, &mechanism, input.prompt_suffix).await?;
+    let row=sqlx::query_as::<_,Dataset>(
+        "INSERT INTO lab_evaluation_datasets(id,mechanism,name,description,purpose,prompt_suffix,configuration,parameters,created_by)
+         VALUES(gen_random_uuid(),$1,$2,$3,$4,$5,$6,$7,$8)
+         RETURNING *,0::bigint AS case_count,0::bigint AS ready_case_count")
+        .bind(&mechanism).bind(input.name.trim()).bind(input.description.trim()).bind(input.purpose)
+        .bind(suffix).bind(config).bind(super::edit::defaults(&mechanism)?).bind(actor.user.id)
+        .fetch_one(&mut *tx).await?;
+    tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NewCase {
+    name: String,
+}
+
+pub(super) async fn case(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+    Path((mechanism, id)): Path<(String, Uuid)>,
+    body: Result<Json<NewCase>, JsonRejection>,
+) -> Result<(StatusCode, Json<Case>), ApiError> {
+    let Json(input) = body.map_err(|_| invalid())?;
+    if !valid_name(&input.name, 400) {
+        return Err(invalid());
+    }
+    let mut tx = access(&state, &actor, &headers, &mechanism, true).await?;
+    let template = template(&mechanism)?;
+    let row=sqlx::query_as::<_,Case>(
+        "INSERT INTO lab_evaluation_cases(id,dataset_id,name,readiness,input_data,expected_output,created_by)
+         SELECT gen_random_uuid(),id,$3,'draft',$4,$5,$6 FROM lab_evaluation_datasets
+         WHERE id=$1 AND mechanism=$2 AND deleted_at IS NULL FOR SHARE RETURNING *")
+        .bind(id).bind(&mechanism).bind(input.name.trim()).bind(&template.input_data)
+        .bind(&template.expected_output).bind(actor.user.id)
+        .fetch_optional(&mut *tx).await?.ok_or_else(||missing_dataset(&headers))?;
+    tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(row)))
+}

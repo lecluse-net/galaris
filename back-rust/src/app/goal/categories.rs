@@ -78,14 +78,18 @@ pub(super) async fn delete(
     if updated.rows_affected() == 0 {
         return Ok(false);
     }
-    sqlx::query(
+    let goals = sqlx::query_scalar(
         "UPDATE public.goals SET category_id = NULL, revision = revision + 1,
                                  updated_at = now(), updated_by = $1
-         WHERE category_id = $2",
+         WHERE category_id = $2 RETURNING id",
     )
     .bind(user)
     .bind(id)
-    .execute(db)
+    .fetch_all(&mut *db)
     .await?;
+    crate::app::memory::stage_goal_projections(db, &goals).await?;
+    for goal in goals {
+        crate::core::websocket::notify(db, "goal.update", None, serde_json::json!({"id":goal})).await?;
+    }
     Ok(true)
 }

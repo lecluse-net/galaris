@@ -1,0 +1,110 @@
+//! List the assigned human's live requests. Closing an attempt, changing
+//! participant or cancelling the run invalidates the previously returned page.
+use super::*;
+use crate::app::messenger::process_choices::Participant;
+pub(crate) async fn read(
+    tx: &mut Tx<'_>,
+    participant: &Participant,
+    args: &Map<String, Value>,
+) -> Result<Value, InferenceError> {
+    if args.keys().any(|k| k != "page") {
+        return Err(INVALID);
+    }
+    let page = match args.get("page") {
+        None => 1,
+        Some(p) => p.as_i64().filter(|n| *n >= 1).ok_or(INVALID)?,
+    };
+    let choices = participant
+        .pending(tx, (page - 1).checked_mul(20).ok_or(INVALID)?)
+        .await?;
+    let has_more = choices.len() == 20;
+    let mut items = Vec::new();
+    for choice in choices {
+        let meta = choice.metadata;
+        if meta["assigned_user_id"] != participant.user {
+            continue;
+        }
+        let Some(attempt) = meta["attempt_id"]
+            .as_str()
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        else {
+            continue;
+        };
+        let question = if meta["question_id"].is_null() {
+            None
+        } else {
+            let Some(q) = meta["question_id"]
+                .as_str()
+                .and_then(|s| uuid::Uuid::parse_str(s).ok())
+            else {
+                continue;
+            };
+            Some(q.to_string())
+        };
+        let open=sqlx::query("SELECT a.id FROM public.process_node_attempts a
+            JOIN public.process_node_runs n ON n.id=a.node_run_id
+            JOIN public.process_runs r ON r.id=n.run_id
+            WHERE a.id=$1 AND n.status='waiting' AND n.context->'human_user_id'=to_jsonb($2::integer)
+              AND r.status IN ('waiting','running','queued') AND r.engine_code='galaris' AND r.deleted_at IS NULL
+              AND coalesce(r.engine_metadata#>>'{native,cancel_requested}','false')='false'
+              AND (($3::text IS NULL AND a.status='human_waiting') OR (a.status='accepted' AND n.context#>>'{activity_question,status}'='pending'
+                  AND n.context#>>'{activity_question,id}'=$3)) FOR SHARE OF r,n,a")
+           .bind(attempt).bind(participant.user).bind(question).fetch_optional(&mut **tx).await.map_err(storage)?;
+        if open.is_some() {
+            items.push(
+                json!({"reference":choice.reference,"title":choice.title,"instructions":choice.body,
+                   "input":meta["input"],"outputs":meta["outputs"],"files":meta["files"]}),
+            );
+        }
+    }
+    let result = json!({"page":page,"has_more":has_more,"items":items});
+    if result.to_string().len() > 900_000 {
+        return Err(DENIED);
+    }
+    Ok(result)
+}
+
+// A response from the same turn can legitimately remove an item from the
+// page. Revalidate each prior item against a live or completed assignment.
+pub(crate) async fn verify(
+    tx: &mut Tx<'_>,
+    participant: &Participant,
+    args: &Map<String, Value>,
+    result: &Value,
+) -> Result<(), InferenceError> {
+    let live = read(tx, participant, args).await?;
+    if &live == result {
+        return Ok(());
+    }
+    let page = live["items"].as_array().ok_or(DENIED)?;
+    let old = result["items"]
+        .as_array()
+        .filter(|v| !v.is_empty() && v.len() <= 20)
+        .ok_or(DENIED)?;
+    if live["page"] != result["page"] {
+        return Err(DENIED);
+    }
+    for item in old {
+        if page.contains(item) {
+            continue;
+        }
+        let reference = item["reference"].as_str().ok_or(DENIED)?;
+        let choice = participant.request(tx, reference, None).await?;
+        let meta = &choice.metadata;
+        if choice.status != "RESOLVED"
+            || *item
+                != json!({"reference":reference,"title":choice.title,"instructions":choice.body,
+                   "input":meta["input"],"outputs":meta["outputs"],"files":meta["files"]})
+        {
+            return Err(DENIED);
+        }
+        let data = choice
+            .resolution
+            .and_then(|mut r| r.get_mut("data").map(Value::take))
+            .ok_or(DENIED)?;
+        let args =
+            json!({"reference":reference,"output":data,"typed_values":!meta["outputs"].is_null()});
+        super::reply::respond(tx, participant, None, args.as_object().ok_or(DENIED)?).await?;
+    }
+    Ok(())
+}

@@ -169,6 +169,58 @@ impl Checkpoint {
         RigCheckpoint::read_payload(&self.payload)
     }
 
+    /// Compare a saved transcript with the caller's independently admitted
+    /// input. Pydantic persists the current prompt as the final request. Rig
+    /// keeps it separate. Never import instructions or turns from the journal.
+    pub(crate) fn matches_text_restart(
+        &self,
+        history: &[super::contracts::PromptMessage],
+        system: &str,
+        prompt: &str,
+    ) -> bool {
+        use super::contracts::PromptRole;
+        if !self.permits_text_restart() {
+            return false;
+        }
+        let messages = self.message_history().unwrap_or_default();
+        if !matches!(self.format, CheckpointFormat::Pydantic(_)) || messages.is_empty() {
+            return serde_json::json!(messages) == serde_json::json!(history);
+        }
+        if messages.len() != history.len() + 1 {
+            return false;
+        }
+        messages.iter().enumerate().all(|(index, message)| {
+            let (kind, part_kind, content) = match history.get(index) {
+                None => ("request", "user-prompt", prompt),
+                Some(turn) => match turn.role {
+                    PromptRole::User => ("request", "user-prompt", turn.content.as_str()),
+                    PromptRole::Assistant => ("response", "text", turn.content.as_str()),
+                    _ => return false,
+                },
+            };
+            if message["kind"] != kind || !message["instructions"].is_null() {
+                return false;
+            }
+            let plain = |part: &Value, tag: &str, expected: &str| {
+                part["part_kind"] == tag
+                    && part["content"].as_str() == Some(expected)
+                    && part.as_object().is_some_and(|fields| {
+                        fields.iter().all(|(k, v)| {
+                            v.is_null()
+                                || matches!(k.as_str(), "part_kind" | "content" | "timestamp")
+                        })
+                    })
+            };
+            match message["parts"].as_array().map(Vec::as_slice) {
+                Some([part]) => plain(part, part_kind, content),
+                Some([prefix, part]) if index == 0 && kind == "request" && !system.is_empty() => {
+                    plain(prefix, "system-prompt", system) && plain(part, part_kind, content)
+                }
+                _ => false,
+            }
+        })
+    }
+
     /// Eligibility for a text-only restart. A runtime that cannot reattach to
     /// the original tool call must ask the effect owner to inspect other states.
     pub(crate) fn permits_text_restart(&self) -> bool {

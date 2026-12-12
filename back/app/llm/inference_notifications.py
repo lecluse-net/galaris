@@ -46,6 +46,13 @@ def notify(topic: Topic, inference_id: UUID | None = None) -> None:
         event.set()
 
 
+def wake_coexisting_inference(inference_id: UUID) -> None:
+    """Wake readers and the lease owner. PostgreSQL alone decides any transition."""
+    notify("control", inference_id)
+    notify("changes", inference_id)
+    notify("work")
+
+
 def notify_after_commit(topic: Topic, inference_id: UUID | None = None) -> None:
     after_commit(
         lambda: notify(topic, inference_id),

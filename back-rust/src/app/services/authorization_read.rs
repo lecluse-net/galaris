@@ -1,4 +1,4 @@
-//! Human approvals for the native Claude Deep team directory.
+//! Human approvals for the native team directory in Work and Claude Deep.
 
 use std::collections::HashMap;
 
@@ -9,22 +9,26 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::contracts::InferenceError,
         conversation::approval_wait::{
             cancel_parked_for, cancellation_matches_for, history_matches_for, parked_proposal_for,
         },
+        harness::contracts::InferenceError,
     },
     core::{params::crypto::Encryption, user::Actor},
 };
 
 use super::team_directory::{
-    self, DirectoryRead, PolicyMode, PolicyScope, PolicySource,
-    approval::{self, ApprovalProof, DirectoryApprovalProposal, HumanDecision},
+    self, PolicyMode, PolicyScope, PolicySource,
+    approval::{
+        self, Action, ApprovalProof, DirectoryApprovalInput, DirectoryApprovalProposal,
+        HumanDecision,
+    },
 };
 
+use super::external_mcp::approval as external;
 type Tx<'a> = Transaction<'a, Postgres>;
 
-pub(super) struct Scope {
+pub(crate) struct Scope {
     pub viewer: i32,
     pub manage_all: bool,
 }
@@ -38,20 +42,54 @@ pub(super) struct Filter<'a> {
 }
 
 pub(super) struct Titles {
+    pub create_file: &'static str,
+    pub set_harness: &'static str,
+    pub reset_harness: &'static str,
+    pub agents: &'static str,
     pub list: &'static str,
     pub members: &'static str,
 }
 
+fn preview_change(input: &DirectoryApprovalInput) -> Option<String> {
+    match input {
+        DirectoryApprovalInput::Mail(mail)=>Some(mail.preview()),
+        DirectoryApprovalInput::Inspect(_, args) => Some(args.to_string()),
+        DirectoryApprovalInput::Service(change) => Some(change.preview()),
+        DirectoryApprovalInput::AgentAdmin(change) => Some(change.preview()),
+        DirectoryApprovalInput::CreateFile(args) => Some(format!(
+            "data:// · {}",
+            args["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Dataset")
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(500)
+                .collect::<String>()
+        )),
+        _ => None,
+    }
+}
+
 impl Titles {
-    fn for_read(&self, read: DirectoryRead) -> &'static str {
+    fn for_read(&self, read: Action) -> &'static str {
         match read {
-            DirectoryRead::List => self.list,
-            DirectoryRead::Members => self.members,
-            DirectoryRead::Agents => DirectoryRead::Agents.name(),
+            Action::MailProcess=>"Allow processing of one incoming email",
+            Action::MailChange(op)=>op.tool().description,
+            Action::List => self.list,
+            Action::Members => self.members,
+            Action::Agents => self.agents,
+            Action::CreateFile => self.create_file,
+            Action::Service(item) => item.tool().description,
+            Action::Change(item) => item.tool().description,
+            Action::Inspect(item) => item.tool().description,
+            Action::SetHarness => self.set_harness,
+            Action::ResetHarness => self.reset_harness,
         }
     }
 
-    fn matches(&self, read: DirectoryRead, needle: &str) -> bool {
+    fn matches(&self, read: Action, needle: &str) -> bool {
         read.name().contains(needle)
             || "internal".contains(needle)
             || self.for_read(read).to_lowercase().contains(needle)
@@ -70,12 +108,12 @@ struct Summary {
     agent_id: i32,
     approver_user_id: i32,
     source: &'static str,
-    capability_kind: &'static str,
-    capability_name: &'static str,
+    capability_kind: String,
+    capability_name: String,
     runtime: &'static str,
     status: String,
-    preview: &'static str,
-    title: &'static str,
+    preview: String,
+    title: String,
     selected_option_id: Option<&'static str>,
     decision_source: Option<String>,
     remembered: bool,
@@ -102,6 +140,9 @@ pub(super) struct Detail {
 
 #[derive(FromRow)]
 struct StoredApproval {
+    capability_kind: String,
+    external: bool,
+    runtime_action: bool,
     id: Uuid,
     agent_id: i32,
     approver_user_id: i32,
@@ -124,10 +165,26 @@ struct StoredApproval {
 }
 
 impl StoredApproval {
-    fn read(&self) -> Result<DirectoryRead, InferenceError> {
-        DirectoryRead::from_name(&self.capability_name).ok_or(InferenceError::Storage)
+    async fn review(
+        &self,
+        db: &mut Tx<'_>,
+        key: &Encryption,
+    ) -> Result<Option<external::Review>, InferenceError> {
+        if self.runtime_action {
+            super::runtime_authorizations::review(db, key, self.agent_id, self.id).await
+        } else {
+            external::review(db, key, self.agent_id, self.id).await
+        }
+    }
+    fn read(&self) -> Result<Action, InferenceError> {
+        Action::from_name(&self.capability_name).ok_or(InferenceError::Storage)
     }
 
+    fn remote_summary(self, review: &external::Review) -> Summary {
+        let mut summary = self.make_summary(&review.title);
+        summary.preview = review.preview.clone();
+        summary
+    }
     fn scope(&self) -> PolicyScope {
         PolicyScope {
             service_id: self.service_id,
@@ -135,8 +192,10 @@ impl StoredApproval {
         }
     }
 
-    fn summary(self, read: DirectoryRead, titles: &Titles) -> Summary {
-        let title = titles.for_read(read);
+    fn summary(self, read: Action, titles: &Titles) -> Summary {
+        self.make_summary(titles.for_read(read))
+    }
+    fn make_summary(self, title: &str) -> Summary {
         let selected_option_id = (self.decision_source.as_deref() == Some("human")
             && self.decided_at.is_some())
         .then_some(match (self.status.as_str(), self.remembered) {
@@ -149,13 +208,21 @@ impl StoredApproval {
             id: self.id,
             agent_id: self.agent_id,
             approver_user_id: self.approver_user_id,
-            source: "mcp",
-            capability_kind: "tool",
-            capability_name: read.name(),
-            runtime: "internal",
+            source: if self.runtime_action {
+                "runtime"
+            } else {
+                "mcp"
+            },
+            capability_kind: self.capability_kind,
+            capability_name: self.capability_name,
+            runtime: if self.runtime_action {
+                "openai_messages"
+            } else {
+                "internal"
+            },
             status: self.status,
-            preview: title,
-            title,
+            preview: title.into(),
+            title: title.into(),
             selected_option_id,
             decision_source: self.decision_source,
             remembered: self.remembered,
@@ -177,13 +244,12 @@ impl StoredApproval {
         let Some(parked) = self.parked_proposal(db, encryption, requester).await? else {
             return Ok(None);
         };
-        let read = self.read()?;
         match team_directory::lock_internal_execute(db).await {
             Ok(()) => {}
             Err(InferenceError::Forbidden) => return Ok(None),
             Err(error) => return Err(error),
         }
-        match team_directory::lock_policy_for(db, self.agent_id, read).await {
+        match team_directory::proposal_policy(db,&parked.0).await {
             Ok((binding, PolicyMode::Ask, source)) => Ok((binding == self.scope()
                 && self.policy_source
                     == match source {
@@ -197,12 +263,75 @@ impl StoredApproval {
         }
     }
 
+    fn single_use(&self) -> bool {
+        self.context_key.starts_with("work:") || self.context_key.starts_with("principal:")
+    }
+
+    async fn single_proposal(
+        &self,
+        db: &mut Tx<'_>,
+        encryption: &Encryption,
+        for_update: bool,
+    ) -> Result<Option<(DirectoryApprovalProposal, Option<ApprovalProof>)>, InferenceError> {
+        if self.context_key.starts_with("principal:") {
+            return match approval::principal::recover(
+                db,
+                encryption,
+                self.agent_id,
+                &self.context_key,
+                self.read()?,
+                self.id,
+            )
+            .await
+            {
+                Ok(found) => Ok(Some(found)),
+                Err(
+                    InferenceError::Forbidden
+                    | InferenceError::InvalidRequest(_)
+                    | InferenceError::Unavailable(_),
+                ) => Ok(None),
+                Err(error) => Err(error),
+            };
+        }
+        let Some(work_id) = self
+            .context_key
+            .strip_prefix("work:")
+            .and_then(|id| Uuid::parse_str(id).ok())
+        else {
+            return Ok(None);
+        };
+        let parked =
+            crate::app::work::execution::parked_tool(db, encryption, work_id, self.id, for_update)
+                .await;
+        let (claim, requester, binding, call) = match parked {
+            Ok(Some(held)) => held,
+            Ok(None) | Err(InferenceError::Forbidden) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let proposal = crate::app::mcp::native::work_proposal(&claim, requester, &binding, &call)?;
+        if proposal.scope != self.scope()
+            || proposal.agent_id != self.agent_id
+            || proposal.read() != self.read()?
+        {
+            return Ok(None);
+        }
+        let current = match approval::inspect(db, encryption, &proposal, self.id).await {
+            Ok(current) => current,
+            Err(InferenceError::Forbidden) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        Ok(Some((proposal, current.proof)))
+    }
+
     async fn parked_proposal(
         &self,
         db: &mut Tx<'_>,
         encryption: &Encryption,
         requester: Option<i32>,
     ) -> Result<Option<(DirectoryApprovalProposal, Option<ApprovalProof>)>, InferenceError> {
+        if self.single_use() {
+            return self.single_proposal(db, encryption, false).await;
+        }
         let Some((session, submission)) = deep_context(&self.context_key) else {
             return Ok(None);
         };
@@ -217,7 +346,7 @@ impl StoredApproval {
             self.id,
             expected,
             requester,
-            read,
+            read.directory()?,
         )
         .await
     }
@@ -253,7 +382,7 @@ impl StoredApproval {
             self.id,
             self.scope(),
             decision,
-            self.read()?,
+            self.read()?.directory()?,
         )
         .await
     }
@@ -286,7 +415,7 @@ impl StoredApproval {
             submission,
             self.id,
             self.scope(),
-            self.read()?,
+            self.read()?.directory()?,
         )
         .await
     }
@@ -304,9 +433,9 @@ fn deep_context(key: &str) -> Option<(Uuid, Uuid)> {
 
 // Select only fields needed by the public DTO and the current binding checks.
 // Private previews, encrypted arguments, receipts and fingerprints are not loaded.
-const TEAM_APPROVALS: &str = "SELECT request.id, request.agent_id, request.approver_user_id,
-       request.service_id, request.connection_id, request.context_key, request.capability_name, request.policy_source,
-       request.status, request.decision_source, (request.mode <> 'ask') AS remembered,
+const TEAM_APPROVALS: &str = "SELECT request.id, request.agent_id, request.approver_user_id,(request.dispatch_expected OR request.source='runtime') AS external,request.source='runtime' AS runtime_action,
+       coalesce(request.service_id,0) AS service_id,coalesce(request.connection_id,0) AS connection_id, request.context_key, request.capability_kind, request.capability_name, request.policy_source,
+       request.status, request.decision_source, (request.mode <> 'ask' OR request.runtime_permission_id IS NOT NULL) AS remembered,
        (request.status='invalidated' AND request.cancelled_at IS NOT NULL) AS cancelled,
        request.created_at, request.expires_at,
        request.expires_at IS NULL OR request.expires_at>clock_timestamp() AS unexpired,
@@ -314,27 +443,55 @@ const TEAM_APPROVALS: &str = "SELECT request.id, request.agent_id, request.appro
        request.notification_failed_at IS NOT NULL AS notification_failed
     FROM public.service_action_authorizations request
     JOIN public.agents agent ON agent.id=request.agent_id AND agent.deleted_at IS NULL
-         AND agent.user_id=request.approver_user_id AND agent.authorization_version=request.policy_version
+         AND agent.authorization_version=request.policy_version
+         AND (agent.user_id=request.approver_user_id OR (
+             request.source='mcp' AND request.runtime='internal' AND NOT request.dispatch_expected
+             AND request.capability_name IN ('mail_send','mail_reply','mail_forward')
+             AND EXISTS (SELECT FROM public.mail_outbound_deliveries d WHERE d.authorization_id=request.id
+                AND d.agent_id=request.agent_id AND d.connection_id=request.connection_id
+                AND d.approver_user_id=request.approver_user_id AND d.mcp_recovery_binding IS NOT NULL)))
     JOIN public.users approver ON approver.id=request.approver_user_id AND approver.is_active
-    JOIN public.services service ON service.id=request.service_id AND service.code='agent'
-    JOIN public.connections connection ON connection.id=request.connection_id AND connection.service_id=service.id
+    LEFT JOIN public.services service ON service.id=request.service_id
+    LEFT JOIN public.connections connection ON connection.id=request.connection_id AND connection.service_id=service.id
          AND connection.agent_id=agent.id AND connection.active
-    WHERE request.source='mcp' AND request.capability_kind='tool' AND request.capability_name IN ('team_list','team_members')
-      AND request.runtime='internal' AND request.context_key LIKE 'deep:%:submission:%'
+    WHERE ((request.source='runtime' AND request.capability_kind='tool' AND request.runtime='openai_messages' AND request.runtime_grant_id IS NOT NULL AND request.status IN ('pending','approved') AND request.mode='ask' AND request.service_id IS NULL AND request.connection_id IS NULL)
+    OR (connection.id IS NOT NULL AND request.source='mcp' AND (request.capability_kind='tool' OR (request.dispatch_expected AND request.capability_kind IN ('resource','prompt'))) AND
+         ((request.dispatch_expected AND service.can_disable AND service.mcp_config->>'type' IN ('http','sse')
+           AND request.context_key LIKE 'principal:%' AND request.mode='ask' AND request.status IN ('pending','approved'))
+         OR (NOT request.dispatch_expected AND (service.code || ':' || request.capability_name)=ANY($1::text[])
+             AND (request.context_key LIKE 'work:%' OR request.context_key LIKE 'principal:%'))
+         OR (NOT request.dispatch_expected AND jsonb_typeof(service.mail_config)='object' AND request.capability_name='mail_process' AND (request.context_key LIKE 'principal:%' OR request.context_key LIKE 'work:%'))
+         OR (NOT request.dispatch_expected AND jsonb_typeof(service.mail_config)='object' AND request.capability_name IN ('mail_set_flags','mail_move','mail_trash','mail_send','mail_reply','mail_forward') AND (request.context_key LIKE 'principal:%' OR request.context_key LIKE 'work:%'))
+         OR (NOT request.dispatch_expected AND service.code='file_sharing' AND request.capability_name='file_create' AND request.context_key LIKE 'work:%')
+         OR (NOT request.dispatch_expected AND service.code='agent' AND (request.capability_name IN ('team_list','team_members','agent_list') OR ((request.capability_name IN ('agent_harness_set','agent_harness_reset')) AND (request.context_key LIKE 'work:%' OR request.context_key LIKE 'principal:%')))))
+      AND request.runtime='internal' AND (request.context_key LIKE 'deep:%:submission:%' OR
+           ((request.context_key LIKE 'work:%' OR request.context_key LIKE 'principal:%') AND request.mode='ask' AND request.status IN ('pending','approved')))
       AND (request.mode='ask' OR (
            request.policy_source='connection' AND request.decision_source='human' AND request.decided_at IS NOT NULL
            AND ((request.mode='enabled' AND (request.status IN ('approved','completed')
                 OR request.status='invalidated' AND request.cancelled_at IS NOT NULL))
                 OR (request.mode='disabled' AND request.status='denied'))))
       AND request.runtime_grant_id IS NULL AND request.runtime_grant_ref IS NULL
-      AND request.runtime_permission_id IS NULL AND NOT request.dispatch_expected";
+      AND request.runtime_permission_id IS NULL))";
 
-const PAGE_FILTERS: &str = "AND (agent.user_id=$1 OR request.approver_user_id=$1 OR $2)
-      AND ($3::integer IS NULL OR request.agent_id=$3)
-      AND ($4::text IS NULL OR request.status=$4)
-      AND ($4 IS DISTINCT FROM 'pending' OR request.expires_at IS NULL OR request.expires_at>CURRENT_TIMESTAMP)
-      AND ($5::uuid IS NULL OR request.id=$5)
-      AND ($6::timestamptz IS NULL OR (request.created_at,request.id)<($6,$7::uuid))
+// Authorize the exact owning service and capability together. A tool name
+// alone cannot make a request visible under a different service account.
+fn reference_actions() -> Vec<String> {
+    use crate::app::services::native_capabilities::{Inspection, Reference, ServiceChange};
+    Reference::ALL
+        .into_iter()
+        .map(|op| format!("agent:{}", op.tool().name))
+        .chain(Inspection::ALL.map(|op|format!("{}:{}",op.service(),op.tool().name)))
+        .chain(ServiceChange::ALL.map(|op| format!("{}:{}", op.service_code(), op.tool().name)))
+        .collect()
+}
+
+const PAGE_FILTERS: &str = "AND (agent.user_id=$2 OR request.approver_user_id=$2 OR $3)
+      AND ($4::integer IS NULL OR request.agent_id=$4)
+      AND ($5::text IS NULL OR request.status=$5)
+      AND ($5 IS DISTINCT FROM 'pending' OR request.expires_at IS NULL OR request.expires_at>CURRENT_TIMESTAMP)
+      AND ($6::uuid IS NULL OR request.id=$6)
+      AND ($7::timestamptz IS NULL OR (request.created_at,request.id)<($7,$8::uuid))
     ORDER BY request.created_at DESC, request.id DESC LIMIT 100";
 
 pub(super) async fn list(
@@ -349,17 +506,14 @@ pub(super) async fn list(
         total: 0,
     };
     let needle = filter.search.trim().to_lowercase();
-    let Some(encryption) = encryption.filter(|_| {
-        DirectoryRead::APPROVAL_TOOLS
-            .into_iter()
-            .any(|read| titles.matches(read, &needle))
-    }) else {
+    let Some(encryption) = encryption else {
         return Ok(page);
     };
     let (mut after_created, mut after_id) = (None::<DateTime<Utc>>, None::<Uuid>);
     loop {
         let candidates: Vec<StoredApproval> =
             sqlx::query_as(&format!("{TEAM_APPROVALS} {PAGE_FILTERS}"))
+                .bind(reference_actions())
                 .bind(scope.viewer)
                 .bind(scope.manage_all)
                 .bind(filter.agent_id)
@@ -377,10 +531,32 @@ pub(super) async fn list(
             return Ok(page);
         }
         for candidate in candidates {
+            if candidate.external {
+                let mut tx = db.begin().await.map_err(storage)?;
+                let checked = candidate.review(&mut tx, encryption).await;
+                tx.rollback().await.map_err(storage)?;
+                let Some(review) = checked? else { continue };
+                if !review.title.to_lowercase().contains(&needle)
+                    && !(if candidate.runtime_action {
+                        "openai_messages"
+                    } else {
+                        "internal"
+                    })
+                    .contains(&needle)
+                {
+                    continue;
+                }
+                if page.total >= filter.offset && page.items.len() < filter.limit {
+                    page.items.push(candidate.remote_summary(&review));
+                }
+                page.total += 1;
+                continue;
+            }
             let read = candidate.read()?;
             if !titles.matches(read, &needle) {
                 continue;
             }
+            let mut choice = None;
             let visible = if candidate.cancelled {
                 candidate.matches_cancellation(db, encryption).await?
             } else if candidate.remembered {
@@ -392,13 +568,21 @@ pub(super) async fn list(
                 let mut proof = db.begin().await.map_err(storage)?;
                 let result = candidate.bound_proposal(&mut proof, encryption, None).await;
                 let released = proof.rollback().await.map_err(storage);
-                let visible = result?.is_some();
+                let parked = result?;
+                if let Some((proposal, _)) = &parked {
+                    choice = preview_change(&proposal.arguments);
+                }
+                let visible = parked.is_some();
                 released?;
                 visible
             };
             if visible {
                 if page.total >= filter.offset && page.items.len() < filter.limit {
-                    page.items.push(candidate.summary(read, &titles));
+                    let mut summary = candidate.summary(read, &titles);
+                    if let Some(choice) = choice {
+                        summary.preview = format!("{} · {choice}", summary.preview);
+                    }
+                    page.items.push(summary);
                 }
                 page.total += 1;
             }
@@ -414,6 +598,7 @@ pub(super) async fn detail(
     titles: Titles,
     decision_scope: Option<&'static str>,
     remembered_scope: Option<&'static str>,
+    runtime_scope: Option<&'static str>,
     can_revoke: bool,
 ) -> Result<Option<Detail>, InferenceError> {
     let Some(encryption) = encryption else {
@@ -422,7 +607,36 @@ pub(super) async fn detail(
     let Some(request) = find_visible(db, &scope, request_id).await? else {
         return Ok(None);
     };
-    let parked = if request.cancelled {
+    if request.external {
+        let Some(review) = request.review(db, encryption).await? else {
+            return Ok(None);
+        };
+        let can_answer = decision_scope.is_some()
+            && scope.viewer == request.approver_user_id
+            && request.status == "pending";
+        let can_cancel = can_revoke && request.managed_by(&scope);
+        let runtime_action = request.runtime_action;
+        return Ok(Some(Detail {
+            summary: request.remote_summary(&review),
+            can_answer,
+            can_approve: can_answer,
+            can_deny: can_answer,
+            can_remember: can_answer && runtime_action,
+            can_cancel,
+            decision_scope: if runtime_action && can_answer {
+                runtime_scope
+            } else {
+                decision_scope.filter(|_| can_answer)
+            },
+        }));
+    }
+    let single_use = request.single_use();
+    let parked = if single_use {
+        let Some(parked) = request.bound_proposal(db, encryption, None).await? else {
+            return Ok(None);
+        };
+        Some(parked)
+    } else if request.cancelled {
         if !request.matches_cancellation(db, encryption).await? {
             return Ok(None);
         }
@@ -445,11 +659,17 @@ pub(super) async fn detail(
         scope.viewer == request.approver_user_id && request.status == "pending" && request.unexpired
     });
     let can_answer = decision_scope.is_some();
-    let can_remember = if can_answer && let Some((proposal, Some(proof))) = &parked {
+    let can_remember = if !single_use
+        && can_answer
+        && let Some((proposal, Some(proof))) = &parked
+    {
         approval::can_remember(db, encryption, proposal, request.id, *proof).await?
     } else {
         false
     };
+    let change_preview = parked
+        .as_ref()
+        .and_then(|(proposal, _)| preview_change(&proposal.arguments));
     let cancellation = if can_revoke && request.managed_by(&scope) {
         match request.status.as_str() {
             "pending" => parked,
@@ -465,8 +685,12 @@ pub(super) async fn detail(
         false
     };
     let read = request.read()?;
+    let mut summary = request.summary(read, &titles);
+    if let Some(choice) = change_preview {
+        summary.preview = format!("{} · {choice}", summary.preview);
+    }
     Ok(Some(Detail {
-        summary: request.summary(read, &titles),
+        summary,
         can_answer,
         can_approve: can_answer,
         can_deny: can_answer,
@@ -480,7 +704,7 @@ pub(super) async fn detail(
     }))
 }
 
-pub(super) async fn answer(
+pub(crate) async fn answer(
     db: &mut Tx<'_>,
     encryption: Option<&Encryption>,
     scope: Scope,
@@ -495,6 +719,51 @@ pub(super) async fn answer(
     let Some(request) = find_visible(db, &scope, request_id).await? else {
         return Ok(None);
     };
+    if request.external {
+        if remember && !request.runtime_action {
+            return Ok(Some(false));
+        }
+        let Some(review) = request.review(db, encryption).await? else {
+            return Ok(None);
+        };
+        let accepted = review.decide(db, actor, Some(approved)).await?;
+        if accepted && remember {
+            if !super::runtime_permissions::set(
+                db,
+                encryption,
+                actor.user.id,
+                request.agent_id,
+                "openai_messages",
+                &request.capability_name,
+                Some(approved),
+            )
+            .await
+            .map_err(storage)?
+            {
+                return Err(InferenceError::Forbidden);
+            }
+            let bound=sqlx::query("UPDATE service_action_authorizations r SET runtime_permission_id=p.id,
+                remember_configuration_fingerprint=p.configuration_fingerprint FROM runtime_action_permissions p
+                WHERE r.id=$1 AND p.agent_id=r.agent_id AND p.runtime=r.runtime AND p.capability_name=r.capability_name
+                AND p.revoked_at IS NULL AND p.allowed=$2 AND p.approver_user_id=r.approver_user_id AND p.policy_version=r.policy_version")
+                .bind(request.id).bind(approved).execute(&mut **db).await.map_err(storage)?;
+            if bound.rows_affected() != 1 {
+                return Err(InferenceError::Forbidden);
+            }
+        }
+        return Ok(Some(accepted));
+    }
+    if request.single_use() {
+        if remember {
+            return Ok(Some(false));
+        }
+        let Some((proposal, _)) = request.single_proposal(db, encryption, true).await? else {
+            return Ok(None);
+        };
+        return approval::answer(db, encryption, &proposal, request.id, actor, approved, None)
+            .await
+            .map(Some);
+    }
     if request.human_decision().is_some() {
         // The router verifies recorded decisions through their read-only
         // history proof, including after the parked lease has been replaced.
@@ -514,12 +783,12 @@ pub(super) async fn answer(
         request.scope(),
         approved,
         remember,
-        request.read()?,
+        request.read()?.directory()?,
     )
     .await
 }
 
-pub(super) async fn cancel(
+pub(crate) async fn cancel(
     db: &mut Tx<'_>,
     encryption: Option<&Encryption>,
     scope: Scope,
@@ -535,6 +804,21 @@ pub(super) async fn cancel(
     if !request.managed_by(&scope) || !matches!(request.status.as_str(), "pending" | "approved") {
         return Ok(None);
     }
+    if request.external {
+        let Some(review) = request.review(db, encryption).await? else {
+            return Ok(None);
+        };
+        return review.decide(db, actor, None).await.map(Some);
+    }
+    if request.single_use() {
+        let Some((proposal, Some(proof))) = request.single_proposal(db, encryption, true).await?
+        else {
+            return Ok(None);
+        };
+        return approval::cancel_unconsumed(db, encryption, &proposal, request.id, proof, actor)
+            .await
+            .map(Some);
+    }
     let Some((session, submission)) = deep_context(&request.context_key) else {
         return Ok(None);
     };
@@ -547,7 +831,7 @@ pub(super) async fn cancel(
         submission,
         request.id,
         request.scope(),
-        request.read()?,
+        request.read()?.directory()?,
     )
     .await
 }
@@ -565,6 +849,9 @@ pub(super) async fn has_closed_cancellation_target(
         return Ok(false);
     };
     if !request.managed_by(&scope) {
+        return Ok(false);
+    }
+    if request.external {
         return Ok(false);
     }
     if request.cancelled {
@@ -586,6 +873,9 @@ pub(super) async fn has_recorded_answer(
     let Some(request) = find_visible(db, &scope, request_id).await? else {
         return Ok(false);
     };
+    if request.external {
+        return Ok(false);
+    }
     request.matches_recorded_answer(db, encryption).await
 }
 
@@ -595,6 +885,7 @@ async fn find_visible(
     request_id: Uuid,
 ) -> Result<Option<StoredApproval>, InferenceError> {
     sqlx::query_as(&format!("{TEAM_APPROVALS} {PAGE_FILTERS}"))
+        .bind(reference_actions())
         .bind(scope.viewer)
         .bind(scope.manage_all)
         .bind(None::<i32>)
@@ -627,11 +918,11 @@ pub(crate) async fn deep_pending_for_viewer(
         .collect();
     let candidates: Vec<StoredApproval> = sqlx::query_as(&format!(
         "{TEAM_APPROVALS}
-         AND request.approver_user_id=$1 AND request.agent_id=$2 AND request.context_key=ANY($3)
+         AND request.approver_user_id=$2 AND request.agent_id=$3 AND request.context_key=ANY($4)
          AND request.status='pending' AND (request.expires_at IS NULL OR request.expires_at>CURRENT_TIMESTAMP)
          ORDER BY request.created_at DESC, request.id DESC"
     ))
-    .bind(viewer).bind(agent).bind(contexts)
+    .bind(reference_actions()).bind(viewer).bind(agent).bind(contexts)
     .fetch_all(&mut **db).await.map_err(storage)?;
     for candidate in candidates {
         if let Some((_, submission)) = deep_context(&candidate.context_key)

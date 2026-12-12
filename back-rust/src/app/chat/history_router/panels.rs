@@ -1,0 +1,185 @@
+//! Linked resources for the current text room. Dialogue access alone cannot grant
+//! visibility into ongoing Work belonging to other rooms.
+
+use super::super::recipients_router::authorize_snapshot;
+use super::*;
+use crate::{
+    app::{document, work},
+    core::user::LocalizedAccount,
+};
+use serde_json::Value;
+
+const READ: &[&str] = &["WORK_ACCESS", "WORK_EDIT"];
+
+// Personal room panels also follow linked external identities. File and topic
+// actions keep their independent restrictions in the parent router.
+pub(super) async fn panel_agent(
+    db: &mut Transaction<'_, Postgres>,
+    room: Uuid,
+    actor: &Actor,
+    headers: &HeaderMap,
+    viewer: Option<i32>,
+    global: bool,
+) -> Result<i32, ApiError> {
+    if viewer.is_some() {
+        return super::room_agent(db, room, actor, headers, viewer, global).await;
+    }
+    crate::app::messenger::native_preferences::conversation_agent(db, room, actor.user.id)
+        .await?
+        .ok_or_else(|| forbidden(headers))
+}
+
+#[derive(Deserialize)]
+pub(super) struct Filters {
+    agent_id: Option<i32>,
+    from_message_id: Option<Uuid>,
+    page: Option<i64>,
+    page_size: Option<i64>,
+}
+
+pub(super) async fn work(
+    State(state): State<AppState>,
+    LocalizedAccount(actor, headers): LocalizedAccount,
+    path: Result<Path<Uuid>, axum::extract::rejection::PathRejection>,
+    query: Result<Query<Filters>, axum::extract::rejection::QueryRejection>,
+) -> Result<impl axum::response::IntoResponse, ApiError> {
+    let mut db = authorize_snapshot(&state, &actor, &headers, READ).await?;
+    let Path(room) = path.map_err(|_| invalid_filters(&headers))?;
+    let Query(query) = query.map_err(|_| invalid_filters(&headers))?;
+    let page = query.page.unwrap_or(1);
+    let size = query.page_size.unwrap_or(10);
+    if page <= 0 || !(1..=500).contains(&size) || query.agent_id.is_some_and(|id| id < 1) {
+        return Err(invalid_filters(&headers));
+    }
+    let global =
+        authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
+    let agent = panel_agent(&mut db, room, &actor, &headers, query.agent_id, global).await?;
+    let manage = global
+        || sqlx::query_scalar::<_, bool>(
+            "SELECT user_id=$2 FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
+        )
+        .bind(agent)
+        .bind(actor.user.id)
+        .fetch_one(&mut *db)
+        .await?;
+    let result = work::room_page(
+        &mut db,
+        room,
+        query.from_message_id,
+        manage.then_some(agent),
+        page,
+        size,
+    )
+    .await?;
+    db.commit().await?;
+    Ok(([(axum::http::header::CACHE_CONTROL, "private, no-store")], Json(result)))
+}
+
+pub(super) async fn processes(
+    State(state): State<AppState>,
+    LocalizedAccount(actor, headers): LocalizedAccount,
+    path: Result<Path<Uuid>, axum::extract::rejection::PathRejection>,
+    query: Result<Query<Filters>, axum::extract::rejection::QueryRejection>,
+) -> Result<impl axum::response::IntoResponse, ApiError> {
+    let mut db = authorize_snapshot(
+        &state,
+        &actor,
+        &headers,
+        &["PROCESS_READ", "PROCESS_LAUNCH", "PROCESS_ADMIN"],
+    )
+    .await?;
+    let Path(room) = path.map_err(|_| invalid_filters(&headers))?;
+    let Query(query) = query.map_err(|_| invalid_filters(&headers))?;
+    let page = query.page.unwrap_or(1);
+    let size = query.page_size.unwrap_or(50);
+    let anchor = query
+        .from_message_id
+        .ok_or_else(|| invalid_filters(&headers))?;
+    if page <= 0 || !(1..=500).contains(&size) || query.agent_id.is_some_and(|id| id < 1) {
+        return Err(invalid_filters(&headers));
+    }
+    let global = query.agent_id.is_some()
+        && authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"])
+            .await?;
+    panel_agent(&mut db, room, &actor, &headers, query.agent_id, global).await?;
+    sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
+    let result =
+        crate::app::process::room_runs(&mut db, &actor, &headers, room, anchor, page, size).await?;
+    db.commit().await?;
+    Ok(([(axum::http::header::CACHE_CONTROL, "private, no-store")], Json(result)))
+}
+
+pub(super) async fn documents(
+    State(state): State<AppState>,
+    LocalizedAccount(actor, headers): LocalizedAccount,
+    path: Result<Path<Uuid>, axum::extract::rejection::PathRejection>,
+    query: Result<Query<Filters>, axum::extract::rejection::QueryRejection>,
+) -> Result<impl axum::response::IntoResponse, ApiError> {
+    let mut db = authorize_snapshot(
+        &state,
+        &actor,
+        &headers,
+        &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"],
+    )
+    .await?;
+    let Path(room) = path.map_err(|_| invalid_filters(&headers))?;
+    let Query(query) = query.map_err(|_| invalid_filters(&headers))?;
+    let page = query.page.unwrap_or(1);
+    let size = query.page_size.unwrap_or(10);
+    let anchor = query
+        .from_message_id
+        .ok_or_else(|| invalid_filters(&headers))?;
+    if page <= 0 || !(1..=500).contains(&size) || query.agent_id.is_some_and(|id| id < 1) {
+        return Err(invalid_filters(&headers));
+    }
+    let global = query.agent_id.is_some()
+        && authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"])
+            .await?;
+    let agent = panel_agent(&mut db, room, &actor, &headers, query.agent_id, global).await?;
+    let result = document::room_documents(&mut db, &actor, room, agent, anchor, page, size).await?;
+    db.commit().await?;
+    Ok(([(axum::http::header::CACHE_CONTROL, "private, no-store")], Json(result)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NewDocument {
+    title: String,
+}
+
+pub(super) async fn create_document(
+    State(state): State<AppState>,
+    LocalizedAccount(actor, headers): LocalizedAccount,
+    path: Result<Path<Uuid>, axum::extract::rejection::PathRejection>,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+    body: Result<Json<NewDocument>, axum::extract::rejection::JsonRejection>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let mut db = authorize_snapshot(&state, &actor, &headers, &["DOCUMENT_EDIT"]).await?;
+    if !actor.web_session {
+        actor.lock_identity(&mut db, &headers).await?;
+    }
+    let Path(room) = path.map_err(|_| invalid_filters(&headers))?;
+    let viewer = params
+        .get("agent_id")
+        .and_then(|value| value.trim().parse::<i32>().ok())
+        .filter(|id| *id > 0);
+    // Impersonation requires its own grant and never substitutes for personal membership.
+    if viewer.is_some() {
+        let global =
+            authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
+        panel_agent(&mut db, room, &actor, &headers, viewer, global).await?;
+    }
+    let agent = panel_agent(&mut db, room, &actor, &headers, None, false)
+        .await
+        .map_err(|error| {
+            if viewer.is_some() && error.status() == StatusCode::FORBIDDEN {
+                ApiError::new(StatusCode::NOT_FOUND, "Room not found.")
+            } else {
+                error
+            }
+        })?;
+    let Json(input) = body.map_err(|_| invalid_filters(&headers))?;
+    let result = document::create_room_document(&mut db, &actor, room, agent, &input.title).await?;
+    db.commit().await?;
+    Ok((StatusCode::CREATED, Json(result)))
+}

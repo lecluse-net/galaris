@@ -1,0 +1,172 @@
+//! Human File Share reads are independent of autonomous Mail admission.
+//! Callers bind the live user and exact account before and after each read.
+use super::{
+    administration,
+    imap::{self, Failure, search},
+    indexed,
+};
+use crate::{
+    app::connection::runtime::ManagedMailAccount,
+    core::{http::ApiError, params::crypto::Encryption},
+};
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct Account {
+    settings: imap::Settings,
+    allowed: Vec<String>,
+    limits: Value,
+    fingerprint: [u8; 32],
+    pub(crate) approver: Option<i32>,
+}
+
+pub(crate) struct Folder {
+    pub name: String,
+    pub delimiter: Option<String>,
+    pub selectable: bool,
+}
+
+pub(crate) fn label(name: &str) -> String {
+    imap::display_name(name)
+}
+
+fn failure(error: Failure) -> ApiError {
+    match error {
+        Failure::Configuration => {
+            ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid Mail resource")
+        }
+        Failure::Timeout => ApiError::new(StatusCode::GATEWAY_TIMEOUT, "Mail provider timed out"),
+        Failure::Unavailable => ApiError::new(StatusCode::BAD_GATEWAY, "Mail provider unavailable"),
+    }
+}
+
+impl Account {
+    pub(crate) fn from_saved(saved: &ManagedMailAccount, key: &Encryption) -> Option<Self> {
+        let params = saved.values.consent_parameters(key)?;
+        let protocol = &saved.protocol;
+        if !saved.active || !indexed::valid_account(&params, protocol, &saved.values) {
+            return None;
+        }
+        let settings = administration::configuration(protocol, &saved.values, Some(key)).ok()?;
+        administration::smtp_configuration(protocol, &saved.values, key).ok()?;
+        let allowed = indexed::allowed_mailboxes(&params, protocol)?;
+        let source = protocol["settings"]
+            .as_object()
+            .filter(|o| !o.is_empty())
+            .map(|_| &protocol["settings"])
+            .unwrap_or(&params);
+        let limits = json!({"max_total_attachment_mb": source["max_total_attachment_mb"],
+            "max_attachment_mb":source["max_attachment_mb"]});
+        let approver_key = protocol["param_map"]["approver_user_id"]
+            .as_str()
+            .unwrap_or("approver_user_id");
+        let approver = params[approver_key]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::parse::<i32>)
+            .transpose()
+            .ok()?;
+        let fingerprint = key.authenticate(
+            b"galaris-mail-browser-v1:",
+            &serde_json::to_vec(&(&saved.service_id, protocol, &saved.values.schema, &params))
+                .ok()?,
+        );
+        Some(Self {
+            settings,
+            allowed,
+            limits,
+            fingerprint,
+            approver,
+        })
+    }
+
+    pub(crate) async fn folders(&self) -> Result<Vec<Folder>, ApiError> {
+        #[cfg(test)]
+        let result = imap::discover_with_trust(self.settings.clone(), imap::fixture::trust()).await;
+        #[cfg(not(test))]
+        let result = imap::discover(self.settings.clone()).await;
+        Ok(result
+            .map_err(failure)?
+            .into_iter()
+            .filter(|f| {
+                self.allowed.is_empty()
+                    || self.allowed.iter().any(|s| {
+                        s == &f.name
+                            || s.eq_ignore_ascii_case("INBOX")
+                                && f.name.eq_ignore_ascii_case("INBOX")
+                    })
+            })
+            .map(|f| Folder {
+                name: f.name,
+                delimiter: f.delimiter,
+                selectable: f.selectable,
+            })
+            .collect())
+    }
+
+    pub(crate) async fn page(
+        &self,
+        mailbox: &str,
+        limit: usize,
+        cursor: Option<&str>,
+    ) -> Result<Value, ApiError> {
+        let query = search::Query::parse(
+            json!({"mailbox":mailbox,"limit":limit,"cursor":cursor}),
+            &self.allowed,
+        )
+        .map_err(failure)?;
+        search::search(self.settings.clone(), query)
+            .await
+            .map_err(failure)
+    }
+
+    fn body(&self, reference: &str, prefix: &str) -> Result<search::Body, ApiError> {
+        let body = search::Body::browser(
+            json!({"message_ref":reference,"body_limit":1}),
+            &self.limits,
+            prefix.to_owned(),
+        )
+        .map_err(failure)?;
+        if !body.allowed(&self.allowed) {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                "Mail resource unavailable",
+            ));
+        }
+        Ok(body)
+    }
+
+    pub(crate) async fn header(&self, mailbox: &str, reference: &str) -> Result<Value, ApiError> {
+        self.body(reference, "")?;
+        search::header(self.settings.clone(), mailbox.to_owned(), reference)
+            .await
+            .map_err(failure)
+    }
+
+    pub(crate) async fn parts(&self, reference: &str, prefix: &str) -> Result<Value, ApiError> {
+        search::read(self.settings.clone(), self.body(reference, prefix)?)
+            .await
+            .map_err(failure)
+    }
+
+    pub(crate) async fn bytes(
+        &self,
+        reference: &str,
+        part: Option<&str>,
+    ) -> Result<Vec<u8>, ApiError> {
+        let body = self.body(reference, "")?;
+        let part = part.map(str::to_owned);
+        search::read_with(
+            self.settings.clone(),
+            body,
+            move |body, _, raw| match part {
+                None => Ok(raw),
+                Some(part) => body.attachment(&raw, &part, raw.len()),
+            },
+        )
+        .await
+        .map_err(failure)
+    }
+}

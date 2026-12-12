@@ -13,7 +13,8 @@ from core.i18n import current_language, t
 from core.user import UserModel
 
 from .interactions import ChoiceOption, ChoiceRequest, ChoiceResolution, PendingChoice, create_choice, register_choice_handler
-from .models import Interaction, PermissionDecision, MessengerUser
+from .models import Interaction, PermissionDecision, MessengerUser, Room
+from .facade import MessengerFacade
 from .permission_schemas import PermissionPage, PermissionRead
 from .events import interaction_changed
 
@@ -208,10 +209,39 @@ async def get_permission_decision(agent_id: int, key: str) -> PermissionDecision
     ).execution_options(populate_existing=True))
 
 
+async def notification_target(record: PermissionDecision) -> tuple[MessengerFacade, Room, str]:
+    from .service import messenger_for_agent, messenger_for_agent_kind
+
+    db = get_db()
+    messenger = await messenger_for_agent(record.agent_id)
+    if messenger is None:
+        messenger = await messenger_for_agent_kind(record.agent_id, "internal")
+    identity = await db.scalar(select(MessengerUser).where(
+        MessengerUser.service_id == messenger.service_id,
+        MessengerUser.galaris_user_id == record.approver_user_id,
+        MessengerUser.is_ai.is_(False),
+    ).limit(1))
+    if identity is None and messenger.kind != "internal":
+        messenger = await messenger_for_agent_kind(record.agent_id, "internal")
+    external_user = identity.external_id if identity is not None else f"user:{record.approver_user_id}"
+    try:
+        room = await messenger.ensure_direct_room(external_user)
+    except (LookupError, PermissionError) as exc:
+        # A first internal conversation also creates the verified identity.
+        # Existing contact-policy denials must still propagate unchanged.
+        if messenger.kind != "internal" or (isinstance(exc, PermissionError) and identity is not None):
+            raise
+        from .native_facade import create_internal_room
+        created = await create_internal_room(actor_user_id=record.approver_user_id, agent_id=record.agent_id)
+        if created is None:
+            raise LookupError("No internal channel for the permission approver") from None
+        room = await messenger.ensure_direct_room(external_user)
+    return messenger, room, external_user
+
+
 async def _notify(record: PermissionDecision, *, always_key: str | None = None,
                   always_question: str | None = None) -> None:
     """A durable lease prevents concurrent sends; failed delivery can be retried."""
-    from .service import messenger_for_agent, messenger_for_agent_kind
 
     now = datetime.now(timezone.utc)
     db = get_db()
@@ -244,29 +274,7 @@ async def _notify(record: PermissionDecision, *, always_key: str | None = None,
     if claimed is None:
         return
     try:
-        messenger = await messenger_for_agent(record.agent_id)
-        if messenger is None:
-            messenger = await messenger_for_agent_kind(record.agent_id, "internal")
-        identity = await db.scalar(select(MessengerUser).where(
-            MessengerUser.service_id == messenger.service_id,
-            MessengerUser.galaris_user_id == record.approver_user_id,
-            MessengerUser.is_ai.is_(False),
-        ).limit(1))
-        if identity is None and messenger.kind != "internal":
-            messenger = await messenger_for_agent_kind(record.agent_id, "internal")
-        external_user = identity.external_id if identity is not None else f"user:{record.approver_user_id}"
-        try:
-            room = await messenger.ensure_direct_room(external_user)
-        except (LookupError, PermissionError) as exc:
-            # A first internal conversation also creates the verified identity.
-            # Existing contact-policy denials must still propagate unchanged.
-            if messenger.kind != "internal" or (isinstance(exc, PermissionError) and identity is not None):
-                raise
-            from .native_facade import create_internal_room
-            created = await create_internal_room(actor_user_id=record.approver_user_id, agent_id=record.agent_id)
-            if created is None:
-                raise LookupError("No internal channel for the permission approver") from None
-            room = await messenger.ensure_direct_room(external_user)
+        messenger, room, external_user = await notification_target(record)
         language = await current_language(user_id=record.approver_user_id)
         options = [
             ChoiceOption(id="allow", label=t("permissions.allow", language), aliases=["yes", "oui", "ok", "是"]),

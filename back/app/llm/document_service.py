@@ -145,6 +145,7 @@ async def analysis_tick() -> None:
     db = get_db()
     now = datetime.now(timezone.utc)
     row = await db.scalar(select(LLMDocumentAnalysis).where(
+        LLMDocumentAnalysis.dispatch["owner"].astext.is_distinct_from("rust"),
         or_(LLMDocumentAnalysis.status.not_in(TERMINAL_STATUSES), and_(
             LLMDocumentAnalysis.authorization_settled.is_(False),
             LLMDocumentAnalysis.dispatch["authorization_permit"].astext.is_not(None),

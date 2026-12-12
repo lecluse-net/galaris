@@ -75,9 +75,16 @@ pub(super) async fn load(
     db: &mut Tx<'_>,
     scope: PolicyScope,
 ) -> Result<AgentConfiguration, InferenceError> {
+    load_managed(db, scope, "agent").await
+}
+pub(super) async fn load_managed(
+    db: &mut Tx<'_>,
+    scope: PolicyScope,
+    code: &str,
+) -> Result<AgentConfiguration, InferenceError> {
     let service = sqlx::query_as::<_, AgentService>(
         "SELECT label, can_disable, connection_schema FROM public.services
-         WHERE id = $1 AND code = 'agent'
+         WHERE id = $1 AND code = $2
            AND COALESCE(mcp_config, 'null'::jsonb) = 'null'::jsonb
            AND COALESCE(rest_config, 'null'::jsonb) = 'null'::jsonb
            AND COALESCE(file_share_config, 'null'::jsonb) = 'null'::jsonb
@@ -89,6 +96,7 @@ pub(super) async fn load(
            AND octet_length(connection_schema::text) <= 16384",
     )
     .bind(scope.service_id)
+    .bind(code)
     .fetch_optional(&mut **db)
     .await
     .map_err(storage)?
@@ -102,19 +110,25 @@ pub(super) async fn load(
     .fetch_all(&mut **db)
     .await
     .map_err(storage)?;
-    project(service, values)
+    project(service, values, code)
 }
 
 fn project(
     service: AgentService,
     values: Vec<(String, String)>,
+    code: &str,
 ) -> Result<AgentConfiguration, InferenceError> {
+    let modes: &[&str] = match code {
+        "multimedia" | "topic" | "calendar" | "lab" | "goal" | "service" | "process" | "skills" | "document" => &crate::app::services::service_catalogue::SCOPES,
+        "agent" => MODES,
+        _ => return Err(InferenceError::Forbidden),
+    };
     let schema: ConnectionSchema =
         serde_json::from_value(service.connection_schema).map_err(|_| InferenceError::Forbidden)?;
     if schema.params.keys().any(|name| name != MANAGEMENT)
         || values
             .iter()
-            .any(|(name, value)| name != MANAGEMENT || !MODES.contains(&value.as_str()))
+            .any(|(name, value)| name != MANAGEMENT || !modes.contains(&value.as_str()))
     {
         return Err(InferenceError::Forbidden);
     }
@@ -126,7 +140,7 @@ fn project(
             .collect();
         if definition.kind != "string"
             || choices.len() != definition.options.len()
-            || !choices.iter().all(|value| MODES.contains(value))
+            || !choices.iter().all(|value| modes.contains(value))
             || (!choices.is_empty()
                 && !definition.default.is_empty()
                 && !choices.contains(definition.default.as_str()))
@@ -140,7 +154,7 @@ fn project(
     Ok(AgentConfiguration {
         label: service.label,
         tool: json!({
-            "code": "agent", "can_disable": service.can_disable,
+            "code": code, "can_disable": service.can_disable,
             "mcp": null, "rest": null, "file_share": null, "messenger": null,
             "listener": null, "mail": null, "calendar": null, "work": null,
             "connection": schema, "has_api": false, "has_mail": false, "has_calendar": false,
@@ -174,7 +188,8 @@ mod tests {
                 submission_id: Uuid::from_u128(2),
                 room_id: Uuid::from_u128(3),
                 requester_user_id: 27,
-            },
+            }
+            .into(),
             scope: PolicyScope {
                 service_id: 18,
                 connection_id: 19,
@@ -220,6 +235,7 @@ mod tests {
                     connection_schema: json!({}),
                 },
                 Vec::new(),
+                "agent",
             )
             .unwrap();
             let snapshot = Snapshot::new(
@@ -256,4 +272,19 @@ mod tests {
             );
         }
     }
+}
+
+pub(super) async fn file_sharing(
+    db: &mut Tx<'_>,
+    scope: PolicyScope,
+) -> Result<AgentConfiguration, InferenceError> {
+    // The native Data operation consumes no protocol parameters. Bind its
+    // definition without importing credentials or remote provider settings.
+    let (label,tool)=sqlx::query_as::<_,(String,Value)>("SELECT label,jsonb_build_object('code',code,'can_disable',can_disable,'connection',connection_schema,'file_share',file_share_config) FROM public.services WHERE id=$1 AND code='file_sharing' AND coalesce(mcp_config,'null'::jsonb)='null'::jsonb AND coalesce(rest_config,'null'::jsonb)='null'::jsonb FOR SHARE")
+ .bind(scope.service_id).fetch_optional(&mut **db).await.map_err(storage)?.ok_or(InferenceError::Forbidden)?;
+    Ok(AgentConfiguration {
+        label,
+        tool,
+        params: BTreeMap::new(),
+    })
 }

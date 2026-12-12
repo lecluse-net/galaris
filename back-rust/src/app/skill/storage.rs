@@ -137,7 +137,7 @@ pub(super) struct Entry {
     pub path: String,
     name: String,
     pub size: u64,
-    text: bool,
+    pub text: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -173,6 +173,14 @@ fn text(file: &File, path: &str) -> Result<bool, Error> {
 }
 
 impl Library {
+    #[cfg(test)]
+    pub(super) fn synthetic(installed: PathBuf) -> Self {
+        Self {
+            bundled: installed.join("bundled"),
+            installed,
+        }
+    }
+
     pub(super) fn installed_directories(&self) -> Result<Vec<String>, Error> {
         let library = match OpenOptions::new()
             .read(true)

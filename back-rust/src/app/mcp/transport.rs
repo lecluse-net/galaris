@@ -22,6 +22,7 @@ use super::{
     tools,
 };
 
+mod external;
 const MODERN: &str = "2026-07-28";
 const LEGACY: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const PROTOCOL_VERSION: &str = "mcp-protocol-version";
@@ -65,7 +66,7 @@ async fn no_stream(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     check_origin(&headers, &allowed)?;
-    let (_principal, tx) = authenticate(&state, &headers, &agent_code).await?;
+    let (_principal, tx) = authenticate(&state, &headers, &agent_code, false).await?;
     tx.commit().await?;
     Ok((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")]).into_response())
 }
@@ -79,7 +80,15 @@ async fn exchange(
     body: Result<Json<Value>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     check_origin(&headers, &allowed)?;
-    let (principal, tx) = authenticate(&state, &headers, &agent_code).await?;
+    // An approval reservation takes the owner lock. Do not upgrade SHARE
+    // concurrently on two callers bearing the same principal.
+    let reserve = body.as_ref().is_ok_and(|Json(value)| {
+        value["method"] == "tools/call"
+            && value["params"]["name"]
+                .as_str()
+                .is_some_and(tools::may_reserve)
+    });
+    let (principal, tx) = authenticate(&state, &headers, &agent_code, reserve).await?;
     let sources = sources.request();
     match body {
         Ok(Json(body)) => {
@@ -113,7 +122,7 @@ async fn handle(
     headers: &HeaderMap,
     body: &Value,
     principal: Principal,
-    mut tx: Transaction<'_, Postgres>,
+    mut tx: Transaction<'static, Postgres>,
     sources: &Sources,
     state: &AppState,
     agent_code: &str,
@@ -198,6 +207,19 @@ async fn handle(
             "Unsupported protocol version",
         ));
     }
+    if !accepts(headers, "application/json") || (!modern && !accepts(headers, "text/event-stream"))
+    {
+        return Ok(rpc_error(
+            StatusCode::NOT_ACCEPTABLE,
+            id,
+            -32600,
+            if modern {
+                "Accept must allow application/json"
+            } else {
+                "Accept must allow application/json and text/event-stream"
+            },
+        ));
+    }
     let Some(id) = id else {
         return Ok(
             if !modern
@@ -217,19 +239,30 @@ async fn handle(
             },
         );
     };
-    if !accepts_json(headers) {
-        return Ok(rpc_error(
-            StatusCode::NOT_ACCEPTABLE,
-            Some(id),
-            -32600,
-            "Accept must allow application/json",
-        ));
-    }
 
     let server = json!({"name": format!("Galaris — Agent {}", principal.agent_id), "version": env!("CARGO_PKG_VERSION")});
+    let remote = state
+        .encryption
+        .as_deref()
+        .filter(|_| principal.internal_driver)
+        .map(|key| external::Exchange {
+            templates: method == "resources/templates/list",
+            kind: match method {
+                "resources/templates/list" | "resources/list" | "resources/read" => {
+                    crate::app::services::external_mcp::Kind::Resource
+                }
+                "prompts/list" | "prompts/get" => crate::app::services::external_mcp::Kind::Prompt,
+                _ => crate::app::services::external_mcp::Kind::Tool,
+            },
+            principal: &principal,
+            headers,
+            state,
+            code: agent_code,
+            key,
+        });
     let result = match method {
         "server/discover" if modern => json!({
-            "supportedVersions": supported_versions(), "capabilities": {"tools": {}}
+            "supportedVersions": supported_versions(), "capabilities": {"tools": {},"resources":{},"prompts":{}}
         }),
         "initialize" if !modern => {
             let Some(requested) = params["protocolVersion"].as_str() else {
@@ -244,23 +277,81 @@ async fn handle(
                 .into_iter()
                 .find(|version| *version == requested)
                 .unwrap_or(LEGACY[0]);
-            json!({"protocolVersion": chosen, "capabilities": {"tools": {}}, "serverInfo": server})
+            json!({"protocolVersion": chosen, "capabilities": {"tools": {},"resources":{},"prompts":{}}, "serverInfo": server})
         }
         "ping" => json!({}),
-        "tools/list" => {
+        "resources/templates/list" | "tools/list" | "prompts/list" | "resources/list" => {
             if params.get("cursor").is_some() {
-                return Ok(rpc_error(
-                    StatusCode::OK,
-                    Some(id),
-                    -32602,
-                    "Invalid cursor",
-                ));
+                return Ok(failure(modern, id, -32602, "Invalid cursor"));
             }
-            let tools = tools::list(&mut tx, &principal, state.encryption.is_some()).await?;
-            json!({"tools": tools})
+            if let Some(remote) = remote {
+                let result = remote.list(tx).await?;
+                return Ok(success(id, result, modern.then_some(server)));
+            }
+            match method {
+                "resources/templates/list" => json!({"resourceTemplates":[]}),
+                "resources/list" => json!({"resources":[]}),
+                "prompts/list" => json!({"prompts":[]}),
+                _ => {
+                    json!({"tools":tools::list(&mut tx,&principal,state.encryption.as_deref()).await?})
+                }
+            }
+        }
+        "prompts/get" | "resources/read" => {
+            let Some(name) = params[if method == "prompts/get" {
+                "name"
+            } else {
+                "uri"
+            }]
+            .as_str() else {
+                return Ok(failure(modern, id, -32602, "Missing capability name"));
+            };
+            if let Some(remote) = remote {
+                let result = remote.invoke(tx, name, params).await?;
+                if result["_meta"]["galaris.authorization/v1"].is_object() {
+                    return Ok(frame(
+                        modern,
+                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32001,"message":result["content"][0]["text"],"data":result["_meta"]}}),
+                    ));
+                }
+                if result["isError"] != true {
+                    return Ok(success(id, result, modern.then_some(server)));
+                }
+            }
+            return Ok(failure(
+                modern,
+                id,
+                -32001,
+                "Capability not available for this agent",
+            ));
+        }
+        "tools/call"
+            if params["name"] == crate::app::services::native_capabilities::SERVICES_LIST.name =>
+        {
+            let Some(authority) = tools::inventory::admit(&mut tx, &principal).await? else {
+                return Ok(success(
+                    id,
+                    tools::tool_error("Tool not available for this agent"),
+                    modern.then_some(server),
+                ));
+            };
+            if let Some(remote) = remote {
+                let result = remote.inventory(tx, params, authority).await?;
+                return Ok(success(id, result, modern.then_some(server)));
+            }
+            tools::inventory::present(&mut tx, &principal, params, None, &[]).await?
         }
         "tools/call" => {
+            if let Some(remote) = remote
+                && let Some(name) = params["name"]
+                    .as_str()
+                    .filter(|name| !tools::reserved(name))
+            {
+                let result = remote.invoke(tx, name, params).await?;
+                return Ok(success(id, result, modern.then_some(server)));
+            }
             match tools::dispatch(
+                &state.pool,
                 sources,
                 &mut tx,
                 &principal,
@@ -270,13 +361,180 @@ async fn handle(
             .await?
             {
                 tools::Dispatch::Complete(value) => value,
+                tools::Dispatch::Deferred(job) => {
+                    let key = state.encryption.clone().ok_or_else(ApiError::internal)?;
+                    tx.commit().await?;
+                    // A client disconnect cannot abandon a paid operation.
+                    let result = {
+                        let pool = state.pool.clone();
+                        let shutdown = state.shutdown.clone();
+                        tokio::spawn(async move { job.execute(&pool, &key, shutdown).await })
+                    }
+                    .await
+                    .map_err(|_| ApiError::internal())?;
+                    let (fresh, mut read) = authenticate(state, headers, agent_code, false).await?;
+                    if fresh.agent_id != principal.agent_id
+                        || fresh.token_id != principal.token_id
+                        || !fresh.internal_driver
+                    {
+                        return Err(ApiError::unauthenticated(headers));
+                    }
+                    let outcome = match result {
+                        Ok(data) if matches!(params["name"].as_str(),Some("file_move"|"file_delete")) => tools::approval_result(Value::String(data.to_string())),
+                        Ok(data) => tools::approval_result(data),
+                        Err(crate::app::harness::contracts::InferenceError::Storage) => {
+                            return Err(ApiError::internal());
+                        }
+                        Err(_) => tools::tool_error(
+                            "Operation unavailable or authorization changed.",
+                        ),
+                    };
+                    read.commit().await?;
+                    return Ok(success(id, outcome, modern.then_some(server)));
+                }
+                tools::Dispatch::ConsoleStatus(probe) => {
+                    let binding = probe.binding;
+                    tx.commit().await?;
+                    let status = Box::pin(probe.inspect()).await;
+                    let (fresh, mut read) = authenticate(state, headers, agent_code, false).await?;
+                    if fresh.agent_id != principal.agent_id || fresh.token_id != principal.token_id {
+                        return Err(ApiError::unauthenticated(headers));
+                    }
+                    let same = Box::pin(tools::console_probe(&mut read, &fresh, state.encryption.as_deref()))
+                        .await?.is_some_and(|probe| probe.binding == binding);
+                    read.commit().await?;
+                    let result = if same {
+                        tools::approval_result(status)
+                    } else {
+                        tools::tool_error("Console authorization changed.")
+                    };
+                    return Ok(success(id, result, modern.then_some(server)));
+                }
+                tools::Dispatch::Mail(mut plan) => {
+                    let key = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
+                    tx.commit().await?;
+                    if plan.requires_source(){
+                        let same=Box::pin(plan.verify_source()).await;
+                        let (verified,mut grant)=authenticate(state,headers,agent_code,false).await?;
+                        if verified.agent_id!=principal.agent_id||verified.token_id!=principal.token_id||!verified.internal_driver {
+                            return Err(ApiError::unauthenticated(headers));
+                        }
+                        if !same||!Box::pin(plan.claim_submission(&mut grant,key,verified.agent_id)).await?{
+                            return Ok(success(id,tools::tool_error("Mail source or account is unavailable."),modern.then_some(server)));
+                        }
+                        grant.commit().await?;
+                    }
+                    let mut result = Box::pin(plan.execute(&state.pool)).await;
+                    let (fresh, mut read) = authenticate(state, headers, agent_code, false).await?;
+                    if fresh.agent_id != principal.agent_id
+                        || fresh.token_id != principal.token_id
+                        || !fresh.internal_driver
+                    {
+                        return Err(ApiError::unauthenticated(headers));
+                    }
+                    if plan.status() && let Some(folders) = result.take()
+                        && Box::pin(plan.current(&mut read, key, fresh.agent_id)).await?
+                    {
+                        read.commit().await?;
+                        result = Box::pin(plan.check_status(folders)).await;
+                        let (checked, tx) = authenticate(state, headers, agent_code, false).await?;
+                        if checked.agent_id != principal.agent_id
+                            || checked.token_id != principal.token_id
+                            || !checked.internal_driver
+                        {
+                            return Err(ApiError::unauthenticated(headers));
+                        }
+                        read = tx;
+                    }
+                    if let Some(sent)=result.as_ref().and_then(|v|plan.archive(v))
+                        && Box::pin(plan.current(&mut read,key,fresh.agent_id)).await?
+                        && let Some(delivered)=result.take(){
+                        read.commit().await?;
+                        result=Some(Box::pin(sent.save(delivered)).await);
+                        let (checked,tx)=authenticate(state,headers,agent_code,false).await?;
+                        if checked.agent_id!=principal.agent_id||checked.token_id!=principal.token_id||!checked.internal_driver{
+                            return Err(ApiError::unauthenticated(headers));
+                        }
+                        read=tx;
+                    }
+                    let outcome = Box::pin(plan.finish(&mut read, key, fresh.agent_id, result)).await?;
+                    read.commit().await?;
+                    return Ok(success(id, outcome, modern.then_some(server)));
+                }
+                #[cfg(target_os = "linux")]
+                tools::Dispatch::FileSearch(plan,admission) => {
+                    let vectors=match Box::pin(admission.search(state,tx)).await {
+                        Ok((_,vectors))=>Some(vectors),
+                        Err(error) if matches!(error.status(),StatusCode::BAD_GATEWAY|StatusCode::SERVICE_UNAVAILABLE)=>None,
+                        Err(error)=>return Err(error),
+                    };
+                    let (fresh,mut read)=authenticate(state,headers,agent_code,false).await?;
+                    if fresh.agent_id!=principal.agent_id || fresh.token_id!=principal.token_id
+                        || !fresh.internal_driver || fresh.managed || fresh.task.is_some()
+                    {
+                        return Err(ApiError::unauthenticated(headers));
+                    }
+                    let outcome=Box::pin(plan.finish(&mut read,&fresh,vectors)).await?;
+                    read.commit().await?;
+                    return Ok(success(id,outcome,modern.then_some(server)));
+                }
+                #[cfg(target_os="linux")]
+                tools::Dispatch::MediaAnalysis(mut plan) => {
+                    tx.commit().await?;
+                    let same=|fresh:&Principal|fresh.agent_id==principal.agent_id
+                        && fresh.token_id==principal.token_id && fresh.internal_driver
+                        && !fresh.managed && fresh.task.is_none() && fresh.french==principal.french;
+                    let unavailable=||tools::tool_error("Media unavailable or authorization changed.");
+                    if Box::pin(plan.decode(&state.shutdown)).await.is_err(){
+                        return Ok(success(id,unavailable(),modern.then_some(server)));
+                    }
+                    while plan.needs_speech(){
+                        let (fresh,segment)=authenticate(state,headers,agent_code,false).await?;
+                        if !same(&fresh){return Err(ApiError::unauthenticated(headers))}
+                        match Box::pin(plan.transcribe_next(segment,state.pool.clone(),state.encryption.as_deref(),state.shutdown.clone())).await{
+                            Ok(())=>(),
+                            Err(crate::app::harness::contracts::InferenceError::Storage)=>return Err(ApiError::internal()),
+                            Err(_)=>return Ok(success(id,unavailable(),modern.then_some(server))),
+                        }
+                    }
+                    let (fresh,admission)=authenticate(state,headers,agent_code,false).await?;
+                    if !same(&fresh){return Err(ApiError::unauthenticated(headers))}
+                    let answer=Box::pin(plan.execute(admission,state.pool.clone(),state.encryption.as_deref(),state.shutdown.clone())).await;
+                    let (fresh,mut read)=authenticate(state,headers,agent_code,false).await?;
+                    if !same(&fresh){return Err(ApiError::unauthenticated(headers))}
+                    let result=match answer{
+                        Ok(data)=>Box::pin(plan.finish(&mut read,state.encryption.as_deref(),data)).await,
+                        Err(error)=>Err(error),
+                    };
+                    let payload=match result{
+                        Ok(value)=>tools::wrap_result(value,false,None),
+                        Err(crate::app::harness::contracts::InferenceError::Storage)=>return Err(ApiError::internal()),
+                        Err(_)=>return Ok(success(id,unavailable(),modern.then_some(server))),
+                    };
+                    read.commit().await?;
+                    return Ok(success(id,payload,modern.then_some(server)));
+                }
+                tools::Dispatch::Voices(plan) => {
+                    tx.commit().await?;
+                    let voices = plan.discover(state).await;
+                    let (fresh, mut read) = authenticate(state, headers, agent_code, false).await?;
+                    if fresh.agent_id != principal.agent_id
+                        || fresh.token_id != principal.token_id
+                        || !fresh.internal_driver
+                    {
+                        return Err(ApiError::unauthenticated(headers));
+                    }
+                    let outcome = plan.finish(&mut read, &fresh, voices).await?;
+                    read.commit().await?;
+                    return Ok(success(id, outcome, modern.then_some(server)));
+                }
                 tools::Dispatch::Search { plan, warning } => {
                     // Release both authorization locks and the pooled connection
                     // for provider I/O. The port carries only the frozen request.
                     let search = plan
                         .embed_after_commit(tx, state.encryption.as_deref())
                         .await?;
-                    let (fresh, mut read) = authenticate(state, headers, agent_code).await?;
+                    let (fresh, mut read) = authenticate(state, headers, agent_code, false).await?;
                     if fresh.agent_id != principal.agent_id {
                         return Err(ApiError::new(
                             StatusCode::UNAUTHORIZED,
@@ -292,16 +550,11 @@ async fn handle(
             }
         }
         _ => {
-            return Ok(rpc_error(
-                if modern {
-                    StatusCode::NOT_FOUND
-                } else {
-                    StatusCode::OK
-                },
-                Some(id),
-                -32601,
-                "Method not found",
-            ));
+            return Ok(if modern {
+                rpc_error(StatusCode::NOT_FOUND, Some(id), -32601, "Method not found")
+            } else {
+                failure(false, id, -32601, "Method not found")
+            });
         }
     };
     tx.commit().await?;
@@ -325,7 +578,7 @@ fn decode_name(headers: &HeaderMap) -> Option<String> {
     }
 }
 
-fn accepts_json(headers: &HeaderMap) -> bool {
+fn accepts(headers: &HeaderMap, content_type: &str) -> bool {
     headers
         .get_all(header::ACCEPT)
         .iter()
@@ -335,7 +588,7 @@ fn accepts_json(headers: &HeaderMap) -> bool {
             let mut fields = media.split(';').map(str::trim);
             fields
                 .next()
-                .is_some_and(|field| field.eq_ignore_ascii_case("application/json"))
+                .is_some_and(|field| field.eq_ignore_ascii_case(content_type))
                 && fields
                     .filter_map(|field| field.split_once('='))
                     .all(|(key, value)| {
@@ -361,11 +614,34 @@ fn rpc_error(status: StatusCode, id: Option<&Value>, code: i32, message: &'stati
 }
 
 fn success(id: &Value, mut result: Value, modern_server: Option<Value>) -> Response {
+    let modern = modern_server.is_some();
     if let Some(server) = modern_server {
         result["resultType"] = json!("complete");
         result["_meta"][SERVER_META] = server;
     }
-    let mut response = Json(json!({"jsonrpc": "2.0", "id": id, "result": result})).into_response();
+    frame(modern, json!({"jsonrpc":"2.0","id":id,"result":result}))
+}
+fn failure(modern: bool, id: &Value, code: i32, message: &str) -> Response {
+    frame(
+        modern,
+        json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}}),
+    )
+}
+// The legacy stateless transport emits one SSE message per POST. Keep the
+// application JSON compact so text embedded in a result cannot add events.
+fn frame(modern: bool, value: Value) -> Response {
+    let mut response = if modern {
+        Json(value).into_response()
+    } else {
+        (
+            [
+                (header::CONTENT_TYPE, "text/event-stream; charset=utf-8"),
+                (header::HeaderName::from_static("x-accel-buffering"), "no"),
+            ],
+            format!("event: message\r\ndata: {value}\r\n\r\n"),
+        )
+            .into_response()
+    };
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

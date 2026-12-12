@@ -5,13 +5,10 @@ services:
     build: !reset null
     volumes: !override
       - ./e2e/fixtures/browser-token:/run/galaris-browser/token:ro
+      - e2e-data:/data
     working_dir: /app
     environment:
       PYTHONPATH: /app
-    # Production's system UID differs from the development image's UID.
-    tmpfs: !override
-      - /data:mode=1777
-      - /run/galaris-claude:size=256m,mode=1777,nosuid,nodev,noexec
   rust-backend:
     image: ${GALARIS_RELEASE_RUST_IMAGE:?required}
     build: !reset null

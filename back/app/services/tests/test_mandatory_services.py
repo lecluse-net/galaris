@@ -43,7 +43,7 @@ async def test_sync_integrated_connections_delegates_to_dbadmin_merge(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("service_code", [
-    "browser", "multimedia", "skills", "contact", "work",
+    "browser", "multimedia", "skills", "contact", "work", "project",
     "galaris", "chat", "memory", "document", "file_sharing",
 ])
 async def test_connection_dataset_is_idempotent_and_preserves_admin_activation(

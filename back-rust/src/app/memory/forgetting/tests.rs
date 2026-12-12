@@ -51,6 +51,8 @@ use crate::{
 #[cfg(target_os = "linux")]
 mod legacy_native;
 #[cfg(target_os = "linux")]
+pub(in crate::app::memory) use legacy_native::verify_storage;
+#[cfg(target_os = "linux")]
 mod managed_files;
 
 async fn role(
@@ -99,6 +101,7 @@ fn actor(id: i32, email: String, role: i32) -> Actor {
         session_family: None,
         auth_version: 0,
         api_token_label: None,
+        api_token_hash: None,
     }
 }
 
@@ -167,12 +170,13 @@ async fn postgres_memory_contact_forget_only_erases_sealed_notes_and_rolls_back_
     sync_contact_projection(
         &mut tx,
         ContactProjection {
+            user: None,
             agent,
             id: contact,
             source_ref: &contact_source,
             title: "Contact synthétique".into(),
             metadata: json!({"display_name":"Contact synthétique"}),
-            search_text: "Contact synthétique".into(),
+            html: "Contact synthétique".into(),
             keywords: Vec::new(),
         },
         true,
@@ -193,7 +197,7 @@ async fn postgres_memory_contact_forget_only_erases_sealed_notes_and_rolls_back_
     let distinct = draft("Un autre souvenir scellé.");
     let nearby = draft("Ce souvenir voisin doit rester intact.");
     let direct = items::create(&mut tx, agent, owner, &initial, false).await?;
-    items::manual_acquisition(&mut tx, direct, agent, &initial, "Exemple", false, false).await?;
+    items::manual_acquisition(&mut tx, direct, agent, &initial, "Exemple", false, false, None).await?;
     let head = items::head(&mut tx, direct, Some(agent), true)
         .await?
         .unwrap();

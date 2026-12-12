@@ -106,9 +106,7 @@ pub(super) async fn dossier(
         if resource.data && sections.datasets {
             datasets.push(json!({"id":resource.id,"title":resource.title}));
         } else if !resource.data && sections.documents {
-            documents.push(
-                json!({"id":resource.id,"title":resource.title,"filename":resource.filename}),
-            );
+            documents.push(resource);
         }
     }
     result["summary"]["memories"] = json!(linked.len());
@@ -116,7 +114,11 @@ pub(super) async fn dossier(
     result["summary"]["datasets"] = json!(datasets.len());
     let limit = limit as usize;
     linked.truncate(limit);
-    documents.truncate(limit);
+    // The dossier selects its first page after case-insensitive title sorting.
+    documents.sort_by_cached_key(|resource| (read::casefold(&resource.title), resource.id));
+    let documents: Vec<_> = documents.into_iter().take(limit).map(|resource| {
+        json!({"id":resource.id,"title":resource.title,"filename":resource.filename})
+    }).collect();
     datasets.truncate(limit);
     result["topic"] = json!(topic);
     result["memories"] = json!(linked);

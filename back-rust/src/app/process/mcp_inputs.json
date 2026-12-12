@@ -1,0 +1,207 @@
+{
+  "process_admin_engines": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+  },
+  "process_admin_list": {
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "limit": {
+        "default": 50,
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "process_admin_get": {
+    "additionalProperties": false,
+    "properties": {
+      "process_id": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "process_id"
+    ],
+    "type": "object"
+  },
+  "process_history": {
+    "additionalProperties": false,
+    "properties": {
+      "process_code": {
+        "type": "string"
+      },
+      "page": {
+        "default": 1,
+        "type": "integer"
+      },
+      "page_size": {
+        "default": 50,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "process_code"
+    ],
+    "type": "object"
+  },
+  "process_admin_list_runs": {
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "workflow_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "status": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "limit": {
+        "default": 50,
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "process_admin_get_run": {
+    "additionalProperties": false,
+    "properties": {
+      "run_id": {
+        "type": "string"
+      },
+      "refresh_if_stale": {
+        "default": true,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "run_id"
+    ],
+    "type": "object"
+  },
+  "process_run_children": {
+    "additionalProperties": false,
+    "properties": {
+      "run_id": {
+        "type": "string"
+      },
+      "page": {
+        "default": 1,
+        "type": "integer"
+      },
+      "page_size": {
+        "default": 50,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "run_id"
+    ],
+    "type": "object"
+  },
+  "process_run_occurrence": {
+    "additionalProperties": false,
+    "properties": {
+      "run_id": {
+        "type": "string"
+      },
+      "occurrence_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "run_id",
+      "occurrence_id"
+    ],
+    "type": "object"
+  },
+  "process_run_metrics": {
+    "additionalProperties": false,
+    "properties": {
+      "run_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "run_id"
+    ],
+    "type": "object"
+  },
+  "process_validate": {
+    "additionalProperties": false,
+    "properties": {
+      "graph": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "xml": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "process_ref": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "type": "object"
+  }
+}

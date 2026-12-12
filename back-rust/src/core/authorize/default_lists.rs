@@ -180,6 +180,17 @@ const DEFAULT_LISTS: &[DefaultPrivilegeList] = &[
     ),
     DefaultPrivilegeList::new("goals", "Objectifs", &["GOAL_ACCESS", "GOAL_EDIT"]),
     DefaultPrivilegeList::new(
+        "project",
+        "Gestion de projet",
+        &[
+            "PROJECT_ACCESS",
+            "PROJECT_ADMIN",
+            "PROJECT_COMMENT",
+            "PROJECT_CONFIG_EDIT",
+            "PROJECT_EDIT",
+        ],
+    ),
+    DefaultPrivilegeList::new(
         "servicesSkills",
         "Services & compétences",
         &[

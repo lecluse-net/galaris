@@ -64,9 +64,12 @@ enum PromptAction {
     KeepCustom,
 }
 
+pub(crate) fn read_routes() -> Router<AppState> {
+    Router::new().route("/api/params", get(list))
+}
+
 pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/api/params", get(list))
+    read_routes()
         .route("/api/params/{name}", axum::routing::put(update))
 }
 

@@ -1416,6 +1416,14 @@ async def _reconcile_listeners() -> None:
 
 
 async def _supervise_listeners() -> None:
+    from .permission_delivery import supervise_permission_delivery
+
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(supervise_permission_delivery(), name="messenger_permission_delivery")
+        tasks.create_task(_supervise_connections(), name="messenger_connections")
+
+
+async def _supervise_connections() -> None:
     while True:
         try:
             await asyncio.sleep(_LISTENER_RECONCILE_INTERVAL)

@@ -2,7 +2,7 @@ use rig_core::completion::CompletionResponse;
 use serde_json::Value;
 
 use super::{RigProtocol, openrouter_cost};
-use crate::app::agent::contracts::{Usage, UsageQuality};
+use crate::app::harness::contracts::{Usage, UsageQuality};
 
 struct Counts {
     input: Option<u64>,

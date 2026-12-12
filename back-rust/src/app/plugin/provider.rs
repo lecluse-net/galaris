@@ -27,6 +27,10 @@ pub(crate) struct ProviderPolicy {
     pub(super) host_identity: String,
     pub(super) revision: String,
     pub(super) is_dev: bool,
+    pub(super) catalogue_directory: PathBuf,
+    pub(super) sample_directory: PathBuf,
+    pub(super) python_packages: Option<Arc<BTreeMap<String, String>>>,
+    pub(super) python_digests: Option<Arc<BTreeSet<String>>>,
     pub(super) catalogue: Option<Arc<CatalogueCache>>,
 }
 
@@ -47,6 +51,9 @@ impl ProviderPolicy {
         let executable = setting_json("PLUGIN_EXECUTABLE_PUBLISHERS")?;
         let catalogue_origin = env::var("PLUGIN_CATALOG_REMOTE_URL").unwrap_or_default();
         let catalogue_key = env::var("PLUGIN_CATALOG_REMOTE_PUBLIC_KEY").unwrap_or_default();
+        let catalogue_directory = env::var_os("PLUGIN_CATALOG_DIRECTORY")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/data/plugins/catalog"));
         let catalogue = if catalogue_origin.is_empty() && catalogue_key.is_empty() {
             None
         } else {
@@ -58,11 +65,8 @@ impl ProviderPolicy {
             let mut key = [0; 32];
             hex::decode_to_slice(&catalogue_key, &mut key)
                 .map_err(|_| "Invalid plugin catalogue key")?;
-            let directory = env::var_os("PLUGIN_CATALOG_DIRECTORY")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("/data/plugins/catalog"));
             Some(Arc::new(CatalogueCache::new(
-                &directory,
+                &catalogue_directory,
                 &catalogue_origin,
                 key,
             )))
@@ -87,6 +91,10 @@ impl ProviderPolicy {
             host_identity,
             revision,
             is_dev: env_label == "dev",
+            catalogue_directory,
+            sample_directory: PathBuf::from("/app/plugins/sample"),
+            python_packages: None,
+            python_digests: None,
             catalogue,
         })
     }

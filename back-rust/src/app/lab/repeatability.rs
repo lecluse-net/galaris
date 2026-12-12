@@ -33,49 +33,7 @@ struct Group {
     verdict_disagreement_percent: Estimate,
 }
 
-#[derive(Serialize)]
-struct Estimate {
-    cases: usize,
-    observations: usize,
-    mean: Option<f64>,
-    lower: Option<f64>,
-    upper: Option<f64>,
-    confidence: f64,
-    method: &'static str,
-    resamples: usize,
-    sufficient: bool,
-}
-
-type Cases<'a> = BTreeMap<&'a str, Vec<f64>>;
-
-impl Estimate {
-    fn bounded(samples: Cases<'_>) -> Self {
-        let cases = samples.len();
-        let observations = samples.values().map(Vec::len).sum();
-        let mean = (cases > 0).then(|| {
-            samples
-                .values()
-                .map(|case| case.iter().sum::<f64>() / case.len() as f64)
-                .sum::<f64>()
-                / cases as f64
-        });
-        let interval = mean.filter(|_| cases >= 2).map(|mean| {
-            let radius = 100.0 * (40.0_f64.ln() / (2.0 * cases as f64)).sqrt();
-            ((mean - radius).max(0.0), (mean + radius).min(100.0))
-        });
-        Self {
-            cases,
-            observations,
-            mean,
-            lower: interval.map(|(lower, _)| lower),
-            upper: interval.map(|(_, upper)| upper),
-            confidence: 0.95,
-            method: "case-cluster-hoeffding/v1",
-            resamples: 0,
-            sufficient: cases >= 20,
-        }
-    }
-}
+use super::statistics::{Cases, Estimate};
 
 #[derive(FromRow)]
 struct Campaign {
@@ -203,9 +161,10 @@ fn summarize(run_id: Uuid, campaigns: Vec<Campaign>, rows: Vec<Observation>) -> 
             unqualified_campaign_ids.push(campaign.id);
             continue;
         };
-        // serde_json's object map is ordered in this crate, matching the
-        // compact, sorted, UTF-8 campaign representation used by the report.
-        let key = campaign.configuration.to_string();
+        // Database JSONB order and serde feature unification can both change key order.
+        let mut canonical = campaign.configuration.clone();
+        canonical.sort_all_objects();
+        let key = canonical.to_string();
         let group = *configured_groups.entry(key.clone()).or_insert_with(|| {
             groups.push(Accumulator {
                 configuration: &campaign.configuration,

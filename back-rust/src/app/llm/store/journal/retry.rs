@@ -47,7 +47,7 @@ pub(super) async fn retry_predecessor(
         "SELECT e.payload->'request' AS request,
             c.fallback_profile_id,c.fallback_from_llm_id,c.fallback_reason
          FROM llm_calls c JOIN llm_call_events e ON e.call_id=c.id AND e.sequence=1
-         WHERE c.id=$1 AND c.inference_attempt_id=$2 AND c.status='failed'
+         WHERE c.id=$1 AND c.inference_attempt_id=$2 AND c.status=CASE WHEN $3='manual_call_recovery' THEN 'cancelled' WHEN $3='tool_calls' THEN 'completed' ELSE 'failed' END
            AND c.finish_reason=$3 AND c.llm_id=$4 AND c.requested_model=$5
            AND c.agent_run_id=$6 AND c.purpose=$7 AND c.agent_id IS NOT DISTINCT FROM $8
            AND c.work_id IS NOT DISTINCT FROM $9 AND c.work_attempt_id IS NOT DISTINCT FROM $10
@@ -58,8 +58,9 @@ pub(super) async fn retry_predecessor(
            AND c.provider_code IS NOT DISTINCT FROM $15
            AND e.payload->>'runtime'='rust'
            AND EXISTS (
-               SELECT 1 FROM llm_call_events r WHERE r.call_id=c.id AND r.sequence=2
-               AND r.payload->>'kind'='result' AND r.payload#>>'{result,metadata,retry_kind}'=$3
+               SELECT 1 FROM llm_call_events r WHERE r.call_id=c.id AND (r.sequence=2 OR $3 IN ('manual_call_recovery','tool_calls'))
+               AND r.payload->>'kind'='result' AND (CASE WHEN $3='tool_calls' THEN r.payload#>>'{result,metadata,finish_reason}'
+                    ELSE r.payload#>>'{result,metadata,retry_kind}' END)=$3
            )
            AND NOT EXISTS (
                SELECT 1 FROM llm_calls later
@@ -106,6 +107,8 @@ pub(super) async fn admit_retry(
         ))?;
     request.remove("output_retry_of");
     request.remove("codex_retry_of");
+    request.remove("manual_recovery_of");
+    request.remove("tool_continuation_of");
     request.insert(marker.into(), json!(rejected_call));
     let call_id = admit_owned_call(
         connection,

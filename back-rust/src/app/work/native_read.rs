@@ -6,7 +6,70 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, QueryBuilder};
 use uuid::Uuid;
 
-use super::native_timing;
+mod activity;
+pub(super) use activity::activity;
+pub(crate) use activity::inspect_workflow_work_items;
+
+#[derive(Serialize)]
+struct Blocker {
+    id: Uuid,
+    label: String,
+}
+
+#[derive(Default, Serialize)]
+pub(crate) struct HarnessBlockers {
+    paused_work_items: Vec<Blocker>,
+    active_count: usize,
+    active_work_items: Vec<Blocker>,
+}
+
+impl HarnessBlockers {
+    pub(crate) fn for_agent_admin(self, agent_id: i32) -> Value {
+        let entry =
+            |item: Blocker| json!({"uri":format!("galaris://work/{}",item.id),"label":item.label});
+        json!({
+            "agent_id":agent_id, "active_count":self.active_count,
+            "active_work_items":self.active_work_items.into_iter().map(entry).collect::<Vec<_>>(),
+            "paused_work_items":self.paused_work_items.into_iter().map(entry).collect::<Vec<_>>(),
+        })
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.active_work_items.is_empty() && self.paused_work_items.is_empty()
+    }
+
+    pub(super) fn paused_ids(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.paused_work_items.iter().map(|item| item.id)
+    }
+}
+
+/// Open roots from either scheduler can block a Harness change. A failed
+/// attempt with a pending retry is still active until Work itself settles.
+pub(crate) async fn harness_blockers(
+    db: &mut PgConnection,
+    agent_id: i32,
+) -> Result<HarnessBlockers, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (Uuid, String, bool)>(
+        "SELECT id, label, paused FROM public.work
+         WHERE agent_id = $1 AND parent_id IS NULL AND deleted_at IS NULL
+           AND status NOT IN ('SUCCESS', 'ERROR')
+         ORDER BY updated_at DESC, created_at DESC",
+    )
+    .bind(agent_id)
+    .fetch_all(db)
+    .await?;
+    let mut blockers = HarnessBlockers::default();
+    for (id, label, paused) in rows {
+        let item = Blocker { id, label };
+        if paused {
+            blockers.paused_work_items.push(item);
+        } else {
+            blockers.active_work_items.push(item);
+        }
+    }
+    blockers.active_count = blockers.active_work_items.len();
+    Ok(blockers)
+}
 
 const VISIBLE: &str = " FROM public.work w
     JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
@@ -17,9 +80,11 @@ const PROJECTION: &str = "w.id, w.revision, w.label, w.objective, w.objective_me
     w.forced_effort, w.reasoning_effort_override, w.auto_approve, w.agent_id, w.goal_id,
     w.topic_id, w.requester_agent_id, w.requester_user_id, w.contact_memory_item_id,
     w.messenger_connection_id, w.messenger_message_id, w.message_platform, w.message_group_id,
-    w.dispatch_result, w.execution_result, w.data - '_agent_run_checkpoint'
+    w.dispatch_result, w.execution_result, CASE WHEN jsonb_typeof(w.data)='object'
+       THEN w.data - '_agent_run_checkpoint'
        - 'native_dispatch_wait' - 'native_dispatch_handoff_failure' - 'native_retry' - 'native_goal_admission'
-       - 'native_goal_terminal_after_dispatch' AS data,
+       - 'native_goal_terminal_after_dispatch' - 'native_chat_submission'
+       - '_replacement' - '_replacement_successor' END AS data,
     w.messages, w.parent_id, w.source_work_id,
     w.plan, w.created_at, w.created_by, w.updated_at, w.updated_by, w.deleted_at, w.deleted_by";
 const CHILD_PROJECTION: &str = "w.id, w.revision, w.label, w.objective, w.status,
@@ -28,6 +93,35 @@ const CHILD_PROJECTION: &str = "w.id, w.revision, w.label, w.objective, w.status
         'awaiting_reply', w.data->'awaiting_reply', 'resolves_await',w.data->'resolves_await',
         'plan_skipped',w.data->'plan_skipped', 'objective_blocker',w.data->'objective_blocker'
     ) AS data";
+
+/// Chat supplies an authorized room. Only its Agent's manager may additionally
+/// see unrelated ongoing Work. Linked children keep the same public projection
+/// and redaction rules as direct Work reads.
+pub(crate) async fn room_page(
+    db: &mut PgConnection,
+    room: Uuid,
+    anchor: Option<Uuid>,
+    managed_agent: Option<i32>,
+    page: i64,
+    size: i64,
+) -> Result<Value, sqlx::Error> {
+    let sql = include_str!("native_read/room_page.sql")
+        .replace("/* room tree */", &room_tree_sql())
+        .replace("/* public work */", PROJECTION);
+    let (total, rows): (i64, Value) = sqlx::query_as(&sql)
+        .bind(room)
+        .bind(anchor)
+        .bind(managed_agent)
+        .bind((page - 1).saturating_mul(size))
+        .bind(size)
+        .fetch_one(db)
+        .await?;
+    let items = match rows {
+        Value::Array(rows) => rows.into_iter().map(public).collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    Ok(json!({"items":items,"total":total,"page":page,"page_size":size}))
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Scope {
@@ -46,7 +140,20 @@ impl Scope {
     }
 }
 
-#[derive(Deserialize)]
+// FastAPI also accepts numeric and short boolean spellings in query strings.
+pub(super) fn query_bool<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
+    match String::deserialize(input)?.to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" | "t" | "y" => Ok(true),
+        "false" | "0" | "no" | "off" | "f" | "n" => Ok(false),
+        _ => Err(serde::de::Error::custom("invalid boolean")),
+    }
+}
+
+fn optional_bool<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
+    query_bool(input).map(Some)
+}
+
+#[derive(Default, Deserialize)]
 pub(super) struct Filters {
     #[serde(default)]
     pub skip: i64,
@@ -56,10 +163,11 @@ pub(super) struct Filters {
     pub goal_id: Option<Uuid>,
     pub topic_id: Option<Uuid>,
     pub q: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "query_bool")]
     pub errors_only: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "query_bool")]
     pub paused_only: bool,
+    #[serde(default, deserialize_with = "optional_bool")]
     pub active: Option<bool>,
     pub date_from: Option<NaiveDate>,
     pub date_to: Option<NaiveDate>,
@@ -97,10 +205,17 @@ impl Filters {
                 .push("::date+1)::timestamp AT TIME ZONE 'UTC')");
         }
         for term in self.q.as_deref().unwrap_or_default().split_whitespace() {
-            // Deliberately do not make hidden tool/checkpoint data searchable.
-            query.push(" AND concat_ws(' ',w.label,w.objective,w.feedback,w.message_platform,
-                w.message_group_id,w.requester_agent_id,w.status,a.first_name,a.last_name,a.code,a.job_title)
-                ILIKE ").push_bind(format!("%{term}%"));
+            // Search each public field independently. Searching serialized tool
+            // arguments or checkpoints would let a query reveal redacted values.
+            query.push(" AND EXISTS (SELECT FROM unnest(ARRAY[
+                w.label,w.objective,w.feedback,w.message_platform,w.message_group_id,
+                w.requester_agent_id::text,w.status::text,a.first_name,a.last_name,a.code,a.job_title,
+                w.data->>'_original_demand',w.data->>'objective_blocker',
+                w.dispatch_result->>'result',w.execution_result->>'result',
+                jsonb_path_query_array(w.messages,'$[*].content')::text,
+                jsonb_path_query_array(w.execution_result,'$.messages[*].content')::text
+            ]) AS field(value) WHERE field.value ILIKE ")
+                .push_bind(format!("%{term}%")).push(")");
         }
     }
 
@@ -269,116 +384,7 @@ pub(super) async fn children(
     }))
 }
 
-pub(super) async fn activity(
-    db: &mut PgConnection,
-    scope: Scope,
-    ids: &[Uuid],
-) -> Result<Vec<Value>, sqlx::Error> {
-    let mut query = QueryBuilder::new(
-        "WITH visible AS (SELECT w.id, w.revision, w.status, w.paused,
-        w.lease_token IS NOT NULL AS leased, w.parent_id, w.source_work_id,
-        w.messenger_message_id, w.next_attempt_at, w.data, w.label, w.lifecycle_timing,
-        w.last_error, w.feedback",
-    );
-    scope.visible(&mut query);
-    query.push(" AND w.id=ANY(").push_bind(ids).push(") ORDER BY w.id)
-        SELECT jsonb_build_object(
-          'work_id', w.id, 'revision', w.revision, 'phase', w.status,
-          'parent_work_id',w.parent_id, 'source_work_id',w.source_work_id,
-          'messenger_message_id',w.messenger_message_id, 'next_attempt_at', w.next_attempt_at,
-          'attempt_number',COALESCE(latest.phase_count,0), 'attempt_status', latest.status,
-          'latest_attempt', CASE WHEN latest.id IS NOT NULL THEN jsonb_build_object(
-              'id',latest.id,'attempt_number',latest.attempt_number,'phase',latest.phase,
-              'status',latest.status,'started_at',latest.started_at,'finished_at',latest.finished_at) END,
-          'last_activity_at',COALESCE(latest.finished_at,latest.started_at),
-          'run_id',w.data#>'{_agent_run_identity,request_run_id}',
-          'streams_ai_messages',w.data#>'{_agent_run_identity,execution_target,metadata,streams_ai_messages}' IS DISTINCT FROM 'false'::jsonb,
-          'delivery_policy',w.data->'delivery_policy',
-          '_leased',w.leased,'_paused',w.paused,'_reasons',w.data->'pause_reasons',
-          '_clarifications',w.data->'clarification_questions', '_own_wait',w.data->'awaiting_reply',
-          '_timing',jsonb_build_object('label',w.label,'admission',w.data->'_startup_timing',
-              'lifecycle',w.lifecycle_timing,'claimed',initial.data->'claimed_at',
-              'mail_blocked',w.status='ERROR' AND strpos(concat_ws(' ',w.last_error,w.feedback,latest.error),
-                   'MailSubscriptionAccessError')>0))
-        FROM visible w LEFT JOIN public.work_attempts initial ON initial.work_id=w.id AND initial.attempt_number=1
-        LEFT JOIN LATERAL (
-            SELECT a.id,a.attempt_number,a.phase,a.status,a.started_at,a.finished_at,a.error,
-              (SELECT count(*) FROM public.work_attempts p WHERE p.work_id=a.work_id AND p.phase=a.phase) AS phase_count
-            FROM public.work_attempts a WHERE a.work_id=w.id ORDER BY a.attempt_number DESC LIMIT 1
-        ) latest ON true ORDER BY w.id");
-    let mut rows = query
-        .build_query_scalar::<Value>()
-        .fetch_all(&mut *db)
-        .await?;
-    native_timing::attach(db, &mut rows).await?;
-    Ok(rows.into_iter().map(operational_activity).collect())
-}
-
-fn operational_activity(mut activity: Value) -> Value {
-    let object = activity
-        .as_object_mut()
-        .expect("activity projection is an object");
-    let leased = object
-        .remove("_leased")
-        .and_then(|v| v.as_bool())
-        .unwrap_or_default();
-    let paused = object
-        .remove("_paused")
-        .and_then(|v| v.as_bool())
-        .unwrap_or_default();
-    let reasons = object
-        .remove("_reasons")
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default();
-    let questions = object.remove("_clarifications");
-    let own_wait = object.remove("_own_wait").filter(Value::is_object);
-    let manual_hold = super::has_manual_hold(&reasons);
-    let phase = activity["phase"].as_str().unwrap_or_default();
-    let mut waits = Vec::new();
-    if !matches!(phase, "SUCCESS" | "ERROR") {
-        if let Some(marker) = own_wait {
-            let kind = match marker["kind"].as_str() {
-                Some("process") => "PROCESS",
-                Some("goal_referrer") => "HUMAN_REPLY",
-                _ => "AGENT_REPLY",
-            };
-            waits.push(json!({"kind":kind,"status":"PENDING","coordination_work_id":activity["work_id"],
-                "peer_display":marker["peer_display"],"asked_at":marker["asked_at"],"deadline":marker["deadline"],"process_run_id":marker["run_id"]}));
-        }
-        if reasons.iter().any(|r| r == "clarify") {
-            let question = questions
-                .as_ref()
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join("\n");
-            waits.push(json!({"kind":"CLARIFICATION","status":"PENDING","question":question}));
-        }
-        if reasons.iter().any(|r| r == "plan") {
-            waits.push(json!({"kind":"PLAN_STEP","status":"PENDING"}));
-        }
-    }
-    let state = if matches!(phase, "SUCCESS" | "ERROR") {
-        "TERMINAL"
-    } else if paused && manual_hold {
-        "PAUSED"
-    } else if paused || !waits.is_empty() {
-        "WAITING"
-    } else if leased {
-        "RUNNING"
-    } else {
-        "QUEUED"
-    };
-    activity["operational"] = json!({"operational_state":state,"resume_phase":phase,
-        "pause_reasons":reasons,"waits":waits,"amendable":false,"amend_blocker":null});
-    activity["pause_pending"] = (leased && paused && manual_hold).into();
-    activity["call_recovery_supported"] = false.into();
-    activity
-}
-
-fn outcome(work: &Value) -> &str {
+pub(super) fn outcome(work: &Value) -> &str {
     let status = work["status"].as_str().unwrap_or_default();
     if work["data"]["plan_skipped"] == true {
         "SKIPPED"
@@ -492,4 +498,13 @@ fn redact(value: &mut Value) {
         }
         _ => {}
     }
+}
+
+/// Live Work descendants and causal delegations for the current Chat window.
+/// Bind the authorized room as $1 and the first visible message as $2.
+pub(crate) fn room_tree_sql() -> String {
+    include_str!("native_read/room_tree.sql").replace(
+        "/* visible rounds */",
+        crate::app::conversation::activity::ROOM_ROUNDS,
+    )
 }

@@ -4,9 +4,9 @@ use sqlx::{Acquire, FromRow};
 
 use super::{
     ChatLink, DispatchSelection, DispatchStart, DriverPolicy, Effort, ExplicitStart,
-    InferenceError, InferenceStore, Language, LaunchError, WorkConstraints, WorkDriver, Tx, Uuid, WORKER,
-    authorize, catalog, check_capacity, deterministic_dispatch, effort_code, execution, json,
-    persist_claim, plain_objective, reserve_dispatch_in, work_dispatch, text_turn,
+    InferenceError, InferenceStore, Language, LaunchError, Tx, Uuid, WORKER, WorkConstraints,
+    WorkDriver, authorize, catalog, check_capacity, deterministic_dispatch, effort_code, execution,
+    json, persist_claim, plain_objective, reserve_dispatch_in, text_turn, work_dispatch,
 };
 use crate::{
     app::{
@@ -18,9 +18,12 @@ use crate::{
 };
 
 pub(crate) const OWNER: &str = WORKER;
+pub(crate) mod replacement;
 
 #[derive(Clone, Copy)]
 pub(crate) struct PreparedChatWork<'a> {
+    pub submission: Option<Submission>,
+    pub external_target: Option<&'a crate::app::harnesses::external::Target>,
     pub input_id: Uuid,
     pub round_id: Uuid,
     pub link_id: Uuid,
@@ -33,6 +36,23 @@ pub(crate) struct PreparedChatWork<'a> {
     pub effort: Option<Effort>,
     pub reasoning_effort_override: Option<&'a str>,
     pub preparation_cost: f64,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Submission {
+    pub predecessor: Option<Uuid>,
+    pub operation: Uuid,
+    pub connection: i32,
+    pub route: Option<&'static str>,
+}
+
+impl PreparedChatWork<'_> {
+    fn route(&self) -> Option<&'static str> {
+        match self.submission {
+            Some(submission) => submission.route,
+            None => crate::app::dispatch::requested_route(self.source_text),
+        }
+    }
 }
 
 /// The Conversation owner has reread its exact accepted preparation and the
@@ -77,6 +97,8 @@ pub(crate) enum QueuedClaim {
 
 #[derive(FromRow)]
 struct PlannedChatSource {
+    tool: bool,
+    forced_plan: bool,
     language: String,
     source: String,
     source_digest: String,
@@ -98,29 +120,45 @@ pub(in crate::app::work) async fn verified_plan_objective_in(
 ) -> Result<String, LaunchError> {
     let source = sqlx::query_as::<_, PlannedChatSource>(
         "SELECT r.language,m.text AS source,
-                i.authority#>>'{origin_claim,source_digest}' AS source_digest,
-                t.label AS stored_label,receipt.result#>>'{structured_output,label}' AS label,
-                receipt.result#>>'{structured_output,objective}' AS context,
-                dispatch.data#>>'{native_text,dispatch,executor,prompt}' AS dispatch_prompt
+                i.request->>'purpose'='conversation.text' AS tool,
+                CASE WHEN i.request->>'purpose'='conversation.text' THEN t.data#>>'{native_chat_submission,source_digest}'
+                     ELSE i.authority#>>'{origin_claim,source_digest}' END AS source_digest,
+                t.label AS stored_label,
+                CASE WHEN i.request->>'purpose'='conversation.text' THEN t.data#>>'{native_chat_submission,label}'
+                     ELSE receipt.result#>>'{structured_output,label}' END AS label,
+                CASE WHEN i.request->>'purpose'='conversation.text' THEN t.data#>>'{native_chat_submission,objective}'
+                     ELSE receipt.result#>>'{structured_output,objective}' END AS context,
+                t.forced_route IS NOT DISTINCT FROM 'PLAN' AS forced_plan,
+                CASE WHEN t.forced_route='PLAN' THEN dispatch.data->>'native_plan_prompt'
+                     ELSE dispatch.data#>>'{native_text,dispatch,executor,prompt}' END AS dispatch_prompt
          FROM public.work t JOIN public.work_attempts a ON a.work_id=t.id AND a.id=$2
-         JOIN public.work_attempts dispatch ON dispatch.work_id=t.id AND dispatch.attempt_number=1
+         JOIN public.work_attempts dispatch ON dispatch.work_id=t.id AND dispatch.attempt_number=a.attempt_number-CASE WHEN a.data ? 'native_planner_resume' THEN 2 ELSE 1 END
          JOIN public.conversation_work_links l ON l.work_id=t.id AND a.data->'native_chat_work_link'=to_jsonb(l.id)
          JOIN public.conversation_rounds r ON r.id=l.round_id
          JOIN public.conversation_round_messages input ON input.round_id=r.id AND input.role='input' AND input.sequence=1
          JOIN public.messenger_messages m ON m.id=input.message_id AND t.messenger_message_id=m.id
          JOIN public.conversation_round_attempts prepared
-              ON prepared.round_id=r.id AND prepared.attempt_number=r.attempt_count AND prepared.status='SUCCESS'
+              ON prepared.round_id=r.id AND prepared.attempt_number=r.attempt_count
+              AND (prepared.status='SUCCESS' OR (t.forced_route='PLAN' AND prepared.status='CLAIMED' AND r.status='RUNNING'))
          JOIN public.llm_inferences i ON i.id=prepared.id AND i.status='completed'
          JOIN public.llm_inference_attempts receipt
               ON receipt.inference_id=i.id AND receipt.number=i.generation AND receipt.status='completed'
-         WHERE t.id=$1 AND a.phase='PLAN' AND a.attempt_number=2 AND t.forced_route IS NULL
-           AND t.forced_effort IS NULL AND t.objective_media_type='text/html'
+         WHERE t.id=$1 AND a.phase='PLAN'
+           AND ((t.forced_route IS NULL AND (t.forced_effort IS NULL OR t.forced_effort='high')) OR
+               (t.forced_route='PLAN' AND (t.forced_effort IS NULL OR t.forced_effort='high')
+                 AND dispatch.data->'native_plan_forced'='true'::jsonb))
+           AND to_jsonb(dispatch.attempt_number)=COALESCE(t.data->'native_dispatch_number','1'::jsonb)
+           AND t.objective_media_type='text/html'
            AND dispatch.data->'native_chat_work_link'=a.data->'native_chat_work_link'
            AND dispatch.data->'native_chat_work_role_id'=a.data->'native_chat_work_role_id'
-           AND i.authority#>'{origin_claim,effort}'='null'::jsonb
+           AND ((i.request->>'purpose'='conversation.work_objective'
+           AND i.authority#>'{origin_claim,effort}'=COALESCE(to_jsonb(t.forced_effort),'null'::jsonb)
            AND COALESCE(receipt.result#>'{structured_output,write_targets}','[]'::jsonb)='[]'::jsonb
            AND jsonb_typeof(receipt.result#>'{structured_output,label}')='string'
-           AND jsonb_typeof(receipt.result#>'{structured_output,objective}')='string'",
+           AND jsonb_typeof(receipt.result#>'{structured_output,objective}')='string')
+           OR (i.request->>'purpose'='conversation.text' AND prepared.status='SUCCESS'
+               AND prepared.inference_admission->'native_submissions'->(t.id::text)=t.data#>'{native_chat_submission,operation}'
+               AND t.data#>>'{native_chat_submission,route}' IS NOT DISTINCT FROM t.forced_route))",
     )
     .bind(work_id)
     .bind(planning_attempt)
@@ -130,14 +168,50 @@ pub(in crate::app::work) async fn verified_plan_objective_in(
     let digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
         source.source.as_bytes(),
     ));
-    let (rendered, original, prompt) =
+    let (mut rendered, original, mut prompt) =
         compose(&source.language, &source.source, source.context.trim())?;
+    if work_data.get("amendment_count").is_some() {
+        let round_id = serde_json::from_value(work_data["conversation_round_id"].clone())
+            .map_err(|_| LaunchError::Forbidden)?;
+        let mut initial = json!({"execution_scope":initial_scope(work_id,round_id,&original)});
+        crate::app::work::progress::amendment::replay(
+            db,
+            work_id,
+            &mut rendered,
+            &mut initial,
+            &mut prompt,
+        )
+        .await?;
+        let requirements = initial["execution_scope"]["requirements"]
+            .as_array()
+            .ok_or(LaunchError::Forbidden)?;
+        if initial["amendment_count"] != work_data["amendment_count"]
+            || initial["last_amended_at"] != work_data["last_amended_at"]
+            || !work_data["execution_scope"]["requirements"]
+                .as_array()
+                .is_some_and(|seen| seen.starts_with(requirements))
+        {
+            return Err(LaunchError::Forbidden);
+        }
+    }
+    let resumed = work_data.get("native_planner_resume").is_some();
+    if resumed && prompt != source.dispatch_prompt {
+        return Err(LaunchError::Forbidden);
+    }
+    if let Some(turns) = work_data["clarifications"].as_array() {
+        for turn in turns {
+            prompt = super::runtime::clarification::append_answer(&prompt, turn);
+        }
+    }
     if source.source_digest != digest
+        || (!source.tool
+            && source.forced_plan
+                != (crate::app::dispatch::requested_route(&source.source) == Some("PLAN")))
         || rendered != objective
         || work_data["_original_demand"] != original
         || work_data["language"] != source.language
         || work_data["objective_is_standalone"] != true
-        || prompt != source.dispatch_prompt
+        || (!resumed && prompt != source.dispatch_prompt)
         || source
             .label
             .split_whitespace()
@@ -148,6 +222,25 @@ pub(in crate::app::work) async fn verified_plan_objective_in(
         return Err(LaunchError::Forbidden);
     }
     Ok(prompt)
+}
+
+pub(crate) async fn validate_high_in(
+    db: &mut Tx<'_>,
+    plan: bool,
+    agent_id: i32,
+    requester: i32,
+    reasoning: Option<&str>,
+    encryption: Option<&Encryption>,
+) -> Result<(), LaunchError> {
+    if plan {
+        catalog::resolve_planner(db, agent_id, requester, reasoning, encryption).await?;
+    } else if catalog::resolve_dispatch(db, agent_id, requester, encryption)
+        .await?
+        .is_none()
+    {
+        return Err(LaunchError::Unsupported);
+    }
+    Ok(())
 }
 
 /// A bare command needs the same live dispatcher configuration as a Work
@@ -178,6 +271,43 @@ pub(crate) async fn admit_prepared_in(
     draft: PreparedChatWork<'_>,
     encryption: Option<&Encryption>,
 ) -> Result<Uuid, LaunchError> {
+    let (work_id, owner, prompt) = insert_in(db, target, draft).await?;
+    start_in(
+        db,
+        store,
+        AcceptedChatWork {
+            work_id,
+            room_id: target.room_id,
+            agent_id: target.agent_id,
+            requester: target.requester,
+            draft,
+        },
+        owner,
+        prompt,
+        encryption,
+    )
+    .await?;
+    Ok(work_id)
+}
+
+/// A tool submission stays queued until the Chat turn and its encrypted
+/// receipt have settled. It never races a pending provider response.
+pub(crate) async fn queue_submission_in(
+    db: &mut Tx<'_>,
+    target: &Target,
+    draft: PreparedChatWork<'_>,
+) -> Result<Uuid, LaunchError> {
+    if draft.submission.is_none() {
+        return Err(LaunchError::Forbidden);
+    }
+    Ok(insert_in(db, target, draft).await?.0)
+}
+
+async fn insert_in(
+    db: &mut Tx<'_>,
+    target: &Target,
+    draft: PreparedChatWork<'_>,
+) -> Result<(Uuid, i32, String), LaunchError> {
     let target_now = native_input::lock_target(db, target.room_id, target.requester)
         .await?
         .ok_or(LaunchError::Forbidden)?;
@@ -222,7 +352,7 @@ pub(crate) async fn admit_prepared_in(
     let (objective, original, prompt) =
         compose(draft.language, draft.source_text, draft.context_html)?;
     let initial_effort = draft.effort.unwrap_or(Effort::Standard);
-    let forced_route = draft.effort.map(|_| "EXEC");
+    let forced_route = draft.route();
     let forced_effort = draft.effort.map(effort_code);
     let work_id = Uuid::new_v4();
     sqlx::query(
@@ -262,22 +392,7 @@ pub(crate) async fn admit_prepared_in(
     .bind(draft.action_key)
     .execute(&mut **db)
     .await?;
-    start_in(
-        db,
-        store,
-        AcceptedChatWork {
-            work_id,
-            room_id: target.room_id,
-            agent_id: target.agent_id,
-            requester: target.requester,
-            draft,
-        },
-        owner,
-        prompt,
-        encryption,
-    )
-    .await?;
-    Ok(work_id)
+    Ok((work_id, owner, prompt))
 }
 
 /// Claim an already acknowledged Work if a capacity slot has opened. A busy
@@ -294,8 +409,29 @@ pub(crate) async fn claim_queued_in(
         link_id: draft.link_id,
         round_id: draft.round_id,
     };
-    let (objective, original, prompt) =
+    let (mut objective, original, mut prompt) =
         compose(draft.language, draft.source_text, draft.context_html)?;
+    let mut expected = work_data(accepted.work_id, &draft, &original);
+    let predecessor = draft.submission.and_then(|s| s.predecessor);
+    if let Some(old) = predecessor
+        && !replacement::confirmed(db, accepted.work_id, old).await?
+    {
+        return reject_queued_in(db, key, QueueFailure::SourceChanged).await;
+    }
+    // Serialize a queue claim with amendments so a stale reconstruction
+    // cannot reject a legitimate revision that completed concurrently.
+    let Some(amended)=sqlx::query_scalar::<_,bool>("SELECT data ? 'amendment_count' FROM public.work WHERE id=$1 AND status='CREATE' AND attempt_count=0 FOR UPDATE")
+        .bind(accepted.work_id).fetch_optional(&mut **db).await? else{return Ok(QueuedClaim::Gone)};
+    if amended {
+        crate::app::work::progress::amendment::replay(
+            db,
+            accepted.work_id,
+            &mut objective,
+            &mut expected,
+            &mut prompt,
+        )
+        .await?;
+    }
     let owner = sqlx::query_scalar::<_, i32>(
         "SELECT agent.user_id FROM public.work t
          JOIN public.agents agent ON agent.id=t.agent_id AND agent.deleted_at IS NULL
@@ -305,7 +441,7 @@ pub(crate) async fn claim_queued_in(
          WHERE t.id=$1 AND t.lease_owner=$16 AND t.revision>0 AND t.status='CREATE' AND t.attempt_count=0
            AND t.lease_token IS NULL AND t.lease_expires_at IS NULL AND t.next_attempt_at IS NULL
            AND NOT t.paused AND NOT t.cancel_requested AND t.deleted_at IS NULL
-           AND t.parent_id IS NULL AND t.source_work_id IS NULL AND t.requester_agent_id IS NULL
+           AND t.parent_id IS NULL AND t.source_work_id IS NOT DISTINCT FROM $17::uuid AND t.requester_agent_id IS NULL
            AND t.goal_id IS NULL AND t.topic_id IS NULL AND t.contact_memory_item_id IS NULL
            AND NOT t.ai AND NOT t.auto_approve AND t.plan IS NULL AND t.execution_result IS NULL
            AND t.dispatch_result IS NULL AND t.messages IS NULL
@@ -315,7 +451,8 @@ pub(crate) async fn claim_queued_in(
            AND t.message_platform='internal' AND t.message_group_id=$4::uuid::text
            AND t.label=$9 AND t.objective=$10 AND t.objective_media_type='text/html' AND t.cost=$11
            AND t.forced_route IS NOT DISTINCT FROM $12 AND t.forced_effort IS NOT DISTINCT FROM $13
-           AND t.reasoning_effort_override IS NOT DISTINCT FROM $14 AND t.data=$15
+           AND t.reasoning_effort_override IS NOT DISTINCT FROM $14
+           AND (CASE WHEN $17::uuid IS NULL THEN t.data ELSE t.data-'_replacement' END)=$15
            AND t.effort=COALESCE(t.forced_effort,'standard')
          FOR UPDATE OF t FOR SHARE OF agent,link,input",
     )
@@ -330,11 +467,12 @@ pub(crate) async fn claim_queued_in(
     .bind(draft.label.trim())
     .bind(objective)
     .bind(draft.preparation_cost)
-    .bind(draft.effort.map(|_| "EXEC"))
+    .bind(draft.route())
     .bind(draft.effort.map(effort_code))
     .bind(draft.reasoning_effort_override)
-    .bind(work_data(accepted.work_id, &draft, &original))
+    .bind(expected)
     .bind(WORKER)
+    .bind(predecessor)
     .fetch_optional(&mut **db)
     .await?;
     let Some(owner) = owner else {
@@ -397,7 +535,8 @@ pub(crate) async fn close_queued_in(
            AND t.lease_owner=$4 AND t.status='CREATE' AND t.attempt_count=0
            AND t.lease_token IS NULL AND t.lease_expires_at IS NULL AND t.next_attempt_at IS NULL
            AND NOT t.paused AND NOT t.cancel_requested AND t.deleted_at IS NULL
-           AND t.parent_id IS NULL AND t.source_work_id IS NULL
+           AND t.parent_id IS NULL AND (t.source_work_id IS NULL OR (link.action_key LIKE 'replace:%'
+                AND t.data#>>'{_replacement,state}'='confirmed'))
            AND t.plan IS NULL AND t.execution_result IS NULL AND t.dispatch_result IS NULL
            AND link.notification_state='IDLE' AND link.notification_message_id IS NULL
            AND link.notification_lease_token IS NULL AND link.notification_lease_expires_at IS NULL
@@ -422,6 +561,57 @@ async fn start_in(
     encryption: Option<&Encryption>,
 ) -> Result<bool, LaunchError> {
     let draft = accepted.draft;
+    let contact_infos = crate::app::contact::acquisition::capture_work_in(
+        db,
+        accepted.agent_id,
+        accepted.work_id,
+        draft.source_text,
+    )
+    .await?;
+    if let Some(target) = draft.external_target {
+        if draft.route() == Some("PLAN")
+            || draft.effort == Some(Effort::High)
+            || draft.reasoning_effort_override.is_some()
+        {
+            return Err(LaunchError::Unsupported);
+        }
+        let context = super::external::Context {
+            agent_api: false,
+            agent: accepted.agent_id,
+            owner,
+            requester: accepted.requester,
+            actor: accepted.requester,
+            role: draft.role_id,
+            chat_link: Some(draft.link_id),
+        };
+        let constraints = WorkConstraints {
+            forced_route: draft.route(),
+            forced_effort: draft.effort.map(effort_code),
+            // The prepared prompt contains model-authored context. Explicit
+            // human choices were already extracted before preparing it.
+            current_message: &prompt,
+            sender_is_ai: true,
+            language: draft.language,
+            ..WorkConstraints::default()
+        };
+        return match super::external::launch(
+            db,
+            accepted.work_id,
+            context,
+            constraints,
+            &contact_infos,
+            encryption,
+            Some(target),
+        )
+        .await
+        {
+            Ok(_) => Ok(true),
+            Err(
+                LaunchError::Conflict | LaunchError::Inference(InferenceError::BudgetExhausted),
+            ) => Ok(false),
+            Err(error) => Err(error),
+        };
+    }
     let executor = catalog::resolve_execution(
         db,
         accepted.agent_id,
@@ -434,9 +624,19 @@ async fn start_in(
     if executor.driver != WorkDriver::Internal {
         return Err(LaunchError::Unsupported);
     }
-    match check_capacity(db, accepted.work_id, accepted.agent_id, owner, executor.parallel_work_items).await {
+    match check_capacity(
+        db,
+        accepted.work_id,
+        accepted.agent_id,
+        owner,
+        executor.parallel_work_items,
+    )
+    .await
+    {
         Ok(()) => {}
-        Err(LaunchError::Conflict | LaunchError::Inference(InferenceError::BudgetExhausted)) => return Ok(false),
+        Err(LaunchError::Conflict | LaunchError::Inference(InferenceError::BudgetExhausted)) => {
+            return Ok(false);
+        }
         Err(error) => return Err(error),
     }
     let policy = DriverPolicy::for_driver(Some(executor.driver.code()))
@@ -444,9 +644,9 @@ async fn start_in(
     let selection = work_dispatch(
         policy,
         WorkConstraints {
-            forced_route: draft.effort.map(|_| "EXEC"),
+            forced_route: draft.route(),
             forced_effort: draft.effort.map(effort_code),
-            current_message: &prompt,
+            current_message: draft.source_text,
             language: draft.language,
             ..WorkConstraints::default()
         },
@@ -465,6 +665,20 @@ async fn start_in(
         role_id: draft.role_id,
     });
     match (draft.effort, selection) {
+        (_, DispatchSelection::Deterministic { decision, .. })
+            if decision.choice.route == super::Route::Plan =>
+        {
+            super::launch_explicit_plan_in(
+                db,
+                store,
+                accepted.work_id,
+                accepted.requester,
+                deterministic_dispatch(&decision, executor.driver.code(), policy, &contact_infos),
+                encryption,
+                chat_link.map(|link| (link, request.prompt.as_str())),
+            )
+            .await?;
+        }
         (Some(effort), DispatchSelection::Deterministic { decision, .. }) => {
             let lease = Uuid::new_v4();
             persist_claim(
@@ -472,19 +686,24 @@ async fn start_in(
                 &run,
                 lease,
                 accepted.requester,
-                ExplicitStart { effort, chat_link },
-                &deterministic_dispatch(&decision, executor.driver, policy),
+                ExplicitStart {
+                    effort,
+                    chat_link,
+                    text_only: false,
+                },
+                &deterministic_dispatch(&decision, executor.driver.code(), policy, &contact_infos),
             )
             .await?;
             execution::submit_in(store, db, run.inference_id, &request, &run.claim, lease).await?;
         }
-        (None, DispatchSelection::Infer(choices)) => {
+        (_, DispatchSelection::Infer(choices)) => {
             reserve_dispatch_in(
                 store,
                 db,
                 run,
                 request,
                 DispatchStart {
+                    contact_infos,
                     choices,
                     language: if draft.language == "fr" {
                         Language::Fr
@@ -505,8 +724,17 @@ async fn start_in(
     Ok(true)
 }
 
-fn work_data(work_id: Uuid, draft: &PreparedChatWork<'_>, original: &str) -> serde_json::Value {
+fn initial_scope(work_id: Uuid, round_id: Uuid, original: &str) -> serde_json::Value {
     json!({
+        "schema_version":"galaris.execution-scope/v1","revision":1,
+        "source_work_id":work_id,"delivery_owner_work_id":work_id,"grants":[],
+        "requirements":[{"key":"demand","instruction":original,
+            "source_reference":format!("galaris://text/{round_id}")}],
+    })
+}
+
+fn work_data(work_id: Uuid, draft: &PreparedChatWork<'_>, original: &str) -> serde_json::Value {
+    let mut data = json!({
         "_original_demand":original,
         "objective_is_standalone":true,
         "language":draft.language,
@@ -515,17 +743,20 @@ fn work_data(work_id: Uuid, draft: &PreparedChatWork<'_>, original: &str) -> ser
         "_resolved_write_targets":[],
         "message_id":draft.input_id,
         "conversation_round_id":draft.round_id,
-        "execution_scope":{
-            "schema_version":"galaris.execution-scope/v1","revision":1,
-            "source_work_id":work_id,"delivery_owner_work_id":work_id,"grants":[],
-            "requirements":[{"key":"demand","instruction":original,
-                "source_reference":format!("galaris://text/{}", draft.round_id)}],
-        },
-    })
+        "execution_scope":initial_scope(work_id,draft.round_id,original),
+    });
+    if let Some(submission) = draft.submission {
+        data["native_chat_submission"] = json!({
+            "operation":submission.operation,"connection":submission.connection,
+            "route":submission.route,"label":draft.label,"objective":draft.context_html,
+            "source_digest":hex::encode(<sha2::Sha256 as sha2::Digest>::digest(draft.source_text.as_bytes()))
+        });
+    }
+    data
 }
 
-pub(crate) fn validate_context_html(value: &str) -> bool {
-    editorial_html(value).is_some()
+pub(crate) fn normalize_context_html(value: &str) -> Option<String> {
+    crate::app::work::native_create::generated_objective(value)
 }
 
 pub(crate) fn valid_source_text(value: &str) -> bool {
@@ -552,7 +783,7 @@ fn compose(
         _ => return Err(LaunchError::Unsupported),
     };
     let original = original_html(source_text).ok_or(LaunchError::Unsupported)?;
-    let context = editorial_html(context_html).ok_or(LaunchError::Unsupported)?;
+    let context = normalize_context_html(context_html).ok_or(LaunchError::Unsupported)?;
     let context_text = plain_objective(&context, "text/html").ok_or(LaunchError::Unsupported)?;
     let html = format!(
         "<h2>{source_heading}</h2><blockquote>{original}</blockquote><h2>{context_heading}</h2>{context}"

@@ -240,5 +240,19 @@ async fn postgres_document_editor_publishes_canonical_rich_text_and_preserves_hi
     assert_eq!(pending.await.unwrap().status(), StatusCode::FORBIDDEN);
     let reloaded = reply(client.get(&path).bearer_auth(&owner_token), StatusCode::OK).await;
     assert_eq!(reloaded, stable);
+
+    let restore = |token:&str, expected:i32| client
+        .post(format!("{path}/content-revisions/2/restore"))
+        .bearer_auth(token)
+        .json(&json!({"expected_revision": expected}));
+    reply(restore(&member_token, 3), StatusCode::NOT_FOUND).await;
+    reply(restore(&owner_token, 2), StatusCode::CONFLICT).await;
+    let restored = reply(restore(&owner_token, 3), StatusCode::OK).await;
+    assert_eq!(restored["revision"], 4);
+    assert_eq!(restored["title"], stable["item"]["title"]);
+    assert_eq!(restored["keywords"], stable["item"]["keywords"]);
+    let reopened = reply(client.get(&path).bearer_auth(&owner_token), StatusCode::OK).await;
+    assert_eq!(reopened["item"]["payload"]["text"], canonical);
+    assert_eq!(reply(restore(&owner_token, 4), StatusCode::OK).await, restored);
     server.abort();
 }

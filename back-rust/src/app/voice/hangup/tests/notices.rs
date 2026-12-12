@@ -27,6 +27,7 @@ static REGISTRY: Registry = Registry {
     rooms: &[],
     events: &[history_notice::EVENTS],
     other_subjects: &[],
+    notification_subjects: &[],
 };
 
 type Wire = WebSocketStream<MaybeTlsStream<TcpStream>>;

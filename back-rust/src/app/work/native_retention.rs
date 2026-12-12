@@ -22,7 +22,7 @@ pub(crate) async fn release_goal_judgement_for_terminal_work(
 ) -> Result<Option<f64>, sqlx::Error> {
     let Some((cost, reasons)): Option<(f64, Option<Value>)> = sqlx::query_as(
         "SELECT cost,data->'retention_reasons' FROM public.work
-         WHERE id=$1 AND revision=$2 AND deleted_at IS NULL
+         WHERE id=$1 AND revision=$2
            AND status IN ('SUCCESS','ERROR') AND lease_token IS NULL
          FOR NO KEY UPDATE",
     )
@@ -162,11 +162,11 @@ pub(super) async fn restore(
     Ok(())
 }
 
-pub(super) async fn soft_delete(
+pub(super) async fn deletion_tree(
     tx: &mut Transaction<'_, Postgres>,
     scope: Scope,
     id: Uuid,
-) -> Result<(), LaunchError> {
+) -> Result<Vec<Uuid>, LaunchError> {
     let agent = sqlx::query_scalar::<_, i32>(
         "SELECT w.agent_id FROM public.work w JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
          WHERE w.id=$1 AND w.deleted_at IS NULL AND ($2 OR a.user_id=$3)
@@ -192,6 +192,15 @@ pub(super) async fn soft_delete(
         pending.extend(children);
         descendants.push(work);
     }
+    Ok(descendants)
+}
+
+pub(super) async fn soft_delete(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: Scope,
+    id: Uuid,
+) -> Result<(), LaunchError> {
+    let descendants = deletion_tree(tx, scope, id).await?;
     // A live task, pending delivery or retention reason needs its owning runtime to stop or
     // finalize it. Do not mask incomplete work by hiding the related durable receipts.
     let unsettled = sqlx::query_scalar::<_, bool>(

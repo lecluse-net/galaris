@@ -3,16 +3,16 @@
 use serde::Deserialize;
 
 use super::{
-    Acquire, FromRow, HOLD, InferenceRequest, InferenceState, InferenceStore, MAX_PLAN_LEAVES,
+    Acquire, FromRow, HOLD, InferenceRequest, InferenceState, InferenceStore, MAX_PUBLISHED_LEAVES,
     Output, PlanPublishError, PlanStep, PlanningEvidence, Postgres, RECEIPT_VERSION, Receipt,
-    Serialize, Source, WorkClaim, WorkDriver, Transaction, Uuid, Value, WORKER, children,
+    Serialize, Source, Transaction, Uuid, Value, WORKER, WorkClaim, WorkDriver, children,
     frozen_plan_limits, json, lock_published_source_in, lock_source, progress, settled_plan,
     synthesis_input::{SynthesisLeaf, ordered_leaf_text},
     text_result_contract,
 };
 use crate::app::work::{
     execution::RECEIPT_KEY,
-    native_text::{execution_result, failure_message},
+    native_text::{completion_projection, failure_message},
 };
 
 const STAGE_KEY: &str = "native_plan_synthesis";
@@ -102,7 +102,7 @@ impl SynthesisStage {
         };
         let length = self.leaf_count();
         if self.schema_version != version
-            || length > MAX_PLAN_LEAVES
+            || length > MAX_PUBLISHED_LEAVES
             || progress::revision(self.published_revision, length)? != self.parent_revision
             || !valid_cost(self.child_cost())
             || !valid_cost(self.base_cost)
@@ -248,7 +248,7 @@ async fn reserve_locked(
         .map_err(|_| PlanPublishError::Conflict)?;
     let count = publication.children.len();
     let limits = frozen_plan_limits(&source.attempt_data["agent_run"])?;
-    if count == 0 || count > limits.max_leaves || count > MAX_PLAN_LEAVES {
+    if !publication.bounded(limits) || !publication.complete() {
         return Err(PlanPublishError::Unsupported);
     }
     if let Some(stage) = &previous {
@@ -322,7 +322,10 @@ async fn reserve_locked(
         };
         vec![leaf]
     };
-    if leaves.iter().any(|leaf| reported_blocker(&leaf.result)) {
+    if leaves.iter().any(|leaf| {
+        reported_blocker(&leaf.result)
+            && !super::workflow::recovery::recovered(&source, leaf.work_id)
+    }) {
         return Err(PlanPublishError::Unsupported);
     }
     let language = source.data["language"]
@@ -432,7 +435,8 @@ pub(super) async fn verify_active_sequence_in(
     let original = SynthesisStage::deserialize(&source.attempt_data[STAGE_KEY])
         .map_err(|_| PlanPublishError::Conflict)?;
     let limits = frozen_plan_limits(&source.attempt_data["agent_run"])?;
-    if count > limits.max_leaves
+    if !publication.bounded(limits)
+        || !publication.complete()
         || original != *stage
         || publication.evidence != stage.publication
         || publication.schema_version != RECEIPT_VERSION
@@ -484,10 +488,10 @@ pub(super) async fn terminal_leaf_in(
         .children
         .get(ordinal)
         .ok_or(PlanPublishError::Conflict)?;
-    let admitted_revision = progress::revision(publication.parent_revision, ordinal)?;
+    let admission = super::retry::admission(source, publication, ordinal)?;
     let mut parent_proof = json!(publication.evidence);
     parent_proof["plan_step"] = json!(ordinal);
-    parent_proof["parent_revision"] = json!(admitted_revision);
+    parent_proof["parent_revision"] = json!(admission.revision);
     let Some(leaf) = sqlx::query_as::<_, Leaf>(
         "SELECT a.id AS attempt_id,a.lease_token,t.label,t.objective,t.feedback,t.last_error,t.cost,
                 a.cost AS attempt_cost,t.data,a.data AS attempt_data
@@ -495,18 +499,24 @@ pub(super) async fn terminal_leaf_in(
          WHERE t.id=$1 AND t.parent_id=$2 AND t.requester_user_id=$3 AND t.agent_id=$4
            AND t.data->'execution_scope'=$5 AND t.data->'language'=$6
            AND t.data->'plan_step'=$10::jsonb
-           AND t.data @> '{\"plan_depth\":1,\"organization\":\"direct\",
+           AND t.data @> '{\"plan_depth\":1,
                            \"artifact_policy\":\"none\",\"delivery_policy\":\"forbidden\"}'::jsonb
-           AND NOT (t.data ?| ARRAY['objective_blocker','plan_skipped','plan_blocked_recovered'])
+           AND NOT (t.data ? 'plan_skipped')
+           AND (t.data->'plan_blocked_recovered') IS NOT DISTINCT FROM $13::jsonb
            AND t.status=$9::text::workstatus AND t.lease_owner=$7 AND t.lease_token IS NULL
            AND t.lease_expires_at IS NULL AND t.next_attempt_at IS NULL
            AND NOT t.paused AND NOT t.cancel_requested AND t.deleted_at IS NULL
            AND t.plan IS NULL AND t.messages IS NULL AND t.execution_result IS NOT NULL
-           AND t.effort='standard' AND t.objective_media_type='text/html' AND t.objective IS NOT NULL
-           AND NOT EXISTS (SELECT FROM public.work_amendments m WHERE m.work_id IN (t.id,t.parent_id))
+           AND (t.data->'organization'=$11 OR (t.data->>'organization'='tracked' AND t.data ? 'work_plan')) AND t.effort=$12 AND t.objective_media_type='text/html' AND t.objective IS NOT NULL
+           AND NOT EXISTS (SELECT FROM public.work_amendments m WHERE m.work_id=t.id OR
+                 (m.work_id=t.parent_id AND (m.source_kind<>'conversation_round' OR m.disposition<>'AMEND_QUEUED'
+                     OR m.applied_at IS NULL OR NOT EXISTS (
+                       SELECT FROM jsonb_array_elements($5::jsonb->'requirements') requirement
+                       WHERE requirement->>'instruction'=m.instruction AND requirement->>'source_reference'=
+                           'galaris://work/'||t.parent_id::text||'/amendment/'||m.idempotency_key))))
            AND NOT EXISTS (SELECT FROM public.work related
                            WHERE related.parent_id=t.id OR related.source_work_id IN (t.id,t.parent_id))
-           AND t.attempt_count=1 AND a.attempt_number=t.attempt_count AND a.phase='DISPATCH'
+           AND t.attempt_count=$14 AND a.attempt_number=t.attempt_count AND a.phase='DISPATCH'
            AND a.worker_id=$7 AND a.status=$9 AND a.finished_at IS NOT NULL
            AND a.retryable IS FALSE AND a.data->'native_plan_parent'=$8
            AND NOT EXISTS (SELECT FROM public.work_attempts newer WHERE newer.work_id=t.id
@@ -523,6 +533,10 @@ pub(super) async fn terminal_leaf_in(
     .bind(parent_proof)
     .bind(outcome.work_status())
     .bind(json!(ordinal))
+    .bind(json!(expected_leaf.organization))
+    .bind(crate::app::work::native_text::effort_code(expected_leaf.effort))
+    .bind(super::workflow::recovery::recovered(source,*leaf_id).then(||json!(true)))
+    .bind(admission.number)
     .fetch_optional(&mut **tx)
     .await? else {
         return Ok(None);
@@ -533,7 +547,11 @@ pub(super) async fn terminal_leaf_in(
     {
         return Err(PlanPublishError::Forbidden);
     }
-    let (run, result) = validate_leaf_receipt(store, tx, *leaf_id, &leaf, source, outcome).await?;
+    let (run, result) =
+        validate_leaf_receipt(store, tx, *leaf_id, &leaf, source, expected_leaf, outcome).await?;
+    if run.base_cost != admission.base {
+        return Err(PlanPublishError::Conflict);
+    }
     Ok(Some(TerminalLeaf {
         work_id: *leaf_id,
         attempt_id: leaf.attempt_id,
@@ -553,6 +571,7 @@ async fn validate_leaf_receipt(
     leaf_id: Uuid,
     leaf: &Leaf,
     source: &Source,
+    expected: &PlanStep,
     outcome: LeafOutcome,
 ) -> Result<(LeafRun, String), PlanPublishError> {
     let run = LeafRun::deserialize(&leaf.attempt_data["native_text"])
@@ -589,11 +608,16 @@ async fn validate_leaf_receipt(
         || *receipt != json!({"run_id":run.claim.run_id,"status":state})
         || result.success != matches!(outcome, LeafOutcome::Succeeded)
         || result.structured_output.is_some()
-        || !result.tools_used.is_empty()
-        || run.base_cost != 0.0
+        || result.tools_used.iter().any(|name| {
+            !expected.tools.contains(name)
+                && !(matches!(name.as_str(),"work_get"|"work_update")
+                    && expected.organization
+                        == crate::app::dispatch::plan::StepOrganization::Tracked)
+        })
+        || !valid_cost(run.base_cost)
         || !result.cost.is_finite()
         || result.cost < 0.0
-        || result.cost != leaf.cost
+        || run.base_cost + result.cost != leaf.cost
         || result.cost != leaf.attempt_cost
     {
         return Err(PlanPublishError::Conflict);
@@ -608,17 +632,32 @@ async fn validate_leaf_receipt(
     }
     // JSONB expands scientific notation, while serde_json can compare numbers
     // by their original spelling. Compare the canonical projection as JSONB.
+    // The locked terminal leaf query above requires a single attempt.
+    let (projection, blocked) = completion_projection(
+        &result,
+        error.as_deref(),
+        leaf.attempt_data.get("native_mutations").is_some(),
+        leaf.data.get("work_plan"),
+    )?;
+    if leaf.data["objective_blocker"] != json!(blocked) {
+        return Err(PlanPublishError::Conflict);
+    }
     let matching_projection = sqlx::query_scalar::<_, bool>(
         "SELECT execution_result=$2::jsonb FROM public.work WHERE id=$1",
     )
     .bind(leaf_id)
-    .bind(execution_result(&result, error.as_deref())?)
+    .bind(projection)
     .fetch_one(&mut **tx)
     .await?;
     if !matching_projection {
         return Err(PlanPublishError::Conflict);
     }
-    Ok((run, result.result))
+    Ok((
+        run,
+        blocked
+            .map(|reason| format!("BLOCKED: {reason}"))
+            .unwrap_or(result.result),
+    ))
 }
 
 async fn persist_stage(

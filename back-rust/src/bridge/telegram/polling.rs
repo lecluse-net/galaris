@@ -361,3 +361,70 @@ pub(crate) async fn poll_once<J: Journal>(
 
 #[cfg(test)]
 mod tests;
+
+impl BotApi {
+    /// Resolve file_id through the same authenticated and fenced Bot API as
+    /// getMe. Never accept a host, token or URL from a journal attachment.
+    pub(super) async fn download<J: Authority>(
+        &self,
+        journal: &J,
+        file_id: &str,
+        limit: u64,
+    ) -> Option<reqwest::Response> {
+        #[derive(Deserialize)]
+        struct Media {
+            file_path: String,
+            file_size: Option<u64>,
+        }
+        let media: Media = self
+            .retry(journal, "getFile", json!({"file_id":file_id}), 10)
+            .await
+            .ok()?;
+        if media.file_size.is_some_and(|size| size > limit) {
+            return None;
+        }
+        let endpoint = media_endpoint(&self.root, &media.file_path)?;
+        journal.check().await.ok()?;
+        self.http
+            .get(endpoint)
+            .timeout(Duration::from_secs(120))
+            .send()
+            .await
+            .ok()
+    }
+}
+
+fn media_endpoint(root: &Url, path: &str) -> Option<Url> {
+    if path.contains(['\\', '?', ':', '#', '%'])
+        || path.chars().any(char::is_control)
+        || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+    {
+        return None;
+    }
+    let mut endpoint = root.clone();
+    let account = root.path_segments()?.next_back()?;
+    endpoint
+        .path_segments_mut()
+        .ok()?
+        .pop()
+        .push("file")
+        .push(account)
+        .extend(path.split('/'));
+    Some(endpoint)
+}
+
+#[test]
+fn media_reference_cannot_leave_the_verified_bot_path() {
+    let root = Url::parse("https://bot.example.invalid/bot1:synthetic").unwrap();
+    let media = media_endpoint(&root, "photos/image.jpg").unwrap();
+    assert_eq!(media.path(), "/file/bot1:synthetic/photos/image.jpg");
+    for path in [
+        "https://outside.invalid/file",
+        "/absolute",
+        "../private",
+        "dir/%2e%2e/item",
+        "a//b",
+    ] {
+        assert!(media_endpoint(&root, path).is_none());
+    }
+}

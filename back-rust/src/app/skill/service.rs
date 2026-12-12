@@ -19,8 +19,7 @@ pub(super) const SYSTEM: &[(&str, &str, bool)] = &[
         false,
     ),
 ];
-pub(super) const REGISTERED_DRIVERS: &[&str] =
-    &["internal", "claude_embedded", "openai_messages"];
+pub(super) const REGISTERED_DRIVERS: &[&str] = &["internal", "claude_embedded", "openai_messages"];
 
 pub(super) async fn lock_catalogue(db: &mut PgConnection) -> Result<(), sqlx::Error> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
@@ -28,6 +27,15 @@ pub(super) async fn lock_catalogue(db: &mut PgConnection) -> Result<(), sqlx::Er
         .execute(db)
         .await?;
     Ok(())
+}
+
+/// A returning tool call may already hold a Work/agent lock. Avoid waiting
+/// behind a writer which is itself trying to acquire that agent lock.
+pub(super) async fn try_read_catalogue(db: &mut PgConnection) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT pg_try_advisory_xact_lock_shared($1)")
+        .bind(CATALOGUE_LOCK)
+        .fetch_one(db)
+        .await
 }
 
 pub(super) async fn read_catalogue(db: &mut PgConnection) -> Result<(), sqlx::Error> {
@@ -225,6 +233,17 @@ pub(crate) async fn lock_agent_assignment_catalogue(
     db: &mut PgConnection,
 ) -> Result<(), sqlx::Error> {
     lock_catalogue(db).await
+}
+
+/// MCP may already hold a Work or caller lock. Never block a catalogue
+/// writer that could be waiting to lock that same caller.
+pub(crate) async fn try_lock_agent_assignment_catalogue(
+    db: &mut PgConnection,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+        .bind(CATALOGUE_LOCK)
+        .fetch_one(db)
+        .await
 }
 
 /// Called during authorized Agent archival, after the same transaction takes

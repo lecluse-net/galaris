@@ -8,6 +8,11 @@ use uuid::Uuid;
 use crate::core::storage::{DiskError, DiskIdentity, file_key};
 
 const MAX_BYTES: usize = 100_000_000;
+mod passages;
+mod semantic;
+pub(crate) use semantic::Search;
+pub(crate) use passages::{text_source,source_id};
+pub(crate) use passages::search;
 
 #[derive(Debug)]
 pub(crate) enum ManagedError {
@@ -255,4 +260,26 @@ mod tests {
             assert!(file_id(&uri).is_none());
         }
     }
+}
+
+/// Resolve a private file under the caller's current ownership. Keep the
+/// manifest locked until the consuming mutation commits.
+pub(crate) async fn owned_digest(
+    db: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    file: Uuid,
+    max: usize,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT f.sha256 FROM public.files f JOIN public.file_owners o ON o.file_id=f.id
+         WHERE f.id=$1 AND o.agent_id=$2 AND f.backend='disk' AND f.storage_key=$3
+           AND f.deleted_at IS NULL AND f.purged_at IS NULL AND f.size_bytes BETWEEN 1 AND $4
+         FOR SHARE OF f,o",
+    )
+    .bind(file)
+    .bind(agent)
+    .bind(file_key(file))
+    .bind(max as i64)
+    .fetch_optional(&mut **db)
+    .await
 }

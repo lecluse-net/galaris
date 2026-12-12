@@ -90,6 +90,10 @@
     },
     {
       "source": "app/chat",
+      "target": "app/project"
+    },
+    {
+      "source": "app/chat",
       "target": "app/work"
     },
     {
@@ -394,6 +398,10 @@
     },
     {
       "source": "app/index",
+      "target": "app/project"
+    },
+    {
+      "source": "app/index",
       "target": "app/services"
     },
     {
@@ -590,6 +598,46 @@
     },
     {
       "source": "app/process",
+      "target": "core/websocket"
+    },
+    {
+      "source": "app/project",
+      "target": "app/agent"
+    },
+    {
+      "source": "app/project",
+      "target": "app/file_share"
+    },
+    {
+      "source": "app/project",
+      "target": "app/share"
+    },
+    {
+      "source": "app/project",
+      "target": "app/topic"
+    },
+    {
+      "source": "app/project",
+      "target": "core/api"
+    },
+    {
+      "source": "app/project",
+      "target": "core/authorize"
+    },
+    {
+      "source": "app/project",
+      "target": "core/navigation"
+    },
+    {
+      "source": "app/project",
+      "target": "core/user"
+    },
+    {
+      "source": "app/project",
+      "target": "core/util"
+    },
+    {
+      "source": "app/project",
       "target": "core/websocket"
     },
     {

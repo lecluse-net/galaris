@@ -11,8 +11,13 @@ use uuid::Uuid;
 use super::{documentation::Sources, routes, transport::routes_with_sources};
 use crate::core::http::AppState;
 
+mod administration;
+#[cfg(target_os = "linux")]
+pub(crate) mod file_search;
 mod contact;
 mod documentation_navigation;
+mod external;
+mod runtime;
 mod service_connection_list;
 mod service_get;
 mod service_list;
@@ -39,12 +44,15 @@ async fn listener_with_encryption(
         || routes(APP_ORIGIN, crate::app::documentation::Snapshots::new(false)),
         |sources| routes_with_sources(APP_ORIGIN, sources),
     );
-    let app = app.with_state(AppState {
-        pool,
-        encryption,
-        secure_cookies: false,
-        shutdown: CancellationToken::new(),
-    });
+    let app = app
+        .merge(crate::app::services::authorization_read_router::routes())
+        .merge(crate::app::mcp::tokens::routes())
+        .with_state(AppState {
+            pool,
+            encryption,
+            secure_cookies: false,
+            shutdown: CancellationToken::new(),
+        });
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -89,11 +97,24 @@ fn modern(
     request.json(&json!({"jsonrpc": "2.0", "id": "request-42", "method": method, "params": params}))
 }
 
-async fn response(request: RequestBuilder, status: StatusCode) -> Value {
+pub(crate) async fn response(request: RequestBuilder, status: StatusCode) -> Value {
     let response = request.send().await.unwrap();
     let actual = response.status();
+    let sse = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|v| v.as_bytes().starts_with(b"text/event-stream"));
     let text = response.text().await.unwrap();
     assert_eq!(actual, status, "{text}");
+    if sse {
+        return serde_json::from_str(
+            text.strip_prefix("event: message\r\ndata: ")
+                .unwrap()
+                .strip_suffix("\r\n\r\n")
+                .unwrap(),
+        )
+        .unwrap();
+    }
     serde_json::from_str(&text).unwrap()
 }
 
@@ -110,6 +131,11 @@ async fn mcp_origin_and_capability_rejection_precede_database_lookup() {
     assert_eq!(
         wrong_origin.send().await.unwrap().status(),
         StatusCode::FORBIDDEN
+    );
+    let missing = client.get(&url).header(header::ACCEPT_LANGUAGE, "fr");
+    assert_eq!(
+        response(missing, StatusCode::UNAUTHORIZED).await,
+        json!({"detail":"Jeton MCP requis"})
     );
     for authorization in ["Basic not-a-capability", "Bearer", "Bearer extra invalid"] {
         let response = client
@@ -244,6 +270,27 @@ async fn postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope()
         discovery["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
         format!("Galaris — Agent {agent}")
     );
+    let ping = legacy(&client, &url, &token, "ping", json!({}))
+        .send()
+        .await?;
+    assert!(
+        ping.headers()[header::CONTENT_TYPE]
+            .as_bytes()
+            .starts_with(b"text/event-stream")
+    );
+    let frame = ping.text().await?;
+    assert_eq!(frame.lines().filter(|l| l.starts_with("data:")).count(), 1);
+    assert_eq!(
+        client
+            .post(&url)
+            .bearer_auth(&token)
+            .header(header::ACCEPT, "application/json")
+            .json(&json!({"jsonrpc":"2.0","id":"bad","method":"ping"}))
+            .send()
+            .await?
+            .status(),
+        StatusCode::NOT_ACCEPTABLE
+    );
     let initialized = response(
         legacy(&client, &url, &token, "initialize", json!({
             "protocolVersion": LEGACY, "clientInfo": {"name": "Synthetic legacy", "version": "1"}, "capabilities": {}
@@ -254,6 +301,7 @@ async fn postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope()
         client
             .post(&url)
             .bearer_auth(&token)
+            .header(header::ACCEPT, "application/json, text/event-stream")
             .json(&json!({"jsonrpc":"2.0", "method":"notifications/initialized"}))
             .send()
             .await?
@@ -319,9 +367,68 @@ async fn postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope()
     );
 
     let listing = response(list(), StatusCode::OK).await;
-    assert_eq!(listing["result"]["tools"].as_array().unwrap().len(), 2);
+    assert_eq!(listing["result"]["tools"].as_array().unwrap().len(), 4);
     assert_eq!(listing["result"]["tools"][0]["name"], "team_list");
     assert_eq!(listing["result"]["tools"][1]["name"], "agent_list");
+    let profile = || {
+        modern(
+            &client,
+            &url,
+            &token,
+            "tools/call",
+            json!({"name":"agent_get","arguments":{"agent_id":agents[1]}}),
+        )
+    };
+    let members = || {
+        modern(
+            &client,
+            &url,
+            &token,
+            "tools/call",
+            json!({"name":"team_members","arguments":{"team_id":team}}),
+        )
+    };
+    let info = response(profile().header("accept-language", "fr"), StatusCode::OK).await;
+    let professional: Value = serde_json::from_str(
+        info["result"]["structuredContent"]["result"]
+            .as_str()
+            .unwrap(),
+    )?;
+    assert_eq!(professional["agent_id"], agents[1]);
+    assert!(
+        professional["profile"]
+            .as_str()
+            .unwrap()
+            .contains("Nom : Fixture MCP")
+    );
+    assert_eq!(
+        response(members(), StatusCode::OK).await["result"]["isError"],
+        false
+    );
+    sqlx::query(
+        "INSERT INTO public.connection_function_state(connection_id,function_name,enabled,state)
+        VALUES($1,'agent_get',true,'ask'),($1,'team_members',false,'disabled')",
+    )
+    .bind(connection)
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        response(list(), StatusCode::OK).await["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        response(profile(), StatusCode::OK).await["result"]["isError"],
+        true
+    );
+    assert_eq!(
+        response(members(), StatusCode::OK).await["result"]["isError"],
+        true
+    );
+    sqlx::query("DELETE FROM public.connection_function_state WHERE connection_id=$1 AND function_name IN ('agent_get','team_members')")
+        .bind(connection).execute(&pool).await?;
     assert_eq!(
         listing["result"]["tools"][0]["annotations"]["readOnlyHint"],
         true
@@ -385,6 +492,10 @@ async fn postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope()
         .bind(team)
         .execute(&pool)
         .await?;
+    administration::exercise(
+        &pool, &client, &url, &token, agent, agents[1], manager, team, connection,
+    )
+    .await?;
     let agent_args =
         json!({"limit":500, "team_id":team, "team_name":format!(" {} ",team_name.to_lowercase())});
     let agent_page = || agents_call(agent_args.clone());
@@ -437,7 +548,7 @@ async fn postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope()
             ON CONFLICT (connection_id,capability_kind,function_name) DO UPDATE SET state = EXCLUDED.state")
             .bind(connection).bind(mode).execute(&pool).await?;
         let visible = response(list(), StatusCode::OK).await;
-        assert_eq!(visible["result"]["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(visible["result"]["tools"].as_array().unwrap().len(), 3);
         assert_eq!(visible["result"]["tools"][0]["name"], "agent_list");
         assert_eq!(
             decode_agents(response(agent_page(), StatusCode::OK).await),
@@ -463,7 +574,7 @@ async fn postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope()
             ON CONFLICT (connection_id,capability_kind,function_name) DO UPDATE SET state=EXCLUDED.state")
             .bind(connection).bind(mode).execute(&pool).await?;
         let visible = response(list(), StatusCode::OK).await;
-        assert_eq!(visible["result"]["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(visible["result"]["tools"].as_array().unwrap().len(), 3);
         assert_eq!(visible["result"]["tools"][0]["name"], "team_list");
         let denied = response(agent_page(), StatusCode::OK).await;
         assert_eq!(denied["result"]["isError"], true);
@@ -553,6 +664,8 @@ async fn postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope()
         [
             "team_list",
             "agent_list",
+            "team_members",
+            "agent_get",
             "documentation_catalog",
             "documentation_search"
         ]
@@ -700,10 +813,8 @@ async fn postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope()
             visible.iter().any(|name| name == "documentation_catalog"),
             catalogue_still_allowed
         );
-        assert_eq!(
-            visible.iter().any(|name| name == "file_read"),
-            catalogue_still_allowed
-        );
+        // Denying documentation never revokes the distinct Agent resource read.
+        assert!(visible.iter().any(|name| name == "file_read"));
         assert_eq!(
             response(catalogue(), StatusCode::OK).await["result"]["isError"],
             !catalogue_still_allowed
@@ -1055,4 +1166,72 @@ async fn assert_typed_documentation_recheck(
                  WHERE connection_id=$1 AND capability_kind='tool' AND function_name='documentation_search'")
         .bind(connection).execute(pool).await?;
     Ok(())
+}
+
+pub(crate) async fn exercise_project(pool: &PgPool, agent: i32, connection: i32) {
+    let code: String = sqlx::query_scalar("SELECT code FROM agents WHERE id=$1")
+        .bind(agent)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let token = format!("synthetic-{}", Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO agent_mcp_tokens(agent_id,token_encrypted,token_hash,enabled,hidden)
+         VALUES ($1,'unused',$2,true,false)",
+    )
+    .bind(agent)
+    .bind(hex::encode(Sha256::digest(token.as_bytes())))
+    .execute(pool)
+    .await
+    .unwrap();
+    let (client, base, server) = listener(pool.clone(), None).await;
+    let url = format!("{base}/{code}");
+    let call = |name: &str, arguments: Value| {
+        modern(
+            &client,
+            &url,
+            &token,
+            "tools/call",
+            json!({"name":name,"arguments":arguments}),
+        )
+    };
+    let list = modern(&client, &url, &token, "tools/list", json!({}));
+    let discovery = response(list, StatusCode::OK).await;
+    let tools = discovery["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "project_get"));
+    assert!(!tools.iter().any(|t| t["name"] == "project_create"));
+    let input = json!({"title":"Native synthetic task","event_id":Uuid::new_v4()});
+    let denied = response(call("project_create", input.clone()), StatusCode::OK).await;
+    assert_eq!(denied["result"]["isError"], true);
+    sqlx::query(
+        "INSERT INTO connection_function_state(connection_id,function_name,enabled,state)
+         VALUES ($1,'project_create',true,'enabled')",
+    )
+    .bind(connection)
+    .execute(pool)
+    .await
+    .unwrap();
+    let missing_key = response(
+        call("project_create", json!({"title":"Untracked"})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(missing_key["result"]["isError"], true);
+    let created = response(call("project_create", input.clone()), StatusCode::OK).await;
+    let id = &created["result"]["structuredContent"]["id"];
+    assert!(id.is_number(), "{created}");
+    let retry = response(call("project_create", input), StatusCode::OK).await;
+    assert_eq!(&retry["result"]["structuredContent"]["id"], id);
+    let read = || call("project_get", json!({"id":id}));
+    let task = response(read(), StatusCode::OK).await;
+    assert_eq!(task["result"]["structuredContent"]["owner_agent_id"], agent);
+    sqlx::query("UPDATE connections SET active=false WHERE id=$1")
+        .bind(connection)
+        .execute(pool)
+        .await
+        .unwrap();
+    let revoked = response(read(), StatusCode::OK).await;
+    assert_eq!(revoked["result"]["isError"], true);
+    assert!(!revoked.to_string().contains("Native synthetic task"));
+    server.abort();
 }

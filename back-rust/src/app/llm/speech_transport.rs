@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use super::{audio_transport::AUDIO_DEADLINE, provider_catalog, provider_resources};
-use crate::{app::agent::contracts::InferenceError, bridge};
+use crate::{app::harness::contracts::InferenceError, bridge};
 
 const MAX_MP3: usize = 32_000_000;
 
@@ -77,20 +77,9 @@ impl SpeechDriver {
             .filter(|voice| !voice.is_empty() && !voice.chars().any(char::is_control));
         let configured_url;
         let base = if matches!(wire, SpeechWire::Azure) {
-            let region = config["region"]
-                .as_str()
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase();
-            if region.is_empty()
-                || region.len() > 40
-                || !region.bytes().all(|c| c.is_ascii_alphanumeric())
-            {
-                return Err(InferenceError::Unavailable(
-                    "A valid Azure Speech region is required.",
-                ));
-            }
-            configured_url = format!("https://{region}.tts.speech.microsoft.com/cognitiveservices");
+            configured_url = bridge::azure_speech::endpoint(base, config).ok_or(
+                InferenceError::Unavailable("A valid Azure Speech region is required."),
+            )?;
             &configured_url
         } else {
             base
@@ -150,17 +139,14 @@ impl SpeechDriver {
             }
             SpeechWire::ElevenLabs => {
                 let voice = self.voice.ok_or_else(failed)?;
-                path(&mut endpoint, &["text-to-speech", &voice])?;
-                endpoint
-                    .query_pairs_mut()
-                    .append_pair("output_format", "mp3_44100_128");
-                model = "eleven_multilingual_v2".into();
+                let (selected, body) = bridge::elevenlabs::speech::Options::default()
+                    .synthesis(&mut endpoint, &voice, &input)
+                    .ok_or_else(failed)?;
+                model = selected;
                 client
                     .post(endpoint)
                     .header("xi-api-key", &self.credential)
-                    .json(&json!({
-                        "text":input,"model_id":model,"voice_settings":{"speed":1.0},
-                    }))
+                    .json(&body)
             }
             SpeechWire::GoogleCloud => {
                 let voice = self.voice.ok_or_else(failed)?;
@@ -176,12 +162,8 @@ impl SpeechDriver {
             SpeechWire::Azure => {
                 let voice = self.voice.ok_or_else(failed)?;
                 path(&mut endpoint, &["v1"])?;
-                let body = format!(
-                    "<speak version=\"1.0\" xml:lang=\"{}\"><voice name=\"{}\"><prosody rate=\"+0%\" pitch=\"+0st\">{}</prosody></voice></speak>",
-                    locale(&voice),
-                    escape(&voice),
-                    escape(&input),
-                );
+                let body = bridge::azure_speech::ssml(&voice, &input, Default::default())
+                    .ok_or_else(failed)?;
                 client
                     .post(endpoint)
                     .header("Ocp-Apim-Subscription-Key", &self.credential)
@@ -298,14 +280,61 @@ fn locale(voice: &str) -> &str {
     }
 }
 
-fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-}
-
 fn failed() -> InferenceError {
     InferenceError::Provider("The speech provider did not return usable audio.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Json, Router, extract::OriginalUri, http::HeaderMap, routing::post};
+
+    #[tokio::test]
+    async fn elevenlabs_speech_uses_the_configured_voice_and_returns_only_mp3() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let router=Router::new().route("/v1/text-to-speech/test",post(|headers:HeaderMap,OriginalUri(uri):OriginalUri,Json(body):Json<Value>|async move{
+            assert_eq!(headers["xi-api-key"],"synthetic-only");
+            assert_eq!(headers["accept"],"audio/mpeg");
+            assert_eq!(uri.query(),Some("output_format=mp3_44100_128"));
+            assert_eq!(body["model_id"],"eleven_multilingual_v2");
+            assert_eq!(body["voice_settings"],json!({"speed":1.0}));
+            if body["text"]=="hello"{"ID3fixture"}else{""}
+        }));
+        let service = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let speak = |text: &str| {
+            SpeechDriver::new(
+                &base,
+                "elevenlabs",
+                Some("elevenlabs"),
+                "voice:test",
+                "voice",
+                &json!({}),
+                "synthetic-only".into(),
+            )
+            .unwrap()
+            .run(text.into())
+        };
+        let result = speak("hello").await.unwrap();
+        assert_eq!(result.bytes, b"ID3fixture");
+        assert!(speak("empty").await.is_err());
+        let mut endpoint = Url::parse(&base).unwrap();
+        let options = bridge::elevenlabs::speech::Options {
+            voice: "voice:alternate",
+            language: "fr-FR",
+            speed: Some(1.1),
+            stability: Some(0.7),
+            similarity_boost: Some(0.8),
+            style: Some(0.2),
+            use_speaker_boost: Some(true),
+            ..Default::default()
+        };
+        let (_, body) = options.synthesis(&mut endpoint, "test", "Hello").unwrap();
+        assert_eq!(endpoint.path(), "/v1/text-to-speech/alternate");
+        assert_eq!(
+            body,
+            json!({"text":"Hello","model_id":"eleven_multilingual_v2","language_code":"fr-FR","voice_settings":{"speed":1.1,"stability":0.7,"similarity_boost":0.8,"style":0.2,"use_speaker_boost":true}})
+        );
+        service.abort();
+    }
 }

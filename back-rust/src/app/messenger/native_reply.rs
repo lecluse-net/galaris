@@ -4,10 +4,18 @@ use serde_json::{Value, json};
 use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::app::agent::contracts::InferenceError;
+use crate::app::harness::contracts::InferenceError;
 
 #[derive(Clone, Copy)]
 pub(crate) enum ReplySource {
+    Tool {
+        work: Uuid,
+        attempt: Uuid,
+        operation: Uuid,
+    },
+    Clarification {
+        id: Uuid,
+    },
     Round {
         id: Uuid,
         contact_id: Option<Uuid>,
@@ -165,6 +173,51 @@ pub(crate) async fn publish_reply(
         return Err(InferenceError::Forbidden);
     }
 
+    commit_reply(transaction, reply, context, false).await
+}
+
+/// A tool may address an existing private room before its first inbound
+/// text. Resolve both identities from the locked membership in that case.
+pub(crate) async fn publish_tool(
+    transaction: &mut Transaction<'_, Postgres>,
+    reply: Reply<'_>,
+    target: &super::native_input::Target,
+    verify_only: bool,
+) -> Result<Uuid, InferenceError> {
+    if !matches!(reply.source, ReplySource::Tool { .. })
+        || target.room_id != reply.room_id
+        || target.agent_id != reply.agent_id
+        || target.topic_id.is_some()
+    {
+        return Err(InferenceError::Forbidden);
+    }
+    let (human, agent) = target.speakers();
+    let context = Context {
+        connection_id: target.connection_id,
+        service_id: target.service_id,
+        room_locator: target.locator.clone(),
+        sender_id: target.agent_identity,
+        sender_external: format!("agent:{}", target.agent_id),
+        sender_name: agent.into(),
+        recipient_id: target.sender_id,
+        recipient_external: format!("user:{}", target.requester),
+        recipient_name: human.into(),
+        anchor_remote: String::new(),
+        topic_id: None,
+        topic_overridden: false,
+        channel_global: None,
+        channel_forced: None,
+        channel_default: None,
+    };
+    commit_reply(transaction, reply, context, verify_only).await
+}
+
+async fn commit_reply(
+    transaction: &mut Transaction<'_, Postgres>,
+    reply: Reply<'_>,
+    context: Context,
+    verify_only: bool,
+) -> Result<Uuid, InferenceError> {
     let mut metadata = json!({
         "sender_id": context.sender_external, "sender_display_name": context.sender_name,
         "sender_agent_id": reply.agent_id, "sender_is_ai": true, "sender_profile": {},
@@ -172,6 +225,24 @@ pub(crate) async fn publish_reply(
         "recipient_agent_id": null, "recipient_is_ai": false,
     });
     let (remote_id, reply_to, contact_id) = match reply.source {
+        ReplySource::Tool {
+            work,
+            attempt,
+            operation,
+        } => {
+            metadata["work_id"] = json!(work);
+            metadata["work_attempt_id"] = json!(attempt);
+            metadata["native_messenger_tool"] = json!(operation);
+            (format!("standalone-tool:{operation}"), None, None)
+        }
+        ReplySource::Clarification { id } => {
+            metadata["native_clarification"] = json!(id);
+            (
+                format!("standalone-clarification:{id}"),
+                Some(&context.anchor_remote),
+                None,
+            )
+        }
         ReplySource::Round { id, contact_id } => {
             metadata["conversation_round_id"] = json!(id);
             (format!("standalone-round:{id}"), None, contact_id)
@@ -201,7 +272,10 @@ pub(crate) async fn publish_reply(
             (work_reply_remote_id(link_id, attempt_count), None, None)
         }
     };
-    let message: Option<Uuid> = sqlx::query_scalar(
+    let message: Option<Uuid> = if verify_only {
+        None
+    } else {
+        sqlx::query_scalar(
         "INSERT INTO public.messenger_messages (
              id, connection_id, service_id, platform, remote_message_id, direction, messenger_room_id,
              messenger_user_id, sender_messenger_user_id, room_id, user_id, text, reply_to, status,
@@ -227,7 +301,8 @@ pub(crate) async fn publish_reply(
     .bind(contact_id)
     .fetch_optional(&mut **transaction)
     .await
-    .map_err(|_| InferenceError::Storage)?;
+    .map_err(|_| InferenceError::Storage)?
+    };
     if let Some(message) = message {
         sqlx::query(
             "UPDATE public.messenger_rooms SET updated_at = clock_timestamp() WHERE id = $1",

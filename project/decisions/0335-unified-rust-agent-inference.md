@@ -7,13 +7,51 @@ The Python backend remains the behavioral reference during migration.
 
 ## Inference boundary
 
-`app.agent` owns the provider-independent contract for agent inference. A request
-combines the prompts, ordered history, model parameters, output contract, deadline
+`app.agent` owns agent identity, relationships, preferences and administration.
+`app.dispatch` defines the permitted routing choices and validates proposed
+plans before execution. Work and Conversation own their authority, demand,
+state transitions and delivery. A proposed plan cannot grant access.
+
+`app.harnesses` manages assignments, catalogue and effective capabilities.
+Driver support for streaming or cancellation does not enable that capability
+on a remote account. The OpenAI Messages transport lives in
+`bridge.openai_messages` and the Claude SDK integration in `bridge.claude_agent`.
+Remote text responses are buffered until the transport validates the complete
+answer and the owner rechecks publication rights. Local cancellation closes
+the transport without claiming that the remote service stopped.
+
+Work requires the remote authorization protocol and a hidden MCP principal
+before sending an objective. Discovery of a model alone grants no execution
+authority. A lease takeover observes the same actor with the sealed credential
+and never repeats creation. An approval wait retires the observing attempt.
+Work transfers the grant to a fresh attempt only after the recorded requests
+have settled and the requester, assignment and objective still match. A
+remembered decision applies to one agent, manager, policy version, action
+and assignment revision. Each operation still has its own claim and receipt.
+A stopped actor awaiting children relinquishes its grant. Only Work can
+consolidate registered children and admit a new synthesis.
+
+The managed model gateway requires the run credential in addition to the
+system token. Its immutable binding selects the Work, model, agent, caller
+and attempt. The physical call journal provides usage across observer
+changes. Work projects that aggregate once instead of adding remote estimates.
+
+`app.harness` owns the provider-independent contract for agent inference.
+A request combines the prompts, ordered history, model parameters, output contract, deadline
 and execution origin. Consumers receive normalized `AIMessage` events followed by
 one terminal `AIResult`. Streaming and buffered consumers share the same execution
-and result assembly. The driver supplies the authoritative final answer.
+and result assembly. A candidate result becomes final only after the adapter
+closes. A second result, a later message, a missing result or a close timeout
+produces a single protocol failure. Usage reported before failure stays billable.
 Partial output remains available in the event stream and the journal after failure
 or cancellation.
+
+Logical observations identify the call, attempt and ordered sequence. Each
+physical call journals its own identity and, when admitted by a logical
+execution, a parent call and attempt. The embedded gateway receives the
+attempt identifier in its encrypted credential independently of the domain
+lease. A legacy credential without this identifier leaves the parent unset.
+The relationship grants no authority and does not create another charge.
 
 `app.llm` owns model resolution, provider admission and transport, the PostgreSQL
 inference lifecycle and physical-call accounting. Rig Core supplies model and
@@ -76,8 +114,9 @@ terminal projection. The native worker recovers its own leases, and the Python
 scheduler excludes those owners from automatic lease recovery and preemption.
 
 A V5 `PLAN / high / direct` decision can start a native plan for an eligible
-root text Work. The plan supports flat standard text leaves with no tools or
-resource grants and uses the leaf count limit frozen at admission. The planner,
+root text Work. A plan may contain ordered groups. Only its leaves execute.
+An ordinary text leaf receives no tools. A tracked leaf can report progress
+on its own Work. The leaf count limit is frozen at admission. The planner,
 each leaf and the synthesis use their own admitted inference through the facade.
 Work advances the cursor only after recording the current leaf's receipt. The
 next leaf reads the ordered results that precede it. If a leaf fails, Work
@@ -104,7 +143,7 @@ notification worker applies the terminal Work receipt to the original Chat room
 and records the delivery in the same transaction. Both workers can recover the
 receipts after restart without submitting work or publishing a message again.
 With a configured dispatcher, a bare `@work` uses that same preparation and
-lets the dispatcher choose standard execution, high execution, or a flat plan.
+lets the dispatcher choose standard execution, high execution, or a plan.
 The parent Work retains its Chat proof across planning and synthesis. Each
 leaf has its own execution receipt and the parent publishes the single Chat
 notification.
@@ -113,6 +152,55 @@ in `CREATE` with its original receipt and no execution attempt. Conversation
 revalidates that receipt before asking Work for the first execution lease.
 Work checks capacity atomically and an authorized cancellation can close a
 queued Work before it makes a call.
+
+Work commits a forced stop before reconciling Goal and collaboration state.
+The stop keeps the key-share locks of in-flight traces compatible with lease
+revocation. A peer response must match the admitted question, the inbound
+journal, both agent identities, the connection, platform and room. Work
+consolidates settled contributions in creation order under the parent lock.
+The context, round count and consumed markers commit together. A manual hold,
+an active claim or an unapplied amendment prevents automatic resumption.
+This reconciliation never issues an inference or transfers a runtime session.
+During coexistence the current scheduler owns the Harness action that stops
+paused roots. Its Nginx route remains on Python.
+
+The standalone Chat Work panel requires current room membership and
+`WORK_ACCESS` or `WORK_EDIT`. The message window selects linked Work roots.
+Their descendants remain visible across Agent delegations. The Python panel
+also includes unrelated ongoing Work of the room's Agent for every reader.
+Rust limits those extra items to that Agent's manager or a user with
+`AGENT_MANAGE_ALL`, because permission to read one room does not grant access
+to work requested in other rooms. Viewing as an Agent additionally requires
+`CHAT_IMPERSONATE`, management rights over that Agent and its room membership.
+
+The Process panel uses the same window and Work tree. It includes direct
+Process launches and runs whose Work or awaited Work belongs to that tree.
+Python resolves summaries from the links alone. Native Chat also applies the
+live run policy used for Process details before counting and paging, because
+summaries contain inputs, outputs and engine metadata. A revoked grant hides
+the entire run, including its contribution to the count.
+
+The Document panel filters room metadata, message references, round tools and
+active Work resources through the Document library’s current access rules.
+Python resolves titles of some referenced documents from the link alone. Native
+Chat requires access through the user or a managed Agent before displaying the
+title or counting the document. Creating a room document also requires control
+of its owning Agent. The initial revision and the document store the room ID
+together. The editor’s preferred room remains a separate per-user setting.
+
+## Chat profile and external identities
+
+The profile can read the external messaging identities linked to the signed-in
+human. Unlinking affects that user only, never a native Chat membership or a
+provider bot. Native Chat notifies the authenticated user of a scope change
+after commit. While Python owns websocket delivery, it also handles unlinking.
+
+The profile currently sends only a service and a typed external identifier to
+`PUT /api/chat/identities/{service_id}`. The Python implementation accepts
+a previously unclaimed identifier and thereby exposes the remote sender’s room
+history. An Agent’s connection cannot authenticate the human sender.
+Keep this write outside the native router until the service can verify control
+of that external identity. During coexistence this legacy route stays on Python.
 
 ## Claude Agent and effects
 

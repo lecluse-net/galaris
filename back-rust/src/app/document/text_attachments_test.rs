@@ -95,8 +95,8 @@ async fn postgres_document_text_editor_resolves_inline_bytes_with_current_acl() 
         }
         Err(cause) => panic!("cannot read disposable store identity: {cause}"),
     }
-    let (owner, owner_token) = user(&mut tx, &["DOCUMENT_ACCESS"]).await;
-    let (reader, reader_token) = user(&mut tx, &["DOCUMENT_ACCESS"]).await;
+    let (owner, owner_token) = user(&mut tx, &["DOCUMENT_ACCESS", "DOCUMENT_EDIT"]).await;
+    let (reader, reader_token) = user(&mut tx, &["DOCUMENT_ACCESS", "DOCUMENT_EDIT"]).await;
     let (_, no_document_privilege) = user(&mut tx, &["FILE_ACCESS"]).await;
     let reader_agent = agent(&mut tx, reader, "Synthetic Attachment Reader", false).await;
     let (id, share) = document(&mut tx, Some(owner), None, "text", &[]).await;
@@ -199,6 +199,25 @@ async fn postgres_document_text_editor_resolves_inline_bytes_with_current_acl() 
     );
     assert_eq!(response.bytes().await.unwrap().as_ref(), svg);
 
+    let preview = format!("{delegated}&preview=true");
+    let response = client
+        .get(&preview)
+        .header(header::RANGE, "bytes=1-7")
+        .bearer_auth(&reader_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        response.headers()[header::CONTENT_RANGE],
+        format!("bytes 1-7/{}", svg.len())
+    );
+    assert_eq!(
+        response.headers()[header::CONTENT_DISPOSITION],
+        "attachment; filename*=utf-8''Sch%C3%A9ma%20%C3%A9t%C3%A9.svg"
+    );
+    assert_eq!(response.bytes().await.unwrap().as_ref(), &svg[1..8]);
+
     let source_response = client
         .get(format!("{base}/{id}/attachments/{source_id}"))
         .bearer_auth(&owner_token)
@@ -253,20 +272,87 @@ async fn postgres_document_text_editor_resolves_inline_bytes_with_current_acl() 
         StatusCode::NOT_FOUND
     );
 
+    let rename = |doc: Uuid, jwt: &str, name: &str| client
+        .patch(format!("{base}/{doc}/attachments/{attachment}"))
+        .bearer_auth(jwt).header("content-type","application/json")
+        .body(json!({"name":name}).to_string());
+    assert_eq!(rename(id,&no_document_privilege,"hidden").send().await.unwrap().status(),StatusCode::FORBIDDEN);
+    assert_eq!(rename(id,&reader_token,"private").send().await.unwrap().status(),StatusCode::FORBIDDEN);
+    assert_eq!(rename(other,&reader_token,"forged").send().await.unwrap().status(),StatusCode::NOT_FOUND);
+    assert_eq!(rename(id,&owner_token,"../file").send().await.unwrap().status(),StatusCode::UNPROCESSABLE_ENTITY);
+    let response = rename(id,&owner_token,"  Cafe\u{301}.svg  ").send().await.unwrap();
+    assert_eq!(response.status(),StatusCode::OK);
+    let renamed: Value = response.json().await.unwrap();
+    assert_eq!(renamed["name"],"Café.svg");
+    let stable: (i32,i32,String) = sqlx::query_as(
+        "SELECT d.revision,d.lock_version,f.name FROM documents d JOIN files f ON f.id=$2 WHERE d.id=$1"
+    ).bind(id).bind(Uuid::parse_str(attachment).unwrap()).fetch_one(&pool).await.unwrap();
+    assert_eq!(stable,(1,1,"Café.svg".into()));
+    assert_eq!(client.get(&delegated).bearer_auth(&reader_token).send().await.unwrap()
+        .bytes().await.unwrap().as_ref(),svg);
+
     // A withdrawn image still renders in historical revisions, governed by the
     // same present-day parent ACL, not by the former reader's access.
-    sqlx::query("UPDATE public.documents SET metadata=$2 WHERE id=$1")
-        .bind(id)
-        .bind(json!({"document_attachments":[source],"retained_document_attachments":[image]}))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE public.document_attachments SET active=false WHERE id=$1")
-        .bind(Uuid::parse_str(attachment).unwrap())
-        .execute(&pool)
-        .await
-        .unwrap();
+    let bundle = |doc: Uuid, jwt: &str, snapshot: &str| client
+        .post(format!("{base}/{doc}/export-bundle"))
+        .bearer_auth(jwt).header("content-type","application/json")
+        .body(json!({"html":snapshot}).to_string());
+    assert_eq!(bundle(id,&reader_token,&html).send().await.unwrap().status(),StatusCode::FORBIDDEN);
+    assert_eq!(bundle(other,&reader_token,&html).send().await.unwrap().status(),StatusCode::NOT_FOUND);
+    // The test container starts with empty storage. Seed the same cache entry
+    // the preview worker would have produced under the configured mount.
+    let thumbnail = std::env::var_os("GALARIS_THUMBNAIL_ROOT").map(|root| {
+        let uri = format!("document://{id}/attachments/{attachment}");
+        let key = hex::encode(Sha256::digest(uri));
+        let shard = PathBuf::from(root).join(&key[..2]).join(&key[2..4]);
+        fs::create_dir_all(&shard).unwrap();
+        let thumbnail = shard.join(format!("{key}.webp"));
+        fs::write(&thumbnail, b"synthetic preview").unwrap();
+        store.files.push(thumbnail.clone());
+        thumbnail
+    });
+    let detach = |jwt: &str| client.delete(&path).bearer_auth(jwt);
+    assert_eq!(detach(&reader_token).send().await.unwrap().status(),StatusCode::FORBIDDEN);
+    if let Some(path) = &thumbnail {
+        assert_eq!(fs::read(path).unwrap(), b"synthetic preview");
+    }
+    assert_eq!(detach(&owner_token).send().await.unwrap().status(),StatusCode::NO_CONTENT);
+    if let Some(path) = &thumbnail {
+        assert!(!path.try_exists().unwrap());
+    }
+    assert_eq!(detach(&owner_token).send().await.unwrap().status(),StatusCode::NOT_FOUND);
+    let retained: (i32,i32,bool,Value,i64) = sqlx::query_as(
+        "SELECT d.revision,d.lock_version,a.active,d.metadata,
+            (SELECT count(*) FROM memory_automation_jobs WHERE kind='document_projection'
+              AND payload->>'identity'=d.id::text)
+         FROM documents d JOIN document_attachments a ON a.document_id=d.id WHERE d.id=$1 AND a.id=$2"
+    ).bind(id).bind(Uuid::parse_str(attachment).unwrap()).fetch_one(&pool).await.unwrap();
+    assert_eq!(retained,(1,2,false,json!({
+        "document_attachments":[source],"retained_document_attachments":[image]
+    }),2));
     assert_eq!(status(&delegated, &reader_token).await, StatusCode::OK);
+    // The exported snapshot only includes retained bytes still referenced by its HTML.
+    use std::io::{Cursor,Read};
+    for include in [false,true] {
+        let snapshot = if include { format!("{html}<p>Draft</p>") } else { "<p>Draft</p>".into() };
+        let response = bundle(id,&owner_token,&snapshot).send().await.unwrap();
+        assert_eq!(response.status(),StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL],"no-store");
+        let mut archive = zip::ZipArchive::new(Cursor::new(response.bytes().await.unwrap())).unwrap();
+        assert_eq!(archive.len(),if include { 3 } else { 2 });
+        let mut page = String::new();
+        archive.by_name("document.html").unwrap().read_to_string(&mut page).unwrap();
+        assert!(page.contains("<p>Draft</p>") && !page.contains("document://"));
+        assert!(archive.by_name(&format!("attachments/{source_id}-synthetic.ts")).is_ok());
+        if include {
+            assert!(page.contains("Caf%C3%A9.svg"));
+            let mut original = Vec::new();
+            archive.by_name(&format!("attachments/{attachment}-Café.svg")).unwrap()
+                .read_to_end(&mut original).unwrap();
+            assert_eq!(original, svg);
+        }
+    }
+    assert_eq!(rename(id,&owner_token,"retained").send().await.unwrap().status(),StatusCode::NOT_FOUND);
     sqlx::query("DELETE FROM public.share_grants WHERE share_id=$1 AND agent_id=$2")
         .bind(share)
         .bind(reader_agent)
@@ -277,6 +363,7 @@ async fn postgres_document_text_editor_resolves_inline_bytes_with_current_acl() 
         status(&delegated, &reader_token).await,
         StatusCode::FORBIDDEN
     );
+    assert_eq!(status(&preview, &reader_token).await, StatusCode::FORBIDDEN);
     assert_eq!(status(&path, &owner_token).await, StatusCode::OK);
     sqlx::query("UPDATE public.documents SET metadata='{}'::jsonb WHERE id=$1")
         .bind(id)
@@ -284,5 +371,37 @@ async fn postgres_document_text_editor_resolves_inline_bytes_with_current_acl() 
         .await
         .unwrap();
     assert_eq!(status(&path, &owner_token).await, StatusCode::NOT_FOUND);
+    // Publication needs a current writer and a verified raster. A failed
+    // stream must not introduce any reference into the manifest.
+    let upload = |token:&str, data:Vec<u8>| {
+        let part = reqwest::multipart::Part::bytes(data).file_name("sample.png")
+            .mime_str("image/png").unwrap();
+        client.post(format!("{base}/{id}/attachments")).bearer_auth(token)
+            .multipart(reqwest::multipart::Form::new().part("file", part))
+    };
+    let mut png = Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(2, 1).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let png = png.into_inner();
+    assert_eq!(upload(&reader_token, png.clone()).send().await.unwrap().status(),StatusCode::FORBIDDEN);
+    assert_eq!(upload(&owner_token, b"broken".to_vec()).send().await.unwrap().status(),StatusCode::UNPROCESSABLE_ENTITY);
+    let response = upload(&owner_token, png.clone()).send().await.unwrap();
+    assert_eq!(response.status(),StatusCode::CREATED);
+    let entry: Value = response.json().await.unwrap();
+    let key = Uuid::parse_str(entry["id"].as_str().unwrap()).unwrap();
+    store.files.push(store.root.join(storage::file_key(key)));
+    assert_eq!(entry["name"], "sample.png");
+    assert_eq!(entry["size_bytes"], png.len());
+    let published = format!("{base}/{id}/attachments/{key}");
+    assert_eq!(status(&published, &reader_token).await, StatusCode::FORBIDDEN);
+    let bytes = client.get(&published).bearer_auth(&owner_token).send().await.unwrap().bytes().await.unwrap();
+    assert_eq!(bytes.as_ref(),png.as_slice());
+    let manifest: (i32,i32,String) = sqlx::query_as(
+        "SELECT d.revision,jsonb_array_length(d.metadata->'document_attachments'),f.sha256
+         FROM documents d JOIN document_attachments a ON a.document_id=d.id AND a.active
+         JOIN files f ON f.id=a.id JOIN file_aliases u ON u.file_id=f.id
+         WHERE d.id=$1 AND f.id=$2 AND u.uri=$3"
+    ).bind(id).bind(key).bind(format!("document://{id}/attachments/{key}"))
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(manifest,(1,1,hex::encode(Sha256::digest(&png))));
     server.abort();
 }

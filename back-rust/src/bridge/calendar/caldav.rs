@@ -9,6 +9,7 @@ use reqwest::{
 use roxmltree::{Document, Node};
 use url::Url;
 
+use super::monitor::{Event, report};
 use super::transport::{self, Authorization, Request, Response};
 
 const DAV: &str = "DAV:";
@@ -106,6 +107,7 @@ impl Provider<'_> {
                 }
             }
             if !calendars.is_empty() {
+                report(Event::Discover(calendars.len())).await;
                 return Ok(calendars);
             }
             let Some(next) = next else {
@@ -119,10 +121,12 @@ impl Provider<'_> {
     pub(crate) async fn changes(&self, url: &Url, token: Option<&str>) -> Result<Changes, Error> {
         let mut current = token.map(str::to_owned);
         let mut merged = BTreeMap::new();
+        let mut downloaded = 0;
         for _ in 0..MAX_PAGES {
             let (mut page, truncated) = self.page(url, current.as_deref()).await?;
             // A complete fallback replaces, rather than supplements, partial pages.
             if page.full && current.is_some() {
+                downloaded = 0;
                 merged.clear();
             }
             let missing: Vec<_> = page
@@ -132,18 +136,35 @@ impl Provider<'_> {
                 .map(|change| change.href.clone())
                 .collect();
             let mut fetched = BTreeMap::new();
+            let received = downloaded
+                + page
+                    .changes
+                    .iter()
+                    .filter(|item| !item.deleted && item.content.is_some())
+                    .count();
+            let total = (!truncated).then_some(received + missing.len());
+            report(Event::Download(received, total)).await;
             for chunk in missing.chunks(MULTIGET) {
                 fetched.extend(self.multiget(url, chunk).await?);
+                report(Event::Download(received + fetched.len(), total)).await;
             }
             for mut change in page.changes.drain(..) {
                 if !change.deleted && change.content.is_none() {
                     change = fetched.remove(&change.href).ok_or(Error::InvalidResponse)?;
                 }
-                merged.insert(change.href.clone(), change);
+                let present = !change.deleted;
+                let old = merged.insert(change.href.clone(), change);
+                downloaded += usize::from(present);
+                downloaded -= usize::from(old.is_some_and(|entry| !entry.deleted));
             }
             if merged.len() > MAX_RESOURCES {
                 return Err(Error::Bounds);
             }
+            report(Event::Download(
+                downloaded,
+                (!truncated).then_some(downloaded),
+            ))
+            .await;
             if !truncated {
                 return Ok(Changes {
                     changes: merged.into_values().collect(),

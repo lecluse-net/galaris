@@ -119,9 +119,11 @@ async fn postgres_chat_deep_fork_copies_only_its_cutoff_and_continues_from_canon
     };
     let router = routes()
         .merge(history_router::routes())
+        .nest("/coexist", history_router::coexist_routes())
         .merge(message_router::routes());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}/api/chat/rooms", listener.local_addr().unwrap());
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let base = format!("{origin}/api/chat/rooms");
     let server = tokio::spawn(async move {
         axum::serve(listener, router.with_state(state))
             .await
@@ -140,6 +142,30 @@ async fn postgres_chat_deep_fork_copies_only_its_cutoff_and_continues_from_canon
         .unwrap();
     assert_eq!(source_status["submissions"][0]["can_fork"], true);
     assert_eq!(source_status["submissions"][1]["can_fork"], false);
+    // A turn requiring a checkpoint is available to the Python fork endpoint
+    // while standalone Rust supports only the earlier text-only branch.
+    for (prefix, expected) in [("", false), ("/coexist", true)] {
+        let history: Value = client
+            .get(format!(
+                "{origin}{prefix}/api/chat/rooms/{room_id}/messages"
+            ))
+            .bearer_auth(&reader)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let response = history["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["deep_submission_id"] == json!(later))
+            .unwrap();
+        assert_eq!(response["deep_can_fork"], expected);
+    }
     let original = format!("{base}/{room_id}/deep/{early}/fork");
     assert_eq!(
         client

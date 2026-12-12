@@ -6,7 +6,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::app::{
-    agent::{
+    harness::{
         contracts::{AIResult, InferenceError, InferenceRequest},
         inference::InferenceFacade,
     },
@@ -21,13 +21,17 @@ use crate::app::{
 use super::inference::authorize_work;
 use super::inference::{
     PLANNING_OUTPUT_RETRIES, PLANNING_REQUEST_LIMIT, WorkAuthority, WorkClaim, WorkDriver,
-    WorkStep, authorize_work_step, has_output_correction, lock_work_parent_in,
+    WorkStep, authorize_step_in, has_output_correction, lock_work_parent_in,
 };
 
 const SOURCE_KIND: &str = "work";
 pub(super) const RECEIPT_KEY: &str = "agent_inference_receipts";
 
+mod approval;
 mod claude;
+pub(crate) use approval::{
+    WaitingTool, parked_tool, ToolWait, suspend_for_tool, verify_publication, waiting_tool,
+};
 pub(crate) use claude::stream_claude;
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -85,6 +89,27 @@ pub(crate) async fn submit_planning_in(
     .await
 }
 
+pub(super) async fn submit_recovery_in(
+    store: &InferenceStore,
+    transaction: &mut Transaction<'_, Postgres>,
+    inference_id: Uuid,
+    request: &InferenceRequest,
+    claim: &WorkClaim,
+    expected_lease_token: Uuid,
+) -> Result<Uuid, InferenceError> {
+    reserve_step(
+        store,
+        transaction,
+        inference_id,
+        request,
+        claim,
+        expected_lease_token,
+        WorkStep::PlanningRecovery,
+        None,
+    )
+    .await
+}
+
 pub(crate) async fn submit_synthesis_in(
     store: &InferenceStore,
     transaction: &mut Transaction<'_, Postgres>,
@@ -109,9 +134,10 @@ pub(crate) async fn submit_synthesis_in(
 pub(crate) struct WorkCallScope {
     pub work_id: Uuid,
     pub work_attempt_id: Uuid,
+    pub native_tools: Option<crate::app::mcp::native::Context>,
     pub agent_id: i32,
     pub lease_token: Uuid,
-    pub output_validator: Option<crate::app::agent::inference::OutputValidator>,
+    pub output_validator: Option<crate::app::harness::inference::OutputValidator>,
 }
 
 /// Freeze a step while the caller owns the Work lease. The caller reuses the
@@ -175,20 +201,21 @@ async fn reserve_step(
     if inference_id.is_nil()
         || expected_lease_token.is_nil()
         || !claim.permits_step(request, step)
-        || (step == WorkStep::Planning && has_output_correction(request))
+        || (matches!(step, WorkStep::Planning | WorkStep::PlanningRecovery)
+            && has_output_correction(request))
         || match (&request.output, decision) {
-            (crate::app::agent::contracts::Output::Decision { .. }, Some(binding)) => {
+            (crate::app::harness::contracts::Output::Decision { .. }, Some(binding)) => {
                 step != WorkStep::Dispatch
                     || !binding.is_work_dispatch()
                     || binding.primary_llm_id() != claim.model_id
             }
-            (crate::app::agent::contracts::Output::Decision { .. }, None) | (_, Some(_)) => true,
+            (crate::app::harness::contracts::Output::Decision { .. }, None) | (_, Some(_)) => true,
             _ => false,
         }
     {
         return Err(InferenceError::Forbidden);
     }
-    let active = authorize_work_step(transaction, claim, step).await?;
+    let active = authorize_step_in(transaction, claim, step, Some(request)).await?;
     if active.lease_token != expected_lease_token
         || active
             .phase_inference_id
@@ -217,6 +244,27 @@ async fn reserve_step(
             serde_json::to_value(binding).map_err(|_| InferenceError::Storage)?;
     }
     match step {
+        WorkStep::Execute if claim.driver == WorkDriver::Internal && !active.text_only => {
+            // A re-admitted Work keeps the allowance of its logical run.
+            // A fresh run, including an explicit retry, uses current settings.
+            let previous:Option<Value>=sqlx::query_scalar(
+                "SELECT i.request->'native_tool_limit' FROM public.work_attempts p
+                 JOIN public.llm_inferences i ON p.data#>'{native_text,inference_id}'=to_jsonb(i.id)
+                 WHERE p.work_id=$1 AND p.data#>'{agent_run,request_run_id}'=to_jsonb($2::uuid)
+                   AND i.request->'run_id'=to_jsonb($2::uuid) AND i.request ? 'native_tool_limit'
+                   AND i.authority->>'source_kind'='work' AND i.authority->'source_id'=to_jsonb($1::uuid)
+                   AND i.authority#>'{origin_claim,claim,attempt_id}'=to_jsonb(p.id)
+                 ORDER BY p.attempt_number LIMIT 1",
+            ).bind(claim.work_id).bind(claim.run_id).fetch_optional(&mut **transaction).await.map_err(|_|InferenceError::Storage)?;
+            frozen["native_tool_limit"] = match previous {
+                Some(limit) => limit,
+                None => json!(
+                    crate::app::llm::embedded_limit::tool_call_limit(transaction)
+                        .await
+                        .map_err(|_| InferenceError::Storage)?
+                ),
+            };
+        }
         WorkStep::Execute => {}
         WorkStep::Dispatch | WorkStep::Synthesis => {
             frozen["api_request"] =
@@ -225,6 +273,7 @@ async fn reserve_step(
         WorkStep::Planning => {
             frozen["api_request"] = planning_retry_limits();
         }
+        WorkStep::PlanningRecovery => frozen["api_request"] = recovery_retry_limits(),
     }
     store
         .create_in(transaction, inference_id, &frozen, &authority, false)
@@ -244,7 +293,7 @@ pub(crate) async fn authorize_call(
     if authority.manual_driver {
         return Err(InferenceError::Forbidden);
     }
-    let active = active_proof(transaction, &proof, authority).await?;
+    let active = active_proof(transaction, &proof, authority, Some(request)).await?;
     enforce(
         transaction,
         request.run_id,
@@ -262,6 +311,15 @@ pub(crate) async fn authorize_call(
     Ok(WorkCallScope {
         work_id: proof.claim.work_id,
         work_attempt_id: proof.claim.attempt_id,
+        native_tools: (!active.text_only
+            && proof.claim.driver == WorkDriver::Internal
+            && proof.step.is_execute()
+            && matches!(request.output, crate::app::harness::contracts::Output::Text)
+            && request.purpose == "agent.exec")
+            .then(|| crate::app::mcp::native::Context::Work {
+                claim: proof.claim.clone(),
+                lease_token: proof.lease_token,
+            }),
         agent_id: proof.claim.agent_id,
         lease_token: proof.lease_token,
         output_validator: active
@@ -293,7 +351,7 @@ pub(crate) async fn check_in_flight_in(
     authority: &InferenceAuthority,
 ) -> Result<(), InferenceError> {
     let proof = bound_proof(inference_id, request, authority)?;
-    active_proof(transaction, &proof, authority).await?;
+    active_proof(transaction, &proof, authority, None).await?;
     Ok(())
 }
 
@@ -319,7 +377,7 @@ pub(crate) async fn record_outcome(
     }
     lock_work_parent_in(transaction, proof.claim.work_id).await?;
     lock_work(transaction, proof.claim.work_id).await?;
-    let active = active_proof(transaction, &proof, &authority).await?;
+    let active = active_proof(transaction, &proof, &authority, None).await?;
 
     // Keep only the receipt on Work. AIResult and its messages remain in the
     // inference journal and are available even if a stale Work lease rejects it.
@@ -344,7 +402,9 @@ pub(crate) async fn record_outcome(
     }
     let updated = sqlx::query(
         "UPDATE public.work_attempts SET data = jsonb_set(
-            data, ARRAY[$2::text], COALESCE(data->$2, '{}'::jsonb) || jsonb_build_object($3::text,$4::jsonb)
+            CASE WHEN data#>>'{call_recovery,state}'='requested' AND data#>'{call_recovery,run_id}'=to_jsonb($5::uuid)
+                 THEN jsonb_set(data,'{call_recovery,state}',to_jsonb('refused'::text)) ELSE data END,
+            ARRAY[$2::text], COALESCE(data->$2, '{}'::jsonb) || jsonb_build_object($3::text,$4::jsonb)
          ) || jsonb_build_object('runtime_activity', jsonb_build_object('run_id',$5::uuid,'at',clock_timestamp()))
          WHERE id=$1 AND lease_token=$6
            AND $7::timestamptz > clock_timestamp()
@@ -383,11 +443,13 @@ fn bound_proof(
         || proof.inference_id != inference_id
         || proof.lease_token.is_nil()
         || authority.manual_driver != (proof.claim.driver == WorkDriver::ClaudeEmbedded)
-        || (matches!(proof.step, WorkStep::Planning | WorkStep::Synthesis)
-            && (authority.requester_user_id.is_none()
-                || authority.authenticated_direct
-                || authority.messenger_origin
-                || authority.scheduled_worker.is_some()))
+        || (matches!(
+            proof.step,
+            WorkStep::Planning | WorkStep::PlanningRecovery | WorkStep::Synthesis
+        ) && (authority.requester_user_id.is_none()
+            || authority.authenticated_direct
+            || authority.messenger_origin
+            || authority.scheduled_worker.is_some()))
         || !proof.claim.permits_step(request, proof.step)
     {
         return Err(InferenceError::Forbidden);
@@ -397,6 +459,9 @@ fn bound_proof(
 
 fn planning_retry_limits() -> Value {
     json!({"request_limit": PLANNING_REQUEST_LIMIT, "output_retries": PLANNING_OUTPUT_RETRIES})
+}
+fn recovery_retry_limits() -> Value {
+    json!({"request_limit":2,"output_retries":1})
 }
 
 /// Identify the only source-owned Work operation eligible for structured
@@ -414,9 +479,10 @@ pub(crate) fn is_planning_operation(
         return false;
     };
     bound_proof(inference_id, &request, authority).is_ok_and(|proof| {
-        proof.step == WorkStep::Planning
+        ((proof.step == WorkStep::Planning && frozen["api_request"] == planning_retry_limits())
+            || (proof.step == WorkStep::PlanningRecovery
+                && frozen["api_request"] == recovery_retry_limits()))
             && frozen["agent_id"] == json!(proof.claim.agent_id)
-            && frozen["api_request"] == planning_retry_limits()
             && !has_output_correction(&request)
     })
 }
@@ -425,8 +491,9 @@ async fn active_proof(
     transaction: &mut Transaction<'_, Postgres>,
     proof: &WorkInferenceProof,
     authority: &InferenceAuthority,
+    new_call: Option<&InferenceRequest>,
 ) -> Result<WorkAuthority, InferenceError> {
-    let active = authorize_work_step(transaction, &proof.claim, proof.step).await?;
+    let active = authorize_step_in(transaction, &proof.claim, proof.step, new_call).await?;
     if active.lease_token != proof.lease_token
         || active.requester_user_id != authority.requester_user_id
         || active
@@ -468,7 +535,7 @@ mod tests;
 #[cfg(test)]
 mod planning_tests {
     use super::*;
-    use crate::app::agent::contracts::ModelParameters;
+    use crate::app::harness::contracts::ModelParameters;
 
     #[test]
     fn correction_eligibility_requires_the_exact_frozen_planning_operation() {
@@ -527,4 +594,56 @@ mod planning_tests {
             json!([{"role":"output_retry_feedback","content":"Unverified correction."}]);
         assert!(!is_planning_operation(inference_id, &frozen, &authority));
     }
+}
+
+/// Only the text executor can recover its physical generation. Never hand a
+/// cancellation ticket to planning, an external driver or a tool checkpoint.
+pub(crate) fn is_recoverable_operation(
+    inference: Uuid,
+    frozen: &Value,
+    authority: &InferenceAuthority,
+) -> bool {
+    let Ok(request) = InferenceRequest::deserialize(frozen) else {
+        return false;
+    };
+    matches!(request.output, crate::app::harness::contracts::Output::Text)
+        && bound_proof(inference, &request, authority).is_ok_and(|proof| {
+            proof.step.is_execute() && proof.claim.driver == WorkDriver::Internal
+        })
+}
+
+/// The caller is the inference lease owner. Consume one command under the
+/// same Work ownership check used for every streaming heartbeat.
+pub(crate) async fn check_generation(
+    pool: &PgPool,
+    inference: Uuid,
+    request: &InferenceRequest,
+    authority: &InferenceAuthority,
+    call: Uuid,
+) -> Result<bool, InferenceError> {
+    let proof = bound_proof(inference, request, authority)?;
+    let mut tx = pool.begin().await.map_err(|_| InferenceError::Storage)?;
+    active_proof(&mut tx, &proof, authority, None).await?;
+    if proof.claim.driver != WorkDriver::Internal
+        || !proof.step.is_execute()
+        || !matches!(request.output, crate::app::harness::contracts::Output::Text)
+    {
+        return Ok(false);
+    }
+    let accepted=sqlx::query(
+        "UPDATE public.work_attempts a SET data=jsonb_set(data,'{call_recovery,state}',to_jsonb('accepted'::text))
+         WHERE a.id=$1 AND a.lease_token=$2 AND a.worker_id=$3 AND a.finished_at IS NULL
+           AND a.data#>'{call_recovery,run_id}'=to_jsonb($4::uuid)
+           AND a.data#>>'{call_recovery,state}'='requested'
+           AND a.data->'native_recovery_call'=to_jsonb($5::uuid)
+           AND a.data#>'{agent_run,call_recovery}'='true'::jsonb
+           AND a.data#>'{agent_run,local_interrupt}'='true'::jsonb
+           AND (NOT (a.data ? 'native_tools') OR jsonb_typeof(a.data#>'{native_tools,recovery}')='string')
+  AND NOT (a.data ? 'agent_checkpoint' OR a.data ? 'native_wait')
+           AND EXISTS(SELECT FROM public.llm_calls c WHERE c.id=$5 AND c.status='running'
+                      AND c.work_attempt_id=a.id AND c.agent_run_id=$4 AND c.purpose='agent.exec')"
+    ).bind(proof.claim.attempt_id).bind(proof.lease_token).bind(super::native_text::WORKER)
+      .bind(request.run_id).bind(call).execute(&mut *tx).await.map_err(|_|InferenceError::Storage)?;
+    tx.commit().await.map_err(|_| InferenceError::Storage)?;
+    Ok(accepted.rows_affected() == 1)
 }

@@ -93,7 +93,7 @@ async fn exercise_decision_admission(pool: sqlx::PgPool) {
     let binding = resolve_decision_profile(&pool, Some(&encryption), &selector, owner, true)
         .await
         .unwrap();
-    assert_eq!(binding.profile_id, profile_id);
+    assert_eq!(binding.profile_id, Some(profile_id));
     assert_eq!(binding.primary_llm_id(), decision_id);
     assert_eq!(binding.text_fallback_llm_id(), Some(text_id));
     assert_eq!(binding.reasoning_effort.as_deref(), Some("low"));
@@ -119,6 +119,33 @@ async fn exercise_decision_admission(pool: sqlx::PgPool) {
         admit_decision_primary(&pool, Some(&encryption), &binding, other).await,
         Err(InferenceError::Forbidden)
     ));
+
+    // Lab binds one explicit Decision model to exactly one evaluation run,
+    // even if another run or a profile happens to select the same model.
+    let run = Uuid::new_v4();
+    let mut tx = pool.begin().await.unwrap();
+    let lab = resolve_lab_in(&mut tx, owner, decision_id, run).await.unwrap().unwrap();
+    let another = resolve_lab_in(&mut tx, owner, decision_id, Uuid::new_v4()).await.unwrap().unwrap();
+    assert!(resolve_lab_in(&mut tx, owner, text_id, run).await.unwrap().is_none());
+    assert!(resolve_lab_in(&mut tx, other, decision_id, run).await.unwrap().is_none());
+    tx.commit().await.unwrap();
+    assert_eq!(lab.lab_run(), Some(run));
+    assert!(!lab.is_direct_profile() && !lab.has_alternate());
+    let mut altered = lab.clone();
+    altered.text_fallback = binding.text_fallback.clone();
+    assert!(altered.lab_run().is_none());
+    let lab_model = admit_decision_primary(&pool, Some(&encryption), &lab, owner)
+        .await
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    for wrong_source in [&binding, &another, &altered] {
+        assert!(matches!(
+            lock_decision_admission(&mut tx, wrong_source, &lab_model.proof, owner, 1).await,
+            Err(AdmissionError::Inference(InferenceError::Forbidden))
+        ));
+    }
+    assert!(lock_decision_admission(&mut tx, &lab, &lab_model.proof, owner, 1).await.is_ok());
+    tx.rollback().await.unwrap();
 
     let mut transaction = pool.begin().await.unwrap();
     assert!(

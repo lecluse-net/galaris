@@ -1,0 +1,153 @@
+//! Synchronous global sweep. Scheduled and targeted Python jobs continue
+//! using the same advisory lock and managed projection identities.
+use axum::{Json, Router, extract::State, http::HeaderMap, routing::post};
+use serde::Serialize;
+use serde_json::Value;
+use sqlx::{PgConnection, Postgres, Transaction};
+use uuid::Uuid;
+
+use super::item_router::authorize_agent;
+use crate::core::{
+    http::{ApiError, AppState},
+    params::crypto::Encryption,
+    user::Actor,
+};
+
+mod memberships;
+#[cfg(test)]
+mod tests;
+mod topic_maintenance;
+
+pub(super) fn routes() -> Router<AppState> {
+    Router::new().route("/api/memory/link-reconciliation", post(launch))
+}
+
+#[derive(Default, Serialize)]
+struct Counts {
+    scope_item_id: Option<Uuid>,
+    sources_scanned: i64,
+    desired: i64,
+    created: i64,
+    updated: i64,
+    removed: i64,
+    unchanged: i64,
+    manual_conflicts: i64,
+    incomplete_sources: i64,
+    contact_memberships_created: i64,
+    contact_memberships_updated: i64,
+    contact_memberships_removed: i64,
+    topic_contact_memberships_created: i64,
+    topic_contact_memberships_updated: i64,
+    topic_contact_memberships_removed: i64,
+    suggestions_available: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct Suggestion {
+    source_item_id: Uuid,
+    target_item_id: Uuid,
+    relation_type: String,
+    confidence: f64,
+    metadata: Value,
+}
+
+async fn launch(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+) -> Result<Json<Counts>, ApiError> {
+    let mut tx = state.pool.begin().await?;
+    actor.lock_identity(&mut tx, &headers).await?;
+    authorize_agent(&mut tx, &actor, None, &["MEMORY_ADMIN"], false).await?;
+    let counts = reconcile(&mut tx, actor.user.id, state.encryption.as_deref()).await?;
+    tx.commit().await?;
+    Ok(Json(counts))
+}
+
+async fn reconcile(
+    tx: &mut Transaction<'_, Postgres>,
+    user: i32,
+    encryption: Option<&Encryption>,
+) -> Result<Counts, sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(6412907331::bigint)")
+        .execute(&mut **tx)
+        .await?;
+    // Freeze the source joins once for both membership tables and links.
+    sqlx::query(include_str!("link_reconciliation/sources.sql"))
+        .execute(&mut **tx)
+        .await?;
+    let (sources_scanned, incomplete_sources) = sqlx::query_as(
+        "SELECT count(*),count(*) FILTER(WHERE incomplete) FROM pg_temp.memory_reconcile_sources",
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    let suggestions = topic_maintenance::suggestions(tx, encryption).await?;
+    let mut counts = Counts {
+        sources_scanned,
+        incomplete_sources,
+        suggestions_available: suggestions.is_some(),
+        ..Default::default()
+    };
+    memberships::apply(tx, &mut counts).await?;
+    write_links(tx, user, &mut counts, Family::Canonical).await?;
+    write_links(tx, user, &mut counts, Family::TopicContact).await?;
+    if let Some(links) = suggestions {
+        // Unavailable vectors are different from an available empty plan.
+        write_links(tx, user, &mut counts, Family::Suggestions(&links)).await?;
+    }
+    sqlx::query("DROP TABLE pg_temp.memory_reconcile_sources")
+        .execute(&mut **tx)
+        .await?;
+    Ok(counts)
+}
+
+enum Family<'a> {
+    Canonical,
+    TopicContact,
+    Suggestions(&'a [Suggestion]),
+}
+
+async fn write_links(
+    db: &mut PgConnection,
+    user: i32,
+    counts: &mut Counts,
+    family: Family<'_>,
+) -> Result<(), sqlx::Error> {
+    let (desired,managed,suggestions):(&str,&[&str],Option<&[Suggestion]>)=match family {
+        Family::Canonical=>(include_str!("link_reconciliation/canonical.sql"),&[
+            "memory.topic_membership","memory.contact_membership","goal.cycle_membership","process.result_membership"
+        ],None),
+        Family::TopicContact=>(
+            r#"SELECT DISTINCT topic_item_id,contact_item_id,'topic_involves_contact',
+                    'memory.topic_contact_membership',1.0::float8,false,
+                    '{"managed_projection":true,"projection_kind":"topic_contact"}'::jsonb
+               FROM public.memory_topic_contact_scopes"#,
+            &["memory.topic_contact_membership"],None),
+        Family::Suggestions(values)=>(
+            "SELECT DISTINCT ON (source_item_id,target_item_id,relation_type)
+                 source_item_id,target_item_id,relation_type,'memory.topic_maintenance',
+                 confidence,true,metadata
+             FROM jsonb_array_elements($3::jsonb) WITH ORDINALITY AS s(item,position)
+             CROSS JOIN LATERAL jsonb_to_record(s.item) AS link(source_item_id uuid,target_item_id uuid,
+                  relation_type text,confidence float8,metadata jsonb)
+             ORDER BY source_item_id,target_item_id,relation_type,s.position DESC",
+            &["memory.topic_maintenance"],Some(values)),
+    };
+    let sql = include_str!("link_reconciliation/write.sql").replace("/* source */", desired);
+    let mut query = sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(&sql)
+        .bind(user)
+        .bind(managed);
+    if let Some(values) = suggestions {
+        query = query.bind(sqlx::types::Json(values));
+    }
+    let (total, created, updated, removed, unchanged) = query.fetch_one(db).await?;
+    counts.desired += total;
+    counts.created += created;
+    counts.updated += updated;
+    counts.removed += removed;
+    counts.unchanged += unchanged;
+    // Includes manual links, edges owned by another projection and any
+    // concurrent writer winning the unique natural key during insertion.
+    counts.manual_conflicts += total - created - updated - unchanged;
+    Ok(())
+}

@@ -1,4 +1,4 @@
-//! Read-only catalogues required before the human Agent editor can save.
+//! Shared catalogues required before the human Agent editor can save.
 
 use axum::{
     Extension, Json, Router,
@@ -14,6 +14,8 @@ use crate::core::{
     http::{ApiError, AppState, localized},
     user::Actor,
 };
+
+pub(in crate::app::agent) mod catalogue;
 
 const READ: &[&str] = &["AGENT_ACCESS", "AGENT_EDIT"];
 const EDIT: &[&str] = &["AGENT_EDIT"];
@@ -42,14 +44,34 @@ pub(crate) struct DriverInfo {
 }
 
 pub(crate) fn routes(drivers: DriverCatalogue) -> Router<AppState> {
-    Router::new()
+    shared_routes()
         .route("/api/agents/drivers", get(list_drivers))
-        .route("/api/agents/titles", get(list_titles))
-        .route("/api/agents/titles/{id}", get(read_title))
-        .route("/api/agents/groups", get(list_groups))
-        .route("/api/agents/groups/{id}", get(read_group))
-        .route("/api/agents/managers", get(list_managers))
         .layer(Extension(drivers))
+}
+
+pub(crate) fn shared_routes() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/agents/titles",
+            get(list_titles).post(catalogue::create_title),
+        )
+        .route(
+            "/api/agents/titles/{id}",
+            get(read_title)
+                .put(catalogue::update_title)
+                .delete(catalogue::delete_title),
+        )
+        .route(
+            "/api/agents/groups",
+            get(list_groups).post(catalogue::create_group),
+        )
+        .route(
+            "/api/agents/groups/{id}",
+            get(read_group)
+                .put(catalogue::update_group)
+                .delete(catalogue::delete_group),
+        )
+        .route("/api/agents/managers", get(list_managers))
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -171,7 +193,7 @@ async fn read_title(
                     StatusCode::NOT_FOUND,
                     localized(
                         &headers,
-                        ["Title not found", "Titre introuvable", "未找到称谓"],
+                        ["Title not found", "Fonction introuvable", "未找到称谓"],
                     ),
                 )
             })?;
@@ -218,7 +240,7 @@ async fn read_group(
             StatusCode::NOT_FOUND,
             localized(
                 &headers,
-                ["Team not found", "Équipe introuvable", "未找到团队"],
+                ["Group not found", "Groupe introuvable", "未找到团队"],
             ),
         )
     })?;

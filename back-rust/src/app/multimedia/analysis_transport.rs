@@ -76,6 +76,11 @@ impl Driver {
             return Err(ExchangeError::InvalidRequest);
         }
         let media = match input.operation {
+            Operation::ImageRead
+                if matches!(media_type, "image/png" | "image/jpeg" | "image/webp") =>
+            {
+                json!({"type":"image_url","image_url":{"url":format!("data:{media_type};base64,{}",STANDARD.encode(content))}})
+            }
             Operation::AudioRead => {
                 let format = match (self, media_type) {
                     (_, "audio/mpeg") => "mp3",
@@ -137,6 +142,7 @@ mod tests {
             assert_eq!(parts[0],json!({"type":"text","text":"Describe this fixture"}));
             match parts[1]["type"].as_str() {
                 Some("input_audio")=>assert_eq!(parts[1]["input_audio"],json!({"data":"AQID","format":"wav"})),
+                Some("image_url")=>assert_eq!(parts[1]["image_url"]["url"],"data:image/png;base64,AQID"),
                 Some("video_url")=>assert_eq!(parts[1]["video_url"]["url"],"data:video/mp4;base64,AQID"),
                 _=>panic!("unrecognized content part"),
             }
@@ -177,6 +183,12 @@ mod tests {
                 .cost,
             Some(0.001)
         );
+        let image = router
+            .analyze(&video, &input("image_read"), "image/png", &[1, 2, 3])
+            .await
+            .unwrap();
+        assert_eq!(image.text, "Synthetic finding");
+        assert_eq!(image.cost, Some(0.001));
         provider.abort();
     }
 }

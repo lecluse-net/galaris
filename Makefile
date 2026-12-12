@@ -121,6 +121,13 @@ start: ## Start existing containers; run a full update if missing or failed
 	@echo "Open $(APP_HOST) in your browser."
 .PHONY: start
 
+start-rust-only: ## Rebuild and start Rust without the Python API on an existing installation
+	@test -f .env || { echo "Configure and start an installation with make start first."; exit 2; }
+	@test -z "$(strip $(RELEASE_DIR))" || { echo "A qualified release requires make update RELEASE_DIR=..."; exit 2; }
+	@bash bin/start-rust-only.sh $(COMPOSE_FILES)
+	@echo "Open $(APP_HOST) in your browser. To restore coexistence, make start will run make update and rebuild both backends."
+.PHONY: start-rust-only
+
 
 
 stop: ## Stop containers without removing them
@@ -458,6 +465,14 @@ tests-rust-work: ## Test the Rust Work domain against disposable PostgreSQL
 	@bash -c 'source "$$0"' bin/test-back-rust.sh --work
 .PHONY: tests-rust-work
 
+tests-rust-project: ## Test project tasks and access rules against disposable PostgreSQL
+	@bash -c 'source "$$0"' bin/test-back-rust.sh --project
+.PHONY: tests-rust-project
+
+tests-rust-memory: ## Qualify Rust Memory library reads and retrieval on disposable PostgreSQL
+	@bash -c 'source "$$0"' bin/test-back-rust.sh --memory
+.PHONY: tests-rust-memory
+
 tests-rust-calendar: ## Test the Rust Calendar, its connections and its synchronization against disposable PostgreSQL
 	@bash -c 'source "$$0"' bin/test-back-rust.sh --calendar
 .PHONY: tests-rust-calendar
@@ -465,6 +480,7 @@ tests-rust-calendar: ## Test the Rust Calendar, its connections and its synchron
 tests-rust-console: ## Qualify the Rust Console transport against an isolated OpenSSH server
 	docker build --target console-tests \
 		--build-context skills_source=./back/app/skill/system_skills \
+		--build-context service_catalog_source=./back/app/services/service_catalog \
 		--build-context galaris_exec_source=./galaris-exec -f back-rust/Dockerfile back-rust
 .PHONY: tests-rust-console
 tests-rust-console-admin: ## Qualify Rust Console administration with isolated PostgreSQL and the SSH executor

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use axum::{
-    Extension, Router,
+    Extension, Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::Response,
@@ -11,7 +11,6 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::core::{
-    authorize,
     http::{
         ApiError, AppState,
         file_response::{self, Disposition, Representation},
@@ -21,7 +20,12 @@ use crate::core::{
     user::Actor,
 };
 
-use super::managed::{self, ManagedError};
+use super::{ManagedDownload, access, managed};
+use crate::core::storage::{DiskError, DiskIdentity, display_name, file_key};
+use serde_json::{Value, json};
+use sqlx::{Postgres, Transaction};
+pub(super) mod thumbnail;
+const READ: &[&str] = &["FILE_ACCESS", "FILE_EDIT"];
 
 pub(super) fn routes() -> Router<AppState> {
     routes_with_root(configured_file_root())
@@ -33,6 +37,15 @@ struct StorageRoot(Option<PathBuf>);
 fn routes_with_root(root: Option<PathBuf>) -> Router<AppState> {
     Router::new()
         .route("/api/file-share/files/{file_id}/content", get(download))
+        .route(
+            "/api/file-share/files/{file_id}",
+            axum::routing::patch(rename),
+        )
+        .route(
+            "/api/file-share/files/{file_id}/thumbnail",
+            get(thumbnail::direct),
+        )
+        .route("/api/file-share/browser/thumbnail", get(thumbnail::browser))
         .layer(Extension(StorageRoot(root)))
 }
 
@@ -49,73 +62,51 @@ async fn download(
     Query(query): Query<AgentQuery>,
     Extension(StorageRoot(root)): Extension<StorageRoot>,
 ) -> Result<Response, ApiError> {
-    let mut db = state.pool.begin().await?;
-    if !authorize::lock_any(
-        &mut db,
-        actor.user.id,
-        actor.role_id,
-        &["FILE_ACCESS", "FILE_EDIT"],
-    )
-    .await?
-    {
+    let id = Uuid::parse_str(&file_id).map_err(|_| invalid())?;
+    serve(&state, &actor, &headers, query.agent_id, id, root, false).await
+}
+
+async fn serve(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    agent: i32,
+    id: Uuid,
+    root: Option<PathBuf>,
+    preview: bool,
+) -> Result<Response, ApiError> {
+    let file = resolve(state, actor, headers, agent, id, root).await?;
+    if preview && file.size > 512 * 1024 * 1024 {
         return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            localized(
-                &headers,
-                [
-                    "File privilege required",
-                    "Privilège Fichiers requis",
-                    "需要文件访问权限",
-                ],
-            ),
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Resource exceeds the size limit",
         ));
     }
-    let file_id = Uuid::parse_str(&file_id)
-        .map_err(|_| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid file UUID"))?;
-    let global =
-        authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    if sqlx::query_scalar::<_, i32>(
-        "SELECT id FROM public.agents
-         WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3) FOR SHARE",
-    )
-    .bind(query.agent_id)
-    .bind(actor.user.id)
-    .bind(global)
-    .fetch_optional(&mut *db)
-    .await?
-    .is_none()
-    {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            localized(
-                &headers,
-                ["Agent not found", "Agent introuvable", "找不到智能体"],
-            ),
-        ));
-    }
-    let root = root.ok_or_else(|| unavailable(&headers))?;
-    let file = managed::open_owned(&mut db, &root, query.agent_id, file_id)
-        .await
-        .map_err(|error| match error {
-            ManagedError::Database(cause) => cause.into(),
-            ManagedError::Storage(cause) => {
-                tracing::warn!(error_kind = ?std::mem::discriminant(&cause), "Managed file could not be opened");
-                unavailable(&headers)
-            }
-            ManagedError::Invalid | ManagedError::Unavailable => unavailable(&headers),
-        })?;
-    db.commit().await?;
+    present(file, headers, preview).await
+}
+
+pub(super) async fn present(
+    file: ManagedDownload,
+    headers: &HeaderMap,
+    preview: bool,
+) -> Result<Response, ApiError> {
+    let (media, disposition) =
+        super::console_browser::content::presentation(&file.media_type, preview);
     file_response::serve(
         file.file,
         Representation {
             name: &file.name,
-            media_type: &file.media_type,
+            media_type: media,
             size: file.size,
             sha256: &file.sha256,
-            disposition: Disposition::Attachment,
-            content_security_policy: None,
+            disposition: if disposition == "inline" {
+                Disposition::Inline
+            } else {
+                Disposition::Attachment
+            },
+            content_security_policy: preview.then_some("sandbox; default-src 'none'"),
         },
-        &headers,
+        headers,
     )
     .await
 }
@@ -135,4 +126,401 @@ fn unavailable(headers: &HeaderMap) -> ApiError {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
+
+fn invalid() -> ApiError {
+    ApiError::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "Invalid managed file request",
+    )
+}
+
+#[derive(sqlx::FromRow)]
+struct Record {
+    id: Uuid,
+    name: String,
+    media_type: String,
+    size_bytes: i64,
+    storage_key: String,
+    sha256: String,
+    readable: bool,
+    can_rename: bool,
+    can_delete: bool,
+}
+impl Record {
+    fn descriptor(&self) -> Result<Value, ApiError> {
+        Ok(super::uploads::descriptor(
+            self.id,
+            &self.name,
+            &self.media_type,
+            self.size_bytes.try_into().map_err(|_| invalid())?,
+            &self.sha256,
+            self.can_rename,
+            self.can_delete,
+        ))
+    }
+}
+
+async fn records(
+    db: &mut sqlx::PgConnection,
+    agent: i32,
+    ids: Option<&[Uuid]>,
+    cursor: Option<Uuid>,
+    query: Option<&str>,
+) -> Result<Vec<Record>, ApiError> {
+    use crate::app::{document, messenger, process};
+    let sql = include_str!("downloads/accessible.sql")
+        .replace("/* refs */", &document::agent_graph_references_sql())
+        .replace("/* document */", document::agent_media_source_sql())
+        .replace("/* chat */", messenger::agent_chat_attachment_sql())
+        .replace("/* process */", &process::agent_attachment_sql());
+    Ok(sqlx::query_as::<_, Record>(&sql)
+        .bind(agent)
+        .bind(ids)
+        .bind(cursor)
+        .bind(query)
+        .fetch_all(db)
+        .await?)
+}
+
+/// Resolve the same live domain grants as a download, without opening bytes.
+/// A metadata snapshot is never a substitute for authorization at download.
+pub(crate) async fn managed_metadata(
+    db: &mut sqlx::PgConnection,
+    agent: i32,
+    ids: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, (String, String, u64)>, ApiError> {
+    let mut metadata = std::collections::HashMap::new();
+    // The shared browser query is capped at one page plus a continuation row.
+    for batch in ids.chunks(500) {
+        for row in records(db, agent, Some(batch), None, None).await? {
+            if row.readable && row.storage_key == file_key(row.id) {
+                let size = row.size_bytes.try_into().map_err(|_| invalid())?;
+                metadata.insert(row.id, (row.name, row.media_type, size));
+            }
+        }
+    }
+    Ok(metadata)
+}
+
+async fn record(
+    db: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    id: Uuid,
+) -> Result<Record, ApiError> {
+    records(db, agent, Some(&[id]), None, None)
+        .await?
+        .pop()
+        .filter(|v| v.readable)
+        .ok_or_else(|| unavailable(&HeaderMap::new()))
+}
+
+fn storage_error(err: DiskError) -> ApiError {
+    match err {
+        DiskError::Database(e) => e.into(),
+        _ => unavailable(&HeaderMap::new()),
+    }
+}
+
+pub(crate) async fn open(
+    db: &mut Transaction<'_, Postgres>,
+    root: &std::path::Path,
+    agent: i32,
+    id: Uuid,
+) -> Result<ManagedDownload, ApiError> {
+    // Independent files retain the shared ownership lock through open.
+    match managed::open_owned(db, root, agent, id).await {
+        Ok(file) => return Ok(file),
+        Err(managed::ManagedError::Unavailable) => {}
+        Err(managed::ManagedError::Database(cause)) => return Err(cause.into()),
+        Err(managed::ManagedError::Storage(cause)) => return Err(storage_error(cause)),
+        Err(managed::ManagedError::Invalid) => return Err(unavailable(&HeaderMap::new())),
+    }
+    let row = record(db, agent, id).await?;
+    if row.storage_key != file_key(id) {
+        return Err(unavailable(&HeaderMap::new()));
+    }
+    let size = row.size_bytes.try_into().map_err(|_| invalid())?;
+    let file = DiskIdentity::select(db, root)
+        .await
+        .map_err(storage_error)?
+        .open_for_stream(id, size)
+        .await
+        .map_err(storage_error)?;
+    Ok(ManagedDownload {
+        file: tokio::fs::File::from_std(file),
+        name: row.name,
+        media_type: row.media_type,
+        sha256: row.sha256,
+        size,
+    })
+}
+
+/// Read a persisted reference after the caller has authorized the exact agent.
+/// A Process attachment also needs its own live parent grant, even when the
+/// same bytes have a second alias that would be accessible independently.
+pub(super) async fn agent_file(
+    mut db: Transaction<'static, Postgres>,
+    agent: i32,
+    uri: &str,
+    preview: Option<bool>,
+    headers: &HeaderMap,
+) -> Result<Response, ApiError> {
+    use axum::response::IntoResponse;
+    let process = uri.starts_with("galaris://processes/runs/");
+    let file = if process {
+        sqlx::query_scalar::<_, Uuid>(&format!(
+            "SELECT p.file_id FROM public.files f
+             CROSS JOIN LATERAL (SELECT $2::text AS uri, f.sha256 AS digest) source
+             CROSS JOIN LATERAL ({}) p
+             WHERE f.id=p.file_id AND f.id=$3",
+            crate::app::process::agent_attachment_sql()
+        ))
+        .bind(agent)
+        .bind(uri)
+        .bind(uri.rsplit('/').next().and_then(|id| id.parse::<Uuid>().ok()).ok_or_else(invalid)?)
+        .fetch_optional(&mut *db)
+        .await?
+        .ok_or_else(|| unavailable(headers))?
+    } else {
+        managed::file_id(uri).ok_or_else(invalid)?
+    };
+    if let Some(preview) = preview {
+        let root = configured_file_root().ok_or_else(|| unavailable(headers))?;
+        let source = open(&mut db, &root, agent, file).await?;
+        if source.size > 512 * 1024 * 1024 {
+            return Err(ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "Resource exceeds the size limit"));
+        }
+        db.commit().await?;
+        return present(source, headers, preview).await;
+    }
+    let mut item = record(&mut db, agent, file).await?.descriptor()?;
+    if process {
+        item["uri"] = json!(uri);
+        item["capabilities"] = json!(["info", "read", "copy"]);
+        item["metadata"] = json!({});
+    }
+    db.commit().await?;
+    Ok(Json(item).into_response())
+}
+
+async fn resolve(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    agent: i32,
+    id: Uuid,
+    root: Option<PathBuf>,
+) -> Result<ManagedDownload, ApiError> {
+    let mut db = access::for_agent(state, actor, headers, agent, READ).await?;
+    let file = open(
+        &mut db,
+        &root.ok_or_else(|| unavailable(headers))?,
+        agent,
+        id,
+    )
+    .await?;
+    db.commit().await?;
+    Ok(file)
+}
+
+#[derive(Deserialize)]
+struct Rename {
+    name: String,
+}
+
+async fn rename(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(q): Query<AgentQuery>,
+    Json(input): Json<Rename>,
+) -> Result<Json<Value>, ApiError> {
+    let mut db = access::for_agent(&state, &actor, &headers, q.agent_id, &["FILE_EDIT"]).await?;
+    let name = display_name(&input.name).ok_or_else(invalid)?;
+    sqlx::query("SELECT id FROM public.files WHERE id=$1 FOR UPDATE")
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
+    let mut row = record(&mut db, q.agent_id, id).await?;
+    if !row.can_rename {
+        return Err(unavailable(&headers));
+    }
+    sqlx::query(
+        "UPDATE public.files SET name=$2,updated_at=clock_timestamp(),updated_by=$3 WHERE id=$1",
+    )
+    .bind(id)
+    .bind(&name)
+    .bind(actor.user.id)
+    .execute(&mut *db)
+    .await?;
+    row.name = name;
+    let result = row.descriptor()?;
+    db.commit().await?;
+    Ok(Json(result))
+}
+
+pub(super) async fn info(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    agent: i32,
+    uri: &str,
+    rights: super::console_browser::MetadataAccess,
+) -> Result<Json<Value>, ApiError> {
+    let mut db = access::for_agent(state, actor, headers, agent, rights.grants()).await?;
+    let row = record(&mut db, agent, managed::file_id(uri).ok_or_else(invalid)?).await?;
+    db.commit().await?;
+    Ok(Json(row.descriptor()?))
+}
+
+pub(super) async fn content(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    agent: i32,
+    uri: &str,
+    preview: bool,
+) -> Result<Response, ApiError> {
+    serve(
+        state,
+        actor,
+        headers,
+        agent,
+        managed::file_id(uri).ok_or_else(invalid)?,
+        configured_file_root(),
+        preview,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn listing(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    agent: i32,
+    uri: &str,
+    limit: usize,
+    cursor: Option<&str>,
+    query: Option<&str>,
+) -> Result<Json<Value>, ApiError> {
+    let mut db = access::for_agent(state, actor, headers, agent, READ).await?;
+    let query = query.map(str::trim);
+    if uri != "file://"
+        || !(1..=500).contains(&limit)
+        || query.is_some_and(|s| s.is_empty() || s.chars().count() > 500)
+    {
+        return Err(invalid());
+    }
+    let cursor = cursor
+        .filter(|s| !s.is_empty())
+        .map(Uuid::parse_str)
+        .transpose()
+        .map_err(|_| invalid())?;
+    let rows = records(&mut db, agent, None, cursor, query).await?;
+    db.commit().await?;
+    let mut next = if rows.len() > 500 {
+        Some(rows[499].id)
+    } else {
+        None
+    };
+    let mut entries = Vec::new();
+    let mut last = None;
+    for r in rows.iter().take(500).filter(|r| r.readable) {
+        if entries.len() == limit {
+            next = last;
+            break;
+        }
+        entries.push(r.descriptor()?);
+        last = Some(r.id);
+    }
+    Ok(Json(if let Some(q) = query {
+        let hits = entries
+            .into_iter()
+            .map(|r| json!({"resource":r,"excerpt":""}))
+            .collect::<Vec<_>>();
+        json!({"uri":uri,"query":q,"mode":"name","hits":hits,"next_cursor":next,"truncated":next.is_some(),"indexing_status":"excluded"})
+    } else {
+        json!({"uri":uri,"entries":entries,"ancestors":[],"next_cursor":next,"truncated":next.is_some(),"indexing_status":"excluded"})
+    }))
+}
+
+pub(super) async fn remove(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    agent: i32,
+    uri: &str,
+    recursive: bool,
+) -> Result<Json<Value>, ApiError> {
+    let document = uri.strip_prefix("document://");
+    let grants: &[&str] = if document.is_some() {
+        &["DOCUMENT_EDIT", "DOCUMENT_ADMIN"]
+    } else {
+        &["FILE_EDIT"]
+    };
+    let db = access::for_agent(state, actor, headers, agent, grants).await?;
+    if recursive {
+        return Err(invalid());
+    }
+    if let Some(path) = document {
+        let (document, file) = path
+            .split_once("/attachments/")
+            .ok_or_else(|| unavailable(headers))?;
+        let id = Uuid::parse_str(document).map_err(|_| invalid())?;
+        let file = Uuid::parse_str(file).map_err(|_| invalid())?;
+        crate::app::document::detach_for_agent(state, actor, db, agent, id, file).await?;
+    } else {
+        let id = managed::file_id(uri).ok_or_else(invalid)?;
+        let root = configured_file_root().ok_or_else(|| unavailable(headers))?;
+        retire(state, db, &root, agent, id, actor.user.id, headers).await?;
+    }
+    Ok(Json(
+        json!({"uri":uri,"operation":"delete","state":"deleted","indexing_status":"excluded"}),
+    ))
+}
+
+async fn retire(
+    state: &AppState,
+    mut db: Transaction<'_, Postgres>,
+    root: &std::path::Path,
+    agent: i32,
+    id: Uuid,
+    user: i32,
+    headers: &HeaderMap,
+) -> Result<(), ApiError> {
+    use crate::core::storage::{PurgeError, purge_retired_file, retire_file_reference};
+    let alias = format!("agent-file://{agent}/{id}");
+    let deleted = sqlx::query("DELETE FROM public.file_owners WHERE file_id=$1 AND agent_id=$2")
+        .bind(id)
+        .bind(agent)
+        .execute(&mut *db)
+        .await?;
+    if deleted.rows_affected() != 1 {
+        return Err(unavailable(headers));
+    }
+    let retired = retire_file_reference(&mut db, root, &alias, Some(user))
+        .await
+        .map_err(|e| match e {
+            PurgeError::Database(cause) => ApiError::from(cause),
+            _ => unavailable(headers),
+        })?;
+    // Other live aliases protect both the bytes and their owning domains.
+    // Roll back the provisional ownership change and alias removal together.
+    if retired != [id] {
+        return Err(unavailable(headers));
+    }
+    crate::app::memory::retire_managed_file(&mut db, id, user)
+        .await
+        .map_err(|e| match e {
+            crate::app::memory::ContactForgetError::Database(cause) => ApiError::from(cause),
+            _ => ApiError::new(StatusCode::CONFLICT, "Linked memory could not be retired"),
+        })?;
+    db.commit().await?;
+    if purge_retired_file(&state.pool, root, id).await.is_err() {
+        tracing::warn!(file_id=%id,"Managed file removal committed, physical cleanup pending");
+    }
+    Ok(())
+}

@@ -1,9 +1,9 @@
 //! Static Document App validation. Storing a declaration does not grant access
 //! to its Dataset. The runtime binds separate reader consent to a revision.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::{Visitor, MapAccess}};
 use uuid::Uuid;
 
 use crate::core::editorial::fragment::{Element, Fragment};
@@ -38,24 +38,64 @@ struct Application {
     css: String,
     #[serde(default)]
     javascript: String,
-    #[serde(default)]
-    datasets: BTreeMap<String, Binding>,
+    #[serde(default, deserialize_with="bindings_in_order")]
+    datasets: Vec<(String, Binding)>,
+}
+
+// The permission dialog follows the author's declaration order.
+fn bindings_in_order<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, Binding)>, D::Error> {
+    struct Bindings;
+    impl<'de> Visitor<'de> for Bindings {
+        type Value = Vec<(String, Binding)>;
+
+        fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            out.write_str("a map of Dataset bindings")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, mut values: M) -> Result<Self::Value, M::Error> {
+            let mut entries: Self::Value = Vec::new();
+            while let Some((alias, binding)) = values.next_entry::<String, Binding>()? {
+                if let Some((_,previous)) = entries.iter_mut().find(|(key,_)| *key == alias) {
+                    *previous = binding;
+                } else if entries.len() == 10 {
+                    return Err(serde::de::Error::custom("Too many Dataset bindings."));
+                } else {
+                    entries.push((alias,binding));
+                }
+            }
+            Ok(entries)
+        }
+    }
+    d.deserialize_map(Bindings)
 }
 
 #[derive(Default)]
 struct Apps {
     ids: BTreeSet<String>,
+    declarations: Vec<Declaration>,
     count: usize,
     duplicate_id: bool,
     raw: bool,
-    bindings: BTreeMap<String, Binding>,
+    bindings: Vec<(String, Binding)>,
+}
+
+pub(in crate::app::document) struct Declaration {
+    pub(in crate::app::document) key: String,
+    pub(in crate::app::document) title: String,
+    pub(in crate::app::document) alias: String,
+    pub(in crate::app::document) uri: String,
+    pub(in crate::app::document) access: &'static str,
 }
 
 pub(super) fn validate(
-    fragment: &Fragment,
-    html: &str,
-    protected: bool,
+    fragment: &Fragment, html: &str, protected: bool,
 ) -> Result<(), &'static str> {
+    declarations(fragment, html, protected).map(drop)
+}
+
+pub(in crate::app::document) fn declarations(
+    fragment: &Fragment, html: &str, protected: bool,
+) -> Result<Vec<Declaration>, &'static str> {
     let mut apps = Apps::default();
     for element in fragment.elements() {
         apps.scan(element, 0, None)?;
@@ -65,7 +105,8 @@ pub(super) fn validate(
             return Err("The Document application exceeds its HTML limit.");
         }
         validate_bindings(&apps.bindings)?;
-        apps.id(RAW_ID.to_owned());
+        let bindings = std::mem::take(&mut apps.bindings);
+        apps.add(RAW_ID.to_owned(), "Document".to_owned(), bindings);
     }
     if apps.count > MAX_APPS {
         return Err("A document supports at most 10 application blocks.");
@@ -76,11 +117,15 @@ pub(super) fn validate(
     if protected && apps.count != 0 {
         return Err("Managed editorial documents cannot contain applications.");
     }
-    Ok(())
+    Ok(apps.declarations)
 }
 
 impl Apps {
-    fn id(&mut self, id: String) {
+    fn add(&mut self, id: String, title: String, bindings: Vec<(String, Binding)>) {
+        self.declarations.extend(bindings.into_iter().map(|(alias,binding)| Declaration {
+            key: id.clone(), title: title.clone(), alias, uri: binding.uri,
+            access: if binding.access == Access::Write { "write" } else { "read" },
+        }));
         self.duplicate_id |= !self.ids.insert(id);
         self.count += 1;
     }
@@ -106,10 +151,8 @@ impl Apps {
             let source = element
                 .text_only()
                 .ok_or("Application JSON must be escaped text inside its code block.")?;
-            let json: serde_json::Value =
-                serde_json::from_str(&source).map_err(|_| "Invalid document application JSON.")?;
             let app: Application =
-                serde_json::from_value(json).map_err(|_| "Invalid document application JSON.")?;
+                serde_json::from_str(&source).map_err(|_| "Invalid document application JSON.")?;
             if !identifier(&app.id)
                 || app.title.is_empty()
                 || app.title.chars().count() > 120
@@ -120,7 +163,7 @@ impl Apps {
                 return Err("Invalid document application fields.");
             }
             validate_bindings(&app.datasets)?;
-            self.id(app.id);
+            self.add(app.id, app.title, app.datasets);
         }
         self.raw |= matches!(
             tag,
@@ -147,14 +190,15 @@ impl Apps {
                 access,
             };
             validate_binding(&binding)?;
-            if self
-                .bindings
-                .get(alias)
-                .is_some_and(|other| other != &binding)
-            {
-                return Err("Conflicting Dataset declarations.");
+            if let Some((_,other)) = self.bindings.iter().find(|(key,_)| key == alias) {
+                if other != &binding {
+                    return Err("Conflicting Dataset declarations.");
+                }
+            } else if self.bindings.len() == 10 {
+                return Err("A document application supports at most 10 Dataset bindings.");
+            } else {
+                self.bindings.push((alias.to_owned(), binding));
             }
-            self.bindings.insert(alias.to_owned(), binding);
             self.raw = true;
         }
         for child in element.elements() {
@@ -164,7 +208,7 @@ impl Apps {
     }
 }
 
-fn validate_bindings(bindings: &BTreeMap<String, Binding>) -> Result<(), &'static str> {
+fn validate_bindings(bindings: &[(String, Binding)]) -> Result<(), &'static str> {
     if bindings.len() > 10 {
         return Err("A document application supports at most 10 Dataset bindings.");
     }

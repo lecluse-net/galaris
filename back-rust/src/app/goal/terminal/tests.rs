@@ -79,7 +79,7 @@ async fn postgres_goal_terminal_reconciles_exact_work_once_and_never_fakes_a_dec
     );
     let (owner, editor) = user(&pool, &["GOAL_EDIT"]).await;
     let (requester, _) = user(&pool, &[]).await;
-    let fixture = Uuid::new_v4().simple();
+
     let upstream_socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let upstream_uri = format!("http://{}/v1", upstream_socket.local_addr()?);
     let calls = Arc::new(AtomicUsize::new(0));
@@ -88,47 +88,7 @@ async fn postgres_goal_terminal_reconciles_exact_work_once_and_never_fakes_a_dec
         .with_state(calls.clone());
     let upstream_task =
         tokio::spawn(async move { axum::serve(upstream_socket, fixture_router).await.unwrap() });
-    let provider: i32 = sqlx::query_scalar(
-        "INSERT INTO llm_providers(name,base_url,max_concurrent_calls,user_id) VALUES($1,$2,2,$3) RETURNING id",
-    ).bind(format!("Synthetic terminal Work {fixture}")).bind(upstream_uri).bind(requester).fetch_one(&pool).await?;
-    let unavailable: i32 = sqlx::query_scalar(
-        "INSERT INTO llm_providers(name,base_url,is_active,user_id)
-         VALUES($1,'http://127.0.0.1:9/v1',false,$2) RETURNING id",
-    )
-    .bind(format!("Synthetic unavailable judge {fixture}"))
-    .bind(requester)
-    .fetch_one(&pool)
-    .await?;
-    let work_model: i32 = sqlx::query_scalar(
-        "INSERT INTO llms(llm_provider_id,code,llm_name,label)
-         VALUES($1,$2,'synthetic-work','Synthetic terminal Work') RETURNING id",
-    )
-    .bind(provider)
-    .bind(format!("terminal-work-{fixture}"))
-    .fetch_one(&pool)
-    .await?;
-    let judge: i32 = sqlx::query_scalar(
-        "INSERT INTO llms(llm_provider_id,code,llm_name,label,primary_capability,service_capabilities)
-         VALUES($1,$2,'synthetic-judge','Synthetic judge','decision','[\"decision\"]') RETURNING id",
-    ).bind(unavailable).bind(format!("terminal-judge-{fixture}")).fetch_one(&pool).await?;
-    let profile: i32 = sqlx::query_scalar(
-        "INSERT INTO llm_profiles(code,label,created_at,updated_at,text_low_llm_id,text_standard_llm_id)
-         VALUES($1,'Synthetic Goal terminal',now(),now(),$2,$2) RETURNING id",
-    ).bind(format!("terminal-profile-{fixture}")).bind(work_model).fetch_one(&pool).await?;
-    let title: i32 =
-        sqlx::query_scalar("INSERT INTO titles(label,gender) VALUES('Synthetic','N') RETURNING id")
-            .fetch_one(&pool)
-            .await?;
-    let agent: i32 = sqlx::query_scalar(
-        "INSERT INTO agents(code,user_id,title_id,first_name,last_name,agent_driver,profile_id)
-         VALUES($1,$2,$3,'Synthetic','Terminal runner','internal',$4) RETURNING id",
-    )
-    .bind(format!("goal-end-{fixture}"))
-    .bind(owner)
-    .bind(title)
-    .bind(profile)
-    .fetch_one(&pool)
-    .await?;
+    let (agent, profile, judge) = agent_fixture(&pool, owner, requester, upstream_uri).await?;
     sqlx::query("INSERT INTO services (code,label,description,connection_schema,can_disable)
                 VALUES ('chat','Chat','Synthetic native Chat','{}',false) ON CONFLICT (code) DO NOTHING")
         .execute(&pool).await?;
@@ -372,4 +332,58 @@ async fn postgres_goal_terminal_reconciles_exact_work_once_and_never_fakes_a_dec
     server.abort();
     upstream_task.abort();
     Ok(())
+}
+
+mod review;
+mod referrer;
+async fn agent_fixture(
+    pool: &PgPool,
+    owner: i32,
+    requester: i32,
+    upstream_uri: String,
+) -> Result<(i32, i32, i32), sqlx::Error> {
+    let fixture = Uuid::new_v4().simple();
+    let provider: i32 = sqlx::query_scalar(
+        "INSERT INTO llm_providers(name,base_url,max_concurrent_calls,user_id) VALUES($1,$2,2,$3) RETURNING id",
+    ).bind(format!("Synthetic terminal Work {fixture}")).bind(upstream_uri).bind(requester).fetch_one(pool).await?;
+    let unavailable: i32 = sqlx::query_scalar(
+        "INSERT INTO llm_providers(name,base_url,is_active,user_id)
+         VALUES($1,'http://127.0.0.1:9/v1',false,$2) RETURNING id",
+    )
+    .bind(format!("Synthetic unavailable judge {fixture}"))
+    .bind(requester)
+    .fetch_one(pool)
+    .await?;
+    let work_model: i32 = sqlx::query_scalar(
+        "INSERT INTO llms(llm_provider_id,code,llm_name,label)
+         VALUES($1,$2,'synthetic-work','Synthetic terminal Work') RETURNING id",
+    )
+    .bind(provider)
+    .bind(format!("terminal-work-{fixture}"))
+    .fetch_one(pool)
+    .await?;
+    let judge: i32 = sqlx::query_scalar(
+        "INSERT INTO llms(llm_provider_id,code,llm_name,label,primary_capability,service_capabilities)
+         VALUES($1,$2,'synthetic-judge','Synthetic judge','decision','[\"decision\"]') RETURNING id",
+    ).bind(unavailable).bind(format!("terminal-judge-{fixture}")).fetch_one(pool).await?;
+    let profile: i32 = sqlx::query_scalar(
+        "INSERT INTO llm_profiles(code,label,created_at,updated_at,text_low_llm_id,text_standard_llm_id)
+         VALUES($1,'Synthetic Goal terminal',now(),now(),$2,$2) RETURNING id",
+    ).bind(format!("terminal-profile-{fixture}")).bind(work_model).fetch_one(pool).await?;
+    let title: i32 =
+        sqlx::query_scalar("INSERT INTO titles(label,gender) VALUES('Synthetic','N') RETURNING id")
+            .fetch_one(pool)
+            .await?;
+    let agent: i32 = sqlx::query_scalar(
+        "INSERT INTO agents(code,user_id,title_id,first_name,last_name,agent_driver,profile_id)
+         VALUES($1,$2,$3,'Synthetic','Terminal runner','internal',$4) RETURNING id",
+    )
+    .bind(format!("goal-end-{fixture}"))
+    .bind(owner)
+    .bind(title)
+    .bind(profile)
+    .fetch_one(pool)
+    .await?;
+
+    Ok((agent, profile, judge))
 }

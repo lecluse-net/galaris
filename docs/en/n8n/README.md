@@ -129,7 +129,7 @@ To reduce latency, a workflow can send an event to the URL received in `X-Galari
 
 `event_id` makes callbacks idempotent. Accepted statuses are `running`, `waiting`, `success`, `error`, and `cancelled`. For an error, send an `error` object containing at least `code` and `message`.
 
-The old `/api/processus/...` route remains accepted as a deprecated alias, but all new integrations must use `/api/processes/...`.
+Before upgrading, replace `/api/processus/` with `/api/processes/` in URLs stored in n8n, including for active runs. The old prefix is no longer supported.
 
 ## 6. Cancellation and limits
 

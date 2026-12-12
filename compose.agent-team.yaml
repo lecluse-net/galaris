@@ -29,7 +29,9 @@ services:
     image: ${COMPOSE_PROJECT_NAME}-dbadmin
     pull_policy: never
     command: [serve-pilot]
-    environment: *pilot-db
+    environment:
+      <<: *pilot-db
+      WEBRTC_TURN_MODE: disabled
     depends_on:
       dbadmin:
         condition: service_completed_successfully

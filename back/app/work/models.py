@@ -86,10 +86,12 @@ class Work(HistoryMixin, Base):
     __tablename__ = "work"
     __table_args__ = (
         Index("ix_work_items_recent", "created_at", "id", postgresql_where=text("deleted_at IS NULL")),
+        Index("ix_work_project_task", "project_task_id", postgresql_where=text("project_task_id IS NOT NULL")),
         Index("ix_work_items_agent_recent", "agent_id", "created_at", "id", postgresql_where=text("deleted_at IS NULL")),
     )
 
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4, index=True)
+    project_task_id: Mapped[int | None] = mapped_column(ForeignKey("project_tasks.id"))
     revision: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, server_default="1"
     )

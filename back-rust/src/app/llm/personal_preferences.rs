@@ -179,6 +179,7 @@ pub(crate) fn routes() -> Router<AppState> {
             get(own_preferences).put(save_own),
         )
         .route("/api/llm/me/options", get(options))
+        .route("/api/llm/me/native-voices", get(native_voices))
         .route(
             "/api/llm/users/{id}/preferences",
             get(user_preferences).put(save_user),
@@ -270,11 +271,7 @@ async fn save(
 
 #[derive(Deserialize)]
 struct OptionsQuery {
-    #[serde(default = "default_true")]
-    include_native_voices: bool,
-}
-fn default_true() -> bool {
-    true
+    include_native_voices: Option<String>,
 }
 
 #[derive(Serialize, FromRow)]
@@ -283,12 +280,13 @@ struct Choice {
     label: String,
 }
 
-#[derive(FromRow)]
+#[derive(FromRow, PartialEq)]
 struct Voice {
     id: i32,
     label: String,
     provider_id: i32,
     provider_name: String,
+    provider_version: String,
     speech: bool,
     realtime: bool,
 }
@@ -306,8 +304,8 @@ struct Options {
     profiles: Vec<Choice>,
     current_profile_id: Option<i32>,
     voices: Vec<Choice>,
-    native_voices: Vec<NativeVoice>,
-    native_voices_error: bool,
+    #[serde(flatten)]
+    native: NativeOptions,
 }
 
 async fn options(
@@ -317,13 +315,10 @@ async fn options(
     Query(query): Query<OptionsQuery>,
 ) -> Result<Json<Options>, ApiError> {
     actor.require_web_session(&headers)?;
-    let resources:Vec<Voice>=sqlx::query_as("SELECT m.id,m.label,p.id AS provider_id,p.name AS provider_name,
-        m.service_capabilities ? 'speech' AS speech, m.service_capabilities ? 'realtime_conversation' AS realtime
-        FROM llms m JOIN llm_providers p ON p.id=m.llm_provider_id
-        WHERE m.deleted_at IS NULL AND p.deleted_at IS NULL AND p.is_active AND (m.service_capabilities ? 'speech'
-          OR ($1 AND m.service_capabilities ? 'realtime_conversation')) ORDER BY m.label,m.id")
-        .bind(query.include_native_voices).fetch_all(&state.pool).await?;
-    let mut result = Options {
+    let include_native =
+        crate::core::http::query_flag(query.include_native_voices.as_deref())?.unwrap_or(true);
+    let resources = voice_resources(&state.pool, true, include_native).await?;
+    let result = Options {
         profiles: sqlx::query_as("SELECT id,label FROM llm_profiles ORDER BY id")
             .fetch_all(&state.pool)
             .await?,
@@ -338,45 +333,107 @@ async fn options(
                 label: format!("{} — {}", voice.provider_name, voice.label),
             })
             .collect(),
-        native_voices: Vec::new(),
-        native_voices_error: false,
+        native: if include_native {
+            discover_native(&state, &resources).await
+        } else {
+            NativeOptions::default()
+        },
     };
-    if query.include_native_voices {
-        let mut providers = BTreeMap::<i32, Vec<&Voice>>::new();
-        for voice in resources.iter().filter(|resource| resource.realtime) {
-            providers.entry(voice.provider_id).or_default().push(voice);
-        }
-        for (provider, models) in providers {
-            let Ok(provider) = provider_admin::read(&state.pool, provider).await else {
-                result.native_voices_error = true;
-                continue;
-            };
-            let Ok(voices) = provider_resources::discover_live(&state, &provider, "speech").await
-            else {
-                result.native_voices_error = true;
-                continue;
-            };
-            for model in models {
-                for voice in voices
-                    .iter()
-                    .filter(|voice| voice["resource_type"] == "voice")
-                {
-                    let Some(id) = voice["id"].as_str() else {
-                        continue;
-                    };
-                    let name = voice["name"]
-                        .as_str()
-                        .filter(|name| !name.is_empty())
-                        .unwrap_or_else(|| id.strip_prefix("voice:").unwrap_or(id));
-                    result.native_voices.push(NativeVoice {
-                        model_id: model.id,
-                        voice_code: id.to_owned(),
-                        label: name.to_owned(),
-                        caption: format!("{} · {}", provider.name, model.label),
-                    });
-                }
+    Ok(Json(result))
+}
+
+#[derive(Default, Serialize)]
+struct NativeOptions {
+    native_voices: Vec<NativeVoice>,
+    native_voices_error: bool,
+}
+
+async fn native_voices(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+) -> Result<Json<NativeOptions>, ApiError> {
+    actor.require_web_session(&headers)?;
+    let resources = voice_resources(&state.pool, false, true).await?;
+    Ok(Json(discover_native(&state, &resources).await))
+}
+
+async fn voice_resources(
+    db: impl PgExecutor<'_>,
+    speech: bool,
+    realtime: bool,
+) -> Result<Vec<Voice>, ApiError> {
+    let resources:Vec<Voice>=sqlx::query_as("SELECT m.id,m.label,p.id AS provider_id,p.name AS provider_name,
+        encode(sha256(convert_to(to_jsonb(p)::text,'UTF8')),'hex') AS provider_version,
+        m.service_capabilities ? 'speech' AS speech, m.service_capabilities ? 'realtime_conversation' AS realtime
+        FROM llms m JOIN llm_providers p ON p.id=m.llm_provider_id
+        WHERE m.deleted_at IS NULL AND p.deleted_at IS NULL AND p.is_active AND (($2 AND m.service_capabilities ? 'speech')
+          OR ($1 AND m.service_capabilities ? 'realtime_conversation')) ORDER BY m.label,m.id")
+        .bind(realtime).bind(speech).fetch_all(db).await?;
+    Ok(resources)
+}
+
+async fn discover_native(state: &AppState, resources: &[Voice]) -> NativeOptions {
+    let mut result = NativeOptions::default();
+    let mut providers = BTreeMap::<i32, Vec<&Voice>>::new();
+    for voice in resources.iter().filter(|resource| resource.realtime) {
+        providers.entry(voice.provider_id).or_default().push(voice);
+    }
+    // Group discovery calls while preserving the database's label ordering.
+    for provider in resources
+        .iter()
+        .filter(|voice| voice.realtime)
+        .map(|voice| voice.provider_id)
+    {
+        let Some(models) = providers.remove(&provider) else {
+            continue;
+        };
+        let Ok(provider) = provider_admin::read(&state.pool, provider).await else {
+            result.native_voices_error = true;
+            continue;
+        };
+        let Ok(voices) = provider_resources::discover_live(state, &provider, "speech").await else {
+            result.native_voices_error = true;
+            continue;
+        };
+        for model in models {
+            for voice in voices
+                .iter()
+                .filter(|voice| voice["resource_type"] == "voice")
+            {
+                let Some(id) = voice["id"].as_str() else {
+                    continue;
+                };
+                let name = voice["name"]
+                    .as_str()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| id.strip_prefix("voice:").unwrap_or(id));
+                result.native_voices.push(NativeVoice {
+                    model_id: model.id,
+                    voice_code: id.to_owned(),
+                    label: name.to_owned(),
+                    caption: format!("{} · {}", provider.name, model.label),
+                });
             }
         }
     }
-    Ok(Json(result))
+    result
+}
+
+/// Revalidate the exact provider configuration and model selection after
+/// discovery. No provider credential or endpoint leaves this module.
+#[derive(PartialEq)]
+pub(crate) struct LiveVoices(Vec<Voice>);
+impl LiveVoices {
+    pub(crate) async fn current(db: &mut PgConnection) -> Result<Self, ApiError> {
+        Ok(Self(voice_resources(db, false, true).await?))
+    }
+    pub(crate) async fn discover(&self, state: &AppState) -> Vec<(i32, String, String)> {
+        discover_native(state, &self.0)
+            .await
+            .native_voices
+            .into_iter()
+            .map(|v| (v.model_id, v.voice_code, v.label))
+            .collect()
+    }
 }

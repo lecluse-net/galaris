@@ -54,6 +54,7 @@ async fn admin(db: &mut PgConnection) -> Actor {
         session_family: None,
         auth_version: 0,
         api_token_label: None,
+        api_token_hash: None,
     }
 }
 

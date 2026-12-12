@@ -22,7 +22,7 @@ from .mcp_presentation import (
 EXECUTION_META_KEY = "galaris.execution/v1"
 TOOL_ARGUMENTS_META_KEY = "galaris.tool-arguments/v1"
 type McpDispatchClaim = Callable[[str, UUID], Awaitable[None]]
-EditorToolSurface = Literal["document", "process"]
+EditorToolSurface = Literal["document", "process", "project"]
 
 FileIndexingMode = Literal["excluded", "known_uris", "recursive"]
 FILE_INDEXING_PARAM = "services.fileindexing"

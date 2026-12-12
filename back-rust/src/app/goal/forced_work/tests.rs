@@ -221,11 +221,23 @@ async fn postgres_goal_force_stop_replays_after_interruption_but_rejects_stale_w
         .bind(work).fetch_one(&pool).await.unwrap();
     assert_eq!(work_revision, 2);
 
+    let mut notices = sqlx::postgres::PgListener::connect_with(&pool).await.unwrap();
+    notices.listen("galaris_realtime").await.unwrap();
     let (left, right) = tokio::join!(
         close_cycle_after_forced_work(&pool, work, 2, finished),
         close_cycle_after_forced_work(&pool, work, 2, finished)
     );
     assert_eq!([left.unwrap(), right.unwrap()].into_iter().flatten().collect::<Vec<_>>(), vec![parent]);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let notice = notices.recv().await.unwrap();
+            let event: Value = serde_json::from_str(notice.payload()).unwrap();
+            if event["name"] == "goal.update" && event["data"]["id"] == json!(parent) {
+                assert_eq!(event["data"], json!({"id":parent}));
+                break;
+            }
+        }
+    }).await.expect("a committed forced cycle must refresh the Goal");
     let closed = state(&pool, cycle).await;
     assert_eq!(closed["verdict"], "CONTINUE");
     assert_eq!(closed["status"], "DECIDED");

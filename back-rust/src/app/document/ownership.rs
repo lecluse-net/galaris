@@ -28,6 +28,8 @@ use super::{
 };
 
 mod batch;
+#[cfg(test)]
+mod tests;
 
 const EDIT: &[&str] = &["DOCUMENT_EDIT", "DOCUMENT_ADMIN"];
 
@@ -140,7 +142,7 @@ impl Head {
                 document: self.id,
                 previous_manager: self.owner_user_id.or(self.agent_manager),
                 owner: next,
-                editor,
+                editor: Some(editor),
             }),
         }))
     }
@@ -204,9 +206,28 @@ async fn change_owner(
 ) -> Result<Json<Value>, ApiError> {
     let Json(update) = body.map_err(|_| invalid("Invalid document ownership update."))?;
     let update = update.checked()?;
+    let update_keywords = update.keywords.is_some();
     let mut tx = scoped_transaction(&state, &actor, &headers, EDIT, true).await?;
-    let output = change_in(&mut tx, &actor, id, update).await?;
+    let (output, change) = change_in(&mut tx, &actor, id, update).await?;
+    // Same-owner keyword submissions use the ordinary metadata update
+    // contract, including observer refreshes when normalization is a no-op.
+    let refresh = change.is_some() || update_keywords;
+    let transfer = change.as_ref().is_some_and(|change| change.transfer.is_some());
+    if refresh {
+        super::realtime::publish_update(&mut tx, id).await?;
+    }
+    if transfer {
+        websocket::notify(&mut tx, "document.invalidate", None, json!({})).await?;
+    }
     tx.commit().await?;
+    if refresh {
+        super::after_document_updates(&state.pool, &[id], actor.user.id).await;
+    }
+    if transfer && change.is_some_and(|change| change.keywords.is_some())
+        && crate::app::memory::enqueue_document_projection(&state.pool, id).await.is_err()
+    {
+        tracing::warn!("Memory Document owner keyword observer failed");
+    }
     Ok(Json(output))
 }
 
@@ -215,7 +236,7 @@ async fn change_in(
     actor: &Actor,
     id: Uuid,
     update: Update,
-) -> Result<Value, ApiError> {
+) -> Result<(Value, Option<Prepared>), ApiError> {
     let head: Head = sqlx::query_as(
         "SELECT d.id,d.revision,d.lock_version,d.owner_user_id,d.owner_agent_id,d.keywords,
                 a.user_id AS agent_manager,a.id IS NOT NULL AS live_agent,
@@ -240,26 +261,17 @@ async fn change_in(
             "Only the document owner can transfer ownership.",
         ));
     }
-    head.check_version(&update)?;
     let next = recipient(tx, actor, &writer, update.kind, update.id).await?;
+    head.check_version(&update)?;
     let editor = writer
         .agent
         .map_or((Kind::User, writer.user), |id| (Kind::Agent, id));
     let Some(change) = head.prepare(update, next, editor)? else {
-        return writer.public(tx, id).await;
+        return Ok((writer.public(tx, id).await?, None));
     };
     apply_changes(tx, actor.user.id, std::slice::from_ref(&change)).await?;
     let output = writer.public(tx, id).await?;
-    websocket::notify(tx, "document.update", None, json!({
-        "id":id, "node_kind":"document", "owner_agent_id":output["owner_agent_id"],
-        "owner_user_id":output["owner_user_id"], "revision":output["revision"], "lock_version":output["lock_version"],
-        "media_type":output["media_type"], "content_profile":output["content_profile"],
-        "content_profile_version":output["content_profile_version"],
-    })).await?;
-    if change.transfer.is_some() {
-        websocket::notify(tx, "document.invalidate", None, json!({})).await?;
-    }
-    Ok(output)
+    Ok((output, Some(change)))
 }
 
 async fn recipient(

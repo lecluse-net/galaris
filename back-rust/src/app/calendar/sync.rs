@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+mod progress;
 use reqwest::{
     Method, StatusCode,
     header::{self, HeaderMap, HeaderValue},
@@ -21,7 +22,6 @@ use super::{
     event_store::{self as store, EVENT_FIELDS, Event, Feed, Save},
     ical::{self, Component},
     journal::decrypt,
-    router::invalid,
 };
 use crate::{
     app::{connection::calendar_oauth, services::calendar as calendar_service},
@@ -55,6 +55,9 @@ struct Source {
 
 #[derive(Default, Serialize)]
 struct Progress {
+    #[serde(skip)]
+    live: progress::Live,
+    http_requests: usize,
     calendar_changed: bool,
     server_reached: bool,
     last_http_status: Option<u16>,
@@ -181,26 +184,6 @@ async fn fence(db: &mut PgConnection, job: &Job) -> Result<Feed, SyncError> {
     Ok(store::feed(db, job.source.id, owner, false, false).await?)
 }
 
-async fn report(
-    pool: &PgPool,
-    job: &Job,
-    stage: &str,
-    progress: &Progress,
-) -> Result<(), SyncError> {
-    let mut tx = pool.begin().await?;
-    fence(&mut tx, job).await?;
-    sqlx::query(
-        "UPDATE public.calendar_sync_runs SET stage=$2,progress=$3 WHERE id=$1 AND state='running'",
-    )
-    .bind(job.run)
-    .bind(stage)
-    .bind(sqlx::types::Json(progress))
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(())
-}
-
 fn secret(value: Option<String>, key: &Encryption) -> Result<Option<String>, SyncError> {
     value
         .map(|value| decrypt(value, Some(key)))
@@ -226,9 +209,9 @@ async fn discover(
     } else {
         url.clone()
     };
-    let calendars = provider
-        .discover(&root)
-        .await
+    let calendars = progress
+        .observe(pool, job, provider.discover(&root))
+        .await?
         .map_err(|_| SyncError::Provider)?;
     progress.server_reached = true;
     progress.calendars = calendars.len();
@@ -429,7 +412,9 @@ async fn apply(
                     parent: None,
                     actor: None,
                     local: false,
-                    preserve_process_origin: true,
+                    scheduled_by_agent: old
+                        .as_ref()
+                        .is_some_and(|event| event.process_scheduled_by_agent),
                 },
             )
             .await?;
@@ -510,7 +495,72 @@ fn etag(response: &transport::Response) -> Option<&str> {
         .headers
         .get(header::ETAG)
         .and_then(|v| v.to_str().ok())
-        .filter(|tag| tag.len() <= 500)
+        .filter(|tag| !tag.is_empty() && tag.len() <= 500)
+}
+
+/// An acknowledgement only identifies the object. Read the authority's
+/// current bytes and tag before settling a local revision, even on HTTP 201.
+async fn exchange(
+    provider: &Provider<'_>,
+    base: &Url,
+    href: &Url,
+    upload: &Upload,
+    content: &str,
+) -> Result<(Option<transport::Response>, bool), SyncError> {
+    let tag = upload.remote_etag.as_deref();
+    let request = if upload.deleting {
+        let removed = match tag {
+            Some(tag) => provider.remove(href, tag).await,
+            None => {
+                let Some(remote) = provider
+                    .fetch(href)
+                    .await
+                    .map_err(|_| SyncError::Provider)?
+                else {
+                    return Ok((None, false));
+                };
+                let Some(tag) = etag(&remote).filter(|_| equal_content(content, &remote.content))
+                else {
+                    return Ok((Some(remote), true));
+                };
+                provider.remove(href, tag).await
+            }
+        };
+        match removed {
+            Ok(())
+            | Err(caldav::Error::Transport(transport::Error::Http(StatusCode::NOT_FOUND))) => {
+                return Ok((None, false));
+            }
+            Err(error) => Err(error),
+        }
+    } else {
+        provider.put(href, content.as_bytes(), tag).await
+    };
+    let (target, acknowledged) = match request {
+        Ok(written) => (
+            provider
+                .item(base, written.final_url.as_str())
+                .map_err(|_| SyncError::Configuration)?,
+            true,
+        ),
+        Err(caldav::Error::Conflict) => (href.clone(), false),
+        Err(_) => return Err(SyncError::Provider),
+    };
+    let remote = provider
+        .fetch(&target)
+        .await
+        .map_err(|_| SyncError::Provider)?;
+    if acknowledged && remote.as_ref().and_then(etag).is_none() {
+        return Err(SyncError::Provider);
+    }
+    let conflict = if upload.deleting {
+        remote.is_some()
+    } else {
+        !remote
+            .as_ref()
+            .is_some_and(|value| equal_content(content, &value.content))
+    };
+    Ok((remote, conflict))
 }
 
 async fn push(
@@ -565,72 +615,13 @@ async fn push(
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        let result = if upload.deleting {
-            let tag = upload.remote_etag.as_deref();
-            if let Some(tag) = tag {
-                provider.remove(&href, tag).await.map(|_| None)
-            } else {
-                match provider.fetch(&href).await {
-                    Ok(None) => Ok(None),
-                    Ok(Some(remote)) => {
-                        if equal_content(&content, &remote.content) {
-                            if let Some(tag) = etag(&remote) {
-                                provider.remove(&href, tag).await.map(|_| None)
-                            } else {
-                                Err(caldav::Error::Conflict)
-                            }
-                        } else {
-                            Err(caldav::Error::Conflict)
-                        }
-                    }
-                    Err(error) => Err(error),
-                }
-            }
-        } else {
-            progress.bytes_sent += content.len();
-            provider
-                .put(&href, content.as_bytes(), upload.remote_etag.as_deref())
-                .await
-                .map(Some)
-        };
-        let mut remote = None;
-        let mut conflict = match result {
-            Ok(response) => {
-                remote = response;
-                false
-            }
-            Err(caldav::Error::Conflict) => {
-                remote = provider
-                    .fetch(&href)
-                    .await
-                    .map_err(|_| SyncError::Provider)?;
-                if upload.deleting {
-                    remote.is_some()
-                } else {
-                    !remote
-                        .as_ref()
-                        .is_some_and(|value| equal_content(&content, &value.content))
-                }
-            }
-            Err(caldav::Error::Transport(transport::Error::Http(StatusCode::NOT_FOUND)))
-                if upload.deleting =>
-            {
-                false
-            }
-            Err(_) => return Err(SyncError::Provider),
-        };
-        if !conflict
-            && !upload.deleting
-            && remote.as_ref().is_none_or(|value| etag(value).is_none())
-        {
-            remote = provider
-                .fetch(&href)
-                .await
-                .map_err(|_| SyncError::Provider)?;
-            conflict = remote
-                .as_ref()
-                .is_none_or(|value| !equal_content(&content, &value.content));
-        }
+        let (remote, conflict) = progress
+            .observe(
+                pool,
+                job,
+                exchange(provider, base, &href, &upload, &content),
+            )
+            .await??;
         let mut tx = pool.begin().await?;
         fence(&mut tx, job).await?;
         let active: bool = sqlx::query_scalar(
@@ -653,20 +644,27 @@ async fn push(
         } else {
             href
         };
+        let remote_content = remote
+            .as_ref()
+            .map(|response| std::str::from_utf8(&response.content).map(|body| key.encrypt(body)))
+            .transpose()
+            .map_err(|_| SyncError::Document)?;
+        sqlx::query("UPDATE public.calendar_events SET remote_href_encrypted=$2,remote_href_hash=$3 WHERE id=$1")
+            .bind(upload.event_id).bind(key.encrypt(href.as_str())).bind(ical::digest(href.as_str()))
+            .execute(&mut *tx).await?;
         if conflict {
-            let remote = remote
-                .as_ref()
-                .map(|response| {
-                    std::str::from_utf8(&response.content).map(|body| key.encrypt(body))
-                })
-                .transpose()
-                .map_err(|_| SyncError::Document)?;
-            set_conflict(&mut tx, upload.event_id, remote, tag).await?;
+            set_conflict(&mut tx, upload.event_id, remote_content, tag).await?;
         } else {
-            sqlx::query("UPDATE public.calendar_events SET synced_revision=GREATEST(synced_revision,$2),
-               remote_href_encrypted=$3,remote_href_hash=$4,remote_etag=$5,remote_content_encrypted=$6 WHERE id=$1")
-                .bind(upload.event_id).bind(upload.revision).bind(key.encrypt(href.as_str())).bind(ical::digest(href.as_str())).bind(tag)
-                .bind((!upload.deleting).then(||key.encrypt(&content))).execute(&mut *tx).await?;
+            sqlx::query(
+                "UPDATE public.calendar_events SET synced_revision=GREATEST(synced_revision,$2),
+               remote_etag=$3,remote_content_encrypted=$4 WHERE id=$1",
+            )
+            .bind(upload.event_id)
+            .bind(upload.revision)
+            .bind(tag)
+            .bind(remote_content)
+            .execute(&mut *tx)
+            .await?;
             sqlx::query("UPDATE public.calendar_sync_operations SET state='success',completed_at=clock_timestamp(),error_message=NULL WHERE id=$1")
                 .bind(upload.id).execute(&mut *tx).await?;
             progress.upload_succeeded += 1;
@@ -696,6 +694,7 @@ async fn synchronize(
     progress: &mut Progress,
 ) -> Result<(), SyncError> {
     let source = &job.source;
+    progress.stage(pool, job, "connecting").await?;
     let url = secret(source.url_encrypted.clone(), key)?.ok_or(SyncError::Configuration)?;
     let mut url = transport::parse_https(&url).map_err(|_| SyncError::Configuration)?;
     // Resolve credentials from the exact live account before emitting any
@@ -769,10 +768,10 @@ async fn synchronize(
         Provider::new(&source.source_kind, auth).map_err(|_| SyncError::Configuration)?;
     let ical_feed = source.source_kind == "ical";
     if !ical_feed {
-        report(pool, job, "discover", progress).await?;
+        progress.stage(pool, job, "discover").await?;
         url = discover(pool, job, key, &provider, &url, progress).await?;
     }
-    report(pool, job, "read", progress).await?;
+    progress.stage(pool, job, "read").await?;
     let batch = if ical_feed {
         let mut headers = HeaderMap::new();
         if let Some(tag) = source
@@ -782,18 +781,23 @@ async fn synchronize(
         {
             headers.insert(header::IF_NONE_MATCH, tag);
         }
-        let response = transport::request(Request {
-            method: Method::GET,
-            url: &url,
-            auth,
-            headers,
-            body: None,
-            accept_status: &[StatusCode::NOT_MODIFIED],
-            allow_redirects: true,
-            icloud: false,
-        })
-        .await
-        .map_err(|_| SyncError::Provider)?;
+        let response = progress
+            .observe(
+                pool,
+                job,
+                transport::request(Request {
+                    method: Method::GET,
+                    url: &url,
+                    auth,
+                    headers,
+                    body: None,
+                    accept_status: &[StatusCode::NOT_MODIFIED],
+                    allow_redirects: true,
+                    icloud: false,
+                }),
+            )
+            .await?
+            .map_err(|_| SyncError::Provider)?;
         progress.last_http_status = Some(response.status.as_u16());
         if response.status == StatusCode::NOT_MODIFIED {
             if !source.initialized {
@@ -819,9 +823,14 @@ async fn synchronize(
         }
     } else {
         let token = secret(source.sync_token_encrypted.clone(), key)?;
-        match provider.changes(&url, token.as_deref()).await {
+        match progress
+            .observe(pool, job, provider.changes(&url, token.as_deref()))
+            .await?
+        {
             Err(caldav::Error::InvalidSyncToken) if token.is_some() => {
-                provider.changes(&url, None).await
+                progress
+                    .observe(pool, job, provider.changes(&url, None))
+                    .await?
             }
             result => result,
         }
@@ -834,12 +843,6 @@ async fn synchronize(
         .filter(|change| !change.deleted)
         .count();
     progress.download_total = Some(progress.downloaded);
-    progress.bytes_received = batch
-        .changes
-        .iter()
-        .filter_map(|change| change.content.as_ref())
-        .map(Vec::len)
-        .sum();
     let zone = source
         .timezone
         .parse()
@@ -847,9 +850,9 @@ async fn synchronize(
     let batch = tokio::task::spawn_blocking(move || prepare(batch, zone, ical_feed))
         .await
         .map_err(|_| SyncError::Document)??;
-    report(pool, job, "apply", progress).await?;
+    progress.stage(pool, job, "apply").await?;
     apply(pool, job, key, batch, progress).await?;
-    report(pool, job, "push", progress).await?;
+    progress.stage(pool, job, "push").await?;
     if ical_feed {
         progress.upload_total = Some(0);
     } else {

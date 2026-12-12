@@ -134,3 +134,49 @@ fn interrupted(_error: impl std::error::Error) -> io::Error {
     tracing::warn!("Voice dataset stream was interrupted");
     io::Error::other("Voice dataset stream was interrupted")
 }
+
+/// Share the history export's filters. A one-action receipt must fit in the
+/// approval ledger, so never return a truncated set of correlated calls.
+pub(crate) async fn inspect_turn(
+    db: &mut PgConnection,
+    owner: Option<i32>,
+    members: Option<&[i32]>,
+    id: Uuid,
+) -> Result<String, crate::app::harness::contracts::InferenceError> {
+    use crate::app::harness::contracts::InferenceError as Error;
+    let turn = super::read::turn(db, owner, id)
+        .await
+        .map_err(|_| Error::Storage)?
+        .ok_or(Error::Forbidden)?;
+    let agent = turn.agent_id;
+    let session = turn.session_id;
+    if members.is_some_and(|ids| !ids.contains(&agent)) {
+        return Err(Error::Forbidden);
+    }
+    let data = prepare(db, turn)
+        .await
+        .map_err(|_| Error::Storage)?
+        .ok_or(Error::Forbidden)?;
+    if data.agent.is_none() {
+        return Err(Error::Forbidden);
+    }
+    let mut bytes = data.prefix().map_err(|_| Error::Storage)?.to_vec();
+    let calls = voice_turn_calls(db, id, session, agent);
+    pin_mut!(calls);
+    let mut first = true;
+    while let Some(call) = calls.try_next().await.map_err(|_| Error::Storage)? {
+        if !first {
+            bytes.push(b',');
+        }
+        first = false;
+        serde_json::to_writer(&mut bytes, &call).map_err(|_| Error::Storage)?;
+        if bytes.len() > 1_000_000 {
+            return Err(Error::Forbidden);
+        }
+    }
+    bytes.extend_from_slice(b"]}");
+    if bytes.len() > 1_000_000 {
+        return Err(Error::Forbidden);
+    }
+    String::from_utf8(bytes).map_err(|_| Error::Storage)
+}

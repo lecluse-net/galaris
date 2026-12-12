@@ -14,9 +14,9 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use super::{RigDriver, RigImage, RigProtocol, image, partial_usage};
+use super::{RigDriver, RigMedia, RigProtocol, image, partial_usage};
 use crate::app::{
-    agent::contracts::{DriverStream, InferenceDriver, InferenceError, InferenceRequest, Usage},
+    harness::contracts::{DriverStream, InferenceDriver, InferenceError, InferenceRequest, Usage},
     llm::store::ProfileFallbackReason,
 };
 
@@ -24,8 +24,9 @@ use crate::app::{
 pub(crate) struct PhysicalRigCall<'a> {
     driver: &'a RigDriver,
     evidence: Arc<PhysicalEvidence>,
-    image: Mutex<Option<RigImage>>,
+    image: Mutex<Option<RigMedia>>,
     native_responses: bool,
+    require_terminal_authorization: bool,
     native_stream: Option<ResponsesChannel>,
 }
 
@@ -44,10 +45,25 @@ pub(crate) struct PartialRigFailure {
 }
 
 impl<'a> PhysicalRigCall<'a> {
+    pub(in crate::app::llm) fn with_client_image(mut self, image: RigMedia) -> Self {
+        self.image = Mutex::new(Some(image.from_authenticated_client()));
+        self
+    }
+
+    pub(crate) fn with_tools(self, tools: super::ToolTurn) -> Self {
+        let _ = self.evidence.tools.set(tools);
+        self
+    }
+
+    pub(in crate::app::llm) fn with_opaque_input(self, items: Vec<Value>) -> Self {
+        let _ = self.evidence.opaque_input.set(items);
+        self
+    }
+
     pub(super) fn new(
         driver: &'a RigDriver,
         call_id: Option<Uuid>,
-        image: Option<RigImage>,
+        image: Option<RigMedia>,
     ) -> Self {
         Self {
             driver,
@@ -57,6 +73,7 @@ impl<'a> PhysicalRigCall<'a> {
             }),
             image: Mutex::new(image),
             native_responses: false,
+            require_terminal_authorization: false,
             native_stream: None,
         }
     }
@@ -81,12 +98,26 @@ impl<'a> PhysicalRigCall<'a> {
         self.native_stream.as_ref()?.receiver.lock().ok()?.take()
     }
 
+    pub(in crate::app::llm) fn require_terminal_authorization(mut self) -> Self {
+        self.require_terminal_authorization = true;
+        self
+    }
+
     pub(in crate::app::llm) fn take_native_responses_terminal(&self) -> Option<Value> {
         self.evidence.native_responses_terminal.lock().ok()?.take()
     }
 
     pub(in crate::app::llm) fn take_native_responses_document(&self) -> Option<Value> {
         self.evidence.native_responses_document.lock().ok()?.take()
+    }
+
+    pub(in crate::app::llm) fn take_validated_frames(&self) -> Vec<Value> {
+        self.evidence
+            .pending_frames
+            .lock()
+            .ok()
+            .and_then(|mut frames| frames.take())
+            .unwrap_or_default()
     }
 
     pub(crate) fn chat_fallback_status(&self) -> Option<u16> {
@@ -129,15 +160,6 @@ impl InferenceDriver for PhysicalRigCall<'_> {
                 "This provider call was already started",
             ))]));
         }
-        if self.native_responses {
-            return self.driver.native_responses_call(
-                request,
-                self.evidence.clone(),
-                self.native_stream
-                    .as_ref()
-                    .map(|stream| stream.sender.clone()),
-            );
-        }
         let image = match self.image.lock() {
             Ok(mut image) => image.take(),
             Err(_) => {
@@ -148,6 +170,17 @@ impl InferenceDriver for PhysicalRigCall<'_> {
         };
         let has_image = image.is_some();
         let open = || {
+            if self.native_responses {
+                return self.driver.native_responses_call(
+                    request,
+                    self.evidence.clone(),
+                    self.native_stream
+                        .as_ref()
+                        .map(|stream| stream.sender.clone()),
+                    image,
+                    self.require_terminal_authorization,
+                );
+            }
             self.driver
                 .stream_physical_call(request, Some(self.evidence.clone()), image)
         };
@@ -162,11 +195,14 @@ impl InferenceDriver for PhysicalRigCall<'_> {
 #[derive(Default)]
 pub(super) struct PhysicalEvidence {
     pub(super) call_id: Option<Uuid>,
+    pub(super) tools: std::sync::OnceLock<super::ToolTurn>,
+    pub(super) opaque_input: std::sync::OnceLock<Vec<Value>>,
     started: AtomicBool,
     http_status: AtomicU16,
     rejection: Mutex<Rejection>,
     partial: Mutex<Option<PartialRigFailure>>,
     native_responses_document: Mutex<Option<Value>>,
+    pending_frames: Mutex<Option<Vec<Value>>>,
     native_responses_terminal: Mutex<Option<Value>>,
 }
 
@@ -205,6 +241,15 @@ impl PhysicalEvidence {
         if let Ok(mut terminal) = self.native_responses_terminal.lock() {
             *terminal = Some(event);
         }
+    }
+
+    pub(super) fn hold_until_validated(&self, frames: Vec<Value>) -> Result<(), ProviderError> {
+        *self
+            .pending_frames
+            .lock()
+            .map_err(|_| ProviderError::Response("Responses frame storage unavailable".into()))? =
+            Some(frames);
+        Ok(())
     }
 
     pub(super) fn record_native_responses_document(&self, document: Value) {

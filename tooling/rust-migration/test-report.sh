@@ -13,6 +13,7 @@ active|app.memory
 active|app.example
 receipt|app.example
 receipt|core.websocket
+proxy|~^(GET|PATCH):/api/(example|other)$ rust-backend:8000;
 file|back/app/task/router.py
 file|back/app/task/tests/test_router.py
 file|back-rust/src/app/work/native_router.rs
@@ -29,6 +30,9 @@ EOF
 
 for gate in passed failed not-run; do
     result=$(fixture "$gate" | awk -f report.awk)
+    [[ $result == *'**3 modules déclarés côté Python**, dont **1 reçus à 100 %** et **2 à qualifier**'* ]]
+    [[ $result == *'`core.websocket` (hors liste), `app.example`'* ]]
+    [[ $result == *'~^(GET|PATCH):/api/(example|other)$ rust-backend:8000;'* ]]
     verified=0
     [[ $gate != passed ]] || verified=1
     [[ $result == *'| `app.work` | oui | 2/1 | 66.7% | 1 | 0/1 | 0 | 1/2 (50.0%) | '"$verified"'/2 ('* ]]

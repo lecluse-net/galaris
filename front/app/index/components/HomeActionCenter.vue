@@ -31,6 +31,7 @@
         </div>
       </section>
 
+      <slot />
       <section v-if="canSeeDashboard" class="home-metrics" aria-labelledby="home-metrics-title">
         <div class="home-section-heading">
           <div>

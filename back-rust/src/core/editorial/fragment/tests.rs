@@ -112,3 +112,14 @@ fn strict_lexical_stage_limits_structure_and_latex_independently_of_byte_policy(
     );
     assert!(normalize_fragment(&visible, Profile::Document, true).is_ok());
 }
+
+#[test]
+fn task_cards_retain_the_uri_without_a_cached_title() {
+    let source = r#"<blockquote class="galaris-link-card"><p><a href="galaris://project_task/51" title="Private">Private</a></p><p>Private status</p></blockquote>"#;
+    for profile in [Profile::Document, Profile::RichText] {
+        let value = normalize_fragment(source, profile, true).unwrap();
+        assert!(value.contains("galaris://project_task/51"));
+        assert!(!value.contains("Private"));
+        assert_eq!(normalize_fragment(&value, profile, true).unwrap(), value);
+    }
+}

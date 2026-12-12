@@ -4,6 +4,9 @@ use sqlx::PgPool;
 
 use super::*;
 
+mod duplicates;
+mod recent;
+
 type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 async fn wait_for_database_waiter(db: &PgPool, blocker: i32) -> TestResult<i32> {
@@ -104,7 +107,7 @@ async fn postgres_memory_library_state_http_enforces_live_policy_and_scope() -> 
     let (foreign_agent, foreign_owner, foreign_email) = seed_agent(&mut tx).await?;
     let (_, global_user, global_email) = seed_agent(&mut tx).await?;
     let (_, denied_user, denied_email) = seed_agent(&mut tx).await?;
-    let role = seed_reader(&mut tx, owner, &["MEMORY_ACCESS"]).await?;
+    let role = seed_reader(&mut tx, owner, &["MEMORY_ACCESS", "DREAM_EDIT"]).await?;
     let foreign_role = seed_reader(&mut tx, foreign_owner, &["MEMORY_ACCESS"]).await?;
     let global_role = seed_reader(&mut tx, global_user, &["MEMORY_EDIT", "AGENT_MANAGE_ALL"]).await?;
     let denied_role = seed_reader(&mut tx, denied_user, &["AGENT_MANAGE_ALL"]).await?;
@@ -171,6 +174,108 @@ async fn postgres_memory_library_state_http_enforces_live_policy_and_scope() -> 
     });
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::builder().no_proxy().build()?;
+    recent::exercise(
+        &pool, agent, foreign_agent, &owner_token, &global_token, &denied_token,
+        |token, suffix| client.get(format!("{endpoint}/recent{suffix}")).bearer_auth(token),
+    ).await?;
+    let duplicates = |token: &str, suffix: &str| {
+        client.get(format!("{endpoint}/duplicates/preview{suffix}")).bearer_auth(token)
+    };
+    assert_eq!(duplicates(&owner_token, "").send().await?.status(), StatusCode::FORBIDDEN);
+    assert_eq!(duplicates(&denied_token, "").send().await?.status(), StatusCode::FORBIDDEN);
+    assert_eq!(duplicates(&foreign_token, &format!("?agent_id={agent}")).send().await?.status(), StatusCode::NOT_FOUND);
+    for query in ["?limit=501", "?limit=0", "?agent_id=-1"] {
+        assert_eq!(duplicates(&global_token, query).send().await?.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let empty: Value = duplicates(&owner_token, &format!("?agent_id={agent}"))
+        .send().await?.error_for_status()?.json().await?;
+    assert_eq!(empty["total_pairs"], 0);
+    assert_eq!(empty["pairs"], json!([]));
+    duplicates::exercise(&pool, agent, foreign_agent, || {
+        duplicates(&owner_token, &format!("?agent_id={agent}&limit=1"))
+    }).await?;
+    let retention = |token: &str, suffix: &str| {
+        client.get(format!("{endpoint}/retention/preview{suffix}")).bearer_auth(token)
+    };
+    for token in [&owner_token, &denied_token] {
+        assert_eq!(retention(token, "").send().await?.status(), StatusCode::FORBIDDEN);
+    }
+    for query in ["?days=-1", "?days=36501", "?days=invalid"] {
+        assert_eq!(retention(&global_token, query).send().await?.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let before: Value = retention(&global_token, "").send().await?.error_for_status()?.json().await?;
+    assert_eq!(before["days"], 365);
+    let mut tx = pool.begin().await?;
+    let inactive = seed_memory(&mut tx, agent).await?;
+    let expired = seed_memory(&mut tx, foreign_agent).await?;
+    let document = seed_memory(&mut tx, agent).await?;
+    let managed = seed_memory(&mut tx, agent).await?;
+    sqlx::query(
+        "UPDATE public.memory_items SET created_at=now()-interval '400 days', updated_at=NULL,
+                valid_until=CASE WHEN id=$1 THEN now()-interval '1 day' END,
+                node_kind=CASE WHEN id=$2 THEN 'document' ELSE 'memory' END,
+                source_managed=(id=$3), read_only=(id=$3),
+                managed_source_kind=CASE WHEN id=$3 THEN 'topic' END,
+                managed_source_ref=CASE WHEN id=$3 THEN id::text END
+         WHERE id=ANY($4)",
+    )
+    .bind(expired)
+    .bind(document)
+    .bind(managed)
+    .bind([inactive, expired, document, managed, forgotten_item].as_slice())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let impact: Value = retention(&global_token, "").send().await?.error_for_status()?.json().await?;
+    assert_eq!(impact["total_candidates"], before["total_candidates"].as_i64().unwrap() + 2);
+    assert_eq!(impact["inactive_count"], before["inactive_count"].as_i64().unwrap() + 1);
+    assert!(impact["oldest_activity_at"].is_string());
+    let expiry: Value = retention(&global_token, "?days=0").send().await?.error_for_status()?.json().await?;
+    assert_eq!(expiry["inactivity_enabled"], false);
+    assert_eq!(expiry["inactive_count"], 0);
+    assert_eq!(expiry["total_candidates"], before["expired_count"].as_i64().unwrap() + 1);
+    assert_eq!(expiry["expired_count"], impact["expired_count"]);
+    assert_eq!(sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM public.memory_items WHERE id IN ($1,$2)
+         AND deleted_at IS NULL AND last_accessed_at IS NULL",
+    ).bind(inactive).bind(expired).fetch_one(&pool).await?, 2);
+
+    let status = |token: &str| client.get(format!("{endpoint}/link-reconciliation")).bearer_auth(token);
+    for token in [&owner_token, &global_token] {
+        assert_eq!(status(token).send().await?.status(), StatusCode::FORBIDDEN);
+    }
+    sqlx::query("INSERT INTO public.role_privileges (role_id,privilege_id)
+                 SELECT $1,id FROM public.privileges WHERE code='DREAM_CONFIG_ACCESS'")
+        .bind(global_role)
+        .execute(&pool)
+        .await?;
+    set_parameter(&pool, "MEMORY_LINK_RECONCILIATION_TRIGGER_MODE", "scheduled").await?;
+    set_parameter(&pool, "MEMORY_LINK_RECONCILIATION_INTERVAL_HOURS", "6").await?;
+    let completed = sqlx::query_scalar::<_, chrono::DateTime<Utc>>(
+        "INSERT INTO public.memory_automation_jobs
+         (id,kind,idempotency_key,status,created_at,updated_at)
+         VALUES(gen_random_uuid(),'link_reconcile','link_reconcile_global:scheduled:'||gen_random_uuid(),
+                'success',now()-interval '1 hour',now()-interval '1 hour') RETURNING updated_at",
+    ).fetch_one(&pool).await?;
+    sqlx::query(
+        "INSERT INTO public.memory_automation_jobs (id,kind,idempotency_key,status,payload,created_at)
+         VALUES(gen_random_uuid(),'link_reconcile','link_reconcile_global:dream:'||gen_random_uuid(),
+                'running',jsonb_build_object('trigger','after_dream'),now()),
+               (gen_random_uuid(),'link_reconcile','item:'||gen_random_uuid(),'error','{}',now()+interval '1 minute')",
+    ).execute(&pool).await?;
+    let sweep: Value = status(&global_token).send().await?.error_for_status()?.json().await?;
+    assert_eq!(sweep["latest_job_status"], "running");
+    assert_eq!(sweep["latest_job_trigger"], "after_dream");
+    assert_eq!(sweep["job_pending"], true);
+    assert_eq!(sweep["after_dream_enabled"], false);
+    assert_eq!(sweep["last_completed_at"], json!(completed));
+    assert_eq!(sweep["next_scheduled_at"], json!(completed + chrono::Duration::hours(6)));
+    set_parameter(&pool, "MEMORY_LINK_RECONCILIATION_TRIGGER_MODE", "after_dream").await?;
+    let sweep: Value = status(&global_token).send().await?.error_for_status()?.json().await?;
+    assert_eq!(sweep["after_dream_enabled"], true);
+    assert_eq!(sweep["scheduled_enabled"], false);
+    assert!(sweep["next_scheduled_at"].is_null());
+
     let defaults = || client.get(format!("{endpoint}/temporal/defaults"));
     let findings = |token: &str, suffix: &str| {
         client.get(format!("{endpoint}/findings?agent_id={agent}{suffix}")).bearer_auth(token)

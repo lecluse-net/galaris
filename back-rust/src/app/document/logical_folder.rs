@@ -7,13 +7,12 @@ use axum::{
     routing::patch,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::core::{
     http::{ApiError, AppState},
     user::Actor,
-    websocket,
 };
 
 use super::{data_lifecycle::scoped_transaction, managed_write, safety::safe_text};
@@ -102,7 +101,7 @@ async fn relocate(
             "The document changed while it was being edited; reload and retry.",
         ));
     }
-    let version = sqlx::query_scalar::<_, i32>(
+    sqlx::query(
         "WITH proposed AS (
            SELECT CASE WHEN $2::text='' THEN metadata-'document_path'
                   ELSE jsonb_set(metadata,'{document_path}',to_jsonb($2::text)) END AS metadata
@@ -111,22 +110,18 @@ async fn relocate(
          UPDATE public.documents d SET metadata=p.metadata,
                 lock_version=d.lock_version+1,updated_at=clock_timestamp(),updated_by=$3
          FROM proposed p WHERE d.id=$1 AND d.metadata IS DISTINCT FROM p.metadata
-         RETURNING d.lock_version",
+         ",
     )
     .bind(id)
     .bind(folder)
     .bind(actor.user.id)
-    .fetch_optional(&mut *tx)
+    .execute(&mut *tx)
     .await?;
     let output = writer.public(&mut tx, id).await?;
-    if let Some(version) = version {
-        websocket::notify(&mut tx, "document.update", None, json!({
-            "id":id, "node_kind":"document", "owner_agent_id":output["owner_agent_id"],
-            "owner_user_id":output["owner_user_id"], "revision":revision, "lock_version":version,
-            "media_type":output["media_type"], "content_profile":output["content_profile"],
-            "content_profile_version":output["content_profile_version"],
-        })).await?;
-    }
+    // update_item also refreshes observers on a repeated move at the
+    // current version. The lock and content revision remain unchanged.
+    super::realtime::publish_update(&mut tx, id).await?;
     tx.commit().await?;
+    super::after_document_updates(&state.pool, &[id], actor.user.id).await;
     Ok(Json(output))
 }

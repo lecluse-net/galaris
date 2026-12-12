@@ -1,8 +1,7 @@
-use std::{borrow::Cow, sync::Arc};
+use std::borrow::Cow;
 
 use rig_core::{
     completion::{CompletionRequest, Reasoning},
-    message::{AssistantContent, Message},
     providers::openai::OpenAIConfig,
 };
 use serde_json::{Map, Value, json};
@@ -129,7 +128,6 @@ pub(crate) fn adapt_request(responses: bool, request: &mut CompletionRequest) {
     if let Some(top_p) = request.options.top_p.take() {
         set_control(request, "top_p", json!(top_p));
     }
-    strip_provider_items(request);
 }
 
 fn set_control(request: &mut CompletionRequest, field: &str, value: Value) {
@@ -140,26 +138,4 @@ fn set_control(request: &mut CompletionRequest, field: &str, value: Value) {
     {
         fields.insert(field.into(), value);
     }
-}
-
-fn strip_provider_items(request: &mut CompletionRequest) {
-    // The bridge has no resumable reasoning IDs. Keep canonical assistant
-    // text and tool call IDs, which still address a local replay or correction.
-    request.chat_history.retain_mut(|message| {
-        let Message::Assistant(assistant) = Arc::make_mut(message) else {
-            return true;
-        };
-        assistant.origin = None;
-        assistant.content = std::mem::take(&mut assistant.content)
-            .into_iter()
-            .filter(|item| {
-                !matches!(
-                    item,
-                    AssistantContent::Reasoning(_) | AssistantContent::Opaque(_)
-                )
-            })
-            .map(AssistantContent::into_canonical)
-            .collect();
-        !assistant.content.is_empty()
-    });
 }

@@ -15,8 +15,9 @@ use sha2::{Digest, Sha256};
 use sqlx::postgres::PgPoolOptions;
 
 use super::*;
+mod arbitration;
 use crate::app::{
-    agent::{
+    harness::{
         contracts::{ModelParameters, Output},
         structured_output::{StructuredMode, StructuredOutputSpec},
     },
@@ -68,7 +69,7 @@ fn answer(model: &str) -> impl IntoResponse + use<> {
     stream_answer(model, "Synthetic answer")
 }
 
-fn stream_answer(model: &str, content: &str) -> impl IntoResponse + use<> {
+pub(crate) fn stream_answer(model: &str, content: &str) -> impl IntoResponse + use<> {
     let text = json!({
         "id":"completion_fixture", "object":"chat.completion.chunk", "created":1,
         "model":model, "choices":[{"index":0,"delta":{

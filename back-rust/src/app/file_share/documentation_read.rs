@@ -5,8 +5,8 @@ use serde_json::{Map, Number, Value, json};
 use sqlx::{Postgres, Transaction};
 
 use crate::app::{
-    agent::contracts::InferenceError,
     documentation::{self, Corpus, SourceError},
+    harness::contracts::InferenceError,
     services::native_capabilities::documentation_file_read_access,
 };
 
@@ -75,16 +75,27 @@ pub(crate) fn schema() -> Value {
 }
 
 pub(crate) fn parse(arguments: Map<String, Value>) -> Result<Request, ReadError> {
+    let (uri, offset, max_chars) = parse_arguments(arguments)?;
+    Ok(Request {
+        path: source_path(&uri)?,
+        offset,
+        max_chars,
+    })
+}
+
+pub(super) fn parse_arguments(
+    arguments: Map<String, Value>,
+) -> Result<(String, usize, usize), ReadError> {
     let args: Arguments = serde_json::from_value(Value::Object(arguments))
         .map_err(|_| ReadError::InvalidArguments)?;
     if args.revision.is_some() || args.selector.is_some() {
         return Err(ReadError::InvalidArguments);
     }
-    Ok(Request {
-        path: source_path(&args.uri)?,
-        offset: natural_saturated(&args.offset)?,
-        max_chars: natural_saturated(&args.max_chars)?.clamp(1, MAX_FILE_READ_CHARS),
-    })
+    Ok((
+        args.uri,
+        natural_saturated(&args.offset)?,
+        natural_saturated(&args.max_chars)?.clamp(1, MAX_FILE_READ_CHARS),
+    ))
 }
 
 pub(super) fn natural_saturated(number: &Number) -> Result<usize, ReadError> {

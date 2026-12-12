@@ -14,6 +14,8 @@ pub(super) const PRINCIPALS: &str = "WITH principals AS (
 pub(super) const SHARE_CONFIG: &str =
     "LEFT JOIN public.share_configs c ON c.id=d.share_id AND c.deleted_at IS NULL AND c.resource_kind='process'";
 
+// process_definitions.global_access is the immutable pre-migration snapshot.
+// Only the current share config can grant public access.
 macro_rules! native_acl {
     ($level:literal, $grant:literal) => {
         concat!("(($4 IS NULL AND $5) OR (
@@ -21,7 +23,7 @@ macro_rules! native_acl {
                  OR EXISTS (SELECT FROM public.users own WHERE own.id=d.owner_user_id AND own.is_active))
                 AND (
                   ($4 IS NULL AND d.owner_user_id=$2) OR d.agent_id IN (SELECT id FROM principals)
-                  OR d.global_access", $level, " OR c.global_access", $level, "
+                  OR c.global_access", $level, "
                   OR (c.group_access", $level, " AND EXISTS (SELECT FROM membership t WHERE
                     EXISTS (SELECT FROM public.agent_teams a WHERE a.team_id=t.id AND a.agent_id=d.agent_id)
                     OR EXISTS (SELECT FROM public.team_users u WHERE u.team_id=t.id AND u.user_id=d.owner_user_id)))
@@ -39,6 +41,10 @@ pub(super) const NATIVE_WRITE_ACL: &str = native_acl!("=2", " AND g.can_write");
 /// Shared human run scope. Projections may add their own joins and never
 /// broaden the launcher or live definition policy.
 pub(super) fn visible_run_query(columns: &'static str, extra_joins: &'static str) -> String {
+    visible_run_projection(columns, extra_joins, "r.id = $1")
+}
+
+pub(super) fn visible_run_projection(columns: &'static str, extra_joins: &'static str, selection: &'static str) -> String {
     format!(
         "{PRINCIPALS}
          SELECT {columns}
@@ -46,7 +52,7 @@ pub(super) fn visible_run_query(columns: &'static str, extra_joins: &'static str
          LEFT JOIN public.process_definitions d ON d.id = r.process_id
          {SHARE_CONFIG}
          {extra_joins}
-         WHERE r.id = $1 AND r.deleted_at IS NULL
+         WHERE ({selection}) AND r.deleted_at IS NULL
            AND CASE WHEN r.engine_code <> 'galaris' THEN
                 $3 OR r.launcher_agent_id IN (SELECT id FROM principals)
            ELSE d.deleted_at IS NULL AND d.code IS NOT NULL AND {NATIVE_ACL} END",

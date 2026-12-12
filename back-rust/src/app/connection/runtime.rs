@@ -10,7 +10,7 @@ use crate::{
     core::{http::ApiError, params::crypto::Encryption, user::Actor},
 };
 
-pub(crate) use super::parameters::MANAGEMENT_SCOPE;
+pub(crate) use super::parameters::{MANAGEMENT_SCOPE, WORK_DELEGATION_SCOPE};
 
 #[derive(FromRow)]
 pub(crate) struct ConnectionValues {
@@ -20,6 +20,18 @@ pub(crate) struct ConnectionValues {
 }
 
 impl ConnectionValues {
+    pub(super) fn diagnostic(
+        settings: crate::app::services::management_read::ConnectionConfiguration,
+        locals: LocalParams,
+    ) -> Result<Self, ApiError> {
+        let globals = serde_json::from_value(settings.globals).map_err(|_| ApiError::internal())?;
+        Ok(Self {
+            schema: settings.schema,
+            globals: Some(Json(globals)),
+            locals: Json(locals),
+        })
+    }
+
     pub(crate) fn is_secret(&self, name: &str) -> bool {
         parameters::definition(&self.schema, name).is_some_and(parameters::is_password)
     }
@@ -180,6 +192,32 @@ pub(super) async fn console_values(
     .await
 }
 
+/// Only seed missing integrated accounts. An administrator may have disabled
+/// one or selected a different account. Neither decision is a default.
+pub(crate) async fn seed_optional_connections(
+    db: &mut PgConnection,
+    agent_id: i32,
+    services: &[&str],
+    inactive: &[&str],
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO public.connections (service_id, agent_id, singleton_key, active)
+         SELECT s.id, $1, 0, NOT (s.code=ANY($3))
+         FROM public.services s
+         WHERE s.code=ANY($2)
+           AND NOT EXISTS (SELECT FROM public.connections c
+                           WHERE c.service_id=s.id AND c.agent_id=$1)
+         ORDER BY s.id
+         ON CONFLICT (service_id, agent_id, singleton_key) DO NOTHING",
+    )
+    .bind(agent_id)
+    .bind(services)
+    .bind(inactive)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// Software-owned singleton, without changing connection identity or its parameters.
 pub(crate) async fn ensure_system_connections(
     db: &mut PgConnection,
@@ -253,4 +291,29 @@ pub(crate) async fn values_for_console_configuration(
     agent: i32,
 ) -> Result<Option<ConnectionValues>, sqlx::Error> {
     console_values(db, connection, agent, false).await
+}
+
+impl ConnectionValues {
+    /// Canonical effective values for a stored Mail approval. Never sent to
+    /// the provider or returned by a route. Unknown local settings fail closed.
+    pub(crate) fn consent_parameters(&self, key: &Encryption) -> Option<Value> {
+        let mut runtime = serde_json::Map::new();
+        for name in self.schema["params"].as_object()?.keys() {
+            if let Some(value) = self.effective_value(name, Some(key)).ok()? {
+                if !value.is_empty() {
+                    runtime.insert(name.clone(), Value::String(value));
+                }
+            }
+        }
+        for (name, value) in &self.locals.0 {
+            if let Some(value) = value.as_ref().filter(|v| !v.is_empty()) {
+                if parameters::is_local_scope(name) {
+                    runtime.insert(name.clone(), Value::String(value.clone()));
+                } else if parameters::definition(&self.schema, name).is_none() {
+                    return None;
+                }
+            }
+        }
+        Some(Value::Object(runtime))
+    }
 }

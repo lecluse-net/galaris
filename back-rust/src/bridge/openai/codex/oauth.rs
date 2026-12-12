@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use url::form_urlencoded::Serializer;
 
-use crate::{app::agent::contracts::InferenceError, core::params::crypto::Encryption};
+use crate::{app::harness::contracts::InferenceError, core::params::crypto::Encryption};
 
 pub(super) const CODEX_BASE: &str = "https://chatgpt.com/backend-api/codex";
 pub(super) const TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
@@ -322,6 +322,17 @@ fn decode_credentials(encryption: &Encryption, stored: &str) -> Result<Value, In
         .ok()
         .filter(Value::is_object)
         .ok_or(invalid)
+}
+
+/// A session may have been refreshed between snapshot and publication.
+/// A replacement without a verifiable account is not a match.
+pub(crate) fn same_account(encryption: &Encryption, first: &str, second: &str) -> bool {
+    let account = |stored: &str| {
+        let credentials = decode_credentials(encryption, stored).ok()?;
+        let claims = jwt_claims(text(&credentials, "access_token")?)?;
+        account_id(Some(&claims)).map(fingerprint)
+    };
+    account(first).is_some_and(|id| Some(id) == account(second))
 }
 
 fn fingerprint(value: &str) -> [u8; 32] {

@@ -111,6 +111,16 @@ pub(crate) async fn close_cycle_after_forced_work(
     }
 
     cycles::enqueue_children(&mut tx, goal_id, cycle_id).await?;
+    crate::app::memory::stage_goal_projections(&mut tx, &[goal_id]).await?;
+    // PostgreSQL delivers this notice only if the cycle and its child
+    // triggers commit together. A replay of a decided cycle emits nothing.
+    crate::core::websocket::notify(
+        &mut tx,
+        "goal.update",
+        None,
+        serde_json::json!({"id":goal_id}),
+    )
+    .await?;
     tx.commit().await?;
     Ok(Some(goal_id))
 }

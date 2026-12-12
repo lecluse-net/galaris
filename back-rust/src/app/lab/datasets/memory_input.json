@@ -1,0 +1,376 @@
+{
+  "$defs": {
+    "MemoryExtractionEvidence": {
+      "description": "A bounded source passage, distinct from the extractor's interpretation.",
+      "properties": {
+        "ref": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Ref",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "written",
+            "transcription",
+            "document_extraction",
+            "document_interpretation",
+            "attachment"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "message_id": {
+          "format": "uuid",
+          "title": "Message Id",
+          "type": "string"
+        },
+        "uri": {
+          "anyOf": [
+            {
+              "maxLength": 8192,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Uri"
+        },
+        "text": {
+          "default": "",
+          "maxLength": 8000,
+          "title": "Text",
+          "type": "string"
+        },
+        "version": {
+          "additionalProperties": true,
+          "title": "Version",
+          "type": "object"
+        },
+        "coverage": {
+          "additionalProperties": true,
+          "title": "Coverage",
+          "type": "object"
+        },
+        "locator": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Locator"
+        }
+      },
+      "required": [
+        "ref",
+        "kind",
+        "message_id"
+      ],
+      "title": "MemoryExtractionEvidence",
+      "type": "object"
+    },
+    "MemoryExtractionExistingMemory": {
+      "description": "One self-contained existing-memory candidate shown to the extractor.",
+      "properties": {
+        "id": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "content": {
+          "maxLength": 8000,
+          "minLength": 1,
+          "title": "Content",
+          "type": "string"
+        },
+        "keywords": {
+          "items": {
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Keywords",
+          "type": "array"
+        },
+        "score": {
+          "default": 0.0,
+          "title": "Score",
+          "type": "number"
+        },
+        "temporal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryTemporalAnchor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Revision"
+        },
+        "can_enrich": {
+          "default": false,
+          "title": "Can Enrich",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "content"
+      ],
+      "title": "MemoryExtractionExistingMemory",
+      "type": "object"
+    },
+    "MemoryExtractionMessage": {
+      "properties": {
+        "occurred_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Occurred At"
+        },
+        "speaker_name": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Speaker Name",
+          "type": "string"
+        },
+        "speaker_kind": {
+          "enum": [
+            "human",
+            "AI"
+          ],
+          "title": "Speaker Kind",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 8000,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/MemoryExtractionEvidence"
+          },
+          "maxItems": 64,
+          "title": "Evidence",
+          "type": "array"
+        }
+      },
+      "required": [
+        "speaker_name",
+        "speaker_kind",
+        "text"
+      ],
+      "title": "MemoryExtractionMessage",
+      "type": "object"
+    },
+    "MemoryTemporalAnchor": {
+      "additionalProperties": false,
+      "description": "Unset components are wildcards; weekday uses ISO Monday=1, Sunday=7.",
+      "properties": {
+        "year": {
+          "anyOf": [
+            {
+              "maximum": 9999,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Year"
+        },
+        "month": {
+          "anyOf": [
+            {
+              "maximum": 12,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Month"
+        },
+        "day": {
+          "anyOf": [
+            {
+              "maximum": 31,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Day"
+        },
+        "weekday": {
+          "anyOf": [
+            {
+              "maximum": 7,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Weekday"
+        },
+        "hour": {
+          "anyOf": [
+            {
+              "maximum": 23,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hour"
+        },
+        "minute": {
+          "anyOf": [
+            {
+              "maximum": 59,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minute"
+        }
+      },
+      "title": "MemoryTemporalAnchor",
+      "type": "object"
+    }
+  },
+  "description": "Portable input shared by Dream and the isolated Memory Lab.",
+  "properties": {
+    "source_kind": {
+      "enum": [
+        "work",
+        "conversation_round"
+      ],
+      "title": "Source Kind",
+      "type": "string"
+    },
+    "source_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Source At"
+    },
+    "timezone": {
+      "title": "Timezone",
+      "type": "string"
+    },
+    "topic": {
+      "additionalProperties": true,
+      "title": "Topic",
+      "type": "object"
+    },
+    "history": {
+      "items": {
+        "$ref": "#/$defs/MemoryExtractionMessage"
+      },
+      "maxItems": 5,
+      "title": "History",
+      "type": "array"
+    },
+    "current": {
+      "items": {
+        "$ref": "#/$defs/MemoryExtractionMessage"
+      },
+      "maxItems": 20,
+      "minItems": 1,
+      "title": "Current",
+      "type": "array"
+    },
+    "work_trace": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Work Trace"
+    },
+    "existing_memories": {
+      "items": {
+        "$ref": "#/$defs/MemoryExtractionExistingMemory"
+      },
+      "maxItems": 10,
+      "title": "Existing Memories",
+      "type": "array"
+    }
+  },
+  "required": [
+    "source_kind",
+    "topic",
+    "current"
+  ],
+  "title": "MemoryExtractionInput",
+  "type": "object"
+}

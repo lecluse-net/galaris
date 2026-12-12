@@ -22,6 +22,7 @@ use crate::app::llm::inference_router::ownership_tests::token;
 mod cohere;
 mod compact;
 mod fireworks;
+mod messages;
 mod mistral;
 mod profile;
 mod responses;
@@ -160,6 +161,33 @@ async fn upstream(
             Event::default().data(json!({"id":"synthetic-upstream", "object":"chat.completion.chunk", "created":1,
                 "model":"synthetic-provider-model", "choices":[{"index":0,"delta":delta,"finish_reason":finish}]}).to_string())
         };
+        if request.contains("journal-unicode") || request.contains("journal-burst") {
+            let large = request.contains("journal-unicode");
+            let content = if large { format!("x{}", "é".repeat(50_000)) } else { "é".to_owned() };
+            for _ in 0..if large {1} else {32} {
+                yield Ok::<_,std::convert::Infallible>(chunk(json!({"content":content}),Value::Null));
+            }
+            yield Ok(chunk(json!({}),json!("stop")));
+            yield Ok(Event::default().data("[DONE]"));
+            return;
+        }
+        if request.contains("strict-output") {
+            let text=if request.contains("not-object") {r#"["not-an-object"]"#}
+                else if request.contains("invalid") {r#"{"ok":"not-a-boolean"}"#} else {r#"{"ok":true}"#};
+            yield Ok::<_,std::convert::Infallible>(chunk(json!({"role":"assistant","content":text}),Value::Null));
+            yield Ok(chunk(json!({}),json!("stop")));
+            yield Ok(Event::default().data("[DONE]"));
+            return;
+        }
+        if request.contains("client-function") {
+            let name=if request.contains("unoffered") {"contact_create"} else {"team_list"};
+            yield Ok::<_, std::convert::Infallible>(chunk(json!({"role":"assistant","tool_calls":[
+                {"index":0,"type":"function","id":"client-call","function":{"name":name,"arguments":"{}"}}
+            ]}),Value::Null));
+            yield Ok(chunk(json!({}),json!("tool_calls")));
+            yield Ok(Event::default().data("[DONE]"));
+            return;
+        }
         yield Ok::<_, std::convert::Infallible>(chunk(json!({"role":"assistant","content":"Bonjour "}), Value::Null));
         if request.contains("live-gated") || request.contains("cancel-gated") {
             provider.finish_live.acquire().await.unwrap().forget();
@@ -171,7 +199,8 @@ async fn upstream(
         yield Ok(chunk(json!({"content":"à tous"}), Value::Null));
         yield Ok(chunk(json!({}), json!("length")));
         yield Ok(Event::default().data(json!({"id":"synthetic-upstream","object":"chat.completion.chunk","created":1,
-            "model":"synthetic-provider-model","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":5,"total_tokens":17,"prompt_tokens_details":{"cached_tokens":3}}}).to_string()));
+            "model":"synthetic-provider-model","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":5,"total_tokens":17,
+                "prompt_tokens_details":{"cached_tokens":3,"cache_write_tokens":2}}}).to_string()));
         yield Ok(Event::default().data("[DONE]"));
     };
     Sse::new(stream).into_response()
@@ -248,7 +277,10 @@ async fn postgres_generic_openai_chat_completions_keeps_native_authority_and_str
     let worker = tokio::spawn(worker::serve(pool.clone(), None, shutdown.clone()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api = format!("http://{}/api/llm/openai", listener.local_addr().unwrap());
-    let app = super::super::inference_router::routes().with_state(state);
+    let app = super::super::inference_router::routes()
+        .merge(super::super::profile_admin::routes())
+        .merge(super::super::embedded_anthropic::routes())
+        .with_state(state);
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let client = super::super::provider_resources::client().unwrap();
     let send = |body: Value| client.post(format!("{api}/chat/completions")).json(&body);
@@ -325,6 +357,10 @@ async fn postgres_generic_openai_chat_completions_keeps_native_authority_and_str
     assert!(provider.sent.lock().unwrap().is_empty());
 
     let mut supplied_label = body(&model_code, "response", false);
+    supplied_label["frequency_penalty"] = json!(-0.2);
+    supplied_label["presence_penalty"] = json!(0.6);
+    supplied_label["stop"] = json!(["Done", "Fin"]);
+    let expected_body = supplied_label.clone();
     supplied_label["api_token_label"] = json!("Spoofed label");
     let response = send(supplied_label)
         .bearer_auth(&owner)
@@ -350,12 +386,18 @@ async fn postgres_generic_openai_chat_completions_keeps_native_authority_and_str
     );
     assert_eq!(completed["choices"][0]["finish_reason"], "length");
     assert_eq!(completed["usage"]["total_tokens"], 17);
+    {
+        let sent = provider.sent.lock().unwrap();
+        assert_eq!(sent[0]["stop"], json!(["Done", "Fin"]));
+        assert_eq!(sent[0]["frequency_penalty"], json!(-0.2));
+        assert_eq!(sent[0]["presence_penalty"], json!(0.6));
+    }
     assert_eq!(
-        completed["usage"]["prompt_tokens_details"]["cached_tokens"],
-        3
+        completed["usage"]["prompt_tokens_details"],
+        json!({"cached_tokens":3,"cache_write_tokens":2})
     );
-    let recorded: (i32, String, i32, i32, String) = sqlx::query_as(
-        "SELECT requester_user_id, status::text, input_tokens, output_tokens, api_token_label FROM public.llm_calls WHERE id=$1",
+    let recorded: (i32, String, i32, i32, String, i32, i32) = sqlx::query_as(
+        "SELECT requester_user_id, status::text, input_tokens, output_tokens, api_token_label, cache_read_tokens, cache_write_tokens FROM public.llm_calls WHERE id=$1",
     ).bind(call).fetch_one(&pool).await.unwrap();
     assert_eq!(
         recorded,
@@ -364,7 +406,9 @@ async fn postgres_generic_openai_chat_completions_keeps_native_authority_and_str
             "completed".into(),
             12,
             5,
-            "Synthetic inference test".into()
+            "Synthetic inference test".into(),
+            3,
+            2
         )
     );
     let read = format!("{api}/inferences/{inference}");
@@ -388,10 +432,7 @@ async fn postgres_generic_openai_chat_completions_keeps_native_authority_and_str
         .await
         .unwrap();
     assert_eq!(saved["request"]["schema_version"], PROTOCOL_REQUEST);
-    assert_eq!(
-        saved["request"]["body"],
-        body(&model_code, "response", false)
-    );
+    assert_eq!(saved["request"]["body"], expected_body);
     {
         let requests = provider.sent.lock().unwrap();
         assert_eq!(requests.len(), 1);
@@ -410,7 +451,18 @@ async fn postgres_generic_openai_chat_completions_keeps_native_authority_and_str
     }
 
     let mut streaming = body("gpt-5.6-terra", "live-gated", true);
-    streaming["stream_options"] = json!({"include_usage":true});
+    streaming["store"] = json!(true);
+    assert_eq!(
+        send(streaming.clone())
+            .bearer_auth(&owner)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    streaming["store"] = json!(false);
+    streaming["stream_options"] = json!({"include_usage":true,"include_obfuscation":false});
     let response = tokio::time::timeout(
         Duration::from_secs(8),
         send(streaming).bearer_auth(&owner).send(),
@@ -512,6 +564,180 @@ async fn postgres_generic_openai_chat_completions_keeps_native_authority_and_str
     .expect("disconnect cancels the exact physical call");
     assert_eq!(provider.sent.lock().unwrap().len(), 5);
 
+    // A client function may share a name with MCP. Return it to the caller
+    // without dispatching anything in the name of the authenticated user.
+    for (prompt, stream) in [
+        ("client-function", false),
+        ("client-function", true),
+        ("unoffered-client-function", false),
+    ] {
+        let mut input = body(&model_code, prompt, stream);
+        input["tools"] = json!([{"type":"function","function":{"name":"team_list","description":"Client directory","parameters":{"type":"object","properties":{}}}}]);
+        input["tool_choice"] = json!("auto");
+        input["parallel_tool_calls"] = json!(false);
+        if stream || prompt.starts_with("unoffered") {
+            input["response_format"] = json!({"type":"json_object"});
+        }
+        let response = send(input).bearer_auth(&owner).send().await.unwrap();
+        let expected = if prompt.starts_with("unoffered") {
+            StatusCode::BAD_GATEWAY
+        } else {
+            StatusCode::OK
+        };
+        if response.status() != expected {
+            let status = response.status();
+            let value = response.text().await.unwrap();
+            let journal=sqlx::query_as::<_,(String,String,i64)>(
+                "SELECT i.status::text,a.status::text,(SELECT count(*) FROM llm_calls c WHERE c.inference_attempt_id=a.id)
+                 FROM llm_inferences i JOIN llm_inference_attempts a ON a.inference_id=i.id
+                 WHERE i.requester_user_id=$1 ORDER BY i.created_at DESC LIMIT 2")
+                .bind(owner_id).fetch_all(&pool).await.ok();
+            panic!(
+                "Unexpected Chat proposal result for {prompt}, stream={stream}, {status}: {value}. Latest operation, attempt and call counts: {journal:?}"
+            );
+        }
+        assert_eq!(
+            provider.sent.lock().unwrap().last().unwrap()["tools"][0]["function"]["name"],
+            "team_list"
+        );
+        if prompt.starts_with("unoffered") {
+            assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+            assert!(!response.text().await.unwrap().contains("contact_create"));
+            continue;
+        }
+        assert_eq!(
+            provider.sent.lock().unwrap().last().unwrap()["parallel_tool_calls"],
+            false
+        );
+        assert_eq!(response.status(), StatusCode::OK);
+        let call = if stream {
+            let text = response.text().await.unwrap();
+            assert!(text.contains("[DONE]"));
+            let frames: Vec<Value> = text
+                .lines()
+                .filter_map(|line| serde_json::from_str(line.strip_prefix("data: ")?).ok())
+                .collect();
+            assert!(
+                frames
+                    .iter()
+                    .any(|frame| frame["choices"][0]["finish_reason"] == "tool_calls")
+            );
+            let mut call = frames
+                .iter()
+                .find_map(|frame| frame.pointer("/choices/0/delta/tool_calls/0"))
+                .unwrap()
+                .clone();
+            assert_eq!(
+                call.as_object_mut().unwrap().remove("index"),
+                Some(json!(0))
+            );
+            call
+        } else {
+            let value: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+            assert_eq!(value["choices"][0]["finish_reason"], "tool_calls");
+            assert!(value["choices"][0]["message"]["content"].is_null());
+            value["choices"][0]["message"]["tool_calls"][0].clone()
+        };
+        assert_eq!(
+            call,
+            json!({"id":"client-call","type":"function","function":{"name":"team_list","arguments":"{}"}})
+        );
+    }
+    assert_eq!(provider.sent.lock().unwrap().len(), 8);
+    let mut followup = body(&model_code, "client-function", false);
+    followup["messages"].as_array_mut().unwrap().extend([
+        json!({"role":"assistant","content":null,"tool_calls":[{"id":"client-call","type":"function","function":{"name":"team_list","arguments":"{}"}}]}),
+        json!({"role":"tool","tool_call_id":"unknown","content":"Synthetic directory"}),
+    ]);
+    assert_eq!(
+        send(followup.clone())
+            .bearer_auth(&owner)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    followup["messages"][5]["tool_call_id"] = json!("client-call");
+    let response = send(followup).bearer_auth(&owner).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let value: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+    assert_eq!(value["choices"][0]["message"]["content"], "Bonjour à tous");
+    {
+        let wire = provider.sent.lock().unwrap();
+        assert_eq!(wire.len(), 9);
+        assert_eq!(wire.last().unwrap()["tool_choice"], "none");
+        let messages = wire.last().unwrap()["messages"].as_array().unwrap();
+        assert_eq!(
+            messages[messages.len() - 2]["tool_calls"][0]["id"],
+            "client-call"
+        );
+        assert_eq!(messages.last().unwrap()["role"], "tool");
+        assert_eq!(messages.last().unwrap()["tool_call_id"], "client-call");
+        assert_eq!(messages.last().unwrap()["content"], "Synthetic directory");
+    }
+
+    for (prompt, stream) in [("strict-output", false), ("invalid-strict-output", true)] {
+        let mut input = body(&model_code, prompt, stream);
+        if stream {
+            input["tools"] = json!([{"type":"function","function":{"name":"team_list","parameters":{"type":"object","properties":{}}}}]);
+        }
+        input["response_format"] = json!({"type":"json_schema","json_schema":{"name":"flag","strict":true,
+            "schema":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}}});
+        let response = send(input).bearer_auth(&owner).send().await.unwrap();
+        let format = provider.sent.lock().unwrap().last().unwrap()["response_format"].clone();
+        assert_eq!(format["type"], "json_schema");
+        assert_eq!(format["json_schema"]["name"], "flag");
+        if stream {
+            assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+            assert!(!response.text().await.unwrap().contains("not-a-boolean"));
+        } else {
+            assert_eq!(response.status(), StatusCode::OK);
+            let value: Value = response.json().await.unwrap();
+            assert_eq!(value["choices"][0]["message"]["content"], r#"{"ok":true}"#);
+        }
+    }
+    assert_eq!(provider.sent.lock().unwrap().len(), 11);
+    messages::exercise(
+        &client,
+        &api,
+        &model_code,
+        &format!("proxy-fixture-{suffix}/text/default"),
+        &owner,
+        &denied,
+    )
+    .await;
+    {
+        let sent = provider.sent.lock().unwrap();
+        assert_eq!(sent.len(), 15);
+        let result = sent.last().unwrap()["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert_eq!(result["tool_call_id"], "client-call");
+        assert_eq!(result["content"], "[tool_error] Directory unavailable");
+    }
+    for (prompt, stream) in [
+        ("strict-output JSON", false),
+        ("not-object strict-output JSON", true),
+    ] {
+        let mut input = body(&model_code, prompt, stream);
+        input["response_format"] = json!({"type":"json_object"});
+        let response = send(input).bearer_auth(&owner).send().await.unwrap();
+        assert_eq!(
+            provider.sent.lock().unwrap().last().unwrap()["response_format"],
+            json!({"type":"json_object"})
+        );
+        if stream {
+            assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+            assert!(!response.text().await.unwrap().contains("not-an-object"));
+        } else {
+            assert_eq!(response.status(), StatusCode::OK);
+            let value: Value = response.json().await.unwrap();
+            assert_eq!(value["choices"][0]["message"]["content"], r#"{"ok":true}"#);
+        }
+    }
     if let Some(value) = previous_profile {
         sqlx::query("UPDATE public.params SET value=$1 WHERE name='llm_profile_id'")
             .bind(value)

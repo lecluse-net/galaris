@@ -4,21 +4,54 @@ from collections.abc import Mapping
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from core import websocket
 from core.database import get_db
 from core.user import UserModel
-from .models import LLMCall
+from .models import LLMCall, LLMInference, LLMInferenceAttempt
 
 
-async def _authorize(user: UserModel, action: str, data: Mapping[str, Any]) -> bool:
+async def _authorize(user: UserModel, action: str, data: Mapping[str, Any]) -> bool | websocket.AuthorizedEvent:
     from app.agent import management_scope_for
     from . import llm_call_service
 
     if action == "cleanup" and not data:
         return True
     scope = await management_scope_for(user, get_db())
+    if action == "invalidate" or (action == "delete" and set(data) == {"id"}):
+        # Temporary coexistence relay. Re-read the same supervision scope
+        # for both invalidation and deletion, even for global readers.
+        if set(data) != {"id"}:
+            return False
+        try:
+            call_id = UUID(str(data["id"]))
+        except ValueError:
+            return False
+        archived = action == "delete"
+        private_call = (
+            select(LLMInferenceAttempt.id)
+            .join(LLMInference, LLMInference.id == LLMInferenceAttempt.inference_id)
+            .where(
+                LLMInferenceAttempt.id == LLMCall.inference_attempt_id,
+                or_(
+                    LLMInference.request["private_document_summary"].astext == "true",
+                    LLMInference.authority["source_kind"].astext == "goal_tracking",
+                ),
+            )
+            .exists()
+        )
+        visible = await get_db().scalar(llm_call_service.apply_agent_scope(
+            select(LLMCall.id).where(
+                LLMCall.id == call_id,
+                LLMCall.deleted_at.is_not(None) if archived else LLMCall.deleted_at.is_(None),
+                ~private_call,
+            ).execution_options(include_historized=archived),
+            None if scope.is_global else scope.agent_ids,
+        ))
+        if visible is None:
+            return False
+        return websocket.AuthorizedEvent({"id": str(call_id)} if archived else {})
     if scope.is_global:
         return True
     if action != "delete":

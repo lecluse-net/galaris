@@ -25,6 +25,7 @@ mod explicit_plan;
 mod force_terminate;
 mod goal_admission;
 mod management_reads;
+mod openai;
 mod plan;
 mod plan_sequence;
 
@@ -59,7 +60,7 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
     let reader = role(&pool, &format!("work-read-{unique}")).await;
     sqlx::query(
         "INSERT INTO public.role_privileges (role_id,privilege_id)
-         SELECT $1,id FROM public.privileges WHERE code='WORK_EDIT'
+         SELECT $1,id FROM public.privileges WHERE code IN ('WORK_EDIT','AGENT_API_ACCESS')
          UNION ALL SELECT $2,id FROM public.privileges WHERE code='WORK_ACCESS'",
     )
     .bind(editor)
@@ -149,9 +150,10 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/work", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
-        axum::serve(listener, routes().with_state(state))
-            .await
-            .unwrap()
+        let api = routes()
+            .merge(crate::app::agent::openai::routes())
+            .merge(native_text::openai::routes().layer(axum::Extension(crate::bridge::n8n::EXECUTION_LOOKUP)));
+        axum::serve(listener, api.with_state(state)).await.unwrap()
     });
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
@@ -560,28 +562,83 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
     .execute(&pool)
     .await
     .unwrap();
-    for (prompt, decision, status, model_sequence) in [
+    for (prompt, decision, status, model_sequence, route, effort) in [
         (
             "Answer the synthetic work.",
             Some("EXEC"),
             "SUCCESS",
             vec![dispatcher, llm],
+            None,
+            None,
+        ),
+        (
+            "Answer the synthetic work.",
+            Some("EXEC"),
+            "SUCCESS",
+            vec![dispatcher, llm],
+            Some("EXEC"),
+            None,
+        ),
+        (
+            "Answer the synthetic work.",
+            Some("EXEC"),
+            "SUCCESS",
+            vec![llm],
+            None,
+            Some("standard"),
+        ),
+        (
+            "@standard Answer the synthetic work. « @plan »",
+            Some("EXEC"),
+            "SUCCESS",
+            vec![llm],
+            None,
+            None,
+        ),
+        (
+            "@plan @standard Answer the synthetic work.",
+            Some("EXEC"),
+            "SUCCESS",
+            vec![llm],
+            Some("EXEC"),
+            None,
+        ),
+        (
+            "Answer the synthetic work.",
+            Some("EXEC"),
+            "ERROR",
+            vec![dispatcher],
+            None,
+            Some("high"),
         ),
         (
             "Synthetic work requiring a plan.",
             Some("PLAN"),
             "ERROR",
             vec![dispatcher],
+            Some("EXEC"),
+            None,
+        ),
+        (
+            "Synthetic work requiring a plan.",
+            Some("PLAN"),
+            "ERROR",
+            vec![dispatcher],
+            None,
+            None,
         ),
         (
             "Synthetic work with a malformed routing reply.",
             None,
             "ERROR",
             vec![dispatcher],
+            None,
+            None,
         ),
     ] {
         let payload = json!({
             "label":"Automatic synthetic Work", "objective":format!("<p>{prompt}</p>"), "agent_id":agent,
+            "forced_route":route,"forced_effort":effort,
         });
         let draft_response = submit(&payload, Some(&owner_token), true)
             .send()
@@ -592,9 +649,9 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
         assert_eq!(response_status, StatusCode::CREATED, "{draft_text}");
         let draft: Value = serde_json::from_str(&draft_text).unwrap();
         let id: Uuid = serde_json::from_value(draft["id"].clone()).unwrap();
-        assert!(draft["forced_route"].is_null());
-        assert!(draft["forced_effort"].is_null());
-        let constrained = decision == Some("EXEC");
+        assert_eq!(draft["forced_route"], json!(route));
+        assert_eq!(draft["forced_effort"], json!(effort));
+        let constrained = model_sequence.len() == 2 && route.is_none() && effort.is_none();
         if constrained {
             sqlx::query("UPDATE public.params SET value='10' WHERE name='WORK_ROOT_MAX_TOKENS'")
                 .execute(&pool)
@@ -693,8 +750,15 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         })
-        .await
-        .unwrap();
+        .await;
+        let Ok(result) = result else {
+            let state: (String, bool, i32, bool, Option<String>) = sqlx::query_as(
+                "SELECT status::text,paused,attempt_count,lease_token IS NOT NULL,last_error FROM public.work WHERE id=$1"
+            ).bind(id).fetch_one(&pool).await.unwrap();
+            panic!(
+                "Work timed out for route={route:?}, effort={effort:?}, decision={decision:?}, state={state:?}"
+            );
+        };
         assert_eq!(result["status"], status, "{result}");
         if let Some(decision) = decision {
             assert_eq!(result["dispatch_result"]["decision"]["route"], decision);
@@ -714,7 +778,27 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
                 .collect::<Vec<_>>(),
             model_sequence
         );
+        if effort == Some("standard") || prompt.contains("@standard") {
+            assert_eq!(result["forced_route"], json!(route));
+            assert_eq!(result["forced_effort"], "standard");
+            assert_eq!(physical[0].1, "agent.exec");
+            assert_eq!(result["dispatch_result"]["decision_inference"], Value::Null);
+            assert!((result["cost"].as_f64().unwrap() - 0.013).abs() < 1e-10);
+            continue;
+        }
         assert_eq!(physical[0].1, "agent.dispatch");
+        if route.is_some() || effort.is_some() {
+            let choices = result["dispatch_result"]["pipeline_policy"]["dispatch_choices"]
+                .as_array()
+                .unwrap();
+            assert_eq!(choices.len(), 2);
+            assert!(
+                choices
+                    .iter()
+                    .all(|choice| route.is_none_or(|value| choice["route"] == value)
+                        && effort.is_none_or(|value| choice["effort"] == value))
+            );
+        }
         if status == "SUCCESS" {
             assert_eq!(physical[1].1, "agent.exec");
             assert_ne!(physical[0].2, physical[1].2);
@@ -728,6 +812,7 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
         }
     }
 
+    openai::verify(&pool, &base, owner, agent, &reader_token, &stranger_token,&encryption).await;
     shutdown.cancel();
     llm_worker.await.unwrap();
     work_worker.await.unwrap();
@@ -817,8 +902,12 @@ async fn model(
                 .contains(&json!("route"))
         );
         let arguments = match prompt {
-            "Answer the synthetic work." => json!({
-                "route":"EXEC", "effort":"standard", "organization":"direct", "language":"fr",
+            text if text.starts_with("Answer the synthetic explicit work. Delegate to ") => json!({
+                "route":"EXEC", "effort":"standard", "organization":"direct", "language":"en",
+            }),
+            "Answer the synthetic work." | "Answer the synthetic explicit work in text." => json!({
+                "route":"EXEC", "effort":"standard", "organization":"direct",
+                "language":if prompt.contains("explicit") {"en"} else {"fr"},
             }),
             "Synthetic work requiring a plan." => json!({
                 "route":"PLAN", "effort":"high", "organization":"direct", "language":"fr",
@@ -844,7 +933,26 @@ async fn model(
         );
     }
     assert_eq!(request["model"], "fixture-work-model");
-    assert_eq!(prompt, "Answer the synthetic work.");
+    if prompt.contains("Synthetic API") {
+        assert!(!prompt.contains("galaris_process_context"));
+        assert!(
+            prompt.ends_with("Répondre à ce message : @standard Synthetic API <literal>"),
+            "{prompt}"
+        );
+        if prompt.contains("Prior messages") {
+            assert!(prompt.contains("Synthetic history @plan"), "{prompt}");
+        }
+    } else {
+        assert!(
+            matches!(
+                prompt,
+                "Answer the synthetic work."
+                    | "@standard Answer the synthetic work. « @plan »"
+                    | "@plan @standard Answer the synthetic work."
+            ),
+            "{prompt}"
+        );
+    }
     calls.fetch_add(1, Ordering::SeqCst);
     let text = json!({
         "id":"completion_fixture", "object":"chat.completion.chunk", "created":1,

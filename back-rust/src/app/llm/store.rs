@@ -8,15 +8,19 @@ use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::app::agent::contracts::{AIMessage, AIResult};
+use crate::app::harness::{
+    contracts::{AIMessage, AIResult},
+    events::{AgentAttempt, Producer},
+};
 
+mod historical;
 mod journal;
 mod projected_prompt;
 pub(crate) use journal::specialist;
 pub(crate) use journal::voice::cancel_voice_calls_in;
 pub(crate) use journal::{
     CallAccounting, CallAdmission, DecisionTrace, DecisionUnavailableReason, DetachedCall,
-    OutputRetryDecision, OutputRetryTicket, ProfileFallbackReason, usage_for_calls,
+    OutputRetryDecision, OutputRetryTicket, ProfileFallbackReason, account_run_calls, usage_for_calls,
 };
 #[cfg(test)]
 mod tests;
@@ -109,6 +113,12 @@ pub(crate) struct InferenceAuthority {
     /// Proof set by the authenticated standalone API, never by its request body.
     #[serde(skip_serializing_if = "is_false")]
     pub authenticated_direct: bool,
+    #[serde(skip_serializing_if="Option::is_none")]
+    // Keep the persisted key for Work records written before Deep used the same gateway.
+    pub work_gateway: Option<crate::app::services::runtime_grants::RuntimeGateway>,
+    /// Authenticated inline image, sealed for this user and exact model.
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub sealed_proxy_image:Option<String>,
     /// Opaque server-owned proof for revalidating a Work, round or Deep lease.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin_claim: Option<Value>,
@@ -219,6 +229,7 @@ pub(crate) enum ExecutionControl {
 pub(crate) struct PendingInference {
     pub id: Uuid,
     pub interactive: bool,
+    pub nested: bool,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -227,7 +238,9 @@ pub(crate) struct AttemptSnapshot {
     pub number: i32,
     pub status: InferenceState,
     pub call_ids: Vec<Uuid>,
+    #[serde(serialize_with = "crate::core::http::optional_timestamp")]
     pub started_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "crate::core::http::optional_timestamp")]
     pub completed_at: Option<DateTime<Utc>>,
     pub result: Option<Value>,
 }
@@ -241,6 +254,7 @@ pub(crate) struct InferenceSnapshot {
     pub attempts: Vec<AttemptSnapshot>,
     pub cost: f64,
     pub revision: i32,
+    #[serde(serialize_with = "crate::core::http::optional_timestamp")]
     pub deadline_at: Option<DateTime<Utc>>,
 }
 
@@ -257,6 +271,8 @@ pub(crate) struct CommandReceipt {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct InferenceEvent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub producer: Option<Producer>,
     pub inference_id: Uuid,
     pub attempt_id: Uuid,
     pub sequence: i32,
@@ -280,6 +296,7 @@ pub(crate) struct EventBatch {
 #[derive(Clone)]
 pub(crate) struct InferenceStore {
     pool: PgPool,
+    direct_only: bool,
 }
 
 #[derive(FromRow)]
@@ -295,7 +312,43 @@ struct Operation {
     deadline_at: Option<DateTime<Utc>>,
 }
 
+fn is_legacy_direct(operation: &Operation, autonomous: bool) -> bool {
+    (matches!(
+        operation.request["schema_version"].as_str(),
+        Some("galaris.text-inference-request/v1" | "galaris.structured-inference-request/v1")
+    ) || (autonomous && historical::public_protocol(&operation.request))) && operation.requester_user_id.is_some_and(|id| id > 0 && operation.authority["requester_user_id"] == id)
+        && operation.authority["source_kind"].is_null()
+        && operation.authority["source_id"].is_null()
+        && operation.authority["messenger_origin"] != true
+        && operation.authority["origin_claim"].is_null()
+        && operation.authority["work_gateway"].is_null()
+        && ["work_id","work_attempt_id","agent_run_id","conversation_round_id","process_run_id",
+            "deep_session_id","deep_submission_id","origin","authority"]
+            .iter().all(|key| operation.request[*key].is_null())
+}
+
 impl Operation {
+    fn agent_attempt(&self, attempt_id: Uuid) -> Option<AgentAttempt> {
+        // A caller-supplied purpose alone never creates an agent parent.
+        if !self.authority["origin_claim"].is_object() {
+            return None;
+        }
+        let binding = (
+            self.authority["source_kind"].as_str()?,
+            self.request["origin"]["kind"].as_str()?,
+            self.request["purpose"].as_str()?,
+        );
+        match binding {
+            ("work", "work" | "task", "agent.exec")
+            | ("conversation", "conversation", "conversation.text")
+            | ("conversation", "deep", "conversation.deep") => Some(AgentAttempt {
+                call_id: self.request["run_id"].as_str()?.parse().ok()?,
+                attempt_id,
+            }),
+            _ => None,
+        }
+    }
+
     fn authority(&self) -> Result<InferenceAuthority, StoreError> {
         decode_authority(self.authority.clone(), self.requester_user_id)
     }
@@ -338,7 +391,22 @@ const RECEIPT: &str = "SELECT id, inference_id, attempt_id, action::text, expect
 
 impl InferenceStore {
     pub(crate) fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self { pool, direct_only: false }
+    }
+
+    /// Pilot workers may claim only authenticated human requests. Managed
+    /// agent runs and legacy requests stay with the runtime that issued them.
+    pub(super) fn for_pilot(pool: PgPool) -> Self {
+        Self { pool, direct_only: true }
+    }
+
+    fn owns(&self, operation: &Operation) -> bool {
+        operation.request["schema_version"].as_str() == Some(REQUEST_VERSION)
+            && (!self.direct_only || (operation.authority["authenticated_direct"] == true
+                && operation.authority["work_gateway"].is_null()
+                && operation.authority["origin_claim"].is_null()
+                && operation.authority["source_kind"].is_null()
+                && operation.authority["manual_driver"] != true))
     }
 
     pub(crate) async fn create(
@@ -380,65 +448,7 @@ impl InferenceStore {
     ) -> Result<Uuid, StoreError> {
         validate_authority(authority)?;
         let mut request = request.clone();
-        let object = request.as_object_mut().ok_or(StoreError::InvalidRequest(
-            "Expected an inference request object",
-        ))?;
-        if object.get("prompt").and_then(Value::as_str).is_none()
-            || object
-                .get("llm_id")
-                .and_then(Value::as_i64)
-                .is_none_or(|id| id < 1 || id > i64::from(i32::MAX))
-            || object.get("agent_id").is_some_and(|agent| {
-                !agent.is_null()
-                    && agent
-                        .as_i64()
-                        .is_none_or(|id| id < 1 || id > i64::from(i32::MAX))
-            })
-        {
-            return Err(StoreError::InvalidRequest(
-                "Invalid inference prompt, model or agent",
-            ));
-        }
-        // The authority and provider credentials are supplied out of band by the server.
-        // Tool schemas and prompt text can legitimately mention words such as "token".
-        for field in [
-            "authority",
-            "origin_claim",
-            "requester_user_id",
-            "api_key",
-            "credential",
-            "oauth_credentials",
-            "authorization",
-            "headers",
-            "base_url",
-        ] {
-            if object.keys().any(|key| key.eq_ignore_ascii_case(field)) {
-                return Err(StoreError::InvalidRequest(
-                    "Inference request contains server-owned fields",
-                ));
-            }
-            if object
-                .get("parameters")
-                .and_then(Value::as_object)
-                .is_some_and(|params| {
-                    params.keys().any(|key| key.eq_ignore_ascii_case(field))
-                        || params
-                            .get("additional")
-                            .and_then(Value::as_object)
-                            .is_some_and(|additional| {
-                                additional.keys().any(|key| key.eq_ignore_ascii_case(field))
-                            })
-                })
-            {
-                return Err(StoreError::InvalidRequest(
-                    "Inference parameters contain server-owned fields",
-                ));
-            }
-        }
-        object.insert(
-            "schema_version".into(),
-            Value::String(REQUEST_VERSION.into()),
-        );
+        validate_request(&mut request)?;
         let deadline = deadline_seconds(&request)?;
         let authority_json = serde_json::to_value(authority)
             .map_err(|_| StoreError::InvalidRequest("Invalid inference authority"))?;
@@ -486,6 +496,14 @@ impl InferenceStore {
             agent_ids.map(|ids| ids.iter().map(i32::to_string).collect::<Vec<_>>());
         Ok(sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM llm_inferences WHERE id=$1
+             AND NOT authority ? 'work_gateway'
+             AND (authority->>'source_kind') IS DISTINCT FROM 'memory_summary'
+             AND (authority->>'source_kind') IS DISTINCT FROM 'document_analysis'
+             AND NOT (coalesce(authority->>'source_kind','')='message' AND authority ? 'origin_claim'
+                       AND request->>'purpose' IN ('dream.topic_continuity','dream.topic_reuse'))
+             AND (authority->>'source_kind') IS DISTINCT FROM 'conversation_process_inputs'
+             AND NOT (authority @> '{\"source_kind\":\"process\"}' AND authority ? 'origin_claim'
+                      AND request->>'schema_version'=$5)
              AND (authority->>'source_kind') IS DISTINCT FROM $4 AND
              ($3::text[] IS NULL OR requester_user_id=$2 OR request->>'agent_id'=ANY($3)))",
         )
@@ -493,6 +511,7 @@ impl InferenceStore {
         .bind(requester_user_id)
         .bind(allowed_agents)
         .bind(crate::app::goal::TRACKING_SOURCE_KIND)
+        .bind(REQUEST_VERSION)
         .fetch_one(&self.pool)
         .await?)
     }
@@ -501,8 +520,9 @@ impl InferenceStore {
         let mut transaction = self.pool.begin().await?;
         let (operation, attempt) = lock_operation(&mut transaction, id).await?;
         if operation.status != InferenceState::Queued
+            || operation.authority.get("parked_tool").is_some()
             || attempt.status != InferenceState::Queued
-            || operation.request["schema_version"].as_str() != Some(REQUEST_VERSION)
+            || !self.owns(&operation)
         {
             return Ok(None);
         }
@@ -603,8 +623,25 @@ impl InferenceStore {
         command_id: Uuid,
         expected_revision: Option<i32>,
     ) -> Result<CommandReceipt, StoreError> {
+        self.command_owned(id, action, command_id, expected_revision, None).await
+    }
+
+    pub(super) async fn command_owned(
+        &self,
+        id: Uuid,
+        action: InferenceAction,
+        command_id: Uuid,
+        expected_revision: Option<i32>,
+        actor: Option<(i32, Option<i32>)>,
+    ) -> Result<CommandReceipt, StoreError> {
+        let owner = actor.map(|(id, _)| id);
         let mut transaction = self.pool.begin().await?;
-        let (operation, attempt) = lock_operation(&mut transaction, id).await?;
+        let (mut operation, attempt) = lock_operation(&mut transaction, id).await?;
+        if owner.is_some() && matches!(action, InferenceAction::Start | InferenceAction::Resume | InferenceAction::Replay)
+            && owner != operation.requester_user_id
+        {
+            return Err(StoreError::Conflict("The original requester is required"));
+        }
         if let Some(receipt) = sqlx::query_as::<_, CommandReceipt>(RECEIPT)
             .bind(command_id)
             .fetch_optional(&mut *transaction)
@@ -623,10 +660,16 @@ impl InferenceStore {
         if expected_revision.is_some_and(|expected| expected != operation.revision) {
             return Err(StoreError::Conflict("Inference revision changed"));
         }
-        if operation.request["schema_version"].as_str() != Some(REQUEST_VERSION) {
-            return Err(StoreError::Conflict(
-                "This inference belongs to the Python runtime",
-            ));
+        let legacy = self.direct_only && owner.is_some() && is_legacy_direct(&operation, false);
+        if !legacy && operation.request["schema_version"].as_str() != Some(REQUEST_VERSION) {
+            if self.direct_only || owner.is_none() || owner != operation.requester_user_id
+                || !is_legacy_direct(&operation, true)
+            {
+                return Err(StoreError::Conflict(
+                    "This inference belongs to the Python runtime",
+                ));
+            }
+            historical::adopt(&mut transaction, &mut operation, &attempt, action, actor.and_then(|(_,role)|role)).await?;
         }
         let authority = operation.authority()?;
         if authority.origin_claim.is_some()
@@ -654,7 +697,9 @@ impl InferenceStore {
             InferenceAction::Replay => {
                 let new_id = Uuid::new_v4();
                 let mut request = operation.request.clone();
-                request["run_id"] = json!(new_id);
+                if !legacy {
+                    request["run_id"] = json!(new_id);
+                }
                 insert_operation(
                     &mut transaction,
                     new_id,
@@ -769,6 +814,9 @@ impl InferenceStore {
         .bind(command_id).bind(id).bind(attempt.id).bind(action).bind(expected_revision)
         .bind(applied.then_some(now)).bind(replay_id).fetch_optional(&mut *transaction).await?
         .ok_or(StoreError::Conflict("A command identity cannot be reused for another action"))?;
+        if legacy {
+            crate::core::websocket::notify(&mut transaction, "llm_inference.control", None, json!({"id":id})).await?;
+        }
         notify_changed(&mut transaction, id).await?;
         transaction.commit().await?;
         Ok(receipt)
@@ -1009,8 +1057,9 @@ impl InferenceStore {
         let (state, final_sequence, result): (InferenceState, Option<i32>, Option<Value>) = sqlx::query_as(
             "SELECT status::text, final_sequence, result FROM llm_inference_attempts WHERE inference_id=$1 AND id=$2",
         ).bind(id).bind(attempt_id).fetch_optional(&mut *transaction).await?.ok_or(StoreError::NotFound)?;
-        let rows: Vec<(i32, Uuid, Value)> = sqlx::query_as(
-            "SELECT e.inference_sequence,e.call_id,e.payload->'message' FROM llm_call_events e
+        let rows: Vec<(i32, Uuid, Value, Option<String>)> = sqlx::query_as(
+            "SELECT e.inference_sequence,e.call_id,e.payload->'message',
+                    e.payload#>>'{producer,parent,call_id}' FROM llm_call_events e
              JOIN llm_calls c ON c.id=e.call_id WHERE c.inference_attempt_id=$1 AND e.inference_id=$2
              AND e.inference_sequence>$3 AND e.payload->>'kind'='message'
              ORDER BY e.inference_sequence LIMIT $4",
@@ -1018,7 +1067,10 @@ impl InferenceStore {
         transaction.commit().await?;
         let mut events: Vec<_> = rows
             .into_iter()
-            .map(|(sequence, call_id, message)| InferenceEvent {
+            .map(|(sequence, call_id, message, parent)| InferenceEvent {
+                producer: parent.and_then(|id| id.parse().ok()).map(|call_id| {
+                    Producer::AgentCall(AgentAttempt { call_id, attempt_id })
+                }),
                 inference_id: id,
                 attempt_id,
                 sequence,
@@ -1030,6 +1082,10 @@ impl InferenceStore {
             && let Some(result) = result
         {
             events.push(InferenceEvent {
+                producer: result["metadata"]["producer"]["call_id"]
+                    .as_str()
+                    .and_then(|id| id.parse().ok())
+                    .map(|call_id| Producer::AgentCall(AgentAttempt { call_id, attempt_id })),
                 inference_id: id,
                 attempt_id,
                 sequence,
@@ -1042,18 +1098,25 @@ impl InferenceStore {
     pub(crate) async fn pending(&self) -> Result<Vec<PendingInference>, StoreError> {
         Ok(sqlx::query_as(
             "WITH candidates AS (
-                SELECT id, created_at, coalesce(request#>>'{origin,kind}'='conversation', false) AS interactive
+                SELECT id, created_at, coalesce(request#>>'{origin,kind}'='conversation', false) AS interactive,
+                    coalesce(authority->>'source_kind' IN ('memory_summary','conversation_process_inputs')
+                       AND authority ? 'origin_claim',false) AS nested
                 FROM llm_inferences WHERE status='queued' AND request->>'schema_version'=$1
+                AND (NOT $2 OR (authority->'authenticated_direct'='true'::jsonb AND NOT (authority ? 'work_gateway')))
+                AND NOT (authority ? 'parked_tool')
                 AND authority->'manual_driver' IS DISTINCT FROM 'true'::jsonb
              )
-             (SELECT id, created_at, interactive FROM candidates WHERE interactive
+             (SELECT * FROM candidates WHERE nested ORDER BY created_at,id LIMIT 20)
+             UNION ALL
+             (SELECT * FROM candidates WHERE interactive AND NOT nested
               ORDER BY created_at,id LIMIT 20)
              UNION ALL
-             (SELECT id, created_at, interactive FROM candidates WHERE NOT interactive
+             (SELECT * FROM candidates WHERE NOT interactive AND NOT nested
               ORDER BY created_at,id LIMIT 20)
-             ORDER BY interactive DESC, created_at, id",
+             ORDER BY nested DESC, interactive DESC, created_at, id",
         )
         .bind(REQUEST_VERSION)
+        .bind(self.direct_only)
         .fetch_all(&self.pool)
         .await?)
     }
@@ -1087,14 +1150,16 @@ impl InferenceStore {
         let ids: Vec<Uuid> = sqlx::query_scalar(
             "SELECT i.id FROM llm_inferences i JOIN llm_inference_attempts a ON a.inference_id=i.id
              AND a.number=i.generation WHERE a.status='running' AND a.lease_expires_at<=clock_timestamp()
-             AND i.request->>'schema_version'=$1 ORDER BY a.lease_expires_at,a.id LIMIT 100",
-        ).bind(REQUEST_VERSION).fetch_all(&self.pool).await?;
+             AND i.request->>'schema_version'=$1
+             AND (NOT $2 OR (i.authority->'authenticated_direct'='true'::jsonb AND NOT (i.authority ? 'work_gateway')))
+             ORDER BY a.lease_expires_at,a.id LIMIT 100",
+        ).bind(REQUEST_VERSION).bind(self.direct_only).fetch_all(&self.pool).await?;
         let mut recovered = 0;
         for id in ids {
             let mut transaction = self.pool.begin().await?;
             let (operation, attempt) = lock_operation(&mut transaction, id).await?;
             let now = database_now(&mut transaction).await?;
-            if attempt.status != InferenceState::Running
+            if !self.owns(&operation) || attempt.status != InferenceState::Running
                 || attempt.lease_expires_at.is_none_or(|expires| expires > now)
             {
                 continue;
@@ -1112,12 +1177,84 @@ impl InferenceStore {
             transaction.commit().await?;
             recovered += 1;
         }
-        Ok(recovered + journal::recover_detached(&self.pool).await?)
+        recovered += journal::recover_detached(&self.pool, self.direct_only).await?;
+        if !self.direct_only {
+            recovered += historical::recover_expired(&self.pool).await?;
+            recovered += journal::recover_legacy_direct(&self.pool).await?;
+        }
+        Ok(recovered)
     }
 }
 
+fn validate_request(request: &mut Value) -> Result<(), StoreError> {
+    let object = request.as_object_mut().ok_or(StoreError::InvalidRequest(
+        "Expected an inference request object",
+    ))?;
+    if object.get("prompt").and_then(Value::as_str).is_none()
+        || object
+            .get("llm_id")
+            .and_then(Value::as_i64)
+            .is_none_or(|id| id < 1 || id > i64::from(i32::MAX))
+        || object.get("agent_id").is_some_and(|agent| {
+            !agent.is_null()
+                && agent
+                    .as_i64()
+                    .is_none_or(|id| id < 1 || id > i64::from(i32::MAX))
+        })
+    {
+        return Err(StoreError::InvalidRequest(
+            "Invalid inference prompt, model or agent",
+        ));
+    }
+    // The authority and provider credentials are supplied out of band by the server.
+    // Tool schemas and prompt text can legitimately mention words such as "token".
+    for field in [
+        "authority",
+        "origin_claim",
+        "requester_user_id",
+        "api_key",
+        "credential",
+        "oauth_credentials",
+        "authorization",
+        "headers",
+        "base_url",
+    ] {
+        if object.keys().any(|key| key.eq_ignore_ascii_case(field)) {
+            return Err(StoreError::InvalidRequest(
+                "Inference request contains server-owned fields",
+            ));
+        }
+        if object
+            .get("parameters")
+            .and_then(Value::as_object)
+            .is_some_and(|params| {
+                params.keys().any(|key| key.eq_ignore_ascii_case(field))
+                    || params
+                        .get("additional")
+                        .and_then(Value::as_object)
+                        .is_some_and(|additional| {
+                            additional.keys().any(|key| key.eq_ignore_ascii_case(field))
+                        })
+            })
+        {
+            return Err(StoreError::InvalidRequest(
+                "Inference parameters contain server-owned fields",
+            ));
+        }
+    }
+    object.insert(
+        "schema_version".into(),
+        Value::String(REQUEST_VERSION.into()),
+    );
+    Ok(())
+}
+
 fn validate_authority(authority: &InferenceAuthority) -> Result<(), StoreError> {
-    if authority.requester_user_id.is_some_and(|id| id < 1)
+    if authority.work_gateway.as_ref().is_some_and(|gateway|
+        !authority.authenticated_direct || authority.requester_user_id!=Some(gateway.requester)
+        || authority.profile_fallback.is_some() || authority.api_token_label.is_some())
+        || authority.sealed_proxy_image.is_some() && !authority.authenticated_direct
+        || authority.requester_user_id.is_some_and(|id| id < 1)
         || (authority.authenticated_direct
             && (authority.requester_user_id.is_none()
                 || authority.origin_claim.is_some()
@@ -1260,6 +1397,171 @@ async fn load_operation(connection: &mut PgConnection, id: Uuid) -> Result<Opera
         .ok_or(StoreError::NotFound)
 }
 
+/// The caller holds the analysis row lock shared with batch admission.
+/// A checkpoint cannot redirect cancellation to an unrelated inference.
+pub(super) async fn stop_document_batch(
+    db: &mut PgConnection,
+    analysis: Uuid,
+    owner: i32,
+    completed: u32,
+    pending: Uuid,
+) -> Result<bool, StoreError> {
+    let batch = |number| Uuid::new_v5(&analysis, format!("document-batch:{number}").as_bytes());
+    if pending != batch(completed) && completed.checked_sub(1).map(batch) != Some(pending) {
+        return Err(StoreError::Conflict("Unexpected document batch"));
+    }
+    let (operation, attempt) = lock_operation(db, pending).await?;
+    if operation.request["purpose"] != "document.analysis" || operation.request["agent_id"] != owner {
+        return Err(StoreError::Conflict("Unrelated inference"));
+    }
+    use InferenceState::*;
+    if matches!(operation.status, Completed | Failed | Interrupted | Stopped | Paused) {
+        return Ok(false);
+    }
+    if pending != batch(completed) {
+        return Err(StoreError::Conflict("Unexpected active document batch"));
+    }
+    stop_owned_operation(db, operation, attempt).await
+}
+
+/// The caller holds the ProcessRun lock, ahead of the inference lock just
+/// as for physical admission. The attempt identity cannot redirect a stop.
+pub(crate) async fn stop_process_decision(
+    db:&mut PgConnection, run:Uuid, node:Uuid, attempt:Uuid, pending:Uuid,
+)->Result<bool,StoreError>{
+    if Uuid::new_v5(&attempt,b"simple-llm")!=pending {
+        return Err(StoreError::Conflict("Unexpected Process decision"));
+    }
+    let (operation,physical)=lock_operation(db,pending).await?;
+    let authority=operation.authority()?;
+    let claim=authority.origin_claim.as_ref().ok_or(StoreError::Conflict("Missing Process owner"))?;
+    if super::process::call_owner(&authority)!=Some(run)
+        || claim["node"]!=json!(node) || claim["attempt"]!=json!(attempt)
+        || operation.request["purpose"]!="process.exec" || operation.request["schema_version"]!=REQUEST_VERSION {
+        return Err(StoreError::Conflict("Unrelated Process inference"));
+    }
+    if operation.status.is_terminal() {
+        return Ok(false);
+    }
+    stop_owned_operation(db,operation,physical).await
+}
+
+async fn stop_owned_operation(db:&mut PgConnection,operation:Operation,attempt:Attempt)->Result<bool,StoreError>{
+    use InferenceState::*;
+    let pending=operation.id;
+    if operation.status == Stopping {
+        return Ok(true);
+    }
+    let legacy = operation.request["schema_version"] == "galaris.protocol-inference-request/v1";
+    if !legacy && operation.request["schema_version"] != REQUEST_VERSION {
+        return Err(StoreError::Conflict("Unsupported inference version"));
+    }
+    let running = match (operation.status,attempt.status) {
+        (Running | Pausing,Running) => {
+            set_status(db, pending, Stopping).await?;
+            true
+        }
+        (Queued,Queued) | (Prepared,Prepared) => {
+            finish_attempt(db,&operation,&attempt,partial_result(&operation.request,""),Stopped).await?;
+            false
+        }
+        _ => return Err(StoreError::Conflict("Inconsistent inference attempt")),
+    };
+    sqlx::query("UPDATE llm_inferences SET revision=revision+1 WHERE id=$1")
+        .bind(pending).execute(&mut *db).await?;
+    sqlx::query("INSERT INTO llm_inference_commands (id,inference_id,attempt_id,action,created_at,applied_at)
+                 VALUES ($1,$2,$3,'stop',clock_timestamp(),CASE WHEN $4 THEN NULL ELSE clock_timestamp() END)")
+        .bind(Uuid::new_v4()).bind(pending).bind(attempt.id).bind(running).execute(&mut *db).await?;
+    if legacy && running {
+        crate::core::websocket::notify(db, "llm_inference.control", None, json!({"id":pending})).await?;
+    }
+    notify_changed(db,pending).await?;
+    Ok(running)
+}
+
+/// Stop only the physical generation selected by the supervisor. The source
+/// remains responsible for applying the terminal result.
+pub(super) async fn stop_physical_call(
+    db: &mut PgConnection,
+    call: Uuid,
+    expected: Uuid,
+    owner: Option<i32>,
+    pilot: bool,
+) -> Result<(), StoreError> {
+    let id: Uuid =
+        sqlx::query_scalar("SELECT inference_id FROM llm_inference_attempts WHERE id=$1")
+            .bind(expected)
+            .fetch_optional(&mut *db)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+    // Keep the lock order shared by both workers. The control route does not
+    // need the prompt, execution authority, upstream key or lease token.
+    let (status, generation, schema): (String, i32, Option<String>) = sqlx::query_as(
+        "SELECT status::text,generation,request->>'schema_version'
+         FROM llm_inferences WHERE id=$1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or(StoreError::NotFound)?;
+    let (attempt, attempt_status): (Uuid, String) = sqlx::query_as(
+        "SELECT id,status::text FROM llm_inference_attempts
+         WHERE inference_id=$1 AND number=$2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(generation)
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or(StoreError::NotFound)?;
+    let running: bool = sqlx::query_scalar(concat!(
+        include_str!("call_visibility.sql"),
+        "SELECT c.status='running' FROM supervisable_calls s JOIN llm_calls c USING(id)
+         WHERE c.id=$3 AND c.inference_attempt_id=$4 FOR UPDATE OF c",
+    ))
+    .bind(owner)
+    .bind(super::document_summary::PRIVATE_REQUEST_FIELD)
+    .bind(call)
+    .bind(expected)
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or(StoreError::NotFound)?;
+    if attempt != expected || !running || !matches!(status.as_str(), "running" | "pausing") {
+        return Ok(());
+    }
+    let legacy = pilot && matches!(
+        schema.as_deref(),
+        Some("galaris.text-inference-request/v1"
+            | "galaris.structured-inference-request/v1"
+            | "galaris.protocol-inference-request/v1"
+            | "galaris.decision-inference-request/v1")
+    );
+    if (!legacy && schema.as_deref() != Some(REQUEST_VERSION)) || attempt_status != "running" {
+        return Err(StoreError::Conflict(
+            "Call is not controlled by the active native worker",
+        ));
+    }
+    set_status(db, id, InferenceState::Stopping).await?;
+    sqlx::query("UPDATE llm_inferences SET revision=revision+1 WHERE id=$1")
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query(
+        "INSERT INTO llm_inference_commands (id,inference_id,attempt_id,action,created_at)
+                 VALUES($1,$2,$3,'stop',clock_timestamp())",
+    )
+    .bind(Uuid::new_v4())
+    .bind(id)
+    .bind(expected)
+    .execute(&mut *db)
+    .await?;
+    if legacy {
+        // Wake the Python event loop after commit. Its heartbeat also reads
+        // the durable command when the listener is temporarily unavailable.
+        crate::core::websocket::notify(db, "llm_inference.control", None, json!({"id":id})).await?;
+    }
+    notify_changed(db, id).await
+}
+
 async fn lock_operation(
     connection: &mut PgConnection,
     id: Uuid,
@@ -1361,6 +1663,12 @@ async fn finish_attempt(
     result["metadata"]["attempt_id"] = json!(attempt.id);
     result["metadata"]["inference_status"] = json!(status);
     let sequence = next_event_sequence(connection, operation.id).await?;
+    if let Some(parent) = operation.agent_attempt(attempt.id) {
+        result["metadata"]["producer"] = json!(Producer::AgentCall(parent));
+        if !manual_driver || result["metadata"]["sequence"].is_null() {
+            result["metadata"]["sequence"] = json!(sequence);
+        }
+    }
     let now = database_now(connection).await?;
     sqlx::query(
         "UPDATE llm_inference_attempts SET status=$2,completed_at=$3,lease_expires_at=NULL,

@@ -1,3 +1,4 @@
+use caseless::Caseless;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::{PgConnection, types::Json};
@@ -44,6 +45,10 @@ pub(super) async fn refs(
     .await
 }
 
+pub(super) fn casefold(value: &str) -> String {
+    value.chars().default_case_fold().collect()
+}
+
 pub(super) async fn keywords(db: &mut PgConnection) -> Result<Vec<String>, sqlx::Error> {
     let rows = sqlx::query_scalar::<_, String>(
         "SELECT DISTINCT keyword.value FROM public.topics AS topic
@@ -59,7 +64,7 @@ pub(super) async fn keywords(db: &mut PgConnection) -> Result<Vec<String>, sqlx:
         .collect();
     result.sort_unstable();
     result.dedup();
-    result.sort_by_cached_key(|value| value.to_lowercase());
+    result.sort_by_cached_key(|value| casefold(value));
     Ok(result.into_iter().map(str::to_owned).collect())
 }
 

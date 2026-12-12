@@ -18,7 +18,7 @@ fn audio_usage_never_invents_tokens_for_duration_only() {
     assert_eq!(partial.input_tokens, 11);
     assert_eq!(
         partial.token_quality,
-        crate::app::agent::contracts::UsageQuality::Partial
+        crate::app::harness::contracts::UsageQuality::Partial
     );
     assert!(AudioFormat::from_mime(" audio/ogg; codecs=opus").is_some());
     assert!(AudioFormat::from_mime("application/octet-stream").is_none());
@@ -40,11 +40,14 @@ async fn postgres_personal_transcription_uses_personal_model_and_budget() {
     let (person, credential) = token(&pool, "dictation", false).await;
     let marker = Uuid::new_v4();
     let seen = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let upstream=tokio::spawn(axum::serve(listener,Router::new().route("/v1/audio/transcriptions",post(
-        |State(count):State<Arc<AtomicUsize>>,headers:HeaderMap,bytes:Bytes|async move{
-            count.fetch_add(1,Ordering::SeqCst);
+        |State((count,gate)):State<(Arc<AtomicUsize>,Arc<tokio::sync::Semaphore>)>,headers:HeaderMap,bytes:Bytes|async move{
+            if count.fetch_add(1,Ordering::SeqCst)==0 {
+                gate.acquire().await.unwrap().forget();
+            }
             let text=String::from_utf8_lossy(&bytes);
             assert_eq!(headers["authorization"],"Bearer synthetic-asr-provider-key");
             assert!(text.contains("filename=\"dictation.wav\""));
@@ -55,10 +58,10 @@ async fn postgres_personal_transcription_uses_personal_model_and_budget() {
             response_headers.insert("x-request-id",HeaderValue::from_static("synthetic-asr-receipt"));
             (response_headers,Json(json!({"text":" Transcription synthétique. ","usage":{"input_tokens":11,"output_tokens":5}})))
         }
-    )).with_state(seen.clone())).into_future());
+    )).with_state((seen.clone(),gate.clone()))).into_future());
     let provider: i32 = sqlx::query_scalar(
-        "INSERT INTO public.llm_providers(name,base_url,api_key)
-        VALUES($1,$2,'synthetic-asr-provider-key') RETURNING id",
+        "INSERT INTO public.llm_providers(name,base_url,api_key,max_concurrent_calls)
+        VALUES($1,$2,'synthetic-asr-provider-key',1) RETURNING id",
     )
     .bind(format!("Synthetic ASR {marker}"))
     .bind(&base)
@@ -114,7 +117,59 @@ async fn postgres_personal_transcription_uses_personal_model_and_budget() {
             .send()
     };
 
-    let response = send("audio/wav").await.unwrap();
+    let current = send("audio/wav");
+    tokio::pin!(current);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while seen.load(Ordering::SeqCst)==0 {
+            tokio::select! {
+                early = &mut current => panic!("transcription stopped before provider release: {:?}", early.map(|r| r.status())),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
+            }
+        }
+    }).await.unwrap();
+    // A caller whose grant vanishes while queued cannot spend its former authorization.
+    let revoked = send("audio/wav");
+    tokio::pin!(revoked);
+    tokio::select! {
+        early = &mut revoked => panic!("a saturated provider must queue a transcription: {:?}", early.map(|r| r.status())),
+        _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {}
+    }
+    sqlx::query("UPDATE public.user_tokens SET enabled=false WHERE user_id=$1")
+        .bind(person)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), revoked)
+            .await
+            .unwrap()
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    sqlx::query("UPDATE public.user_tokens SET enabled=true WHERE user_id=$1")
+        .bind(person)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let next = send("audio/wav");
+    tokio::pin!(next);
+    tokio::select! {
+        early = &mut next => panic!("a saturated provider must queue the second transcription: {:?}", early.map(|r| r.status())),
+        _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {}
+    }
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+    gate.add_permits(1);
+    let response = current.await.unwrap();
+    let other = tokio::time::timeout(std::time::Duration::from_secs(5), next)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(other.status(), StatusCode::OK);
+    assert_ne!(
+        other.headers()["x-galaris-llm-call-id"],
+        response.headers()["x-galaris-llm-call-id"]
+    );
     assert_eq!(response.status(), StatusCode::OK);
     let id: Uuid = response.headers()["x-galaris-llm-call-id"]
         .to_str()
@@ -189,7 +244,7 @@ async fn postgres_personal_transcription_uses_personal_model_and_budget() {
         send("audio/wav").await.unwrap().status(),
         StatusCode::TOO_MANY_REQUESTS
     );
-    assert_eq!(seen.load(Ordering::SeqCst), 1);
+    assert_eq!(seen.load(Ordering::SeqCst), 2);
     api.abort();
     upstream.abort();
 }
@@ -208,6 +263,7 @@ async fn postgres_personal_speech_reads_only_editorial_text_and_returns_offsets(
         "rust_test"
     );
     let (person, credential) = token(&pool, "read-aloud", false).await;
+    let (other, _) = token(&pool, "other-speech", false).await;
     let marker = Uuid::new_v4();
     let seen = Arc::new(AtomicUsize::new(0));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -242,6 +298,16 @@ async fn postgres_personal_speech_reads_only_editorial_text_and_returns_offsets(
                         },
                     ),
                 )
+                .route("/francecentral/cognitiveservices/v1",post(|State(count):State<Arc<AtomicUsize>>,headers:HeaderMap,ssml:String|async move{
+                    count.fetch_add(1,Ordering::SeqCst);
+                    assert_eq!(headers["content-type"],"application/ssml+xml");
+                    assert_eq!(headers["ocp-apim-subscription-key"],"synthetic-tts-provider-key");
+                    assert_eq!(headers["x-microsoft-outputformat"],"audio-24khz-48kbitrate-mono-mp3");
+                    assert_eq!(headers["user-agent"],"Galaris");
+                    assert!(headers.get("authorization").is_none());
+                    assert_eq!(ssml,"<speak version=\"1.0\" xml:lang=\"fr-FR\"><voice name=\"fr-FR-AliceNeural\"><prosody rate=\"+0%\" pitch=\"+0st\">Bonjour &amp; 音声\nligne</prosody></voice></speak>");
+                    b"ID3azure".as_slice()
+                }))
                 .with_state(seen.clone()),
         )
         .into_future(),
@@ -343,6 +409,34 @@ async fn postgres_personal_speech_reads_only_editorial_text_and_returns_offsets(
     );
     assert_eq!(send(next).await.unwrap().status(), StatusCode::BAD_REQUEST);
     assert_eq!(seen.load(Ordering::SeqCst), 1);
+    let azure_base = base.replace("/v1", "/{region}/cognitiveservices/");
+    sqlx::query("UPDATE public.llm_providers SET catalog_code='azure-speech',provider_type='azure_speech',configuration='{\"region\":\" FranceCentral \"}',base_url=$2,user_id=$3 WHERE id=$1")
+        .bind(provider).bind(azure_base).bind(other).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE public.llms SET llm_name='voice:fr-FR-AliceNeural' WHERE id=$1")
+        .bind(model)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(send(0).await.unwrap().status().is_client_error());
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+    sqlx::query("UPDATE public.llm_providers SET user_id=$2 WHERE id=$1")
+        .bind(provider)
+        .bind(person)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let reply = send(0).await.unwrap();
+    assert_eq!(reply.status(), StatusCode::OK);
+    let azure_id: Uuid = reply.headers()["x-galaris-llm-call-id"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_ne!(id, azure_id);
+    assert_eq!(reply.bytes().await.unwrap().as_ref(), b"ID3azure");
+    let stored:(i32,i32,String,bool)=sqlx::query_as("SELECT requester_user_id,llm_id,status,NOT EXISTS(SELECT FROM public.llm_provider_permits WHERE call_id=$1) FROM public.llm_calls WHERE id=$1").bind(azure_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(stored, (person, model, "completed".to_string(), true));
+    assert_eq!(seen.load(Ordering::SeqCst), 2);
     api.abort();
     upstream.abort();
 }

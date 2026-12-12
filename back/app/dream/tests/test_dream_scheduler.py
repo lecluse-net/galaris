@@ -22,6 +22,8 @@ from app.conversation import (
 )
 from app.dream import scheduler
 from app.dream import monitoring_service
+from app.dream.monitoring_publisher import MonitoringPublisher
+from app.dream.models import DreamMonitoring
 from app.dream.contracts import (
     DreamClaim,
     DreamMechanism,
@@ -939,6 +941,28 @@ async def test_monitoring_summarizes_and_searches_receipts(
     register_mechanism(_AlwaysReadyMechanism("test.second"))
     try:
         overview = await monitoring_service.get_overview()
+        publisher = MonitoringPublisher(fake_snapshot)
+        assert await publisher.publish() is False
+        await db.execute(update(DreamMonitoring).values(pending_requested=True))
+        await db.commit()
+        assert await publisher.publish() is True
+        await publisher.count_pending()
+        observation = await db.get(DreamMonitoring, 1)
+        assert observation is not None
+        assert observation.runtime == overview.runtime.model_dump(mode="json")
+        assert observation.pending == [
+            {"mechanism_key": entry.mechanism_key, "pending": entry.pending}
+            for entry in overview.mechanisms
+        ]
+        assert not observation.pending_requested
+        assert observation.pending_at is not None
+        await db.commit()
+        successor = MonitoringPublisher(fake_snapshot)
+        assert await successor.publish() is False
+        assert await publisher.publish() is None
+        await db.refresh(observation)
+        assert observation.pending is None
+        assert observation.pending_at is None
     finally:
         reset_registry()
     assert overview.runtime.status == "idle"

@@ -1,7 +1,7 @@
 //! The embedded Claude client sends Anthropic requests under a server-issued
 //! credential. The current work or Deep attempt supplies its authority.
 
-use std::net::SocketAddr;
+use std::{collections::BTreeSet, net::SocketAddr};
 
 use axum::http::{HeaderMap, header};
 use chrono::{DateTime, Utc};
@@ -12,16 +12,17 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::contracts::{InferenceError, InferenceOrigin},
         conversation::{
             approval_wait::open_resume,
             deep_tools::{
-                DeepTeamDirectory, validate_live_directory_receipt, verify_live_list_history,
+                DeepTeamDirectory, validate_live_directory_receipt, verify_list_receipts,
+                verify_live_list_history,
             },
             image_input::authorize_claude_image,
             inference::{DeepClaim, DeepDriver, authorize_deep},
         },
         harness::claude::ToolContinuation,
+        harness::contracts::{InferenceError, InferenceOrigin},
         messenger::native_input::ConversationImage,
         services::team_directory::{self, DirectoryRead, DirectoryReads},
         work::inference::{WorkClaim, WorkDriver, authorize_work},
@@ -62,6 +63,9 @@ impl Scope {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CredentialClaims {
+    // Separate from the domain attempt_id, which is a secret lease for Deep.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inference_attempt: Option<Uuid>,
     agent_id: i32,
     attempt_id: Uuid,
     run_id: Uuid,
@@ -92,6 +96,10 @@ struct CredentialClaims {
     team_members_proposal: Option<DirectoryProposalScope>,
     #[serde(skip_serializing_if = "Option::is_none")]
     team_members_resume: Option<[u8; 32]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent_list_proposal: Option<DirectoryProposalScope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent_list_resume: Option<[u8; 32]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     chat_image: Option<ChatImageGrant>,
 }
@@ -152,6 +160,11 @@ impl EmbeddedAuthority {
 }
 
 impl EmbeddedOrigin {
+    pub(crate) fn for_inference_attempt(mut self, id: Uuid) -> Self {
+        self.claims.inference_attempt = Some(id);
+        self
+    }
+
     pub(crate) fn from_work_lease(
         claim: &WorkClaim,
         wire_model: Option<String>,
@@ -160,6 +173,7 @@ impl EmbeddedOrigin {
         Self {
             scope: Scope::Work(claim.work_id),
             claims: CredentialClaims {
+                inference_attempt: None,
                 agent_id: claim.agent_id,
                 attempt_id: claim.attempt_id,
                 run_id: claim.run_id,
@@ -179,6 +193,8 @@ impl EmbeddedOrigin {
                 team_directory_resume: None,
                 team_members_proposal: None,
                 team_members_resume: None,
+                agent_list_proposal: None,
+                agent_list_resume: None,
                 chat_image: None,
             },
         }
@@ -188,6 +204,7 @@ impl EmbeddedOrigin {
         Self {
             scope: Scope::Deep(claim.session_id),
             claims: CredentialClaims {
+                inference_attempt: None,
                 agent_id: claim.agent_id,
                 attempt_id: claim.lease_token,
                 run_id: claim.submission_id,
@@ -207,6 +224,8 @@ impl EmbeddedOrigin {
                 team_directory_resume: None,
                 team_members_proposal: None,
                 team_members_resume: None,
+                agent_list_proposal: None,
+                agent_list_resume: None,
                 chat_image: None,
             },
         }
@@ -338,7 +357,7 @@ impl EmbeddedOrigin {
         let authority = self.authorize(transaction, encryption).await?;
         let scope =
             team_directory::lock_proposal_scope(transaction, authority.agent_id, read).await?;
-        let list = if read == DirectoryRead::Members {
+        let list = if read != DirectoryRead::List {
             DeepTeamDirectory::initial_binding(
                 transaction,
                 encryption,
@@ -360,7 +379,10 @@ impl EmbeddedOrigin {
                 scoped.claims.team_members_proposal = proposal;
                 scoped.claims.team_directory = list;
             }
-            DirectoryRead::Agents => return Err(InferenceError::Forbidden),
+            DirectoryRead::Agents => {
+                scoped.claims.agent_list_proposal = proposal;
+                scoped.claims.team_directory = list;
+            }
         }
         Ok((scoped.encode(encryption)?, scope, list))
     }
@@ -388,7 +410,7 @@ impl EmbeddedOrigin {
         match live.read() {
             DirectoryRead::List => scoped.claims.team_directory_resume = Some(live.commitment()),
             DirectoryRead::Members => scoped.claims.team_members_resume = Some(live.commitment()),
-            DirectoryRead::Agents => return Err(InferenceError::Forbidden),
+            DirectoryRead::Agents => scoped.claims.agent_list_resume = Some(live.commitment()),
         }
         scoped.encode(encryption)
     }
@@ -419,9 +441,14 @@ impl EmbeddedOrigin {
         if self.claims.agent_list.is_some() {
             reads.insert(DirectoryRead::Agents);
         }
-        if self.claims.team_members_proposal.is_some() {
+        if self.claims.agent_list_proposal.is_some() {
+            reads.insert(DirectoryRead::Agents);
+            DirectoryAccess::ProposeScoped(DirectoryRead::Agents, reads)
+        } else if let Some(commitment) = self.claims.agent_list_resume {
+            DirectoryAccess::ResumeAgents(commitment)
+        } else if self.claims.team_members_proposal.is_some() {
             reads.insert(DirectoryRead::Members);
-            DirectoryAccess::ProposeMembers(reads)
+            DirectoryAccess::ProposeScoped(DirectoryRead::Members, reads)
         } else if reads != DirectoryReads::NONE {
             DirectoryAccess::Read(reads)
         } else if self.claims.team_directory_proposal.is_some() {
@@ -461,9 +488,17 @@ impl EmbeddedOrigin {
                 }
                 Ok(())
             }
-            Tools::Proposal | Tools::MembersProposal { .. } => {
+            Tools::Proposal | Tools::ScopedProposal { .. } => {
                 let (read, proposal) = if tools == Tools::Proposal {
                     (DirectoryRead::List, self.claims.team_directory_proposal)
+                } else if matches!(
+                    tools,
+                    Tools::ScopedProposal {
+                        read: DirectoryRead::Agents,
+                        ..
+                    }
+                ) {
+                    (DirectoryRead::Agents, self.claims.agent_list_proposal)
                 } else {
                     (DirectoryRead::Members, self.claims.team_members_proposal)
                 };
@@ -527,6 +562,8 @@ impl EmbeddedOrigin {
                     && !fields.contains_key("team_directory_resume")
                     && !fields.contains_key("team_members_proposal")
                     && !fields.contains_key("team_members_resume")
+                    && !fields.contains_key("agent_list_proposal")
+                    && !fields.contains_key("agent_list_resume")
                     && !fields.contains_key("chat_image") =>
             {
                 Scope::Work(claims.work_id.ok_or(InferenceError::Forbidden)?)
@@ -552,11 +589,15 @@ impl EmbeddedOrigin {
             claims.team_members_proposal.is_some(),
             claims.team_directory_resume.is_some(),
             claims.team_members_resume.is_some(),
+            claims.agent_list_proposal.is_some(),
+            claims.agent_list_resume.is_some(),
         ]
         .into_iter()
         .filter(|role| *role)
         .count();
-        if claims.agent_id <= 0
+        if claims.inference_attempt.is_some_and(|id| {
+            id.is_nil() || id == claims.attempt_id || Some(id) == claims.work_lease_token
+        }) || claims.agent_id <= 0
             || claims.model_id <= 0
             || claims.model_code.trim().is_empty()
             || claims
@@ -579,10 +620,11 @@ impl EmbeddedOrigin {
                 && (claims.team_members.is_some() || claims.agent_list.is_some()))
             || (approval_roles != 0
                 && claims.team_directory.is_some()
-                && claims.team_members_proposal.is_none())
+                && claims.team_members_proposal.is_none()
+                && claims.agent_list_proposal.is_none())
             || claims
                 .team_directory
-                .zip(claims.team_members_proposal)
+                .zip(claims.team_members_proposal.or(claims.agent_list_proposal))
                 .is_some_and(|(list, members)| {
                     list.scope()
                         != team_directory::PolicyScope {
@@ -590,10 +632,14 @@ impl EmbeddedOrigin {
                             connection_id: members.connection_id,
                         }
                 })
-            || [claims.team_directory_proposal, claims.team_members_proposal]
-                .into_iter()
-                .flatten()
-                .any(|scope| scope.service_id < 1 || scope.connection_id < 1)
+            || [
+                claims.team_directory_proposal,
+                claims.team_members_proposal,
+                claims.agent_list_proposal,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|scope| scope.service_id < 1 || scope.connection_id < 1)
             || claims
                 .team_directory
                 .zip(claims.team_members)
@@ -641,66 +687,66 @@ impl EmbeddedOrigin {
     ) -> Result<EmbeddedAuthority, InferenceError> {
         self.validate()?;
         let claims = &self.claims;
-        let (requester_user_id, purpose, correlation_ref, request_limit, lease_until) =
-            match self.scope {
-                Scope::Work(work_id) => {
-                    let authority = authorize_work(
-                        transaction,
-                        &WorkClaim {
-                            work_id,
-                            attempt_id: claims.attempt_id,
-                            run_id: claims.run_id,
-                            agent_id: claims.agent_id,
-                            model_id: claims.model_id,
-                            model_code: claims.model_code.clone(),
-                            reasoning_effort: claims.reasoning_effort.clone(),
-                            request_limit: claims.request_limit,
-                            executor_profile_effort: claims.executor_profile_effort.clone(),
-                            driver: WorkDriver::ClaudeEmbedded,
-                        },
-                    )
-                    .await?;
-                    if claims
-                        .work_lease_token
-                        .is_some_and(|lease| lease != authority.lease_token)
-                    {
-                        return Err(InferenceError::Forbidden);
-                    }
-                    (
-                        authority.requester_user_id,
-                        "agent.exec",
-                        authority.correlation_ref,
-                        authority.request_limit,
-                        authority.lease_until,
-                    )
+        let (requester_user_id, purpose, correlation_ref, request_limit, lease_until) = match self
+            .scope
+        {
+            Scope::Work(work_id) => {
+                let authority = authorize_work(
+                    transaction,
+                    &WorkClaim {
+                        work_id,
+                        attempt_id: claims.attempt_id,
+                        run_id: claims.run_id,
+                        agent_id: claims.agent_id,
+                        model_id: claims.model_id,
+                        model_code: claims.model_code.clone(),
+                        reasoning_effort: claims.reasoning_effort.clone(),
+                        request_limit: claims.request_limit,
+                        executor_profile_effort: claims.executor_profile_effort.clone(),
+                        driver: WorkDriver::ClaudeEmbedded,
+                    },
+                )
+                .await?;
+                if claims
+                    .work_lease_token
+                    .is_some_and(|lease| lease != authority.lease_token)
+                {
+                    return Err(InferenceError::Forbidden);
                 }
-                Scope::Deep(session_id) => {
-                    let claim = self.deep_claim(session_id);
-                    let authority = if let Some(grant) = &claims.chat_image {
-                        let authority =
-                            authorize_claude_image(transaction, &claim, encryption, &grant.source)
-                                .await?;
-                        grant
-                            .stamp
-                            .check_manifest(transaction, grant.source.binding.file_id)
+                (
+                    authority.requester_user_id,
+                    "agent.exec",
+                    authority.correlation_ref,
+                    authority.request_limit,
+                    authority.lease_until,
+                )
+            }
+            Scope::Deep(session_id) => {
+                let claim = self.deep_claim(session_id);
+                let authority = if let Some(grant) = &claims.chat_image {
+                    let authority =
+                        authorize_claude_image(transaction, &claim, encryption, &grant.source)
                             .await?;
-                        authority
-                    } else {
-                        authorize_deep(transaction, &claim, Some(encryption)).await?
-                    };
-                    if authority.has_checkout() && self.directory_access() != DirectoryAccess::None
-                    {
-                        return Err(InferenceError::Forbidden);
-                    }
-                    (
-                        authority.requester_user_id,
-                        "conversation.deep",
-                        authority.correlation_ref,
-                        authority.request_limit,
-                        authority.lease_until,
-                    )
+                    grant
+                        .stamp
+                        .check_manifest(transaction, grant.source.binding.file_id)
+                        .await?;
+                    authority
+                } else {
+                    authorize_deep(transaction, &claim, Some(encryption)).await?
+                };
+                if authority.has_checkout() && self.directory_access() != DirectoryAccess::None {
+                    return Err(InferenceError::Forbidden);
                 }
-            };
+                (
+                    authority.requester_user_id,
+                    "conversation.deep",
+                    authority.correlation_ref,
+                    authority.request_limit,
+                    authority.lease_until,
+                )
+            }
+        };
         let authority = EmbeddedAuthority {
             origin: self.scope(),
             requester_user_id,
@@ -733,6 +779,7 @@ impl EmbeddedOrigin {
     ) -> Result<EmbeddedAuthority, InferenceError> {
         let resume = match self.directory_access() {
             DirectoryAccess::Resume(commitment) => Some((DirectoryRead::List, commitment)),
+            DirectoryAccess::ResumeAgents(commitment) => Some((DirectoryRead::Agents, commitment)),
             DirectoryAccess::ResumeMembers(commitment) => {
                 Some((DirectoryRead::Members, commitment))
             }
@@ -755,8 +802,9 @@ impl EmbeddedOrigin {
         if authority.requester_user_id != expected_requester {
             return Err(InferenceError::Forbidden);
         }
-        let mixed =
-            self.claims.team_members_proposal.is_some() && self.claims.team_directory.is_some();
+        let mixed = (self.claims.team_members_proposal.is_some()
+            || self.claims.agent_list_proposal.is_some())
+            && self.claims.team_directory.is_some();
         if resume.is_none() && (tools.requires_binding() || mixed) {
             if tools.requires_binding() {
                 self.authorize_team_directory(transaction, tools).await?;
@@ -791,6 +839,7 @@ impl EmbeddedOrigin {
                     return Err(InferenceError::Forbidden);
                 };
                 let claim = self.deep_claim(session_id);
+                let mut reported_missing = BTreeSet::new();
                 for read in [DirectoryRead::Members, DirectoryRead::Agents] {
                     if !required.contains(read) {
                         continue;
@@ -808,7 +857,21 @@ impl EmbeddedOrigin {
                         {
                             return Err(InferenceError::Forbidden);
                         }
+                        if read == DirectoryRead::Members && is_error {
+                            reported_missing
+                                .extend(receipt.arguments.get("team_id").and_then(Value::as_i64));
+                        }
                     }
+                }
+                if required.contains(DirectoryRead::List) {
+                    verify_list_receipts(
+                        transaction,
+                        encryption,
+                        &claim,
+                        &wire::list_history(body)?,
+                        &reported_missing,
+                    )
+                    .await?;
                 }
             }
             // The domain row locks protect revocation. Check elapsed time

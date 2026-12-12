@@ -90,8 +90,9 @@ fn valid_node(node: &Node) -> bool {
             .is_none_or(|value| value.chars().count() <= 2048)
 }
 
-pub(super) fn extract(source: &str) -> Result<String, &'static str> {
-    let map: Map = serde_json::from_str(source).map_err(|_| INVALID)?;
+pub(super) mod export;
+
+fn validate(map: &Map) -> Result<Vec<&Node>, &'static str> {
     if map.version != 1
         || !(1..=2000).contains(&map.nodes.len())
         || map.connectors.len() > 1000
@@ -136,6 +137,25 @@ pub(super) fn extract(source: &str) -> Result<String, &'static str> {
         return Err(INVALID);
     }
 
+    let mut pairs = BTreeSet::new();
+    for connector in &map.connectors {
+        let pair = [connector.source.as_str(), connector.target.as_str()];
+        let ordered = (pair[0].min(pair[1]), pair[0].max(pair[1]));
+        if pair[0] == pair[1]
+            || !pair.iter().all(|id| ids.contains(id))
+            || !pairs.insert(ordered)
+            || connector.label.chars().count() > 120
+            || connector.label.trim_matches(editorial_space).is_empty()
+        {
+            return Err(INVALID);
+        }
+    }
+    Ok(ordered)
+}
+
+pub(super) fn extract(source: &str) -> Result<String, &'static str> {
+    let map: Map = serde_json::from_str(source).map_err(|_| INVALID)?;
+    let ordered = validate(&map)?;
     let mut output = Vec::new();
     for node in ordered {
         for value in [
@@ -155,18 +175,7 @@ pub(super) fn extract(source: &str) -> Result<String, &'static str> {
             }
         }
     }
-    let mut pairs = BTreeSet::new();
     for connector in &map.connectors {
-        let pair = [connector.source.as_str(), connector.target.as_str()];
-        let ordered = (pair[0].min(pair[1]), pair[0].max(pair[1]));
-        if pair[0] == pair[1]
-            || !pair.iter().all(|id| ids.contains(id))
-            || !pairs.insert(ordered)
-            || connector.label.chars().count() > 120
-            || connector.label.trim_matches(editorial_space).is_empty()
-        {
-            return Err(INVALID);
-        }
         output.push(connector.label.clone());
     }
     Ok(output.join("\n"))

@@ -187,7 +187,7 @@ export default defineConfig({
         proxy: {
             ...coexistProxyTarget,
             '/api/code/gateway/': {
-                target: backendUrl,
+                target: 'http://rust-backend:8000',
                 changeOrigin: false,
                 ws: true,
                 configure(proxy) {

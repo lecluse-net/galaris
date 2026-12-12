@@ -1,12 +1,12 @@
 SELECT c.id, c.inference_attempt_id, c.api_token_label, c.requester_user_id,
-       c.work_id AS task_id, c.work_attempt_id AS task_attempt_id,
+       c.work_id, c.work_attempt_id,
        c.agent_run_id, c.conversation_round_id, c.deep_session_id, c.deep_submission_id,
        deep.room_id AS deep_room_id, c.process_run_id, c.correlation_ref,
        CASE WHEN c.work_id IS NULL AND round.id IS NOT NULL AND (c.purpose IS NULL OR c.purpose = 'agent.exec')
               THEN CASE WHEN round.voice_session_id IS NULL THEN 'conversation.text' ELSE 'conversation.audio' END
             ELSE c.purpose END AS purpose,
        c.agent_id, c.llm_id, c.fallback_profile_id, c.fallback_from_llm_id, c.fallback_reason,
-       w.label AS task_label, w.status::text AS task_status,
+       w.label AS work_label, w.status::text AS work_status,
        CASE WHEN a.id IS NOT NULL THEN concat(a.first_name, ' ', a.last_name) END AS agent_name,
        a.code AS agent_code,
        p.label AS process_label, c.provider_name, c.provider_code, c.requested_model,

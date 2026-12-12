@@ -21,6 +21,14 @@ use crate::core::{
 #[tokio::main]
 async fn main() -> Result<ExitCode, Box<dyn Error>> {
     let arguments: Vec<String> = env::args().skip(1).collect();
+    if let [command, identity] = arguments.as_slice()
+        && command == "storage-compose"
+    {
+        let overlay = core::storage::storage_overlay(&read_json("-")?, identity)?;
+        // Compose interpolates even quoted values, including literal dollars in bind paths.
+        println!("{}", overlay.to_string().replace('$', "$$"));
+        return Ok(ExitCode::SUCCESS);
+    }
     if arguments.first().map(String::as_str) == Some("documentation")
         && arguments.get(1).map(String::as_str) != Some("refresh")
     {
@@ -99,6 +107,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         .map(|key| Encryption::from_master_key(Some(key), settings.is_dev()).map(Arc::new))
         .transpose()?;
     let chat_push = if let Some(key) = encryption.clone() {
+        params::auth_key(&pool, &key).await?;
         let worker = app::chat::PushWorker::new(pool.clone(), key);
         app::chat::install_native_commit_observer()?;
         Some(worker)
@@ -106,22 +115,12 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         None
     };
     let shutdown = CancellationToken::new();
+    let rate_limit = CoexistRateLimit::load(&pool, &settings).await?;
     let (runtime, runtime_monitor) = health::Runtime::start(shutdown.clone());
-    #[cfg(target_os = "linux")]
-    let (contact_forget, memory_cleanup) = match settings.memory_cleanup_root.clone() {
-        Some(legacy) => {
-            let roots = app::memory::CleanupRoots::open(&pool, legacy).await?;
-            let routes = app::contact::forget_routes(roots.clone());
-            let cleanup_pool = pool.clone();
-            let worker = runtime.supervise("memory_storage_cleanup", false, move |shutdown| {
-                roots.clone().serve(cleanup_pool.clone(), shutdown)
-            });
-            (routes, Some(worker))
-        }
-        None => (axum::Router::new(), None),
-    };
-    #[cfg(not(target_os = "linux"))]
-    let contact_forget = axum::Router::new();
+    let rate_refresh = tokio::spawn(rate_limit.clone().refresh(pool.clone(), shutdown.clone()));
+    runtime.watch("http_rate_refresh", true, &rate_refresh);
+    let (memory_storage, memory_cleanup) =
+        storage_routes(&pool, &settings, &runtime, app::memory::routes()).await?;
     let maintenance_pool = pool.clone();
     let session_retention = runtime.supervise("session_retention", false, move |shutdown| {
         user::serve_session_retention(maintenance_pool.clone(), shutdown)
@@ -135,8 +134,23 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         shutdown.clone(),
     ));
     let index_pool = pool.clone();
+    let memory_pool = pool.clone();
+    let memory_encryption = encryption.clone();
+    let voice_pool = pool.clone();
+    let voice_deletions = runtime.supervise("voice_deletions", false, move |shutdown| {
+        app::voice::resume_deletions(voice_pool.clone(), shutdown)
+    });
+    let memory_index = runtime.supervise("memory_index", false, move |shutdown| {
+        app::memory::indexing::serve(memory_pool.clone(), memory_encryption.clone(), shutdown)
+    });
+    let contact_pool = pool.clone();
+    let contact_key = encryption.clone();
+    let contact_capture = runtime.supervise("contact_discovery", false, move |shutdown| {
+        app::llm::contact::serve(contact_pool.clone(), contact_key.clone(), shutdown)
+    });
     let index_encryption = encryption.clone();
     let documentation_snapshots = app::documentation::Snapshots::new(settings.is_dev());
+    app::mcp::native::set_documentation(documentation_snapshots.clone())?;
     let index_snapshots = documentation_snapshots.clone();
     let documentation_index = runtime.supervise("documentation_index", false, move |shutdown| {
         app::documentation::serve_indexing(
@@ -155,6 +169,11 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             encryption,
             shutdown.clone(),
         ))
+    });
+    let deep_pool = pool.clone();
+    let deep_key = encryption.clone();
+    let external_deep = runtime.supervise("external_deep_worker", true, move |shutdown| {
+        app::conversation::execution::serve_external_deep(deep_pool.clone(), deep_key.clone(), shutdown)
     });
     let work_worker = tokio::spawn(app::work::native_text::serve(
         pool.clone(),
@@ -180,17 +199,33 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             .starts_with("https://"),
         shutdown: shutdown.clone(),
     };
+    let editor_sessions = tokio::spawn(app::code::serve(state.clone()));
+    runtime.watch("editor_sessions", false, &editor_sessions);
     let pricing_worker = tokio::spawn(app::llm::provider_pricing::serve(state.clone()));
+    // Lab's sequential generators borrow their per-case accounting across
+    // awaits. Keep that task on the server thread while Tokio drives HTTP.
+    let local = tokio::task::LocalSet::new();
+    let lab_worker = state.encryption.as_ref().map(|_| {
+        let task = local.spawn_local(app::lab::worker::serve(state.clone(), shutdown.clone()));
+        runtime.watch("lab_evaluations", true, &task);
+        task
+    });
     let calendar_dispatch = state.encryption.clone().map(|key| tokio::spawn(
         app::calendar::serve_dispatch(pool.clone(),key,shutdown.clone())
     ));
     let calendar_sync = state.encryption.clone().map(|key| tokio::spawn(
         app::calendar::serve_sync(pool.clone(),key,shutdown.clone())
     ));
-    let process_worker = tokio::spawn(app::process::scheduled_worker::serve(
+    let process_worker = tokio::spawn(app::process::scheduled_worker::serve_with_key(
         pool.clone(),
         shutdown.clone(),
+        state.encryption.clone(),
     ));
+    let external_process_worker = tokio::spawn(app::process::external_worker::serve(
+        state.clone(),
+        settings.app_host.clone(),
+    ));
+    runtime.watch("external_process_worker", true, &external_process_worker);
     runtime.watch("llm_inference_worker", true, &worker);
     runtime.watch("work_scheduler", true, &work_worker);
     runtime.watch("process_worker", true, &process_worker);
@@ -209,53 +244,28 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     }
     let app = health::routes(pool.clone(), runtime.clone()).merge(
         user::routes()
-            .merge(user::account_routes(user::AccountHooks {
-                project_access: app::document::project_account_access,
-                settings: &[("models", app::llm::personal_preferences::write_account_settings)],
-            }))
+            .merge(account_routes())
             .merge(authorize::routes())
-            .merge(core::team::user_routes(app::document::project_team_access))
+            .merge(core::team::user_routes(project_team_access))
+            .merge(app::llm::budget_router::routes())
+            .merge(app::llm::provider_router::chatgpt_routes())
             .merge(params::routes())
             .merge(app::agent::management_read::routes())
+            .merge(app::agent::openai::routes())
+            .merge(app::work::native_text::openai::routes()
+                .layer(axum::Extension(bridge::n8n::EXECUTION_LOOKUP)))
             .merge(app::agent::avatar::routes())
             .merge(app::agent::preparation::routes(
                 app::harnesses::driver_catalogue,
             ))
-            .merge(app::agent::creation::routes(
-                app::agent::creation::Initializers {
-                    skills: |db, id| {
-                        Box::pin(async move {
-                            app::skill::initialize_agent_assignments(db, id)
-                                .await
-                                .map_err(Into::into)
-                        })
-                    },
-                    retrospective: |tx, actor, id, headers| {
-                        Box::pin(app::goal::ensure_weekly_retrospective(tx, actor, id, headers))
-                    },
-                    document: app::document::initialize_agent_document_access,
-                    services: |db, id| Box::pin(app::services::ensure_mandatory_connections(db, id)),
-                    agent_team: app::document::project_agent_team_access,
-                },
-            ))
-            .merge(app::agent::edit::routes(app::agent::edit::Projections {
-                lock_skills: |db| Box::pin(app::skill::lock_agent_assignment_catalogue(db)),
-                refresh_skills: |db, id| Box::pin(app::skill::initialize_agent_assignments(db, id)),
-                manager_transfer: app::document::project_agent_manager_transfer,
-                agent_team: app::document::project_agent_team_access,
-            }))
-            .merge(app::agent::archive::routes(app::agent::archive::Projections {
-                lock_skills: |db| Box::pin(app::skill::lock_agent_assignment_catalogue(db)),
-                deactivate_owned_skills: |db, id| {
-                    Box::pin(app::skill::deactivate_owned_assignments(db, id))
-                },
-                document: app::document::project_agent_archive,
-            }))
+            .merge(agent_write_routes())
             .merge(app::agent::team_membership::routes(
                 app::document::project_agent_team_access,
             ))
             .merge(app::chat::inbox_routes())
+            .merge(app::chat::active_agent_routes())
             .merge(app::chat::push_routes())
+            .merge(app::chat::speech_status_routes())
             .merge(app::chat::activity_router::routes())
             .merge(app::chat::message_router::routes())
             .merge(app::chat::history_router::routes())
@@ -266,36 +276,40 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             .merge(app::chat::deep_router::routes())
             .merge(app::services::routes())
             .merge(app::connection::routes())
+            .merge(app::connection::metadata_routes(settings.app_host.clone()))
             .merge(app::contact::routes())
-            .merge(contact_forget)
             .merge(app::console::routes())
             .merge(app::file_share::routes())
             .merge(app::code::routes())
+            .merge(app::code::launch_routes(settings.app_host.clone(), settings.is_dev()))
             .merge(app::calendar::routes())
             .merge(app::dashboard::routes())
             .merge(app::process::routes())
-            .merge(app::process::external_discovery::routes(
-                vec![app::process::external_discovery::DefinitionDiscovery {
-                    service_code: bridge::n8n::SERVICE_CODE,
-                    discover: bridge::n8n::discover_definitions,
-                }],
-                settings.app_host.clone(),
-            ))
+            .merge(process_discovery(&settings))
             .merge(app::dataset::routes())
             .merge(app::document::routes())
             .merge(app::goal::routes())
             .merge(app::harnesses::routes())
             .merge(app::incident::routes())
-            .merge(app::lab::routes())
-            .merge(app::mcp::routes(&settings.app_host, documentation_snapshots))
-            .merge(app::memory::routes())
+            .merge(app::lab::routes(lab_worker.is_some()))
+            .merge(app::mcp::tokens::routes())
+            .merge(app::mcp::routes(&settings.app_host, documentation_snapshots.clone()))
+            .merge(memory_storage.layer(axum::Extension(documentation_snapshots)))
             .merge(app::onboarding::routes())
+            .merge(app::browser::routes())
+            .merge(app::conversation::routes())
+            .merge(app::dream::routes())
+            .merge(app::messenger::routes())
+            .merge(bridge::whatsapp::routes())
             .merge(app::plugin::routes())
             .merge(app::skill::routes())
-            .merge(app::topic::routes())
+            .merge(app::topic::routes(memory_cleanup.is_some()))
+            .merge(app::project::routes())
             .merge(app::voice::history_routes())
             .merge(app::work::native_router::routes())
             .merge(app::llm::call_router::routes())
+            .merge(app::llm::run_usage::routes())
+            .merge(app::llm::call_router::control_routes())
             .merge(app::llm::inference_router::routes())
             .merge(app::llm::decision_router::routes())
             .merge(app::llm::embedding_router::routes())
@@ -310,6 +324,10 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             .layer(installation_assistant::OBSERVER)
             .with_state(state.clone()),
     );
+    let app = app.route_layer(axum::middleware::from_fn_with_state(
+        rate_limit,
+        CoexistRateLimit::enforce,
+    ));
     let (app, realtime) = websocket::attach(app, state, &settings.app_host, &app::realtime::POLICIES);
     let chat_push_dispatch = if let Some(worker) = chat_push {
         app::chat::set_native_push_sockets(realtime.clone())?;
@@ -321,7 +339,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     };
 
     let signal_shutdown = shutdown.clone();
-    let outcome = axum::serve(
+    let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
@@ -332,24 +350,33 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             }
             signal_shutdown.cancel();
             realtime.close().await;
-        })
-        .await;
+        });
+    let outcome = local.run_until(async { server.await }).await;
     shutdown.cancel();
+    if let Some(worker) = lab_worker {
+        local.run_until(worker).await?;
+    }
     runtime_monitor.await?;
+    rate_refresh.await?;
     session_retention.await?;
-    #[cfg(target_os = "linux")]
     if let Some(worker) = memory_cleanup {
         worker.await?;
     }
     incident_retention.await?;
     data_revisions.await?;
     documentation_index.await?;
+    memory_index.await?;
+    voice_deletions.await?;
+    contact_capture.await?;
     worker.await?;
     pricing_worker.await?;
+    editor_sessions.await?;
     if let Some(worker)=calendar_dispatch { worker.await?; }
     if let Some(worker)=calendar_sync { worker.await?; }
     process_worker.await?;
+    external_process_worker.await?;
     work_worker.await?;
+    external_deep.await?;
     if let Some(worker) = goal_manual_worker {
         worker.await?;
     }
@@ -365,8 +392,93 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     Ok(ExitCode::SUCCESS)
 }
 
-// The coexistence process exposes only qualified HTTP routes. It does not
-// attach realtime handlers, start domain workers, or converge the database.
+fn project_team_access(
+    db: &mut sqlx::PgConnection,
+    team: i32,
+    member: Option<i32>,
+) -> futures_util::future::BoxFuture<'_, Result<(), sqlx::Error>> {
+    Box::pin(async move {
+        app::document::project_team_access(db, team, member).await?;
+        app::memory::realtime::invalidate_team_access(db).await
+    })
+}
+
+fn agent_write_routes() -> axum::Router<AppState> {
+    app::agent::creation::routes(
+        app::agent::creation::Initializers {
+            skills: |db, id| {
+                Box::pin(async move {
+                    app::skill::initialize_agent_assignments(db, id)
+                        .await
+                        .map_err(Into::into)
+                })
+            },
+            retrospective: |tx, actor, id, headers| {
+                Box::pin(app::goal::ensure_weekly_retrospective(tx, actor, id, headers))
+            },
+            document: app::document::initialize_agent_document_access,
+            services: |db, id| Box::pin(app::services::initialize_agent_connections(db, id)),
+            agent_team: app::document::project_agent_team_access,
+        },
+    )
+    .merge(app::agent::edit::routes(app::agent::edit::Projections {
+        lock_skills: |db| Box::pin(app::skill::lock_agent_assignment_catalogue(db)),
+        refresh_skills: |db, id| Box::pin(app::skill::initialize_agent_assignments(db, id)),
+        manager_transfer: app::document::project_agent_manager_transfer,
+        agent_team: app::document::project_agent_team_access,
+    }))
+    .merge(app::agent::archive::routes(app::agent::archive::Projections {
+        lock_skills: |db| Box::pin(app::skill::lock_agent_assignment_catalogue(db)),
+        deactivate_owned_skills: |db, id| {
+            Box::pin(app::skill::deactivate_owned_assignments(db, id))
+        },
+        document: app::document::project_agent_archive,
+    }))
+}
+
+fn process_discovery(settings: &Settings) -> axum::Router<AppState> {
+    app::process::external_discovery::routes(
+        vec![app::process::external_discovery::DefinitionDiscovery {
+            service_code: bridge::n8n::SERVICE_CODE,
+            discover: bridge::n8n::discover_definitions,
+        }],
+        settings.app_host.clone(),
+    )
+}
+
+fn account_routes() -> axum::Router<AppState> {
+    user::account_routes(user::AccountHooks {
+        project_access: app::document::project_account_access,
+        notify_initial_teams: |db| Box::pin(async move {
+            app::document::invalidate_team_access(db).await?;
+            app::memory::realtime::invalidate_team_access(db).await
+        }),
+        settings: &[("models", app::llm::personal_preferences::write_account_settings)],
+    })
+}
+
+async fn storage_routes(
+    pool: &PgPool,
+    settings: &Settings,
+    runtime: &health::Runtime,
+    memory: axum::Router<AppState>,
+) -> Result<(axum::Router<AppState>, Option<tokio::task::JoinHandle<()>>), &'static str> {
+    #[cfg(target_os = "linux")]
+    if let Some(legacy) = settings.memory_cleanup_root.clone() {
+        let roots = app::memory::CleanupRoots::open(pool, legacy).await?;
+        let routes = memory.layer(axum::Extension(roots.clone()))
+            .merge(app::contact::forget_routes(roots.clone()));
+        let cleanup_pool = pool.clone();
+        let worker = runtime.supervise("memory_storage_cleanup", false, move |shutdown| {
+            roots.clone().serve(cleanup_pool.clone(), shutdown)
+        });
+        return Ok((routes, Some(worker)));
+    }
+    Ok((memory.merge(app::contact::unconfigured_forget()), None))
+}
+
+// Nginx and Vite select the qualified HTTP routes. During coexistence the
+// inference worker is limited to direct Rust calls. Python still owns Socket.IO.
 async fn serve_pilot(pool: PgPool, settings: &Settings) -> Result<ExitCode, Box<dyn Error>> {
     let encryption = Arc::new(Encryption::from_master_key(
         settings.encryption_master_key.as_deref().filter(|key| !key.is_empty()),
@@ -378,12 +490,87 @@ async fn serve_pilot(pool: PgPool, settings: &Settings) -> Result<ExitCode, Box<
     let mut stop = signal::unix::signal(signal::unix::SignalKind::terminate())?;
     let shutdown = CancellationToken::new();
     let (runtime, monitor) = health::Runtime::start(shutdown.clone());
+    let (memory_storage, memory_cleanup) =
+        storage_routes(&pool, settings, &runtime, app::memory::coexist_routes()).await?;
     let rate_refresh = tokio::spawn(rate_limit.clone().refresh(pool.clone(), shutdown.clone()));
+    let direct_calls = tokio::spawn(app::llm::worker::serve_pilot(
+        pool.clone(), encryption.clone(), shutdown.clone(),
+    ));
+    runtime.watch("llm_inference_worker", true, &direct_calls);
     let app = health::coexist::routes(pool.clone(), runtime)?.merge(
         app::dashboard::routes()
+            .merge(app::contact::routes())
+            .merge(app::harnesses::coexist_routes())
+            .merge(app::calendar::routes())
+            .merge(app::code::coexist_routes())
+            .merge(app::code::launch_routes(settings.app_host.clone(), settings.is_dev()))
+            .merge(app::connection::coexist_routes(settings.app_host.clone()))
+            .merge(app::console::routes())
+            .merge(app::file_share::coexist_routes())
+            .merge(app::goal::coexist_routes())
+            .merge(app::multimedia::router::coexist_routes())
+            .merge(app::services::coexist_routes())
+            .merge(app::skill::coexist_routes())
+            .merge(app::plugin::coexist_routes())
+            .merge(app::voice::history_routes())
+            .merge(app::work::native_router::coexist_routes())
+            .merge(bridge::mail::coexist_routes())
+            .merge(app::document::coexist_routes())
+            .merge(app::process::coexist_routes())
+            .merge(process_discovery(settings))
+            .merge(app::dataset::coexist_routes())
+            .merge(app::lab::coexist_routes())
+            .merge(app::mcp::tokens::routes())
+            .merge(app::agent::preparation::routes(app::harnesses::driver_catalogue))
+            .merge(app::agent::management_read::routes())
+            .merge(app::agent::openai::routes())
+            .merge(app::agent::team_membership::routes(
+                app::document::project_agent_team_access,
+            ))
+            .merge(app::agent::avatar::routes())
+            .merge(agent_write_routes())
+            .merge(params::read_routes())
+            .merge(app::chat::profile_routes())
+            .merge(app::chat::history_router::coexist_routes())
+            .merge(app::chat::read_marker_router::routes())
+            .merge(app::chat::room_list_router::participant_routes())
+            .merge(app::chat::push_coexist_routes())
+            .merge(app::chat::speech_status_routes())
+            .merge(app::chat::message_router::draft_routes())
+            .merge(app::chat::inbox_routes())
+            .merge(app::topic::routes(memory_cleanup.is_some()))
+            .merge(app::project::routes())
+            .merge(user::routes())
+            .merge(account_routes().layer(installation_assistant::OBSERVER))
+            .merge(authorize::routes().layer(installation_assistant::OBSERVER))
+            .merge(core::team::user_routes(project_team_access))
+            .merge(app::llm::budget_router::routes())
+            .merge(app::llm::call_router::routes())
+            .merge(app::llm::run_usage::routes())
+            .merge(app::llm::personal_preferences::routes())
+            .merge(app::llm::provider_router::chatgpt_routes())
+            .merge(app::llm::call_router::pilot_control_routes())
+            .merge(app::llm::profile_admin::routes().layer(axum::Extension(
+                app::llm::profile_admin::OnVectorChange(
+                    |db| Box::pin(app::memory::enqueue_embedding_reconciliation(db)),
+                ),
+            )))
+            .merge(app::llm::provider_router::routes())
+            .merge(app::llm::inference_router::pilot_protocol_routes())
+            .merge(app::llm::inference_router::lifecycle_routes::<true>())
+            .merge(app::llm::decision_router::routes())
+            .merge(app::llm::personal_audio::routes())
+            .merge(app::llm::embedding_router::routes())
             .merge(app::incident::routes())
-            .merge(app::memory::coexist_routes())
+            .merge(memory_storage.layer(axum::Extension(
+                app::documentation::Snapshots::new(settings.is_dev()),
+            )))
             .merge(app::onboarding::routes())
+            .merge(app::browser::routes())
+            .merge(app::conversation::routes())
+            .merge(app::dream::routes())
+            .merge(app::messenger::routes())
+            .merge(bridge::whatsapp::routes())
             .merge(bridge::n8n::routes(settings.app_host.clone()))
             .with_state(AppState {
                 pool: pool.clone(),
@@ -412,6 +599,10 @@ async fn serve_pilot(pool: PgPool, settings: &Settings) -> Result<ExitCode, Box<
     shutdown.cancel();
     monitor.await?;
     rate_refresh.await?;
+    direct_calls.await?;
+    if let Some(worker) = memory_cleanup {
+        worker.await?;
+    }
     pool.close().await;
     outcome?;
     Ok(ExitCode::SUCCESS)

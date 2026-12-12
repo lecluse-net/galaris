@@ -23,16 +23,19 @@ use super::{
     inference_router::map_store_error,
     model_admission::{
         AdmissionError,
-        personal_audio::{AdmittedAudio, AudioKind, admit_speech_in, admit_transcription_in},
+        personal_audio::{
+            AdmittedAudio, AudioKind, PendingAudio, admit_speech_in, admit_transcription_in,
+        },
     },
     speech_transport::Speech,
     store::{InferenceAuthority, InferenceStore, StoreError},
     worker::account_physical,
 };
 use crate::{
-    app::agent::contracts::{AIResult, InferenceError, Usage},
+    app::harness::contracts::{AIResult, InferenceError, Usage},
     core::{
         http::{ApiError, AppState, localized},
+        params::crypto::Encryption,
         user::Actor,
     },
 };
@@ -61,10 +64,14 @@ async fn transcription(
     multipart: Result<Multipart, MultipartRejection>,
 ) -> Result<(HeaderMap, Json<Value>), ApiError> {
     let input = parse_dictation(multipart, &headers).await?;
-    let mut tx = state.pool.begin().await?;
-    let model = admit_transcription_in(&mut tx, actor.user.id, state.encryption.as_deref())
-        .await
-        .map_err(|error| admission_error(error, AudioKind::Transcription, &headers))?;
+    let (tx, model) = admit(
+        &state,
+        &actor,
+        &headers,
+        AudioKind::Transcription,
+        admit_transcription_in,
+    )
+    .await?;
     // Audio and client filenames are never written to the journal.
     let trace = json!({"mime_type":input.format.mime(),"audio_bytes":input.bytes.len(),"language":input.language});
     let (id, transcript) = run(state, &headers, actor, tx, model, trace, |driver| {
@@ -117,10 +124,7 @@ async fn speech(
             };
             audio_error(&headers, status, messages)
         })?;
-    let mut tx = state.pool.begin().await?;
-    let model = admit_speech_in(&mut tx, actor.user.id, state.encryption.as_deref())
-        .await
-        .map_err(|error| admission_error(error, AudioKind::Speech, &headers))?;
+    let (tx, model) = admit(&state, &actor, &headers, AudioKind::Speech, admit_speech_in).await?;
     let text = text.trim().to_owned();
     // Text is sent to the configured provider but not copied into the call journal.
     let trace =
@@ -207,6 +211,51 @@ impl Receipt for Speech {
     }
 }
 
+async fn admit<D>(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    kind: AudioKind,
+    select: impl AsyncFn(
+        &mut Transaction<'static, Postgres>,
+        i32,
+        Option<&Encryption>,
+        &mut Option<PendingAudio>,
+    ) -> Result<AdmittedAudio<D>, AdmissionError>,
+) -> Result<(Transaction<'static, Postgres>, AdmittedAudio<D>), ApiError> {
+    let mut pending = None;
+    let deadline = tokio::time::Instant::now() + AUDIO_DEADLINE;
+    loop {
+        let mut tx = state.pool.begin().await?;
+        actor.lock_identity(&mut tx, headers).await?;
+        let error = match select(
+            &mut tx,
+            actor.user.id,
+            state.encryption.as_deref(),
+            &mut pending,
+        )
+        .await
+        {
+            Ok(model) => return Ok((tx, model)),
+            Err(error) => error,
+        };
+        tx.rollback().await?;
+        if matches!(
+            error,
+            AdmissionError::ProviderCapacity | AdmissionError::BudgetBusy
+        ) && let Some(waiting) = &pending
+        {
+            tokio::select! {
+                biased;
+                _ = state.shutdown.cancelled() => {}
+                _ = tokio::time::sleep_until(deadline) => {}
+                _ = waiting.wake() => continue,
+            }
+        }
+        return Err(admission_error(error, kind, headers));
+    }
+}
+
 async fn run<D, T, F>(
     state: AppState,
     headers: &HeaderMap,
@@ -239,6 +288,7 @@ where
     // The task owns both COMMIT and terminal settlement even if its HTTP caller disappears.
     let response = tokio::spawn(async move {
         tx.commit().await?;
+        model.ticket.admitted();
         let started = Instant::now();
         let reply = tokio::select! {
             biased;

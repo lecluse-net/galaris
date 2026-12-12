@@ -1,0 +1,36 @@
+-- Only claim live and verifiable native projections.
+-- Reclaim an abandoned claim after twice the bounded provider budget.
+WITH next_job AS (
+    SELECT j.id, j.status, j.payload, m.id AS item_id, m.owner_agent_id, m.owner_user_id,
+           coalesce(d.content_hash,m.content_hash) AS content_hash, d.revision AS document_revision,
+           d.summary_content,coalesce(d.summary_content_hash,'') AS summary_hash,
+           m.semantic_fingerprint, m.title, m.keywords, coalesce(d.content,m.content) AS content, m.search_text, m.media_type, m.managed_source_ref
+    FROM public.memory_automation_jobs j
+    JOIN public.memory_items m ON m.id = CASE
+        WHEN pg_input_is_valid(j.payload->>'item_id','uuid') THEN (j.payload->>'item_id')::uuid END
+    LEFT JOIN (/* document sources */) d ON m.node_kind='document' AND m.id=d.id
+    WHERE j.kind='semantic_index' AND ($4::uuid IS NULL OR j.id=$4)
+      AND ((j.status='pending' AND j.available_at <= now() AND j.attempts < $1)
+        OR (j.status='running' AND j.locked_at < now() - interval '5 minutes'))
+      AND ((/* eligible projection */) OR (/* eligible document */))
+      AND NOT EXISTS (
+          SELECT FROM public.memory_automation_jobs sibling
+          WHERE sibling.kind='semantic_index' AND sibling.status='running'
+            AND sibling.locked_at >= now() - interval '5 minutes'
+            AND sibling.payload->>'item_id'=m.id::text
+      )
+    ORDER BY j.available_at, j.created_at, j.id
+    FOR UPDATE OF m, j SKIP LOCKED LIMIT 1
+), claimed AS (
+    UPDATE public.memory_automation_jobs job
+    SET status='running', attempts=job.attempts+(n.status='pending')::integer,
+        locked_at=clock_timestamp(),updated_at=now()
+    FROM next_job n WHERE job.id=n.id
+    RETURNING job.id, job.locked_at, job.attempts
+)
+SELECT job.*, n.item_id, n.owner_agent_id, n.owner_user_id, n.document_revision, n.summary_content, n.summary_hash, n.content_hash, n.semantic_fingerprint,
+       n.title, n.keywords, n.content, n.search_text, n.media_type, n.managed_source_ref,
+       n.payload->'force' IS DISTINCT FROM 'true'::jsonb AND EXISTS (
+           /* complete projection */
+       ) AS complete
+FROM claimed job JOIN next_job n ON n.id=job.id

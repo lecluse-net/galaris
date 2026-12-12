@@ -1,7 +1,7 @@
 //! Durable one-action permits for deferred MCP effects. A row is a receipt of
 //! a decision, not a substitute for rechecking the live policy and context.
 use serde_json::Value;
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgConnection, Postgres, Transaction};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
@@ -280,6 +280,15 @@ pub(crate) enum Outcome {
     Failed,
 }
 
+impl Outcome {
+    fn status(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 /// Settling an existing receipt does not re-open an effect when authority has
 /// since been revoked. A different payload cannot finish this action.
 pub(crate) async fn finish_in(
@@ -300,26 +309,64 @@ pub(crate) async fn finish_in(
     {
         return Err(Error::Closed);
     }
-    let status = match outcome {
-        Outcome::Completed if row.dispatched => "completed",
-        Outcome::Completed => return Err(Error::Closed),
-        Outcome::Failed => "failed",
-    };
-    if row.status == status {
+    if matches!(outcome, Outcome::Completed) && !row.dispatched {
+        return Err(Error::Closed);
+    }
+    if row.status == outcome.status() {
         return Ok(());
     }
     if !matches!(row.status.as_str(), "executing" | "outcome_unknown") {
         return Err(Error::Closed);
     }
+    write_receipt(db, encryption, id, receipt, outcome).await
+}
+
+/// Reconcile a callback using the permit stored by the operation owner at
+/// launch. The worker checked the payload when claiming dispatch. Neither
+/// the permit nor the agent may be taken from the callback body.
+pub(crate) async fn reconcile_dispatch_in(
+    db: &mut PgConnection,
+    encryption: Option<&Encryption>,
+    id: Uuid,
+    agent: i32,
+    receipt: &Value,
+    outcome: Outcome,
+) -> Result<(), Error> {
+    let open = sqlx::query_scalar::<_, bool>(
+        "SELECT true FROM public.service_action_authorizations
+         WHERE id=$1 AND agent_id=$2 AND dispatch_expected AND dispatch_claimed_at IS NOT NULL
+           AND status IN ('executing','outcome_unknown') FOR UPDATE",
+    )
+    .bind(id)
+    .bind(agent)
+    .fetch_optional(&mut *db)
+    .await?;
+    // A successful submission may already have stored the engine's original
+    // receipt. A subsequent callback must never replace it, even on failure.
+    if open.is_none() {
+        return Ok(());
+    }
+    let encryption = encryption.ok_or(Error::InvalidSnapshot)?;
+    write_receipt(db, encryption, id, receipt, outcome).await
+}
+
+async fn write_receipt(
+    db: &mut PgConnection,
+    encryption: &Encryption,
+    id: Uuid,
+    receipt: &Value,
+    outcome: Outcome,
+) -> Result<(), Error> {
     let encrypted = encryption.encrypt(&canonical(receipt)?);
     sqlx::query(
         "UPDATE public.service_action_authorizations SET status=$2, finished_at=clock_timestamp(),
-         encrypted_arguments=NULL, encrypted_receipt=$3 WHERE id=$1",
+         encrypted_arguments=NULL, encrypted_receipt=$3
+         WHERE id=$1 AND status IN ('executing','outcome_unknown')",
     )
     .bind(id)
-    .bind(status)
+    .bind(outcome.status())
     .bind(encrypted)
-    .execute(&mut **db)
+    .execute(db)
     .await?;
     Ok(())
 }

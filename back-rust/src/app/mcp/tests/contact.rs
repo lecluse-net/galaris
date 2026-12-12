@@ -190,7 +190,79 @@ async fn postgres_mcp_contact_lists_and_reads_only_with_live_service_and_address
 
     let tools = result(discover()).await;
     assert!(contains(&tools, "contact_list") && contains(&tools, "contact_get"));
+    assert!(contains(&tools, "contact_create"));
     assert!(!contains(&tools, "contact_update"));
+    let invoke = |name: &str, arguments: Value| {
+        modern(
+            &client,
+            &url,
+            &token,
+            "tools/call",
+            json!({"name":name,"arguments":arguments}),
+        )
+    };
+    let entry = json!({"display_name":"Synthetic Ada","email":"ada@example.org",
+        "coordinates":{"phone_numbers":[{"number":"+1 202 555 0142"}]}});
+    let mut delegated = entry.clone();
+    delegated["owner_agent_id"] = json!(peer);
+    assert_no_data(&result(invoke("contact_create", delegated.clone())).await);
+    let created = result(invoke("contact_create", entry.clone())).await;
+    let created = &created["structuredContent"];
+    assert_eq!(created["owner_agent_id"], caller);
+    let created_id: Uuid = serde_json::from_value(created["memory_item_id"].clone()).unwrap();
+    contacts.push(created_id);
+    assert_no_data(&result(invoke("contact_create", entry)).await);
+    assert_eq!(
+        result(list(json!({"query":"Synthetic Ada"}))).await["structuredContent"]["total"],
+        1
+    );
+    let rename = json!({"contact_id":created_id,"display_name":"Updated Ada"});
+    assert_no_data(&result(invoke("contact_update", rename.clone())).await);
+    assert_eq!(
+        result(get(created_id)).await["structuredContent"]["display_name"],
+        "Synthetic Ada"
+    );
+    sqlx::query(
+        "INSERT INTO public.connection_function_state(connection_id,function_name,enabled,state)
+          VALUES ($1,'contact_update',true,'enabled')",
+    )
+    .bind(connection)
+    .execute(&pool)
+    .await?;
+    assert!(contains(&result(discover()).await, "contact_update"));
+    let updated = result(invoke("contact_update", rename.clone())).await;
+    assert_eq!(updated["structuredContent"]["display_name"], "Updated Ada");
+    assert_eq!(
+        updated["structuredContent"]["coordinates"],
+        created["coordinates"]
+    );
+    assert_eq!(
+        updated["structuredContent"]["identities"],
+        created["identities"]
+    );
+    let clear = result(invoke(
+        "contact_update",
+        json!({
+            "contact_id":created_id,"display_name":"Updated Ada",
+            "coordinates":{"phone_numbers":[],"postal_addresses":[]}
+        }),
+    ))
+    .await;
+    assert_eq!(
+        clear["structuredContent"]["coordinates"]["phone_numbers"],
+        json!([])
+    );
+    assert_eq!(
+        clear["structuredContent"]["identities"],
+        created["identities"]
+    );
+    assert_no_data(
+        &result(invoke(
+            "contact_update",
+            json!({"contact_id":peer_contact,"display_name":"Forbidden"}),
+        ))
+        .await,
+    );
     let page = result(list(json!({"query":tag,"limit":500}))).await;
     let own_page = &page["structuredContent"];
     assert_eq!(
@@ -266,6 +338,11 @@ async fn postgres_mcp_contact_lists_and_reads_only_with_live_service_and_address
     );
 
     set_scope(&pool, connection, "all").await?;
+    let delegated = result(invoke("contact_create", delegated)).await;
+    assert_eq!(delegated["structuredContent"]["owner_agent_id"], peer);
+    contacts.push(
+        serde_json::from_value(delegated["structuredContent"]["memory_item_id"].clone()).unwrap(),
+    );
     assert_eq!(
         result(list(json!({"query":tag}))).await["structuredContent"]["total"],
         3
@@ -276,6 +353,7 @@ async fn postgres_mcp_contact_lists_and_reads_only_with_live_service_and_address
     );
     set_scope(&pool, connection, "usage").await?;
     assert!(!contains(&result(discover()).await, "contact_get"));
+    assert_no_data(&result(invoke("contact_update", rename)).await);
     assert_no_data(&result(get(own_contact)).await);
     set_scope(&pool, connection, "personal").await?;
     sqlx::query("UPDATE public.connections SET active=false WHERE id=$1")

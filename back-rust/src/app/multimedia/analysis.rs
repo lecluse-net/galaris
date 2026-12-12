@@ -1,0 +1,429 @@
+//! A private file analysis has three short authorization points. Decoding,
+//! inference and settlement do not hold the MCP caller's transaction.
+use super::{
+    analysis_transport::{self, Driver},
+    contracts::{Operation, Request},
+};
+use crate::{
+    app::{
+        file_share::{analysis::Analysis, managed},
+        harness::contracts::InferenceError,
+        llm::{
+            model_admission::specialist::{self, Specialty},
+            store::specialist as journal,
+        },
+        services::native_capabilities as caps,
+    },
+    core::{params::crypto::Encryption, storage},
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::{PgPool, Postgres, Transaction};
+use std::sync::{Arc, LazyLock};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+mod codec;
+mod speech;
+mod summary;
+mod transcript;
+mod work;
+type Tx<'a> = Transaction<'a, Postgres>;
+type Result<T> = std::result::Result<T, InferenceError>;
+const DENIED: InferenceError = InferenceError::Forbidden;
+const INVALID: InferenceError = InferenceError::InvalidRequest("Invalid media file or request.");
+const STORAGE: InferenceError = InferenceError::Storage;
+static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Read {
+    Transcribe,
+    Audio,
+    Video,
+    Image,
+}
+impl Read {
+    pub(crate) const ALL: [Self; 4] = [Self::Transcribe, Self::Audio, Self::Video, Self::Image];
+    pub(crate) fn tool(self) -> &'static caps::Tool {
+        match self {
+            Self::Transcribe => &caps::AUDIO_TRANSCRIBE,
+            Self::Audio => &caps::AUDIO_LISTEN,
+            Self::Video => &caps::VIDEO_READ,
+            Self::Image => &caps::IMAGE_READ,
+        }
+    }
+    fn specialty(self) -> Specialty {
+        match self {
+            Self::Transcribe => Specialty::Transcription,
+            Self::Audio => Specialty::AudioRead,
+            Self::Video => Specialty::VideoRead,
+            Self::Image => Specialty::ImageRead,
+        }
+    }
+    pub(crate) async fn access(self, tx: &mut Tx<'_>, agent: i32) -> Result<(i32, i32, i32)> {
+        let access = caps::media_access(tx, agent, "multimedia", self.tool()).await?;
+        if self == Self::Transcribe
+            && !crate::core::authorize::lock_any(tx, access.2, None, &["FILE_EDIT"])
+                .await
+                .map_err(|_| STORAGE)?
+        {
+            return Err(DENIED);
+        }
+        Ok(access)
+    }
+    pub(crate) fn schema(self) -> Value {
+        if self == Self::Transcribe {
+            return speech::schema();
+        }
+        if self == Self::Image {
+            return crate::app::image::analysis::schema();
+        }
+        let mut schema = json!({"type":"object","additionalProperties":false,"required":["uri"],"properties":{
+            "uri":{"type":"string","maxLength":256},
+            "prompt":{"type":"string","minLength":1,"maxLength":10000}
+        }});
+        if self == Self::Video {
+            schema["properties"]["subtitles_uri"] = json!({"type":"string","maxLength":256});
+            schema["properties"]["language"] =
+                json!({"type":"string","maxLength":32,"pattern":"^[a-zA-Z0-9_-]*$"});
+        }
+        schema
+    }
+    pub(crate) fn definition(self) -> Value {
+        json!({"name":self.tool().name,"description":self.tool().description,"inputSchema":self.schema(),
+        "annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":true}})
+    }
+}
+
+#[derive(PartialEq)]
+struct Source {
+    id: Uuid,
+    uri: String,
+    name: String,
+    media: String,
+    sha: String,
+}
+impl Source {
+    async fn lock(tx: &mut Tx<'_>, agent: i32, uri: &str, limit: u64) -> Result<Self> {
+        let id = managed::file_id(uri).ok_or(DENIED)?;
+        let root = storage::configured_file_root().ok_or(DENIED)?;
+        let file = managed::open_owned(tx, &root, agent, id)
+            .await
+            .map_err(|_| DENIED)?;
+        if !(1..=limit).contains(&file.size) {
+            return Err(INVALID);
+        }
+        Ok(Self {
+            id,
+            uri: uri.into(),
+            name: file.name,
+            media: file.media_type,
+            sha: file.sha256,
+        })
+    }
+    async fn bytes(&self, tx: &mut Tx<'_>) -> Result<Vec<u8>> {
+        let root = storage::configured_file_root().ok_or(DENIED)?;
+        storage::read_immutable_file(tx, &root, self.id)
+            .await
+            .map_err(|_| DENIED)
+    }
+}
+
+pub(crate) struct Plan {
+    source_work: Option<journal::avatar::WorkSource>,
+    speech: Option<speech::Speech>,
+    agent: i32,
+    grant: (i32, i32, i32),
+    op: Read,
+    source: Source,
+    subtitle: Option<Source>,
+    model: specialist::Binding,
+    language: String,
+    prompt: String,
+    bytes: Vec<u8>,
+    captions: Option<Vec<u8>>,
+    transcript: Option<Value>,
+    speech_parts: std::collections::VecDeque<speech::Segment>,
+    speech_model: Option<specialist::Binding>,
+    rendered: Vec<Value>,
+    long: Option<summary::Long>,
+    _slot: OwnedSemaphorePermit,
+}
+
+impl Plan {
+    pub(crate) async fn prepare(
+        tx: &mut Tx<'_>,
+        agent: i32,
+        op: Read,
+        input: Value,
+        key: Option<&Encryption>,
+        french: bool,
+    ) -> Result<Self> {
+        if !jsonschema::validator_for(&op.schema())
+            .map_err(|_| STORAGE)?
+            .is_valid(&input)
+        {
+            return Err(INVALID);
+        }
+        let grant = op.access(tx, agent).await?;
+        let model = specialist::select_in(tx, key, agent, Some(grant.2), op.specialty(), None)
+            .await
+            .map_err(|_| DENIED)?;
+        let slot = SLOTS
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| InferenceError::Unavailable("Media preparation is busy."))?;
+        let speech = if op == Read::Transcribe {
+            Some(speech::Speech::new(&input, french)?)
+        } else {
+            None
+        };
+        let uri = input[if matches!(op, Read::Image | Read::Transcribe) {
+            "file"
+        } else {
+            "uri"
+        }]
+        .as_str()
+        .ok_or(INVALID)?;
+        let source = Source::lock(tx, agent, uri, 32_000_000).await?;
+        let prompt = if op == Read::Image {
+            crate::app::image::analysis::prompt(input.as_object().ok_or(INVALID)?)?
+        } else {
+            input["prompt"]
+                .as_str()
+                .unwrap_or(if op == Read::Audio {
+                    "Describe the audible sounds and music, with timestamps and uncertainty."
+                } else {
+                    "Describe this video with timestamps, actions and uncertainty."
+                })
+                .to_owned()
+        };
+        let language = if op == Read::Image {
+            if french { "fr" } else { "en" }
+        } else {
+            input["language"].as_str().unwrap_or_default()
+        };
+        let (subtitle, captions) =
+            if let Some(uri) = input["subtitles_uri"].as_str().filter(|s| !s.is_empty()) {
+                let sub = Source::lock(tx, agent, uri, 1_000_000).await?;
+                let bytes = sub.bytes(tx).await?;
+                (Some(sub), Some(bytes))
+            } else {
+                (None, None)
+            };
+        let bytes = source.bytes(tx).await?;
+        let mut plan = Self {
+            source_work: None,
+            speech,
+            agent,
+            grant,
+            op,
+            source,
+            subtitle,
+            model: model.binding,
+            language: language.into(),
+            prompt,
+            bytes,
+            captions,
+            transcript: None,
+            speech_parts: Default::default(),
+            speech_model: None,
+            rendered: Vec::new(),
+            long: None,
+            _slot: slot,
+        };
+        plan.load_transcript(tx).await?;
+        if op == Read::Video && plan.transcript.is_none() {
+            plan.speech_model = plan.optional_speech(tx, key).await?.map(|m| m.binding);
+        }
+        Ok(plan)
+    }
+
+    async fn current(
+        &self,
+        tx: &mut Tx<'_>,
+        key: Option<&Encryption>,
+    ) -> Result<specialist::Model> {
+        if self.op.access(tx, self.agent).await? != self.grant
+            || Source::lock(tx, self.agent, &self.source.uri, 32_000_000).await? != self.source
+        {
+            return Err(DENIED);
+        }
+        if let Some(sub) = &self.subtitle
+            && Source::lock(tx, self.agent, &sub.uri, 1_000_000).await? != *sub
+        {
+            return Err(DENIED);
+        }
+        let model = specialist::select_in(
+            tx,
+            key,
+            self.agent,
+            Some(self.grant.2),
+            self.op.specialty(),
+            None,
+        )
+        .await
+        .map_err(|_| DENIED)?;
+        if model.binding != self.model {
+            return Err(DENIED);
+        }
+        if let Some(binding) = self.long.as_ref().and_then(|state| state.binding.as_ref()) {
+            let selected = specialist::select_in(
+                tx,
+                key,
+                self.agent,
+                Some(self.grant.2),
+                Specialty::AudioSegment,
+                None,
+            )
+            .await
+            .map_err(|_| DENIED)?;
+            if &selected.binding != binding {
+                return Err(DENIED);
+            }
+        }
+        if self.speech_model.is_some()
+            && self
+                .transcript
+                .as_ref()
+                .is_some_and(|t| t["source"] == "speech_to_text")
+            && self.optional_speech(tx, key).await?.map(|m| m.binding) != self.speech_model
+        {
+            return Err(DENIED);
+        }
+        Ok(model)
+    }
+
+    fn analysis(&self) -> Result<Analysis> {
+        let serialized = self.serialize_transcript()?;
+        let digest = if serialized.is_empty() {
+            String::new()
+        } else {
+            hex::encode(Sha256::digest(serialized))
+        };
+        let options = if let Some(speech) = &self.speech {
+            speech.options(&self.language)
+        } else if self.op == Read::Image {
+            crate::app::image::analysis::options(&self.source.media, &self.language, &self.prompt)
+        } else {
+            vec![json!(self.model.model), json!(self.prompt), json!(digest)]
+        };
+        Analysis::with_dependency(
+            self.agent,
+            self.op.tool().name,
+            &self.source.uri,
+            &self.source.name,
+            &self.source.media,
+            &self.source.sha,
+            &options,
+            self.subtitle
+                .as_ref()
+                .map(|sub| (sub.uri.as_str(), sub.media.as_str(), sub.sha.as_str())),
+        )
+    }
+
+    fn response(&self, text: String, cost: Option<f64>) -> Value {
+        if self.op == Read::Image {
+            return Value::String(text);
+        }
+        let mut output = json!({"uri":self.source.uri,"analysis":text,"model":self.model.model,"cost":cost,
+            "cost_quality":if cost.is_some(){"exact"}else{"unknown"},
+            "cost_scope":"media_analysis_only; speech-to-text calls are accounted separately"});
+        if let Some(transcript) = &self.transcript {
+            output["transcript"] = transcript.clone()
+        }
+        output
+    }
+
+    pub(crate) async fn execute(
+        &mut self,
+        mut tx: Tx<'static>,
+        pool: PgPool,
+        key: Option<&Encryption>,
+        shutdown: CancellationToken,
+    ) -> Result<analysis_transport::Analysis> {
+        let model = self.current(&mut tx, key).await?;
+        self.reuse_speech(&mut tx).await?;
+        self.save_transcript(&mut tx).await?;
+        let cache = self.analysis()?;
+        if let Some(text) = cache.read(&mut tx).await? {
+            tx.commit().await.map_err(|_| STORAGE)?;
+            return Ok(analysis_transport::Analysis {
+                text,
+                cost: Some(0.),
+            });
+        }
+        if self.op == Read::Transcribe {
+            return Box::pin(self.transcribe(tx, pool, model, &cache, shutdown)).await;
+        }
+        let driver = Driver::for_provider(&self.model.provider_code).ok_or(DENIED)?;
+        let transport = driver
+            .transport(&self.model.provider_base_url, model.credential.clone())
+            .map_err(|_| DENIED)?;
+        let operation = match self.op {
+            Read::Transcribe => return Err(INVALID),
+            Read::Audio => Operation::AudioRead,
+            Read::Video => Operation::VideoRead,
+            Read::Image => Operation::ImageRead,
+        };
+        let request:Request=serde_json::from_value(json!({"operation":operation,"model":self.model.model,"prompt":self.specialist_prompt()})).map_err(|_|INVALID)?;
+        if !request.valid() {
+            return Err(INVALID);
+        }
+        let agent = self.agent;
+        let specialty = self.op.specialty();
+        let source_work = self.source_work;
+        let id = journal::reserve_analysis(
+            &mut tx,
+            self.grant.2,
+            agent,
+            specialty,
+            &model,
+            cache.key(),
+            source_work,
+        )
+        .await
+        .map_err(|_| DENIED)?;
+        let media = if self.op == Read::Audio {
+            "audio/mpeg".to_owned()
+        } else {
+            self.source.media.clone()
+        };
+        let bytes = std::mem::take(&mut self.bytes);
+        tokio::spawn(async move{
+            tx.commit().await.map_err(|_|STORAGE)?;
+            let answer=tokio::select!{
+                _=shutdown.cancelled()=>Err(InferenceError::Cancelled),
+                output=driver.analyze(&transport,&request,&media,&bytes)=>output.map_err(|_|InferenceError::Unavailable("Media analysis failed.")),
+            };
+            let outcome=match &answer{
+                Ok(result)=>journal::MediaOutcome::Completed(result.cost),
+                Err(InferenceError::Cancelled)=>journal::MediaOutcome::Cancelled(None),
+                _=>journal::MediaOutcome::Unknown
+            };
+            let mut tx=pool.begin().await.map_err(|_|STORAGE)?;
+            journal::settle_analysis(&mut tx,id,agent,specialty,outcome,source_work).await.map_err(|_|STORAGE)?;
+            tx.commit().await.map_err(|_|STORAGE)?;
+            answer
+        }).await.map_err(|_|STORAGE)?
+    }
+
+    pub(crate) async fn finish(
+        &self,
+        tx: &mut Tx<'_>,
+        key: Option<&Encryption>,
+        answer: analysis_transport::Analysis,
+    ) -> Result<Value> {
+        self.current(tx, key).await?;
+        self.save_transcript(tx).await?;
+        if self.op == Read::Transcribe {
+            return Box::pin(self.publish_transcript(tx, &answer.text)).await;
+        }
+        let cache = self.analysis()?;
+        if cache.read(tx).await?.is_none() {
+            cache.save(tx, &answer.text, None).await?;
+        }
+        Ok(self.response(answer.text, answer.cost))
+    }
+}

@@ -10,7 +10,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    app::agent::contracts::InferenceError,
+    app::harness::contracts::InferenceError,
     core::{
         authorize,
         http::{ApiError, AppState, localized},
@@ -19,6 +19,8 @@ use crate::{
 };
 
 use super::authorization_read::{self, Detail, Filter, Page, Scope, Titles};
+
+pub(super) mod coexist;
 
 const READ: &[&str] = &[
     "PERMISSION_ACCESS",
@@ -30,6 +32,7 @@ const REVOKE: &[&str] = &["PERMISSION_REVOKE"];
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
+        .merge(super::runtime_permissions::routes())
         .route("/api/services/action-authorizations", get(list))
         .route("/api/services/action-authorizations/{id}", get(detail))
         .route(
@@ -148,6 +151,11 @@ async fn detail(
                 ],
             )
         }),
+        can_decide.then(||language_text(&actor,&headers,[
+            "You can remember this decision for this agent and action while its Harness configuration stays the same.",
+            "Vous pouvez mémoriser cette décision pour cet agent et cette action tant que la configuration du harnais reste identique.",
+            "在此代理的运行配置保持不变时，可以为这一操作记住此决定。"
+        ])),
         can_revoke,
     )
     .await
@@ -406,7 +414,7 @@ fn not_found(headers: &HeaderMap) -> ApiError {
     )
 }
 
-async fn authorize_reader<'a>(
+pub(super) async fn authorize_reader<'a>(
     state: &'a AppState,
     actor: &Actor,
     headers: &HeaderMap,
@@ -441,6 +449,42 @@ async fn authorize_reader<'a>(
 
 fn titles(actor: &Actor, headers: &HeaderMap) -> Titles {
     Titles {
+        create_file: language_text(
+            actor,
+            headers,
+            [
+                "Create a private JSON document",
+                "Créer un document JSON privé",
+                "创建私有 JSON 文档",
+            ],
+        ),
+        set_harness: language_text(
+            actor,
+            headers,
+            [
+                "Assign a Harness",
+                "Affecter un harnais",
+                "分配智能体运行环境",
+            ],
+        ),
+        reset_harness: language_text(
+            actor,
+            headers,
+            [
+                "Restore an embedded Harness",
+                "Rétablir un harnais intégré",
+                "恢复内置智能体运行环境",
+            ],
+        ),
+        agents: language_text(
+            actor,
+            headers,
+            [
+                "Read the shared agent directory",
+                "Consulter l’annuaire partagé des agents",
+                "查看共享智能体目录",
+            ],
+        ),
         list: language_text(
             actor,
             headers,

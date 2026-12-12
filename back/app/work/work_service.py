@@ -317,7 +317,7 @@ def build(work_data: WorkCreate) -> Work:
     """Construct a work item with the same normalization used by every creation path."""
 
     messages = work_data.messages
-    data = work_data.model_dump(exclude={"messages"})
+    data = work_data.model_dump(exclude={"messages", "project_task_uri"})
     new_work = Work(**data)
     # Preserve the admitted demand when a later amendment replaces the objective.
     # This server-owned field cannot be supplied or patched through WorkUpdate.
@@ -471,6 +471,10 @@ async def apply_requester_lineage(work: Work) -> None:
         for origin in linked:
             if await belongs_to_native_plan(origin):
                 raise WorkEditConflict(await tr("work_api.errors.action_running"))
+            if origin.project_task_id is not None:
+                if work.project_task_id not in (None, origin.project_task_id):
+                    raise WorkEditConflict("Conflicting project task attribution")
+                work.project_task_id = origin.project_task_id
     if work.requester_user_id is not None:
         return
     from core.user import get_current_user_id
@@ -488,6 +492,8 @@ async def apply_requester_lineage(work: Work) -> None:
 async def publish_created(work: Work) -> None:
     """Publish a work item after its surrounding transaction has committed."""
 
+    if work.project_task_id is not None:
+        await websocket.emit("project", "invalidate", {}, None)
     await websocket.emit(
         "work",
         "create",
@@ -507,7 +513,7 @@ async def get_submission(agent_id: int, idempotency_key: str) -> Work | None:
 
 
 async def create(work_data: WorkCreate, *, idempotency_key: str | None = None,
-                 requester_user_id: int | None = None) -> Work:
+                 requester_user_id: int | None = None, authorization: str | None = None) -> Work:
     """Create a work item."""
     db = get_db()
     submission_id: UUID | None = None
@@ -529,6 +535,12 @@ async def create(work_data: WorkCreate, *, idempotency_key: str | None = None,
     await apply_reasoning_effort_lineage(work_data)
     await apply_calendar_lineage(work_data)
     new_work = build(work_data)
+    if work_data.project_task_uri is not None:
+        from .project import admit_project_work
+        if not authorization or requester_user_id is None or work_data.parent_id or work_data.source_work_id:
+            raise PermissionError("Project task unavailable")
+        await admit_project_work(new_work, work_data.project_task_uri, user_id=requester_user_id,
+                                 authorization=authorization)
     if requester_user_id is not None:
         from core.user import get_user_record
         requester = await get_user_record(requester_user_id)

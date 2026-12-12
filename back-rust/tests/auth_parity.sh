@@ -33,9 +33,13 @@ avatar=$(printf '%s' "$png_data" | base64 -d | auth_http --fail "${other_bearer[
 avatar_path=$(auth_value avatar_url <<<"$avatar")
 [[ "$avatar_path" == /api/auth/avatars/* ]]
 test "$(auth_http --fail "${auth_origin%/api}$avatar_path" | base64 -w 0)" = "$png_data"
-avatar_next=$(printf '%s' "$png_data" | base64 -d | auth_http --fail "${other_bearer[@]}" -F 'file=@-;filename=next.png;type=image/png' "$auth_origin/auth/me/avatar")
+# Repeated form keys select the final file, including its declared type.
+avatar_next=$(printf '%s' "$png_data" | base64 -d | auth_http --fail "${other_bearer[@]}" \
+    -F 'file=discarded;filename=first.txt;type=text/plain' \
+    -F 'file=@-;filename=next.png;type=image/png' "$auth_origin/auth/me/avatar")
 avatar_next_path=$(auth_value avatar_url <<<"$avatar_next")
 [[ "$avatar_next_path" == /api/auth/avatars/* && "$avatar_next_path" != "$avatar_path" ]]
+test "$(auth_http --fail "${auth_origin%/api}$avatar_next_path" | base64 -w 0)" = "$png_data"
 test "$(auth_status "${auth_origin%/api}$avatar_path")" = 404
 [[ "$(auth_http --fail -X DELETE "${other_bearer[@]}" "$auth_origin/auth/me/avatar")" == *'"avatar_url":null'* ]]
 test "$(auth_status "${auth_origin%/api}$avatar_next_path")" = 404
@@ -101,6 +105,8 @@ test "$(auth_status -X PUT "${admin[@]}" "${json[@]}" -d "{\"user_id\":$other_id
 test "$(auth_status -X PUT "${admin[@]}" "${json[@]}" -d '{"present":true}' "$member_path")" = 204
 [[ "$(auth_http --fail "${admin[@]}" "$auth_origin/teams/$team/humans")" == *'"label":"Synthetic Update"'* ]]
 [[ "$(auth_http --fail "${other_bearer[@]}" "$auth_origin/teams/human-selection")" == "[{\"id\":$other_id,\"teams\":[{\"id\":$team,"*'"name":"Synthetic team"'* ]]
+source back-rust/tests/auth_budget.sh
+source back-rust/tests/auth_chatgpt.sh
 test "$(auth_status -X PUT "${admin[@]}" "${json[@]}" -d "{\"user_id\":$other_id}" "$auth_origin/teams/$team/manager")" = 204
 [[ "$(auth_http --fail "${admin[@]}" "$auth_origin/teams?user_id=$other_id")" == *'"human_count":1'*'"manager":{'*'"label":"Synthetic Update"'* ]]
 test "$(auth_status -X PUT "${admin[@]}" "${json[@]}" -d '{"present":false}' "$member_path")" = 409

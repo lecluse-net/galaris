@@ -122,8 +122,20 @@ async fn decide_retry(
         .execute(&mut *transaction)
         .await
         .map_err(|_| InferenceError::Storage)?;
-        let mut outcome = serde_json::to_value(result).map_err(|_| InferenceError::Storage)?;
+        // The inference journal retains the paid call and its provider outcome.
+        // A terminal result outside the round lease never authorizes a reply,
+        // even when a model finished successfully after reading a tool.
+        let mut expired = result;
+        expired.prompt.clear();
+        expired.system_prompt.clear();
+        expired.messages.clear();
+        expired.metadata.clear();
+        expired.fail(InferenceError::Deadline);
+        let mut outcome = serde_json::to_value(expired).map_err(|_| InferenceError::Storage)?;
         merge_failure(prior.execution_result.as_ref(), &mut outcome, prior.number);
+        if prior.number > 1 {
+            super::account_retry(&mut transaction, round_id, prior.id, &mut outcome).await?;
+        }
         outcome["schema_version"] = json!("galaris.execution-result/v1");
         sqlx::query("UPDATE public.conversation_rounds SET execution_result = $2 WHERE id = $1")
             .bind(round_id)
@@ -133,6 +145,7 @@ async fn decide_retry(
             .map_err(|_| InferenceError::Storage)?;
     }
     if matches!(state, InferenceState::Failed | InferenceState::Interrupted)
+        && prior.inference_admission.get("native_effect").is_none()
         && prior.previous_failures + i64::from(prior.active) < MAX_ROUND_FAILURES
     {
         let mut retry = transaction
@@ -150,7 +163,7 @@ async fn decide_retry(
         sqlx::query(
             "INSERT INTO public.conversation_round_attempts (
                  id, round_id, attempt_number, worker_id, lease_token, inference_admission
-             ) VALUES ($1, $2, $3, $4, $5, $6)",
+             ) VALUES ($1, $2, $3, $4, $5, $6::jsonb-'native_directory')",
         )
         .bind(claim.attempt_id)
         .bind(round_id)

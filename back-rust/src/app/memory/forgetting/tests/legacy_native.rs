@@ -82,12 +82,13 @@ async fn postgres_memory_contact_forget_purges_only_committed_owned_legacy_resou
     sync_contact_projection(
         &mut tx,
         ContactProjection {
+            user: None,
             agent,
             id: contact,
             source_ref: &format!("legacy-filter-fixture:{contact}"),
             title: "Contact synthétique".into(),
             metadata: json!({"display_name":"Contact synthétique"}),
-            search_text: "Contact synthétique".into(),
+            html: "Contact synthétique".into(),
             keywords: Vec::new(),
         },
         true,
@@ -231,5 +232,120 @@ async fn postgres_memory_contact_forget_purges_only_committed_owned_legacy_resou
         Err(ContactForgetError::NotFound)
     ));
     retry.rollback().await?;
+    Ok(())
+}
+
+pub(in crate::app::memory) async fn verify_storage(
+    state: &crate::core::http::AppState,
+    agent: i32,
+    owner: i32,
+    token: &str,
+    client: &reqwest::Client,
+    unconfigured: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::app::memory::CleanupRoots;
+    use crate::core::storage::{file_key, retire_file_reference};
+
+    let pool = &state.pool;
+    prepare_cleanup_fixture(pool).await?;
+    let legacy = Scratch::new()?;
+    let managed = Scratch::new()?;
+    let roots = CleanupRoots {
+        legacy: legacy.0.clone(),
+        managed: managed.0.clone(),
+        legacy_binding: None,
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}/api/memory/items", listener.local_addr()?);
+    let routes = crate::app::memory::coexist_routes()
+        .layer(axum::Extension(roots.clone()))
+        .with_state(state.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await });
+    let erase = |base: &str, item| {
+        client
+            .delete(format!("{base}/{item}?actor_agent_id={agent}"))
+            .bearer_auth(token)
+    };
+
+    let mut tx = pool.begin().await?;
+    let [owned, shared, retired, broken] = std::array::from_fn(|_| Uuid::new_v4());
+    let owned_path = legacy.file(owned)?;
+    let shared_path = legacy.file(shared)?;
+    let current = locator(&mut tx, agent, owner, owned, Some(shared)).await?;
+    locator(&mut tx, agent, owner, Uuid::new_v4(), Some(shared)).await?;
+    let inaccessible = locator(&mut tx, agent, owner, broken, None).await?;
+    let sentinel = legacy.0.join("sentinel");
+    fs::write(&sentinel, "Untouched")?;
+    let link = legacy.locator(broken);
+    fs::create_dir_all(link.parent().unwrap())?;
+    symlink(&sentinel, &link)?;
+
+    sqlx::query("INSERT INTO public.file_stores(id,code) VALUES(gen_random_uuid(),'disk') ON CONFLICT(code) DO NOTHING")
+        .execute(&mut *tx).await?;
+    let store: Uuid = sqlx::query_scalar("SELECT id FROM public.file_stores WHERE code='disk'")
+        .fetch_one(&mut *tx)
+        .await?;
+    fs::write(managed.0.join(".store-uuid"), store.to_string())?;
+    let alias = format!("document://{}/attachments/{retired}", Uuid::new_v4());
+    managed_files::registered(&mut tx, &managed.0, retired, &alias).await?;
+    assert_eq!(
+        retire_file_reference(&mut tx, &managed.0, &alias, Some(owner))
+            .await
+            .unwrap(),
+        [retired]
+    );
+    let managed_note = locator(&mut tx, agent, owner, retired, None).await?;
+    for (table, key) in [("memory_items", "id"), ("memory_revisions", "item_id")] {
+        sqlx::query(&format!(
+            "UPDATE public.{table} SET content_hash=$2 WHERE {key}=$1"
+        ))
+        .bind(managed_note)
+        .bind(digest(managed_files::CONTENT))
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+
+    assert_eq!(erase(unconfigured, current).send().await?.status(), 409);
+    assert!(owned_path.is_file());
+    for (item, expected) in [(current, 1), (managed_note, 1), (inaccessible, 0)] {
+        let response: Value = erase(&endpoint, item)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(
+            response,
+            json!({"memory_id":item,"resources_deleted":expected})
+        );
+    }
+    assert!(!owned_path.exists());
+    assert!(shared_path.is_file());
+    assert!(!managed.0.join(file_key(retired)).exists());
+    assert!(link.is_symlink());
+    assert_eq!(fs::read_to_string(&sentinel)?, "Untouched");
+
+    // Repair the synthetic legacy store and resume the exact pending receipt.
+    let job: Uuid = sqlx::query_scalar(
+        "UPDATE galaris_memory_runtime.storage_cleanup SET available_at=now()
+         WHERE resource_ref=$1 AND status='pending' AND attempts=1 RETURNING id",
+    )
+    .bind(broken)
+    .fetch_one(pool)
+    .await?;
+    fs::remove_file(link)?;
+    let restored = legacy.file(broken)?;
+    assert_eq!(
+        roots.process_legacy(pool, Some(job)).await?,
+        LegacyCleanup::Removed
+    );
+    assert_eq!(
+        roots.process_legacy(pool, Some(job)).await?,
+        LegacyCleanup::Idle
+    );
+    assert!(!restored.exists());
+    assert_eq!(fs::read_to_string(sentinel)?, "Untouched");
+    server.abort();
     Ok(())
 }

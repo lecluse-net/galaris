@@ -14,6 +14,8 @@ use crate::core::{
 };
 use axum::http::{HeaderMap, StatusCode};
 
+mod personal;
+
 pub(super) const EDIT: &[&str] = &["LLM_PROVIDER_EDIT"];
 
 pub(super) const CODEX: &str = "openai-codex";
@@ -28,7 +30,7 @@ pub(super) const CHAT_CAPABILITIES: &[&str] = &[
 pub(super) const OLLAMA_CAPABILITIES: &[&str] = &["chat", "vision", "embedding"];
 
 // The stored credentials are deliberately not serializable.
-#[derive(FromRow)]
+#[derive(FromRow, PartialEq)]
 pub(super) struct Provider {
     pub id: i32,
     pub name: String,
@@ -40,6 +42,7 @@ pub(super) struct Provider {
     pub management_api_key: Option<String>,
     pub oauth_credentials: Option<String>,
     pub user_id: Option<i32>,
+    pub chatgpt_configured: bool,
     pub subscription_acknowledged: bool,
     pub configuration: Value,
     pub is_active: bool,
@@ -50,10 +53,17 @@ pub(super) struct Provider {
 
 const SELECT: &str = "SELECT id, name, catalog_code, provider_type, base_url,
     transcription_base_url, api_key, management_api_key, oauth_credentials, user_id,
-    subscription_acknowledged, configuration, is_active, max_concurrent_calls,
+    subscription_acknowledged, chatgpt_configured, configuration, is_active, max_concurrent_calls,
     created_at, updated_at FROM public.llm_providers WHERE deleted_at IS NULL";
 
 impl Provider {
+    pub fn personal_present(&self) -> bool {
+        self.catalog_code.as_deref() == Some(CODEX)
+            && (self.chatgpt_configured
+                || self.is_active
+                || self.subscription_acknowledged
+                || present(self.oauth_credentials.as_deref()))
+    }
     pub fn signed_code(&self) -> Option<&str> {
         self.catalog_code
             .as_deref()
@@ -151,26 +161,92 @@ pub(super) async fn list(pool: &PgPool, active_only: bool) -> Result<Vec<Provide
 }
 
 pub(super) async fn read(pool: &PgPool, id: i32) -> Result<Provider, ApiError> {
-    sqlx::query_as(&format!("{SELECT} AND id = $1"))
-        .bind(id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or_else(|| not_found(id))
+    find(pool, id).await?.ok_or_else(|| not_found(id))
 }
 
-async fn lock(connection: &mut PgConnection, id: i32) -> Result<Provider, ApiError> {
+pub(super) async fn find(pool: &PgPool, id: i32) -> Result<Option<Provider>, ApiError> {
+    Ok(sqlx::query_as(&format!("{SELECT} AND id = $1"))
+        .bind(id)
+        .fetch_optional(pool)
+        .await?)
+}
+
+pub(super) fn missing(headers: &HeaderMap, id: i32) -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, missing_message(headers, id))
+}
+
+pub(super) fn missing_message(headers: &HeaderMap, id: i32) -> String {
+    crate::core::http::localized(
+        headers,
+        [
+            &format!("Provider {id} not found"),
+            &format!("Fournisseur {id} introuvable"),
+            &format!("Provider {id} not found"),
+        ],
+    )
+    .to_owned()
+}
+
+pub(super) async fn lock(
+    connection: &mut PgConnection,
+    headers: &HeaderMap,
+    id: i32,
+) -> Result<Provider, ApiError> {
     sqlx::query_as(&format!("{SELECT} AND id = $1 FOR UPDATE"))
         .bind(id)
         .fetch_optional(connection)
         .await?
-        .ok_or_else(|| not_found(id))
+        .ok_or_else(|| missing(headers, id))
 }
 
-pub(super) async fn read_catalog(pool: &PgPool, code: &str) -> Result<Option<Provider>, ApiError> {
-    Ok(sqlx::query_as(&format!("{SELECT} AND catalog_code = $1"))
-        .bind(code)
-        .fetch_optional(pool)
-        .await?)
+pub(super) async fn read_catalog(
+    pool: &PgPool,
+    code: &str,
+    owner: i32,
+) -> Result<Option<Provider>, ApiError> {
+    Ok(sqlx::query_as(&format!(
+        "{SELECT} AND catalog_code = $1 AND ($1 <> 'openai-codex' OR user_id = $2)"
+    ))
+    .bind(code)
+    .bind(owner)
+    .fetch_optional(pool)
+    .await?)
+}
+
+pub(super) async fn personal_chatgpt(
+    pool: &PgPool,
+    owner: i32,
+) -> Result<Option<Provider>, ApiError> {
+    Ok(sqlx::query_as(&format!(
+        "{SELECT} AND catalog_code='openai-codex' AND user_id=$1
+           AND (chatgpt_configured OR is_active OR subscription_acknowledged
+                OR NULLIF(oauth_credentials, '') IS NOT NULL)"
+    ))
+    .bind(owner)
+    .fetch_optional(pool)
+    .await?)
+}
+
+pub(super) async fn set_consent(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    acknowledged: bool,
+) -> Result<Provider, ApiError> {
+    configure_in_scope(
+        state,
+        actor,
+        headers,
+        CODEX,
+        true,
+        Configuration {
+            user_id: Some(Some(actor.user.id)),
+            subscription_acknowledged: Some(acknowledged),
+            is_active: Some(acknowledged),
+            ..Default::default()
+        },
+    )
+    .await
 }
 
 pub(super) fn provided<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
@@ -236,6 +312,9 @@ pub(super) async fn create(
 ) -> Result<Provider, ApiError> {
     let provider_type = data.provider_type.as_deref().unwrap_or("openai_compatible");
     if let Some(code) = data.catalog_code.as_deref().filter(|code| !code.is_empty()) {
+        if code == CODEX {
+            return personal::create(state, actor, headers, data.configuration).await;
+        }
         return configure(state, actor, headers, code, data.configuration).await;
     }
     if provider_type != "openai_compatible"
@@ -247,6 +326,7 @@ pub(super) async fn create(
     }
     let mut provider = new_provider(data.name.trim(), provider_type, &data.base_url, None)?;
     let mut tx = state.pool.begin().await?;
+    actor.lock_grant(&mut tx, headers, EDIT).await?;
     apply_configuration(&mut tx, state, &mut provider, data.configuration).await?;
     let result = insert(&mut tx, &provider, actor.user.id).await?;
     tx.commit().await?;
@@ -258,20 +338,56 @@ pub(super) async fn configure(
     actor: &Actor,
     headers: &HeaderMap,
     code: &str,
+    data: Configuration,
+) -> Result<Provider, ApiError> {
+    configure_in_scope(state, actor, headers, code, false, data).await
+}
+
+async fn configure_in_scope(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    code: &str,
+    personal_consent: bool,
     mut data: Configuration,
 ) -> Result<Provider, ApiError> {
     let mut tx = state.pool.begin().await?;
     if provider_signed::is_signed_code(code) {
         provider_signed::lock_writer(&mut tx, actor, headers, EDIT).await?;
     }
-    // The catalog has only one active connection per profile. Serialize both the
-    // first insert and edits so an omitted secret always retains the latest value.
+    // Personal connections have an owner in addition to the catalogue key.
+    let owner = actor.user.id;
+    let shared_limit = if code == CODEX {
+        if data.user_id.is_some_and(|id| id != Some(owner)) {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "Only the owner can configure this subscription",
+            ));
+        }
+        data.user_id = Some(Some(owner));
+        sqlx::query("SELECT pg_advisory_xact_lock(5497933, 2)")
+            .execute(&mut *tx)
+            .await?;
+        if personal_consent {
+            actor.require_web_session(headers)?;
+            actor.lock_web_session(&mut tx, headers).await?;
+        } else {
+            actor.lock_grant(&mut tx, headers, EDIT).await?;
+        }
+        data.max_concurrent_calls.take()
+    } else {
+        None
+    };
+    // Serialize first insert and edits so omitted secrets retain the latest value.
     sqlx::query(
         "SELECT pg_advisory_xact_lock(hashtextextended('galaris.llm.provider.catalog.' || $1, 0))",
     )
     .bind(code)
     .execute(&mut *tx)
     .await?;
+    if code != CODEX && !provider_signed::is_signed_code(code) {
+        actor.lock_grant(&mut tx, headers, EDIT).await?;
+    }
     let signed = provider_signed::resolve(&mut tx, code).await?;
     let (label, provider_type, endpoint) = match (provider_catalog::by_code(code), &signed) {
         (Some(profile), _) => (
@@ -286,11 +402,13 @@ pub(super) async fn configure(
         ),
         (None, None) => return Err(invalid(format!("Unknown provider catalog code: {code}"))),
     };
-    let existing: Option<Provider> =
-        sqlx::query_as(&format!("{SELECT} AND catalog_code = $1 FOR UPDATE"))
-            .bind(code)
-            .fetch_optional(&mut *tx)
-            .await?;
+    let existing: Option<Provider> = sqlx::query_as(&format!(
+        "{SELECT} AND catalog_code = $1 AND ($1 <> 'openai-codex' OR user_id = $2) FOR UPDATE"
+    ))
+    .bind(code)
+    .bind(owner)
+    .fetch_optional(&mut *tx)
+    .await?;
     let mut provider = if let Some(existing) = existing {
         existing
     } else {
@@ -298,12 +416,12 @@ pub(super) async fn configure(
             sqlx::query_scalar("SELECT name FROM public.llm_providers WHERE deleted_at IS NULL")
                 .fetch_all(&mut *tx)
                 .await?;
-        let mut name = label.to_owned();
-        let mut suffix = 2;
-        while used.contains(&name) {
-            name = format!("{label} ({suffix})");
-            suffix += 1;
-        }
+        let preferred = if code == CODEX {
+            format!("{label} ({owner})")
+        } else {
+            label.to_owned()
+        };
+        let name = available_name(&used, &preferred);
         new_provider(&name, provider_type, endpoint, Some(code))?
     };
     if let Some(profile) = &signed {
@@ -316,8 +434,21 @@ pub(super) async fn configure(
     } else {
         persist(&mut tx, &provider, actor.user.id).await?
     };
+    if let Some(limit) = shared_limit {
+        super::provider_capacity::configure(&mut tx, limit).await?;
+    }
     tx.commit().await?;
     Ok(result)
+}
+
+fn available_name(used: &[String], preferred: &str) -> String {
+    let mut name = preferred.to_owned();
+    let mut suffix = 2;
+    while used.contains(&name) {
+        name = format!("{preferred} ({suffix})");
+        suffix += 1;
+    }
+    name
 }
 
 pub(super) async fn update(
@@ -329,7 +460,12 @@ pub(super) async fn update(
 ) -> Result<Provider, ApiError> {
     let mut tx = state.pool.begin().await?;
     lock_writer_for_provider(&mut tx, actor, headers, id).await?;
-    let mut provider = lock(&mut tx, id).await?;
+    let mut provider = lock(&mut tx, headers, id).await?;
+    if provider.catalog_code.as_deref() == Some(CODEX) {
+        let updated = personal::update(&mut tx, state, actor.user.id, provider, data).await?;
+        tx.commit().await?;
+        return Ok(updated);
+    }
     if let Some(code) = provider.signed_code() {
         let profile = provider_signed::resolve(&mut tx, code)
             .await?
@@ -348,15 +484,45 @@ pub(super) async fn update(
             }
             provider.provider_type = provider_type;
         }
-        if let Some(url) = data.base_url {
-            provider.base_url = clean_url(&url)?;
+        let destination = data.base_url.as_deref().map(clean_url).transpose()?;
+        let transcription = match data.transcription_base_url {
+            Some(url) => Some(
+                url.as_deref()
+                    .filter(|url| !url.trim().is_empty())
+                    .map(clean_url)
+                    .transpose()?,
+            ),
+            None => None,
+        };
+        // Both discovery and inference can send the saved key. A change to
+        // either destination must not silently forward it to a new endpoint.
+        let new_destination = destination
+            .iter()
+            .chain(transcription.iter().flatten())
+            .any(|url| {
+                url != provider.base_url.trim_end_matches('/')
+                    && !provider
+                        .transcription_base_url
+                        .as_deref()
+                        .is_some_and(|prior| url == prior.trim_end_matches('/'))
+            });
+        if new_destination && present(provider.api_key.as_deref()) {
+            let reuses_key = match &data.configuration.api_key {
+                None => true,
+                Some(None) => false,
+                Some(Some(key)) => key == "**********" || Some(key) == provider.api_key.as_ref(),
+            };
+            if reuses_key {
+                return Err(invalid(
+                    "Replace or remove the saved API key before changing the endpoint",
+                ));
+            }
         }
-        if let Some(url) = data.transcription_base_url {
-            provider.transcription_base_url = url
-                .as_deref()
-                .filter(|url| !url.trim().is_empty())
-                .map(clean_url)
-                .transpose()?;
+        if let Some(url) = destination {
+            provider.base_url = url;
+        }
+        if let Some(url) = transcription {
+            provider.transcription_base_url = url;
         }
     }
     apply_configuration(&mut tx, state, &mut provider, data.configuration).await?;
@@ -433,6 +599,7 @@ fn new_provider(
         user_id: None,
         configuration: json!({}),
         subscription_acknowledged: false,
+        chatgpt_configured: false,
         oauth_credentials: None,
         management_api_key: None,
         api_key: None,
@@ -607,6 +774,10 @@ async fn apply_configuration(
 
 pub(super) fn conflict(error: sqlx::Error) -> ApiError {
     match error.as_database_error().and_then(|e| e.constraint()) {
+        Some("uq_llm_provider_chatgpt_owner") => ApiError::new(
+            StatusCode::CONFLICT,
+            "This account already has a ChatGPT connection",
+        ),
         Some("uq_llm_provider_name") => invalid("A provider already uses this name"),
         Some("uq_llm_provider_catalog_code") => {
             invalid("An active connection already uses this catalog entry")
@@ -625,7 +796,7 @@ pub(super) fn conflict(error: sqlx::Error) -> ApiError {
 
 const RETURNING: &str = "RETURNING id, name, catalog_code, provider_type, base_url,
     transcription_base_url, api_key, management_api_key, oauth_credentials, user_id,
-    subscription_acknowledged, configuration, is_active, max_concurrent_calls, created_at, updated_at";
+    subscription_acknowledged, chatgpt_configured, configuration, is_active, max_concurrent_calls, created_at, updated_at";
 
 async fn insert(
     tx: &mut Transaction<'_, Postgres>,
@@ -635,12 +806,13 @@ async fn insert(
     sqlx::query_as(&format!(
         "INSERT INTO public.llm_providers (name, catalog_code, provider_type, base_url, transcription_base_url,
         api_key, management_api_key, user_id, subscription_acknowledged, configuration,
-        is_active, max_concurrent_calls, created_by)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) {RETURNING}"
+        is_active, max_concurrent_calls, created_by, chatgpt_configured, oauth_credentials)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) {RETURNING}"
     )).bind(&p.name).bind(&p.catalog_code).bind(&p.provider_type).bind(&p.base_url)
         .bind(&p.transcription_base_url).bind(&p.api_key).bind(&p.management_api_key)
         .bind(p.user_id).bind(p.subscription_acknowledged).bind(&p.configuration)
         .bind(p.is_active).bind(p.max_concurrent_calls).bind(actor)
+        .bind(p.chatgpt_configured).bind(&p.oauth_credentials)
         .fetch_one(&mut **tx).await.map_err(conflict)
 }
 
@@ -653,7 +825,10 @@ async fn persist(
         "UPDATE public.llm_providers SET name=$2, provider_type=$3, base_url=$4,
         transcription_base_url=$5, api_key=$6, management_api_key=$7, user_id=$8,
         subscription_acknowledged=$9, configuration=$10, is_active=$11,
-        max_concurrent_calls=$12, oauth_credentials=$13, updated_at=now(), updated_by=$14
+        max_concurrent_calls=$12, oauth_credentials=$13, updated_at=now(), updated_by=$14,
+        oauth_device_challenge=CASE WHEN catalog_code='openai-codex' AND
+            (NOT $11 OR NOT $9 OR user_id IS DISTINCT FROM $8)
+            THEN NULL ELSE oauth_device_challenge END
         WHERE id=$1 {RETURNING}"
     ))
     .bind(p.id)
@@ -687,12 +862,13 @@ async fn lock_writer_for_provider(
     .bind(id)
     .fetch_optional(&mut **tx)
     .await?;
-    if code
-        .flatten()
-        .as_deref()
-        .is_some_and(provider_signed::is_signed_code)
-    {
+    let code = code.flatten();
+    if code.as_deref() == Some(CODEX) {
+        personal::lock_editor(tx, actor, headers).await?;
+    } else if code.as_deref().is_some_and(provider_signed::is_signed_code) {
         provider_signed::lock_writer(tx, actor, headers, EDIT).await?;
+    } else {
+        actor.lock_grant(tx, headers, EDIT).await?;
     }
     Ok(())
 }
@@ -705,7 +881,12 @@ pub(super) async fn delete(
 ) -> Result<(), ApiError> {
     let mut tx = state.pool.begin().await?;
     lock_writer_for_provider(&mut tx, actor, headers, id).await?;
-    lock(&mut tx, id).await?;
+    let provider = lock(&mut tx, headers, id).await?;
+    if provider.catalog_code.as_deref() == Some(CODEX) {
+        personal::retire(&mut tx, actor.user.id, id).await?;
+        tx.commit().await?;
+        return Ok(());
+    }
     let ids = sqlx::query_scalar("SELECT id FROM public.llms WHERE llm_provider_id = $1 AND deleted_at IS NULL ORDER BY id FOR UPDATE")
         .bind(id).fetch_all(&mut *tx).await?;
     super::configured_models::soft_delete(&mut tx, actor.user.id, &ids).await?;

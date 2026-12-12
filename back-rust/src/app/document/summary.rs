@@ -3,7 +3,7 @@
 use std::{borrow::Cow, future::Future};
 
 use crate::{
-    app::{agent::contracts::InferenceError, llm::document_summary::DocumentSummaryModel},
+    app::{harness::contracts::InferenceError, llm::document_summary::DocumentSummaryModel},
     core::http::AppState,
 };
 
@@ -64,7 +64,8 @@ where
                 .nth(SEGMENT_CHARS)
                 .map_or(tail.len(), |(offset, _)| offset);
             let (segment, rest) = tail.split_at(boundary);
-            let output = summarize(format!("Document: {title}\n\n{segment}"), SYSTEM_PROMPT).await?;
+            let output =
+                summarize(format!("Document: {title}\n\n{segment}"), SYSTEM_PROMPT).await?;
             if output.chars().count() > DESCRIPTION_CHARS {
                 return Err(InferenceError::InvalidOutput(
                     "The model returned an invalid document summary",
@@ -101,7 +102,11 @@ mod tests {
     #[tokio::test]
     async fn description_covers_the_tail_and_reduces_all_parts_in_source_order() {
         let title = "Inventaire synthétique";
-        let source = format!("{}{}Dernière valeur: 42", "é".repeat(24_000), "木".repeat(24_000));
+        let source = format!(
+            "{}{}Dernière valeur: 42",
+            "é".repeat(24_000),
+            "木".repeat(24_000)
+        );
         let header = format!("Document: {title}\n\n");
         let mut calls = Vec::new();
         let description = generate_description(title, &source, |prompt, system_prompt| {

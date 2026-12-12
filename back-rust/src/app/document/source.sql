@@ -1,6 +1,7 @@
 SELECT a.allowed, a.agent_id,
        COALESCE($7::integer, a.revision) = a.revision AS current,
        a.document_format,
+       (SELECT item.format_version FROM public.documents item WHERE item.id=a.id) AS format_version,
        COALESCE(d.provider_code, r.provider_code) AS provider_code,
        COALESCE(d.resource_id, r.resource_id) AS resource_id,
        COALESCE(d.content, r.content) AS content,

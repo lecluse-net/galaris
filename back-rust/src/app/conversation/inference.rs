@@ -10,15 +10,14 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::{
-            contracts::{InferenceError, InferenceOrigin, InferenceRequest},
-            dialogue::{human_dialogue_allowed, lock_human_dialogue},
-        },
+        agent::dialogue::{human_dialogue_allowed, lock_human_dialogue},
         harness::checkpoint::Checkpoint,
+        harness::contracts::{InferenceError, InferenceOrigin, InferenceRequest},
     },
     core::params::crypto::Encryption,
 };
 
+pub(crate) mod runtime_snapshot;
 mod subscription;
 pub(crate) use subscription::{NativeRoundSubscriber, authorize_native_round_subscription};
 
@@ -146,8 +145,12 @@ pub(crate) async fn has_bound_checkout(
         "SELECT workspace_bound OR workspace_id IS NOT NULL FROM public.deep_sessions
          WHERE id=$1 AND agent_id=$2 FOR SHARE",
     )
-    .bind(claim.session_id).bind(claim.agent_id).fetch_optional(&mut **transaction).await
-        .map_err(|_| InferenceError::Storage)?.ok_or(InferenceError::Forbidden)
+    .bind(claim.session_id)
+    .bind(claim.agent_id)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(|_| InferenceError::Storage)?
+    .ok_or(InferenceError::Forbidden)
 }
 
 #[derive(FromRow)]
@@ -189,6 +192,89 @@ pub(crate) async fn authorize_round(
     claim: &RoundClaim,
 ) -> Result<ConversationAuthority, InferenceError> {
     check_round(transaction, claim, None).await
+}
+
+/// Directory scope is restricted to the agent owner in a native one-to-one
+/// room. Ordinary text in other rooms remains available without these tools.
+/// The caller has already checked the exact round lease and its senders.
+pub(crate) async fn allows_directory(
+    tx: &mut Transaction<'_, Postgres>,
+    claim: &RoundClaim,
+    requester: i32,
+) -> Result<bool, InferenceError> {
+    let room = sqlx::query_scalar::<_, Uuid>(
+        "SELECT room_id FROM public.conversation_rounds
+        WHERE id=$1 AND requester_user_id=$2 AND lease_token=$3",
+    )
+    .bind(claim.round_id)
+    .bind(requester)
+    .bind(claim.lease_token)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| InferenceError::Storage)?;
+    let Some(room) = room else {
+        return Ok(false);
+    };
+    owns_directory_room(tx, room, claim.agent_id, requester).await
+}
+
+pub(crate) async fn allows_deep_directory(
+    tx: &mut Transaction<'_, Postgres>,
+    claim: &DeepClaim,
+    requester: i32,
+) -> Result<bool, InferenceError> {
+    if claim.driver != DeepDriver::Internal {
+        return Ok(false);
+    }
+    let scope = authorize_deep(tx, claim, None).await?;
+    if scope.requester_user_id != Some(requester) || scope.checkout.is_some() {
+        return Ok(false);
+    }
+    owns_directory_room(tx, scope.room_id, claim.agent_id, requester).await
+}
+
+async fn owns_directory_room(
+    tx: &mut Transaction<'_, Postgres>,
+    room: Uuid,
+    agent: i32,
+    requester: i32,
+) -> Result<bool, InferenceError> {
+    // Serialize the membership snapshot even against inserts that only
+    // take a foreign-key KEY SHARE lock. Never wait for a lock upgrade.
+    if sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM public.messenger_rooms
+        WHERE id=$1 AND kind='direct' AND deleted_at IS NULL
+        FOR UPDATE SKIP LOCKED",
+    )
+    .bind(room)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| InferenceError::Storage)?
+    .is_none()
+    {
+        return Ok(false);
+    }
+    let members = sqlx::query_as::<_, (Option<i32>, Option<i32>, bool)>(
+        "SELECT u.galaris_user_id,u.agent_id,u.is_ai
+         FROM public.messenger_rooms room
+         JOIN public.connections c ON c.id=room.connection_id AND c.active AND c.agent_id=$2
+         JOIN public.agents a ON a.id=$2 AND a.user_id=$3 AND a.deleted_at IS NULL
+         JOIN public.users owner ON owner.id=a.user_id AND owner.is_active
+         JOIN public.messenger_room_users m ON m.room_id=room.id
+         JOIN public.messenger_users u ON u.id=m.user_id
+         WHERE room.id=$1
+         FOR SHARE OF room,c,a,owner,m,u",
+    )
+    .bind(room)
+    .bind(agent)
+    .bind(requester)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|_| InferenceError::Storage)?;
+    Ok(members.contains(&(Some(requester), None, false))
+        && members.iter().all(|member| {
+            *member == (Some(requester), None, false) || *member == (None, Some(agent), true)
+        }))
 }
 
 /// Re-check an unchanged claim for terminal evidence committed within its lease.
@@ -384,6 +470,9 @@ async fn check_deep(
     .map_err(|_| InferenceError::Storage)?
     .ok_or(InferenceError::Forbidden)?;
 
+    if claim.driver != DeepDriver::Internal && active.admission.get("native_directory").is_some() {
+        return Err(InferenceError::Forbidden);
+    }
     let redirect_proof = active.admission.get(REDIRECT_SOURCE_FIELD);
     let checkout_proof = active.admission.get(deep_checkout::FIELD);
     let mut binding = std::borrow::Cow::Borrowed(&active.admission);
@@ -395,7 +484,10 @@ async fn check_deep(
             .remove(REDIRECT_SOURCE_FIELD);
     }
     if checkout_proof.is_some() {
-        binding.to_mut().as_object_mut().ok_or(InferenceError::Forbidden)?
+        binding
+            .to_mut()
+            .as_object_mut()
+            .ok_or(InferenceError::Forbidden)?
             .remove(deep_checkout::FIELD);
     }
     if !matches_binding(
@@ -415,7 +507,13 @@ async fn check_deep(
         active.workspace_bound,
         active.workspace_id,
     )?;
-    if active.checkout.as_ref().map(|binding| json!(binding)).as_ref() != checkout_proof {
+    if active
+        .checkout
+        .as_ref()
+        .map(|binding| json!(binding))
+        .as_ref()
+        != checkout_proof
+    {
         return Err(InferenceError::Forbidden);
     }
     if let Some(binding) = active.checkout.as_ref() {
@@ -439,8 +537,13 @@ async fn check_deep(
             "SELECT metadata->'rust_chat_displayed_repository' IS NULL
                  OR metadata->'rust_chat_displayed_repository'=to_jsonb($2::uuid)
              FROM public.messenger_messages WHERE id=$1 FOR SHARE",
-        ).bind(active.message_id).bind(binding.workspace).fetch_optional(&mut **transaction).await
-            .map_err(|_| InferenceError::Storage)?.unwrap_or(false);
+        )
+        .bind(active.message_id)
+        .bind(binding.workspace)
+        .fetch_optional(&mut **transaction)
+        .await
+        .map_err(|_| InferenceError::Storage)?
+        .unwrap_or(false);
         if !matches_note {
             return Err(InferenceError::Forbidden);
         }
@@ -690,6 +793,30 @@ pub(super) fn matches_binding(
     }
     admission.remove("tool_call_limit");
     admission.remove("tool_calls_used");
+    // An ordinary Chat attempt may carry one sealed human decision. Its
+    // identity, session, scope and message are verified by Messenger at use.
+    if admission.remove("native_choice").is_some_and(|proof| {
+        lease_token.is_some() || proof.as_str().is_none_or(|v| v.is_empty() || v.len()>8192)
+    }) {
+        return false;
+    }
+    if admission.remove("native_submissions").is_some_and(|v| {
+        !v.is_object() || admission.get("native_effect") != Some(&Value::Bool(true))
+    }) {
+        return false;
+    }
+    if admission
+        .remove("native_effect")
+        .is_some_and(|v| v != Value::Bool(true) || !admission.contains_key("native_directory"))
+    {
+        return false;
+    }
+    if admission
+        .remove("native_directory")
+        .is_some_and(|proof| !proof.is_string())
+    {
+        return false;
+    }
     if admission
         .remove(canonical_history::DIGEST_FIELD)
         .is_some_and(|proof| !canonical_history::valid_digest(&proof))
@@ -791,4 +918,4 @@ mod tests {
 
 #[cfg(test)]
 #[path = "inference/postgres_tests.rs"]
-mod postgres_tests;
+pub(super) mod postgres_tests;

@@ -1,0 +1,722 @@
+{
+  "agent_group_create": {
+    "$defs": {
+      "AgentGroupCreate": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "order": {
+            "default": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "configuration": {
+        "$ref": "#/$defs/AgentGroupCreate"
+      }
+    },
+    "required": [
+      "configuration"
+    ],
+    "type": "object"
+  },
+  "agent_group_delete": {
+    "additionalProperties": false,
+    "properties": {
+      "group_id": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "group_id"
+    ],
+    "type": "object"
+  },
+  "agent_group_update": {
+    "$defs": {
+      "AgentGroupUpdate": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "order": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "group_id": {
+        "type": "integer"
+      },
+      "changes": {
+        "$ref": "#/$defs/AgentGroupUpdate"
+      }
+    },
+    "required": [
+      "group_id",
+      "changes"
+    ],
+    "type": "object"
+  },
+  "agent_title_create": {
+    "$defs": {
+      "TitleCreate": {
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "gender": {
+            "pattern": "^[MF]$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "gender"
+        ],
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "configuration": {
+        "$ref": "#/$defs/TitleCreate"
+      }
+    },
+    "required": [
+      "configuration"
+    ],
+    "type": "object"
+  },
+  "agent_title_delete": {
+    "additionalProperties": false,
+    "properties": {
+      "title_id": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "title_id"
+    ],
+    "type": "object"
+  },
+  "agent_title_update": {
+    "$defs": {
+      "TitleUpdate": {
+        "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "gender": {
+            "anyOf": [
+              {
+                "pattern": "^[MF]$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "title_id": {
+        "type": "integer"
+      },
+      "changes": {
+        "$ref": "#/$defs/TitleUpdate"
+      }
+    },
+    "required": [
+      "title_id",
+      "changes"
+    ],
+    "type": "object"
+  },
+  "agent_team_set": {
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "type": "integer"
+      },
+      "team_id": {
+        "type": "integer"
+      },
+      "present": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "agent_id",
+      "team_id",
+      "present"
+    ],
+    "type": "object"
+  },
+  "agent_avatar_generate": {
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": { "type": "integer" },
+      "instructions": { "type": "string", "maxLength": 4000, "default": "" }
+    },
+    "required": ["agent_id"],
+    "type": "object"
+  },
+  "agent_avatar_set": {
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": { "type": "integer" },
+      "uri": { "type": "string" }
+    },
+    "required": ["agent_id", "uri"],
+    "type": "object"
+  },
+  "agent_avatar_delete": {
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "agent_id"
+    ],
+    "type": "object"
+  },
+  "agent_update": {
+    "$defs": {
+      "AdminAgentUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "team_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "title_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "first_name": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "last_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "personality": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "job_description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "job_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "agent_driver": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "profile_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "fallback_profile_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "voice": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "type": "integer"
+      },
+      "changes": {
+        "$ref": "#/$defs/AdminAgentUpdate"
+      }
+    },
+    "required": [
+      "agent_id",
+      "changes"
+    ],
+    "type": "object"
+  },
+  "agent_delete": {
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "agent_id"
+    ],
+    "type": "object"
+  },
+  "agent_create": {
+    "$defs": {
+      "AdminAgentCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "title_id": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
+          },
+          "first_name": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "last_name": {
+            "default": "",
+            "type": "string"
+          },
+          "personality": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "job_description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "job_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "agent_driver": {
+            "default": "internal",
+            "type": "string"
+          },
+          "profile_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "fallback_profile_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "voice": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "team_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "title_id",
+          "code",
+          "first_name"
+        ],
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "configuration": {
+        "$ref": "#/$defs/AdminAgentCreate"
+      }
+    },
+    "required": [
+      "configuration"
+    ],
+    "type": "object"
+  },
+  "agent_connection_create": {
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "type": "integer"
+      },
+      "service_code": {
+        "type": "string"
+      },
+      "active": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "agent_id",
+      "service_code"
+    ],
+    "type": "object"
+  },
+  "agent_connection_delete": {
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "type": "integer"
+      },
+      "service_code": {
+        "type": "string"
+      },
+      "account_email": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "agent_id",
+      "service_code"
+    ],
+    "type": "object"
+  },
+  "agent_connection_function_set": {
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "type": "integer"
+      },
+      "service_code": {
+        "type": "string"
+      },
+      "function_name": {
+        "type": "string"
+      },
+      "state": {
+        "enum": [
+          "default",
+          "enabled",
+          "disabled",
+          "ask"
+        ],
+        "type": "string"
+      },
+      "account_email": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "agent_id",
+      "service_code",
+      "function_name",
+      "state"
+    ],
+    "type": "object"
+  },
+  "agent_connection_param_delete": {
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "type": "integer"
+      },
+      "service_code": {
+        "type": "string"
+      },
+      "param_name": {
+        "type": "string"
+      },
+      "account_email": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "agent_id",
+      "service_code",
+      "param_name"
+    ],
+    "type": "object"
+  },
+  "agent_connection_params_set": {
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "type": "integer"
+      },
+      "service_code": {
+        "type": "string"
+      },
+      "params": {
+        "additionalProperties": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": "object"
+      },
+      "account_email": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "agent_id",
+      "service_code",
+      "params"
+    ],
+    "type": "object"
+  },
+  "agent_connection_update": {
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "type": "integer"
+      },
+      "service_code": {
+        "type": "string"
+      },
+      "active": {
+        "type": "boolean"
+      },
+      "account_email": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "agent_id",
+      "service_code",
+      "active"
+    ],
+    "type": "object"
+  }
+}

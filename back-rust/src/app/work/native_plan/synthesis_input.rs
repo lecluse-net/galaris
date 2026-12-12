@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use uuid::Uuid;
 
-use crate::app::agent::policy::plan::PlanBrief;
+use crate::app::dispatch::plan::PlanBrief;
 
 // Match the dedicated Python planner_service synthesis prompt.
 const SYSTEM_PROMPT: &str = concat!(

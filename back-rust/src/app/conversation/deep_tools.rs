@@ -12,10 +12,8 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::{
-            contracts::{AIResult, InferenceError, MessageType},
-            directory as agent_directory,
-        },
+        agent::directory as agent_directory,
+        harness::contracts::{AIResult, InferenceError, MessageType},
         harness::{
             checkpoint::{
                 Checkpoint,
@@ -316,6 +314,8 @@ pub(super) async fn validate_terminal_checkpoint(
     let journal = journal(Some(&checkpoint), encryption, claim)?;
     let mut verified = BTreeSet::new();
     let mut bindings = BTreeMap::new();
+    let mut lists = Vec::new();
+    let mut reported_missing = BTreeSet::new();
     for message in &result.messages {
         let read = message
             .tool_name
@@ -361,9 +361,19 @@ pub(super) async fn validate_terminal_checkpoint(
         {
             return Err(InferenceError::Forbidden);
         }
+        if read == DirectoryRead::List {
+            lists.push(&message.content);
+        } else if outcome == DirectoryReadOutcome::TeamNotFound {
+            reported_missing.extend(arguments.get("team_id").and_then(Value::as_i64));
+        }
     }
-    if verified.len() as u64 != result.usage.tool_calls {
+    if verified.len() as u64 != result.usage.tool_calls || verified.len() != journal.calls().len() {
         return Err(InferenceError::Forbidden);
+    }
+    for content in lists {
+        if !current_list_visible(db, content, &reported_missing).await? {
+            return Err(InferenceError::Forbidden);
+        }
     }
     Ok(true)
 }
@@ -469,6 +479,57 @@ pub(crate) async fn verify_live_list_history(
         }
         _ => Err(InferenceError::Forbidden),
     }
+}
+
+/// A regular resumed SDK turn may carry List exchanges from its validated
+/// transcript as well as local reads from this submission. Never substitute
+/// a historical receipt for a conflicting call in the current journal.
+pub(crate) async fn verify_list_receipts(
+    db: &mut Tx<'_>,
+    encryption: &Encryption,
+    claim: &DeepClaim,
+    pairs: &[ToolExchange],
+    reported_missing: &BTreeSet<i64>,
+) -> Result<(), InferenceError> {
+    if pairs.is_empty() {
+        return Ok(());
+    }
+    let (_, checkpoint) = admission(db, encryption, claim).await?;
+    let journal = journal(checkpoint.as_deref(), encryption, claim)?;
+    let binding = team_directory::authorize_read(db, claim.agent_id, DirectoryRead::List).await?;
+    let mut previous = None;
+    for pair in pairs {
+        if journal
+            .operation_id(claim.submission_id, &pair.id)
+            .is_none()
+        {
+            if previous.is_none() {
+                previous = Some(
+                    super::execution::claude_history::prior_list_reads(db, claim, encryption)
+                        .await?,
+                );
+            }
+            if previous.as_ref().is_some_and(|tools| tools.contains(pair)) {
+                continue;
+            }
+            return Err(InferenceError::Forbidden);
+        }
+        let (_, receipt) = completed_read(
+            &journal,
+            claim.submission_id,
+            &pair.id,
+            DirectoryRead::List,
+            &pair.arguments,
+        )?
+        .ok_or(InferenceError::Forbidden)?;
+        if receipt.binding() != binding
+            || receipt.into_outcome(DirectoryRead::List)?.content() != pair.content
+            || !current_list_visible(db, &pair.content, reported_missing).await?
+        {
+            return Err(InferenceError::Forbidden);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -691,10 +752,21 @@ pub(super) async fn directory_receipt_visible(
     db: &mut Tx<'_>,
     receipt: &str,
 ) -> Result<bool, InferenceError> {
+    current_list_visible(db, receipt, &BTreeSet::new()).await
+}
+
+// A team can disappear between List and Members. Only an authenticated
+// TeamNotFound for that team in this same exchange allows the model to
+// finish with a refresh instruction. Never carry the exception into history.
+async fn current_list_visible(
+    db: &mut Tx<'_>,
+    receipt: &str,
+    reported_missing: &BTreeSet<i64>,
+) -> Result<bool, InferenceError> {
     let Ok(content) = serde_json::from_str::<Value>(receipt) else {
         return Ok(false);
     };
-    let Some(ids): Option<Vec<i32>> = content["items"].as_array().and_then(|items| {
+    let Some(mut ids): Option<Vec<i32>> = content["items"].as_array().and_then(|items| {
         items
             .iter()
             .map(|item| i32::try_from(item["id"].as_i64()?).ok())
@@ -702,6 +774,7 @@ pub(super) async fn directory_receipt_visible(
     }) else {
         return Ok(false);
     };
+    ids.retain(|id| !reported_missing.contains(&i64::from(*id)));
     let visible: Vec<i32> = sqlx::query_scalar(
         "SELECT id FROM public.agent_groups WHERE id = ANY($1) AND deleted_at IS NULL
          ORDER BY id FOR SHARE",

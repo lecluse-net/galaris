@@ -124,17 +124,22 @@ pub(crate) async fn poll(transport: &Transport, id: &str) -> Result<Observation,
                 cost: None,
             }
         }
-        Some(_) => Observation::Running {
+        _ => Observation::Running {
             external_id: id.to_owned(),
         },
-        None => Observation::Unknown,
     })
 }
 
 fn status_code(wire: &Value, post: bool) -> Result<(), ExchangeError> {
     match wire["code"].as_u64() {
         Some(200) => Ok(()),
-        Some(code) if (400..500).contains(&code) && !matches!(code, 408 | 429 | 455) => {
+        // A provider-level 429 rejects a new generation. During polling it
+        // only limits the read and must not terminate an admitted task.
+        Some(code)
+            if (400..500).contains(&code)
+                && !matches!(code, 408 | 455)
+                && (post || code != 429) =>
+        {
             Err(ExchangeError::Rejected)
         }
         _ => Err(if post {

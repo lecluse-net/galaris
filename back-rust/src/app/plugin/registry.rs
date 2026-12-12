@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
 
 use super::{
@@ -38,6 +39,29 @@ pub(super) struct Preview {
 }
 
 impl Preview {
+    pub(super) fn catalogue(
+        release: super::catalogue::CatalogueRelease,
+        policy: &ProviderPolicy,
+        coexist: bool,
+    ) -> Result<Self, Error> {
+        let compatibility = if !trusted(&release.manifest, &release.signer, policy) {
+            "untrusted_publisher"
+        } else if coexist {
+            super::preview::compatibility(&release.manifest, policy, !release.unsupported_presets)
+        } else if release.unsupported_presets {
+            "unsupported_service"
+        } else {
+            offered(&release.manifest, policy)
+        };
+        Self::new(
+            &release.manifest,
+            release.digest,
+            release.signer,
+            compatibility,
+            policy,
+        )
+    }
+
     pub(super) async fn inspect(
         bundle: &VerifiedArchive,
         policy: &ProviderPolicy,
@@ -49,14 +73,32 @@ impl Preview {
             .is_some_and(|index| index.is_revoked(&bundle.digest))
         {
             "revoked"
+        } else if !bundle.presets_supported {
+            "unsupported_service"
         } else {
             offered(&bundle.manifest, policy)
         };
+        Self::new(
+            &bundle.manifest,
+            bundle.digest.clone(),
+            bundle.signer.clone(),
+            compatibility,
+            policy,
+        )
+    }
+
+    pub(super) fn new(
+        manifest: &manifest::Manifest,
+        digest: String,
+        signer: String,
+        compatibility: &'static str,
+        policy: &ProviderPolicy,
+    ) -> Result<Self, Error> {
         Ok(Self {
-            manifest: serde_json::to_value(&bundle.manifest)
+            manifest: serde_json::to_value(manifest)
                 .map_err(|_| Error::Conflict("invalid_bundle"))?,
-            digest: bundle.digest.clone(),
-            signer: bundle.signer.clone(),
+            digest,
+            signer,
             compatibility,
             host_version: policy.host_version.clone(),
             host_identity: policy.host_identity.clone(),
@@ -65,10 +107,19 @@ impl Preview {
     }
 }
 
+fn trusted(manifest: &manifest::Manifest, signer: &str, policy: &ProviderPolicy) -> bool {
+    manifest
+        .code
+        .split_once('.')
+        .and_then(|(publisher, _)| policy.publishers.get(publisher))
+        .and_then(|key| hex::decode(key).ok())
+        .is_some_and(|key| key.len() == 32 && hex::encode(Sha256::digest(key)) == signer)
+}
+
 fn offered(manifest: &manifest::Manifest, policy: &ProviderPolicy) -> &'static str {
-    if !manifest.native_providers() {
+    if !manifest.native_providers() && !manifest.declarative() {
         "legacy_executable"
-    } else if !policy.allowed(&manifest.code) {
+    } else if !manifest.declarative() && !policy.allowed(&manifest.code) {
         "native_publisher_required"
     } else if !manifest.host_supported(&policy.host_version) {
         "host_version"
@@ -87,41 +138,64 @@ pub(super) struct Release {
     forced: bool,
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(super) enum InventoryEntry {
+    Signed(Release),
+    Sample(Value),
+}
+
+/// Selection in PostgreSQL is necessary but does not prove that the API
+/// process successfully published a Python contribution after restart.
+pub(super) fn live_policy(policy: ProviderPolicy) -> ProviderPolicy {
+    let mut policy = super::preview::python_policy(policy);
+    policy.python_digests =
+        super::preview::live_snapshot(&policy.catalogue_directory, ".python-active.json")
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .map(std::sync::Arc::new);
+    policy
+}
+
+pub(super) fn published(policy: &ProviderPolicy, digest: &str) -> bool {
+    policy
+        .python_digests
+        .as_ref()
+        .is_some_and(|active| active.contains(digest))
+}
+
 async fn present(
     db: &mut PgConnection,
     row: &StoredMetadata,
     policy: &ProviderPolicy,
     watermark: Option<&VerifiedIndex>,
+    coexist: bool,
 ) -> Result<Release, Error> {
     let manifest: Value =
         serde_json::from_str(&row.manifest).map_err(|_| Error::Conflict("invalid_bundle"))?;
     let revoked = row.revoked || watermark.is_some_and(|index| index.is_revoked(&row.digest));
     let mut compatibility = "unsupported_runtime";
+    let mut effective = true;
     if revoked {
         compatibility = "revoked";
     } else if let Some(parsed) = row.manifest() {
-        let trusted = parsed
-            .code
-            .split_once('.')
-            .and_then(|(publisher, _)| policy.publishers.get(publisher));
-        if trusted
-            .and_then(|key| hex::decode(key).ok())
-            .filter(|key| key.len() == 32)
-            .is_none_or(|key| {
-                use sha2::{Digest, Sha256};
-                hex::encode(Sha256::digest(key)) != row.signer
-            })
-        {
+        if !trusted(&parsed, &row.signer, policy) {
             compatibility = "untrusted_publisher";
-        } else if parsed.provider_members().is_some() {
+        } else if coexist {
+            compatibility = super::preview::compatibility(&parsed, policy, true);
+            effective = parsed.declarative() || published(policy, &row.digest);
+        } else if parsed.provider_members().is_some() || parsed.declarative() {
             compatibility = offered(&parsed, policy);
         }
     }
     let forced = policy.forced(row.forced_host.as_deref());
     let active = row.active
+        && effective
         && row.installed
         && (compatibility == "supported" || compatibility == "host_version" && forced)
-        && row.verify(db, policy, true).await?.is_some();
+        && row
+            .verify(db, policy, true)
+            .await?
+            .is_some_and(|bundle| bundle.presets_supported);
     Ok(Release {
         preview: Preview {
             manifest,
@@ -148,21 +222,42 @@ pub(super) async fn install(
     digest: &str,
     host: &str,
     force: bool,
+    coexist: bool,
 ) -> Result<Release, Error> {
-    if digest != bundle.digest || host != policy.host_identity {
+    if coexist && !bundle.manifest.python_format() {
+        return Err(Error::Archive(InvalidArchive::Invalid));
+    }
+    if digest != bundle.digest || (!coexist && host != policy.host_identity) {
         return Err(Error::Conflict("preview_changed"));
     }
     if force && !policy.is_dev {
         return Err(Error::Forbidden);
     }
-    let compatibility = offered(&bundle.manifest, policy);
-    let forced = compatibility == "host_version" && force;
+    if !coexist && !bundle.presets_supported {
+        return Err(Error::Conflict("unsupported_service"));
+    }
+    let presets =
+        serde_json::to_string(&bundle.presets).map_err(|_| Error::Conflict("invalid_bundle"))?;
+    let compatibility = if coexist {
+        super::preview::compatibility(&bundle.manifest, policy, bundle.presets_supported)
+    } else {
+        offered(&bundle.manifest, policy)
+    };
+    let forced = compatibility == "host_version" && force && host == policy.host_identity;
     if compatibility != "supported" && !forced {
         return Err(Error::Conflict(compatibility));
     }
     let watermark = policy.watermark().await?;
     let code = &bundle.manifest.code;
     let version = &bundle.manifest.version;
+    if coexist
+        && policy.is_dev
+        && super::samples::get(policy, code)
+            .await
+            .is_some_and(|sample| sample["target"] == "documents")
+    {
+        return Err(Error::Conflict("development_sample"));
+    }
     let previous = get(db, code, version).await?;
     if previous.as_ref().is_some_and(|row| row.revoked)
         || watermark
@@ -187,10 +282,10 @@ pub(super) async fn install(
             return Err(Error::Conflict("version_conflict"));
         }
         if row.installed && row.forced_host.as_deref() == forced_host {
-            return present(db, row, policy, watermark.as_ref()).await;
+            return present(db, row, policy, watermark.as_ref(), coexist).await;
         }
-        sqlx::query("UPDATE public.plugin_releases SET installed=true, archive=$2, forced_host=$3, active=false WHERE id=$1")
-            .bind(row.id).bind(archive).bind(forced_host).execute(&mut *db).await?;
+        sqlx::query("UPDATE public.plugin_releases SET installed=true, archive=$2, forced_host=$3, active=false, presets=$4 WHERE id=$1")
+            .bind(row.id).bind(archive).bind(forced_host).bind(&presets).execute(&mut *db).await?;
         event(db, row.id, user, "installed", forced, policy).await?;
     } else {
         let manifest = serde_json::to_string(&bundle.manifest)
@@ -198,7 +293,7 @@ pub(super) async fn install(
         let id: i32 = sqlx::query_scalar(
             "INSERT INTO public.plugin_releases
                 (code,version,signer,digest,manifest,presets,archive,installed,active,forced_host)
-             VALUES($1,$2,$3,$4,$5,'[]',$6,true,false,$7) RETURNING id",
+             VALUES($1,$2,$3,$4,$5,$8,$6,true,false,$7) RETURNING id",
         )
         .bind(code)
         .bind(version)
@@ -207,12 +302,13 @@ pub(super) async fn install(
         .bind(manifest)
         .bind(archive)
         .bind(forced_host)
+        .bind(&presets)
         .fetch_one(&mut *db)
         .await?;
         event(db, id, user, "installed", forced, policy).await?;
     }
     let updated = get(db, code, version).await?.ok_or(Error::NotFound)?;
-    present(db, &updated, policy, watermark.as_ref()).await
+    present(db, &updated, policy, watermark.as_ref(), coexist).await
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -223,6 +319,11 @@ pub(super) enum Action {
     Remove,
 }
 
+pub(super) enum Selection {
+    Stored(InventoryEntry),
+    PythonRuntime { digest: String },
+}
+
 pub(super) async fn change(
     db: &mut PgConnection,
     policy: &ProviderPolicy,
@@ -230,16 +331,30 @@ pub(super) async fn change(
     code: &str,
     version: &str,
     action: Action,
-    host: &str,
-) -> Result<Release, Error> {
-    if host != policy.host_identity {
+    host: Option<&str>,
+    coexist: bool,
+) -> Result<Selection, Error> {
+    let Some(host) = host else {
+        if !coexist || !policy.is_dev {
+            return Err(Error::NotFound);
+        }
+        let sample = super::operations::sample(db, policy, code, version, action).await?;
+        return Ok(Selection::Stored(InventoryEntry::Sample(sample)));
+    };
+    if !coexist && host != policy.host_identity {
         return Err(Error::Conflict("preview_changed"));
     }
-    let row = get(db, code, version).await?.ok_or(Error::NotFound)?;
-    if !row
+    let Some(row) = get(db, code, version).await? else {
+        if coexist && policy.is_dev && super::samples::get(policy, code).await.is_some() {
+            return Err(Error::Conflict("development_sample"));
+        }
+        return Err(Error::NotFound);
+    };
+    let manifest = row
         .manifest()
-        .is_some_and(|manifest| manifest.native_providers())
-    {
+        .ok_or(Error::Conflict("unsupported_runtime"))?;
+    let executable = !manifest.declarative() && manifest.python_format();
+    if !coexist && !manifest.native_providers() && !manifest.declarative() {
         return Err(Error::Conflict("unsupported_runtime"));
     }
     let watermark = policy.watermark().await?;
@@ -255,27 +370,46 @@ pub(super) async fn change(
             {
                 return Err(Error::Conflict("revoked"));
             }
+            if coexist && !trusted(&manifest, &row.signer, policy) {
+                return Err(Error::Conflict("untrusted_publisher"));
+            }
             let bundle = row
                 .verify(db, policy, false)
                 .await?
                 .ok_or(Error::Conflict("invalid_bundle"))?;
-            let compatibility = offered(&bundle.manifest, policy);
-            let forced =
-                compatibility == "host_version" && policy.forced(row.forced_host.as_deref());
+            let compatibility = if coexist {
+                super::preview::compatibility(&bundle.manifest, policy, bundle.presets_supported)
+            } else {
+                offered(&bundle.manifest, policy)
+            };
+            if !coexist && !bundle.presets_supported {
+                return Err(Error::Conflict("unsupported_service"));
+            }
+            let forced = compatibility == "host_version"
+                && policy.forced(row.forced_host.as_deref())
+                && host == policy.host_identity;
             if compatibility != "supported" && !forced {
                 return Err(Error::Conflict(compatibility));
             }
-            let existing = provider::effective(db, policy, None, Some(code)).await?;
-            if bundle
-                .providers
-                .iter()
-                .any(|candidate| existing.iter().any(|item| item.code == candidate.code))
-            {
-                return Err(Error::Conflict("activation_error"));
+            if coexist && (executable || replaces_executable(db, code, row.id).await?) {
+                super::presets::check_conflicts(db, policy, code, &bundle.presets).await?;
+                return Ok(Selection::PythonRuntime { digest: row.digest });
+            }
+            if !bundle.providers.is_empty() {
+                let existing = provider::effective(db, policy, None, Some(code)).await?;
+                if bundle
+                    .providers
+                    .iter()
+                    .any(|candidate| existing.iter().any(|item| item.code == candidate.code))
+                {
+                    return Err(Error::Conflict("activation_error"));
+                }
             }
             if row.active && row.verify(db, policy, true).await?.is_some() {
-                return present(db, &row, policy, watermark.as_ref()).await;
+                let release = present(db, &row, policy, watermark.as_ref(), coexist).await?;
+                return Ok(Selection::Stored(InventoryEntry::Signed(release)));
             }
+            super::presets::check_conflicts(db, policy, code, &bundle.presets).await?;
             let previous: Option<i32> = sqlx::query_scalar(
                 "UPDATE public.plugin_releases SET active=false WHERE code=$1 AND active AND id<>$2 RETURNING id",
             ).bind(code).bind(row.id).fetch_optional(&mut *db).await?;
@@ -289,6 +423,9 @@ pub(super) async fn change(
             event(db, row.id, user, "activated", forced, policy).await?;
         }
         Action::Deactivate if row.active => {
+            if coexist && executable {
+                return Ok(Selection::PythonRuntime { digest: row.digest });
+            }
             sqlx::query("UPDATE public.plugin_releases SET active=false WHERE id=$1")
                 .bind(row.id)
                 .execute(&mut *db)
@@ -304,7 +441,28 @@ pub(super) async fn change(
         _ => {}
     }
     let updated = get(db, code, version).await?.ok_or(Error::NotFound)?;
-    present(db, &updated, policy, watermark.as_ref()).await
+    let release = present(db, &updated, policy, watermark.as_ref(), coexist).await?;
+    Ok(Selection::Stored(InventoryEntry::Signed(release)))
+}
+
+// Switching back to a declarative version also withdraws the old runtime
+// generation. Always ask its owner to publish the switch atomically.
+async fn replaces_executable(
+    db: &mut PgConnection,
+    code: &str,
+    candidate: i32,
+) -> Result<bool, Error> {
+    let previous: Option<StoredMetadata> = sqlx::query_as(&format!(
+        "SELECT {RELEASE_FIELDS} FROM public.plugin_releases
+         WHERE code=$1 AND active AND id<>$2"
+    ))
+    .bind(code)
+    .bind(candidate)
+    .fetch_optional(db)
+    .await?;
+    Ok(previous
+        .and_then(|row| row.manifest())
+        .is_some_and(|manifest| manifest.python_format() && !manifest.declarative()))
 }
 
 pub(super) async fn lock(db: &mut PgConnection) -> Result<(), Error> {
@@ -349,8 +507,12 @@ async fn event(
 pub(super) async fn inventory(
     pool: &PgPool,
     policy: &ProviderPolicy,
-) -> Result<Vec<Release>, Error> {
-    let mut db = pool.acquire().await?;
+    coexist: bool,
+) -> Result<Vec<InventoryEntry>, Error> {
+    let mut db = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *db)
+        .await?;
     let rows: Vec<StoredMetadata> = sqlx::query_as(&format!(
         "SELECT DISTINCT ON (code) {RELEASE_FIELDS} FROM public.plugin_releases
          ORDER BY code, active DESC, installed DESC, string_to_array(version,'.')::integer[] DESC",
@@ -358,11 +520,17 @@ pub(super) async fn inventory(
     .fetch_all(&mut *db)
     .await?;
     let watermark = policy.watermark().await?;
-    let mut releases = Vec::new();
+    let mut releases = super::samples::inventory(&mut db, policy)
+        .await?
+        .into_iter()
+        .map(|(code, sample)| (code, InventoryEntry::Sample(sample)))
+        .collect::<std::collections::BTreeMap<_, _>>();
     for row in rows {
-        releases.push(present(&mut db, &row, policy, watermark.as_ref()).await?);
+        let release = present(&mut db, &row, policy, watermark.as_ref(), coexist).await?;
+        releases.insert(row.code, InventoryEntry::Signed(release));
     }
-    Ok(releases)
+    db.commit().await?;
+    Ok(releases.into_values().collect())
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -376,7 +544,7 @@ struct Event {
 #[derive(Serialize)]
 pub(super) struct Detail {
     code: String,
-    releases: Vec<Release>,
+    releases: Vec<InventoryEntry>,
     events: Vec<Event>,
 }
 
@@ -384,6 +552,7 @@ pub(super) async fn detail(
     pool: &PgPool,
     policy: &ProviderPolicy,
     code: String,
+    coexist: bool,
 ) -> Result<Detail, Error> {
     let mut db = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -397,12 +566,23 @@ pub(super) async fn detail(
     .fetch_all(&mut *db)
     .await?;
     if rows.is_empty() {
-        return Err(Error::NotFound);
+        let sample = super::samples::inventory(&mut db, policy)
+            .await?
+            .remove(&code)
+            .ok_or(Error::NotFound)?;
+        db.commit().await?;
+        return Ok(Detail {
+            code,
+            releases: vec![InventoryEntry::Sample(sample)],
+            events: vec![],
+        });
     }
     let watermark = policy.watermark().await?;
     let mut releases = Vec::new();
     for row in rows {
-        releases.push(present(&mut db, &row, policy, watermark.as_ref()).await?);
+        releases.push(InventoryEntry::Signed(
+            present(&mut db, &row, policy, watermark.as_ref(), coexist).await?,
+        ));
     }
     let events = sqlx::query_as(
         "SELECT version, operation, occurred_at, forced FROM public.plugin_events
@@ -418,4 +598,81 @@ pub(super) async fn detail(
         releases,
         events,
     })
+}
+
+/// Resolve the committed activation and verify the exact signed archive again.
+/// A browser module must also belong to a trusted executable publisher. A
+/// template does not acquire that requirement merely by containing JSON data.
+pub(super) async fn content(
+    pool: &PgPool,
+    policy: &ProviderPolicy,
+    plugin: Option<&str>,
+    digest: Option<&str>,
+    code: &str,
+    coexist: bool,
+) -> Result<Vec<u8>, Error> {
+    let mut db = pool.acquire().await?;
+    let row: StoredMetadata = sqlx::query_as(&format!(
+        "SELECT {RELEASE_FIELDS} FROM public.plugin_releases
+         WHERE installed AND active AND NOT revoked
+         AND ($1::text IS NULL OR code=$1) AND ($2::text IS NULL OR digest=$2)
+         AND (code=$3 OR starts_with($3, code || '.'))"
+    ))
+    .bind(plugin)
+    .bind(digest)
+    .bind(code)
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or(Error::NotFound)?;
+    let manifest = row.manifest().ok_or(Error::NotFound)?;
+    if !coexist && manifest.requires_runtime()
+        || coexist && !manifest.declarative() && !published(policy, &row.digest)
+        || !manifest.declarative() && !policy.allowed(&row.code)
+        || !manifest.host_supported(&policy.host_version)
+            && !policy.forced(row.forced_host.as_deref())
+        || policy
+            .watermark()
+            .await?
+            .is_some_and(|index| index.is_revoked(&row.digest))
+    {
+        return Err(Error::NotFound);
+    }
+    let mut archive = row
+        .verify(&mut db, policy, true)
+        .await?
+        .filter(|archive| archive.presets_supported)
+        .ok_or(Error::NotFound)?;
+    if digest.is_some() {
+        archive.frontend.remove(code)
+    } else {
+        archive.templates.remove(code)
+    }
+    .ok_or(Error::NotFound)
+}
+
+/// Persist signed withdrawals even when the operator later removes the remote
+/// origin. A repeated observation must not append a second receipt.
+pub(super) async fn apply_revocations(pool: &PgPool, policy: &ProviderPolicy) -> Result<(), Error> {
+    let Some(index) = policy.watermark().await? else {
+        return Ok(());
+    };
+    let digests = index.revocations();
+    if digests.is_empty() {
+        return Ok(());
+    }
+    let mut db = pool.begin().await?;
+    lock(&mut db).await?;
+    sqlx::query(
+        "WITH withdrawn AS (
+            UPDATE public.plugin_releases SET active=false, revoked=true
+            WHERE NOT revoked AND digest=ANY($1) RETURNING id
+         )
+         INSERT INTO public.plugin_events (release_id, operation, forced)
+         SELECT id, 'revoked', false FROM withdrawn",
+    )
+    .bind(digests)
+    .execute(&mut *db)
+    .await?;
+    db.commit().await?;
+    Ok(())
 }

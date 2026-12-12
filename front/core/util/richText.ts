@@ -162,6 +162,24 @@ export function sanitizeRichHtml(html: string, profile: ContentProfile = 'rich-t
     const canonical = link.getAttribute('data-rich-reference')
     if (canonical && validRichLink(canonical)) link.setAttribute('href', canonical)
     link.removeAttribute('data-rich-reference')
+    // Neither rich clipboard labels nor the DOM of a pasted live card may
+    // become a durable copy of metadata that can later be revoked.
+    const raw = link.getAttribute('href') ?? ''
+    const task = /^galaris:\/\/project_task\/([1-9]\d{0,9})$/.exec(canonicalRichLink(raw) ?? raw)
+    if (task) {
+      link.setAttribute('href', task[0])
+      link.textContent = '#' + task[1]
+      link.removeAttribute('title')
+      link.removeAttribute('data-resource-card')
+      const card = link.closest('blockquote.galaris-link-card')
+      if (card && card.querySelector('a') === link) {
+        const paragraph = doc.createElement('p')
+        paragraph.append(link)
+        card.replaceChildren(paragraph)
+        card.removeAttribute('title')
+        card.removeAttribute('data-resource-card')
+      }
+    }
     if (!validRichLink(link.getAttribute('href') ?? '')) {
       link.removeAttribute('href')
       for (const attribute of referenceAttributes) link.removeAttribute(attribute)

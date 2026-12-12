@@ -1,0 +1,184 @@
+//! Seal each batch under its live Chat lease, atomically with local effects.
+//! Once an effect is committed the input cannot be submitted as a new turn.
+use super::*;
+use crate::app::mcp::native::{self, Binding, Context, ToolReceipt};
+
+/// Existing encrypted directories contain the first three fields only.
+#[derive(serde::Deserialize)]
+pub(crate) struct Directory<T>(
+    pub(crate) T,
+    pub(crate) i32,
+    pub(crate) Vec<ToolReceipt>,
+    #[serde(default)] pub(crate) Vec<Binding>,
+);
+
+fn binding(context: &Context) -> Result<(Value, i32), InferenceError> {
+    match context {
+        Context::Conversation { claim, requester } => Ok((json!(claim), *requester)),
+        Context::Deep { claim, requester } => Ok((json!(claim), *requester)),
+        Context::Work { .. } => Err(InferenceError::Forbidden),
+    }
+}
+
+pub(crate) async fn remaining(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &Context,
+) -> Result<usize, InferenceError> {
+    let (query, id, owner, lease) = match context {
+        Context::Deep { claim, .. } => (
+            "SELECT inference_admission FROM public.deep_submissions
+             WHERE id=$1 AND session_id=$2 AND lease_token=$3 AND state='running' AND NOT stop_requested",
+            claim.submission_id,
+            claim.session_id,
+            claim.lease_token,
+        ),
+        Context::Conversation { claim, .. } => (
+            "SELECT inference_admission FROM public.conversation_round_attempts
+             WHERE id=$1 AND round_id=$2 AND lease_token=$3 AND status='CLAIMED'",
+            claim.attempt_id,
+            claim.round_id,
+            claim.lease_token,
+        ),
+        Context::Work { .. } => return Err(InferenceError::Forbidden),
+    };
+    let budget: Value = sqlx::query_scalar(query)
+        .bind(id)
+        .bind(owner)
+        .bind(lease)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|_| InferenceError::Storage)?
+        .ok_or(InferenceError::Forbidden)?;
+    let Some(limit) = budget["tool_call_limit"]
+        .as_u64()
+        .filter(|n| (1..=5_000).contains(n))
+    else {
+        return Ok(0);
+    };
+    let used = budget["tool_calls_used"]
+        .as_u64()
+        .ok_or(InferenceError::Forbidden)?;
+    Ok(limit.saturating_sub(used) as usize)
+}
+
+pub(crate) async fn record(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &Context,
+    reads: &[ToolReceipt],
+    sensitive: &[Binding],
+    added: usize,
+    key: &Encryption,
+) -> Result<(), InferenceError> {
+    let (claim, requester) = binding(context)?;
+    let mut submissions = json!({});
+    for read in reads
+        .iter()
+        .filter(|r| !r.rejected && r.call.tool_name == "work_run")
+    {
+        if let Some(id) =
+            crate::app::conversation::work_command::submit::result_id(&read.content, true)
+        {
+            submissions[id.to_string()] = json!(read.call.operation_id);
+        }
+    }
+    let changed = reads.iter().any(|receipt| {
+        !receipt.rejected
+            && receipt.call.policy != crate::app::harness::checkpoint::effects::EffectPolicy::Read
+    });
+    if changed && !matches!(context, Context::Conversation { .. }) {
+        return Err(InferenceError::Forbidden);
+    }
+    let sealed = serde_json::to_string(&(claim, requester, reads, sensitive))
+        .map_err(|_| InferenceError::Storage)?;
+    if sealed.len() > 4_000_000 {
+        return Err(InferenceError::BudgetExhausted);
+    }
+    let added = i32::try_from(added).map_err(|_| InferenceError::BudgetExhausted)?;
+    let (query, id, owner, lease) = match context {
+        Context::Deep { claim, .. } => (
+            "UPDATE public.deep_submissions d
+                SET inference_admission=d.inference_admission||jsonb_build_object(
+                    'native_directory',$4::text,
+                    'tool_calls_used',(d.inference_admission->>'tool_calls_used')::integer+$5)
+              WHERE d.id=$1 AND d.session_id=$2 AND d.lease_token=$3 AND d.state='running'
+                AND NOT d.stop_requested AND d.lease_until>clock_timestamp() AND NOT $6::boolean AND $7::jsonb='{}'::jsonb
+                AND (d.inference_admission->>'tool_calls_used')::integer+$5
+                    <=(d.inference_admission->>'tool_call_limit')::integer",
+            claim.submission_id,
+            claim.session_id,
+            claim.lease_token,
+        ),
+        Context::Conversation { claim, .. } => (
+            "UPDATE public.conversation_round_attempts a
+                SET inference_admission=a.inference_admission||jsonb_build_object(
+                    'native_directory',$4::text,
+                    'tool_calls_used',(a.inference_admission->>'tool_calls_used')::integer+$5)
+                    ||CASE WHEN $6::boolean THEN jsonb_build_object('native_effect',true) ELSE '{}'::jsonb END
+                    ||CASE WHEN $7::jsonb<>'{}'::jsonb THEN jsonb_build_object('native_submissions',$7::jsonb) ELSE '{}'::jsonb END
+               FROM public.conversation_rounds r
+              WHERE a.id=$1 AND a.round_id=$2 AND a.lease_token=$3 AND a.status='CLAIMED'
+                AND r.id=a.round_id AND r.lease_token=$3 AND r.control_action IS NULL
+                AND r.lease_expires_at>clock_timestamp() AND r.status IN ('CLAIMED','RUNNING')
+                AND (a.inference_admission->>'tool_calls_used')::integer+$5
+                    <=(a.inference_admission->>'tool_call_limit')::integer",
+            claim.attempt_id,
+            claim.round_id,
+            claim.lease_token,
+        ),
+        Context::Work { .. } => return Err(InferenceError::Forbidden),
+    };
+    let changed = sqlx::query(query)
+        .bind(id)
+        .bind(owner)
+        .bind(lease)
+        .bind(key.encrypt(&sealed))
+        .bind(added)
+        .bind(changed)
+        .bind(submissions)
+        .execute(&mut **tx)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    if changed.rows_affected() != 1 {
+        return Err(InferenceError::Forbidden);
+    }
+    Ok(())
+}
+
+pub(super) async fn verify(
+    tx: &mut Transaction<'_, Postgres>,
+    claim: &OriginClaim,
+    requester: Option<i32>,
+    proof: &Value,
+    key: Option<&Encryption>,
+) -> Result<(), InferenceError> {
+    let key = key.ok_or(InferenceError::Forbidden)?;
+    let text = key
+        .decrypt(proof.as_str().ok_or(InferenceError::Forbidden)?)
+        .map_err(|_| InferenceError::Forbidden)?;
+    let Directory(source, user, reads, sensitive): Directory<Value> =
+        serde_json::from_str(&text).map_err(|_| InferenceError::Forbidden)?;
+    if Some(user) != requester || (reads.is_empty() && sensitive.is_empty()) {
+        return Err(InferenceError::Forbidden);
+    }
+    let context = match claim {
+        OriginClaim::Round(claim) => Context::Conversation {
+            claim: claim.clone(),
+            requester: user,
+        },
+        OriginClaim::Deep(claim) => Context::Deep {
+            claim: claim.clone(),
+            requester: user,
+        },
+    };
+    if binding(&context)?.0 != source {
+        return Err(InferenceError::Forbidden);
+    }
+    native::verify_sensitive_context(tx, &context, &sensitive).await?;
+    for receipt in reads {
+        if receipt.approval.is_some() {
+            return Err(InferenceError::Forbidden);
+        }
+        receipt.verify(tx, &context, key).await?;
+    }
+    Ok(())
+}

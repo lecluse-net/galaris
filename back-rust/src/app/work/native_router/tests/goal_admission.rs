@@ -5,7 +5,7 @@ use crate::app::work::{
 };
 use futures_util::FutureExt;
 
-const OBJECTIVE: &str = "<p>Compute the synthetic Goal summary.</p>";
+const OBJECTIVE: &str = "<p>Compute the synthetic Goal summary. The source mentions @plan.</p>";
 const ORIGINAL: &str = "<p>Report the synthetic measure.</p>";
 
 #[tokio::test]
@@ -146,6 +146,7 @@ async fn exercise(pool: PgPool, mode: DispatchMode) -> Result<(), Box<dyn std::e
     .bind(profile)
     .fetch_one(&pool)
     .await?;
+    crate::app::skill::disable_shared_for_test(&pool, agent).await?;
     let (goal, cycle, document, blocker) = (
         Uuid::new_v4(),
         Uuid::new_v4(),
@@ -374,13 +375,45 @@ async fn exercise(pool: PgPool, mode: DispatchMode) -> Result<(), Box<dyn std::e
         && leg.2 == dispatch[0].2
         && leg.3 == dispatch[0].3));
     assert_ne!(dispatch[0].2, exec.2);
+    let (result,prompt):(Value,String)=sqlx::query_as(
+        "SELECT w.dispatch_result,i.request->>'prompt' FROM public.work w
+         JOIN public.llm_inferences i ON w.dispatch_result#>'{decision_inference,inference_id}'=to_jsonb(i.id)
+         WHERE w.id=$1")
+        .bind(id).fetch_one(&pool).await?;
+    assert!(prompt.contains("@plan"));
+    let trace = &result["decision_inference"];
+    assert_eq!(trace["attempt_id"], json!(dispatch[0].2));
+    assert_eq!(trace["run_id"], json!(dispatch[0].3));
+    assert_eq!(trace["requested_model_id"], dispatch[0].0);
+    assert_eq!(
+        trace["prompt_sha256"],
+        hex::encode(<sha2::Sha256 as sha2::Digest>::digest(prompt.as_bytes()))
+    );
+    assert_eq!(
+        result["pipeline_policy"]["dispatch_choices"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
     if let Some(decision) = decision_model {
         assert!(!dispatch[0].5);
-        let result: Value = sqlx::query_scalar("SELECT dispatch_result FROM work WHERE id=$1")
-            .bind(id)
-            .fetch_one(&pool)
-            .await?;
         assert_eq!(result["decision"]["language"], "zh");
+        // A high-effort decision still applies with only a standard executor,
+        // and the fallback remains visible independently of Decision fallback.
+        let high = mode == DispatchMode::Decision;
+        let (effort, identity, output): (String, Value, Value) = sqlx::query_as(
+            "SELECT w.effort,a.data->'agent_run',w.execution_result
+             FROM work w JOIN work_attempts a ON a.id=$2 AND a.work_id=w.id WHERE w.id=$1",
+        )
+        .bind(id)
+        .bind(exec.2)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(effort, if high { "high" } else { "standard" });
+        assert_eq!(identity["effort"], effort);
+        assert_eq!(identity["executor_profile_effort"], "standard");
+        assert_eq!(output["metadata"]["model_fallback_used"], high);
         let kind = if mode == DispatchMode::DecisionFallback {
             "text"
         } else {
@@ -662,7 +695,7 @@ async fn specialized_decision(
     let questions = body["questions"].as_object().unwrap();
     assert_eq!(questions.len(), 3);
     for (field, supported) in [
-        ("dispatch", "EXEC:standard"),
+        ("dispatch", "EXEC:high"),
         ("language", "zh"),
         ("organization", "direct"),
     ] {
@@ -673,6 +706,6 @@ async fn specialized_decision(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     Json(json!({"model":"synthetic-goal-decision","id":"goal-dispatch-decision-fixture",
-        "answers":{"dispatch":{"choice":"EXEC:standard"},"language":{"choice":"zh"},"organization":{"choice":"direct"}},
+        "answers":{"dispatch":{"choice":"EXEC:high"},"language":{"choice":"zh"},"organization":{"choice":"direct"}},
         "usage":{"input_tokens":8,"output_tokens":2,"cost":0.01}})).into_response()
 }

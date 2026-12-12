@@ -13,10 +13,10 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::{
+        harness::{
             contracts::{AIResult, InferenceError, InferenceRequest},
-            policy::{DispatchDecision, Effort, Language, Organization, Route},
         },
+        dispatch::{DispatchDecision, Effort, Language, Organization, Route},
         harness::claude_execution::ClaudeExecution,
         incident::{AgentRunFailure, RunOrigin},
         llm::store::{InferenceAuthority, InferenceState, InferenceStore},
@@ -39,6 +39,8 @@ use super::{
 };
 
 mod deferred;
+pub(super) mod clarification;
+mod pause;
 
 const TICK: Duration = Duration::from_secs(1);
 const CLOSED_ATTEMPT_SWEEP: Duration = Duration::from_secs(5);
@@ -61,6 +63,7 @@ struct OwnedWork {
     status: String,
     expired: bool,
     paused: bool,
+    pause_requested_by:Option<i32>,
     cancelled: bool,
     deleted: bool,
     planned_leaf: bool,
@@ -68,14 +71,28 @@ struct OwnedWork {
     chat_link: Option<Uuid>,
     chat_role: Option<Value>,
     model_fallback_used: Option<bool>,
+    work_plan: Option<Value>,
     error: Option<String>,
     native_run: Value,
+    resumed_execution: bool,
+    synthesis: bool,
+    waiting_for_tool: Option<Uuid>,
+    tool_receipts: Option<Value>,
+    tool_context: Option<Value>,
+    has_mutations: bool,
     matching_binding: bool,
     acknowledged: Option<Value>,
     deferred: bool,
 }
 
 impl OwnedWork {
+    fn interrupted_tool_turn(&self, run: &NativeRun) -> bool {
+        self.expired && !self.stopped(WorkStep::Execute) && self.matching_binding
+            && !self.planned_leaf && !self.chat_work && !self.synthesis
+            && run.dispatch.is_none() && run.claim.driver == WorkDriver::Internal
+            && self.tool_receipts.as_ref().is_some_and(|proof| proof["recovery"].is_string())
+    }
+
     fn retains_owner(&self) -> bool {
         self.planned_leaf || self.chat_work
     }
@@ -109,7 +126,7 @@ impl OwnedWork {
         let expected = match step {
             WorkStep::Dispatch => "CREATE",
             WorkStep::Execute => "EXEC",
-            WorkStep::Planning | WorkStep::Synthesis => "PLAN",
+            WorkStep::Planning | WorkStep::PlanningRecovery | WorkStep::Synthesis => "PLAN",
         };
         self.status != expected || self.paused || self.cancelled || self.deleted
     }
@@ -134,6 +151,8 @@ pub(crate) async fn serve(
     let mut scheduled = HashMap::new();
     let mut clock = tokio::time::interval(TICK);
     let mut next_sweep = Instant::now();
+    let mut approval_cursor = None;
+    let mut collaboration_cursor = None;
     clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
@@ -158,8 +177,18 @@ pub(crate) async fn serve(
                     continue;
                 }
                 if Instant::now() >= next_sweep {
+                    if let Err(error) = clarification::expire(&pool,&store,encryption.as_deref()).await {
+                        tracing::warn!(%error, "Could not expire pending Work clarifications");
+                    }
                     if let Err(error) = finish_closed_attempts(&pool, &store).await {
                         tracing::warn!(%error, "Could not stop queued Claude turns of closed WorkItems");
+                    }
+                    // Bound reconciliation separately from the active lease renewals.
+                    match tokio::time::timeout(Duration::from_millis(500),
+                        super::super::collaboration::recover(&pool, &mut collaboration_cursor)).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => tracing::warn!(sqlstate=?error.as_database_error().and_then(|e|e.code()), "Work collaboration recovery failed"),
+                        Err(_) => tracing::warn!("Work collaboration recovery deferred"),
                     }
                     next_sweep = Instant::now() + CLOSED_ATTEMPT_SWEEP;
                 }
@@ -170,12 +199,26 @@ pub(crate) async fn serve(
                         continue;
                     }
                 };
-                for work_id in candidates {
+                for (work_id, is_external) in candidates {
                     if shutdown.is_cancelled() {
                         break;
                     }
                     let may_start = active.len() < MAX_ACTIVE_CLAUDE
                         && !scheduled.values().any(|id| *id == work_id);
+                    if is_external {
+                        if may_start {
+                            let pool = pool.clone();
+                            let key = encryption.clone();
+                            let shutdown = shutdown.child_token();
+                            let job = active.spawn(async move {
+                                if let Err(error) = super::external::run(&pool, work_id, key.as_deref(), shutdown).await {
+                                    tracing::warn!(%work_id, ?error, "Could not reconcile an external Work attempt");
+                                }
+                            });
+                            scheduled.insert(job.id(), work_id);
+                        }
+                        continue;
+                    }
                     match reconcile(&pool, &store, work_id, may_start, encryption.as_deref()).await {
                         Ok(Some(turn)) => {
                             let executor = executor.clone();
@@ -194,11 +237,17 @@ pub(crate) async fn serve(
                         Err(error) => tracing::warn!(%work_id, %error, "Could not reconcile a native Work"),
                     }
                 }
+                if let Some(key)=encryption.as_deref() && let Err(error)=super::external::waiting::wake(&pool,key).await{
+                    tracing::warn!(?error,"Could not reconcile managed runtime authorizations");
+                }
                 if let Err(error) = reconcile_native_plans(&pool, &store, encryption.as_deref()).await {
                     tracing::warn!(?error, "Could not reconcile native Work plans");
                 }
                 if let Err(error) = deferred::reconcile(&pool, &store, encryption.as_deref()).await {
                     tracing::warn!(%error, "Could not reconcile deferred Work dispatch decisions");
+                }
+                if let Err(error) = super::retry::wake_approvals(&pool, &mut approval_cursor).await {
+                    tracing::warn!(?error, "Could not reconcile pending Work approvals");
                 }
                 if let Err(error) = super::retry::reconcile(&pool, &store, encryption.as_deref()).await {
                     tracing::warn!(?error, "Could not reconcile deferred Work retries");
@@ -209,12 +258,14 @@ pub(crate) async fn serve(
     while active.join_next().await.is_some() {}
 }
 
-async fn owned_work_items(pool: &PgPool) -> Result<Vec<Uuid>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT t.id FROM public.work t
+async fn owned_work_items(pool: &PgPool) -> Result<Vec<(Uuid, bool)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT t.id, a.data ? 'native_external' FROM public.work t
          JOIN public.work_attempts a ON a.work_id=t.id AND a.lease_token=t.lease_token
          WHERE t.lease_owner=$1 AND a.worker_id=$1 AND a.status='CLAIMED'
-           AND a.finished_at IS NULL AND a.data ? 'native_text'
+           AND a.finished_at IS NULL
+           AND (a.data ? 'native_text' OR (a.data ? 'native_external'
+             AND (NOT (a.data ? 'external_sent') OR a.data ? 'native_resume_pending' OR t.cancel_requested OR t.lease_expires_at<=clock_timestamp())))
          ORDER BY t.lease_expires_at NULLS FIRST,t.id LIMIT 100",
     )
     .bind(NATIVE_OWNER)
@@ -244,9 +295,24 @@ async fn reconcile(
     } else {
         false
     };
-    let stopped = work.stopped(step) || parent_revoked;
+    if let Some(user)=work.pause_requested_by && pause::park(&mut tx,store,&work,&run,user).await? {
+        tx.commit().await.map_err(storage)?;
+        return Ok(None);
+    }
+    let contribution_revoked = work.synthesis
+        && !super::delegation::synthesis(&mut tx, work_id, work.attempt_id, work.chat_work)
+            .await
+            .map_err(storage)?;
+    let stopped = work.stopped(step) || parent_revoked || contribution_revoked;
+    if let Some(request) = work.waiting_for_tool {
+        let pending = !stopped && !work.expired
+            && crate::app::mcp::native::pending(&mut tx,request).await?;
+        store.wake_tool_in(&mut tx,run.inference_id,request,pending).await.map_err(storage)?;
+    }
     if work.expired || stopped {
-        let preserve_call_accounting = run.dispatch.is_some() || work.planned_leaf;
+        let preserve_call_accounting =
+            run.dispatch.is_some() || work.planned_leaf || contribution_revoked
+                || work.interrupted_tool_turn(&run);
         let mut terminal = if !stopped || preserve_call_accounting {
             recover_expired_result(&mut tx, store, &work, &run, !stopped).await?
         } else {
@@ -297,6 +363,11 @@ async fn reconcile(
             })
             .filter(|(_, cost, total)| *cost >= 0.0 && total.is_finite());
         close_revoked(&mut tx, &work, stopped, accounting).await?;
+        if contribution_revoked {
+            super::delegation::close_failed_contribution(&mut tx, work_id)
+                .await
+                .map_err(storage)?;
+        }
         tx.commit().await.map_err(storage)?;
         return Ok(None);
     }
@@ -336,6 +407,7 @@ async fn lock_owned(tx: &mut Tx<'_>, work_id: Uuid) -> Result<Option<OwnedWork>,
         "SELECT t.id AS work_id,a.id AS attempt_id,t.agent_id,t.requester_user_id,t.lease_token,t.status::text,
                 t.lease_expires_at AS lease_until,
                 COALESCE(t.lease_expires_at<=clock_timestamp(),true) AS expired,
+                CASE WHEN t.paused AND pg_input_is_valid(a.data->>'native_pause_by','integer') THEN (a.data->>'native_pause_by')::integer END AS pause_requested_by,
                 t.paused,t.cancel_requested AS cancelled,t.deleted_at IS NOT NULL AS deleted,
                 (t.parent_id IS NOT NULL
                  OR COALESCE(a.data ? 'native_plan_parent', false)) AS planned_leaf,
@@ -344,11 +416,19 @@ async fn lock_owned(tx: &mut Tx<'_>, work_id: Uuid) -> Result<Option<OwnedWork>,
                      THEN (a.data->>'native_chat_work_link')::uuid END AS chat_link,
                 a.data->'native_chat_work_role_id' AS chat_role,
                 CASE WHEN a.data->'native_exec_forced'='true'::jsonb
-                           OR (a.phase='DISPATCH' AND a.data ? 'native_chat_work_link')
+                           OR (a.phase='DISPATCH' AND a.data#>'{agent_run,execution_inference_id}' IS NOT NULL)
                      THEN a.data#>>'{agent_run,effort}'='high'
                       AND a.data#>>'{agent_run,executor_profile_effort}'='standard'
                 END AS model_fallback_used,
+                t.data->'work_plan' AS work_plan,
                 t.last_error AS error,a.data->'native_text' AS native_run,
+                a.data ? 'native_retry_of' AS resumed_execution,
+                a.data ? 'native_synthesis_children' AS synthesis,
+                (a.data#>>'{native_wait,request_id}')::uuid AS waiting_for_tool,
+                a.data->'native_tools' AS tool_receipts,
+                a.data->'native_context' AS tool_context,
+                EXISTS (SELECT FROM public.work_attempts m WHERE m.work_id=a.work_id AND m.data ? 'native_mutations'
+                    AND m.data#>'{agent_run,request_run_id}'=a.data#>'{agent_run,request_run_id}') AS has_mutations,
                 COALESCE(t.data->'_agent_run_identity'=a.data->'agent_run',false) AS matching_binding,
                 a.data#>ARRAY[$3::text,a.data#>>'{native_text,inference_id}'] AS acknowledged,
                 false AS deferred
@@ -418,14 +498,18 @@ async fn recover_expired_result(
         // The original receipt was validated under an active source lease.
         return Ok((*acknowledged == receipt).then_some(result));
     }
-    if !accept_receipt {
+    // Both leases can expire while the host is offline. The interrupted
+    // attempt then settles after the Work cutoff. Record only its identity
+    // and cost for explicit retry. A late model answer is never published.
+    let interruption = !accept_receipt && status == InferenceState::Interrupted
+        && !result.success && work.interrupted_tool_turn(run);
+    if !accept_receipt && !interruption {
         return Ok(Some(result));
     }
-    if run.dispatch.is_none() && (status != InferenceState::Completed || !result.success) {
+    if !interruption && run.dispatch.is_none() && (status != InferenceState::Completed || !result.success) {
         return Ok(None);
     }
-    // The terminal write committed before expiry. Record its receipt under
-    // the same source lock as Work completion, without reviving that lease.
+    // Record the receipt under the source lock without reviving the lease.
     let updated = sqlx::query(
         "UPDATE public.work_attempts SET data=jsonb_set(
             data, ARRAY[$4::text], COALESCE(data->$4,'{}'::jsonb) || jsonb_build_object($5::text,$6::jsonb)
@@ -510,7 +594,7 @@ fn run_step(run: &NativeRun) -> WorkStep {
     }
 }
 
-fn same_operation(authority: &InferenceAuthority, run: &NativeRun, lease: Uuid) -> bool {
+pub(super) fn same_operation(authority: &InferenceAuthority, run: &NativeRun, lease: Uuid) -> bool {
     authority.manual_driver == (run.claim.driver == WorkDriver::ClaudeEmbedded)
         && authority.source_kind.as_deref() == Some("work")
         && authority.source_id.as_deref() == Some(run.claim.work_id.to_string().as_str())
@@ -577,6 +661,16 @@ async fn settle(
         )
         .await
     } else {
+        if result.success
+            && let Err(error)=execution::verify_publication(tx,&run.claim,work.lease_token,
+                work.tool_receipts.as_ref(),work.tool_context.as_ref(),encryption).await
+        {
+            if matches!(error,InferenceError::Storage){return Err(error);}
+            let mut denied=result.clone();
+            denied.messages.clear();
+            denied.fail(InferenceError::Forbidden);
+            return complete(tx,work,run,&denied,!lease_active).await;
+        }
         complete(tx, work, run, result, !lease_active).await
     }
 }
@@ -611,19 +705,48 @@ async fn settle_dispatch(
         (!lease_active).then_some(DISPATCH_EXPIRED),
         work.chat_work,
     );
+    if lease_active && dispatch_result.is_some() {
+        match catalog::dispatch_targets(tx, work.agent_id).await {
+            Ok(current) if dispatch.targets.as_ref() == Some(&current) => {}
+            Err(LaunchError::Storage(_)) => return Err(InferenceError::Storage),
+            _ => {
+                return deferred::deny(tx, work, dispatch_result.as_ref(), result,
+                    attempt_cost, total_cost).await;
+            }
+        }
+    }
+    if lease_active && work.chat_work && !work.deferred
+        && let Some(projection) = dispatch_result.as_mut()
+        && projection["decision"]["organization"] == "clarify"
+        && dispatch.choices.iter().any(|choice| {
+            projection["decision"]["route"] == json!(choice.route)
+                && projection["decision"]["effort"] == json!(choice.effort)
+        })
+    {
+        let mut savepoint = tx.begin().await.map_err(storage)?;
+        match clarification::park(&mut savepoint, work, projection, attempt_cost, total_cost).await {
+            Ok(()) => return savepoint.commit().await.map_err(storage),
+            Err(InferenceError::Storage) => return Err(InferenceError::Storage),
+            Err(_) => {
+                savepoint.rollback().await.map_err(storage)?;
+                error = Some("The clarification could not be delivered.".into());
+            }
+        }
+    }
     let planning = lease_active
         && native_plan_decision(dispatch, result)
         && dispatch_result.as_ref().is_some_and(|projection| {
             projection["decision"]["clarification_questions"] == json!([])
         });
+    let mut high_target = None;
     if lease_active && (planning || error.is_none()) {
-        let reservation = if work.deferred {
+        let reservation = if work.deferred || !planning {
             deferred::reserve(tx, work, dispatch_result.as_ref(), dispatch, encryption).await
         } else {
-            native_budget::admit(tx, work.work_id).await
+            native_budget::admit(tx, work.work_id).await.map(|_| None)
         };
         match reservation {
-            Ok(()) => {}
+            Ok(target) => high_target = target,
             Err(
                 LaunchError::Conflict | LaunchError::Inference(InferenceError::BudgetExhausted),
             ) => {
@@ -691,46 +814,17 @@ async fn settle_dispatch(
             }
         }
     }
-    let high = if error.is_none()
-        && dispatch_result
-            .as_ref()
-            .is_some_and(|projection| projection["decision"]["effort"] == "high")
-    {
-        let requester = work.requester_user_id.ok_or(InferenceError::Forbidden)?;
-        match catalog::resolve_execution(
-            tx,
+    let high = high_target.filter(|_| !planning).map(|target| {
+        text_turn(
+            &target,
+            work.work_id,
             work.agent_id,
-            requester,
-            Effort::High,
-            None,
-            encryption,
+            total_cost,
+            dispatch.executor.prompt.clone(),
+            dispatch_result.as_ref().and_then(|projection| projection["decision"]["language"].as_str())
+                .unwrap_or(language_code(dispatch.language)),
         )
-        .await
-        {
-            Ok(target) if target.driver == WorkDriver::Internal => Some(text_turn(
-                &target,
-                work.work_id,
-                work.agent_id,
-                total_cost,
-                dispatch.executor.prompt.clone(),
-                dispatch_result.as_ref().and_then(|projection| projection["decision"]["language"].as_str())
-                    .unwrap_or(language_code(dispatch.language)),
-            )),
-            Err(LaunchError::Storage(_)) | Err(LaunchError::Inference(InferenceError::Storage)) => {
-                return Err(InferenceError::Storage);
-            }
-            _ => {
-                let message = "The configured high-effort Work model is unavailable.".to_owned();
-                if let Some(projection) = &mut dispatch_result {
-                    projection["policy_notes"] = json!([message]);
-                }
-                error = Some(message);
-                None
-            }
-        }
-    } else {
-        None
-    };
+    });
     if let Some(error) = error {
         let mut failure = result.clone();
         failure.success = false;
@@ -768,7 +862,7 @@ async fn settle_dispatch(
     }
 }
 
-fn dispatch_projection(
+pub(super) fn dispatch_projection(
     run: &NativeRun,
     dispatch: &NativeDispatch,
     result: &AIResult,
@@ -798,8 +892,7 @@ fn dispatch_projection(
     };
     let direct = dispatch.choices.contains(&decision.choice)
         && decision.choice.route == Route::Exec
-        && (decision.choice.effort == Effort::Standard || chat_work)
-        && decision.organization == Organization::Direct
+        && matches!(decision.organization, Organization::Direct | Organization::Tracked)
         && decision.clarification_questions.is_empty()
         && (dispatch.decision_questions.is_some() || canonical_direct(result, decision.choice.effort));
     let error = if let Some(reason) = cannot_handoff {
@@ -807,9 +900,9 @@ fn dispatch_projection(
     } else if !direct {
         Some(
             if chat_work {
-                "Native Chat WorkItems currently require a direct text execution decision."
+                "Native Chat WorkItems currently require an admitted text execution decision."
             } else {
-                "Native Work dispatch requires a direct standard execution decision."
+                "Native Work dispatch requires an admitted execution decision."
             }
             .into(),
         )
@@ -827,6 +920,14 @@ fn dispatch_projection(
         .collect();
     allowed_routes.sort_unstable();
     allowed_routes.dedup();
+    let decision_contract = if dispatch.decision_questions.is_some() {
+        "galaris.decision-result/v1"
+    } else {
+        "galaris.dispatcher.active/v5"
+    };
+    // The Work receipt references a single logical inference. Physical
+    // provider attempts and their individual costs stay in the LLM journal.
+    let digest=hex::encode(<sha2::Sha256 as sha2::Digest>::digest(dispatch.executor.prompt.as_bytes()));
     let mut projection = json!({
         "prompt": result.prompt,
         "system_prompt": result.system_prompt,
@@ -835,11 +936,22 @@ fn dispatch_projection(
         "cost": result.cost,
         "tools_used": result.tools_used,
         "success": true,
+        "contact_infos": dispatch.contact_infos,
         "decision": decision,
         "driver_code": run.claim.driver,
         "allowed_routes": allowed_routes,
         "policy_notes": error.iter().collect::<Vec<_>>(),
-        "decision_inference": {"inference_id":run.inference_id,"run_id":run.claim.run_id},
+        "pipeline_policy":{
+            "dispatch_choices":dispatch.choices,
+            "use_planner":dispatch.choices.iter().any(|choice|choice.route==Route::Plan),
+            "uses_llm_calls":true,
+        },
+        "decision_inference": {
+            "inference_id":run.inference_id,"run_id":run.claim.run_id,
+            "contract":decision_contract,"work_id":run.claim.work_id,
+            "attempt_id":run.claim.attempt_id,"prompt_sha256":digest,
+            "requested_model_id":run.claim.model_id,
+        },
     });
     if dispatch.decision_questions.is_some() {
         projection["decision_inference"]["provider_decision"] = json!(result.structured_output);
@@ -853,7 +965,7 @@ fn canonical_direct(result: &AIResult, effort: Effort) -> bool {
     };
     value["route"] == "EXEC"
         && value["effort"] == effort_code(effort)
-        && value["organization"] == "direct"
+        && matches!(value["organization"].as_str(),Some("direct" | "tracked"))
 }
 
 fn native_plan_decision(dispatch: &NativeDispatch, result: &AIResult) -> bool {
@@ -861,7 +973,7 @@ fn native_plan_decision(dispatch: &NativeDispatch, result: &AIResult) -> bool {
         return result.success && result.structured_output.clone()
             .and_then(|output| super::decision::decode(output, questions, &dispatch.choices))
             .is_some_and(|decision| decision.choice.route == Route::Plan
-                && decision.choice.effort == Effort::High && decision.organization == Organization::Direct);
+                && decision.choice.effort == Effort::High && matches!(decision.organization,Organization::Direct | Organization::Tracked));
     }
     result.success
         && dispatch
@@ -871,11 +983,11 @@ fn native_plan_decision(dispatch: &NativeDispatch, result: &AIResult) -> bool {
         && result.structured_output.as_ref().is_some_and(|value| {
             value["route"] == "PLAN"
                 && value["effort"] == "high"
-                && value["organization"] == "direct"
+                && matches!(value["organization"].as_str(),Some("direct" | "tracked"))
         })
 }
 
-fn language_code(language: Language) -> &'static str {
+pub(super) fn language_code(language: Language) -> &'static str {
     match language {
         Language::En => "en",
         Language::Fr => "fr",
@@ -927,12 +1039,12 @@ async fn reserve_plan_handoff(
     };
     let updated = sqlx::query(
         "UPDATE public.work SET status='PLAN',effort='high',dispatch_result=$3,cost=$4,
-             attempt_count=2,lease_token=$5,
+             attempt_count=attempt_count+1,lease_token=$5,
              lease_expires_at=clock_timestamp()+make_interval(secs=>$6::integer),
-             data=(data-'_agent_run_identity'-'native_dispatch_wait') || jsonb_build_object('language',$3::jsonb#>'{decision,language}'),
+             data=(data-'_agent_run_identity'-'native_dispatch_wait') || jsonb_build_object('language',$3::jsonb#>'{decision,language}','organization',$3::jsonb#>'{decision,organization}'),
              next_attempt_at=NULL,last_error=NULL,
              updated_at=clock_timestamp(),revision=revision+1
-         WHERE id=$1 AND lease_owner=$7 AND attempt_count=1
+         WHERE id=$1 AND lease_owner=$7 AND to_jsonb(attempt_count)=COALESCE(data->'native_dispatch_number','1'::jsonb)
            AND ((status='CREATE' AND lease_token=$2 AND lease_expires_at>clock_timestamp()) OR
               (status='DISPATCH' AND lease_token IS NULL AND data->'native_dispatch_wait'=to_jsonb($8::uuid)))
            AND NOT paused AND NOT cancel_requested
@@ -962,7 +1074,7 @@ async fn reserve_plan_handoff(
     sqlx::query(
         "INSERT INTO public.work_attempts
            (id,work_id,attempt_number,phase,status,worker_id,lease_token,data)
-         VALUES($1,$2,2,'PLAN','CLAIMED',$3,$4,$5)",
+         SELECT $1,id,attempt_count,'PLAN','CLAIMED',$3,$4,$5 FROM public.work WHERE id=$2",
     )
     .bind(lease.attempt_id)
     .bind(work.work_id)
@@ -1001,7 +1113,7 @@ async fn fail_dispatch(
                          'attempt_id',$10::uuid,'status','error','finished_at',clock_timestamp()))
                     ELSE '{}'::jsonb END,
              updated_at=clock_timestamp(),revision=revision+1
-         WHERE id=$1 AND lease_owner=$6 AND attempt_count=1
+         WHERE id=$1 AND lease_owner=$6 AND to_jsonb(attempt_count)=COALESCE(data->'native_dispatch_number','1'::jsonb)
            AND ((status='CREATE' AND lease_token=$2 AND (NOT $7::boolean OR lease_expires_at>clock_timestamp())) OR
               (status='DISPATCH' AND lease_token IS NULL AND data->'native_dispatch_wait'=to_jsonb($10::uuid)))
            AND NOT paused
@@ -1060,6 +1172,9 @@ async fn handoff_dispatch(
         let system = request.system_prompt.strip_suffix(&previous_suffix).ok_or(InferenceError::Forbidden)?;
         request.system_prompt = format!("{system}\nRespond in the work language ({language}) unless asked otherwise.");
     }
+    if projected["decision"]["organization"]=="tracked" {
+        request.system_prompt.push_str(super::TRACKED_GUIDANCE);
+    }
     let chat_link = work.chat_link()?;
     if claim.work_id != work.work_id
         || claim.agent_id != work.agent_id
@@ -1072,7 +1187,8 @@ async fn handoff_dispatch(
     }
     let updated = sqlx::query(
         "UPDATE public.work SET status='DISPATCH',effort=$6,dispatch_result=$3,cost=$4
-         WHERE id=$1 AND lease_owner=$5 AND attempt_count=1
+            ,data=data||jsonb_build_object('organization',$3::jsonb#>'{decision,organization}')
+         WHERE id=$1 AND lease_owner=$5 AND to_jsonb(attempt_count)=COALESCE(data->'native_dispatch_number','1'::jsonb)
            AND ((status='CREATE' AND lease_token=$2 AND lease_expires_at>clock_timestamp()) OR
               (status='DISPATCH' AND lease_token IS NULL AND data->'native_dispatch_wait'=to_jsonb($7::uuid)))
            AND NOT paused AND NOT cancel_requested
@@ -1097,10 +1213,8 @@ async fn handoff_dispatch(
 
     let lease = Uuid::new_v4();
     let mut identity = run_identity(claim, WorkStep::Execute);
-    if chat_link.is_some() {
-        identity["execution_inference_id"] = json!(next.inference_id);
-        identity["effort"] = json!(effort);
-    }
+    identity["execution_inference_id"] = json!(next.inference_id);
+    identity["effort"] = json!(effort);
     let mut metadata = json!({"agent_run":identity,"base_cost":total_cost,"native_text":next});
     if let Some(link) = chat_link {
         link.mark_attempt(&mut metadata);
@@ -1108,7 +1222,7 @@ async fn handoff_dispatch(
     sqlx::query(
         "INSERT INTO public.work_attempts
          (id,work_id,attempt_number,phase,status,worker_id,lease_token,data)
-         VALUES($1,$2,2,'DISPATCH','CLAIMED',$3,$4,$5)",
+         SELECT $1,id,attempt_count+1,'DISPATCH','CLAIMED',$3,$4,$5 FROM public.work WHERE id=$2",
     )
     .bind(claim.attempt_id)
     .bind(work.work_id)
@@ -1119,7 +1233,7 @@ async fn handoff_dispatch(
     .await
     .map_err(storage)?;
     let updated = sqlx::query(
-        "UPDATE public.work SET status='EXEC',attempt_count=2,lease_token=$3,
+        "UPDATE public.work SET status='EXEC',attempt_count=attempt_count+1,lease_token=$3,
              lease_expires_at=clock_timestamp()+make_interval(secs=>$4::integer),
              data=(data-'native_dispatch_wait') || jsonb_build_object('_agent_run_identity',$5::jsonb,'language',$8::text),
              next_attempt_at=NULL,last_error=NULL,
@@ -1163,7 +1277,36 @@ async fn complete(
         (!response.is_empty()).then_some(response)
     });
     let status = if result.success { "SUCCESS" } else { "ERROR" };
-    let mut projection = execution_result(result, error.as_deref())?;
+    let (mut projection, blocker) = completion_projection(
+        result,
+        error.as_deref(),
+        work.has_mutations,
+        work.work_plan.as_ref(),
+    )?;
+    if work.resumed_execution {
+        // A continuation keeps its run. A manual retry after failure creates
+        // a new one. Earlier Work costs remain on their original attempts.
+        let calls = sqlx::query_scalar::<_, Uuid>(
+            "SELECT c.id FROM public.llm_calls c
+             JOIN public.work_attempts a ON a.id=c.work_attempt_id AND a.work_id=c.work_id
+             WHERE c.work_id=$1 AND c.agent_id=$2 AND c.agent_run_id=$3 AND c.purpose='agent.exec'
+               AND a.worker_id=$4 AND a.data#>'{native_text,claim,run_id}'=to_jsonb(c.agent_run_id)",
+        )
+        .bind(work.work_id)
+        .bind(work.agent_id)
+        .bind(run.claim.run_id)
+        .bind(NATIVE_OWNER)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(storage)?;
+        crate::app::llm::store::account_run_calls(tx, &calls, &mut projection)
+            .await
+            .map_err(storage)?;
+    }
+    let mut outcome = json!({});
+    if let Some(reason) = blocker {
+        outcome["objective_blocker"] = json!(reason);
+    }
     if let Some(fallback) = work.model_fallback_used {
         let metadata = &mut projection["metadata"];
         metadata["model_id"] = json!(run.claim.model_id);
@@ -1175,7 +1318,7 @@ async fn complete(
              last_error=$7,lease_token=NULL,lease_expires_at=NULL,
              lease_owner=CASE WHEN $10 THEN lease_owner END,
              cancel_requested=false,next_attempt_at=NULL,consecutive_failures=0,
-             data=data-'_agent_run_identity',updated_at=clock_timestamp(),revision=revision+1
+             data=(data-'_agent_run_identity'-'objective_blocker')||$11::jsonb,updated_at=clock_timestamp(),revision=revision+1
          WHERE id=$1 AND lease_token=$2 AND lease_owner=$8 AND status='EXEC'
            AND ($9::boolean OR lease_expires_at>clock_timestamp()) AND NOT paused AND NOT cancel_requested
            AND deleted_at IS NULL",
@@ -1190,6 +1333,7 @@ async fn complete(
     .bind(NATIVE_OWNER)
     .bind(acknowledged_before_expiry)
     .bind(work.retains_owner())
+    .bind(outcome)
     .execute(&mut **tx)
     .await
     .map_err(storage)?;
@@ -1197,6 +1341,9 @@ async fn complete(
         return Err(InferenceError::Forbidden);
     }
     close_attempt(tx, work, status, result.cost, error.as_deref()).await?;
+    crate::core::websocket::notify(tx, "task.update", None, json!({"id":work.work_id}))
+        .await
+        .map_err(storage)?;
     if is_incident_failure(result) {
         let claim = &run.claim;
         AgentRunFailure {
@@ -1334,7 +1481,31 @@ async fn close_attempt(
     if updated.rows_affected() != 1 {
         return Err(InferenceError::Forbidden);
     }
+    if matches!(status,"ERROR"|"CANCELLED") {
+        crate::app::mcp::native::invalidate_work(tx, work.work_id).await?;
+    }
     Ok(())
+}
+
+/// The owner writing the Work and the planner checking a settled leaf must
+/// agree on the durable effects, including when a later model turn fails.
+pub(in crate::app::work) fn completion_projection(
+    result: &AIResult,
+    error: Option<&str>,
+    has_mutations: bool,
+    work_plan: Option<&Value>,
+) -> Result<(Value, Option<String>), InferenceError> {
+    let mut projection = execution_result(result, error)?;
+    if !result.success && has_mutations {
+        projection["failure"]["effects"] = json!("possible");
+    }
+    if result.success
+        && let Some((reason, keys)) = crate::app::work::progress::blockers(work_plan)
+    {
+        projection["metadata"]["blocked_milestones"] = json!(keys);
+        return Ok((projection, Some(reason)));
+    }
+    Ok((projection, None))
 }
 
 pub(in crate::app::work) fn execution_result(
@@ -1391,11 +1562,11 @@ mod tests {
     use super::*;
     use crate::{
         app::{
-            agent::{
+            harness::{
                 contracts::{AIMessage, ModelParameters, Output},
-                policy::{
-                    DispatchSelection, DriverPolicy, Language, WorkConstraints, work_dispatch,
-                },
+            },
+            dispatch::{
+                DispatchSelection, DriverPolicy, Language, WorkConstraints, work_dispatch,
             },
             work::{
                 inference::WorkClaim,
@@ -1470,6 +1641,8 @@ mod tests {
             claim: current,
             base_cost: 0.25,
             dispatch: Some(NativeDispatch {
+                contact_infos: Vec::new(),
+                targets: None,
                 choices: choices.choices().to_vec(),
                 executor,
                 executor_claim: claim,
@@ -1482,7 +1655,7 @@ mod tests {
     }
 
     #[test]
-    fn work_dispatch_handoff_only_accepts_a_live_direct_standard_decision() {
+    fn work_dispatch_handoff_only_accepts_a_live_permitted_execution() {
         let (run, request) = dispatch_fixture(17);
         let mut result = AIResult::new(&request);
         result.cost = 0.125;
@@ -1490,8 +1663,8 @@ mod tests {
         for (route, effort, organization, questions, allowed) in [
             ("EXEC", "standard", "direct", json!([]), true),
             ("PLAN", "high", "direct", json!([]), false),
-            ("EXEC", "high", "direct", json!([]), false),
-            ("EXEC", "standard", "tracked", json!([]), false),
+            ("EXEC", "high", "direct", json!([]), true),
+            ("EXEC", "standard", "tracked", json!([]), true),
             ("EXEC", "standard", "clarify", json!(["What scope?"]), false),
             ("EXEC", "standard", "direct", json!(["What scope?"]), false),
         ] {

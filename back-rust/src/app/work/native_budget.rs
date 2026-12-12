@@ -5,7 +5,7 @@ use serde::Serialize;
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::{app::agent::contracts::InferenceError, core::params};
+use crate::{app::harness::contracts::InferenceError, core::params};
 
 use super::native_text::LaunchError;
 

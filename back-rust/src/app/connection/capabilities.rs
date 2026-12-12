@@ -12,7 +12,7 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Tool => "tool",
             Self::Resource => "resource",
@@ -94,13 +94,8 @@ impl From<sqlx::Error> for Error {
 }
 
 fn validate(capability: Capability<'_>) -> Result<(), Error> {
-    let max = if capability.kind == Kind::Resource {
-        2000
-    } else {
-        255
-    };
     if capability.name.trim().is_empty()
-        || capability.name.len() > max
+        || capability.name.chars().count() > 2000
         || capability.name.contains('\0')
         || !capability.default.ordinary()
     {
@@ -159,6 +154,26 @@ pub(crate) async fn resolve<'a>(
          WHERE conn.id=$1 AND conn.service_id=$2",
     ).bind(connection).bind(service).bind(capability.kind.as_str()).bind(capability.name)
         .fetch_optional(db).await?.ok_or(Error::Missing)?;
+    Ok(project(capability, own, global, count))
+}
+
+pub(crate) async fn service_policy<'a>(
+    db: &mut PgConnection,
+    service: i32,
+    capability: Capability<'a>,
+) -> Result<Resolution<'a>, Error> {
+    validate(capability)?;
+    let state:Option<State>=sqlx::query_scalar("SELECT coalesce(state,case enabled when true then 'enabled' when false then 'disabled' end)::text FROM public.service_function_state WHERE service_id=$1 AND capability_kind=$2 AND function_name=$3 FOR SHARE")
+ .bind(service).bind(capability.kind.as_str()).bind(capability.name).fetch_optional(db).await?.flatten();
+    Ok(project(capability, None, state, 0))
+}
+
+pub(crate) fn project(
+    capability: Capability<'_>,
+    own: Option<State>,
+    global: Option<State>,
+    count: i64,
+) -> Resolution<'_> {
     let (effective_state, policy_source, state_source) = if let Some(state) = own {
         (state, "connection", "connection")
     } else if let Some(state) = global {
@@ -174,7 +189,7 @@ pub(crate) async fn resolve<'a>(
             },
         )
     };
-    Ok(Resolution {
+    Resolution {
         name: capability.name,
         capability_kind: capability.kind,
         connection_state: own.unwrap_or(State::Default),
@@ -185,7 +200,34 @@ pub(crate) async fn resolve<'a>(
         policy_source,
         state_source,
         local_override_count: count,
-    })
+    }
+}
+
+/// Include denials as well as grants. The caller rejects an oversized policy set
+/// rather than treating truncated entries as unconfigured.
+pub(crate) async fn external_policies(
+    db: &mut PgConnection,
+    connection: i32,
+    service: i32,
+    kind: Kind,
+) -> Result<Vec<(String, String, State)>, sqlx::Error> {
+    sqlx::query_as(
+        "WITH candidates(name) AS (
+           SELECT function_name FROM public.service_function_state WHERE service_id=$1 AND capability_kind=$3
+           UNION SELECT function_name FROM public.connection_function_state WHERE connection_id=$2 AND capability_kind=$3
+         )
+         SELECT candidates.name,
+                CASE WHEN local.state IS NOT NULL OR local.enabled IS NOT NULL THEN 'connection' ELSE 'tool' END,
+                COALESCE(local.state,CASE local.enabled WHEN true THEN 'enabled' WHEN false THEN 'disabled' END,
+                        global.state,CASE global.enabled WHEN true THEN 'enabled' WHEN false THEN 'disabled' END,'disabled')::text
+         FROM candidates
+         JOIN public.connections c ON c.service_id=$1 AND c.id=$2 AND c.active
+         LEFT JOIN public.connection_function_state local ON local.connection_id=c.id AND local.capability_kind=$3
+                 AND local.function_name=candidates.name
+         LEFT JOIN public.service_function_state global ON global.service_id=c.service_id AND global.capability_kind=$3
+                 AND global.function_name=candidates.name
+         ORDER BY candidates.name LIMIT 1025"
+    ).bind(service).bind(connection).bind(kind.as_str()).fetch_all(db).await
 }
 
 /// A read-only scheduling hint, not an authorization receipt. An `ask` does
@@ -257,16 +299,7 @@ pub(crate) async fn write<'a>(
                 .execute(&mut **db).await?;
         }
         Level::Service { inherit_connection } => {
-            if state == State::Default {
-                sqlx::query("DELETE FROM public.service_function_state WHERE service_id=$1 AND capability_kind=$2 AND function_name=$3")
-                    .bind(service).bind(kind).bind(capability.name).execute(&mut **db).await?;
-            } else {
-                sqlx::query("INSERT INTO public.service_function_state(service_id,capability_kind,function_name,state,enabled)
-                     VALUES ($1,$2,$3,$4,$5) ON CONFLICT (service_id,capability_kind,function_name) DO UPDATE
-                     SET state=EXCLUDED.state, enabled=EXCLUDED.enabled")
-                    .bind(service).bind(kind).bind(capability.name).bind(state.as_str()).bind(state == State::Enabled)
-                    .execute(&mut **db).await?;
-            }
+            write_global(db, service, capability, state).await?;
             if inherit_connection {
                 clear_local(db, connection, kind, capability.name).await?;
             }
@@ -283,5 +316,30 @@ async fn clear_local(
 ) -> Result<(), sqlx::Error> {
     sqlx::query("DELETE FROM public.connection_function_state WHERE connection_id=$1 AND capability_kind=$2 AND function_name=$3")
         .bind(connection).bind(kind).bind(name).execute(db).await?;
+    Ok(())
+}
+
+pub(crate) async fn write_global(
+    db: &mut Transaction<'_, Postgres>,
+    service: i32,
+    capability: Capability<'_>,
+    state: State,
+) -> Result<(), Error> {
+    validate(capability)?;
+    if !lock_service(db, service).await? {
+        return Err(Error::Missing);
+    }
+    let kind = capability.kind.as_str();
+    if state == State::Default {
+        sqlx::query("DELETE FROM public.service_function_state WHERE service_id=$1 AND capability_kind=$2 AND function_name=$3")
+                    .bind(service).bind(kind).bind(capability.name).execute(&mut **db).await?;
+    } else {
+        sqlx::query("INSERT INTO public.service_function_state(service_id,capability_kind,function_name,state,enabled)
+                     VALUES ($1,$2,$3,$4,$5) ON CONFLICT (service_id,capability_kind,function_name) DO UPDATE
+                     SET state=EXCLUDED.state, enabled=EXCLUDED.enabled")
+                    .bind(service).bind(kind).bind(capability.name).bind(state.as_str()).bind(state == State::Enabled)
+                    .execute(&mut **db).await?;
+    }
+
     Ok(())
 }

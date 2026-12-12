@@ -37,8 +37,8 @@ configure() {
 
 case "${1:-}" in
     start) configure ;;
-    check|credentials|status|stop|logs) ;;
-    *) printf 'Usage: %s {start|check|credentials|status|stop|logs}\n' "$0" >&2; exit 2 ;;
+    check|check-memory|credentials|status|stop|logs) ;;
+    *) printf 'Usage: %s {start|check|check-memory|credentials|status|stop|logs}\n' "$0" >&2; exit 2 ;;
 esac
 [[ -f $env_file ]] || { echo 'Le pilote n’a pas encore été initialisé.' >&2; exit 1; }
 source "$env_file"
@@ -64,10 +64,11 @@ credentials_json() {
         '{email:$email,password:$password,display_name:$name,language:"fr"}'
 }
 bootstrap() {
-    local primary_json reader_json token profile title agent room
+    local primary_json reader_json token profile title agent room initial=false
     primary_json=$(credentials_json "$primary" "$PILOT_PASSWORD" 'Pilote Rust')
     reader_json=$(credentials_json "$reader" "$PILOT_READER_PASSWORD" 'Lecteur de contrôle')
     if [[ $(api GET /auth/registration-status | jq -r .initial_admin_required) == true ]]; then
+        initial=true
         api POST /auth/register '' "$primary_json" >/dev/null
     fi
     token=$(api POST /auth/login-json '' "$primary_json" | jq -er .access_token)
@@ -77,7 +78,7 @@ SQL
 ) == 0 ]]; then
         api POST /auth/users "$token" "$reader_json" >/dev/null
     fi
-    profile=$(database -v email="$reader" <<'SQL'
+    profile=$(database -v email="$reader" -v initial="$initial" <<'SQL'
 BEGIN;
 INSERT INTO public.roles(code,display_name) VALUES ('pilot_document_reader','Lecteur du pilote') ON CONFLICT (code) DO NOTHING;
 INSERT INTO public.role_privileges(role_id,privilege_id)
@@ -93,11 +94,17 @@ INSERT INTO public.llm_providers(name,provider_type,base_url)
 INSERT INTO public.llms(llm_provider_id,code,llm_name,label)
     SELECT id,'pilote-texte-local','pilote-texte-local','Texte simulé' FROM public.llm_providers
     WHERE name='Pilote local simulé' AND NOT EXISTS (SELECT FROM public.llms WHERE code='pilote-texte-local');
+INSERT INTO public.llms(llm_provider_id,code,llm_name,label,primary_capability,service_capabilities)
+    SELECT id,'pilote-vecteur-local','pilote-vecteur-local','Vecteurs simulés','embedding','["embedding"]'
+    FROM public.llm_providers WHERE name='Pilote local simulé'
+    AND NOT EXISTS (SELECT FROM public.llms WHERE code='pilote-vecteur-local');
 INSERT INTO public.llm_profiles(code,label,created_at,updated_at,text_low_llm_id,text_standard_llm_id)
     SELECT 'pilote-rust-local','Pilote local — simulé',now(),now(),id,id FROM public.llms WHERE code='pilote-texte-local'
     ON CONFLICT (code) DO NOTHING;
+UPDATE public.llm_profiles SET vector_llm_id=(SELECT id FROM public.llms WHERE code='pilote-vecteur-local')
+    WHERE code='pilote-rust-local' AND vector_llm_id IS NULL;
 UPDATE public.params SET value=(SELECT id::text FROM public.llm_profiles WHERE code='pilote-rust-local')
-    WHERE name='llm_profile_id' AND (value IS NULL OR value='');
+    WHERE name='llm_profile_id' AND (:'initial'::boolean OR value IS NULL OR value='');
 UPDATE public.params SET value='fr' WHERE name='DEFAULT_LANGUAGE' AND (value IS NULL OR value='');
 SELECT id FROM public.llm_profiles WHERE code='pilote-rust-local';
 COMMIT;
@@ -133,6 +140,25 @@ case "$1" in
             sleep 1
         done
         printf 'Pilote disponible sur %s\nChat %s/chat?room=%s\n' "$origin" "$origin" "$(cat .local/room)"
+        ;;
+    check-memory)
+        if [[ $(database <<'SQL'
+SELECT count(*) FROM public.params v
+JOIN public.llm_profiles f ON f.id::text=v.value
+JOIN public.llms m ON m.id=f.vector_llm_id
+JOIN public.llm_providers p ON p.id=m.llm_provider_id
+WHERE v.name='llm_profile_id' AND f.code='pilote-rust-local'
+  AND m.code='pilote-vecteur-local' AND p.base_url='http://provider:8777/v1';
+SQL
+) != 1 ]]; then
+            echo 'Le contrôle Mémoire nécessite le profil local simulé comme profil courant.' >&2
+            exit 1
+        fi
+        agent=$(database -c "SELECT id FROM public.agents WHERE code='$agent_code' AND deleted_at IS NULL")
+        [[ $agent =~ ^[0-9]+$ ]]
+        export PILOT_PASSWORD
+        "${compose[@]}" exec -T -e PILOT_USER="$primary" -e PILOT_PASSWORD -e PILOT_AGENT_ID="$agent" \
+            provider node --input-type=module < qualify-memory.mjs
         ;;
     check)
         front=$("${compose[@]}" ps -q frontend)

@@ -4,19 +4,19 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Row, Transaction};
 
-use crate::{app::agent::contracts::InferenceError, core::params::crypto::Encryption};
+use crate::{app::harness::contracts::InferenceError, core::params::crypto::Encryption};
 
 use super::{
     management_read::{self, COLUMNS},
     native_capabilities::SERVICE_GET,
-    service_catalogue::{Scope, authorize_scope},
+    service_catalogue::{Grant, Scope, authorize_scope},
 };
 
-const HUMAN_ONLY: &[&str] = &[
+pub(crate) const HUMAN_ONLY: &[&str] = &[
     "service", "agent", "process", "lab", "goal", "skills", "console",
 ];
 
-pub(crate) struct Permit(Scope);
+pub(crate) struct Permit(pub(crate) Grant);
 
 pub(crate) async fn authorize(
     tx: &mut Transaction<'_, Postgres>,
@@ -77,7 +77,7 @@ impl Permit {
         let can_disable = tool["can_disable"] == true;
         let executable = tool["mcp_config"]["type"] == "stdio";
         redact_admin_detail(&mut tool, executable);
-        let allowed_actions = if matches!(self.0, Scope::All)
+        let allowed_actions = if matches!(self.0.scope, Scope::All)
             && can_disable
             && !executable
             && !HUMAN_ONLY.contains(&code)

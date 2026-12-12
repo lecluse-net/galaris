@@ -3,11 +3,9 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::app::{
-    agent::contracts::InferenceError,
-    messenger::{
-        native_input::ConversationImage, native_reply::lock_text_room,
-        native_resources::resolve_chat_image,
-    },
+    file_share::resolve_chat_image,
+    harness::contracts::InferenceError,
+    messenger::{native_input::ConversationImage, native_reply::lock_text_room},
 };
 use crate::core::params::{self, crypto::Encryption};
 
@@ -165,9 +163,9 @@ pub(crate) async fn authorize_claude_image(
     .fetch_optional(&mut **db)
     .await
     .map_err(|_| InferenceError::Storage)?;
-    if !target.as_ref().is_some_and(|target| {
-        supports_target(target, claim.agent_id, current.checkout.as_ref())
-    })
+    if !target
+        .as_ref()
+        .is_some_and(|target| supports_target(target, claim.agent_id, current.checkout.as_ref()))
         || deep_image(db, claim).await?.as_ref() != Some(source)
         || !can_read(db, &current, claim.agent_id, source).await?
     {

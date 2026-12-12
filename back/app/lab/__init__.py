@@ -19,6 +19,7 @@ from . import (
     executor_prompt_service,
     mechanism_evaluation_service,
 )
+from .judgment_service import wake_queued_run
 
 
 def register_scheduler_jobs(register: PeriodicJobRegistrar) -> None:
@@ -54,4 +55,5 @@ __all__ = [
     "executor_prompt_service",
     "mechanism_evaluation_service",
     "register_scheduler_jobs",
+    "wake_queued_run",
 ]

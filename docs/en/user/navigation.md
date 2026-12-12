@@ -124,7 +124,7 @@ requires `SERVICE_ACCESS` or `SERVICE_EDIT`.
 | Section | Contents |
 |---|---|
 | **Configure** | Providers & models, Agents, Services & connections, Skills |
-| **Act** | Chat, Goals, Processes |
+| **Act** | Chat, Goals, [Project management](project.md), Processes |
 | **Knowledge** | Documents, Files, Memory, Agenda, Contacts, Thematic dossiers |
 | **Monitor** | Dashboard, Activity, Usage, Dream, Permissions, Mail journal, Failure journal |
 | **Administer** | Preferences, Laboratory, Console, Users & Permissions, Plugins |

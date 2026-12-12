@@ -5,16 +5,16 @@ cd "$(dirname "$0")/.."
 export LC_ALL=C
 
 usage() {
-    printf 'Usage: %s [--verify {inference|dbadmin|work|document|calendar|auth|console-admin}]...\n' "$0" >&2
+    printf 'Usage: %s [--verify {inference|dbadmin|work|memory|document|calendar|auth|console-admin}]...\n' "$0" >&2
     exit 2
 }
 
-gate_names=(inference dbadmin work document calendar auth console-admin)
+gate_names=(inference dbadmin work memory document calendar auth console-admin)
 declare -A outcomes=()
 suites=()
 while (($#)); do
     [[ $# -ge 2 && $1 == --verify ]] || usage
-    case $2 in inference|dbadmin|work|document|calendar|auth|console-admin) ;; *) usage ;; esac
+    case $2 in inference|dbadmin|work|memory|document|calendar|auth|console-admin) ;; *) usage ;; esac
     [[ ${outcomes[$2]:-} == "" ]] || usage
     outcomes[$2]=pending
     suites+=("$2")
@@ -24,7 +24,9 @@ done
 inputs() {
     git ls-files --cached --others --exclude-standard -z -- \
         back back-rust tooling/agent-inference-parity tooling/rust-migration galaris-exec code-executor ssh-executor \
-        bin/test-back-rust.sh bin/test-agent-inference-parity.sh bin/rust-migration-status.sh \
+        front/coexist-routes.conf front/coexistProxy.ts front/nginx.conf front/vite.config.ts front/Dockerfile \
+        pilot-rust bin/test-rust-deployment.sh bin/test-back-rust.sh bin/test-agent-inference-parity.sh bin/rust-migration-status.sh \
+        bin/update-journal.sh bin/update-release.sh bin/update-runtime.sh bin/test-update.sh \
         Makefile compose.yaml compose.dev.yaml 'compose.rust*.yaml' project/plans/migration-progressive-rust.md |
         sort -zu |
         while IFS= read -r -d '' path; do
@@ -96,6 +98,9 @@ report=$(
                 print "receipt|" part[2]
             }
         ' project/plans/migration-progressive-rust.md
+        # Preserve grouped regexes and rewrites verbatim. One rule can match
+        # several methods and paths, independently of native contract counts.
+        awk 'NF && $1 !~ /^#/ { print "proxy|" $0 }' front/coexist-routes.conf
         cat tooling/rust-migration/contracts.txt
     } | awk -f tooling/rust-migration/report.awk
 )

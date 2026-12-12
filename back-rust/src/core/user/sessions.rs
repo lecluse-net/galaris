@@ -16,7 +16,7 @@ use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use super::{Actor, password::random_token};
+use super::{WebAccount, account_language, password::random_token};
 use crate::core::{
     http::{ApiError, AppState, localized},
     params,
@@ -97,6 +97,8 @@ struct AccessClaims<'a> {
 #[derive(Deserialize)]
 struct PreviousRole {
     role_id: Option<i32>,
+    #[serde(default)]
+    iat: i64,
 }
 
 pub fn routes() -> Router<AppState> {
@@ -199,8 +201,9 @@ async fn revoke_family(connection: &mut PgConnection, family: &str) -> Result<()
 
 async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
     assert_same_origin(&headers)?;
+    let language = account_language(&state, None).await?;
     revoke_cookie(&state, &headers).await?;
-    let mut response = Json(json!({"message": localized(&headers, ["Logged out successfully", "Déconnexion réussie", "已成功退出登录"])})).into_response();
+    let mut response = Json(json!({"message": localized(&language, ["Logged out successfully", "Déconnexion réussie", "已成功退出登录"])})).into_response();
     set_cookie(&mut response, &state, None)?;
     Ok(response)
 }
@@ -396,22 +399,23 @@ fn token_response(access: String) -> Response {
 
 async fn refresh(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
     assert_same_origin(&headers)?;
-    let invalid = || {
-        (StatusCode::UNAUTHORIZED, Json(json!({"detail":localized(&headers, ["Invalid or expired token", "Jeton invalide ou expiré", "令牌无效或已过期"])}))).into_response()
-    };
-    let Some(old) = refresh_cookie(&headers) else {
-        let mut response = invalid();
-        set_cookie(&mut response, &state, None)?;
-        return Ok(response);
-    };
     let key = signing_key(&state).await?;
-    let Some((user, token, family)) = rotate(&state, old, &key, user_agent(&headers)).await? else {
-        let mut response = invalid();
+    let rotation = match refresh_cookie(&headers) {
+        Some(old) => rotate(&state, old, &key, user_agent(&headers)).await?,
+        None => None,
+    };
+    let Some((user, token, family)) = rotation else {
+        let language = account_language(&state, None).await?;
+        let detail = localized(&language, [
+            "Invalid or expired token", "Jeton invalide ou expiré", "令牌无效或已过期",
+        ]);
+        let mut response = (StatusCode::UNAUTHORIZED, Json(json!({"detail":detail}))).into_response();
         set_cookie(&mut response, &state, None)?;
         return Ok(response);
     };
     let mut validation = Validation::new(Algorithm::HS256);
     validation.validate_exp = false;
+    validation.leeway = 0;
     validation.validate_nbf = true;
     validation.set_required_spec_claims(&[] as &[&str]);
     let role = headers
@@ -426,6 +430,7 @@ async fn refresh(State(state): State<AppState>, headers: HeaderMap) -> Result<Re
             )
             .ok()
         })
+        .filter(|token| token.claims.iat <= Utc::now().timestamp())
         .and_then(|token| token.claims.role_id);
     let access = access_token(&state.pool, &user, role, Some(&family), &key).await?;
     let mut response = token_response(access);
@@ -435,21 +440,27 @@ async fn refresh(State(state): State<AppState>, headers: HeaderMap) -> Result<Re
 
 async fn keep_alive(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    WebAccount(actor, headers): WebAccount,
 ) -> Result<Response, ApiError> {
-    actor.require_web_session(&headers)?;
-    let user = sqlx::query_as("SELECT id, email, display_name, auth_version, is_active FROM users WHERE id = $1 AND auth_version = $2 AND is_active")
-        .bind(actor.user.id).bind(actor.auth_version).fetch_optional(&state.pool).await?.ok_or_else(|| ApiError::unauthenticated(&headers))?;
     let key = signing_key(&state).await?;
+    let mut tx = state.pool.begin().await?;
+    actor.lock_web_session(&mut tx, &headers).await?;
+    let user = SessionUser {
+        id: actor.user.id,
+        email: actor.user.email,
+        display_name: actor.user.display_name,
+        auth_version: actor.auth_version,
+        is_active: true,
+    };
     let token = access_token(
-        &state.pool,
+        &mut *tx,
         &user,
         actor.role_id,
         actor.session_family.as_deref(),
         &key,
     )
     .await?;
+    tx.commit().await?;
     Ok(token_response(token))
 }
 
@@ -460,11 +471,9 @@ struct SwitchRole {
 
 async fn switch_role(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    WebAccount(actor, headers): WebAccount,
     body: Result<Json<SwitchRole>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Response, ApiError> {
-    actor.require_web_session(&headers)?;
     let SwitchRole { role_id } = super::accounts::input(body)?;
     let key = signing_key(&state).await?;
     let mut tx = state.pool.begin().await?;
@@ -472,7 +481,7 @@ async fn switch_role(
     let role: RoleClaim = sqlx::query_as("SELECT r.id AS role_id, r.code AS role_code, r.display_name AS role_name, a.id AS assignment_id FROM roles r JOIN assignments a ON a.role_id=r.id WHERE a.user_id=$1 AND a.role_id=$2 AND a.deleted_at IS NULL FOR SHARE OF a")
         .bind(actor.user.id).bind(role_id).fetch_optional(&mut *tx).await?
         .ok_or_else(|| ApiError::new(StatusCode::FORBIDDEN, localized(&headers,
-            ["You do not have this role", "Ce rôle ne vous est pas attribué", "您未被分配此角色"])))?;
+            ["You do not have this role", "Ce rôle ne vous est pas attribué", "您没有此角色"])))?;
     let user = SessionUser {
         id: actor.user.id,
         email: actor.user.email,

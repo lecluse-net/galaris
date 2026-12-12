@@ -122,13 +122,22 @@ services:
             - files:/data
             - ./browser-token:/run/galaris-browser/token:ro
         environment:
-            <<: &database
+            <<: &shared-backend
+                APP_ENV: test
+                APP_HOST: http://localhost:8484
+                WEBRTC_TURN_MODE: ${WEBRTC_TURN_MODE}
+                WEBRTC_ICE_URLS: ""
+                WEBRTC_TURN_HOST: auto
+                WEBRTC_TURN_PORT: "3479"
+                WEBRTC_TURN_RELAY_IP_RESOLVED: ""
+                WEBRTC_TURN_SHARED_SECRET: ""
+                WEBRTC_TURN_TTL_SECONDS: "3600"
                 POSTGRES_HOST: postgres
+                POSTGRES_PORT: "5432"
                 POSTGRES_DB: ${POSTGRES_DB}
                 POSTGRES_USER: ${POSTGRES_USER}
                 POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
                 ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY}
-            APP_ENV: test
             APP_NAME: ${APP_NAME}
             LOGFIRE_SEND_TO_LOGFIRE: "false"
         depends_on:
@@ -152,8 +161,7 @@ services:
             postgres:
                 condition: service_healthy
         environment:
-            <<: *database
-            APP_ENV: ${APP_ENV}
+            <<: *shared-backend
             DB_LOCK_TIMEOUT_MS: "1000"
         healthcheck:
             test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8000/api/health/ready"]
@@ -326,6 +334,28 @@ test "$(signing_key rust_test)" = "$key"
 test "$(operator_grant rust_test)" = "$grant"
 test "$(current_service_identity)" = "$legacy_service_identity"
 test "$(db -d rust_test -c "SELECT value FROM public.params WHERE name='SYNTHETIC_DEPLOYMENT_MARKER'")" = retained
+# A missing volume subpath would expose the whole backend data tree or put
+# the markers in the wrong directory. Read them through the other service.
+rust_container=$("${compose[@]}" ps -q rust-backend)
+test "$(docker inspect --format '{{range .Mounts}}{{println .Destination}}{{end}}' "$rust_container" |
+    sed '/^$/d' | sort)" = $'/data/chat\n/data/files\n/data/memory\n/data/plugins/catalog\n/data/service-catalog\n/data/skills\n/data/thumbnails'
+test "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data/chat"}}{{.RW}}{{end}}{{end}}' "$rust_container")" = false
+# Python appends to this lock. Rust must be able to take an exclusive flock
+# on the same inode from its read-only legacy Chat mount.
+chat_lock=/data/chat/.capacity.lock
+test "$("${compose[@]}" exec -T backend stat -c '%d:%i' "$chat_lock")" = \
+    "$("${compose[@]}" exec -T rust-backend stat -c '%d:%i' "$chat_lock")"
+"${compose[@]}" exec -T rust-backend sh -ec 'exec 9<"$1"; flock -x -w 5 9' _ "$chat_lock"
+# Both runtimes must resolve the same writable package directory under
+# their configured non-root identities, including pre-existing volumes.
+skill_probe=$("${compose[@]}" exec -T rust-backend sh -ec 'mktemp /data/skills/.deployment-XXXXXX')
+"${compose[@]}" exec -T backend sh -ec 'printf "package" > "$1"' _ "$skill_probe"
+"${compose[@]}" exec -T rust-backend sh -ec 'test "$(cat "$1")" = package && rm -- "$1"' _ "$skill_probe"
+for binding in disk:files/.store-uuid memory-legacy:memory/.memory-store-uuid; do
+    expected=$(db -d rust_test -c "SELECT id FROM public.file_stores WHERE code='${binding%%:*}'")
+    [[ -n "$expected" ]]
+    test "$("${compose[@]}" exec -T backend cat "/data/${binding#*:}")" = "$expected"
+done
 "${compose[@]}" exec -T backend python - <<'PY'
 from json import dumps, load
 from urllib.error import HTTPError
@@ -354,30 +384,370 @@ else:
 email = "migration@example.com"
 token = request("/auth/login-json", {"email": email, "password": "Synthetic!Migration78"})["access_token"]
 assert request("/auth/me", token=token)["email"] == email
+assert not request("/auth/registration-status")["initial_admin_required"]
+assert request("/authorize/my-privileges", token=token)
+help_path = "/auth/me/help-dismissals"
+for _ in range(2):
+    with urlopen(Request(base + help_path + "/synthetic", method="PUT", headers={
+        "Host": "localhost:8484", "Authorization": "Bearer " + token,
+    }), timeout=12) as result:
+        assert result.status == 204
+assert request(help_path, token=token).count("synthetic") == 1
 assert request("/llm-providers/catalog", token=token)
 assert request("/dashboard", token=token)["totals"]
 PY
 
-# The old Python dashboard route still exists, but loss of Rust must never
-# silently send that request there. Python-only authentication remains routed.
+# The Python quota endpoint must remain reachable. Migrated requests must fail
+# when Rust is unavailable, even when Python still implements the same URL.
 "${compose[@]}" stop rust-backend
 "${compose[@]}" exec -T backend python - <<'PY'
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 base = "http://frontend:8484/api"
-def get(path):
-    return urlopen(Request(base + path, headers={"Host": "localhost:8484"}), timeout=10)
-
-
-with get("/auth/registration-status") as response:
-    assert response.status == 200
-try:
-    get("/dashboard")
-except HTTPError as exc:
-    assert exc.code in (502, 504), exc.code
-else:
-    raise AssertionError("Dashboard did not fail when Rust was offline")
+headers = {"Host": "localhost:8484"}
+protocols = [
+    f"/{scope}/{path}" for scope in ("profile", "llm")
+    for path in ("openai/chat/completions", "openai/responses", "openai/responses/compact", "anthropic/v1/messages")
+]
+for path in protocols:
+    for header in ("X-Galaris-Run-Context", "X-Galaris-Deep-Context"):
+        try:
+            urlopen(Request(base + path, data=b"{}",
+                            headers={**headers, header: "invalid", "Content-Type": "application/json"}), timeout=10)
+        except HTTPError as exc:
+            assert exc.code in (401, 403), (path, header, exc.code)
+        else:
+            raise AssertionError("Python accepted an unauthenticated managed request")
+for method, path in (
+    *(("POST", path) for path in protocols),
+    ("POST", "/profile/decisions"),
+    ("GET", "/dashboard"),
+    ("POST", "/auth/login"),
+    ("POST", "/auth/login-json"),
+    ("GET", "/auth/mfa/status"),
+    ("POST", "/auth/mfa/setup"),
+    ("POST", "/auth/mfa/confirm"),
+    ("POST", "/auth/mfa/disable"),
+    ("POST", "/auth/mfa/recovery-codes"),
+    ("GET", "/auth/registration-status"),
+    ("GET", "/auth/users?limit=500"),
+    ("GET", "/auth/users/1"),
+    ("POST", "/auth/register"),
+    ("POST", "/auth/users"),
+    ("POST", "/auth/users/1/invitation"),
+    ("POST", "/auth/invitations/accept"),
+    ("POST", "/auth/platform-smtp/test"),
+    ("PUT", "/auth/users/1"),
+    ("DELETE", "/auth/users/1"),
+    ("PUT", "/auth/me"),
+    ("DELETE", "/auth/me"),
+    ("GET", "/auth/me?fresh=1"),
+    ("GET", "/auth/me/tokens"),
+    ("POST", "/auth/me/tokens"),
+    ("PUT", "/auth/me/tokens/1"),
+    ("DELETE", "/auth/me/tokens/1"),
+    ("GET", "/authorize/my-privileges"),
+    ("GET", "/authorize/privileges"),
+    ("GET", "/authorize/privilege-lists"),
+    ("GET", "/authorize/roles"),
+    ("GET", "/authorize/roles/1"),
+    ("GET", "/authorize/role-options"),
+    ("GET", "/authorize/users/1/assignments"),
+    ("GET", "/authorize/assignments"),
+    ("POST", "/authorize/assignments"),
+    ("PUT", "/authorize/assignments/1/default"),
+    ("DELETE", "/authorize/assignments/1"),
+    ("POST", "/authorize/privileges"),
+    ("DELETE", "/authorize/privileges/1"),
+    ("POST", "/authorize/roles"),
+    ("PUT", "/authorize/roles/1"),
+    ("DELETE", "/authorize/roles/1"),
+    ("POST", "/authorize/roles/1/privileges"),
+    ("DELETE", "/authorize/roles/1/privileges"),
+    ("POST", "/authorize/privilege-lists"),
+    ("PUT", "/authorize/privilege-lists/1"),
+    ("DELETE", "/authorize/privilege-lists/1"),
+    ("POST", "/authorize/privilege-lists/1/privileges"),
+    ("DELETE", "/authorize/privilege-lists/1/privileges"),
+    ("GET", "/authorize/assignment-user-options?q=a"),
+    ("GET", "/harnesses/providers"),
+    ("GET", "/harnesses/catalog"),
+    ("POST", "/harnesses/catalog"),
+    ("POST", "/harnesses/catalog/probe"),
+    ("PUT", "/harnesses/catalog/00000000-0000-4000-8000-000000000001"),
+    ("GET", "/harnesses/catalog/00000000-0000-4000-8000-000000000001"),
+    ("GET", "/harnesses/agents/7"),
+    ("PUT", "/harnesses/agents/7"),
+    ("DELETE", "/harnesses/agents/7"),
+    ("DELETE", "/harnesses/catalog/00000000-0000-4000-8000-000000000001"),
+    ("GET", "/harnesses/execution-configurations"),
+    ("PUT", "/harnesses/execution-configurations/internal"),
+    ("GET", "/harnesses/pipeline-options"),
+    ("GET", "/harnesses/agents/7/work-blockers"),
+    ("GET", "/llm-budget/me"),
+    ("GET", "/llm-budget/managed"),
+    ("PUT", "/llm-providers/catalog/openai-codex/concurrency"),
+    ("GET", "/llm-providers?active_only=true"),
+    ("GET", "/llm-providers/catalog"),
+    ("GET", "/profile/models"),
+    ("GET", "/profile/openai/models"),
+    ("GET", "/llm/openai/models"),
+    ("GET", "/llm-providers/1"),
+    ("POST", "/llm-providers"),
+    ("PUT", "/llm-providers/1"),
+    ("DELETE", "/llm-providers/1"),
+    ("PUT", "/llm-providers/catalog/openai-api"),
+    ("GET", "/llm-providers/catalog/byteplus/resources?capability=video_generation"),
+    ("POST", "/llm-providers/fetch-pricing"),
+    ("GET", "/llm/anthropic/v1/models"),
+    ("GET", "/profile/anthropic/v1/models"),
+    ("POST", "/llm/anthropic/v1/messages/count_tokens"),
+    ("POST", "/profile/anthropic/v1/messages/count_tokens"),
+    ("POST", "/llm-providers/test"),
+    ("POST", "/llm-providers/1/models/pull"),
+    ("POST", "/llm-providers/1/models/delete"),
+    ("GET", "/llm-providers/1/models"),
+    ("GET", "/llm-providers/1/resources?capability=chat"),
+    ("GET", "/llm-providers/1/transcription-models"),
+    ("GET", "/llm-providers/1/quota"),
+    ("DELETE", "/llm-providers/1/oauth"),
+    ("POST", "/llm-providers/1/oauth/device"),
+    ("POST", "/llm-providers/1/oauth/device/poll"),
+    ("POST", "/llm-profiles/1/use"),
+    ("DELETE", "/llm-profiles/1"),
+    ("GET", "/llm/openai/inferences/00000000-0000-0000-0000-000000000001"),
+    ("POST", "/llm/openai/inferences?prepared=true"),
+    ("POST", "/llm/openai/inferences/00000000-0000-4000-8000-000000000001/commands"),
+    ("GET", "/llm/openai/inferences/00000000-0000-0000-0000-000000000001/events?after_sequence=1"),
+    ("GET", "/llm-providers/llms?provider_id=1"),
+    ("GET", "/llm-providers/llms/1"),
+    ("POST", "/llm-providers/llms"),
+    ("PUT", "/llm-providers/llms/1"),
+    ("DELETE", "/llm-providers/llms/1"),
+    ("GET", "/llm-profiles"),
+    ("GET", "/llm-profiles/1"),
+    ("POST", "/llm-profiles"),
+    ("PUT", "/llm-profiles/1"),
+    ("PUT", "/llm-profiles/default-fallback"),
+    ("GET", "/llm/me/chatgpt"),
+    ("PUT", "/llm/me/chatgpt"),
+    ("GET", "/llm/me/preferences"),
+    ("PUT", "/llm/me/preferences"),
+    ("GET", "/llm/users/1/preferences"),
+    ("PUT", "/llm/users/1/preferences"),
+    ("GET", "/llm/me/options"),
+    ("POST", "/llm/me/transcription"),
+    ("POST", "/llm/me/speech"),
+    ("POST", "/profile/openai/embeddings"),
+    ("GET", "/llm/me/native-voices"),
+    ("GET", "/llm-calls"),
+    ("GET", "/llm-calls/running"),
+    ("GET", "/llm/openai/runs/00000000-0000-4000-8000-000000000001/usage"),
+    ("GET", "/agents"),
+    ("POST", "/agents"),
+    ("PUT", "/agents/1"),
+    ("DELETE", "/agents/1"),
+    ("GET", "/agents/selection"),
+    ("GET", "/agents/drivers"),
+    ("GET", "/agent/openai/models"),
+    ("GET", "/janus/openai/models"),
+    ("GET", "/agents/teams/agents"),
+    ("PUT", "/agents/teams/1/members/1"),
+    ("GET", "/agents/avatar-generation"),
+    ("GET", "/agents/1"),
+    ("GET", "/agents/1/avatar"),
+    ("POST", "/agents/1/avatar"),
+    ("POST", "/agents/1/avatar/generate"),
+    ("DELETE", "/agents/1/avatar"),
+    ("GET", "/agents/managers"),
+    ("GET", "/agents/titles"),
+    ("POST", "/agents/titles"),
+    ("GET", "/agents/titles/1"),
+    ("PUT", "/agents/titles/1"),
+    ("DELETE", "/agents/titles/1"),
+    ("GET", "/agents/groups"),
+    ("POST", "/agents/groups"),
+    ("GET", "/agents/groups/1"),
+    ("PUT", "/agents/groups/1"),
+    ("DELETE", "/agents/groups/1"),
+    ("GET", "/agents/1/mcp-tokens"),
+    ("POST", "/agents/1/mcp-tokens"),
+    ("PUT", "/agents/1/mcp-tokens/1"),
+    ("DELETE", "/agents/1/mcp-tokens/1"),
+    ("GET", "/evaluation/config"),
+    ("GET", "/evaluation/dispatcher/runs/compare"),
+    ("POST", "/evaluation/process-campaigns/00000000-0000-4000-8000-000000000001/cancel"),
+    ("GET", "/processes/catalogue"),
+    ("POST", "/processes/definitions/sync"),
+    ("GET", "/processes/internal/runs/00000000-0000-4000-8000-000000000001/metrics"),
+    ("PUT", "/processes/internal/definitions/example/sharing"),
+    ("GET", "/datasets"),
+    ("PUT", "/datasets/00000000-0000-4000-8000-000000000001/sharing-level"),
+    ("PATCH", "/documents/00000000-0000-4000-8000-000000000001/owner"),
+    ("GET", "/memory/agenda"),
+    ("POST", "/memory/graph/state"),
+    ("GET", "/chat/inbox"),
+    ("PUT", "/chat/rooms/00000000-0000-4000-8000-000000000001/draft"),
+    ("GET", "/chat/rooms?include_external=true&page_size=500"),
+    ("POST", "/chat/rooms"),
+    ("PATCH", "/chat/rooms/00000000-0000-4000-8000-000000000001/archive"),
+    ("POST", "/memory/link-reconciliation"),
+    ("DELETE", "/chat/push/subscriptions"),
+    ("GET", "/params"),
+    ("GET", "/evaluation/mechanisms"),
+    ("GET", "/evaluation/planner/runs/00000000-0000-4000-8000-000000000001/judge-repeatability"),
+    ("GET", "/evaluation/planner/runs/00000000-0000-4000-8000-000000000001/human-review"),
+    ("POST", "/evaluation/planner/runs/00000000-0000-4000-8000-000000000001/human-review"),
+    ("POST", "/evaluation/planner/runs/00000000-0000-4000-8000-000000000001/cancel"),
+    ("POST", "/evaluation/dispatcher/runs/00000000-0000-4000-8000-000000000001/cancel"),
+    ("GET", "/evaluation/executor-prompts/defaults"),
+    ("POST", "/evaluation/planner/datasets"),
+    ("PATCH", "/evaluation/planner/datasets/00000000-0000-4000-8000-000000000001"),
+    ("GET", "/evaluation/planner/datasets/00000000-0000-4000-8000-000000000001/cases"),
+    ("POST", "/evaluation/planner/datasets/00000000-0000-4000-8000-000000000001/cases"),
+    ("DELETE", "/evaluation/planner/cases/00000000-0000-4000-8000-000000000001"),
+    ("POST", "/evaluation/planner/cases/00000000-0000-4000-8000-000000000001/duplicate"),
+    ("GET", "/evaluation/planner/datasets/00000000-0000-4000-8000-000000000001/runs"),
+    ("POST", "/evaluation/planner/datasets/00000000-0000-4000-8000-000000000001/runs"),
+    ("POST", "/evaluation/planner/datasets/00000000-0000-4000-8000-000000000001/preview"),
+    ("POST", "/evaluation/planner/runs/00000000-0000-4000-8000-000000000001/rejudge"),
+    ("POST", "/evaluation/planner/runs/00000000-0000-4000-8000-000000000001/resume"),
+    ("GET", "/evaluation/planner/runs/00000000-0000-4000-8000-000000000001"),
+    ("DELETE", "/evaluation/planner/runs/00000000-0000-4000-8000-000000000001"),
+    ("POST", "/evaluation/dispatcher/datasets"),
+    ("PATCH", "/evaluation/dispatcher/datasets/00000000-0000-4000-8000-000000000001"),
+    ("GET", "/evaluation/dispatcher/datasets/00000000-0000-4000-8000-000000000001/cases"),
+    ("POST", "/evaluation/dispatcher/datasets/00000000-0000-4000-8000-000000000001/cases"),
+    ("DELETE", "/evaluation/dispatcher/cases/00000000-0000-4000-8000-000000000001"),
+    ("POST", "/evaluation/dispatcher/cases/00000000-0000-4000-8000-000000000001/duplicate"),
+    ("GET", "/evaluation/dispatcher/datasets/00000000-0000-4000-8000-000000000001/runs"),
+    ("GET", "/evaluation/dispatcher/runs/00000000-0000-4000-8000-000000000001"),
+    ("DELETE", "/evaluation/dispatcher/runs/00000000-0000-4000-8000-000000000001"),
+    ("PATCH", "/evaluation/topic-classification/datasets/00000000-0000-4000-8000-000000000001/configuration"),
+    ("PATCH", "/evaluation/planner/datasets/00000000-0000-4000-8000-000000000001/configuration"),
+    ("PATCH", "/evaluation/memory_extraction/datasets/00000000-0000-4000-8000-000000000001/configuration"),
+    ("GET", "/chat/emojis/frequent"),
+    ("GET", "/chat/rooms/00000000-0000-4000-8000-000000000001/calls/status"),
+    ("POST", "/chat/emojis/usage"),
+    ("GET", "/chat/identities"),
+    ("GET", "/chat/viewer-agents"),
+    ("GET", "/chat/agents/7/avatar"),
+    ("GET", "/chat/agents/7/profile"),
+    ("GET", "/evaluation/planner/prompt-default"),
+    ("GET", "/evaluation/memory_extraction/prompt-default"),
+    ("GET", "/evaluation/dispatcher/datasets"),
+    ("GET", "/evaluation/topic_classification/datasets"),
+    ("DELETE", "/evaluation/dispatcher/datasets/00000000-0000-4000-8000-000000000001"),
+    ("DELETE", "/evaluation/planner/datasets/00000000-0000-4000-8000-000000000001"),
+    ("GET", "/evaluation/candidates"),
+    ("GET", "/evaluation/work"),
+    ("POST", "/evaluation/work"),
+    ("DELETE", "/evaluation/work/00000000-0000-4000-8000-000000000001"),
+    ("GET", "/evaluation/work/00000000-0000-4000-8000-000000000001/diagnoses"),
+    ("GET", "/llm-calls/history"),
+    ("GET", "/llm-calls/retention/preview"),
+    ("GET", "/llm-calls/00000000-0000-4000-8000-000000000001"),
+    ("DELETE", "/llm-calls/00000000-0000-4000-8000-000000000001"),
+    ("DELETE", "/llm-calls/cleanup"),
+    ("POST", "/llm-calls/00000000-0000-4000-8000-000000000001/stop"),
+    ("PUT", "/llm-budget/policies/1"),
+    ("POST", "/llm-budget/requests"),
+    ("POST", "/llm-budget/grants/1"),
+    ("POST", "/llm-budget/requests/00000000-0000-4000-8000-000000000001/review"),
+    ("GET", "/teams"),
+    ("POST", "/teams"),
+    ("GET", "/teams/humans"),
+    ("GET", "/teams/human-selection"),
+    ("PUT", "/teams/1"),
+    ("DELETE", "/teams/1"),
+    ("PUT", "/teams/1/manager"),
+    ("PUT", "/teams/1/position"),
+    ("GET", "/teams/1/humans"),
+    ("PUT", "/teams/1/humans/1"),
+    ("GET", "/documents/folder-collections"),
+    ("GET", "/documents/folder-collections/00000000-0000-4000-8000-000000000001"),
+    ("GET", "/documents/00000000-0000-4000-8000-000000000001/dataset-attachments"),
+    ("PUT", "/documents/00000000-0000-4000-8000-000000000001/dataset-attachments"),
+    ("DELETE", "/documents/00000000-0000-4000-8000-000000000001/dataset-attachments/00000000-0000-4000-8000-000000000002"),
+    ("GET", "/documents/00000000-0000-4000-8000-000000000001/process-attachments"),
+    ("PUT", "/documents/00000000-0000-4000-8000-000000000001/process-attachments"),
+    ("GET", "/documents/00000000-0000-4000-8000-000000000001/content-revisions/1/diff"),
+    ("PUT", "/documents/00000000-0000-4000-8000-000000000001/grants/1"),
+    ("DELETE", "/documents/00000000-0000-4000-8000-000000000001/grants/1"),
+    ("PATCH", "/documents/00000000-0000-4000-8000-000000000001/attachments/00000000-0000-4000-8000-000000000002"),
+    ("GET", "/documents/keywords"),
+    ("GET", "/documents/folders"),
+    ("GET", "/documents/owner-options"),
+    ("GET", "/documents/tags"),
+    ("GET", "/documents/tag-icons"),
+    ("GET", "/documents/library/agents"),
+    ("GET", "/documents/tags/00000000-0000-4000-8000-000000000001/sharing"),
+    ("GET", "/documents/00000000-0000-4000-8000-000000000001"),
+    ("GET", "/documents/00000000-0000-4000-8000-000000000001/sharing"),
+    ("GET", "/documents/00000000-0000-4000-8000-000000000001/source"),
+    ("GET", "/documents/00000000-0000-4000-8000-000000000001/attachments"),
+    ("GET", "/documents/00000000-0000-4000-8000-000000000001/summary"),
+    ("GET", "/documents/00000000-0000-4000-8000-000000000001/content-revisions"),
+    ("GET", "/documents/00000000-0000-4000-8000-000000000001/content-revisions/1"),
+    ("GET", "/documents/00000000-0000-4000-8000-000000000001/attachments/00000000-0000-4000-8000-000000000001/info"),
+    ("POST", "/documents/00000000-0000-4000-8000-000000000001/export-bundle"),
+    ("POST", "/documents/library"),
+    ("POST", "/documents/tags"),
+    ("PUT", "/documents/tags/00000000-0000-4000-8000-000000000001"),
+    ("DELETE", "/documents/tags/00000000-0000-4000-8000-000000000001"),
+    ("PUT", "/documents/00000000-0000-4000-8000-000000000001/tags/00000000-0000-4000-8000-000000000001"),
+    ("DELETE", "/documents/00000000-0000-4000-8000-000000000001/tags/00000000-0000-4000-8000-000000000001"),
+    ("PUT", "/documents/00000000-0000-4000-8000-000000000001/tags"),
+    ("PUT", "/documents/00000000-0000-4000-8000-000000000001/parent"),
+    ("PUT", "/documents/order"),
+    ("PUT", "/documents/order/sort"),
+    ("POST", "/documents/order/batch"),
+    ("POST", "/documents/library/keywords"),
+    ("POST", "/documents/icons/resolve"),
+    ("POST", "/documents/tag-icons"),
+    ("PUT", "/documents/00000000-0000-4000-8000-000000000001/icon"),
+    ("GET", "/documents/00000000-0000-4000-8000-000000000001/app-permissions"),
+    ("PUT", "/documents/00000000-0000-4000-8000-000000000001/app-permissions/document-html/entries"),
+    ("POST", "/documents/00000000-0000-4000-8000-000000000001/apps/document-html/datasets/entries"),
+    ("GET", "/topics"),
+    ("POST", "/topics"),
+    ("POST", "/topics/00000000-0000-4000-8000-000000000001/split"),
+    ("POST", "/topics/00000000-0000-4000-8000-000000000001/merge"),
+    ("DELETE", "/topics/00000000-0000-4000-8000-000000000001"),
+    ("PUT", "/topics/00000000-0000-4000-8000-000000000001"),
+    ("GET", "/topics/keywords"),
+    ("GET", "/topics/refs"),
+    ("GET", "/topics/conversation"),
+    ("GET", "/topics/document-library"),
+    ("GET", "/topics/00000000-0000-4000-8000-000000000001"),
+    ("GET", "/topics/00000000-0000-4000-8000-000000000001/content"),
+    ("GET", "/topics/00000000-0000-4000-8000-000000000001/memories"),
+    ("PUT", "/topics/resources/document/00000000-0000-4000-8000-000000000001"),
+    ("PUT", "/topics/resources/dataset/00000000-0000-4000-8000-000000000001"),
+    ("PUT", "/topics/documents/00000000-0000-4000-8000-000000000001/classification"),
+    ("POST", "/topics/documents/classification-batch"),
+    ("POST", "/auth/refresh"),
+    ("POST", "/auth/logout"),
+    ("POST", "/auth/keep-alive"),
+    ("POST", "/authorize/switch-role"),
+    ("GET", "/auth/avatars/00000000-0000-4000-8000-000000000001"),
+    ("POST", "/auth/me/avatar"),
+    ("DELETE", "/auth/me/avatar"),
+    ("GET", "/auth/me/help-dismissals"),
+    ("PUT", "/auth/me/help-dismissals/synthetic"),
+    ("GET", "/contacts"),
+    ("POST", "/contacts"),
+    ("PATCH", "/contacts/00000000-0000-4000-8000-000000000001"),
+    ("DELETE", "/contacts/00000000-0000-4000-8000-000000000001"),
+    ("POST", "/contacts/00000000-0000-4000-8000-000000000001/merge"),
+):
+    try:
+        urlopen(Request(base + path, headers=headers, method=method), timeout=10)
+    except HTTPError as exc:
+        assert exc.code in (502, 504), (path, exc.code)
+    else:
+        raise AssertionError(f"{path} did not fail when Rust was offline")
 PY
 
 reference_state() {

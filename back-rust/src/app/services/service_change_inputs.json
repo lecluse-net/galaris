@@ -1,0 +1,378 @@
+{
+  "service_connection_create": {
+    "additionalProperties": false,
+    "properties": {
+      "service_code": {
+        "type": "string"
+      },
+      "agent_id": {
+        "type": "integer"
+      },
+      "expected_version": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "service_code",
+      "agent_id",
+      "expected_version"
+    ],
+    "type": "object"
+  },
+  "service_connection_delete": {
+    "additionalProperties": false,
+    "properties": {
+      "service_code": {
+        "type": "string"
+      },
+      "agent_id": {
+        "type": "integer"
+      },
+      "expected_version": {
+        "type": "string"
+      },
+      "account_email": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "service_code",
+      "agent_id",
+      "expected_version"
+    ],
+    "type": "object"
+  },
+  "service_connection_function_set": {
+    "additionalProperties": false,
+    "properties": {
+      "service_code": {
+        "type": "string"
+      },
+      "agent_id": {
+        "type": "integer"
+      },
+      "function_name": {
+        "type": "string"
+      },
+      "state": {
+        "type": "string"
+      },
+      "expected_version": {
+        "type": "string"
+      },
+      "account_email": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "service_code",
+      "agent_id",
+      "function_name",
+      "state",
+      "expected_version"
+    ],
+    "type": "object"
+  },
+  "service_connection_param_delete": {
+    "additionalProperties": false,
+    "properties": {
+      "service_code": {
+        "type": "string"
+      },
+      "agent_id": {
+        "type": "integer"
+      },
+      "param_name": {
+        "type": "string"
+      },
+      "expected_version": {
+        "type": "string"
+      },
+      "account_email": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "service_code",
+      "agent_id",
+      "param_name",
+      "expected_version"
+    ],
+    "type": "object"
+  },
+  "service_connection_params_set": {
+    "additionalProperties": false,
+    "properties": {
+      "service_code": {
+        "type": "string"
+      },
+      "agent_id": {
+        "type": "integer"
+      },
+      "params": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "expected_version": {
+        "type": "string"
+      },
+      "account_email": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "service_code",
+      "agent_id",
+      "params",
+      "expected_version"
+    ],
+    "type": "object"
+  },
+  "service_connection_test": {
+    "additionalProperties": false,
+    "properties": {
+      "service_code": {
+        "type": "string"
+      },
+      "agent_id": {
+        "type": "integer"
+      },
+      "offset": {
+        "default": 0,
+        "type": "integer"
+      },
+      "limit": {
+        "default": 50,
+        "type": "integer"
+      },
+      "account_email": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "service_code",
+      "agent_id"
+    ],
+    "type": "object"
+  },
+  "service_connection_update": {
+    "additionalProperties": false,
+    "properties": {
+      "service_code": {
+        "type": "string"
+      },
+      "agent_id": {
+        "type": "integer"
+      },
+      "active": {
+        "type": "boolean"
+      },
+      "expected_version": {
+        "type": "string"
+      },
+      "account_email": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "service_code",
+      "agent_id",
+      "active",
+      "expected_version"
+    ],
+    "type": "object"
+  },
+  "service_create": {
+    "additionalProperties": false,
+    "properties": {
+      "definition": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "candidate_reference": {
+        "default": "",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
+  "service_delete": {
+    "additionalProperties": false,
+    "properties": {
+      "service_code": {
+        "type": "string"
+      },
+      "expected_version": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "service_code",
+      "expected_version"
+    ],
+    "type": "object"
+  },
+  "service_function_set": {
+    "additionalProperties": false,
+    "properties": {
+      "service_code": {
+        "type": "string"
+      },
+      "function_name": {
+        "type": "string"
+      },
+      "state": {
+        "type": "string"
+      },
+      "expected_version": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "service_code",
+      "function_name",
+      "state",
+      "expected_version"
+    ],
+    "type": "object"
+  },
+  "service_global_params_set": {
+    "additionalProperties": false,
+    "properties": {
+      "service_code": {
+        "type": "string"
+      },
+      "params": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "expected_version": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "service_code",
+      "params",
+      "expected_version"
+    ],
+    "type": "object"
+  },
+  "service_mcp_test": {
+    "additionalProperties": false,
+    "properties": {
+      "service_code": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "candidate": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "candidate_reference": {
+        "default": "",
+        "type": "string"
+      },
+      "offset": {
+        "default": 0,
+        "type": "integer"
+      },
+      "limit": {
+        "default": 50,
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "service_update": {
+    "additionalProperties": false,
+    "properties": {
+      "service_code": {
+        "type": "string"
+      },
+      "changes": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "expected_version": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "service_code",
+      "changes",
+      "expected_version"
+    ],
+    "type": "object"
+  }
+}

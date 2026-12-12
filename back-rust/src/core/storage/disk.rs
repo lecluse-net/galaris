@@ -12,6 +12,10 @@ use std::{
 
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
+mod memory;
+pub(crate) use memory::read_memory_resource;
+mod staging;
+pub(crate) use staging::StagedFile;
 use uuid::Uuid;
 
 const BENEATH: u64 = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_XDEV;
@@ -42,11 +46,37 @@ pub(crate) fn file_key(id: Uuid) -> String {
     format!("{}/{}/{id}", &simple[..2], &simple[2..4])
 }
 
+const DEFAULT_RESOURCE_LIMIT: i64 = 100_000_000;
+
+async fn resource_limit(db: &mut PgConnection) -> Result<i64, DiskError> {
+    let limit: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT value FROM public.params WHERE name = 'MEMORY_RESOURCE_MAX_BYTES'",
+    )
+    .fetch_optional(db)
+    .await?;
+    Ok(limit
+        .flatten()
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .filter(|value| *value >= 1024)
+        .unwrap_or(DEFAULT_RESOURCE_LIMIT))
+}
+
 /// Read a live file whose exact identity the owning domain has already authorized.
 pub(crate) async fn read_immutable_file(
     db: &mut PgConnection,
     path: &Path,
     id: Uuid,
+) -> Result<Vec<u8>, DiskError> {
+    let limit = resource_limit(db).await?;
+    read_managed(db, path, id, limit, None).await
+}
+
+async fn read_managed(
+    db: &mut PgConnection,
+    path: &Path,
+    id: Uuid,
+    limit: i64,
+    expected_hash: Option<&str>,
 ) -> Result<Vec<u8>, DiskError> {
     let (store_id, stored_key, size, hash): (Uuid, String, i64, String) = sqlx::query_as(
         "SELECT s.id, f.storage_key, f.size_bytes, f.sha256 FROM public.files f
@@ -57,18 +87,8 @@ pub(crate) async fn read_immutable_file(
     .fetch_optional(&mut *db)
     .await?
     .ok_or(DiskError::Unavailable)?;
-    let limit: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT value FROM public.params WHERE name = 'MEMORY_RESOURCE_MAX_BYTES'",
-    )
-    .fetch_optional(db)
-    .await?;
-    let limit = limit
-        .flatten()
-        .and_then(|value| value.trim().parse::<i64>().ok())
-        .filter(|value| *value >= 1024)
-        .unwrap_or(100_000_000);
     let key = file_key(id);
-    if stored_key != key || size < 0 || size > limit {
+    if stored_key != key || size < 0 || size > limit || expected_hash.is_some_and(|h| h != hash) {
         return Err(DiskError::Mismatch);
     }
     let path = path.to_path_buf();
@@ -77,15 +97,19 @@ pub(crate) async fn read_immutable_file(
         if file.metadata()?.len() != size as u64 {
             return Err(DiskError::Mismatch);
         }
-        let mut bytes = Vec::new();
-        file.take(size as u64 + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 != size as u64 || hex::encode(Sha256::digest(&bytes)) != hash {
-            return Err(DiskError::Mismatch);
-        }
-        Ok(bytes)
+        read_verified(file, size as u64, &hash)
     })
     .await
     .map_err(|_| DiskError::Unavailable)?
+}
+
+fn read_verified(file: File, size: u64, hash: &str) -> Result<Vec<u8>, DiskError> {
+    let mut bytes = Vec::new();
+    file.take(size + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != size || hex::encode(Sha256::digest(&bytes)) != hash {
+        return Err(DiskError::Mismatch);
+    }
+    Ok(bytes)
 }
 
 pub(crate) struct DiskIdentity {
@@ -521,4 +545,52 @@ fn unlink_same_entry(
     }
     shard.sync_all()?;
     Ok(true)
+}
+
+/// Remove only generated derivatives for one opaque resource URI. A deployed
+/// cache may still contain entries predating the sharded layout.
+pub(crate) fn remove_thumbnail(root: &Path, uri: &str) -> Result<(), DiskError> {
+    fn remove(dir: &File, name: String) -> Result<(), DiskError> {
+        match open_file(dir, name.as_bytes()) {
+            Ok(file) => unlink_same_entry(dir, &name, &file.metadata()?).map(|_| ()),
+            Err(DiskError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+    let key = hex::encode(Sha256::digest(uri));
+    let dir = open_root(root)?;
+    let relative = format!("{}/{}", &key[..2], &key[2..4]);
+    match open_path(dir.as_raw_fd(), relative.as_bytes(), libc::O_RDONLY | libc::O_DIRECTORY, BENEATH, 0) {
+        Ok(shard) => {
+            remove(&shard, format!("{key}.webp"))?;
+            remove(&shard, format!("{key}.json"))?;
+        }
+        Err(DiskError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    remove(&dir, format!("{key}.png"))?;
+    remove(&dir, format!("{key}.json"))
+}
+
+#[test]
+fn remove_thumbnail_is_confined_to_one_resource_and_skips_missing_derivatives() {
+    use std::{fs, os::unix::fs::symlink};
+    let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let uri = "document://synthetic/attachments/item";
+    let key = hex::encode(Sha256::digest(uri));
+    let shard = root.join(&key[..2]).join(&key[2..4]);
+    fs::create_dir_all(&shard).unwrap();
+    let preview = shard.join(format!("{key}.webp"));
+    let legacy = root.join(format!("{key}.json"));
+    let unrelated = root.join("unrelated");
+    fs::write(&preview, "derived").unwrap();
+    fs::write(&legacy, "legacy").unwrap();
+    fs::write(&unrelated, "keep").unwrap();
+    remove_thumbnail(&root, uri).unwrap();
+    remove_thumbnail(&root, uri).unwrap();
+    assert!(!preview.exists() && !legacy.exists());
+    symlink(&unrelated, &preview).unwrap();
+    assert!(remove_thumbnail(&root, uri).is_err());
+    assert_eq!(fs::read_to_string(unrelated).unwrap(), "keep");
+    fs::remove_dir_all(root).unwrap();
 }

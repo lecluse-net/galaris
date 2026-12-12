@@ -403,7 +403,7 @@ Les callbacks acceptent uniquement `running`, `waiting`, `success`, `error` et
 Pour une erreur, fournir `error: {"code": "conversion_failed", "message": "..."}`.
 Conserver le même `event_id` pour la redelivery du même événement : l'unicité est par run.
 Les UUID et références de job ne remplacent pas le token.
-L'ancien préfixe `/api/processus` est un alias déprécié.
+Les moteurs doivent utiliser les URL de callback sous `/api/processes/`.
 
 Une annulation d'un job encore non soumis peut être locale. Sinon, le moteur reçoit la
 demande ; une acceptation HTTP d'arrêt n'est pas une preuve d'arrêt physique.

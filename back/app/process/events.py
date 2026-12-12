@@ -15,6 +15,8 @@ from .models import ProcessRun
 
 async def _authorize(user: UserModel, action: str, data: Mapping[str, Any]) -> bool:
     scope = await management_scope_for(user, get_db())
+    if action == "delete" and await get_db().get(ProcessRun, UUID(str(data["id"]))) is not None:
+        return False
     if action != "delete":
         run = await get_db().get(ProcessRun, UUID(str(data["id"])))
         if run is not None and run.engine_code == "galaris":

@@ -126,3 +126,33 @@ pub(super) async fn list(
         page_size,
     }))
 }
+
+/// Only an unresolved evaluation error is closed by the human decision.
+/// A running Work continues and its eventual outcome still owns its cycle.
+pub(super) async fn stop_failed_judgement(
+    db: &mut PgConnection,
+    goal: Uuid,
+) -> Result<(), sqlx::Error> {
+    let closed: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        "UPDATE public.goal_cycles SET status='DECIDED',verdict='STOP',
+            reason='The Goal was stopped manually after an evaluation error.',
+            judge_finished_at=statement_timestamp(),lease_token=NULL,lease_owner=NULL,
+            lease_expires_at=NULL,updated_at=statement_timestamp()
+         WHERE id=(SELECT id FROM public.goal_cycles WHERE goal_id=$1 ORDER BY sequence DESC LIMIT 1)
+           AND status='ERROR' AND verdict IS NULL RETURNING id,work_id",
+    ).bind(goal).fetch_optional(&mut *db).await?;
+    if let Some((cycle, work)) = closed {
+        enqueue_children(db, goal, cycle).await?;
+        if let Some(work) = work
+            && let Some(revision) = sqlx::query_scalar::<_, i32>(
+                "SELECT revision FROM public.work WHERE id=$1 FOR NO KEY UPDATE",
+            )
+            .bind(work)
+            .fetch_optional(&mut *db)
+            .await?
+        {
+            crate::app::work::release_goal_judgement_for_terminal_work(db, work, revision).await?;
+        }
+    }
+    Ok(())
+}

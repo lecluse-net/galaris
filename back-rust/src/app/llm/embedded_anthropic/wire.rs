@@ -4,12 +4,12 @@ use rig_core::http_client::framing::{SseEvent, SseFramer};
 use serde_json::{Map, Value, json};
 
 use crate::app::{
-    agent::contracts::{
-        AIMessage, AIResult, InferenceError, InferenceRequest, MessageType, ModelParameters,
-        Output, StreamMode, UsageQuality,
-    },
     harness::claude::{
         ToolExchange, ToolHistoryEntry, tool_history_commitment, tool_history_commitment_for,
+    },
+    harness::contracts::{
+        AIMessage, AIResult, InferenceError, InferenceRequest, MessageType, ModelParameters,
+        Output, StreamMode, UsageQuality,
     },
     services::team_directory::{DirectoryRead, DirectoryReads, TEAM_NOT_FOUND_MESSAGE},
 };
@@ -33,7 +33,8 @@ pub(super) enum Tools {
         required: DirectoryReads,
     },
     Proposal,
-    MembersProposal {
+    ScopedProposal {
+        read: DirectoryRead,
         advertised: DirectoryReads,
     },
 }
@@ -43,7 +44,8 @@ pub(super) enum DirectoryAccess {
     None,
     Read(DirectoryReads),
     Propose,
-    ProposeMembers(DirectoryReads),
+    ResumeAgents([u8; 32]),
+    ProposeScoped(DirectoryRead, DirectoryReads),
     Resume([u8; 32]),
     ResumeMembers([u8; 32]),
 }
@@ -141,8 +143,8 @@ fn bound_body(
 
     let tools = tool_policy(&mut body, directory)?;
     if !count_only
-        && (tools == Tools::Proposal
-            || matches!(tools, Tools::MembersProposal { advertised } if advertised != DirectoryReads::NONE))
+        && (matches!(tools, Tools::Proposal)
+            || matches!(tools, Tools::ScopedProposal { advertised, .. } if advertised != DirectoryReads::NONE))
     {
         body.insert(
             "tool_choice".into(),
@@ -222,6 +224,9 @@ fn tool_policy(
         DirectoryAccess::Resume(commitment) => {
             return resume_history(body, commitment, DirectoryRead::List);
         }
+        DirectoryAccess::ResumeAgents(commitment) => {
+            return resume_history(body, commitment, DirectoryRead::Agents);
+        }
         DirectoryAccess::ResumeMembers(commitment) => {
             return resume_history(body, commitment, DirectoryRead::Members);
         }
@@ -229,7 +234,7 @@ fn tool_policy(
     }
     let denied = InferenceError::InvalidRequest("This Claude gateway rejected an unadmitted tool.");
     let allowed = match directory {
-        DirectoryAccess::Read(reads) | DirectoryAccess::ProposeMembers(reads) => reads,
+        DirectoryAccess::Read(reads) | DirectoryAccess::ProposeScoped(_, reads) => reads,
         DirectoryAccess::Propose => DirectoryReads::LIST,
         _ => DirectoryReads::NONE,
     };
@@ -295,7 +300,7 @@ fn tool_policy(
             match block["type"].as_str() {
                 Some("tool_use")
                     if (matches!(directory, DirectoryAccess::Read(_))
-                        || matches!(directory, DirectoryAccess::ProposeMembers(_))
+                        || matches!(directory, DirectoryAccess::ProposeScoped(..))
                             && block["name"] == DirectoryRead::List.wire_name())
                         && assistant
                         && is_local_directory_call(block) =>
@@ -317,7 +322,7 @@ fn tool_policy(
                 Some("tool_result")
                     if matches!(
                         directory,
-                        DirectoryAccess::Read(_) | DirectoryAccess::ProposeMembers(_)
+                        DirectoryAccess::Read(_) | DirectoryAccess::ProposeScoped(..)
                     ) && user
                         && (block["content"].is_string()
                             || block["content"].as_array().is_some_and(|content| {
@@ -330,9 +335,7 @@ fn tool_policy(
                     let read = previous_calls.remove(id).ok_or(denied)?;
                     if read == DirectoryRead::Members {
                         normalize_member_result(block)?;
-                    } else if read == DirectoryRead::Agents
-                        || matches!(directory, DirectoryAccess::ProposeMembers(_))
-                    {
+                    } else {
                         retain_first_result_text(block);
                     }
                 }
@@ -354,8 +357,8 @@ fn tool_policy(
     }
     Ok(match directory {
         DirectoryAccess::Propose if advertised != DirectoryReads::NONE => Tools::Proposal,
-        DirectoryAccess::ProposeMembers(_) if required != DirectoryReads::NONE => {
-            Tools::MembersProposal { advertised }
+        DirectoryAccess::ProposeScoped(read, _) if required != DirectoryReads::NONE => {
+            Tools::ScopedProposal { advertised, read }
         }
         DirectoryAccess::Propose if required != DirectoryReads::NONE => {
             return Err(denied);
@@ -497,7 +500,7 @@ fn resume_history(
 
     let mut history = Vec::new();
     let mut open = None;
-    let mut members_seen = false;
+    let mut non_list_seen = false;
     let messages = body
         .get_mut("messages")
         .and_then(Value::as_array_mut)
@@ -518,8 +521,8 @@ fn resume_history(
                         .and_then(DirectoryRead::from_wire_name)
                         .ok_or(denied)?;
                     if open.is_some()
-                        || members_seen
-                        || (read == DirectoryRead::Members && resolved != read)
+                        || non_list_seen
+                        || (read != DirectoryRead::List && resolved != read)
                         || !read.valid_arguments(&block["input"])
                         || block.as_object().is_none_or(|fields| {
                             fields.keys().any(|key| {
@@ -541,7 +544,7 @@ fn resume_history(
                     let id = tool_id(&block["id"]).ok_or(denied)?;
                     let args = block["input"].as_object().ok_or(denied)?;
                     open = Some((id.to_owned(), args.clone(), read));
-                    members_seen = read == DirectoryRead::Members;
+                    non_list_seen = read != DirectoryRead::List;
                 }
                 Some("tool_result") if user => {
                     let (id, arguments, read) = open.take().ok_or(denied)?;
@@ -561,7 +564,7 @@ fn resume_history(
                     {
                         return Err(denied);
                     }
-                    if resolved == DirectoryRead::Members && read == DirectoryRead::List {
+                    if resolved != DirectoryRead::List && read == DirectoryRead::List {
                         if let Some(parts) = block["content"].as_array()
                             && !parts
                                 .iter()
@@ -611,11 +614,11 @@ fn resume_history(
     let commitment = match resolved {
         DirectoryRead::List => tool_history_commitment(&history)?,
         DirectoryRead::Members => tool_history_commitment_for(&history, resolved)?,
-        DirectoryRead::Agents => return Err(InferenceError::Forbidden),
+        DirectoryRead::Agents => tool_history_commitment_for(&history, resolved)?,
     };
     if open.is_some()
         || history.is_empty()
-        || members_seen != (resolved == DirectoryRead::Members)
+        || non_list_seen != (resolved != DirectoryRead::List)
         || commitment != expected
     {
         return Err(denied);
@@ -836,7 +839,7 @@ impl Receipt {
                             Tools::Proposal => {
                                 read == DirectoryRead::List && self.tool_ids.is_empty()
                             }
-                            Tools::MembersProposal { advertised } => {
+                            Tools::ScopedProposal { advertised, .. } => {
                                 advertised.contains(read) && self.tool_ids.is_empty()
                             }
                             _ => false,

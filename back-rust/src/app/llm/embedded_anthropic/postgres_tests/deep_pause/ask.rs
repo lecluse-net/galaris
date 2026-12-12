@@ -17,10 +17,10 @@ use uuid::Uuid;
 use super::{EmbeddedOrigin, Fixture, WIRE_MODEL, assert_denied};
 use crate::{
     app::{
-        agent::contracts::{
+        conversation::approval_wait::holds_request,
+        harness::contracts::{
             InferenceDriver, InferenceError, InferenceRequest, ModelParameters, Output,
         },
-        conversation::approval_wait::holds_request,
         harness::{
             checkpoint::Checkpoint,
             claude::{

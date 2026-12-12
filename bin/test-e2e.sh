@@ -78,6 +78,15 @@ else
   "${compose[@]}" build
 fi
 "${compose[@]}" up -d --no-build --wait db-e2e
+# The two servers share this project's disposable store, including private
+# packages. Release and development images assign different IDs to app.
+GALARIS_E2E_STORAGE_USER=$("${compose[@]}" run --rm --no-deps -T --pull never \
+  --user 0:0 --entrypoint sh backend -ec '
+    install -d -o app -g app -m 0700 /data /data/files /data/chat /data/skills /data/thumbnails /data/service-catalog /data/plugins /data/plugins/catalog
+    install -o app -g app -m 0600 /dev/null /data/chat/.capacity.lock
+    printf "%s:%s" "$(id -u app)" "$(id -g app)"')
+[[ "$GALARIS_E2E_STORAGE_USER" =~ ^[1-9][0-9]*:[1-9][0-9]*$ ]] || exit 1
+export GALARIS_E2E_STORAGE_USER
 "${compose[@]}" run --rm --no-deps -T --interactive=false --pull never \
   rust-backend dbadmin synchronize --python-coexist --mode test
 if "$release_mode"; then

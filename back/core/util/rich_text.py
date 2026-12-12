@@ -596,11 +596,34 @@ def visible_text(content: str, *, include_link_targets: bool = False) -> str:
     return visit(root).strip()
 
 
+def _neutralize_task_links(node: HtmlNode) -> HtmlNode | None:
+    """Keep revocable reference metadata out of stored editorial content."""
+    if node.tag == "a":
+        match = re.fullmatch(r"galaris://project_task/([1-9][0-9]{0,9})", node.attributes.get("href", ""))
+        if not match or int(match[1]) > 2_147_483_647:
+            return None
+        node.attributes.pop("title", None)
+        node.attributes.pop("data-resource-card", None)
+        node.children = ["#" + match[1]]
+        return node
+    reference = None
+    for child in node.children:
+        if isinstance(child, HtmlNode):
+            link = _neutralize_task_links(child)
+            reference = reference or link
+    if reference and node.tag == "blockquote" and "galaris-link-card" in node.attributes.get("class", "").split():
+        node.attributes.pop("title", None)
+        node.attributes.pop("data-resource-card", None)
+        node.children = [HtmlNode("p", children=[reference])]
+    return reference
+
+
 def normalize_html(
     content: str, *, profile: ContentProfile = "rich-text", limit_length: bool = True
 ) -> str:
     """Normalize editorial HTML; callers may waive length caps without widening allowed HTML."""
     root = parse_html(content, profile=profile, limit_length=limit_length)
+    _neutralize_task_links(root)
     def interactive(node: HtmlNode) -> bool:
         if node.tag in DOCUMENT_TAGS or any(key == "id" or key.startswith("on") or key.startswith("data-dataset") for key in node.attributes):
             return True

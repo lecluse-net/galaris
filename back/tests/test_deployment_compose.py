@@ -84,7 +84,7 @@ def test_backend_test_stack_uses_and_removes_only_its_default_network() -> None:
     script = (REPOSITORY_ROOT / "bin/test-back.sh").read_text(encoding="utf-8")
 
     assert compose["name"] == "${APP_NAME:-galaris}-tests"
-    assert set(compose["services"]) == {"backend", "db-test"}
+    assert set(compose["services"]) == {"backend", "db-test", "dbadmin"}
     assert "networks" not in compose
     assert all(
         "networks" not in service
@@ -101,7 +101,7 @@ def test_backend_test_stack_uses_and_removes_only_its_default_network() -> None:
 def test_backend_startup_grace_covers_compose_readiness_wait() -> None:
     production = _compose("compose.yaml")["services"]["backend"]["healthcheck"]
     development = _compose("compose.dev.yaml")["services"]["backend"].get("healthcheck", {})
-    for path in ("bin/start.sh", "bin/update-runtime.sh", "bin/update-release.sh"):
+    for path in ("bin/start.sh", "bin/update-journal.sh"):
         script = (REPOSITORY_ROOT / path).read_text(encoding="utf-8")
         wait = re.search(r"--wait-timeout (\d+)\b", script)
         assert wait is not None, path
@@ -166,7 +166,23 @@ def test_optional_infrastructure_and_persistent_volume_wiring() -> None:
         "condition": "service_healthy"
     }
     assert set(postgres["volumes"]) == {"postgres_data"}
-    assert "volumes" not in executor_service
+    # The control socket is separate from the operator's data volume. No
+    # executor registry, host keys or home directories are shared with Rust.
+    control = "executor_control:/data/ssh-executor/run"
+    assert executor_service["volumes"] == [control]
+    assert "executor_control" in base["volumes"]
+    rust = base["services"]["rust-backend"]
+    for service in (base_backend, rust):
+        assert f"{control}:ro" in service["volumes"]
+        assert "19999" in service["group_add"]
+        assert "executor_net" in service["networks"]
+    assert set(rust["volumes"]) == {
+        f"{control}:ro", "code_credentials:/run/galaris-code:ro", "browser_credentials:/run/galaris-browser:ro",
+    }
+    assert "19998" in rust["group_add"]
+    assert rust["depends_on"]["browser-secrets"]["condition"] == "service_completed_successfully"
+    assert "19997" in rust["group_add"]
+    assert rust["depends_on"]["code-secrets"]["condition"] == "service_completed_successfully"
     assert "profiles" not in executor_service
     assert all(
         volume != "./data:/data"
@@ -236,20 +252,17 @@ def test_embedded_executor_stores_everything_under_application_data() -> None:
     )
     makefile = (REPOSITORY_ROOT / "Makefile").read_text(encoding="utf-8")
 
-    assert (
-        "GALARIS_EXECUTOR_CONTROL_SOCKET=/data/ssh-executor/run/control.sock"
-        in backend_environment
-    )
+    assert backend_environment["GALARIS_EXECUTOR_CONTROL_SOCKET"] == "/data/ssh-executor/run/control.sock"
     assert "ssh-executor" in compose["services"]
     assert 'DATA_ROOT = Path("/data/ssh-executor")' in executor
     assert 'STATE_ROOT = DATA_ROOT / "state"' in executor
     assert 'CONTROL_SOCKET = DATA_ROOT / "run" / "control.sock"' in executor
     assert 'HOME_ROOT = DATA_ROOT / "home"' in executor
-    assert "/data/ssh-executor/state/authorized_keys" in entrypoint
+    assert "/data/ssh-executor/authorized_keys" in entrypoint
     assert '"/data/ssh-executor/run/control.sock"' in manager
     assert "/var/lib/galaris-executor" not in sshd
     assert "/data/ssh-executor/state/host_keys" in sshd
-    assert "/data/ssh-executor/state/authorized_keys" in sshd
+    assert "/data/ssh-executor/authorized_keys" in sshd
     assert "tar -czf - /data/ssh-executor" in makefile
 
 

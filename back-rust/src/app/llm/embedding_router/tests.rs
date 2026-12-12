@@ -8,13 +8,14 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use sqlx::PgPool;
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 use super::*;
 use crate::app::llm::{inference_router::ownership_tests::token, rig::provider_transport};
 
 async fn upstream(
-    State(calls): State<Arc<AtomicUsize>>,
+    State((calls, entered, release)): State<(Arc<AtomicUsize>, Arc<Notify>, Arc<Notify>)>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     Json(body): Json<Value>,
@@ -22,7 +23,12 @@ async fn upstream(
     calls.fetch_add(1, Ordering::SeqCst);
     if body["model"] == "fixture-ollama" {
         assert!(headers.get("authorization").is_none());
-        assert_eq!(body, json!({"model":"fixture-ollama", "input":["one"]}));
+        if body["input"] == json!(["hold"]) {
+            entered.notify_one();
+            release.notified().await;
+        } else {
+            assert_eq!(body, json!({"model":"fixture-ollama", "input":["one"]}));
+        }
         return Json(
             json!({"embedding":[1.0, -0.5], "usage":{"input_tokens":8, "total_tokens":8}}),
         )
@@ -60,6 +66,7 @@ async fn upstream(
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
 async fn postgres_profile_embedding_http_preserves_order_usage_and_scope() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();
@@ -73,6 +80,8 @@ async fn postgres_profile_embedding_http_preserves_order_usage_and_scope() {
     let (requester, bearer) = token(&pool, "embedding", false).await;
     let (other_requester, other_bearer) = token(&pool, "embedding-other", false).await;
     let calls = Arc::new(AtomicUsize::new(0));
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
     let upstream_router = Router::new()
@@ -81,7 +90,7 @@ async fn postgres_profile_embedding_http_preserves_order_usage_and_scope() {
         .route("/fireworks/inference/v1/embeddings", post(upstream))
         .route("/perplexity/v1/embeddings", post(upstream))
         .route("/ollama/v1/embeddings", post(upstream))
-        .with_state(calls.clone());
+        .with_state((calls.clone(), entered.clone(), release.clone()));
     let provider_server =
         tokio::spawn(async move { axum::serve(listener, upstream_router).await.unwrap() });
     let marker = Uuid::new_v4().simple().to_string();
@@ -288,9 +297,53 @@ async fn postgres_profile_embedding_http_preserves_order_usage_and_scope() {
     ] {
         assert_eq!(request(bearer, body).await.unwrap().status(), status);
     }
+    // Same physical provider as a document retrieval batch. One call holds the
+    // slot while two more wait, one of whom loses access before dispatch.
+    sqlx::query("UPDATE llm_providers SET max_concurrent_calls=1 WHERE name=$1")
+        .bind(format!("fixture-ollama-{marker}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let holding = tokio::spawn(request(&bearer, json!({"model":ollama,"input":"hold"})));
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    let waiting = tokio::spawn(request(&bearer, json!({"model":ollama,"input":"one"})));
+    let revoked = tokio::spawn(request(
+        &other_bearer,
+        json!({"model":ollama,"input":"one"}),
+    ));
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert!(
+        !waiting.is_finished() && !revoked.is_finished(),
+        "queued embeddings must wait for the live provider"
+    );
     sqlx::query(
         "DELETE FROM role_privileges WHERE role_id IN (SELECT role_id FROM assignments WHERE user_id=$1)",
     ).bind(other_requester).execute(&pool).await.unwrap();
+    release.notify_one();
+    for (response, status) in [
+        (holding, StatusCode::OK),
+        (waiting, StatusCode::OK),
+        (revoked, StatusCode::FORBIDDEN),
+    ] {
+        let response = tokio::time::timeout(Duration::from_secs(5), response)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.status(), status);
+        if status == StatusCode::OK {
+            let id = response.headers()["x-galaris-llm-call-id"]
+                .to_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let trace = journal(&pool, id).await;
+            assert_eq!(trace["cost"], 0.016);
+            assert_eq!(trace["released"], true);
+        }
+    }
     assert_eq!(
         request(&other_bearer, json!({"model":ollama,"input":"one"}))
             .await
@@ -310,7 +363,7 @@ async fn postgres_profile_embedding_http_preserves_order_usage_and_scope() {
             .status(),
         StatusCode::BAD_GATEWAY
     );
-    assert_eq!(calls.load(Ordering::SeqCst), 8);
+    assert_eq!(calls.load(Ordering::SeqCst), 10);
     let failures = sqlx::query_as::<_, (i64, i64)>(
         "SELECT count(*), count(*) FILTER (WHERE input_tokens=8 AND cost=0.027)
          FROM llm_calls WHERE requester_user_id=$1 AND status='failed' AND purpose='profile.embedding'",

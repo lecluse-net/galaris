@@ -17,23 +17,43 @@ static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
 pub(crate) fn safe_text(text: &str) -> bool {
     !PRIVATE_KEY.is_match(text)
         && !BEARER.is_match(text)
-        && ASSIGNMENT.captures_iter(text).all(|matched| {
-            let label = matched.get(1).expect("fixed group");
-            let (_, [_, separator, value]) = matched.extract();
-            if label.as_str().eq_ignore_ascii_case("secret") && separator.contains(':') {
-                let preceding = text[..label.start()]
-                    .chars()
-                    .rev()
-                    .find(|c| matches!(c, '\r' | '\n') || !c.is_whitespace());
-                if preceding.is_some_and(|c| c.is_alphanumeric() || c == '_') {
-                    return true;
-                }
-            }
-            matches!(
-                value.to_ascii_lowercase().as_str(),
-                "[redacted]" | "<redacted>" | "***" | "xxxxx" | "example"
-            )
-        })
+        && ASSIGNMENT
+            .captures_iter(text)
+            .all(|matched| allowed(text, &matched))
+}
+
+fn allowed(text: &str, matched: &regex::Captures<'_>) -> bool {
+    let label = matched.get(1).expect("fixed group");
+    let (_, [_, separator, value]) = matched.extract();
+    if label.as_str().eq_ignore_ascii_case("secret") && separator.contains(':') {
+        let preceding = text[..label.start()]
+            .chars()
+            .rev()
+            .find(|c| matches!(c, '\r' | '\n') || !c.is_whitespace());
+        if preceding.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+            return true;
+        }
+    }
+    matches!(
+        value.to_ascii_lowercase().as_str(),
+        "[redacted]" | "<redacted>" | "***" | "xxxxx" | "example"
+    )
+}
+
+/// Managed summaries may omit a credential. Direct writes must continue
+/// to reject it with safe_text before it reaches storage.
+pub(crate) fn redact_secrets(text: &str) -> Option<String> {
+    if PRIVATE_KEY.is_match(text) {
+        return None;
+    }
+    let clean = ASSIGNMENT.replace_all(text, |matched: &regex::Captures<'_>| {
+        if allowed(text, matched) {
+            matched[0].to_owned()
+        } else {
+            format!("{}{}[redacted]", &matched[1], &matched[2])
+        }
+    });
+    Some(BEARER.replace_all(&clean, "Bearer [redacted]").into_owned())
 }
 
 #[cfg(test)]

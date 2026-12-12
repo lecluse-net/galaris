@@ -11,5 +11,6 @@ pub(crate) fn evidence_source_sql() -> String {
         .replace("/* retained document analysis */", llm::document_evidence_identity_sql())
         .replace("/* live Document delegation */ false", services::document_administration_sql())
         .replace("/* configured external provider */ false", file_share::configured_document_provider_sql())
+        .replace("/* archived Messenger attachment */", messenger::agent_archived_attachment_sql())
         .replace("/* live Chat attachment */", messenger::agent_chat_attachment_sql())
 }

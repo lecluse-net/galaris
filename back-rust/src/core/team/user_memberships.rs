@@ -1,6 +1,6 @@
 use axum::{
     Extension, Json, Router,
-    extract::{Path, Query, State, rejection::JsonRejection},
+    extract::{Path, Query, State, rejection::{JsonRejection, QueryRejection}},
     http::{HeaderMap, StatusCode},
     routing::{get, put},
 };
@@ -11,8 +11,8 @@ use sqlx::{FromRow, PgConnection, PgExecutor, Postgres, Transaction, types::Json
 
 use crate::core::{
     authorize,
-    http::{ApiError, AppState},
-    user::{Actor, lock_account_sharing},
+    http::{ApiError, AppState, query_flag},
+    user::{AccountActor, Actor, LocalizedAccount, lock_account_sharing},
 };
 
 use super::administration;
@@ -78,10 +78,10 @@ struct TeamQuery {
 
 async fn teams(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
-    Query(query): Query<TeamQuery>,
+    LocalizedAccount(actor, headers): LocalizedAccount,
+    query: Result<Query<TeamQuery>, QueryRejection>,
 ) -> Result<Json<Vec<Summary>>, ApiError> {
+    let Query(query) = query.map_err(|_| invalid("Invalid team filter"))?;
     authorize::require_any(&state.pool, &actor, &headers, &[ACCESS]).await?;
     if query.user_id.is_some_and(|id| id < 1) {
         return Err(invalid("Invalid user identifier"));
@@ -113,7 +113,7 @@ struct HumanQuery {
     #[serde(default = "page_size")]
     limit: i64,
     #[serde(default)]
-    active_only: bool,
+    active_only: Option<String>,
 }
 fn page_size() -> i64 {
     500
@@ -121,10 +121,10 @@ fn page_size() -> i64 {
 
 async fn human_search(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
-    Query(query): Query<HumanQuery>,
+    LocalizedAccount(actor, headers): LocalizedAccount,
+    query: Result<Query<HumanQuery>, QueryRejection>,
 ) -> Result<Json<Vec<Human>>, ApiError> {
+    let Query(query) = query.map_err(|_| invalid("Invalid team filter"))?;
     authorize::require_any(&state.pool, &actor, &headers, &[ACCESS]).await?;
     if query.search.chars().count() > 200
         || query.search.contains('\0')
@@ -135,14 +135,14 @@ async fn human_search(
     let search = (!query.search.trim().is_empty()).then(|| format!("%{}%", query.search.trim()));
     let rows=sqlx::query_as(&format!("SELECT {HUMAN} FROM users u WHERE (NOT $1 OR u.is_active)
         AND ($2::text IS NULL OR u.email ILIKE $2 OR u.display_name ILIKE $2) ORDER BY u.id LIMIT $3"))
-        .bind(query.active_only).bind(search).bind(query.limit).fetch_all(&state.pool).await?;
+        .bind(query_flag(query.active_only.as_deref())?.unwrap_or_default()).bind(search).bind(query.limit).fetch_all(&state.pool).await?;
     Ok(Json(rows))
 }
 
 #[derive(Deserialize)]
 struct SelectionQuery {
     #[serde(default)]
-    self_only: bool,
+    self_only: Option<String>,
 }
 #[derive(Deserialize, Serialize)]
 struct SelectedTeam {
@@ -158,10 +158,11 @@ struct Selection {
 
 async fn human_selection(
     State(state): State<AppState>,
-    actor: Actor,
-    Query(query): Query<SelectionQuery>,
+    AccountActor(actor): AccountActor,
+    query: Result<Query<SelectionQuery>, QueryRejection>,
 ) -> Result<Json<Vec<Selection>>, ApiError> {
-    let directory = !query.self_only
+    let Query(query) = query.map_err(|_| invalid("Invalid team filter"))?;
+    let directory = !query_flag(query.self_only.as_deref())?.unwrap_or_default()
         && authorize::check_any(
             &state.pool,
             &actor,
@@ -189,8 +190,7 @@ async fn human_selection(
 
 async fn team_humans(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     Path(team): Path<i32>,
 ) -> Result<Json<Vec<Human>>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, &[ACCESS]).await?;
@@ -223,7 +223,7 @@ async fn require_team(
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Team not found"))
 }
 
-pub(super) async fn audit(
+pub(crate) async fn audit(
     db: &mut PgConnection,
     actor: i32,
     action: &str,
@@ -355,16 +355,12 @@ pub(super) async fn begin<'a>(
     authorize::require_any(pool, actor, headers, &[privilege]).await?;
     let mut tx = pool.begin().await?;
     lock_account_sharing(&mut tx).await?;
-    if actor.web_session {
-        actor.lock_web_session(&mut tx, headers).await?;
-    }
-    for privilege in [ACCESS, privilege] {
-        if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &[privilege]).await? {
-            return Err(ApiError::new(
-                StatusCode::FORBIDDEN,
-                format!("Missing privilege: ['{privilege}']"),
-            ));
-        }
+    actor.lock_grant(&mut tx, headers, &[ACCESS]).await?;
+    if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &[privilege]).await? {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            format!("Missing privilege: ['{privilege}']"),
+        ));
     }
     Ok(tx)
 }
@@ -381,8 +377,7 @@ struct Manager {
 async fn change_membership(
     State(state): State<AppState>,
     Extension(projection): Extension<Projection>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     Path((team, user)): Path<(i32, i32)>,
     body: Result<Json<Membership>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
@@ -400,8 +395,7 @@ async fn change_membership(
 
 async fn change_manager(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     Path(team): Path<i32>,
     body: Result<Json<Manager>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {

@@ -3,52 +3,79 @@ use axum::Router;
 
 mod agent_library;
 mod attachment_metadata;
+#[cfg(target_os="linux")]
+pub(crate) use attachment_metadata::changes::detach_for_agent;
 mod browse_references;
+mod chat;
 mod classification;
 mod create;
 pub(crate) mod data_lifecycle;
+pub(crate) mod file_change;
+mod folder_collections;
+mod formats;
+pub(crate) mod file_browser;
+mod file_search;
 mod goal_tracking;
+mod human_memory;
+pub(crate) use human_memory::human_memory_access;
 mod library;
 mod library_facets;
 mod library_keywords;
 mod live_acl;
+pub(crate) mod work_files;
+pub(crate) mod mcp_reads;
+mod chart;
+mod data_query;
+pub(crate) mod mcp_share;
+pub(crate) use chat::{chat_readers, room_documents, may_display};
+#[cfg(target_os = "linux")]
+pub(crate) use chat::message_document_preview;
+mod format_migration;
 mod logical_folder;
 mod managed_write;
-mod format_migration;
-mod mindmap_summary;
 mod manager_projection;
+mod mindmap_summary;
 mod models;
 mod owner_options;
 mod ownership;
 mod privilege_migration;
 mod privileges;
 pub(crate) mod realtime;
+mod references;
 mod safety;
 mod sharing_level;
 mod sharing_reads;
 mod source;
+pub(crate) use source::diff::line_changes;
 mod summary;
 mod summary_http;
 mod summary_source;
-mod text_edit;
+pub(crate) use summary_source::canonical_data;
 #[cfg(target_os = "linux")]
 mod text_attachments;
-mod topic_catalogue;
-mod topic_assignment;
 #[cfg(all(test, target_os = "linux"))]
 mod text_attachments_test;
+mod text_edit;
+pub(crate) use text_edit::update_goal_tracking_as;
+mod topic_assignment;
+mod topic_catalogue;
 
-pub(crate) use summary::generate_summary;
+pub(crate) use attachment_metadata::lock_owned_image;
+pub(crate) use attachment_metadata::Entry as AttachmentEntry;
+pub(crate) use manager_projection::reconcile_folder_placements;
+#[cfg(target_os="linux")]
+pub(crate) use attachment_metadata::readable_attachment;
 pub(crate) use browse_references::agent_browse_documents_sql;
-pub(crate) use create::create_goal_tracking;
-pub(crate) use goal_tracking::{GoalTrackingSnapshot, load_goal_tracking_for_judgement};
+pub(crate) use create::{create_goal_tracking, create_goal_tracking_as, create_room_document};
+pub(crate) use goal_tracking::{GoalTrackingSnapshot, load_goal_tracking_for_judgement, transfer_goal_tracking};
 pub(crate) use live_acl::{agent_browse_graph_references_sql, agent_graph_references_sql};
 pub(crate) use manager_projection::{project_agent_archive, project_agent_manager_transfer};
-pub(crate) use topic_catalogue::{TopicResource, list_topic_resources, reassign_retired_topic};
+pub(crate) use summary::generate_summary;
 pub(crate) use topic_assignment::{
     TopicAssignment, TopicAssignmentError, TopicKeywordMove, TopicResourceKind,
-    change_topic_assignment,
+    change_topic_assignment, topic_assignment_manual,
 };
+pub(crate) use topic_catalogue::{TopicResource, agent_topic_resources, list_topic_resources, reassign_retired_topic};
 
 /// Verify one Document or Data resource from `source.uri` and `source.digest`.
 /// The caller supplies `document_refs` for the selected Agent's current ACLs.
@@ -57,23 +84,50 @@ pub(crate) fn agent_media_source_sql() -> &'static str {
     include_str!("agent_media_source.sql")
 }
 
-pub(crate) fn routes() -> Router<AppState> {
-    let routes = source::routes()
-        .merge(create::routes())
-        .merge(classification::routes())
+/// Live rights for a usage candidate. Bind viewer, acting agent, Process
+/// administration, global agent management and managed-agent inclusion as $2–$6.
+pub(crate) fn candidate_read_sql() -> String {
+    live_acl::candidate_subquery()
+}
+
+pub(crate) fn coexist_routes() -> Router<AppState> {
+    let routes = folder_collections::routes()
         .merge(owner_options::routes())
-        .merge(ownership::routes())
-        .merge(summary_http::routes())
-        .merge(data_lifecycle::native_edit_routes())
         .merge(agent_library::routes())
         .merge(library::routes())
         .merge(library_keywords::routes())
-        .merge(logical_folder::routes());
-    let routes = routes.merge(library_facets::routes()).merge(sharing_reads::routes())
+        .merge(library_facets::routes())
+        .merge(sharing_reads::routes())
+        .merge(classification::coexist_routes())
+        .merge(source::routes())
+        .merge(summary_http::read_routes())
+        .merge(classification::routes())
+        .merge(ownership::routes())
+        .merge(logical_folder::routes())
         .merge(sharing_level::routes())
-        .merge(attachment_metadata::routes());
+        .merge(attachment_metadata::routes())
+        .merge(references::routes())
+        .merge(sharing_level::owner::routes())
+        .merge(source::diff::routes())
+        .merge(data_lifecycle::applications::routes())
+        .merge(attachment_metadata::changes::routes());
     #[cfg(target_os = "linux")]
-    let routes = routes.merge(text_attachments::routes());
+    let routes = routes
+        .merge(attachment_metadata::bundle::routes())
+        .merge(text_attachments::routes());
+    routes
+}
+
+pub(crate) fn routes() -> Router<AppState> {
+    let routes = coexist_routes()
+        .merge(formats::routes())
+        .merge(create::routes())
+        .merge(summary_http::routes())
+        .merge(data_lifecycle::native_edit_routes());
+    #[cfg(target_os = "linux")]
+    let routes = routes
+        .merge(attachment_metadata::changes::standalone())
+        .merge(attachment_metadata::upload::routes());
     routes
 }
 
@@ -149,13 +203,17 @@ fn project_team_rules(
             include_str!("project_team_access.sql"),
             include_str!("project_effective_access.sql")
         ))
-            .bind(team)
-            .bind(user)
-            .bind(agent)
-            .execute(&mut *db)
-            .await?;
-        crate::core::websocket::notify(db, "document.invalidate", None, serde_json::json!({})).await
+        .bind(team)
+        .bind(user)
+        .bind(agent)
+        .execute(&mut *db)
+        .await?;
+        invalidate_team_access(db).await
     })
+}
+
+pub(crate) async fn invalidate_team_access(db: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
+    crate::core::websocket::notify(db, "document.invalidate", None, serde_json::json!({})).await
 }
 
 pub(crate) const MODULE: Module = Module {
@@ -168,3 +226,25 @@ pub(crate) const MODULE: Module = Module {
     ],
     ..Module::new("app.document")
 };
+
+/// Live canonical sources for the internal text index. Does not confer read access.
+pub(crate) fn memory_projection_sources_sql() -> &'static str {
+    include_str!("memory_projection.sql")
+}
+
+pub(crate) async fn after_document_updates(pool: &sqlx::PgPool, ids: &[uuid::Uuid], user: i32) {
+    // The Document is final. Observer failures must not make the
+    // client retry a successful write against an obsolete lock version.
+    let goals = crate::app::goal::tracking_documents_changed(pool, ids, user)
+        .await
+        .unwrap_or_else(|_| {
+            tracing::warn!(documents = ids.len(), "Goal Document observer failed");
+            Vec::new()
+        });
+    if crate::app::memory::enqueue_document_projections(pool, ids, &goals)
+        .await
+        .is_err()
+    {
+        tracing::warn!(documents = ids.len(), "Memory Document observer failed");
+    }
+}

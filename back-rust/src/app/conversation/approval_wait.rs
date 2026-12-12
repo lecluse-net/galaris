@@ -7,12 +7,12 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::contracts::InferenceError,
         harness::checkpoint::{
             Checkpoint,
             effects::{EffectCall, EffectJournal, EffectPolicy, Receipt, Recovery},
         },
         harness::claude::PendingToolSession,
+        harness::contracts::InferenceError,
         messenger::native_reply::lock_text_room,
         services::team_directory::{
             self, DirectoryRead, PolicyScope,
@@ -40,6 +40,7 @@ pub(crate) use inactive::closed_waiting_evidence;
 mod resolve;
 pub(crate) use resolve::{answer_parked_for, resolve_waiting};
 mod resume;
+pub(crate) mod service_deleted;
 pub(super) use resume::{lock_resume_owner, verify_terminal_resume};
 pub(crate) use resume::{open_resume, prepare_resume};
 #[cfg(test)]
@@ -111,7 +112,9 @@ impl DirectoryCall {
             DirectoryRead::Members => {
                 serde_json::from_value(value).map(DirectoryApprovalInput::Members)
             }
-            DirectoryRead::Agents => return Err(InferenceError::Forbidden),
+            DirectoryRead::Agents => {
+                serde_json::from_value(value).map(DirectoryApprovalInput::Agents)
+            }
         }
         .map_err(|_| InferenceError::Storage)
     }
@@ -166,7 +169,7 @@ enum ListPrefix {
 impl ListPrefix {
     fn valid(&self, read: DirectoryRead, total: u64) -> bool {
         let Self::V1 { checkpoint, calls } = self;
-        read == DirectoryRead::Members
+        read != DirectoryRead::List
             && !checkpoint.is_empty()
             && checkpoint.len() <= MAX_SEALED_WAIT_BYTES
             && *calls > 0
@@ -229,7 +232,8 @@ impl Pending {
                 submission_id: self.claim.submission_id,
                 room_id: self.room_id,
                 requester_user_id: self.requester_user_id,
-            },
+            }
+            .into(),
             scope: self.scope(),
             arguments: self.call.input(self.read)?,
         })
@@ -345,6 +349,7 @@ impl Pending {
             || pending.claim.submission_id != submission_id
             || pending.claim.driver != DeepDriver::ClaudeEmbedded
             || pending.claim.lease_token.is_nil()
+            || pending.request_id.is_nil()
             || pending.requester_user_id <= 0
             || pending.service_id <= 0
             || pending.connection_id <= 0
@@ -372,6 +377,17 @@ impl Pending {
         let call = pending
             .call
             .effect(pending.read, submission_id, pending.operation_id);
+        // A parked approval seals only the proposed operation. Earlier reads
+        // belong to the independently checked list prefix. Never discard an
+        // extra unresolved operation when materializing this continuation.
+        if journal.calls().len() != 1
+            || journal
+                .authorization_request(&call)
+                .map_err(|_| InferenceError::Forbidden)?
+                .is_some_and(|id| id != pending.request_id)
+        {
+            return Err(InferenceError::Forbidden);
+        }
         let valid = match (pending.resolution.as_ref(), journal.recovery(&call)) {
             (None, Ok(Recovery::WaitForAuthorization { request_id })) => {
                 request_id == pending.request_id
@@ -415,6 +431,26 @@ pub(crate) async fn reserve_scoped_and_park_with_tape(
         claim,
         Some(scope),
         DirectoryRead::List,
+        call,
+        Some(tape),
+    )
+    .await
+}
+
+pub(crate) async fn reserve_agents_and_park_with_tape(
+    db: &mut Tx<'_>,
+    encryption: &Encryption,
+    claim: &DeepClaim,
+    scope: PolicyScope,
+    call: DirectoryCall,
+    tape: PendingToolSession,
+) -> Result<Uuid, InferenceError> {
+    park(
+        db,
+        encryption,
+        claim,
+        Some(scope),
+        DirectoryRead::Agents,
         call,
         Some(tape),
     )
@@ -661,7 +697,7 @@ async fn validate_tape(
     if let Some(ListPrefix::V1 { checkpoint, calls }) = list_prefix {
         // A proposal can include List reads from this turn. Previously saved
         // tool history belongs to a different receipt and stays fenced.
-        if !retained.is_empty() || read != DirectoryRead::Members {
+        if !retained.is_empty() || read == DirectoryRead::List {
             return Err(InferenceError::Forbidden);
         }
         verify_list_prefix(db, encryption, claim, checkpoint, &prior, *calls).await

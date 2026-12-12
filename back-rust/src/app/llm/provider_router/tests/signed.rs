@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::app::{
-    agent::contracts::InferenceError,
+    harness::contracts::InferenceError,
     llm::{
         model_admission::prepare_direct_model, setup_status::has_configured_chat_model_for_provider,
     },
@@ -10,12 +10,13 @@ use crate::app::{
     plugin::provider_tests::{fixture_archive_with_aliases, upload},
 };
 
-/// Hold the registry fence until the authenticated writer queues for it, then
+/// Hold the assignment or registry fence until the authenticated writer queues, then
 /// revoke its exact privilege before the mutation can acquire the fence.
-async fn deny_queued_writer(
+pub(super) async fn deny_queued_writer(
     pool: &PgPool,
     user: i32,
     privilege: &str,
+    fence: &str,
     request: reqwest::RequestBuilder,
 ) {
     let mut tx = pool.begin().await.unwrap();
@@ -23,10 +24,7 @@ async fn deny_queued_writer(
         .fetch_one(&mut *tx)
         .await
         .unwrap();
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('plugin-releases',0))")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
+    sqlx::query(fence).execute(&mut *tx).await.unwrap();
     let update = tokio::spawn(async move { json_response(request, StatusCode::FORBIDDEN).await });
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -45,7 +43,7 @@ async fn deny_queued_writer(
         }
     })
     .await
-    .expect("the authenticated HTTP write must reach the held registry fence");
+    .expect("the authenticated HTTP write must reach the held fence");
     let (role, grant): (i32, i32) = sqlx::query_as(
         "DELETE FROM public.role_privileges rp USING public.assignments a, public.privileges p
          WHERE rp.role_id=a.role_id AND rp.privilege_id=p.id AND a.user_id=$1 AND p.code=$2
@@ -374,6 +372,7 @@ async fn postgres_signed_chat_provider_follows_live_selection_without_falling_ba
         &pool,
         editor_id,
         "LLM_PROVIDER_EDIT",
+        "SELECT pg_advisory_xact_lock(hashtextextended('plugin-releases',0))",
         client
             .put(&config)
             .bearer_auth(&editor)
@@ -385,6 +384,7 @@ async fn postgres_signed_chat_provider_follows_live_selection_without_falling_ba
         &pool,
         editor_id,
         "LLM_MODEL_EDIT",
+        "SELECT pg_advisory_xact_lock(hashtextextended('plugin-releases',0))",
         client
             .put(format!("{providers}/llms/{llm_id}"))
             .bearer_auth(&editor)

@@ -12,7 +12,7 @@ use tokio::{net::TcpListener, sync::mpsc, task::JoinHandle};
 use super::MAX_RESPONSE_BYTES;
 use crate::{
     app::{
-        agent::decision::{
+        harness::decision::{
             DecisionQuestions, DecisionRequest, DecisionUsage, DecisionValidationError,
         },
         llm::rig::provider_transport,

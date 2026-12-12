@@ -1,5 +1,5 @@
 from core.util import require_editorial_client
-from fastapi import Depends
+from fastapi import Depends, Request
 from datetime import date
 
 from fastapi import APIRouter, HTTPException, Query, status
@@ -192,6 +192,7 @@ async def read_work_costs(work_id: UUID) -> WorkCostReport:
 @authorize(privileges=Privileges.WORK_EDIT)
 async def create_work(
     work: WorkCreate,
+    request: Request,
 ):
     """Create a work item."""
     scope = await current_management_scope()
@@ -208,7 +209,13 @@ async def create_work(
         if goal is None or not scope.allows(goal.agent_id):
             raise HTTPException(status_code=404, detail=await _detail("not_found"))
     try:
-        new_work = await work_service.create(work)
+        if work.project_task_uri is None:
+            new_work = await work_service.create(work)
+        else:
+            new_work = await work_service.create(work, requester_user_id=scope.user_id,
+                                                 authorization=request.headers.get("authorization"))
+    except PermissionError as exc:
+        raise HTTPException(status_code=404, detail=await _detail("not_found")) from exc
     except work_service.WorkConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     logger.debug(f"Work created: {new_work.label}")

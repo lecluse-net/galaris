@@ -66,7 +66,7 @@ async fn list(
     {
         return Err(invalid("Filtre ou pagination invalide"));
     }
-    let mut db = transaction(&state, &actor, &headers, READ).await?;
+    let mut db = catalogue_read(&state, &actor, &headers, READ).await?;
     let scope = scoped(&mut db, &actor).await?;
     if let Some(owner) = query.owner_agent_id
         && !scope.global
@@ -242,18 +242,19 @@ async fn rename(
     Path(id): Path<i32>,
     Json(payload): Json<LabelChange>,
 ) -> Result<Json<catalogue::Reference>, ApiError> {
+    let label = personal_label(&payload.label)?;
     let (mut db, row) = mutation(&state, &actor, &headers, id, payload.expected_revision).await?;
-    let revision = catalogue::update(
-        &mut db,
-        &row,
-        Some(label(&payload.label)?),
-        None,
-        false,
-        actor.user.id,
-    )
-    .await?;
+    let revision =
+        catalogue::update(&mut db, &row, Some(label), None, false, actor.user.id).await?;
     db.commit().await?;
     Ok(Json(row.reference(revision)))
+}
+
+fn personal_label(value: &str) -> Result<&str, ApiError> {
+    if value.chars().count() > 255 {
+        return Err(invalid("Le libellé doit contenir de 1 à 255 caractères"));
+    }
+    label(value)
 }
 
 async fn enable(
@@ -302,19 +303,19 @@ async fn write_admitted(
     storage::check_relative(&payload.path).map_err(storage_error)?;
     let (mut db, row) = mutation(&state, &actor, &headers, id, payload.expected_revision).await?;
     let siblings = catalogue::sibling_codes(&mut db, &row).await?;
-    let label = payload.label.as_deref().map(label).transpose()?;
+    let label = payload.label.as_deref().map(personal_label).transpose()?;
     let revision = catalogue::update(&mut db, &row, label, None, false, actor.user.id).await?;
     let change = io(move || {
         if payload.path == "SKILL.md" {
             metadata::from_markdown(&payload.content, Some(&row.code))?;
         }
         let owner = Some(row.owner_agent_id);
-        let mut files = match library.package(&row.code, owner) {
-            Ok(package) => package.snapshot()?,
-            Err(storage::Error::Missing) if payload.path == "SKILL.md" => archives::Files::new(),
-            Err(error) => return Err(error),
-        };
-        files.insert(payload.path, payload.content.into_bytes());
+        // HTTP edits replace an existing file. Only package management can
+        // create files, including a missing SKILL.md.
+        let mut files = library.package(&row.code, owner)?.snapshot()?;
+        *files
+            .get_mut(&payload.path)
+            .ok_or(storage::Error::Missing)? = payload.content.into_bytes();
         let own_bytes = files
             .values()
             .fold(0_u64, |sum, data| sum.saturating_add(data.len() as u64));

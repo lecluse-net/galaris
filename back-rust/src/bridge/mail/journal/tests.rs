@@ -37,7 +37,12 @@ async fn postgres_mail_journal_projects_scoped_receipts_review_and_work_without_
     let global_role = create_role(
         &pool,
         &format!("mail-global-{label}"),
-        &["MAIL_ACCESS", "AGENT_MANAGE_ALL", "WORK_ACCESS"],
+        &[
+            "MAIL_ACCESS",
+            "AGENT_MANAGE_ALL",
+            "WORK_ACCESS",
+            "CONNECTION_ACCESS",
+        ],
     )
     .await;
     let (owner, owner_jwt) = user(
@@ -235,6 +240,77 @@ async fn postgres_mail_journal_projects_scoped_receipts_review_and_work_without_
         json!({"enabled":true})
     );
     let agent_string = agent.to_string();
+    let delivery = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.mail_outbound_deliveries
+         (id,connection_id,agent_id,agent_label,body,html_body,idempotency_key,payload_fingerprint,
+          rfc_message_id,ai_disclosure_version,status,approval_required,authorization_id,
+          approver_user_id,accepted_recipients,rejected_recipients)
+         VALUES($1,$2,$3,'Synthetic Journal',$4,'<p>private</p>',$5,'private-fingerprint',
+                'synthetic@example.test','1','claimed',true,$6,$7,0,0)",
+    )
+    .bind(delivery)
+    .bind(connection)
+    .bind(agent)
+    .bind("  Synthetic\n  message ")
+    .bind(delivery.to_string())
+    .bind(permit)
+    .bind(owner)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mail = |token: &str, path: &str| {
+        client
+            .get(format!("http://{address}/api/mail/{path}"))
+            .bearer_auth(token)
+    };
+    assert_eq!(
+        mail(&owner_jwt, "approvers").send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    let approvers = successful(mail(&admin_jwt, "approvers")).await;
+    assert!(
+        approvers
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row.get("email").is_some())
+    );
+    assert_eq!(
+        successful(mail(&owner_jwt, "outbound/agents")).await,
+        json!([{"id":agent, "label":"Synthetic Journal"}])
+    );
+    let target = format!("outbound/{delivery}");
+    assert_eq!(
+        mail(&other_jwt, &target).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        mail(&denied_jwt, "outbound").send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(successful(mail(&owner_jwt, "outbound")).await["total"], 0);
+    let page = successful(mail(&owner_jwt, "outbound?scope=pending&search=message")).await;
+    assert_eq!(page["total"], 1);
+    let summary = &page["items"][0];
+    assert_eq!(summary["body_preview"], "Synthetic message");
+    assert_eq!(summary["status"], "pending_approval");
+    assert_eq!(summary["can_review"], true);
+    assert!(summary.get("body").is_none());
+    assert!(summary.get("html_body").is_none());
+    let delivery_detail = successful(mail(&admin_jwt, &target)).await;
+    assert_eq!(delivery_detail["can_review"], false);
+    assert_eq!(delivery_detail["html_body"], "<p>private</p>");
+    assert!(!delivery_detail.to_string().contains("private-fingerprint"));
+    sqlx::query("UPDATE public.mail_outbound_deliveries SET authorization_id=$1 WHERE id=$2")
+        .bind(old_permit)
+        .bind(delivery)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let history = successful(mail(&owner_jwt, "outbound")).await;
+    assert_eq!(history["items"][0]["status"], "error");
+    assert_eq!(history["items"][0]["can_review"], false);
     let filter_agent = [("agent_id", agent_string.as_str())];
     assert_eq!(
         list(&denied_jwt, &[]).send().await.unwrap().status(),
@@ -264,7 +340,7 @@ async fn postgres_mail_journal_projects_scoped_receipts_review_and_work_without_
     assert!(
         page_items
             .iter()
-            .all(|row| row.get("content").is_none() && row["task_uri"].is_null())
+            .all(|row| row.get("content").is_none() && row["work_uri"].is_null())
     );
     let waiting = page_items
         .iter()
@@ -300,15 +376,15 @@ async fn postgres_mail_journal_projects_scoped_receipts_review_and_work_without_
     );
     let granted = successful(detail(&owner_jwt, admitted)).await;
     assert_eq!(granted["content"]["body"], "Synthetic approved body");
-    assert!(granted["task_uri"].is_null());
+    assert!(granted["work_uri"].is_null());
     let first = successful(detail(&admin_jwt, admitted)).await;
     let second = successful(detail(&admin_jwt, unrelated)).await;
-    assert_eq!(first["task_uri"], format!("galaris://task/{work}"));
-    assert_eq!(second["task_uri"], format!("galaris://task/{other_work}"));
-    assert!(successful(detail(&admin_jwt, expired)).await["task_uri"].is_null());
+    assert_eq!(first["work_uri"], format!("galaris://work/{work}"));
+    assert_eq!(second["work_uri"], format!("galaris://work/{other_work}"));
+    assert!(successful(detail(&admin_jwt, expired)).await["work_uri"].is_null());
     let other_waiting = successful(detail(&admin_jwt, pending)).await;
     assert_eq!(other_waiting["can_review"], false);
-    assert!(other_waiting["task_uri"].is_null());
+    assert!(other_waiting["work_uri"].is_null());
     assert!(other_waiting["content"].is_null());
     assert!(
         !other_waiting
@@ -325,10 +401,114 @@ async fn postgres_mail_journal_projects_scoped_receipts_review_and_work_without_
         .unwrap(),
         "pending"
     );
+    let decision = |jwt: &str, action: &str| {
+        client
+            .post(format!(
+                "http://{address}/api/mail/outbound/{delivery}/{action}"
+            ))
+            .bearer_auth(jwt)
+            .json(&json!({"reason":"  declined  "}))
+    };
+    assert_eq!(
+        decision(&owner_jwt, "approve")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    sqlx::query(
+        "INSERT INTO public.role_privileges(role_id,privilege_id)
+        SELECT $1,id FROM public.privileges WHERE code IN ('MAIL_EDIT','PERMISSION_DECIDE')",
+    )
+    .bind(mail_role)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        decision(&other_jwt, "reject")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        decision(&owner_jwt, "approve")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    sqlx::query("UPDATE public.mail_inbound_receipts SET authorization_id=NULL WHERE id=$1")
+        .bind(pending)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE public.service_action_authorizations SET source='domain',
+        capability_name='mail_send',service_id=$2 WHERE id=$1",
+    )
+    .bind(permit)
+    .bind(service)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE public.mail_outbound_deliveries SET authorization_id=$1 WHERE id=$2")
+        .bind(permit)
+        .bind(delivery)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let interaction = Uuid::new_v4();
+    sqlx::query("INSERT INTO public.messenger_interactions(id,reference,kind,agent_id,user_id,
+        title,options,metadata) VALUES($1,$2,'tool_action_authorization',$3,$4,'Synthetic decision',$5,$6)")
+        .bind(interaction).bind(&label[..12]).bind(agent).bind(format!("user:{owner}"))
+        .bind(json!([{"id":"deny","label":"No"},{"id":"allow","label":"Yes"}]))
+        .bind(json!({"idempotency_key":format!("authorization:{permit}")}))
+        .execute(&pool).await.unwrap();
+    let rejected = successful(decision(&owner_jwt, "reject")).await;
+    assert_eq!(rejected["status"], "rejected");
+    assert_eq!(rejected["rejection_reason"], "declined");
+    assert_eq!(
+        successful(decision(&owner_jwt, "reject")).await["status"],
+        "rejected"
+    );
+    assert_eq!(
+        decision(&owner_jwt, "approve")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT status='denied' AND wake_due_at IS NOT NULL
+        AND encrypted_arguments IS NULL FROM public.service_action_authorizations WHERE id=$1"
+        )
+        .bind(permit)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "DELETE FROM public.messenger_interactions
+        WHERE id=$1 RETURNING resolution->>'option_id'"
+        )
+        .bind(interaction)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        "deny"
+    );
     cancellation.cancel();
     server.await.unwrap();
 
     for (table, field, keys) in [
+        ("mail_outbound_deliveries", "id", vec![delivery]),
         (
             "mail_inbound_receipts",
             "id",

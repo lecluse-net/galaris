@@ -5,8 +5,8 @@ use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Debug, Deserialize)]
-pub(super) struct BrowseRequest {
+#[derive(Debug, Clone, Deserialize)]
+pub(in crate::app::memory) struct BrowseRequest {
     pub(super) agent_id: i32,
     #[serde(default)]
     pub(super) query: String,
@@ -92,14 +92,14 @@ wire_enum!(MemoryRole {
     Ordinary => "ordinary",
 });
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct TemporalFilter {
     target_at: Option<WireDateTime>,
     pub(super) lookahead_hours: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 enum WireDateTime {
     Text(String),

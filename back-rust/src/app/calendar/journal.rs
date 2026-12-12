@@ -234,20 +234,26 @@ pub(super) async fn actions(
     let (mut tx, global) = begin(&state, &actor, &headers, false).await?;
     require_calendar(&mut tx, id, &actor, global).await?;
     require_event(&mut tx, id, event, false).await?;
+    let result = event_actions(&mut tx, event, state.encryption.as_deref()).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
+pub(super) async fn event_actions(
+    db: &mut PgConnection,
+    event: Uuid,
+    key: Option<&Encryption>,
+) -> Result<Vec<Action>, ApiError> {
     let mut result: Vec<Action> = sqlx::query_as(
         "SELECT id,event_id,recurrence_key,anchor,offset_minutes,instructions_encrypted AS instructions,
                 active,revision,max_lateness_minutes
          FROM public.calendar_actions WHERE event_id=$1 AND deleted_at IS NULL
          ORDER BY created_at,id",
-    ).bind(event).fetch_all(&mut *tx).await?;
+    ).bind(event).fetch_all(db).await?;
     for row in &mut result {
-        row.instructions = decrypt(
-            std::mem::take(&mut row.instructions),
-            state.encryption.as_deref(),
-        )?;
+        row.instructions = decrypt(std::mem::take(&mut row.instructions), key)?;
     }
-    tx.commit().await?;
-    Ok(Json(result))
+    Ok(result)
 }
 
 #[derive(Deserialize)]

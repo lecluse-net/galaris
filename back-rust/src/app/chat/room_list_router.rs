@@ -13,16 +13,21 @@ use crate::{
     core::{
         authorize,
         http::{ApiError, AppState, localized},
-        user::Actor,
+        user::{Actor, LocalizedAccount},
     },
 };
 
 const ACCESS: &str = "CHAT_ACCESS";
 
+mod participants;
+pub(crate) use participants::routes as participant_routes;
+
 pub(crate) fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/api/chat/rooms", get(read_rooms))
-        .route("/api/chat/rooms/participants", get(read_participants))
+    participant_routes().merge(list_routes())
+}
+
+pub(super) fn list_routes() -> Router<AppState> {
+    Router::new().route("/api/chat/rooms", get(read_rooms))
 }
 
 #[derive(Deserialize)]
@@ -31,9 +36,12 @@ struct ListQuery {
     page: i64,
     page_size: i64,
     search: String,
+    #[serde(deserialize_with = "boolean")]
     include_external: bool,
+    #[serde(deserialize_with = "boolean")]
     include_archived: bool,
     recent_days: Option<i32>,
+    #[serde(deserialize_with = "boolean")]
     unread_only: bool,
     agent_id: Option<i32>,
     document_id: Option<Uuid>,
@@ -46,7 +54,7 @@ impl Default for ListQuery {
             page: 1,
             page_size: 50,
             search: String::new(),
-            include_external: false,
+            include_external: true,
             include_archived: false,
             recent_days: None,
             unread_only: false,
@@ -57,13 +65,19 @@ impl Default for ListQuery {
     }
 }
 
+fn boolean<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    crate::core::http::query_flag(Some(&String::deserialize(d)?))
+        .ok()
+        .flatten()
+        .ok_or_else(|| serde::de::Error::custom("Expected a boolean"))
+}
+
 async fn read_rooms(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
-    Query(query): Query<ListQuery>,
+    LocalizedAccount(actor, headers): LocalizedAccount,
+    query: Result<Query<ListQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Json<RoomPage>, ApiError> {
-    authorize::require_any(&state.pool, &actor, &headers, &[ACCESS]).await?;
+    let Query(query) = query.map_err(|_| invalid_filters(&headers))?;
     if query.page < 1
         || !(1..=500).contains(&query.page_size)
         || !valid_search(&query.search)
@@ -78,34 +92,35 @@ async fn read_rooms(
     {
         return Err(invalid_filters(&headers));
     }
-    if query.agent_id.is_some() || query.document_id.is_some() {
-        return Err(forbidden(&headers));
+    let mut page = snapshot(&state, &actor, &headers, &query).await?;
+    let providers = page.providers();
+    if !providers.is_empty() {
+        // Never hold database locks across a provider request. Recheck the
+        // membership and document grants before returning any delayed data.
+        let counts = crate::app::messenger::unread::counts(&state, providers).await;
+        page = snapshot(&state, &actor, &headers, &query).await?;
+        page.apply_counts(&counts);
     }
-    if query.include_external && !query.unread_only {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            localized(
-                &headers,
-                [
-                    "External Chat rooms are unavailable in the Rust backend.",
-                    "Les salons Chat externes sont indisponibles dans le backend Rust.",
-                    "Rust 后端暂不支持外部聊天室。",
-                ],
-            ),
-        ));
-    }
-    let mut db = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *db)
-        .await?;
-    if lock_chat_grant(&mut db, &actor, ACCESS).await?.is_none() {
-        return Err(forbidden(&headers));
-    }
+    Ok(Json(page))
+}
+
+async fn snapshot(
+    state: &AppState, actor: &Actor, headers: &HeaderMap, query: &ListQuery,
+) -> Result<RoomPage, ApiError> {
+    let mut db = super::recipients_router::authorize_snapshot(state, actor, headers, &[ACCESS]).await?;
+    let global = managed_view(&mut db, actor, headers, query.agent_id).await?;
+    let document_agents = match query.document_id {
+        Some(id) => Some(crate::app::document::chat_readers(&mut db, actor, id).await?),
+        None => None,
+    };
     let rooms = native_room_list::list(
         &mut db,
-        actor.user.id,
-        actor.role_id,
+        actor,
         RoomFilters {
+            agent: query.agent_id,
+            global,
+            include_external: query.include_external,
+            document_agents: document_agents.as_deref(),
             page: query.page,
             page_size: query.page_size,
             search: &query.search,
@@ -117,37 +132,31 @@ async fn read_rooms(
     )
     .await?;
     db.commit().await?;
-    Ok(Json(rooms))
+    Ok(rooms)
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct ParticipantsQuery {
-    agent_id: Option<i32>,
-    search: String,
-}
-
-async fn read_participants(
-    State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
-    Query(query): Query<ParticipantsQuery>,
-) -> Result<Json<Vec<RoomParticipant>>, ApiError> {
-    authorize::require_any(&state.pool, &actor, &headers, &[ACCESS]).await?;
-    if !valid_search(&query.search) || query.agent_id.is_some_and(|id| id < 1) {
-        return Err(invalid_filters(&headers));
+async fn managed_view(
+    db: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: &Actor,
+    headers: &HeaderMap,
+    agent: Option<i32>,
+) -> Result<bool, ApiError> {
+    let Some(agent) = agent else { return Ok(false); };
+    if lock_chat_grant(db, actor, "CHAT_IMPERSONATE").await?.is_none() {
+        return Err(forbidden(headers));
     }
-    if query.agent_id.is_some() {
-        return Err(forbidden(&headers));
+    let global = authorize::lock_any(db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
+    if !global && sqlx::query(
+        "SELECT id FROM public.agents WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR SHARE",
+    )
+    .bind(agent)
+    .bind(actor.user.id)
+    .fetch_optional(&mut **db)
+    .await?
+    .is_none() {
+        return Err(forbidden(headers));
     }
-    let mut db = state.pool.begin().await?;
-    if lock_chat_grant(&mut db, &actor, ACCESS).await?.is_none() {
-        return Err(forbidden(&headers));
-    }
-    let participants =
-        native_room_list::list_participants(&mut db, actor.user.id, &query.search).await?;
-    db.commit().await?;
-    Ok(Json(participants))
+    Ok(global)
 }
 
 fn valid_search(value: &str) -> bool {

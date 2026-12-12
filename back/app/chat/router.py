@@ -83,6 +83,7 @@ from app.messenger import (
 from app.messenger.interface import ObservedMessengerFile
 from app.messenger.contracts import ComposerTextFormat, DocumentFocus, ProcessEditorContext
 from app.services.contracts import EditorToolSurface
+from app.file_share.facade import project_conversation_access
 from app.services.facade import connected_external_services
 from app.conversation import (
     ChatModeConflict, DeepActivityEvent, DeepRoomInfo, deep_events, deep_room_info, fork_deep_submission,
@@ -318,8 +319,18 @@ async def _document_agent_ids(document_id: UUID, candidates: Collection[int] | N
 
 async def _editor_tool_surface(
     room_id: UUID, *, process_editor: bool, document_editor: bool, document_id: UUID | None,
+    project_task_id: int | None = None,
 ) -> EditorToolSurface | None:
     """Bind editor-only tool access to the authenticated sender and this input."""
+    if project_task_id is not None:
+        room = await get_internal_room(await _user_id(), room_id)
+        if room is None:
+            raise _not_found()
+        try:
+            writable = await project_conversation_access(project_task_id, room.agent_id)
+        except PermissionError as exc:
+            raise HTTPException(403, "Project task unavailable for this conversation.") from exc
+        return "project" if writable else None
     if process_editor:
         user = await user_service.get_current_user()
         if await check_privilege(user, ["PROCESS_EDIT", "PROCESS_ADMIN"], get_db()):
@@ -1416,7 +1427,7 @@ async def create_message(room_id: UUID, data: MessageCreate,
             raise HTTPException(422, str(exc)) from exc
     try:
         if sum(value is not None for value in (
-            data.displayed_document_id, data.displayed_repository_id, data.process_editor_context,
+            data.displayed_document_id, data.displayed_repository_id, data.process_editor_context, data.project_task_id,
         )) > 1:
             raise PermissionError("Only one displayed work context is allowed")
         repository_context = (await workspace_context(data.displayed_repository_id, await _user_id(), room_id)
@@ -1439,9 +1450,10 @@ async def create_message(room_id: UUID, data: MessageCreate,
             repository_context=repository_context,
             document_focus=data.document_focus,
             process_editor_context=data.process_editor_context,
+            project_task_id=data.project_task_id,
             editor_tool_surface=await _editor_tool_surface(room_id,
                 process_editor=data.process_editor_context is not None, document_editor=data.document_editor,
-                document_id=data.displayed_document_id),
+                document_id=data.displayed_document_id, project_task_id=data.project_task_id),
             language=data.language or await current_language(),
             desktop_screen_session=await _desktop_source(desktop_key or ""),
         )
@@ -1526,6 +1538,7 @@ async def create_attachment_message(
     document_focus: Annotated[Json[DocumentFocus] | None, Form()] = None,
     process_editor_context: Annotated[Json[ProcessEditorContext] | None, Form()] = None,
     document_editor: Annotated[bool, Form()] = False,
+    project_task_id: Annotated[int | None, Form(gt=0, le=2147483647)] = None,
     resource_uris: Annotated[Json[AttachmentResourceUris] | None, Form()] = None,
     draft_file_keys: list[UUID] = Form(default=[], max_length=20),
     draft_revision: int | None = Form(default=None, ge=0),
@@ -1548,7 +1561,7 @@ async def create_attachment_message(
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     if sum(value is not None for value in (
-        displayed_document_id, displayed_repository_id, process_editor_context,
+        displayed_document_id, displayed_repository_id, process_editor_context, project_task_id,
     )) > 1:
         raise HTTPException(422, "Only one displayed work resource is allowed")
     try:
@@ -1608,9 +1621,10 @@ async def create_attachment_message(
             repository_context=repository_context,
             document_focus=document_focus,
             process_editor_context=process_editor_context,
+            project_task_id=project_task_id,
             editor_tool_surface=await _editor_tool_surface(room_id,
                 process_editor=process_editor_context is not None, document_editor=document_editor,
-                document_id=displayed_document_id),
+                document_id=displayed_document_id, project_task_id=project_task_id),
             language=language or await current_language(),
             desktop_screen_session=await _desktop_source(desktop_key or ""),
         )

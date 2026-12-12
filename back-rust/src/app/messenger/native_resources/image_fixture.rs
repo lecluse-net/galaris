@@ -17,10 +17,18 @@ pub(crate) async fn publish_image(
     user: i32,
     connection: i32,
 ) -> String {
+    publish_attachment(pool, root, room, user, connection, None).await
+}
+
+pub(crate) async fn publish_attachment(
+    pool: &PgPool,
+    root: &Path,
+    room: Uuid,
+    user: i32,
+    connection: i32,
+    pdf: Option<Vec<u8>>,
+) -> String {
     let image = Uuid::new_v4();
-    let hex = image.simple().to_string();
-    let key = format!("{}/{}/{image}", &hex[..2], &hex[2..4]);
-    let bytes = STANDARD.decode(PNG).unwrap();
     let mut db = pool.begin().await.unwrap();
     let target = native_input::lock_target(&mut db, room, user)
         .await
@@ -51,41 +59,75 @@ pub(crate) async fn publish_image(
             .await
             .unwrap();
     let uri = format!("chat://{locator}/{image}");
-    sqlx::query("INSERT INTO public.file_stores (id,code) VALUES(gen_random_uuid(),'disk') ON CONFLICT(code) DO NOTHING")
-        .execute(&mut *db).await.unwrap();
-    let store: Uuid = sqlx::query_scalar("SELECT id FROM public.file_stores WHERE code='disk'")
-        .fetch_one(&mut *db)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO public.messenger_files (id,connection_id,name,mime_type,kind) VALUES($1,$2,'synthetic.png','image/png','image')")
-        .bind(image).bind(connection).execute(&mut *db).await.unwrap();
+    let (name, mime, kind) = if let Some(bytes) = pdf {
+        store_file(
+            &mut db,
+            root,
+            image,
+            &bytes,
+            "synthetic.pdf",
+            "application/pdf",
+        )
+        .await;
+        ("synthetic.pdf", "application/pdf", "other")
+    } else {
+        store_image(&mut db, root, image).await;
+        ("synthetic.png", "image/png", "image")
+    };
+    sqlx::query("INSERT INTO public.messenger_files (id,connection_id,name,mime_type,kind) VALUES($1,$2,$3,$4,$5)")
+        .bind(image).bind(connection).bind(name).bind(mime).bind(kind).execute(&mut *db).await.unwrap();
     sqlx::query("INSERT INTO public.messenger_message_files VALUES ($1,0,$2)")
         .bind(old)
         .bind(image)
         .execute(&mut *db)
         .await
         .unwrap();
-    sqlx::query(
-        "INSERT INTO public.files (id,name,media_type,size_bytes,sha256,backend,storage_key)
-                 VALUES($1,'synthetic.png','image/png',$2,$3,'disk',$4)",
-    )
-    .bind(image)
-    .bind(bytes.len() as i64)
-    .bind(format!("{:x}", Sha256::digest(&bytes)))
-    .bind(&key)
-    .execute(&mut *db)
-    .await
-    .unwrap();
     sqlx::query("INSERT INTO public.file_aliases(id,uri,file_id) VALUES(gen_random_uuid(),$1,$2)")
         .bind(&uri)
         .bind(image)
         .execute(&mut *db)
         .await
         .unwrap();
+    db.commit().await.unwrap();
+    uri
+}
+
+pub(crate) async fn store_image(db: &mut sqlx::PgConnection, root: &Path, image: Uuid) {
+    let bytes = STANDARD.decode(PNG).unwrap();
+    store_file(db, root, image, &bytes, "synthetic.png", "image/png").await;
+}
+
+async fn store_file(
+    db: &mut sqlx::PgConnection,
+    root: &Path,
+    image: Uuid,
+    bytes: &[u8],
+    name: &str,
+    mime: &str,
+) {
+    let hex = image.simple().to_string();
+    let key = format!("{}/{}/{image}", &hex[..2], &hex[2..4]);
+    sqlx::query("INSERT INTO public.file_stores (id,code) VALUES(gen_random_uuid(),'disk') ON CONFLICT(code) DO NOTHING")
+        .execute(&mut *db).await.unwrap();
+    let store: Uuid = sqlx::query_scalar("SELECT id FROM public.file_stores WHERE code='disk'")
+        .fetch_one(&mut *db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO public.files (id,name,media_type,size_bytes,sha256,backend,storage_key)
+                 VALUES($1,$5,$6,$2,$3,'disk',$4)",
+    )
+    .bind(image)
+    .bind(bytes.len() as i64)
+    .bind(format!("{:x}", Sha256::digest(&bytes)))
+    .bind(&key)
+    .bind(name)
+    .bind(mime)
+    .execute(&mut *db)
+    .await
+    .unwrap();
     let file = root.join(key);
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(root.join(".store-uuid"), store.to_string()).unwrap();
     fs::write(file, bytes).unwrap();
-    db.commit().await.unwrap();
-    uri
 }

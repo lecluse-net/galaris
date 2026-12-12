@@ -58,37 +58,57 @@ pub(crate) async fn admit_calendar(
     if definition_row.engine != "galaris" {
         return Err(Error::Unsupported);
     }
-    let xml = definition_row.xml.ok_or(Error::Unsupported)?;
-    let (plan, graph) = Plan::compile(&xml).ok_or(Error::Unsupported)?;
-    if !plan.is_local() {
+    let xml = definition_row.xml.as_deref().ok_or(Error::Unsupported)?;
+    let (plan, graph) = Plan::compile(xml).ok_or(Error::Unsupported)?;
+    if !plan.is_scheduled() || plan.has_agent_tasks() {
         return Err(Error::Unsupported);
     }
     let input = plan.input(&Map::new()).map_err(|_| Error::Unavailable)?;
+    enqueue(db,agent,definition,definition_row,plan,graph,input,&key,
+        json!({"scheduled_definition_id":definition,"calendar_trigger":true,"scheduled_by_agent":scheduled_by_agent,"calendar_dispatch_runtime":"rust"}),None).await
+}
+
+pub(super) async fn enqueue(
+    db: &mut PgConnection,
+    agent: i32,
+    definition: i32,
+    definition_row: Definition,
+    plan: Plan,
+    graph: Value,
+    input: Map<String, Value>,
+    key: &str,
+    origin: Value,
+    work: Option<Uuid>,
+) -> Result<Uuid, Error> {
+    let xml = definition_row.xml.ok_or(Error::Unsupported)?;
     let recorded = Utc::now();
     let mut origins = Map::new();
     for name in plan.selected_inputs() {
         if let Some(value) = input.get(name) {
             let bytes = serde_json::to_vec(value).map_err(|_| Error::Unavailable)?;
-            origins.insert(
-                name.to_owned(),
-                json!({"kind":"default","value_sha256":format!("{:x}", Sha256::digest(bytes)),
-                    "definition_revision":definition_row.revision,"recorded_at":recorded}),
-            );
+            let mut provenance = json!({"kind":"agent","value_sha256":format!("{:x}",Sha256::digest(bytes)),"recorded_at":recorded});
+            if plan.uses_default(name, value) {
+                provenance["kind"] = json!("default");
+                provenance["definition_revision"] = json!(definition_row.revision);
+            }
+            origins.insert(name.to_owned(), provenance);
         }
     }
 
     let run = Uuid::new_v4();
-    let snapshot = json!({
+    let mut snapshot = json!({
         "version":1,"workflow_id":definition_row.workflow,"process_label":definition_row.label,
         "service_code":"galaris","input":input,"files":[],"participant_agents":[agent],"start_event_id":plan.start,
         "definition":{"xml":xml,"graph":graph,"revision":definition_row.revision},
-        "scheduled_definition_id":definition,"calendar_trigger":true,"scheduled_by_agent":scheduled_by_agent,
-        "calendar_dispatch_runtime":"rust",
     });
+    snapshot
+        .as_object_mut()
+        .ok_or(Error::Unavailable)?
+        .extend(origin.as_object().cloned().ok_or(Error::Unavailable)?);
     sqlx::query(
         "INSERT INTO public.process_runs (id,process_id,launcher_agent_id,engine_code,correlation_id,
-               callback_token,launch_snapshot,input,idempotency_key,engine_metadata,input_provenance)
-         VALUES ($1,$2,$3,'galaris',$4,$5,$6,$7,$8,$9,$10)",
+               callback_token,launch_snapshot,input,idempotency_key,engine_metadata,input_provenance,work_id)
+         VALUES ($1,$2,$3,'galaris',$4,$5,$6,$7,$8,$9,$10,$11)",
     )
     .bind(run)
     .bind(definition)
@@ -100,6 +120,7 @@ pub(crate) async fn admit_calendar(
     .bind(key)
     .bind(json!({"native":{"execution_profile":PROFILE,"initialized":false,"status":"queued"}}))
     .bind(Value::Object(origins.clone()))
+    .bind(work)
     .execute(&mut *db)
     .await?;
     sqlx::query("INSERT INTO public.process_start_jobs (run_id) VALUES ($1)")
@@ -143,9 +164,9 @@ pub(crate) async fn admit_calendar(
 pub(super) struct Definition {
     pub(super) engine: String,
     pub(super) workflow: String,
-    label: String,
-    xml: Option<String>,
-    revision: i32,
+    pub(super) label: String,
+    pub(super) xml: Option<String>,
+    pub(super) revision: i32,
 }
 
 // No one-action approval is active in a scheduled job. The built-in
@@ -170,6 +191,28 @@ async fn automatic_start(db: &mut PgConnection, agent: i32) -> Result<bool, sqlx
         }
     }
     Ok(false)
+}
+
+/// Bind a public process code to the same admission used when the reminder
+/// fires. A one-shot approval cannot authorize automatic future launches.
+pub(crate) async fn calendar_target(
+    db: &mut PgConnection,
+    agent: i32,
+    code: &str,
+) -> Result<Option<(i32, i32, String)>, sqlx::Error> {
+    let rows: Vec<i32> = sqlx::query_scalar(
+        "SELECT id FROM public.process_definitions
+         WHERE code=$1 AND deleted_at IS NULL AND NOT archived ORDER BY id LIMIT 2 FOR SHARE",
+    )
+    .bind(code)
+    .fetch_all(&mut *db)
+    .await?;
+    let [id] = rows.as_slice() else {
+        return Ok(None);
+    };
+    Ok(visible_definition(db, agent, *id, true)
+        .await?
+        .map(|definition| (*id, definition.revision, definition.label)))
 }
 
 pub(super) async fn visible_definition(

@@ -152,8 +152,7 @@ Pour réduire le délai, un workflow peut envoyer un événement à l’URL reç
 `success`, `error` et `cancelled`. Pour une erreur, envoyez un objet `error` contenant au
 moins `code` et `message`.
 
-L’ancienne route `/api/processus/...` reste acceptée comme alias déprécié, mais toute
-nouvelle intégration doit utiliser `/api/processes/...`.
+Avant la mise à jour, remplacez `/api/processus/` par `/api/processes/` dans les URL enregistrées dans n8n, y compris pour les exécutions en cours. L’ancien préfixe ne fonctionne plus.
 
 ## 6. Annulation et limites
 

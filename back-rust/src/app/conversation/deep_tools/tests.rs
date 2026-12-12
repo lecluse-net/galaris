@@ -290,6 +290,25 @@ async fn postgres_deep_directory_binds_receipts_per_tool_and_shares_budget()
         None
     );
 
+    let list_answer: AIResult = serde_json::from_value(json!({
+        "prompt":"Synthetic directory request", "result":"Synthetic answer",
+        "usage":{"tool_calls":1}, "messages":[
+            {"type":"tool","tool_name":"team_list","tool_call_external_id":"toolu_a",
+             "tool_arguments":args,"content":first}
+        ],
+    }))?;
+    assert!(validate_terminal_checkpoint(&mut db, &cipher, &claim, &list_answer).await?);
+    let mut withdrawn = db.begin().await?;
+    sqlx::query("UPDATE public.agent_groups SET deleted_at=clock_timestamp() WHERE id=$1")
+        .bind(team)
+        .execute(&mut *withdrawn)
+        .await?;
+    assert_eq!(
+        validate_terminal_checkpoint(&mut withdrawn, &cipher, &claim, &list_answer).await,
+        Err(InferenceError::Forbidden)
+    );
+    withdrawn.rollback().await?;
+
     let members_binding =
         DeepTeamDirectory::initial_binding_for(&mut db, &cipher, &claim, DirectoryRead::Members)
             .await?
@@ -377,6 +396,26 @@ async fn postgres_deep_directory_binds_receipts_per_tool_and_shares_budget()
         ],
     }))?;
     assert!(validate_terminal_checkpoint(&mut db, &cipher, &claim, &terminal).await?);
+
+    // Both the projected answer and its counter omit the second read. The
+    // durable journal still owns the receipt and must prevent publication.
+    let mut omitted = db.begin().await?;
+    sqlx::query(
+        "UPDATE public.deep_submissions
+         SET inference_admission=jsonb_set(inference_admission, '{tool_calls_used}', '1'::jsonb)
+         WHERE id=$1",
+    )
+    .bind(claim.submission_id)
+    .execute(&mut *omitted)
+    .await?;
+    let mut partial = terminal.clone();
+    partial.messages.pop();
+    partial.usage.tool_calls = 1;
+    assert_eq!(
+        validate_terminal_checkpoint(&mut omitted, &cipher, &claim, &partial).await,
+        Err(InferenceError::Forbidden)
+    );
+    omitted.rollback().await?;
 
     let mut missing_team = db.begin().await?;
     sqlx::query(

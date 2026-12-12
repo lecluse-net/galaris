@@ -15,7 +15,7 @@ use crate::app::{
 };
 
 const ORIGINAL: &str = "Question synthétique interrompue.";
-const QUEUED: &str = "Question synthétique déjà en attente.";
+const NEXT_INPUT: &str = "Question synthétique suivante.";
 const REDIRECT: &str = "Demande synthétique de réorientation.";
 const REPLACEMENT: &str = "Réponse synthétique réorientée.";
 const FOLLOWUP: &str = "Réponse synthétique suivante.";
@@ -121,7 +121,7 @@ async fn deep_events(client: &Client, url: &str, token: &str, after: i64) -> Vec
 
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
-async fn postgres_agent_official_claude_deep_steers_before_an_earlier_queued_input() {
+async fn postgres_agent_official_claude_deep_steers_before_an_ordinary_followup() {
     let pool = test_pool().await;
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
         .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
@@ -219,7 +219,6 @@ async fn postgres_agent_official_claude_deep_steers_before_an_earlier_queued_inp
         assert_eq!(live["submissions"][1]["sequence"], 2);
         assert!(live["submissions"][1]["response_message_id"].is_null());
         assert_eq!(live["submissions"][1]["can_steer"], true);
-        let (_, queued) = chat(client, &pool, &endpoint, &token, QUEUED).await;
         let key = Uuid::new_v4();
         let body = json!({"client_message_id":key,"text":format!("@steer {REDIRECT}"),"text_format":"composer"});
         let send = || client.post(&endpoint).bearer_auth(&token).json(&body).send();
@@ -236,6 +235,13 @@ async fn postgres_agent_official_claude_deep_steers_before_an_earlier_queued_inp
         ).bind(session).bind(message).fetch_one(&pool).await.unwrap();
         assert_eq!(prior, original);
 
+        // Decision 0333: ordinary input supersedes unanswered submissions.
+        // Steer the live turn first, then confirm that the next ordinary
+        // request sees the committed replacement and keeps its own answer.
+        wait_completed(&pool, redirect).await;
+        let (next_session, next) = chat(client, &pool, &endpoint, &token, NEXT_INPUT).await;
+        assert_eq!(next_session, session);
+
         let settled = tokio::time::timeout(Duration::from_secs(40), async {
             loop {
                 let turns: Vec<(Uuid,String,Option<String>)> = sqlx::query_as(
@@ -248,12 +254,12 @@ async fn postgres_agent_official_claude_deep_steers_before_an_earlier_queued_inp
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-        }).await.expect("Claude Deep steering should settle all three submissions");
+        }).await.expect("Claude Deep steering should settle all four submissions");
         assert_eq!(settled, [
             (earlier, "completed".into(), Some(EARLIER_REPLY.into())),
             (original, "interrupted".into(), None),
-            (queued, "completed".into(), Some(FOLLOWUP.into())),
             (redirect, "completed".into(), Some(REPLACEMENT.into())),
+            (next, "completed".into(), Some(FOLLOWUP.into())),
         ]);
         assert_eq!(deep_events(client, &original_events, &token, 0).await, streamed);
         assert!(deep_events(client, &original_events, &token, 2).await.is_empty());
@@ -269,8 +275,8 @@ async fn postgres_agent_official_claude_deep_steers_before_an_earlier_queued_inp
         let third = requests[3]["messages"].to_string();
         assert!(first.contains(ORIGINAL));
         assert!(second.contains(ORIGINAL) && second.contains(REDIRECT) && second.contains(EARLIER_REPLY));
-        assert!(!second.contains(QUEUED) && !second.contains("@steer"));
-        assert!(third.contains(QUEUED) && third.contains(REPLACEMENT));
+        assert!(!second.contains(NEXT_INPUT) && !second.contains("@steer"));
+        assert!(third.contains(NEXT_INPUT) && third.contains(REPLACEMENT));
         assert!(!third.contains(ORIGINAL), "the interrupted input is scoped to its replacement");
 
         let fork = client.post(format!("{base}/deep/{redirect}/fork")).bearer_auth(&token).send().await.unwrap();
@@ -282,7 +288,7 @@ async fn postgres_agent_official_claude_deep_steers_before_an_earlier_queued_inp
             .bearer_auth(&token).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
         let journal = history["items"].to_string();
         assert!(journal.contains(ORIGINAL) && journal.contains(REDIRECT) && journal.contains(REPLACEMENT));
-        assert!(!journal.contains(QUEUED) && !journal.contains(FOLLOWUP));
+        assert!(!journal.contains(NEXT_INPUT) && !journal.contains(FOLLOWUP));
 
         sqlx::query("UPDATE messenger_messages SET deleted_at=clock_timestamp()
                      WHERE id=(SELECT message_id FROM deep_submissions WHERE id=$1)")

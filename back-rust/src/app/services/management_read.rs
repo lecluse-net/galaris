@@ -21,6 +21,36 @@ use super::protocol_catalogue::{catalogue, truthy};
 
 pub const READ_PRIVILEGES: &[&str] = &["SERVICE_ACCESS", "SERVICE_EDIT"];
 
+#[derive(Serialize, sqlx::FromRow)]
+pub(crate) struct ConnectedService {
+    code: String,
+    label: String,
+}
+
+/// Public presentation for an authorized Agent. No connection parameters
+/// or protocol settings leave the database.
+pub(crate) async fn connected_external_services(
+    db: &mut PgConnection,
+    agent: i32,
+) -> Result<Vec<ConnectedService>, Error> {
+    let integrated: Vec<_> = rest_catalogue::integrated_codes()
+        .iter()
+        .map(String::as_str)
+        .collect();
+    sqlx::query_as(
+        "SELECT DISTINCT s.code,s.label FROM public.services s
+         JOIN public.connections c ON c.service_id=s.id AND c.agent_id=$1 AND c.active
+         WHERE s.code <> ALL($2) AND 'object' IN (
+             jsonb_typeof(s.mcp_config),jsonb_typeof(s.rest_config),jsonb_typeof(s.file_share_config),
+             jsonb_typeof(s.messenger_config),jsonb_typeof(s.mail_config),jsonb_typeof(s.calendar_config))
+         ORDER BY s.label,s.code",
+    )
+    .bind(agent)
+    .bind(integrated)
+    .fetch_all(db)
+    .await
+}
+
 /// Software-reserved Services or Services that cannot be disabled have no
 /// editable configuration, even when displayed in another domain's picker.
 pub fn can_edit_service(code: &str, can_disable: bool) -> bool {
@@ -30,7 +60,7 @@ pub fn can_edit_service(code: &str, can_disable: bool) -> bool {
 pub(super) const COLUMNS: &str = r#"
     SELECT id, code, label, description, icon, catalog, capabilities, can_disable,
            mcp_config, rest_config, file_share_config, messenger_config, mail_config, calendar_config,
-           listener_config, connection_schema, global_params, work_config AS task_config,
+           listener_config, connection_schema, global_params, work_config,
            replace(to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '.000000Z', 'Z') AS created_at,
            replace(to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '.000000Z', 'Z') AS updated_at
     FROM public.services"#;
@@ -54,6 +84,7 @@ const FUNCTION_FAMILIES: &[&str] = &[
     "messenger",
     "multimedia",
     "process",
+    "project",
     "rest",
     "service",
     "skills",
@@ -333,7 +364,7 @@ pub struct ServiceRead {
     pub public: Value,
 }
 
-fn redact_parameter_defaults(schema: &mut Value) {
+pub(super) fn redact_parameter_defaults(schema: &mut Value) {
     for param in schema["params"]
         .as_object_mut()
         .into_iter()
@@ -398,7 +429,7 @@ pub(super) fn project(row: &PgRow, channels: &[String]) -> Result<ServiceRead, E
             "desktop_mcp_relay":desktop_url(&cfg.mcp),
             "has_function_permissions":cfg.functions(code, channels),
             "connection_schema":schema, "global_params":global,
-            "task_config":optional(&field(row, "task_config")?, |value|
+            "work_config":optional(&field(row, "work_config")?, |value|
                 rest_catalogue::merge_defaults(json!({"label":null, "objective":null}), value)),
             "created_at":row.try_get::<&str,_>("created_at")?, "updated_at":row.try_get::<&str,_>("updated_at")?,
         }),
@@ -595,4 +626,46 @@ pub(crate) async fn connection_configuration(
         calendar: field(&row, "calendar_config")?,
         mail: field(&row, "mail_config")?,
     }))
+}
+
+/// Authorization material for a Mail-only service. Mixed protocols may
+/// contribute their own runtime secrets and require a separate projection.
+pub(crate) async fn mail_consent_tool(
+    db: &mut PgConnection,
+    id: i32,
+) -> Result<Option<Value>, Error> {
+    let Some(row) = query(&format!("{COLUMNS} WHERE id=$1"))
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let cfg = Configuration::read(&row)?;
+    if !cfg.mail.is_object()
+        || [&cfg.mcp, &cfg.rest, &cfg.listener, &cfg.calendar]
+            .iter()
+            .any(|v| truthy(v))
+        || truthy(&field(&row, "work_config")?)
+        || [&cfg.files, &cfg.messenger]
+            .iter()
+            .any(|v| truthy(v) && v["service"] != "mail")
+    {
+        return Ok(None);
+    }
+    let file = rest_catalogue::merge_defaults(
+        json!({"service":"mail","base_url":"","param_map":{}}),
+        &cfg.files,
+    );
+    let messenger = rest_catalogue::merge_defaults(
+        json!({"service":"mail","settings":{},"param_map":{}}),
+        &cfg.messenger,
+    );
+    Ok(Some(json!({
+        "code":row.try_get::<String,_>("code")?, "can_disable":row.try_get::<bool,_>("can_disable")?,
+        "mcp":null,"rest":null,"listener":null,"calendar":null,"work":null,
+        "file_share":file,"messenger":messenger,"mail":protocol_config(&cfg.mail),
+        "connection":effective_parameter_schema(&row)?,
+        "has_api":false,"has_mail":true,"has_calendar":false
+    })))
 }

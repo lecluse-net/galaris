@@ -7,13 +7,13 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::{
+        dispatch::{
+            DispatchChoice, DispatchChoices, DispatchDecision, DispatchSelection, DriverPolicy,
+            Effort, Language, Organization, Route, WorkConstraints, work_dispatch,
+        },
+        harness::{
             contracts::{InferenceError, InferenceRequest, ModelParameters, Output},
             decision::DecisionQuestions,
-            policy::{
-                DispatchChoice, DispatchChoices, DispatchDecision, DispatchSelection, DriverPolicy,
-                Effort, Language, Organization, Route, WorkConstraints, work_dispatch,
-            },
         },
         llm::store::InferenceStore,
     },
@@ -29,16 +29,34 @@ use super::{
 
 pub(super) mod catalog;
 pub(crate) mod chat_admission;
+pub(crate) mod delegation;
 mod decision;
+mod external;
+pub(crate) use external::managed_snapshot;
+pub(super) use external::retry_external;
+pub(crate) mod openai;
+pub(crate) mod input;
 pub(super) mod retry;
 mod runtime;
+pub(crate) use runtime::clarification::answer as answer_clarification;
+pub(super) use runtime::clarification::planner::ask as ask_plan_question;
 pub(crate) use runtime::serve;
-pub(super) use runtime::{execution_result, failure_message};
+pub(super) use runtime::{completion_projection, execution_result, failure_message};
 
 const NATIVE_OWNER: &str = "rust-task-text";
 pub(super) const WORKER: &str = NATIVE_OWNER;
 pub(super) const LEASE_SECONDS: i32 = 45;
 const AGENT_SLOT_NAMESPACE: i32 = 0x47414C;
+
+#[cfg(test)]
+pub(crate) async fn occupy_agent_slot(tx: &mut Tx<'_>, agent: i32) {
+    sqlx::query("SELECT pg_advisory_xact_lock($1,$2)")
+        .bind(AGENT_SLOT_NAMESPACE)
+        .bind(agent)
+        .execute(&mut **tx)
+        .await
+        .unwrap();
+}
 const USER_SLOT_NAMESPACE: i32 = 0x55534552;
 
 type Tx<'a> = Transaction<'a, Postgres>;
@@ -79,6 +97,10 @@ struct NativeRun {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NativeDispatch {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    contact_infos: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    targets: Option<catalog::DispatchTargets>,
     choices: Vec<DispatchChoice>,
     language: Language,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,6 +112,7 @@ struct NativeDispatch {
 
 #[derive(FromRow)]
 struct WorkDraft {
+    agent_driver: String,
     agent_id: i32,
     owner_id: i32,
     requester: Option<i32>,
@@ -120,8 +143,15 @@ pub(crate) async fn launch(
         return Err(LaunchError::Forbidden);
     }
     let manage_all = authorize::lock_any(&mut tx, actor_id, role_id, &["AGENT_MANAGE_ALL"]).await?;
+    native_control::prepare_human_resume(&mut tx, super::native_read::Scope{user:actor_id,global:manage_all},work_id).await?;
     let id = launch_draft_in(
-        pool, &mut tx, work_id, actor_id, manage_all, None, encryption,
+        pool,
+        &mut tx,
+        work_id,
+        (actor_id, role_id),
+        manage_all,
+        None,
+        encryption,
     )
     .await?;
     tx.commit().await?;
@@ -132,17 +162,26 @@ pub(super) async fn launch_draft_in(
     pool: &PgPool,
     mut tx: &mut Tx<'_>,
     work_id: Uuid,
-    actor_id: i32,
+    (actor_id, role_id): (i32, Option<i32>),
     manage_all: bool,
     scheduled: Option<ScheduledSource>,
     encryption: Option<&Encryption>,
 ) -> Result<Uuid, LaunchError> {
-    let draft = read_draft(&mut tx, work_id, actor_id, manage_all, scheduled).await?;
+    let mut draft = read_draft(&mut tx, work_id, actor_id, manage_all, scheduled).await?;
     if draft.status == "DISPATCH"
         && draft.owned_native
         && let Some(inference) = native_control::release_dispatch(tx, work_id, actor_id).await?
     {
         return Ok(inference);
+    }
+    if draft.status == "EXEC"
+        && draft.owned_native
+        && draft
+            .data
+            .as_ref()
+            .is_some_and(|data| data["pause_reasons"] == json!(["user"]))
+    {
+        return Err(LaunchError::Conflict);
     }
     let forced_plan = is_explicit_plan(
         draft.forced_route.as_deref(),
@@ -162,11 +201,32 @@ pub(super) async fn launch_draft_in(
     {
         return Ok(run.inference_id);
     }
+    if draft.agent_driver == external::DRIVER
+        && matches!(draft.status.as_str(), "EXEC" | "SUCCESS" | "ERROR")
+        && let Some(id) = external::previous(tx, work_id).await?
+    {
+        return Ok(id);
+    }
     if draft.status != "CREATE" || !draft.unstarted {
         return Err(LaunchError::Conflict);
     }
+    let mut review=false;
     let mut data = draft.data.unwrap_or_else(|| json!({}));
     match scheduled {
+        Some(ScheduledSource::OpenAi(agent)) => {
+            if draft.agent_id != agent
+                || draft.requester != Some(actor_id)
+                || !openai::valid_source(tx, work_id, agent).await?
+            {
+                return Err(LaunchError::Forbidden);
+            }
+            openai::remove_metadata(&mut data);
+        }
+        Some(ScheduledSource::Process{run,node})=>{
+            if data["process_run_id"]!=json!(run)||data["process_node_run_id"]!=json!(node)||data["native_process_activity"]!=true{return Err(LaunchError::Forbidden)}
+            let fields=data.as_object_mut().ok_or(LaunchError::InvalidInput)?;
+            for k in ["process_run_id","process_node_run_id","native_process_activity"]{fields.remove(k);}
+        }
         Some(ScheduledSource::Calendar(trigger)) => {
             if data.get("calendar_trigger_id") != Some(&json!(trigger)) {
                 return Err(LaunchError::Conflict);
@@ -176,6 +236,7 @@ pub(super) async fn launch_draft_in(
                 .remove("calendar_trigger_id");
         }
         Some(ScheduledSource::Goal { goal, cycle }) => {
+            review=sqlx::query_scalar("SELECT is_weekly_retrospective FROM public.goals WHERE id=$1 AND agent_id=$2 AND deleted_at IS NULL FOR SHARE").bind(goal).bind(draft.agent_id).fetch_one(&mut **tx).await?;
             if data.get("native_goal_admission")
                 != Some(&super::scheduled_admission::goal_receipt(goal, cycle))
                 || data.get("goal_cycle_id") != Some(&json!(cycle))
@@ -225,13 +286,90 @@ pub(super) async fn launch_draft_in(
         return Err(LaunchError::Unsupported);
     }
     let language = data["language"].as_str().unwrap_or("en");
-    let automatic = draft.forced_route.is_none() && draft.forced_effort.is_none();
+    if scheduled.is_none() && draft.owned_native {
+        let controls = (
+            draft.forced_route.as_deref(),
+            draft.forced_effort.as_deref(),
+        );
+        let policy = DriverPolicy::for_driver(Some(&draft.agent_driver))
+            .map_err(|_| LaunchError::Unsupported)?;
+        let effective =
+            crate::app::dispatch::human_work_controls(policy, &objective, controls.0, controls.1);
+        if effective != controls {
+            sqlx::query("UPDATE public.work SET forced_route=$2,forced_effort=$3 WHERE id=$1")
+                .bind(work_id)
+                .bind(effective.0)
+                .bind(effective.1)
+                .execute(&mut **tx)
+                .await?;
+            (draft.forced_route, draft.forced_effort) = (
+                effective.0.map(str::to_owned),
+                effective.1.map(str::to_owned),
+            );
+        }
+    }
+    let forced_plan = is_explicit_plan(
+        draft.forced_route.as_deref(),
+        draft.forced_effort.as_deref(),
+    );
+    let automatic = needs_dispatch(
+        draft.forced_route.as_deref(),
+        draft.forced_effort.as_deref(),
+    );
     let forced_exec = explicit_exec_effort(
         draft.forced_route.as_deref(),
         draft.forced_effort.as_deref(),
     );
     if (automatic || forced_plan) && !draft.owned_native {
         return Err(LaunchError::Unsupported);
+    }
+    let contact_infos = if review || matches!(scheduled, Some(ScheduledSource::Process{..})){Vec::new()}else{crate::app::contact::acquisition::capture_work_in(
+        tx,
+        draft.agent_id,
+        work_id,
+        data["text"].as_str().unwrap_or(&objective),
+    )
+    .await?};
+    if draft.agent_driver == external::DRIVER {
+        let agent_api = matches!(scheduled, Some(ScheduledSource::OpenAi(_)));
+        if (scheduled.is_some() && !agent_api)
+            || draft.forced_effort.as_deref() == Some("high")
+            || !draft.owned_native
+            || draft.reasoning_effort_override.is_some()
+            || !(automatic || forced_exec == Some(Effort::Standard))
+        {
+            return Err(LaunchError::Unsupported);
+        }
+        let objective = if agent_api {
+            openai::context(tx, work_id, objective).await?
+        } else {
+            objective
+        };
+        return external::launch(
+            tx,
+            work_id,
+            external::Context {
+                agent_api,
+                chat_link: None,
+                agent: draft.agent_id,
+                owner: draft.owner_id,
+                requester,
+                actor: actor_id,
+                role: role_id,
+            },
+            WorkConstraints {
+                forced_route: draft.forced_route.as_deref(),
+                forced_effort: draft.forced_effort.as_deref(),
+                current_message: &objective,
+                sender_is_ai: agent_api,
+                language,
+                ..WorkConstraints::default()
+            },
+            &contact_infos,
+            encryption,
+            None,
+        )
+        .await;
     }
     let target = catalog::resolve_execution(
         &mut tx,
@@ -254,6 +392,7 @@ pub(super) async fn launch_draft_in(
     )
     .await?;
 
+    if matches!(scheduled,Some(ScheduledSource::Process{..})) && target.driver!=WorkDriver::Internal{return Err(LaunchError::Unsupported)}
     let policy = DriverPolicy::for_driver(Some(target.driver.code()))
         .map_err(|_| LaunchError::Unsupported)?;
     let selection = work_dispatch(
@@ -262,6 +401,8 @@ pub(super) async fn launch_draft_in(
             forced_route: draft.forced_route.as_deref(),
             forced_effort: draft.forced_effort.as_deref(),
             current_message: &objective,
+            // Scheduled objectives may embed model output or remote event text.
+            sender_is_ai: scheduled.is_some(),
             language,
             ..WorkConstraints::default()
         },
@@ -302,13 +443,19 @@ pub(super) async fn launch_draft_in(
             &store,
             work_id,
             actor_id,
-            deterministic_dispatch(&decision, target.driver, policy),
+            deterministic_dispatch(&decision, target.driver.code(), policy, &contact_infos),
             encryption,
+            None,
         )
         .await?;
         return Ok(inference_id);
     }
     let lease = Uuid::new_v4();
+    let objective = if matches!(scheduled, Some(ScheduledSource::OpenAi(_))) {
+        openai::context(tx, work_id, objective).await?
+    } else {
+        objective
+    };
     let (run, request) = text_turn(
         &target,
         work_id,
@@ -324,6 +471,7 @@ pub(super) async fn launch_draft_in(
             run,
             request,
             DispatchStart {
+                contact_infos,
                 choices,
                 language,
                 requester,
@@ -353,8 +501,9 @@ pub(super) async fn launch_draft_in(
         ExplicitStart {
             effort: requested,
             chat_link: None,
+            text_only: false,
         },
-        &deterministic_dispatch(&decision, target.driver, policy),
+        &deterministic_dispatch(&decision, target.driver.code(), policy, &contact_infos),
     )
     .await?;
     match target.driver {
@@ -386,11 +535,14 @@ pub(super) async fn launch_draft_in(
 
 #[derive(Clone, Copy)]
 pub(super) enum ScheduledSource {
+    OpenAi(i32),
     Calendar(Uuid),
+    Process{run:Uuid,node:Uuid},
     Goal { goal: Uuid, cycle: Uuid },
 }
 
 struct DispatchStart<'a> {
+    contact_infos: Vec<Value>,
     choices: DispatchChoices,
     language: Language,
     requester: i32,
@@ -407,13 +559,66 @@ async fn reserve_dispatch_in(
     executor: InferenceRequest,
     start: DispatchStart<'_>,
 ) -> Result<Uuid, LaunchError> {
-    let model = catalog::resolve_dispatch(
+    let Some(model) = catalog::resolve_dispatch(
         tx,
         executor_run.claim.agent_id,
         start.requester,
         start.encryption,
     )
-    .await?;
+    .await?
+    else {
+        let Some(&choice) = start.choices.choices().first() else {
+            return Err(LaunchError::Unsupported);
+        };
+        if choice.route != Route::Exec || choice.effort != Effort::Standard {
+            return Err(LaunchError::Unsupported);
+        }
+        let policy =
+            DriverPolicy::for_driver(Some("internal")).map_err(|_| LaunchError::Unsupported)?;
+        let decision = DispatchDecision {
+            choice,
+            language: start.language,
+            organization: Organization::Direct,
+            clarification_questions: vec![],
+        };
+        let mut trace = deterministic_dispatch(&decision, "internal", policy, &start.contact_infos);
+        trace["decision"]["reasoning"] =
+            json!("No dispatcher model is configured; using the simplest permitted choice.");
+        trace["policy_notes"] = json!(["Dispatcher model not configured"]);
+        trace["pipeline_policy"]["dispatch_choices"] = json!(start.choices.choices());
+        if start
+            .choices
+            .choices()
+            .iter()
+            .any(|item| item.route == Route::Plan)
+        {
+            trace["allowed_routes"] = json!(["EXEC", "PLAN"]);
+        }
+        let lease = Uuid::new_v4();
+        persist_claim(
+            tx,
+            &executor_run,
+            lease,
+            start.actor_id,
+            ExplicitStart {
+                effort: Effort::Standard,
+                chat_link: start.chat_link,
+                text_only: true,
+            },
+            &trace,
+        )
+        .await?;
+        execution::submit_in(
+            store,
+            tx,
+            executor_run.inference_id,
+            &executor,
+            &executor_run.claim,
+            lease,
+        )
+        .await?;
+        return Ok(executor_run.inference_id);
+    };
     let mut claim = executor_run.claim.clone();
     claim.attempt_id = Uuid::new_v4();
     claim.run_id = Uuid::new_v4();
@@ -464,6 +669,8 @@ async fn reserve_dispatch_in(
         claim,
         base_cost: executor_run.base_cost,
         dispatch: Some(NativeDispatch {
+            contact_infos: start.contact_infos,
+            targets: Some(catalog::dispatch_targets(tx, executor_run.claim.agent_id).await?),
             choices: start.choices.choices().to_vec(),
             language: start.language,
             decision_questions,
@@ -491,15 +698,23 @@ pub(super) fn is_explicit_plan(route: Option<&str>, effort: Option<&str>) -> boo
     matches!((route, effort), (Some("PLAN"), None | Some("high")))
 }
 
+/// A partial constraint can still leave two internal execution choices.
+pub(super) fn needs_dispatch(route: Option<&str>, effort: Option<&str>) -> bool {
+    matches!(
+        (route, effort),
+        (None, None | Some("high")) | (Some("EXEC"), None)
+    )
+}
+
 pub(super) fn explicit_exec_effort(route: Option<&str>, effort: Option<&str>) -> Option<Effort> {
     match (route, effort) {
-        (Some("EXEC"), Some("standard")) => Some(Effort::Standard),
+        (None | Some("EXEC"), Some("standard")) => Some(Effort::Standard),
         (Some("EXEC"), Some("high")) => Some(Effort::High),
         _ => None,
     }
 }
 
-fn effort_code(effort: Effort) -> &'static str {
+pub(super) fn effort_code(effort: Effort) -> &'static str {
     match effort {
         Effort::Standard => "standard",
         Effort::High => "high",
@@ -508,8 +723,9 @@ fn effort_code(effort: Effort) -> &'static str {
 
 fn deterministic_dispatch(
     decision: &DispatchDecision,
-    driver: WorkDriver,
+    driver: &str,
     policy: DriverPolicy,
+    contact_infos: &[Value],
 ) -> Value {
     let mut trace = json!(decision);
     trace["reasoning"] =
@@ -529,7 +745,7 @@ fn deterministic_dispatch(
             "uses_llm_calls":policy.uses_llm_calls,
             "dispatch_choices":[decision.choice],
         },
-        "decision_inference":null,"contact_infos":[],"conversation_route_directive":null,
+        "decision_inference":null,"contact_infos":contact_infos,"conversation_route_directive":null,
     })
 }
 
@@ -540,6 +756,7 @@ async fn launch_explicit_plan_in(
     actor_id: i32,
     dispatch: Value,
     encryption: Option<&Encryption>,
+    chat: Option<(ChatLink, &str)>,
 ) -> Result<Uuid, LaunchError> {
     let planning = PlanningLease {
         work_id,
@@ -567,17 +784,24 @@ async fn launch_explicit_plan_in(
     if changed.rows_affected() != 1 {
         return Err(LaunchError::Conflict);
     }
-    record_deterministic_dispatch_in(tx, work_id, json!({"native_plan_forced":true})).await?;
+    let mut marker = json!({"native_plan_forced":true});
+    let mut metadata = json!({"native_plan_forced":true,"native_plan_workflow":true});
+    if let Some((link, prompt)) = chat {
+        link.mark_attempt(&mut marker);
+        link.mark_attempt(&mut metadata);
+        marker["native_plan_prompt"] = json!(prompt);
+    }
+    record_deterministic_dispatch_in(tx, work_id, marker).await?;
     sqlx::query(
         "INSERT INTO public.work_attempts
            (id,work_id,attempt_number,phase,status,worker_id,lease_token,data)
-         VALUES($1,$2,2,'PLAN','CLAIMED',$3,$4,
-                '{\"native_plan_forced\":true,\"native_plan_workflow\":true}')",
+         VALUES($1,$2,2,'PLAN','CLAIMED',$3,$4,$5)",
     )
     .bind(planning.attempt_id)
     .bind(work_id)
     .bind(WORKER)
     .bind(planning.lease_token)
+    .bind(metadata)
     .execute(&mut **tx)
     .await?;
     let evidence = reserve_planning_in(store, tx, planning, encryption)
@@ -655,7 +879,13 @@ fn text_turn(
     (run, request)
 }
 
+const TRACKED_GUIDANCE: &str = "\nTrack progress with work_update. Reuse milestone keys and verify the receipt. Mark unavailable optional work as skipped and unfinished required work as blocked with the observed reason. Verify prior effects before repeating them.";
+
 pub(super) struct PlannedLeaf<'a> {
+    pub number: i32,
+    pub base_cost: f64,
+    pub effort: Effort,
+    pub tracked: bool,
     pub id: Uuid,
     pub agent_id: i32,
     pub owner: i32,
@@ -681,7 +911,15 @@ pub(super) async fn reserve_planned_leaf_in(
     if active != Some(true) {
         return Err(LaunchError::Forbidden);
     }
-    let target = catalog::resolve(tx, leaf.agent_id, leaf.requester, None, encryption).await?;
+    let target = catalog::resolve_execution(
+        tx,
+        leaf.agent_id,
+        leaf.requester,
+        leaf.effort,
+        None,
+        encryption,
+    )
+    .await?;
     if target.driver != WorkDriver::Internal {
         return Err(LaunchError::Unsupported);
     }
@@ -698,10 +936,13 @@ pub(super) async fn reserve_planned_leaf_in(
         &target,
         leaf.id,
         leaf.agent_id,
-        0.0,
+        leaf.base_cost,
         leaf.objective,
         leaf.language,
     );
+    if leaf.tracked {
+        request.system_prompt.push_str(TRACKED_GUIDANCE);
+    }
     let context = leaf.metadata["plan_context"]
         .as_str()
         .ok_or(LaunchError::Unsupported)?;
@@ -719,6 +960,7 @@ pub(super) async fn reserve_planned_leaf_in(
         lease,
         leaf.requester,
         ExecutionStart::Planned {
+            number: leaf.number,
             metadata: leaf.metadata,
             parent_proof: leaf.parent_proof,
         },
@@ -759,12 +1001,12 @@ async fn read_draft(
     scheduled: Option<ScheduledSource>,
 ) -> Result<WorkDraft, LaunchError> {
     let (calendar, goal, cycle) = match scheduled {
-        None => (None, None, None),
+        None | Some(ScheduledSource::OpenAi(_)) | Some(ScheduledSource::Process{..}) => (None, None, None),
         Some(ScheduledSource::Calendar(trigger)) => (Some(trigger), None, None),
         Some(ScheduledSource::Goal { goal, cycle }) => (None, Some(goal), Some(cycle)),
     };
     sqlx::query_as(
-        "SELECT t.agent_id, a.user_id AS owner_id, t.requester_user_id AS requester,
+        "SELECT a.agent_driver,t.agent_id, a.user_id AS owner_id, t.requester_user_id AS requester,
                 t.status::text, t.objective, t.objective_media_type, t.cost,
                 t.forced_route,t.forced_effort,t.reasoning_effort_override, t.data,
                 COALESCE(t.lease_owner=$4,false) AS owned_native,
@@ -777,18 +1019,26 @@ async fn read_draft(
                  AND NOT EXISTS (SELECT FROM public.work_amendments m WHERE m.work_id=t.id)
                 ) AS unstarted,
                 ((($5::uuid IS NULL AND $6::uuid IS NULL AND NOT t.ai AND t.goal_id IS NULL)
+                  OR ($9 AND t.ai AND t.goal_id IS NULL AND t.lease_owner=$4
+                       AND t.requester_agent_id=t.agent_id AND t.data->'native_process_activity'='true'::jsonb
+                       AND t.forced_route='EXEC' AND t.forced_effort='standard' AND NOT t.paused)
+                  OR ($8 AND t.ai AND t.goal_id IS NULL AND t.lease_owner=$4
+                     AND t.message_platform='openai' AND t.data ? 'native_openai')
                   OR ($5::uuid IS NOT NULL AND t.ai AND t.goal_id IS NULL
                         AND t.lease_owner=$4 AND t.data->>'calendar_trigger_id'=$5::text)
                   OR ($6::uuid IS NOT NULL AND t.goal_id=$6 AND t.ai AND t.lease_owner=$4
                         AND t.data->'goal_cycle_id'=to_jsonb($7::uuid)
                         AND t.forced_route IS NULL AND t.forced_effort IS NULL))
                  AND NOT t.auto_approve AND t.plan IS NULL
-                 AND (t.messages IS NULL OR t.messages='[]'::jsonb)
+                 AND ($8 OR t.messages IS NULL OR t.messages='[]'::jsonb)
                  AND t.topic_id IS NULL AND t.contact_memory_item_id IS NULL
-                 AND t.parent_id IS NULL AND t.source_work_id IS NULL AND t.requester_agent_id IS NULL
+                 AND t.parent_id IS NULL AND t.source_work_id IS NULL AND ($9 OR t.requester_agent_id IS NULL)
                  AND t.messenger_connection_id IS NULL AND t.messenger_message_id IS NULL
-                 AND t.message_platform IS NULL AND t.message_group_id IS NULL
+                 AND ($8 OR t.message_platform IS NULL) AND t.message_group_id IS NULL
                  AND (COALESCE(t.forced_route='EXEC' AND t.forced_effort='standard',false)
+                      OR COALESCE(t.lease_owner=$4 AND ($8 OR NOT t.ai) AND
+                         ((t.forced_route IS NULL AND t.forced_effort IN ('standard','high'))
+                         OR (t.forced_route='EXEC' AND t.forced_effort IS NULL)),false)
                       OR COALESCE(t.lease_owner=$4 AND t.forced_route='EXEC'
                           AND t.forced_effort='high',false)
                       OR COALESCE(t.lease_owner=$4 AND t.forced_route='PLAN'
@@ -807,6 +1057,8 @@ async fn read_draft(
     .bind(calendar)
     .bind(goal)
     .bind(cycle)
+    .bind(matches!(scheduled, Some(ScheduledSource::OpenAi(_))))
+    .bind(matches!(scheduled, Some(ScheduledSource::Process{..})))
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(LaunchError::NotFound)
@@ -962,6 +1214,10 @@ fn run_identity(claim: &WorkClaim, step: WorkStep) -> Value {
         "request_limit": claim.request_limit,
         "effort": "standard",
     });
+    if step == WorkStep::Execute && claim.driver == WorkDriver::Internal {
+        identity["call_recovery"] = json!(true);
+        identity["local_interrupt"] = json!(true);
+    }
     if step == WorkStep::Dispatch {
         identity["work_step"] = json!("dispatch");
     }
@@ -988,7 +1244,7 @@ async fn persist_dispatch_attempt(
     sqlx::query(
         "INSERT INTO public.work_attempts
          (id,work_id,attempt_number,phase,status,worker_id,lease_token,data)
-         VALUES ($1,$2,1,'CREATE','CLAIMED',$3,$4,$5)",
+         SELECT $1,id,attempt_count+1,'CREATE','CLAIMED',$3,$4,$5 FROM public.work WHERE id=$2",
     )
     .bind(claim.attempt_id)
     .bind(claim.work_id)
@@ -998,11 +1254,12 @@ async fn persist_dispatch_attempt(
     .execute(&mut **tx)
     .await?;
     let updated = sqlx::query(
-        "UPDATE public.work SET attempt_count=1,lease_token=$2,
+        "UPDATE public.work SET attempt_count=attempt_count+1,lease_token=$2,
              lease_expires_at=clock_timestamp()+make_interval(secs=>$3::integer),
              updated_at=clock_timestamp(),updated_by=$4,revision=revision+1,
              data=COALESCE(data,'{}'::jsonb) || jsonb_build_object('_agent_run_identity',$5::jsonb)
          WHERE id=$1 AND status='CREATE' AND lease_owner=$6 AND lease_token IS NULL
+           AND to_jsonb(attempt_count+1)=COALESCE(data->'native_dispatch_number','1'::jsonb)
            AND NOT paused AND NOT cancel_requested",
     )
     .bind(claim.work_id)
@@ -1033,17 +1290,26 @@ async fn persist_claim(
          WHERE id=$1 AND status='CREATE' AND attempt_count=0
            AND lease_token IS NULL AND lease_expires_at IS NULL
            AND NOT paused AND NOT cancel_requested AND deleted_at IS NULL
-           AND forced_route='EXEC' AND forced_effort=$3",
+           AND ((NOT $4 AND (forced_route='EXEC' OR (forced_route IS NULL AND $3='standard')) AND forced_effort=$3)
+                OR ($4 AND (forced_route IS NULL OR forced_route='EXEC') AND forced_effort IS NULL
+                    AND goal_id IS NULL AND (NOT ai OR (message_platform='openai' AND data ? 'native_openai'))
+                    AND NOT auto_approve
+                    AND data#>'{execution_scope,grants}'='[]'::jsonb))",
     )
     .bind(work_id)
     .bind(dispatch)
     .bind(effort_code(start.effort))
+    .bind(start.text_only)
     .execute(&mut **tx)
     .await?;
     if entered.rows_affected() != 1 {
         return Err(LaunchError::Conflict);
     }
-    record_deterministic_dispatch_in(tx, work_id, json!({"native_exec_forced":true})).await?;
+    let mut marker = json!({"native_exec_forced":true});
+    if start.text_only {
+        marker["native_text_only"] = json!(true);
+    }
+    record_deterministic_dispatch_in(tx, work_id, marker).await?;
     persist_execution(tx, run, lease, actor_id, ExecutionStart::Explicit(start)).await
 }
 
@@ -1071,6 +1337,7 @@ async fn record_deterministic_dispatch_in(
 struct ExplicitStart {
     effort: Effort,
     chat_link: Option<ChatLink>,
+    text_only: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1087,13 +1354,17 @@ impl ChatLink {
 }
 
 enum ExecutionStart<'a> {
+    Delegated(Value),
     Explicit(ExplicitStart),
     Retry {
         number: i32,
         previous: Uuid,
         effort: Effort,
+        text_only: bool,
+        decision: Option<Uuid>,
     },
     Planned {
+        number: i32,
         metadata: Value,
         parent_proof: &'a Value,
     },
@@ -1112,7 +1383,17 @@ async fn persist_execution(
     let mut identity = run_identity(claim, WorkStep::Execute);
     let mut attempt_metadata = json!({"base_cost":run.base_cost,"native_text":run});
     let (number, mut metadata) = match start {
+        ExecutionStart::Delegated(proof) => {
+            identity["native_text_only"] = json!(true);
+            attempt_metadata["native_text_only"] = json!(true);
+            attempt_metadata["native_delegation"] = proof;
+            (1, json!({}))
+        }
         ExecutionStart::Explicit(start) => {
+            if start.text_only {
+                identity["native_text_only"] = json!(true);
+                attempt_metadata["native_text_only"] = json!(true);
+            }
             identity["native_exec_forced"] = json!(true);
             identity["execution_inference_id"] = json!(run.inference_id);
             identity["effort"] = json!(start.effort);
@@ -1126,20 +1407,32 @@ async fn persist_execution(
             number,
             previous,
             effort,
+            text_only,
+            decision,
         } => {
-            identity["native_exec_forced"] = json!(true);
+            if text_only {
+                identity["native_text_only"] = json!(true);
+                attempt_metadata["native_text_only"] = json!(true);
+            }
+            if let Some(decision) = decision {
+                identity["retry_dispatch"] = json!(decision);
+            } else {
+                identity["native_exec_forced"] = json!(true);
+                attempt_metadata["native_exec_forced"] = json!(true);
+            }
             identity["execution_inference_id"] = json!(run.inference_id);
             identity["effort"] = json!(effort);
-            attempt_metadata["native_exec_forced"] = json!(true);
             attempt_metadata["native_retry_of"] = json!(previous);
             (number, json!({}))
         }
         ExecutionStart::Planned {
+            number,
             metadata,
             parent_proof,
         } => {
+            identity["plan_tools"] = metadata["plan_tools"].clone();
             attempt_metadata["native_plan_parent"] = parent_proof.clone();
-            (1, metadata)
+            (number, metadata)
         }
         #[cfg(test)]
         ExecutionStart::Legacy => (1, json!({})),
@@ -1178,6 +1471,7 @@ async fn persist_execution(
     if updated.rows_affected() != 1 {
         return Err(LaunchError::Conflict);
     }
+    crate::core::websocket::notify(tx, "task.update", None, json!({"id":claim.work_id})).await?;
     Ok(())
 }
 

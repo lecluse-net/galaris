@@ -20,7 +20,7 @@ const CONTACT: &str = "contact";
 const DOCUMENT: &str = "document";
 const MEMORY: &str = "memory";
 const WORK: &str = "work";
-const CODES: &[&str] = &[
+pub(super) const CODES: &[&str] = &[
     builtin_calendar::CODE,
     CHAT,
     CONTACT,

@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use crate::app::agent::{
+use crate::app::dispatch::{DispatchChoice, DispatchDecision, Effort, Language, Organization, Route};
+use crate::app::harness::{
     contracts::InferenceError,
     decision::{DecisionQuestions, DecisionResult},
-    policy::{DispatchChoice, DispatchDecision, Effort, Language, Organization, Route},
 };
 
 fn code(choice: DispatchChoice) -> Option<&'static str> {

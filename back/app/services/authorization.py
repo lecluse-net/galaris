@@ -213,6 +213,19 @@ _prepared_authorization: ContextVar[PreparedAuthorization | None] = ContextVar("
 _authorized_request: ContextVar[UUID | None] = ContextVar("authorized_request", default=None)
 
 
+async def approved_connection(agent_id: int, name: str) -> int | None:
+    """Bind a cross-runtime dispatch to the exact account approved by its manager."""
+    identifier = _authorized_request.get()
+    if identifier is None:
+        return None
+    row = await get_db().get(ActionAuthorization, identifier)
+    if row is None or row.connection_id is None:
+        return None
+    if await current_action_covers(agent_id, row.connection_id, name):
+        return row.connection_id
+    return None
+
+
 async def current_action_covers(agent_id: int, connection_id: int, name: str) -> bool:
     """A source guard cannot treat discoverability as a consumed one-action grant."""
     identifier = _authorized_request.get()

@@ -143,7 +143,7 @@ impl Parameter {
                 self.prompt
                     .as_ref()
                     .filter(|prompt| prompt.display_default)?;
-                self.prompt_default().map(str::to_owned)
+                self.prompt_default().filter(|text| !text.is_empty()).map(str::to_owned)
             })
         }
     }

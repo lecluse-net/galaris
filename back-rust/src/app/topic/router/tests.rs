@@ -132,12 +132,13 @@ async fn postgres_topic_writes_require_global_scope_and_update_only_the_canonica
         .await
         .unwrap();
 
-    let app = routes().with_state(AppState {
+    let state = AppState {
         pool: pool.clone(),
         secure_cookies: false,
         encryption: None,
         shutdown: CancellationToken::new(),
-    });
+    };
+    let app = routes(false).with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let prefix = format!("http://{}/api/topics", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -154,6 +155,8 @@ async fn postgres_topic_writes_require_global_scope_and_update_only_the_canonica
             StatusCode::FORBIDDEN
         );
     }
+    let mut notices = sqlx::postgres::PgListener::connect_with(&pool).await.unwrap();
+    notices.listen("galaris_realtime").await.unwrap();
     let (status, created) = write(&client, Method::POST, &prefix, &editor, &draft).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let id: Uuid = serde_json::from_value(created["id"].clone()).unwrap();
@@ -178,6 +181,8 @@ async fn postgres_topic_writes_require_global_scope_and_update_only_the_canonica
     assert_eq!(rev, 1);
 
     let uri = format!("{prefix}/{id}");
+    let timeout = std::time::Duration::from_millis(150);
+    assert!(tokio::time::timeout(timeout, notices.recv()).await.is_err());
     let updated_draft = json!({"title":"Nouvelle version", "revision":created["revision"]});
     let (status, updated) = write(&client, Method::PUT, &uri, &editor, &updated_draft).await;
     assert_eq!(status, StatusCode::OK, "{updated}");
@@ -199,6 +204,26 @@ async fn postgres_topic_writes_require_global_scope_and_update_only_the_canonica
             .1["revision"],
         updated["revision"]
     );
+    let event = tokio::time::timeout(std::time::Duration::from_secs(3), notices.recv())
+        .await.unwrap().unwrap();
+    let notice: Value = serde_json::from_str(event.payload()).unwrap();
+    assert_eq!(notice, json!({"name":"memory.update","room":null,"data":{"id":item}}));
+    assert!(tokio::time::timeout(timeout, notices.recv()).await.is_err());
+    drop(notices);
+    let (_, reader) = user(&pool, &["MEMORY_ACCESS"]).await;
+    let policy = crate::app::realtime::POLICIES.events.iter()
+        .find(|policy| policy.subject == "memory").unwrap();
+    for (token, allowed) in [(&editor, false), (&reader, true)] {
+        let actor = Actor::authenticate(&state, &HeaderMap::new(), token).await.unwrap();
+        let event = (policy.allow)(&pool, &actor, "update", None, &notice["data"]).await.unwrap();
+        assert_eq!(event.is_some(), allowed);
+        if let Some(data) = event {
+            assert_eq!(data["id"], json!(item));
+            assert_eq!(data["revision"], 2);
+            assert_eq!(data["lock_version"], 3);
+            assert!(data["owner_agent_id"].is_null() && data["owner_user_id"].is_null());
+        }
+    }
     let history: Vec<(i32, String, String)> = sqlx::query_as(
         "SELECT revision, title, filename FROM memory_revisions WHERE item_id=$1 ORDER BY revision",
     )
@@ -299,6 +324,7 @@ async fn postgres_topic_writes_require_global_scope_and_update_only_the_canonica
     let (status, moved) = write(&client, Method::POST, &split_url, &editor, &split).await;
     assert_eq!(status, StatusCode::CREATED, "{moved}");
     assert_eq!(moved["moved_memory_links"], 1);
+    assert_eq!(moved["reassigned_work_items"], 0);
     let target: Uuid = serde_json::from_value(moved["topic"]["id"].clone()).unwrap();
     let target_item: Uuid =
         serde_json::from_value(moved["topic"]["memory_item_id"].clone()).unwrap();
@@ -349,7 +375,7 @@ async fn postgres_topic_writes_require_global_scope_and_update_only_the_canonica
     assert_eq!(status, StatusCode::OK, "{merged}");
     assert_eq!(merged["topic"]["id"], json!(target));
     assert_eq!(merged["moved_memory_links"], 1);
-    assert_eq!(merged["reassigned_tasks"], 1);
+    assert_eq!(merged["reassigned_work_items"], 1);
     assert_eq!(
         get(&client, &uri, Some(&editor)).await.0,
         StatusCode::NOT_FOUND
@@ -396,7 +422,26 @@ async fn postgres_topic_writes_require_global_scope_and_update_only_the_canonica
             .0,
         StatusCode::FORBIDDEN
     );
-    for url in [&a_url, &legacy_url] {
+    // The dataset endpoint writes the same Data document as the document
+    // endpoint. A leftover row in datasets alone cannot be edited.
+    assert_eq!(
+        write(&client, Method::PUT, &legacy_url, &editor, &data).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        write(&client, Method::PUT, &a_url, &editor, &json!({"topic_id":target,"expected_lock_version":1})).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let canonical = Uuid::new_v4();
+    sqlx::query("INSERT INTO share_configs(id,resource_kind) VALUES ($1,'document')")
+        .bind(canonical).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO documents(id,title,provider_code,resource_id,content_hash,share_id,share_kind,
+             content,owner_user_id,document_format,media_type,content_profile_version)
+         VALUES($1,'Synthetic Data','native',$1::uuid::text,'synthetic',$1,'document','{}',$2,'data','application/json',NULL)"
+    ).bind(canonical).bind(author).execute(&pool).await.unwrap();
+    let data_url = format!("{prefix}/resources/document/{canonical}");
+    for url in [&a_url, &data_url] {
         let (status, assigned) = write(&client, Method::PUT, url, &editor, &data).await;
         assert_eq!(status, StatusCode::OK, "{assigned}");
         assert_eq!(assigned, json!({"topic_id":target,"lock_version":2}));
@@ -406,6 +451,21 @@ async fn postgres_topic_writes_require_global_scope_and_update_only_the_canonica
         );
     }
 
+    let dataset_url = format!("{prefix}/resources/dataset/{canonical}");
+    let update = json!({"topic_id":target,"expected_topic_id":target,"expected_lock_version":2});
+    let (status, assigned) = write(&client, Method::PUT, &dataset_url, &editor, &update).await;
+    assert_eq!(status, StatusCode::OK, "{assigned}");
+    assert_eq!(assigned["lock_version"], 3);
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM documents WHERE id IN ($1,$2) AND updated_at IS NOT NULL AND updated_by=$3"
+    ).bind(canonical).bind(doc_a).bind(author).fetch_one(&pool).await.unwrap();
+    assert_eq!(audited, 2);
+
+    let tracked = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO goals(id,agent_id,title,description,tracking_document_id)
+         VALUES($1,$2,'Synthetic Goal','',$3)"
+    ).bind(tracked).bind(agent).bind(doc_b).execute(&pool).await.unwrap();
     let batch_url = format!("{prefix}/documents/classification-batch");
     let failed_batch = json!({"documents":[
         {"id":doc_b,"topic_id":target,"expected_topic_id":null,"expected_lock_version":1,"keyword":"Batch"},
@@ -419,6 +479,17 @@ async fn postgres_topic_writes_require_global_scope_and_update_only_the_canonica
     });
     let (status, classified) = write(&client, Method::PUT, &b_url, &editor, &move_b).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{classified}");
+    // The aborted batch leaves no observer effects. The successful move
+    // advances the linked Goal once and schedules both Document actions.
+    let observers: (i32, i64, i64) = sqlx::query_as(
+        "SELECT g.revision,
+            (SELECT count(*) FROM memory_automation_jobs
+             WHERE kind='document_projection' AND payload->>'identity'=$2),
+            (SELECT count(*) FROM memory_automation_jobs
+             WHERE kind='source_projection' AND payload->>'source_id'=g.id::text)
+         FROM goals g WHERE g.id=$1"
+    ).bind(tracked).bind(doc_b.to_string()).fetch_one(&pool).await.unwrap();
+    assert_eq!(observers, (2, 2, 1));
     let updated_b: (Option<Uuid>, i32, Value, Value) = sqlx::query_as(
         "SELECT topic_id,lock_version,keywords,metadata->'topic_assignment'
          FROM documents WHERE id=$1",
@@ -449,6 +520,31 @@ async fn postgres_topic_writes_require_global_scope_and_update_only_the_canonica
         .0,
         StatusCode::FORBIDDEN
     );
+    // This server has no cleanup worker. A legacy payload must leave both
+    // the Topic and its dependents untouched, even after reassignment began.
+    sqlx::query("UPDATE memory_items SET content=NULL WHERE id=$1")
+        .bind(target_item)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        write(&client, Method::DELETE, &target_url, &editor, &Value::Null).await.0,
+        StatusCode::CONFLICT
+    );
+    let unchanged: Uuid = sqlx::query_scalar("SELECT topic_id FROM work WHERE id=$1")
+        .bind(work)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(unchanged, target);
+    sqlx::query(
+        "UPDATE memory_items m SET content=r.content FROM memory_revisions r
+         WHERE m.id=$1 AND r.item_id=m.id AND r.revision=m.revision",
+    )
+    .bind(target_item)
+    .execute(&pool)
+    .await
+    .unwrap();
     let (status, deleted) =
         write(&client, Method::DELETE, &target_url, &editor, &Value::Null).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{deleted}");
@@ -502,8 +598,8 @@ async fn postgres_topic_read_separates_badge_and_dossier_grants_and_limits_room_
     let (_, no_grant) = user(&pool, &[]).await;
 
     let code = Uuid::new_v4().simple().to_string();
-    let keyword = format!("z-{code}");
-    let second_keyword = format!("A-{code}");
+    let keyword = format!("Strauß-{code}");
+    let second_keyword = format!("Straße-{code}");
     let removed_keyword = format!("removed-{code}");
     let (first, second, removed) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     sqlx::query(
@@ -592,7 +688,7 @@ async fn postgres_topic_read_separates_badge_and_dossier_grants_and_limits_room_
     .execute(&pool)
     .await
     .unwrap();
-    let app = routes().with_state(AppState {
+    let app = routes(false).with_state(AppState {
         pool: pool.clone(),
         secure_cookies: false,
         encryption: None,
@@ -604,6 +700,41 @@ async fn postgres_topic_read_separates_badge_and_dossier_grants_and_limits_room_
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = Client::builder().no_proxy().build().unwrap();
     let detail = format!("{prefix}/{first}");
+    for path in [
+        format!("{prefix}?skip=invalid"),
+        format!("{prefix}/conversation?room_id=missing-connection"),
+        format!("{detail}/content?limit=invalid"),
+    ] {
+        let (status, error) = get(&client, &path, Some(&editor)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(error.get("detail").is_some());
+    }
+    let memories = format!("{detail}/memories");
+    assert_eq!(get(&client, &memories, Some(&other_reader)).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(get(&client, &memories, Some(&editor)).await, (StatusCode::OK, json!([])));
+    let before = get(&client, &detail, Some(&editor)).await.1;
+    assert!(before["memory_item_id"].is_null());
+    let (_, memory_editor) = user(&pool, &["TOPIC_EDIT", "MEMORY_ACCESS"]).await;
+    let (a, b) = tokio::join!(
+        get(&client, &memories, Some(&memory_editor)),
+        get(&client, &memories, Some(&memory_editor)),
+    );
+    assert_eq!(a, (StatusCode::OK, json!([])));
+    assert_eq!(a, b);
+    let after = get(&client, &detail, Some(&editor)).await.1;
+    assert!(after["memory_item_id"].is_string());
+    assert_eq!(after["revision"], before["revision"].as_i64().unwrap() + 1);
+    assert_eq!(
+        client.delete(&detail).bearer_auth(&editor).send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    for request in [
+        client.post(&prefix).header("content-type", "application/json").body("{"),
+        client.put(&detail).header("content-type", "text/plain").body("{}"),
+    ] {
+        let response = request.bearer_auth(&editor).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
     assert_eq!(
         get(&client, &detail, None).await.0,
         StatusCode::UNAUTHORIZED
@@ -707,6 +838,27 @@ async fn postgres_topic_read_separates_badge_and_dossier_grants_and_limits_room_
         assert_eq!(page["items"][0]["documents"], json!([]));
         assert_eq!(page["items"][0]["datasets"], json!([]));
     }
+    // Data documents are classified in the library alongside Text documents.
+    // A legacy dataset with the same classification must not appear there.
+    let data_document = Uuid::new_v4();
+    sqlx::query("INSERT INTO share_configs(id,resource_kind) VALUES ($1,'document')")
+        .bind(data_document)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO documents
+           (id, topic_id, title, provider_code, resource_id, content_hash, share_id, share_kind,
+            content, owner_user_id, keywords, document_format, content_type, media_type, content_profile_version)
+         VALUES ($1,$2,'Private data','native',$1::uuid::text,'synthetic',$1,'document',
+                 '{}',$3,'[]','data','text','application/json',NULL)",
+    )
+    .bind(data_document)
+    .bind(first)
+    .bind(owner)
+    .execute(&pool)
+    .await
+    .unwrap();
     let library_url = format!("{prefix}/document-library");
     assert_eq!(
         get(&client, &library_url, Some(&other_reader)).await.0,
@@ -716,8 +868,13 @@ async fn postgres_topic_read_separates_badge_and_dossier_grants_and_limits_room_
         get(&client, &library_url, Some(&editor)).await,
         (
             StatusCode::OK,
-            json!([{"id":first,"title":"A Synthetic Topic","keywords":["fixture"],"document_count":1,"without_keywords_count":0}])
+            json!([{"id":first,"title":"A Synthetic Topic","keywords":["fixture"],"document_count":2,"without_keywords_count":1}])
         )
+    );
+    let (_, document_reader) = user(&pool, &["DOCUMENT_ACCESS"]).await;
+    assert_eq!(
+        get(&client, &library_url, Some(&document_reader)).await,
+        (StatusCode::OK, json!([]))
     );
 
     let round = Uuid::new_v4();
@@ -735,10 +892,10 @@ async fn postgres_topic_read_separates_badge_and_dossier_grants_and_limits_room_
     let (status, data) = get(&client, &content_url, Some(&editor)).await;
     assert_eq!(status, StatusCode::OK, "{data}");
     assert_eq!(data["summary"]["rooms"], 1);
-    assert_eq!(data["summary"]["tasks"], 1);
+    assert_eq!(data["summary"]["work_items"], 1);
     assert_eq!(data["summary"]["conversation_rounds"], 1);
     assert_eq!(data["rooms"][0]["id"], json!(room));
-    assert_eq!(data["tasks"][0]["id"], json!(work));
+    assert_eq!(data["work_items"][0]["id"], json!(work));
     assert_eq!(data["conversation_rounds"][0]["id"], json!(round));
     assert_eq!(
         data["conversation_rounds"][0]["preview"],
@@ -748,7 +905,7 @@ async fn postgres_topic_read_separates_badge_and_dossier_grants_and_limits_room_
     assert_eq!(status, StatusCode::OK, "{data}");
     for section in [
         "rooms",
-        "tasks",
+        "work_items",
         "conversation_rounds",
         "voice_turns",
         "memories",
@@ -795,6 +952,7 @@ async fn postgres_topic_read_separates_badge_and_dossier_grants_and_limits_room_
             catalogue_page(
                 &mut db,
                 Scope { user, global },
+                None,
                 Month::select(Some("2026-04"), now, chrono_tz::Europe::Paris).unwrap(),
                 Some("Second Synthetic Topic"),
                 0,

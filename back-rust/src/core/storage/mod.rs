@@ -1,4 +1,10 @@
 use crate::modules::Module;
+mod compose;
+#[cfg(target_os="linux")]
+mod sealed;
+#[cfg(target_os="linux")]
+pub(crate) use sealed::sealed_file;
+pub(crate) use compose::storage_overlay;
 
 #[cfg(target_os = "linux")]
 mod disk;
@@ -11,9 +17,9 @@ mod lifecycle;
 mod models;
 
 #[cfg(target_os = "linux")]
-pub(crate) use disk::{bind_writable_legacy_root, unlink_legacy_uuid};
+pub(crate) use disk::{bind_writable_legacy_root, remove_thumbnail, unlink_legacy_uuid};
 #[cfg(target_os = "linux")]
-pub(crate) use disk::{DiskError, DiskIdentity, file_key, read_immutable_file};
+pub(crate) use disk::{DiskError, DiskIdentity, StagedFile, file_key, read_immutable_file, read_memory_resource};
 #[cfg(target_os = "linux")]
 pub(crate) use image::{ImageReadError, read_immutable_image};
 #[cfg(target_os = "linux")]
@@ -21,6 +27,34 @@ pub(crate) use lifecycle::{
     OrphanPurgePage, PurgeError, PurgeOutcome, PurgeProtection, purge_orphaned_file,
     purge_orphaned_page, purge_retired_file, retire_file_reference, retire_file_references,
 };
+
+/// A display name is mutable metadata, never a storage key or a relative path.
+pub(crate) fn display_name(input: &str) -> Option<String> {
+    use unicode_normalization::UnicodeNormalization;
+    if input.chars().count() > 500 {
+        return None;
+    }
+    let name: String = input.trim().nfc().collect();
+    if name.is_empty()
+        || name.chars().count() > 500
+        || matches!(name.as_str(), "." | "..")
+        || name.contains(['/', '\\'])
+        || name.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(name)
+}
+
+#[test]
+fn file_display_names_preserve_unicode_without_path_components() {
+    assert_eq!(display_name("  Cafe\u{301}.png  ").as_deref(), Some("Café.png"));
+    for invalid in ["", " . ", "..", "a/b", "a\\b", "a\u{7f}b", "a\nb"] {
+        assert!(display_name(invalid).is_none());
+    }
+    assert!(display_name(&"é".repeat(500)).is_some());
+    assert!(display_name(&"é".repeat(501)).is_none());
+}
 
 pub(crate) fn configured_image_root() -> Option<std::path::PathBuf> {
     configured_file_root()

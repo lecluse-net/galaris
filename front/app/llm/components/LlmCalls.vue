@@ -38,6 +38,7 @@ import LlmCallWorkDetail from './LlmCallWorkDetail.vue'
 import { llmCallService } from '../services/llmCallService'
 import type { LLMCall } from '../types'
 import { useLlmCallProgress } from '../useLlmCallProgress'
+import { useLlmInvalidation } from '../useLlmInvalidation'
 
 const props = withDefaults(defineProps<{
   workId?: string
@@ -62,19 +63,22 @@ const canRead = computed(() => privilegeStore.hasAnyPrivilege([privileges.LLM_CA
 const visibleCalls = computed(() => props.workId ? calls.value : props.externalCalls)
 const visibleLoading = computed(() => props.workId ? internalLoading.value : props.loading)
 
-async function load(): Promise<void> {
+async function load(background = false): Promise<void> {
   const request = ++generation
   const workId = props.workId
   const session = sessionGeneration()
-  const current = () => !disposed && request === generation && workId === props.workId && session === sessionGeneration()
-  calls.value = []
+  const current = () => !disposed && canRead.value && request === generation && workId === props.workId && session === sessionGeneration()
+  if (!background) calls.value = []
   internalLoading.value = Boolean(workId) && canRead.value
   if (!workId || !canRead.value) return
   try {
     const result = await llmCallService.getByWork(workId)
     if (current()) calls.value = result
   } catch {
-    if (current()) $q.notify({ type: 'negative', message: t('llmCalls.loadError') })
+    if (current()) {
+      calls.value = []
+      $q.notify({ type: 'negative', message: t('llmCalls.loadError') })
+    }
   } finally {
     if (current()) internalLoading.value = false
   }
@@ -117,6 +121,7 @@ onBeforeUnmount(() => {
 })
 
 watch([() => props.workId, canRead], () => void load(), { immediate: true })
+useLlmInvalidation(() => canRead.value && props.workId ? props.workId : null, () => load(true))
 
 function removeCall(callId: string): void {
   calls.value = calls.value.filter(call => call.id !== callId)

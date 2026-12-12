@@ -282,6 +282,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, useTemplate
 import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
 import { DocumentResourceReferences } from '@/core/util'
+import { projectTaskId } from '@/app/project/interface'
 import { TopicSelect } from '@/app/topic'
 import { chatService, DictationNotConfiguredError } from '../services/chatService'
 import { visibleMessageText } from '../messageDirectives'
@@ -353,7 +354,11 @@ const resourcePickerOpen = ref(false)
 const resources = ref<{ uri: string; name: string }[]>([])
 function addResources(selected: { uri: string; name: string }[]): void {
   if (props.sending) return
-  resources.value = [...new Map([...resources.value, ...selected].map(value => [value.uri, value])).values()].slice(0, MAX_ATTACHMENTS)
+  // A task is cited in the message itself. Only the URI enters the draft.
+  const mentions = selected.filter(item => projectTaskId(item.uri)).map(item => item.uri)
+  if (mentions.length) text.value = [text.value, ...mentions].filter(Boolean).join('\n')
+  const attachments = selected.filter(item => !projectTaskId(item.uri))
+  resources.value = [...new Map([...resources.value, ...attachments].map(value => [value.uri, value])).values()].slice(0, MAX_ATTACHMENTS)
 }
 const preparingSend = ref(false)
 const submitting = ref(false)

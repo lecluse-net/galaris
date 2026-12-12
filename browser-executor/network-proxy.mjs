@@ -30,7 +30,7 @@ const stripHopHeaders = headers => {
   return result;
 };
 
-export async function startNetworkProxy({ owner, token, authorizationUrl = 'http://backend:8000/api/browser/network/authorize' }) {
+export async function startNetworkProxy({ owner, token, authorizationUrl = 'http://rust-backend:8000/api/browser/network/authorize' }) {
   const sockets = new Set();
   const issues = new Map();
   const secureContext = tls.createSecureContext(await localCertificate());

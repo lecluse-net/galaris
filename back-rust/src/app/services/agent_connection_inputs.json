@@ -1,0 +1,132 @@
+{
+  "agent_connection_function_list": {
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "type": "integer"
+      },
+      "service_code": {
+        "type": "string"
+      },
+      "skip": {
+        "default": 0,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "limit": {
+        "default": 50,
+        "maximum": 500,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "account_email": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "agent_id",
+      "service_code"
+    ],
+    "type": "object"
+  },
+  "agent_connection_get": {
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "type": "integer"
+      },
+      "service_code": {
+        "type": "string"
+      },
+      "account_email": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "agent_id",
+      "service_code"
+    ],
+    "type": "object"
+  },
+  "agent_connection_list": {
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "type": "integer"
+      },
+      "service_code": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "active_only": {
+        "default": false,
+        "type": "boolean"
+      },
+      "skip": {
+        "default": 0,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "limit": {
+        "default": 50,
+        "maximum": 500,
+        "minimum": 1,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "agent_id"
+    ],
+    "type": "object"
+  },
+  "agent_service_list": {
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "type": "integer"
+      },
+      "search": {
+        "default": "",
+        "type": "string"
+      },
+      "skip": {
+        "default": 0,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "limit": {
+        "default": 50,
+        "maximum": 500,
+        "minimum": 1,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "agent_id"
+    ],
+    "type": "object"
+  }
+}

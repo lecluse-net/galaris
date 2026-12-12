@@ -1,0 +1,175 @@
+{
+  "$defs": {
+    "EditorSimulationContext": {
+      "additionalProperties": false,
+      "properties": {
+        "start_event_id": {
+          "anyOf": [
+            {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "events": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SimulationEvent"
+          },
+          "maxProperties": 500,
+          "type": "object"
+        },
+        "expected_error": {
+          "anyOf": [
+            {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "type": "object"
+    },
+    "ProcessCaseInput": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "expected": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/ProcessFileInput"
+          },
+          "type": "array"
+        },
+        "responses": {
+          "additionalProperties": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "maxProperties": 500,
+          "type": "object"
+        },
+        "simulation_context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EditorSimulationContext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "type": "object"
+    },
+    "ProcessFileInput": {
+      "properties": {
+        "uri": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "type": "string"
+        },
+        "slot": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "uri"
+      ],
+      "type": "object"
+    },
+    "SimulationEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "service_refused",
+            "rest_denied",
+            "human_timeout",
+            "missing_output"
+          ],
+          "type": "string"
+        },
+        "boundary_id": {
+          "anyOf": [
+            {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "title": {
+      "type": "string"
+    },
+    "cases": {
+      "items": {
+        "$ref": "#/$defs/ProcessCaseInput"
+      },
+      "type": "array",
+      "minItems": 1
+    },
+    "invocation_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    }
+  },
+  "required": [
+    "title",
+    "cases",
+    "invocation_key"
+  ],
+  "type": "object"
+}

@@ -105,8 +105,23 @@ async fn postgres_mcp_service_connection_list_enforces_live_scope_and_masks_cred
         .bind(sealed_connection).execute(&mut *tx).await?;
     tx.commit().await?;
 
-    let (client, base, server) = listener(pool.clone(), None).await;
+    let key = crate::core::params::crypto::Encryption::from_master_key(
+        Some("synthetic fixture master passphrase 01"),
+        false,
+    )?;
+    let (client, base, server) =
+        listener_with_encryption(pool.clone(), None, Some(std::sync::Arc::new(key))).await;
+
     let url = format!("{base}/{caller_code}");
+    let read = |name: &str, args: Value| {
+        modern(
+            &client,
+            &url,
+            &token,
+            "tools/call",
+            json!({"name":name,"arguments":args}),
+        )
+    };
     let list = || modern(&client, &url, &token, "tools/list", json!({}));
     let call = |arguments: Value| {
         modern(
@@ -147,7 +162,52 @@ async fn postgres_mcp_service_connection_list_enforces_live_scope_and_masks_cred
     );
     assert!(!masked.to_string().contains("hidden@example.invalid"));
 
+    let details = |agent: i32, email: &str| {
+        read(
+            "service_connection_get",
+            json!({"service_code":mailbox,"agent_id":agent,"account_email":email}),
+        )
+    };
+    let own = response(details(caller, "owner@example.invalid"), StatusCode::OK).await;
+    assert!(!own.to_string().contains("SYNTHETIC_HIDDEN"));
+    let detail = page(&own);
+    assert_eq!(detail["connection"]["active"], false);
+    assert_eq!(
+        detail["connection"]["effective_params"]["password"]["secret"],
+        true
+    );
+    assert_eq!(detail["version"].as_str().unwrap().len(), 64);
+    assert_denied(&response(details(caller, "peer@example.invalid"), StatusCode::OK).await);
+    assert_denied(&response(details(peer, "peer@example.invalid"), StatusCode::OK).await);
+    let impact = || read("service_impact", json!({"service_code":mailbox,"limit":1}));
+    assert_denied(&response(impact(), StatusCode::OK).await);
+    let function = || {
+        read(
+            "service_function_get",
+            json!({"service_code":"service","function_name":"service_get"}),
+        )
+    };
+    assert_denied(&response(function(), StatusCode::OK).await);
+    let local = page(
+        &response(
+            read(
+                "service_connection_function_list",
+                json!({"service_code":"service","agent_id":caller}),
+            ),
+            StatusCode::OK,
+        )
+        .await,
+    );
+    assert!(
+        local["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["name"] == "service_get" && v["effective_state"] == "enabled")
+    );
     set_scope(&pool, grant, "team").await?;
+    let member = page(&response(details(peer, "peer@example.invalid"), StatusCode::OK).await);
+    assert_eq!(member["connection"]["active"], true);
     let summary = response(
         call(json!({"service_code":mailbox,"limit":1})),
         StatusCode::OK,
@@ -190,7 +250,29 @@ async fn postgres_mcp_service_connection_list_enforces_live_scope_and_masks_cred
         .await,
     );
 
+    assert_denied(&response(details(peer, "peer@example.invalid"), StatusCode::OK).await);
     set_scope(&pool, grant, "all").await?;
+    let inventory = page(&response(impact(), StatusCode::OK).await);
+    assert_eq!(inventory["connections"]["total"], 3);
+    assert_eq!(inventory["agents"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(inventory["deletion_blocked"], true);
+    let global = page(&response(function(), StatusCode::OK).await);
+    assert_eq!(
+        global["function"]["input_schema"]["properties"]["service_code"]["type"],
+        "string"
+    );
+    let functions = page(
+        &response(
+            read(
+                "service_function_list",
+                json!({"service_code":"service","offset":1,"limit":1}),
+            ),
+            StatusCode::OK,
+        )
+        .await,
+    );
+    assert_eq!(functions["items"].as_array().unwrap().len(), 1);
+    assert_eq!(functions["items"][0]["available"], false);
     let all = response(call(json!({"service_code":mailbox})), StatusCode::OK).await;
     assert_eq!(page(&all)["total"], 3);
     assert!(!all.to_string().contains("archived@example.invalid"));

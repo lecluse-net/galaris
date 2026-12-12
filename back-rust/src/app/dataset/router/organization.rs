@@ -61,20 +61,14 @@ async fn update(
 
 #[derive(Deserialize)]
 struct Confirmation {
-    confirmed: Option<String>,
+    #[serde(default, deserialize_with = "data::query_bool")]
+    confirmed: bool,
 }
 
 #[derive(Deserialize)]
 struct Descending {
-    descending: Option<String>,
-}
-
-fn boolean(value: Option<&str>) -> Result<bool, ApiError> {
-    match value.map(str::to_ascii_lowercase).as_deref() {
-        None | Some("0" | "false" | "f" | "no" | "n" | "off") => Ok(false),
-        Some("1" | "true" | "t" | "yes" | "y" | "on") => Ok(true),
-        _ => Err(data::invalid("Invalid Dataset query parameter")),
-    }
+    #[serde(default, deserialize_with = "data::query_bool")]
+    descending: bool,
 }
 
 async fn remove(
@@ -82,11 +76,11 @@ async fn remove(
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-    Query(query): Query<Confirmation>,
+    query: Result<Query<Confirmation>, QueryRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let confirmed = boolean(query.confirmed.as_deref())?;
+    let Query(query) = query.map_err(|_| data::invalid("Invalid Dataset query parameter"))?;
     Ok(Json(
-        org::remove(&state, &actor, &headers, id, confirmed).await?,
+        org::remove(&state, &actor, &headers, id, query.confirmed).await?,
     ))
 }
 
@@ -95,10 +89,10 @@ async fn sort(
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-    Query(query): Query<Descending>,
+    query: Result<Query<Descending>, QueryRejection>,
 ) -> Result<Json<()>, ApiError> {
-    let descending = boolean(query.descending.as_deref())?;
-    org::sort(&state, &actor, &headers, id, descending).await?;
+    let Query(query) = query.map_err(|_| data::invalid("Invalid Dataset query parameter"))?;
+    org::sort(&state, &actor, &headers, id, query.descending).await?;
     Ok(Json(()))
 }
 

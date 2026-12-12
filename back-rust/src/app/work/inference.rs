@@ -8,9 +8,20 @@ use serde_json::{Value, json};
 use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
+/// Scheduling hints only. UNION stops at a historical cycle, in which
+/// case the caller retains ownership at the leaf.
+pub(crate) async fn admission_root(pool:&sqlx::PgPool,work:Uuid)->Result<Option<(Uuid,Option<i32>)>,sqlx::Error>{
+    sqlx::query_as("WITH RECURSIVE tree(id,parent,requester) AS (
+        SELECT id,COALESCE(parent_id,source_work_id),requester_user_id FROM public.work WHERE id=$1
+        UNION SELECT w.id,COALESCE(w.parent_id,w.source_work_id),w.requester_user_id
+        FROM public.work w JOIN tree t ON t.parent=w.id)
+        SELECT id,requester FROM tree WHERE parent IS NULL")
+        .bind(work).fetch_optional(pool).await
+}
+
 use super::{
     native_plan::{
-        MAX_PLAN_LEAVES, PlanningEvidence, RECEIPT_VERSION, Receipt,
+        MAX_PUBLISHED_LEAVES, PlanningEvidence, RECEIPT_VERSION, Receipt,
         advance::SynthesisStage,
         frozen_plan_limits, plan_schema,
         progress::{matches_current, revision},
@@ -18,11 +29,14 @@ use super::{
     },
     native_text::WORKER as NATIVE_TEXT_WORKER,
 };
-use crate::app::agent::{
+use crate::app::dispatch::plan::PlanLimits;
+use crate::app::harness::checkpoint::Checkpoint;
+use crate::app::harness::{
     contracts::{InferenceError, InferenceOrigin, InferenceRequest, Output, PromptRole},
-    policy::plan::PlanLimits,
     structured_output::StructuredMode,
 };
+
+pub(crate) mod tool_effects;
 
 const DISPATCH_REQUEST_LIMIT: u32 = 3;
 pub(super) const PLANNING_REQUEST_LIMIT: u32 = 4;
@@ -36,6 +50,7 @@ pub(crate) enum WorkStep {
     Execute,
     Dispatch,
     Planning,
+    PlanningRecovery,
     Synthesis,
 }
 
@@ -49,6 +64,7 @@ impl WorkStep {
             Self::Execute => "execute",
             Self::Dispatch => "dispatch",
             Self::Planning => "planning",
+            Self::PlanningRecovery => "planning_recovery",
             Self::Synthesis => "synthesis",
         }
     }
@@ -95,6 +111,17 @@ pub(crate) struct WorkAuthority {
     pub correlation_ref: String,
     pub(super) phase_inference_id: Option<Uuid>,
     pub(super) planning_limits: Option<PlanLimits>,
+    pub(super) text_only: bool,
+    pub(crate) leaf: Option<LeafTools>,
+    pub(crate) process_activity:bool,
+    pub(crate) goal_review:bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct LeafTools {
+    pub(crate) root: Uuid,
+    pub(crate) tracked: bool,
+    pub(crate) tools: std::collections::BTreeMap<String, Value>,
 }
 
 impl WorkClaim {
@@ -143,8 +170,17 @@ impl WorkClaim {
                             || matches!(&request.output, Output::Decision { questions }
                                 if questions.len() == 3 && ["dispatch", "language", "organization"]
                                     .into_iter().all(|key| questions.contains_key(key))
-                                    && crate::app::agent::decision::validate_questions(questions).is_ok()))
+                                    && crate::app::harness::decision::validate_questions(questions).is_ok()))
                         && !has_output_correction(request)
+                }
+                WorkStep::PlanningRecovery => {
+                    request.purpose == "agent.planning_recovery"
+                        && self.driver == WorkDriver::Internal
+                        && self.executor_profile_effort.as_deref() == Some("high")
+                        && self.request_limit == Some(2)
+                        && request.parameters.temperature == Some(0.0)
+                        && matches!(&request.output,Output::ToolJson{name,schema} if name=="final_result"
+                            && *schema==super::native_plan::workflow::recovery::schema())
                 }
                 WorkStep::Planning => {
                     request.purpose == "agent.planning"
@@ -170,14 +206,20 @@ pub(super) fn has_output_correction(request: &InferenceRequest) -> bool {
 
 #[derive(FromRow)]
 struct ActiveAttempt {
+    synthesis_children:Option<Value>,
     lease_token: Uuid,
     lease_until: DateTime<Utc>,
     identity: Value,
     checkpoint: Option<Value>,
+    live_checkpoint: Option<Value>,
     worker_id: String,
     attempt_phase: String,
     attempt_number: i32,
     forced_execution: bool,
+    api_source: bool,
+    process_activity:bool,
+    goal_review:bool,
+    referrer_reply:bool,
     chat_linked: bool,
     synthesis: Option<Value>,
     #[sqlx(flatten)]
@@ -199,6 +241,7 @@ struct ChildScope {
 
 #[derive(FromRow)]
 struct ParentLink {
+    delegation: Option<Value>,
     parent_id: Uuid,
     agent_id: Option<i32>,
     proof: Option<Value>,
@@ -206,6 +249,9 @@ struct ParentLink {
 
 #[derive(FromRow)]
 struct ParkedPlanParent {
+    tracked_leaf: bool,
+    catalogue: Option<Value>,
+    selected_tools: Value,
     requester_user_id: i32,
     execution_scope: Value,
     chat_linked: bool,
@@ -261,7 +307,7 @@ impl ArchivedPlanning {
             || receipt.evidence != evidence
             || receipt.schema_version != RECEIPT_VERSION
             || receipt.parent_revision <= 0
-            || !(1..=limits.max_leaves).contains(&receipt.children.len())
+            || !receipt.bounded(limits)
             || receipt
                 .children
                 .iter()
@@ -311,7 +357,7 @@ async fn lock_linked_parent(
     work_id: Uuid,
 ) -> Result<Option<ParentLink>, InferenceError> {
     sqlx::query_as::<_, ParentLink>(
-        "SELECT parent.id AS parent_id, child.agent_id,
+        "SELECT parent.id AS parent_id, child.agent_id,child.data->'delegation' AS delegation,
                 (SELECT a.data->'native_plan_parent' FROM public.work_attempts a
                  WHERE a.work_id=child.id AND a.worker_id=$2
                    AND (child.lease_token IS NULL OR a.lease_token=child.lease_token)
@@ -337,6 +383,9 @@ async fn authorize_parked_parent(
     // now, before taking any lock on the executable child.
     let parent = sqlx::query_as::<_, ParkedPlanParent>(
         "SELECT parent.requester_user_id, parent.data->'execution_scope' AS execution_scope,
+                COALESCE(parent.plan#>>ARRAY['steps',parent.plan->>'cursor','organization']='tracked',false) AS tracked_leaf,
+                attempt.data->'native_plan_catalogue' AS catalogue,
+                COALESCE(parent.plan#>ARRAY['steps',parent.plan->>'cursor','tools'],'[]'::jsonb) AS selected_tools,
                 COALESCE(attempt.data ?| ARRAY['native_chat_work_link','native_chat_work_role_id']
                     OR parent.messenger_message_id IS NOT NULL OR parent.data->>'origin'='conversation'
                     OR EXISTS (SELECT FROM public.conversation_work_links link WHERE link.work_id=parent.id),false)
@@ -351,7 +400,8 @@ async fn authorize_parked_parent(
          JOIN public.work_attempts attempt ON attempt.work_id=parent.id AND attempt.id=$2
          WHERE parent.id=$1 AND parent.revision=$3 AND parent.agent_id=$4
            AND parent.requester_user_id IS NOT NULL AND parent.deleted_at IS NULL
-           AND parent.parent_id IS NULL AND parent.source_work_id IS NULL
+           AND parent.parent_id IS NULL AND (parent.source_work_id IS NULL OR
+             (attempt.data ? 'native_chat_work_link' AND parent.data->'_replacement'->>'state'='confirmed'))
            AND parent.status='PLAN' AND parent.paused AND NOT parent.cancel_requested
            AND parent.data->'pause_reasons'='[\"native_plan_review\"]'::jsonb
            AND parent.lease_owner=$5 AND parent.lease_token IS NULL AND parent.lease_expires_at IS NULL
@@ -359,9 +409,17 @@ async fn authorize_parked_parent(
            AND jsonb_typeof(parent.plan)='object' AND jsonb_typeof(parent.data->'execution_scope')='object'
            AND attempt.worker_id=$5 AND attempt.phase='PLAN' AND attempt.status='SUCCESS'
            AND attempt.finished_at IS NOT NULL
-           AND attempt.attempt_number=parent.attempt_count
+           AND attempt.attempt_number+CASE WHEN attempt.data->'native_plan_recovery'=parent.data->'blocked_recovery'
+               AND parent.data#>>'{blocked_recovery,status}' IN ('replan','fail','failed')
+               AND EXISTS (SELECT FROM public.work_attempts decision
+                 WHERE decision.work_id=parent.id AND decision.worker_id=$5 AND decision.phase='PLAN'
+                   AND decision.attempt_number=parent.attempt_count AND decision.finished_at IS NOT NULL
+                   AND decision.status IN ('SUCCESS','ERROR')
+                   AND to_jsonb(decision.id)=parent.data#>'{blocked_recovery,attempt_id}'
+                   AND decision.data#>'{native_plan_recovery,inference_id}'=parent.data#>'{blocked_recovery,inference_id}')
+               THEN 1 ELSE 0 END=parent.attempt_count
            AND NOT EXISTS (SELECT FROM public.work_attempts newer WHERE newer.work_id=parent.id
-                           AND newer.attempt_number>attempt.attempt_number)
+                           AND newer.attempt_number>parent.attempt_count)
          FOR SHARE OF attempt",
     )
     .bind(proof.evidence.work_id)
@@ -414,7 +472,7 @@ fn parse_parent_proof(link: &ParentLink) -> Result<ParentProof, InferenceError> 
         .remove("plan_step")
         .and_then(|value| value.as_u64())
         .and_then(|value| usize::try_from(value).ok())
-        .filter(|value| *value < MAX_PLAN_LEAVES)
+        .filter(|value| *value < MAX_PUBLISHED_LEAVES)
         .ok_or(InferenceError::Forbidden)?;
     let revision = proof
         .remove("parent_revision")
@@ -441,6 +499,17 @@ pub(crate) async fn validate_work_parent_in(
     child_id: Uuid,
 ) -> Result<(), InferenceError> {
     let link = lock_linked_parent(transaction, child_id).await?;
+    if let Some(link) = &link
+        && let Some(proof) = &link.delegation
+    {
+        return super::native_text::delegation::validate(
+            transaction,
+            child_id,
+            link.parent_id,
+            proof,
+        )
+        .await;
+    }
     let parent = match &link {
         Some(link) => Some(authorize_parked_parent(transaction, child_id, link).await?),
         None => None,
@@ -471,7 +540,39 @@ pub(crate) async fn authorize_work(
     transaction: &mut Transaction<'_, Postgres>,
     claim: &WorkClaim,
 ) -> Result<WorkAuthority, InferenceError> {
-    authorize_work_step(transaction, claim, WorkStep::Execute).await
+    let active = authorize_work_step(transaction, claim, WorkStep::Execute).await?;
+    // This entry point authorizes tool effects and gateway credentials.
+    // A no-dispatcher text answer only has authority for its own model call.
+    if active.text_only {
+        return Err(InferenceError::Forbidden);
+    }
+    // A gateway credential can outlive the SDK startup check. The Work and
+    // attempt locks above fence a concurrent checkpoint writer until commit.
+    if claim.driver == WorkDriver::ClaudeEmbedded && has_checkpoint(transaction, claim).await? {
+        return Err(InferenceError::Forbidden);
+    }
+    Ok(active)
+}
+
+/// A fresh Claude turn cannot restore a previous SDK session or its effects.
+/// Check both copies under the caller's Work and attempt locks. Reading a
+/// settled outcome does not start a turn and must remain possible.
+pub(super) async fn has_checkpoint(
+    transaction: &mut Transaction<'_, Postgres>,
+    claim: &WorkClaim,
+) -> Result<bool, InferenceError> {
+    sqlx::query_scalar(
+        "SELECT NULLIF(w.data->'_agent_run_checkpoint','null'::jsonb) IS NOT NULL
+             OR NULLIF(a.data->'agent_checkpoint','null'::jsonb) IS NOT NULL
+         FROM public.work w JOIN public.work_attempts a ON a.work_id=w.id
+         WHERE w.id=$1 AND a.id=$2",
+    )
+    .bind(claim.work_id)
+    .bind(claim.attempt_id)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(|_| InferenceError::Storage)?
+    .ok_or(InferenceError::Forbidden)
 }
 
 pub(crate) async fn authorize_work_step(
@@ -479,25 +580,59 @@ pub(crate) async fn authorize_work_step(
     claim: &WorkClaim,
     step: WorkStep,
 ) -> Result<WorkAuthority, InferenceError> {
+    authorize_step_in(transaction, claim, step, None).await
+}
+
+/// Check both the current Work and attempt snapshots under the same locks
+/// used to reserve an inference or admit a provider call. Reading an already
+/// settled outcome does not start a new model call.
+pub(super) async fn authorize_step_in(
+    transaction: &mut Transaction<'_, Postgres>,
+    claim: &WorkClaim,
+    step: WorkStep,
+    new_call: Option<&InferenceRequest>,
+) -> Result<WorkAuthority, InferenceError> {
     let link = lock_linked_parent(transaction, claim.work_id).await?;
+    let delegated = link.as_ref().is_some_and(|l| l.delegation.is_some());
     let parent = match &link {
         Some(link) if step == WorkStep::Execute && claim.driver == WorkDriver::Internal => {
-            Some(authorize_parked_parent(transaction, claim.work_id, link).await?)
+            if let Some(proof) = &link.delegation {
+                super::native_text::delegation::validate(
+                    transaction,
+                    claim.work_id,
+                    link.parent_id,
+                    proof,
+                )
+                .await?;
+                None
+            } else {
+                Some(authorize_parked_parent(transaction, claim.work_id, link).await?)
+            }
         }
         Some(_) => return Err(InferenceError::Forbidden),
         None => None,
     };
-    let active = sqlx::query_as::<_, ActiveAttempt>(
+    let mut active = sqlx::query_as::<_, ActiveAttempt>(
         r#"SELECT work.agent_id, work.requester_user_id, attempt.lease_token,
+                (COALESCE(work.message_platform='openai' OR work.data ? 'native_openai',false)
+                  OR (work.parent_id IS NOT NULL AND EXISTS (SELECT FROM public.work root
+                        WHERE root.id=work.parent_id AND (root.message_platform='openai' OR root.data ? 'native_openai')))) AS api_source,
+                coalesce(work.data->'native_process_activity'='true'::jsonb,false) AS process_activity,
+                EXISTS(SELECT FROM public.goals review WHERE review.id=work.goal_id AND review.is_weekly_retrospective) AS goal_review,
+                coalesce(work.goal_id IS NOT NULL AND work.data#>'{input_request,consumed}'='true'::jsonb,false) AS referrer_reply,
                 work.lease_expires_at AS lease_until,
                 attempt.data->'agent_run' AS identity,
                 attempt.data->'agent_checkpoint' AS checkpoint,
+                attempt.data->'native_synthesis_children' AS synthesis_children,
+                CASE WHEN $6 THEN work.data->'_agent_run_checkpoint' END AS live_checkpoint,
                 work.parent_id, work.lease_owner, attempt.worker_id, attempt.phase AS attempt_phase,
                 attempt.attempt_number, attempt.data->'native_plan_synthesis' AS synthesis,
                 COALESCE(attempt.data ? 'native_exec_forced'
                     OR (attempt.data->'agent_run') ? 'native_exec_forced'
                     OR (attempt.worker_id=$5 AND (
-                        (attempt.attempt_number=2 AND work.parent_id IS NULL AND work.forced_route='EXEC')
+                        (attempt.attempt_number=2 AND work.parent_id IS NULL AND (
+                            (work.forced_route='EXEC' AND work.forced_effort IS NOT NULL)
+                            OR (work.forced_route IS NULL AND work.forced_effort='standard')))
                         OR EXISTS (SELECT FROM public.work_attempts previous WHERE previous.work_id=work.id
                                    AND previous.attempt_number=attempt.attempt_number-1
                                    AND previous.data ? 'native_exec_forced')
@@ -517,27 +652,110 @@ pub(crate) async fn authorize_work_step(
          JOIN public.agents agent ON agent.id = work.agent_id AND agent.deleted_at IS NULL
          WHERE work.id = $1 AND attempt.id = $2 AND work.agent_id = $3
            AND NOT work.paused AND NOT work.cancel_requested
+           AND (NOT (attempt.data ? 'native_retry_of') OR attempt.data ? 'native_exec_forced'
+             OR ($4='execute' AND attempt.phase='DISPATCH' AND work.lease_owner=$5 AND attempt.worker_id=$5
+               AND work.ai AND work.agent_id=agent.id AND work.goal_id IS NOT NULL AND work.requester_user_id=agent.user_id
+               AND work.attempt_count=3 AND attempt.attempt_number=3 AND work.parent_id IS NULL AND work.source_work_id IS NULL
+               AND work.data#>'{input_request,consumed}'='true' AND work.data#>>'{input_request,status}'='delivered'
+               AND attempt.data#>'{agent_run,native_text_only}'='true' AND attempt.data->'native_text_only'='true'
+               AND attempt.data#>'{agent_run,retry_dispatch}'=work.dispatch_result#>'{decision_inference,inference_id}'
+               AND EXISTS(SELECT FROM public.work_attempts earlier
+                 JOIN public.goal_cycles cycle ON cycle.work_id=earlier.work_id AND cycle.goal_id=work.goal_id
+                 JOIN public.goals g ON g.id=cycle.goal_id AND g.agent_id=work.agent_id
+                 JOIN public.messenger_interactions i ON to_jsonb(i.id)=earlier.data->'native_input'
+                 JOIN public.work c ON i.metadata->'await_work_id'=to_jsonb(c.id)
+                 WHERE earlier.work_id=work.id AND earlier.attempt_number=2 AND earlier.status='SUCCESS'
+                  AND earlier.phase='DISPATCH' AND earlier.worker_id=$5 AND earlier.finished_at IS NOT NULL
+                  AND earlier.data#>>'{native_tools,effects,-1,tool_name}'='goal_ask_referrer'
+                  AND to_jsonb(earlier.id)=attempt.data->'native_retry_of'
+                  AND earlier.data#>'{agent_run,request_run_id}'=attempt.data#>'{agent_run,request_run_id}'
+                  AND i.status='RESOLVED' AND i.kind='goal_referrer_question'
+                  AND i.agent_id=work.agent_id AND i.connection_id=g.referrer_connection_id AND i.user_id=g.referrer_user_id
+                  AND i.metadata->'work_id'=to_jsonb(work.id) AND i.metadata->'goal_id'=to_jsonb(g.id)
+                  AND work.data#>'{input_request,key}'=to_jsonb(i.id) AND c.parent_id=work.id AND c.source_work_id=work.id
+                  AND c.status='SUCCESS' AND c.deleted_at IS NULL AND c.feedback=i.resolution->>'text'
+                  AND g.status='ACTIVE' AND g.deleted_at IS NULL AND NOT g.is_weekly_retrospective
+                  AND cycle.status='RUNNING' AND cycle.verdict IS NULL AND to_jsonb(cycle.id)=work.data->'goal_cycle_id'))
+             OR ($4='execute' AND attempt.phase='DISPATCH' AND attempt.attempt_number=3
+                 AND attempt.data ?& ARRAY['native_synthesis_children','native_chat_work_link'])
+             OR (
+               $4='execute' AND attempt.phase='DISPATCH' AND work.lease_owner=$5 AND attempt.worker_id=$5
+               AND work.parent_id IS NULL AND work.source_work_id IS NULL AND work.goal_id IS NULL
+               AND work.plan IS NULL AND NOT work.ai AND NOT work.auto_approve AND work.execution_result IS NULL
+               AND work.requester_user_id IS NOT NULL AND work.requester_agent_id IS NULL
+               AND work.message_platform IS NULL AND work.data#>'{execution_scope,grants}'='[]'::jsonb
+               AND attempt.attempt_number=work.attempt_count AND work.data->>'organization'='direct'
+               AND work.dispatch_result @> '{"success":true,"driver_code":"internal","decision":{"route":"EXEC","organization":"direct"}}'::jsonb
+               AND work.dispatch_result#>'{decision,effort}'=to_jsonb(work.effort)
+               AND attempt.data#>'{agent_run,effort}'=to_jsonb(work.effort)
+               AND attempt.data#>'{agent_run,retry_dispatch}'=work.dispatch_result#>'{decision_inference,inference_id}'
+               AND EXISTS (SELECT FROM public.work_attempts earlier JOIN public.work_attempts decision
+                  ON decision.work_id=earlier.work_id AND decision.worker_id=$5 AND decision.phase='CREATE'
+                  AND decision.attempt_number=1 AND decision.status='SUCCESS' AND decision.finished_at IS NOT NULL
+                  AND decision.data#>'{native_text,inference_id}'=attempt.data#>'{agent_run,retry_dispatch}'
+                  WHERE earlier.work_id=work.id AND earlier.attempt_number=attempt.attempt_number-1
+                  AND earlier.worker_id=$5 AND earlier.phase='DISPATCH' AND earlier.finished_at IS NOT NULL
+                  AND to_jsonb(earlier.id)=attempt.data->'native_retry_of'
+                  AND NOT (earlier.data ?| ARRAY['native_wait','native_exec_forced'])
+                  AND (((earlier.status='ERROR' OR (earlier.status='CANCELLED' AND earlier.data ? 'native_pause_by'))
+                         AND NOT (earlier.data ?| ARRAY['native_tools','agent_checkpoint','native_mutations']))
+                    OR ((earlier.status='ERROR' OR (earlier.status='CANCELLED' AND earlier.data ? 'native_pause_by'))
+                         AND NOT (earlier.data ?| ARRAY['agent_checkpoint','native_children','native_chat_work_link'])
+                         AND work.requester_user_id=agent.user_id AND work.project_task_id IS NULL
+                         AND work.topic_id IS NULL AND work.contact_memory_item_id IS NULL
+                         AND attempt.data->'native_restore_from'=to_jsonb(earlier.id)
+                         AND attempt.data#>'{native_text,claim,run_id}'=earlier.data#>'{native_text,claim,run_id}'
+                         AND attempt.data#>'{native_tools,effects}'=earlier.data#>'{native_tools,effects}'
+                         AND jsonb_typeof(attempt.data#>'{native_tools,recovery}')='string')
+                    OR (earlier.status='WAITING_CHILDREN' AND earlier.attempt_number=2
+                         AND NOT earlier.data ? 'native_mutations'
+                         AND earlier.data ? 'native_tools' AND work.requester_user_id=agent.user_id
+                         AND work.project_task_id IS NULL AND work.topic_id IS NULL AND work.contact_memory_item_id IS NULL
+                         AND earlier.data->'native_children'=attempt.data->'native_synthesis_children')))))
            AND (($4 = 'execute' AND work.status = 'EXEC')
                 OR ($4 = 'dispatch' AND work.status = 'CREATE' AND attempt.phase = 'CREATE'
                     AND work.lease_owner = $5 AND attempt.worker_id = $5)
                 OR ($4 = 'planning' AND work.status = 'PLAN' AND attempt.phase = 'PLAN'
                     AND work.lease_owner = $5 AND attempt.worker_id = $5
-                    AND work.effort='high' AND NOT work.ai AND NOT work.auto_approve
+                    AND work.effort='high' AND NOT work.auto_approve
                     AND work.plan IS NULL AND work.execution_result IS NULL
                     AND work.requester_user_id IS NOT NULL AND work.requester_agent_id IS NULL
-                    AND work.parent_id IS NULL AND work.source_work_id IS NULL AND work.goal_id IS NULL
-                    AND work.topic_id IS NULL AND work.contact_memory_item_id IS NULL AND work.messages IS NULL
-                    AND ((work.messenger_connection_id IS NULL AND work.messenger_message_id IS NULL
+                    AND work.parent_id IS NULL AND (work.source_work_id IS NULL OR
+                         (attempt.data ? 'native_chat_work_link' AND work.data->'_replacement'->>'state'='confirmed')) AND work.goal_id IS NULL
+                    AND work.topic_id IS NULL AND work.contact_memory_item_id IS NULL
+                    AND ((work.ai AND work.message_platform='openai' AND work.data ? 'native_openai')
+                         OR (NOT work.ai AND work.messages IS NULL AND
+                         ((work.messenger_connection_id IS NULL AND work.messenger_message_id IS NULL
                           AND work.message_platform IS NULL AND work.message_group_id IS NULL)
-                         OR EXISTS (SELECT FROM public.conversation_work_links link WHERE link.work_id=work.id))
+                         OR EXISTS (SELECT FROM public.conversation_work_links link WHERE link.work_id=work.id))))
                     AND work.data->'execution_scope'=attempt.data#>'{agent_run,execution_scope}'
                     AND work.data#>'{execution_scope,grants}'='[]'::jsonb
                     AND attempt.attempt_number=work.attempt_count
                     AND NOT EXISTS (SELECT FROM public.work_attempts newer WHERE newer.work_id=work.id
                                     AND newer.attempt_number>attempt.attempt_number))
+                OR ($4='planning_recovery' AND work.status='PLAN' AND attempt.phase='PLAN'
+                    AND work.lease_owner=$5 AND attempt.worker_id=$5 AND work.effort='high'
+                    AND work.parent_id IS NULL AND (work.source_work_id IS NULL OR
+                         (attempt.data ? 'native_chat_work_link' AND work.data->'_replacement'->>'state'='confirmed'))
+                    AND work.requester_user_id IS NOT NULL AND work.execution_result IS NULL
+                    AND work.data->'execution_scope'=attempt.data#>'{agent_run,execution_scope}'
+                    AND work.data#>'{execution_scope,grants}'='[]'::jsonb
+                    AND work.data->'blocked_recovery'=attempt.data->'native_plan_recovery'
+                    AND work.plan->'cursor'=attempt.data#>'{native_plan_recovery,cursor}'
+                    AND attempt.data#>'{native_plan_recovery,inference_id}'=attempt.data#>'{agent_run,recovery_inference_id}'
+                    AND attempt.data#>'{native_plan_recovery,attempt_id}'=to_jsonb(attempt.id)
+                    AND attempt.attempt_number=work.attempt_count
+                    AND EXISTS (SELECT FROM public.work b JOIN public.work_attempts p ON p.work_id=b.parent_id
+                        WHERE b.parent_id=work.id AND b.status='SUCCESS' AND b.deleted_at IS NULL
+                          AND b.data->'plan_step'=work.plan->'cursor' AND b.data->>'objective_blocker' IS NULL
+                          AND to_jsonb(b.id)=attempt.data#>'{native_plan_recovery,blocked_work_id}'
+                          AND p.worker_id=$5 AND p.attempt_number=attempt.attempt_number-1 AND p.status='SUCCESS'
+                          AND to_jsonb(p.id)=attempt.data#>'{native_plan_recovery,publication}'
+                          AND p.data#>ARRAY['native_plan_publication','children',work.plan->>'cursor']=to_jsonb(b.id)))
                 OR ($4 = 'synthesis' AND work.status='PLAN' AND attempt.phase='PLAN'
                     AND work.lease_owner=$5 AND attempt.worker_id=$5 AND work.effort='high'
-                    AND work.parent_id IS NULL AND work.source_work_id IS NULL
+                    AND work.parent_id IS NULL AND (work.source_work_id IS NULL OR
+                         (attempt.data ? 'native_chat_work_link' AND work.data->'_replacement'->>'state'='confirmed'))
                     AND work.requester_user_id IS NOT NULL AND work.execution_result IS NULL
                     AND work.data->'execution_scope'=attempt.data#>'{agent_run,execution_scope}'
                     AND work.data#>'{execution_scope,grants}'='[]'::jsonb
@@ -561,22 +779,54 @@ pub(crate) async fn authorize_work_step(
     .bind(claim.agent_id)
     .bind(step.code())
     .bind(NATIVE_TEXT_WORKER)
+    .bind(new_call.is_some() && step == WorkStep::Execute && claim.driver == WorkDriver::Internal)
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|_| InferenceError::Storage)?
     .ok_or(InferenceError::Forbidden)?;
 
+    if active.referrer_reply {
+        if claim.driver!=WorkDriver::Internal||active.identity["native_text_only"]!=true||active.identity.get("retry_dispatch").is_none(){return Err(InferenceError::Forbidden)}
+        Box::pin(crate::app::goal::mcp::question::Question::verify_resume(transaction,claim.work_id,claim.agent_id)).await?;
+    }
+    if active.process_activity{
+        if !active.forced_execution||claim.driver!=WorkDriver::Internal||active.chat_linked{return Err(InferenceError::Forbidden)}
+        let owner=crate::app::process::mcp::activity::owner(transaction,claim.agent_id).await?;
+        if active.child.requester_user_id!=Some(owner){return Err(InferenceError::Forbidden)}
+        Box::pin(crate::app::process::mcp::activity::Activity::admit(transaction,claim.work_id,claim.agent_id)).await?;
+    }
+    if active.api_source
+        && !super::native_text::openai::valid_source(
+            transaction,
+            active.child.parent_id.unwrap_or(claim.work_id),
+            claim.agent_id,
+        )
+        .await
+        .map_err(|_| InferenceError::Storage)?
+    {
+        return Err(InferenceError::Forbidden);
+    }
     let attempt_matches_parent = active.child.parent_id.is_none()
         || match &parent {
             Some(_) => active.worker_id == NATIVE_TEXT_WORKER && active.attempt_phase == "DISPATCH",
+            None if delegated => {
+                active.worker_id == NATIVE_TEXT_WORKER
+                    && active.attempt_phase == "DISPATCH"
+                    && active.identity["native_text_only"] == true
+            }
             None => active.worker_id != NATIVE_TEXT_WORKER,
         };
     let phase_key = match step {
-        WorkStep::Execute if active.forced_execution || active.chat_linked => {
+        WorkStep::Execute
+            if active.forced_execution
+                || active.chat_linked
+                || active.identity.get("retry_dispatch").is_some() =>
+        {
             Some("execution_inference_id")
         }
         WorkStep::Dispatch if active.chat_linked => Some("dispatch_inference_id"),
         WorkStep::Planning => Some("planning_inference_id"),
+        WorkStep::PlanningRecovery => Some("recovery_inference_id"),
         WorkStep::Synthesis => Some("synthesis_inference_id"),
         _ => None,
     };
@@ -591,11 +841,42 @@ pub(crate) async fn authorize_work_step(
         .transpose()?;
     if !matches_binding(claim, &active.identity)
         || !step_matches_identity(claim, &active.identity, step)
-        || !matches_plan_parent(&active.child, link.as_ref().zip(parent.as_ref()))
+        || (!delegated && !matches_plan_parent(&active.child, link.as_ref().zip(parent.as_ref())))
         || !attempt_matches_parent
         || checkpoint_blocks(claim, active.checkpoint.as_ref())
     {
         return Err(InferenceError::Forbidden);
+    }
+    if let Some(request) = new_call
+        && step == WorkStep::Execute
+        && claim.driver == WorkDriver::Internal
+    {
+        let run = claim.run_id.to_string();
+        for saved in [active.checkpoint.take(), active.live_checkpoint.take()]
+            .into_iter()
+            .flatten()
+            .filter(|value| !value.is_null())
+        {
+            if saved
+                .get("request_run_id")
+                .is_some_and(|id| id != run.as_str())
+            {
+                return Err(InferenceError::Forbidden);
+            }
+            let checkpoint = Checkpoint::read(saved, claim.driver.code(), &run)
+                .map_err(|_| InferenceError::Forbidden)?;
+            // Text restart cannot consume an effect or replace a retained
+            // transcript with an unrelated prompt. Python tool histories
+            // require their original recovery path.
+            if !checkpoint.matches_text_restart(
+                &request.history,
+                &request.system_prompt,
+                &request.prompt,
+            )
+            {
+                return Err(InferenceError::Forbidden);
+            }
+        }
     }
     if active.chat_linked
         && (claim.driver != WorkDriver::Internal
@@ -603,7 +884,7 @@ pub(crate) async fn authorize_work_step(
                 .await
                 .map_err(|_| InferenceError::Storage)?
             || (!active.forced_execution
-                && step != WorkStep::Synthesis
+                && !matches!(step, WorkStep::Synthesis | WorkStep::PlanningRecovery)
                 && ((step == WorkStep::Execute
                     && !matches_execution_profile(claim, &active.identity))
                     || !valid_chat_dispatch_in(transaction, claim, step)
@@ -644,14 +925,48 @@ pub(crate) async fn authorize_work_step(
     if !live {
         return Err(InferenceError::Forbidden);
     }
+    let leaf = if let Some((root, proof)) = &parent {
+        let expected = active
+            .identity
+            .get("plan_tools")
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        if root.selected_tools != expected {
+            return Err(InferenceError::Forbidden);
+        }
+        Some(LeafTools {
+            root: proof.evidence.work_id,
+            tracked: root.tracked_leaf,
+            tools: super::native_plan::reads::select(root.catalogue.as_ref(), &expected)?,
+        })
+    } else {
+        None
+    };
+    if active.synthesis_children.is_some()
+        && (!(active.chat_linked || active.forced_execution || active.identity.get("retry_dispatch").is_some())
+            || !super::native_text::delegation::synthesis(
+                transaction, claim.work_id, claim.attempt_id, active.chat_linked,
+            )
+            .await
+            .map_err(|_| InferenceError::Storage)?)
+    {
+        return Err(InferenceError::Forbidden);
+    }
     Ok(WorkAuthority {
         requester_user_id: active.child.requester_user_id,
+        process_activity:active.process_activity,
+        goal_review:active.goal_review,
         lease_token: active.lease_token,
         lease_until: active.lease_until,
         request_limit: claim.request_limit,
         correlation_ref: format!("work:{}:attempt:{}", claim.work_id, claim.attempt_id),
         phase_inference_id,
         planning_limits,
+        text_only: active.synthesis_children.is_some() || active.identity["native_text_only"] == true
+            || leaf
+                .as_ref()
+                .is_some_and(|l| !l.tracked && l.tools.is_empty()),
+        leaf,
     })
 }
 
@@ -694,21 +1009,46 @@ pub(in crate::app::work) async fn valid_chat_work_source_in(
             JOIN public.services s ON s.id=c.service_id AND s.id=m.service_id AND s.code='chat'
             JOIN public.messenger_users sender ON sender.id=m.sender_messenger_user_id
             JOIN public.conversation_round_attempts prepared
-                ON prepared.round_id=r.id AND prepared.attempt_number=r.attempt_count AND prepared.worker_id=$4
+                ON prepared.round_id=r.id AND prepared.attempt_number=r.attempt_count
             JOIN public.llm_inferences inference ON inference.id=prepared.id
             JOIN public.llm_inference_attempts receipt
                 ON receipt.inference_id=inference.id AND receipt.number=inference.generation
             WHERE t.id=$1 AND a.id=$2 AND t.lease_owner=$3 AND a.worker_id=$3
               AND a.data->'native_chat_work_link'=to_jsonb(l.id) AND a.data ? 'native_chat_work_role_id'
-              AND l.action_key ~ '^direct-submit:[0-9a-f]{32}$'
               AND t.data->>'conversation_action_key'=l.action_key
               AND t.data->'conversation_round_id'=to_jsonb(r.id) AND t.data->'message_id'=to_jsonb(m.id)
               AND t.data->>'origin'='conversation' AND t.data#>'{execution_scope,grants}'='[]'::jsonb
               AND t.data#>'{execution_scope,source_work_id}'=to_jsonb(t.id)
               AND t.data#>'{execution_scope,delivery_owner_work_id}'=to_jsonb(t.id)
-              AND t.parent_id IS NULL AND t.source_work_id IS NULL AND t.requester_agent_id IS NULL
+              AND t.parent_id IS NULL AND t.requester_agent_id IS NULL
+              AND ((t.source_work_id IS NULL AND NOT starts_with(l.action_key,'replace:'))
+                OR (starts_with(l.action_key,'replace:') AND t.data#>>'{_replacement,state}'='confirmed'
+                    AND t.data#>>'{_replacement,action_key}'=l.action_key
+                    AND EXISTS(SELECT FROM public.work old WHERE old.id=t.source_work_id
+                        AND old.agent_id=t.agent_id AND old.requester_user_id=t.requester_user_id
+                        AND old.message_group_id=t.message_group_id AND old.messenger_connection_id=t.messenger_connection_id
+                        AND old.data->'_replacement_successor'=to_jsonb(t.id)
+                        AND t.data->'_replacement'=jsonb_build_object('state','confirmed','completed',old.status='SUCCESS',
+                            'action_key',l.action_key,'lease_token',null,'run',old.data->'_agent_run_identity')
+                        AND old.deleted_at IS NULL AND old.status IN ('SUCCESS','ERROR') AND old.lease_token IS NULL
+                        AND old.lease_expires_at IS NULL AND old.next_attempt_at IS NULL AND old.project_task_id IS NULL
+                        AND NOT old.cancel_requested AND NOT old.paused AND old.message_platform='internal'
+                        AND old.parent_id IS NULL AND old.plan IS NULL AND old.goal_id IS NULL
+                        AND NOT EXISTS(SELECT FROM public.work child WHERE child.parent_id=old.id)
+                        FOR SHARE OF old)))
               AND t.goal_id IS NULL AND t.topic_id IS NULL AND t.contact_memory_item_id IS NULL
-              AND NOT t.ai AND NOT t.auto_approve AND t.execution_result IS NULL
+              AND NOT t.ai AND NOT t.auto_approve
+              AND (t.execution_result IS NULL OR (
+                   t.status='DISPATCH' AND t.lease_token IS NULL AND a.status='WAITING_CHILDREN'
+                   AND a.attempt_number=t.attempt_count AND a.data ? 'native_text'
+                   AND t.data#>'{native_retry,previous_attempt}'=to_jsonb(a.id)
+                   AND t.execution_result=a.data->'native_child_result'
+                   AND t.execution_result->>'disposition'='waiting_for_children') OR (
+                   t.status='DISPATCH' AND t.paused AND t.lease_token IS NULL
+                   AND a.status='WAITING_APPROVAL' AND a.attempt_number=t.attempt_count
+                   AND a.data ? 'native_runtime_grant' AND a.data ? 'native_external'
+                   AND t.execution_result->>'disposition'='waiting_for_authorization'
+                   AND t.execution_result->'authorization_requests'=a.data->'native_runtime_wait'))
               AND (t.messages IS NULL OR t.messages='[]'::jsonb)
               AND c.id=t.messenger_connection_id AND c.agent_id=t.agent_id
               AND t.message_platform='internal' AND t.message_group_id=r.room_id::text
@@ -720,22 +1060,42 @@ pub(in crate::app::work) async fn valid_chat_work_source_in(
               AND sender.id=m.messenger_user_id AND sender.external_id=m.user_id AND NOT sender.is_ai
               AND inference.status='completed' AND receipt.status='completed' AND receipt.completed_at IS NOT NULL
               AND inference.requester_user_id=t.requester_user_id
-              AND inference.request->>'purpose'='conversation.work_objective'
               AND inference.request#>'{origin,round_id}'=to_jsonb(r.id)
               AND inference.authority->>'source_kind'='conversation'
+              AND ((prepared.worker_id=$4 AND l.action_key ~ '^direct-submit:[0-9a-f]{32}$'
+              AND inference.request->>'purpose'='conversation.work_objective'
               AND inference.authority#>>'{origin_claim,kind}'='work_objective'
               AND inference.authority#>'{origin_claim,input_id}'=to_jsonb(m.id)
               AND inference.authority#>'{origin_claim,role_id}'=a.data->'native_chat_work_role_id'
+              AND inference.authority#>'{origin_claim,effort}'=COALESCE(to_jsonb(t.forced_effort),'null'::jsonb)
+              AND (inference.authority#>'{origin_claim,external_target}')
+                    IS NOT DISTINCT FROM (a.data#>'{native_external,target}')
               AND inference.authority#>'{origin_claim,round,round_id}'=to_jsonb(r.id)
               AND inference.authority#>'{origin_claim,round,attempt_id}'=to_jsonb(prepared.id)
               AND inference.authority#>'{origin_claim,round,lease_token}'=to_jsonb(prepared.lease_token)
+              ) OR (prepared.worker_id=$5 AND l.action_key ~ '^(submit|replace):[0-9a-f]{32}$'
+                AND inference.request->>'purpose'='conversation.text'
+                AND inference.authority#>>'{origin_claim,kind}'='round'
+                AND inference.authority#>'{origin_claim,round_id}'=to_jsonb(r.id)
+                AND inference.authority#>'{origin_claim,attempt_id}'=to_jsonb(prepared.id)
+                AND inference.authority#>'{origin_claim,lease_token}'=to_jsonb(prepared.lease_token)
+                AND inference.authority#>'{origin_claim,agent_id}'=to_jsonb(t.agent_id)
+                AND a.data->'native_chat_work_role_id'='null'::jsonb AND NOT a.data ? 'native_external'
+                AND r.status='SUCCEEDED' AND r.control_action IS NULL
+                AND prepared.inference_admission->'native_effect'='true'::jsonb
+                AND prepared.inference_admission->'native_submissions'->(t.id::text)=t.data#>'{native_chat_submission,operation}'
+                AND t.data#>>'{native_chat_submission,source_digest}'=encode(sha256(convert_to(m.text,'UTF8')),'hex')
+                AND t.data#>>'{native_chat_submission,label}'=t.label
+                AND t.data#>>'{native_chat_submission,route}' IS NOT DISTINCT FROM t.forced_route
+                AND t.forced_effort IS NOT DISTINCT FROM (CASE WHEN t.forced_route='PLAN' THEN 'high' END)
+              ))
               AND ((r.status='RUNNING' AND r.lease_owner=$4 AND NOT r.effect_started
                     AND r.lease_token=prepared.lease_token AND receipt.completed_at<r.lease_expires_at
                     AND r.control_action IS NULL AND prepared.status='CLAIMED' AND i.consumed_at IS NULL)
                    OR (r.status='SUCCEEDED' AND r.delivery_state='DELIVERED' AND r.effect_started
                        AND prepared.status='SUCCESS' AND receipt.completed_at<=prepared.finished_at
                        AND i.consumed_at>=receipt.completed_at
-                       AND r.execution_result#>'{metadata,deterministic_control}'='true'::jsonb
+                       AND (prepared.worker_id=$5 OR r.execution_result#>'{metadata,deterministic_control}'='true'::jsonb)
                        AND EXISTS (
                            SELECT FROM public.conversation_round_messages output
                            JOIN public.messenger_messages ack ON ack.id=output.message_id AND ack.messenger_room_id=r.room_id
@@ -749,6 +1109,7 @@ pub(in crate::app::work) async fn valid_chat_work_source_in(
     .bind(attempt_id)
     .bind(NATIVE_TEXT_WORKER)
     .bind(crate::app::conversation::work_command::worker::WORKER)
+    .bind(crate::app::conversation::execution::NATIVE_TEXT_WORKER)
     .fetch_one(&mut **transaction)
     .await
 }
@@ -764,29 +1125,41 @@ async fn valid_chat_dispatch_in(
         r#"SELECT EXISTS (
             SELECT FROM public.work t JOIN public.work_attempts a ON a.work_id=t.id
             WHERE t.id=$1 AND a.id=$2 AND a.worker_id=$3 AND a.attempt_number=t.attempt_count
-              AND t.forced_route IS NULL AND t.forced_effort IS NULL
               AND a.data#>>'{agent_run,schema_version}'='galaris.agent-run-identity/v1'
               AND a.data#>'{agent_run,work_id}'=to_jsonb(t.id)
               AND a.data#>'{agent_run,attempt_id}'=to_jsonb(a.id)
               AND NOT EXISTS (SELECT FROM public.work_attempts newer WHERE newer.work_id=t.id
                               AND newer.attempt_number>a.attempt_number)
               AND t.plan IS NULL
-              AND (($4='dispatch' AND a.attempt_number=1 AND a.phase='CREATE' AND t.dispatch_result IS NULL
+              AND (($4='planning' AND t.forced_route='PLAN' AND a.phase='PLAN'
+                     AND a.data->'native_plan_forced'='true'::jsonb
+                     AND a.data#>'{agent_run,effort}'=to_jsonb(t.effort)
+                     AND EXISTS(SELECT FROM public.work_attempts dispatch
+                        WHERE dispatch.work_id=t.id AND dispatch.attempt_number=1
+                        AND dispatch.data->'native_chat_work_link'=a.data->'native_chat_work_link'
+                        AND dispatch.data->'native_chat_work_role_id'=a.data->'native_chat_work_role_id'))
+                OR (((t.forced_route IS NULL AND (t.forced_effort IS NULL OR t.forced_effort='high'))
+                     OR (t.forced_route='EXEC' AND t.forced_effort IS NULL))
+                 AND ($4='dispatch' OR ((t.forced_route IS NULL OR t.forced_route=t.dispatch_result#>>'{decision,route}')
+                     AND (t.forced_effort IS NULL OR t.forced_effort=t.effort)))
+                 AND (($4='dispatch' AND to_jsonb(a.attempt_number)=COALESCE(t.data->'native_dispatch_number','1'::jsonb)
+                    AND a.phase='CREATE' AND t.dispatch_result IS NULL
                     AND a.data#>'{native_text,inference_id}'=a.data#>'{agent_run,dispatch_inference_id}')
-                   OR (a.attempt_number=2 AND a.data#>'{agent_run,effort}'=to_jsonb(t.effort)
+                   OR (to_jsonb(a.attempt_number-CASE WHEN ($4='planning' AND a.data ? 'native_planner_resume') OR ($4='execute' AND a.data ? 'native_synthesis_children') THEN 2 ELSE 1 END)=COALESCE(t.data->'native_dispatch_number','1'::jsonb)
+                       AND a.data#>'{agent_run,effort}'=to_jsonb(t.effort)
                        AND (($4='execute' AND a.phase='DISPATCH' AND t.effort IN ('standard','high')
                              AND t.dispatch_result#>'{decision,route}'='"EXEC"'::jsonb
                              AND a.data#>'{native_text,inference_id}'=a.data#>'{agent_run,execution_inference_id}')
                             OR ($4='planning' AND a.phase='PLAN' AND t.effort='high'
                                 AND a.data->'native_plan_workflow'='true'::jsonb
                                 AND t.dispatch_result#>'{decision,route}'='"PLAN"'::jsonb))
-                       AND t.dispatch_result @> '{"success":true,"driver_code":"internal",
-                           "decision":{"organization":"direct"}}'::jsonb
+                       AND t.dispatch_result @> '{"success":true,"driver_code":"internal"}'::jsonb
+                           AND (t.dispatch_result#>>'{decision,organization}'='direct' OR (t.data->>'organization'='tracked' AND t.dispatch_result#>>'{decision,organization}'='tracked'))
                        AND t.dispatch_result#>'{decision,effort}'=to_jsonb(t.effort)
                        AND t.dispatch_result#>'{decision,clarification_questions}'='[]'::jsonb
                        AND EXISTS (
                            SELECT FROM public.work_attempts dispatch
-                           WHERE dispatch.work_id=t.id AND dispatch.attempt_number=1 AND dispatch.worker_id=$3
+                           WHERE dispatch.work_id=t.id AND dispatch.attempt_number=a.attempt_number-CASE WHEN ($4='planning' AND a.data ? 'native_planner_resume') OR ($4='execute' AND a.data ? 'native_synthesis_children') THEN 2 ELSE 1 END AND dispatch.worker_id=$3
                              AND dispatch.phase='CREATE' AND dispatch.status='SUCCESS'
                              AND dispatch.finished_at IS NOT NULL AND NOT dispatch.retryable
                              AND dispatch.data->'native_chat_work_link'=a.data->'native_chat_work_link'
@@ -798,7 +1171,7 @@ async fn valid_chat_dispatch_in(
                              AND dispatch.data #> ARRAY['agent_inference_receipts',
                                  t.dispatch_result#>>'{decision_inference,inference_id}'] = jsonb_build_object(
                                      'run_id',t.dispatch_result#>'{decision_inference,run_id}','status','completed')
-                       )))
+                       )))))
         )"#,
     )
     .bind(claim.work_id)
@@ -825,26 +1198,51 @@ async fn valid_forced_dispatch_in(
               AND (a.attempt_number=2 OR (a.attempt_number>2 AND $4='internal' AND NOT $5
                     AND EXISTS (SELECT FROM public.work_attempts p WHERE p.work_id=t.id
                         AND p.attempt_number=a.attempt_number-1 AND p.worker_id=$3
-                        AND p.status='ERROR' AND p.finished_at IS NOT NULL AND p.phase='DISPATCH'
+                        AND (p.status='ERROR' OR (p.status='CANCELLED' AND p.data ? 'native_pause_by')
+                            OR (p.status='WAITING_CHILDREN' AND p.data ? 'native_tools'
+                              AND p.data->'native_children'=a.data->'native_synthesis_children'
+                              AND p.data->>'native_parent_objective'=t.objective
+                              AND p.data#>'{agent_run,request_run_id}'=a.data#>'{agent_run,request_run_id}')
+                            OR (p.status='SUCCESS' AND p.data ? 'native_input' AND t.data->'native_process_activity'='true' AND p.data->'native_input'=t.data#>'{input_request,key}'
+                              AND t.data#>>'{input_request,status}'='delivered' AND t.data#>'{input_request,consumed}'='true'
+                              AND p.data#>'{agent_run,request_run_id}'=a.data#>'{agent_run,request_run_id}')
+                            OR (p.status='WAITING_APPROVAL' AND p.data ? 'native_wait' AND a.data ? 'native_approval_of'
+                              AND p.data#>'{agent_run,request_run_id}'=a.data#>'{agent_run,request_run_id}')) AND p.finished_at IS NOT NULL AND p.phase='DISPATCH'
                         AND p.data->'native_exec_forced'='true'::jsonb
+                        AND (p.data->'native_text_only') IS NOT DISTINCT FROM (a.data->'native_text_only')
+                        AND (p.data#>'{agent_run,native_text_only}') IS NOT DISTINCT FROM (a.data#>'{agent_run,native_text_only}')
                         AND a.data->'native_retry_of'=to_jsonb(p.id))))
               AND NOT EXISTS (SELECT FROM public.work_attempts newer WHERE newer.work_id=t.id
                               AND newer.attempt_number>a.attempt_number)
-              AND t.forced_route='EXEC' AND t.forced_effort IN ('standard','high')
-              AND t.effort=t.forced_effort AND a.data#>'{agent_run,effort}'=to_jsonb(t.forced_effort)
-              AND NOT t.ai AND NOT t.auto_approve AND t.parent_id IS NULL AND t.source_work_id IS NULL
+              AND (((t.forced_route='EXEC' OR (t.forced_route IS NULL AND t.forced_effort='standard'))
+                    AND t.forced_effort IN ('standard','high')
+                    AND t.effort=t.forced_effort AND NOT (dispatch.data ? 'native_text_only')
+                    AND NOT (a.data ? 'native_text_only' OR (a.data->'agent_run') ? 'native_text_only'))
+                 OR ($4='internal' AND (t.forced_route IS NULL OR t.forced_route='EXEC') AND t.forced_effort IS NULL
+                    AND t.effort='standard'
+                    AND t.data#>'{execution_scope,grants}'='[]'::jsonb
+                    AND dispatch.data->'native_text_only'='true'::jsonb
+                    AND a.data->'native_text_only'='true'::jsonb
+                    AND a.data#>'{agent_run,native_text_only}'='true'::jsonb
+                    AND t.dispatch_result->'policy_notes'='["Dispatcher model not configured"]'::jsonb))
+              AND a.data#>'{agent_run,effort}'=to_jsonb(t.effort)
+              AND NOT t.auto_approve AND t.parent_id IS NULL AND (t.source_work_id IS NULL
+                 OR ($5 AND a.data ? 'native_chat_work_link' AND t.data->'_replacement'->>'state'='confirmed'))
               AND t.goal_id IS NULL AND t.topic_id IS NULL AND t.contact_memory_item_id IS NULL
-              AND t.requester_user_id IS NOT NULL AND t.requester_agent_id IS NULL
-              AND ($5 OR (t.messenger_connection_id IS NULL AND t.messenger_message_id IS NULL
+              AND t.requester_user_id IS NOT NULL
+              AND ((t.ai AND t.data->'native_process_activity'='true' AND t.requester_agent_id=t.agent_id
+                    AND t.message_platform IS NULL AND t.messenger_message_id IS NULL AND t.messenger_connection_id IS NULL AND NOT $5)
+                 OR (t.requester_agent_id IS NULL AND ((t.ai AND t.message_platform='openai' AND t.data ? 'native_openai' AND NOT $5)
+                   OR (NOT t.ai AND ($5 OR (t.messenger_connection_id IS NULL AND t.messenger_message_id IS NULL
                     AND t.message_platform IS NULL AND t.message_group_id IS NULL
                     AND NOT (a.data ?| ARRAY['native_chat_work_link','native_chat_work_role_id'])))
-              AND (t.messages IS NULL OR t.messages='[]'::jsonb)
+                   AND (t.messages IS NULL OR t.messages='[]'::jsonb)))))
               AND t.plan IS NULL AND t.execution_result IS NULL
               AND a.data->'native_exec_forced'='true'::jsonb
               AND t.dispatch_result @> '{"success":true,"cost":0,
                  "decision_inference":null,"decision":{"route":"EXEC","organization":"direct"}}'::jsonb
               AND t.dispatch_result->>'driver_code'=$4
-              AND t.dispatch_result#>'{decision,effort}'=to_jsonb(t.forced_effort)
+              AND t.dispatch_result#>'{decision,effort}'=to_jsonb(t.effort)
               AND t.dispatch_result#>'{decision,clarification_questions}'='[]'::jsonb
               AND dispatch.worker_id=$3 AND dispatch.phase='CREATE' AND dispatch.status='SUCCESS'
               AND dispatch.finished_at IS NOT NULL AND NOT dispatch.retryable AND dispatch.cost=0
@@ -888,7 +1286,8 @@ async fn validate_synthesis_publication(
                 data->'native_plan_publication' AS archived_publication,
                 data->'native_plan_progress' AS archived_progress
          FROM public.work_attempts
-         WHERE work_id=$1 AND id=$2 AND worker_id=$3 AND attempt_number=$4 - 1
+         WHERE work_id=$1 AND id=$2 AND worker_id=$3 AND attempt_number=$4 - 1 -
+            CASE WHEN data#>>'{native_plan_recovery,status}'='replan' THEN 1 ELSE 0 END
            AND phase='PLAN' AND status='SUCCESS' AND finished_at IS NOT NULL
            AND data->'native_plan_synthesis'=$5::jsonb
          FOR SHARE",
@@ -964,6 +1363,16 @@ fn step_matches_identity(claim: &WorkClaim, identity: &Value, step: WorkStep) ->
                 && identity["request_limit"].as_u64() == Some(u64::from(DISPATCH_REQUEST_LIMIT))
                 && claim.request_limit == Some(DISPATCH_REQUEST_LIMIT)
         }
+        WorkStep::PlanningRecovery => {
+            claim.driver == WorkDriver::Internal
+                && claim.request_limit == Some(2)
+                && claim.executor_profile_effort.as_deref() == Some("high")
+                && identity["work_step"] == "planning_recovery"
+                && identity["effort"] == "high"
+                && identity["work_id"] == json!(claim.work_id)
+                && identity["attempt_id"] == json!(claim.attempt_id)
+                && identity["schema_version"] == "galaris.agent-run-identity/v1"
+        }
         WorkStep::Planning => {
             claim.driver == WorkDriver::Internal
                 && claim.executor_profile_effort.as_deref() == Some("high")
@@ -1009,7 +1418,7 @@ fn checkpoint_blocks(claim: &WorkClaim, checkpoint: Option<&Value>) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        app::agent::{
+        app::harness::{
             contracts::{ModelParameters, PromptMessage},
             structured_output::StructuredOutputSpec,
         },
@@ -1165,6 +1574,7 @@ mod tests {
         proof["plan_step"] = json!(2);
         proof["parent_revision"] = json!(6);
         let mut link = ParentLink {
+            delegation: None,
             parent_id,
             agent_id: Some(23),
             proof: Some(proof.clone()),
@@ -1183,8 +1593,9 @@ mod tests {
         link.parent_id = parent_id;
 
         let mut later_leaf = proof.clone();
-        later_leaf["plan_step"] = json!(MAX_PLAN_LEAVES);
+        later_leaf["plan_step"] = json!(MAX_PUBLISHED_LEAVES);
         let wrong_step = ParentLink {
+            delegation: None,
             parent_id,
             agent_id: Some(23),
             proof: Some(later_leaf),
@@ -1205,6 +1616,9 @@ mod tests {
             })
         });
         let mut parked = ParkedPlanParent {
+            tracked_leaf: false,
+            catalogue: None,
+            selected_tools: json!([]),
             requester_user_id: 17,
             execution_scope: scope.clone(),
             chat_linked: false,

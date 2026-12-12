@@ -21,7 +21,25 @@ pub(super) async fn embedded(
     headers: &HeaderMap,
     agent: i32,
 ) -> Result<Value, ApiError> {
-    let mut pending = connection::provision_console(state, actor, headers, agent).await?;
+    let pending = connection::provision_console(state, actor, headers, agent).await?;
+    configure(state, pending).await
+}
+
+pub(crate) async fn initialize_console(
+    state: &AppState,
+    initial: connection::InitialConsole,
+) -> Result<(), ApiError> {
+    if let Some(pending) = initial.claim(state).await? {
+        configure(state, pending).await?;
+    }
+    Ok(())
+}
+
+async fn configure(
+    state: &AppState,
+    mut pending: connection::ConsoleProvision<'_>,
+) -> Result<Value, ApiError> {
+    let agent = pending.agent;
     let connection = pending.connection;
     let agent_code = pending.agent_code.clone();
     let encryption = state.encryption.as_deref();

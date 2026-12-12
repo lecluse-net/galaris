@@ -33,6 +33,11 @@ fn pdf(width: u32, height: u32) -> Vec<u8> {
         object(6),
         stream("0 0 1"),
     ];
+    assemble(&objects)
+}
+
+fn assemble(objects: &[String]) -> Vec<u8> {
+    let size = objects.len() + 1;
     let mut output = b"%PDF-1.4\n".to_vec();
     let mut offsets = Vec::new();
     for (index, object) in objects.iter().enumerate() {
@@ -40,13 +45,57 @@ fn pdf(width: u32, height: u32) -> Vec<u8> {
         output.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).bytes());
     }
     let xref = output.len();
-    output.extend(b"xref\n0 7\n0000000000 65535 f \n");
+    output.extend(format!("xref\n0 {size}\n0000000000 65535 f \n").bytes());
     for offset in offsets {
         output.extend(format!("{offset:010} 00000 n \n").bytes());
     }
+    output.extend(
+        format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes(),
+    );
     output
-        .extend(format!("trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes());
-    output
+}
+
+pub(crate) fn physical_pages() -> Vec<u8> {
+    let kids = (0..500)
+        .map(|i| format!("{} 0 R ", 4 + 2 * i))
+        .collect::<String>();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        format!("<< /Type /Pages /Kids [{kids}] /Count 500 >>"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+    for i in 0..500 {
+        let body = if i == 123 {
+            String::new()
+        } else {
+            format!(
+                "BT /F1 12 Tf 12 50 Td (Synthetic page {}) Tj ET\nBT /F1 1 Tf 2 10 Td ({}) Tj ET\n",
+                i + 1,
+                "typed evidence ".repeat(12)
+            )
+        };
+        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 100] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",5+2*i));
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{body}endstream",
+            body.len()
+        ));
+    }
+    assemble(&objects)
+}
+
+#[tokio::test]
+async fn pdf_page_text_keeps_500_physical_ordinals_and_the_last_sentinel() {
+    let cancel = CancellationToken::new();
+    let pages = extract_text(physical_pages(), &cancel).await.unwrap();
+    assert_eq!(pages.len(), 500);
+    assert!(pages[0].contains("Synthetic page 1"));
+    assert_eq!(pages[123], "");
+    assert!(pages[499].contains("Synthetic page 500"));
+    cancel.cancel();
+    assert_eq!(
+        extract_text(physical_pages(), &cancel).await,
+        Err(Error::Cancelled)
+    );
 }
 
 fn assert_blue(bytes: &[u8], width: u32, height: u32) {

@@ -1,0 +1,31 @@
+# Optional standalone backend for make start-rust-only. Apply after the
+# operator and development files, alongside the generated storage-compose
+# overlay (application UID/GID, data mounts and private scratch directories).
+services:
+    backend: !reset null
+
+    rust-backend:
+        labels:
+            io.galaris.deployment: rust-only-v1
+        # The image entrypoint starts all application workers with no arguments.
+        command: []
+        stop_grace_period: 90s
+        environment:
+            ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY:?Set ENCRYPTION_MASTER_KEY before starting the standalone backend}
+            GALARIS_EXECUTOR_CONTROL_SOCKET: /data/ssh-executor/run/control.sock
+        networks:
+            galaris_net:
+                aliases:
+                    - ${APP_NAME:-galaris}-back
+                    - backend
+            executor_net: {}
+        healthcheck:
+            start_period: 90s
+
+    frontend:
+        labels:
+            io.galaris.deployment: rust-only-v1
+        depends_on:
+            backend: !reset null
+            rust-backend:
+                condition: service_healthy

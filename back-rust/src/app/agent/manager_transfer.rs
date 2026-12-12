@@ -38,6 +38,20 @@ pub(crate) async fn transfer_in(
         return Err(denied(headers));
     }
     let global = authorize::lock_any(db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
+    transfer_admitted(db,actor.user.id,global,headers,agent,manager,project).await
+}
+
+/// Shared by the editor and delegated requests with the current manager's
+/// Agent privileges and the account-sharing lock held.
+pub(super) async fn transfer_admitted(
+    db:&mut Transaction<'_,Postgres>,
+    operator:i32,
+    global:bool,
+    headers:&HeaderMap,
+    agent:i32,
+    manager:i32,
+    project:ProjectTransfer,
+)->Result<Manager,ApiError>{
     let current = sqlx::query_as::<_, Manager>(
         "SELECT user_id,authorization_version FROM public.agents
          WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE",
@@ -45,7 +59,7 @@ pub(crate) async fn transfer_in(
     .bind(agent)
     .fetch_optional(&mut **db)
     .await?;
-    if !global && (manager != actor.user.id || current.as_ref().is_none_or(|value| value.user_id != actor.user.id)) {
+    if !global && (manager != operator || current.as_ref().is_none_or(|value| value.user_id != operator)) {
         return Err(denied(headers));
     }
     let current = current.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, localized(headers, [
@@ -72,7 +86,7 @@ pub(crate) async fn transfer_in(
     )
     .bind(agent)
     .bind(manager)
-    .bind(actor.user.id)
+    .bind(operator)
     .fetch_one(&mut **db)
     .await?;
     project(&mut **db, agent, current.user_id, manager).await?;

@@ -10,8 +10,8 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::contracts::{InferenceError, InferenceRequest, Usage, UsageQuality},
         conversation::inference::NativeRoundSubscriber,
+        harness::contracts::{InferenceError, InferenceRequest, Usage, UsageQuality},
     },
     bridge::openai::codex::{self, CodexCredentialBinding, CodexSession},
     core::params::crypto::Encryption,
@@ -21,6 +21,7 @@ use super::rig::{RigDriver, RigProtocol, RigProviderSettings};
 
 mod budget;
 pub(crate) mod decision;
+pub(super) mod direct;
 pub(super) mod embedding;
 pub(super) mod personal_audio;
 pub(crate) mod specialist;
@@ -538,21 +539,33 @@ async fn resolve_model_for_wire(
     }
 
     let mut connection = pool.acquire().await.map_err(storage_error)?;
+    // A personal model can point at a retired catalogue row. Resolve only
+    // the requester's connection, keeping the model and its pricing intact.
+    // Without a personal row, subscription_access must deny the template.
     let model: ConfiguredModel = sqlx::query_as(
         "SELECT m.id AS llm_id, m.llm_name AS model_name, m.code AS model_code, m.input_image,
                 p.id AS provider_id, p.name AS provider_name,
                 p.catalog_code, p.provider_type, p.base_url, p.api_key,
                 NULLIF(p.oauth_credentials, '') IS NOT NULL AS has_oauth,
-                p.user_id AS owner_id, p.subscription_acknowledged, m.is_subscription AS subscription,
+                p.user_id AS owner_id, (p.subscription_acknowledged AND p.is_active) AS subscription_acknowledged,
+                m.is_subscription AS subscription,
                 m.cost_per_input_token AS input_rate,
                 m.cost_per_cached_input_token AS cached_input_rate,
                 m.cost_per_output_token AS output_rate
-         FROM llms m JOIN llm_providers p ON p.id = m.llm_provider_id
-         WHERE m.id = $1 AND m.deleted_at IS NULL AND p.deleted_at IS NULL AND p.is_active
+         FROM llms m JOIN llm_providers template ON template.id=m.llm_provider_id AND template.deleted_at IS NULL
+         JOIN llm_providers p ON p.id=CASE WHEN template.catalog_code='openai-codex'
+              AND template.provider_type='openai_codex' AND rtrim(template.base_url,'/')=$3 THEN
+                coalesce((SELECT personal.id FROM llm_providers personal WHERE personal.user_id=$2
+                    AND personal.catalog_code='openai-codex' AND personal.deleted_at IS NULL),template.id)
+              ELSE template.id END
+         WHERE m.id = $1 AND m.deleted_at IS NULL AND p.deleted_at IS NULL
+           AND (p.is_active OR p.catalog_code='openai-codex')
            AND m.resource_type = 'model' AND m.input_text AND m.output_text
            AND (m.primary_capability = 'chat' OR m.service_capabilities ? 'chat')",
     )
     .bind(llm_id)
+    .bind(access.requester())
+    .bind(crate::bridge::openai::CODEX_PROFILE.base_url)
     .fetch_optional(&mut *connection)
     .await
     .map_err(storage_error)?
@@ -1093,24 +1106,36 @@ pub(crate) async fn lock_subscription_denial(
     llm_id: i32,
     requester_id: i32,
 ) -> Result<bool, sqlx::Error> {
-    let configuration: Option<(String, Option<i32>, bool)> = sqlx::query_as(
-        "SELECT p.base_url, p.user_id, p.subscription_acknowledged
+    // Keep an absent owner binding stable through fallback admission, even
+    // when an editor assigns a staged card concurrently.
+    sqlx::query("SELECT pg_advisory_xact_lock(5497933, 2)")
+        .execute(&mut *connection)
+        .await?;
+    let template: Option<String> = sqlx::query_scalar(
+        "SELECT p.base_url
          FROM llms m JOIN llm_providers p ON p.id = m.llm_provider_id
-         WHERE m.id = $1 AND m.deleted_at IS NULL AND p.deleted_at IS NULL AND p.is_active
+         WHERE m.id = $1 AND m.deleted_at IS NULL AND p.deleted_at IS NULL
            AND m.resource_type = 'model' AND m.input_text AND m.output_text
            AND (m.primary_capability = 'chat' OR m.service_capabilities ? 'chat')
            AND p.catalog_code = 'openai-codex' AND p.provider_type = 'openai_codex'
          FOR NO KEY UPDATE OF p, m",
     )
     .bind(llm_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    if !template.as_deref().is_some_and(codex::is_pinned_endpoint) {
+        return Ok(false);
+    }
+    let personal: Option<(String, bool)> = sqlx::query_as(
+        "SELECT base_url, subscription_acknowledged AND is_active FROM llm_providers
+         WHERE catalog_code='openai-codex' AND user_id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE",
+    )
+    .bind(requester_id)
     .fetch_optional(connection)
     .await?;
-    Ok(
-        configuration.is_some_and(|(base_url, owner_id, acknowledged)| {
-            codex::is_pinned_endpoint(&base_url)
-                && codex_policy_denies(owner_id, acknowledged, requester_id)
-        }),
-    )
+    Ok(personal.is_none_or(|(endpoint, acknowledged)| {
+        codex::is_pinned_endpoint(&endpoint) && !acknowledged
+    }))
 }
 
 /// Lock the provider first, as the Python gateway does. The caller inserts its
@@ -1207,26 +1232,30 @@ async fn lock_model_physical_admission(
         "SELECT coalesce(p.max_concurrent_calls,
                         CASE WHEN p.provider_type = 'ollama' OR p.catalog_code IS NULL
                              THEN 1 ELSE 10 END), m.llm_name
-           FROM llm_providers p JOIN llms m ON m.llm_provider_id = p.id
+           FROM llm_providers p JOIN llms m ON m.id=$2
+           JOIN llm_providers template ON template.id=m.llm_provider_id AND template.deleted_at IS NULL
           WHERE p.id = $1 AND m.id = $2 AND p.deleted_at IS NULL AND m.deleted_at IS NULL
             AND p.is_active AND m.resource_type = 'model' AND m.input_text AND m.output_text
             AND (m.primary_capability = 'chat' OR m.service_capabilities ? 'chat')
             AND (p.user_id IS NULL OR p.user_id = $3)
             AND (CASE WHEN $4 THEN
-                  p.catalog_code = 'openai-codex' AND p.provider_type = 'openai_codex'
+                  template.catalog_code='openai-codex' AND template.provider_type='openai_codex'
+                  AND rtrim(template.base_url,'/')=$6
+                  AND p.catalog_code = 'openai-codex' AND p.provider_type = 'openai_codex'
                   AND p.user_id = $3 AND p.subscription_acknowledged
                   AND NULLIF(p.oauth_credentials, '') IS NOT NULL AND m.is_subscription = $5
                 ELSE
-                  p.catalog_code IS DISTINCT FROM 'openai-codex' AND p.provider_type <> 'openai_codex'
+                  template.id=p.id AND p.catalog_code IS DISTINCT FROM 'openai-codex' AND p.provider_type <> 'openai_codex'
                   AND NULLIF(p.oauth_credentials, '') IS NULL AND NOT m.is_subscription
                 END)
-          FOR NO KEY UPDATE OF p, m",
+          FOR NO KEY UPDATE OF p, m, template",
     )
     .bind(provider_id)
     .bind(llm_id)
     .bind(requester_user_id)
     .bind(subscription.is_some())
     .bind(subscription.map(CodexAdmission::is_subscription))
+    .bind(crate::bridge::openai::CODEX_PROFILE.base_url)
     .fetch_optional(&mut *connection)
     .await?;
     let Some((limit, model_name)) = admitted else {
@@ -1270,16 +1299,33 @@ async fn check_provider_capacity(
     priority: i32,
     limit: i32,
 ) -> Result<(), AdmissionError> {
+    // All callers already hold the provider row until permit insertion.
+    let shared: bool = sqlx::query_scalar(
+        "SELECT catalog_code IS NOT DISTINCT FROM 'openai-codex' FROM llm_providers WHERE id = $1",
+    )
+    .bind(provider_id)
+    .fetch_one(&mut *connection)
+    .await?;
+    let limit = if shared {
+        super::provider_capacity::lock(connection).await?;
+        super::provider_capacity::limit(connection).await?
+    } else {
+        limit
+    };
     if limit <= 0 {
         return Ok(());
     }
     let counts: (i64, i64, i64) = sqlx::query_as(
         "SELECT count(*), count(*) FILTER (WHERE priority = 2),
                 count(*) FILTER (WHERE priority = $2)
-           FROM llm_provider_permits WHERE provider_id = $1",
+           FROM llm_provider_permits
+          WHERE (NOT $3 AND provider_id = $1)
+             OR ($3 AND provider_id IN (SELECT id FROM llm_providers
+                                         WHERE catalog_code = 'openai-codex'))",
     )
     .bind(provider_id)
     .bind(priority)
+    .bind(shared)
     .fetch_one(connection)
     .await?;
     if !provider_has_capacity(i64::from(limit), priority, counts) {
@@ -1328,7 +1374,9 @@ pub(crate) async fn release_permit(
         "WITH released AS (
             DELETE FROM llm_provider_permits WHERE call_id = $1 RETURNING provider_id
          )
-         SELECT pg_notify('llm_provider_capacity', provider_id::text) FROM released",
+         SELECT pg_notify('llm_provider_capacity',
+                CASE WHEN p.catalog_code = 'openai-codex' THEN '0' ELSE provider_id::text END)
+           FROM released JOIN llm_providers p ON p.id = released.provider_id",
     )
     .bind(call_id)
     .execute(connection)
@@ -1685,6 +1733,40 @@ mod tests {
         pool
     }
 
+    async fn running_background_call(
+        transaction: &mut PgConnection,
+        user: i32,
+        model: i32,
+        provider: i32,
+        started: DateTime<Utc>,
+    ) -> Uuid {
+        let running_call = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO llm_calls (
+                id, user_id, llm_id, provider_name, requested_model, effective_model,
+                status, stream, request_messages, prompt, system_prompt, response_text,
+                reasoning, tool_calls, usage, input_tokens, output_tokens, total_tokens,
+                cache_read_tokens, cache_write_tokens, reasoning_tokens, duration,
+                started_at, created_at, updated_at
+             ) VALUES (
+                $1, $2, $3, 'Synthetic fixture', 'synthetic-model', 'synthetic-model',
+                'running', true, '[]', '', '', '', '', '[]', '{}', 0, 0, 0, 0, 0, 0, 0,
+                $4, $4, $4
+             )",
+        )
+        .bind(running_call)
+        .bind(user)
+        .bind(model)
+        .bind(started)
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+        insert_permit(transaction, running_call, provider, 2)
+            .await
+            .unwrap();
+        running_call
+    }
+
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
     async fn postgres_capped_requester_and_provider_limits_are_enforced_before_physical_admission()
@@ -1749,30 +1831,8 @@ mod tests {
         .unwrap();
         assert_eq!(session_start, started);
 
-        let running_call = Uuid::new_v4();
-        sqlx::query(
-            "INSERT INTO llm_calls (
-                id, user_id, llm_id, provider_name, requested_model, effective_model,
-                status, stream, request_messages, prompt, system_prompt, response_text,
-                reasoning, tool_calls, usage, input_tokens, output_tokens, total_tokens,
-                cache_read_tokens, cache_write_tokens, reasoning_tokens, duration,
-                started_at, created_at, updated_at
-             ) VALUES (
-                $1, $2, $3, 'Synthetic fixture', 'synthetic-model', 'synthetic-model',
-                'running', true, '[]', '', '', '', '', '[]', '{}', 0, 0, 0, 0, 0, 0, 0,
-                $4, $4, $4
-             )",
-        )
-        .bind(running_call)
-        .bind(user)
-        .bind(model)
-        .bind(started)
-        .execute(&mut *transaction)
-        .await
-        .unwrap();
-        insert_permit(&mut transaction, running_call, provider, 2)
-            .await
-            .unwrap();
+        let running_call =
+            running_background_call(&mut transaction, user, model, provider, started).await;
         assert!(matches!(
             lock_physical_admission(&mut transaction, provider, model, 2, Some(user), None, None)
                 .await,
@@ -1880,6 +1940,92 @@ mod tests {
             Err(AdmissionError::Inference(InferenceError::Forbidden)),
         ));
         proof.access.dispatch = true;
+        // A second personal account holds the last slot. Its permit remains
+        // physical even after the connection is soft-deleted.
+        let second_owner: i32 = sqlx::query_scalar(
+            "INSERT INTO users (email, hashed_password, is_active)
+             VALUES ($1,'synthetic',true) RETURNING id",
+        )
+        .bind(format!("second-{suffix}@example.invalid"))
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+        let second: i32 = sqlx::query_scalar(
+            "INSERT INTO llm_providers (name, catalog_code, provider_type, base_url, user_id, max_concurrent_calls)
+             VALUES ($1, 'openai-codex', 'openai_codex', 'https://example.invalid', $2, 1) RETURNING id",
+        )
+        .bind(format!("Second fixture {suffix}"))
+        .bind(second_owner)
+        .fetch_one(&mut *transaction).await.unwrap();
+        let second_model: i32 = sqlx::query_scalar(
+            "INSERT INTO llms (llm_provider_id, code, llm_name, label, is_subscription)
+             VALUES ($1, $2, 'gpt-synthetic', 'Second model', true) RETURNING id",
+        )
+        .bind(second)
+        .bind(format!("second-{suffix}"))
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+        let running = running_background_call(
+            &mut transaction,
+            second_owner,
+            second_model,
+            second,
+            Utc::now(),
+        )
+        .await;
+        sqlx::query("DELETE FROM llm_chatgpt_settings")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        for retired in [false, true] {
+            if retired {
+                super::super::provider_capacity::configure(&mut transaction, 1)
+                    .await
+                    .unwrap();
+                sqlx::query("UPDATE llm_providers SET deleted_at=now() WHERE id=$1")
+                    .bind(second)
+                    .execute(&mut *transaction)
+                    .await
+                    .unwrap();
+            }
+            assert!(matches!(
+                lock_physical_admission(
+                    &mut transaction,
+                    provider,
+                    model,
+                    1,
+                    Some(owner),
+                    None,
+                    Some(&proof)
+                )
+                .await,
+                Err(AdmissionError::ProviderCapacity)
+            ));
+        }
+        let unlocked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(5497933, 1)")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(!unlocked);
+        super::super::provider_capacity::configure(&mut transaction, 0)
+            .await
+            .unwrap();
+        lock_physical_admission(
+            &mut transaction,
+            provider,
+            model,
+            1,
+            Some(owner),
+            None,
+            Some(&proof),
+        )
+        .await
+        .unwrap();
+        super::super::provider_capacity::configure(&mut transaction, 1)
+            .await
+            .unwrap();
+        release_permit(&mut transaction, running).await.unwrap();
         let native_request: InferenceRequest = serde_json::from_value(json!({
             "run_id": Uuid::new_v4(),
             "llm_id": model,
@@ -2054,5 +2200,16 @@ mod tests {
                 .unwrap()
         );
         transaction.rollback().await.unwrap();
+    }
+}
+
+pub(crate) async fn contact_budget_blocked(
+    db: &mut PgConnection,
+    user: i32,
+) -> Result<bool, InferenceError> {
+    match budget::check(db, user).await {
+        Ok(()) => Ok(false),
+        Err(AdmissionError::BudgetExhausted | AdmissionError::BudgetBusy) => Ok(true),
+        Err(error) => Err(error.inference_error()),
     }
 }

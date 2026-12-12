@@ -31,7 +31,7 @@ pub(crate) async fn options(
                    EXISTS(SELECT FROM public.agents a WHERE a.id=d.agent_id AND a.deleted_at IS NULL)
                    OR EXISTS(SELECT FROM public.users u WHERE u.id=d.owner_user_id AND u.is_active)
                ) AND (
-                   d.agent_id=$1 OR d.global_access>=1 OR EXISTS(
+                   d.agent_id=$1 OR EXISTS(
                        SELECT FROM public.share_configs s WHERE s.id=d.share_id AND s.deleted_at IS NULL AND s.resource_kind='process' AND (
                            s.global_access>=1 OR EXISTS(
                                SELECT FROM public.share_grants g WHERE g.share_id=s.id AND

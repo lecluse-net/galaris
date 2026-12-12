@@ -12,8 +12,9 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::{contracts::InferenceError, dialogue::lock_human_dialogue_for_role},
+        agent::dialogue::lock_human_dialogue_for_role,
         conversation::deep_control::{self, DeepEvent, DeepRoom, ForkError, Stop},
+        harness::contracts::InferenceError,
         messenger::{
             native_history::{self, Room},
             native_input::{Target, channel_enabled, lock_target, target_enabled},

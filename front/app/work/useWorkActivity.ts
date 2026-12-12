@@ -7,6 +7,7 @@ import { applyWorkLiveRunEvent, completedWorkAIResult, emptyAIResult, reconcileW
 import { roomReferences, type WorkActivitySnapshot } from './activity'
 import type { AIResult, Work } from './types'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
+import { sessionGeneration } from '@/core/api'
 import { startVisiblePolling } from '@/core/util/facade'
 
 class WorkRunRoom extends BaseRoom { readonly className = 'WorkRunRoom' }
@@ -117,6 +118,8 @@ export function useWorkActivity(work_items: () => readonly Work[]) {
       return
     }
     const request = generation
+    const session = sessionGeneration()
+    const currentScope = () => !disposed && request === generation && sessionGeneration() === session
     inFlight = true
     refreshPending = false
     buffered ??= []
@@ -126,7 +129,7 @@ export function useWorkActivity(work_items: () => readonly Work[]) {
       for (let offset = 0; offset < selected.length; offset += 50) {
         values.push(...await workService.getActivity(selected.slice(offset, offset + 50)))
       }
-      if (disposed || request !== generation) return
+      if (!currentScope()) return
       const events = buffered ?? []
       buffered = null
       const next: Record<string, WorkActivitySnapshot> = {}
@@ -156,7 +159,7 @@ export function useWorkActivity(work_items: () => readonly Work[]) {
       for (let offset = 0; offset < custom.length; offset += 50) {
         const batch = custom.slice(offset, offset + 50)
         const calls = await llmCallService.getByRuns(batch.map(item => item.work_id), batch.map(item => item.run_id!))
-        if (disposed || request !== generation
+        if (!currentScope()
           || !privilegeStore.hasAnyPrivilege([privileges.LLM_CALL_ACCESS, privileges.LLM_CALL_CONTROL])) return
         for (const value of batch) {
           value.calls_limited = calls.length >= 500
@@ -168,9 +171,9 @@ export function useWorkActivity(work_items: () => readonly Work[]) {
           projected[value.work_id] = result
         }
       }
-      if (!disposed && request === generation) fallback.value = projected
+      if (currentScope()) fallback.value = projected
     } catch {
-      if (!disposed && request === generation) {
+      if (currentScope()) {
         unavailable.value = true
         const events = buffered ?? []
         buffered = null
@@ -205,12 +208,14 @@ export function useWorkActivity(work_items: () => readonly Work[]) {
       if (!needsCalls) return
       websocket.onEvent('llm_call', 'create', onCall)
       websocket.onEvent('llm_call', 'update', onCall)
+      websocket.onEvent('llm_call', 'invalidate', schedule)
       websocket.onEvent('llm_call', 'progress', onCallProgress)
       websocket.onEvent('llm_call', 'delete', schedule)
       websocket.onEvent('llm_call', 'cleanup', schedule)
       onCleanup(() => {
         websocket.offEvent('llm_call', 'create', onCall)
         websocket.offEvent('llm_call', 'update', onCall)
+        websocket.offEvent('llm_call', 'invalidate', schedule)
         websocket.offEvent('llm_call', 'progress', onCallProgress)
         websocket.offEvent('llm_call', 'delete', schedule)
         websocket.offEvent('llm_call', 'cleanup', schedule)

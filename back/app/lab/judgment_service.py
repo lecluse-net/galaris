@@ -5,7 +5,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 
 from app.llm import llm_service, model_usages
-from core.database import get_db
+from core.database import get_db, get_db_session
 from .transactions import publish
 from core.i18n import tr
 from .models import (
@@ -24,6 +24,32 @@ from .schemas import (
 )
 from .mechanism_rubrics import get_rubric
 from .inference_profile import model_binding
+
+
+async def wake_queued_run(run_id: UUID) -> None:
+    """Treat a native commit as a hint only. The scheduler still owns claims."""
+    from app.work import scheduler
+    from .mechanism_registry import MECHANISMS
+
+    async with get_db_session() as db:
+        queued = await db.scalar(
+            select(LabEvaluationRun.id)
+            .join(LabEvaluationDataset, LabEvaluationDataset.id == LabEvaluationRun.dataset_id)
+            .where(
+                LabEvaluationRun.id == run_id,
+                LabEvaluationRun.status == "queued",
+                LabEvaluationRun.phase.in_(("execution", "judgment")),
+                LabEvaluationRun.cancel_requested.is_(False),
+                LabEvaluationRun.finished_at.is_(None),
+                LabEvaluationRun.lease_token.is_(None),
+                LabEvaluationRun.lease_expires_at.is_(None),
+                LabEvaluationRun.deleted_at.is_(None),
+                LabEvaluationDataset.deleted_at.is_(None),
+                LabEvaluationDataset.mechanism.in_(MECHANISMS),
+            )
+        )
+    if queued is not None:
+        scheduler.wake()
 
 
 async def list_campaigns(run_id: UUID) -> list[JudgmentCampaignRead]:

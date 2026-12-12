@@ -1,0 +1,476 @@
+//! Calendar tools read the same local replica as the Calendar API. Every
+//! invocation and receipt check selects an account from the admitted set.
+use super::{event_read, event_store, feeds};
+use crate::app::{
+    agent::directory::active_team_agent_ids,
+    harness::contracts::InferenceError,
+    services::{
+        calendar::{self, CalendarConnection, CalendarConnectionError, ManagementScope},
+        native_capabilities::calendar as grants,
+    },
+};
+use crate::core::{http::ApiError, params::crypto::Encryption};
+use chrono::{DateTime, TimeDelta, Utc};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::{Postgres, Transaction};
+
+use grants::Operation;
+pub(crate) mod change;
+mod enabled;
+mod slots;
+type Tx<'a> = Transaction<'a, Postgres>;
+const INVALID: InferenceError =
+    InferenceError::InvalidRequest("Invalid Calendar selection or window.");
+fn storage(_: sqlx::Error) -> InferenceError {
+    InferenceError::Storage
+}
+fn denied(err: CalendarConnectionError) -> InferenceError {
+    match err {
+        CalendarConnectionError::Database(_) => InferenceError::Storage,
+        _ => InferenceError::Forbidden,
+    }
+}
+fn domain(err: ApiError) -> InferenceError {
+    if err.status().is_client_error() {
+        INVALID
+    } else {
+        InferenceError::Storage
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Query {
+    service_code: Option<String>,
+    account_email: Option<String>,
+    start: Option<DateTime<Utc>>,
+    end: Option<DateTime<Utc>>,
+    calendar_ids: Option<Vec<i32>>,
+    calendar_id: Option<i32>,
+    uid: Option<String>,
+    recurrence_key: Option<String>,
+    include_memory: Option<bool>,
+    duration_minutes: Option<i64>,
+    step_minutes: Option<i64>,
+    limit: Option<i64>,
+    timezone_name: Option<String>,
+    workday_start: Option<String>,
+    workday_end: Option<String>,
+    include_weekends: bool,
+}
+
+pub(crate) fn schema(op: Operation) -> Value {
+    let mut fields = json!({"service_code":{"type":["string","null"],"description":"Exact service_code from services_list."},
+        "account_email":{"type":["string","null"],"description":"Exact address from services_list when the Service has several accounts."}});
+    let mut required = vec![];
+    if let Some(op) = op.change() {
+        let mut shape = change::schema(op);
+        for field in ["service_code", "account_email"] {
+            shape["properties"][field] = fields[field].take();
+        }
+        return shape;
+    }
+    if op == Operation::Create {
+        fields["process_code"] = json!({"type":["string","null"],"minLength":1,"maxLength":255});
+        fields["calendar_id"] = json!({"type":"integer"});
+        required.extend(["calendar_id", "summary", "start", "end"]);
+        for field in [
+            "summary",
+            "start",
+            "end",
+            "description",
+            "location",
+            "timezone_name",
+        ] {
+            fields[field] = json!({"type":"string"});
+        }
+        for field in ["uid", "rrule", "contact_id"] {
+            fields[field] = json!({"type":["string","null"]});
+        }
+        fields["reminder_minutes_before"] = json!({"type":["integer","null"]});
+    } else if matches!(op, Operation::Detail | Operation::Actions) {
+        fields["calendar_id"] = json!({"type":"integer"});
+        fields["uid"] = json!({"type":"string"});
+        required.extend(["calendar_id", "uid"]);
+        if op == Operation::Detail {
+            fields["recurrence_key"] = json!({"type":["string","null"]});
+        }
+    } else if op != Operation::List {
+        for name in ["start", "end"] {
+            fields[name] = json!({"type":"string","format":"date-time"});
+            if op != Operation::Events {
+                required.push(name);
+            }
+        }
+        fields["calendar_ids"] = json!({"type":["array","null"],"items":{"type":"integer"}});
+    }
+    if op == Operation::Events {
+        fields["include_memory"] = json!({"type":"boolean","default":true});
+    }
+    if op == Operation::Slots {
+        fields["duration_minutes"] = json!({"type":"integer","minimum":5,"maximum":1440});
+        required.push("duration_minutes");
+        fields["step_minutes"] = json!({"type":["integer","null"],"minimum":1,"maximum":1440});
+        fields["include_weekends"] = json!({"type":"boolean","default":false});
+        fields["limit"] = json!({"type":"integer","default":10});
+        for name in ["timezone_name", "workday_start", "workday_end"] {
+            fields[name] = json!({"type":["string","null"]});
+        }
+    }
+    json!({"type":"object","properties":fields,"required":required,"additionalProperties":false})
+}
+
+pub(crate) struct Permit {
+    agent: i32,
+    op: Operation,
+    accounts: Vec<grants::Account>,
+    delegated: Option<Vec<i32>>,
+    memory: Option<(i32, i32)>,
+}
+impl Permit {
+    pub(crate) async fn admit(
+        tx: &mut Tx<'_>,
+        agent: i32,
+        op: Operation,
+        chat: bool,
+    ) -> Result<Self, InferenceError> {
+        let accounts = grants::accounts(tx, agent, op, chat).await?;
+        let mut delegated = Some(vec![agent]);
+        if let Some(native) = accounts.iter().find(|a| a.native) {
+            let config =
+                calendar::resolve(tx, agent, Some(native.connection), Some(&native.code), true)
+                    .await
+                    .map_err(denied)?;
+            delegated = match config.management_scope(tx).await.map_err(denied)? {
+                Some(ManagementScope::All) => None,
+                Some(ManagementScope::Team) => {
+                    Some(active_team_agent_ids(tx, agent).await.map_err(storage)?)
+                }
+                Some(ManagementScope::Personal) => Some(vec![agent]),
+                None => return Err(InferenceError::Forbidden),
+            };
+        }
+        let memory = if matches!(op, Operation::List | Operation::Events) {
+            crate::app::services::native_capabilities::memory_account(tx, agent).await?
+        } else {
+            None
+        };
+        Ok(Self {
+            agent,
+            op,
+            accounts,
+            delegated,
+            memory,
+        })
+    }
+    pub(crate) fn identity(&self) -> (i32, i32) {
+        let first = &self.accounts[0];
+        (first.service, first.connection)
+    }
+    pub(crate) fn signature(&self) -> Result<[u8; 32], InferenceError> {
+        Ok(Sha256::digest(
+            serde_json::to_vec(&(&self.accounts, &self.delegated, self.memory))
+                .map_err(|_| InferenceError::Storage)?,
+        )
+        .into())
+    }
+    pub(crate) fn connections(&self) -> impl Iterator<Item = i32> + '_ {
+        self.accounts.iter().map(|account| account.connection)
+    }
+    fn select(&self, query: &Query) -> Result<&grants::Account, InferenceError> {
+        let mut eligible = self
+            .accounts
+            .iter()
+            .filter(|a| match query.service_code.as_deref() {
+                None => a.default_account && query.account_email.is_none(),
+                Some(code) => {
+                    a.code == code
+                        && query.account_email.as_deref().is_none_or(|email| {
+                            a.email.as_deref().is_some_and(|alias| {
+                                alias.to_lowercase() == email.trim().to_lowercase()
+                            })
+                        })
+                }
+            });
+        let account = eligible.next().ok_or(INVALID)?;
+        if eligible.next().is_some() {
+            return Err(INVALID);
+        }
+        Ok(account)
+    }
+
+    async fn connections_for(
+        &self,
+        tx: &mut Tx<'_>,
+        account: &grants::Account,
+    ) -> Result<Vec<i32>, InferenceError> {
+        if !account.native {
+            return Ok(vec![account.connection]);
+        }
+        sqlx::query_scalar("SELECT c.id FROM public.connections c
+            JOIN public.agents a ON c.agent_id=a.id AND a.deleted_at IS NULL
+            JOIN public.services s ON s.id=c.service_id
+            WHERE c.active AND (s.code='calendar' AND NOT s.can_disable OR jsonb_typeof(s.calendar_config)='object')
+            AND (c.id=$1 OR c.agent_id<>$2 AND ($3::integer[] IS NULL OR c.agent_id=ANY($3)))
+            ORDER BY c.id FOR SHARE OF c,a,s")
+            .bind(account.connection).bind(self.agent).bind(self.delegated.as_deref())
+            .fetch_all(&mut **tx).await.map_err(storage)
+    }
+
+    async fn list(
+        &self,
+        tx: &mut Tx<'_>,
+        account: &grants::Account,
+        ids: &[i32],
+        key: &Encryption,
+    ) -> Result<Value, InferenceError> {
+        let missing:Vec<i32>=sqlx::query_scalar("SELECT c.id FROM public.connections c
+            WHERE c.id=ANY($1) AND c.service_id=$2 AND c.active AND NOT EXISTS
+            (SELECT FROM public.calendar_feeds f WHERE f.connection_id=c.id AND f.deleted_at IS NULL)
+            ORDER BY c.id FOR UPDATE OF c NOWAIT")
+            .bind(ids).bind(account.service).fetch_all(&mut **tx).await.map_err(storage)?;
+        for id in missing {
+            let held = feeds::lock_account(tx, id, 0, true)
+                .await
+                .map_err(storage)?
+                .ok_or(InferenceError::Forbidden)?;
+            feeds::ensure(tx, id, &held, Some(key))
+                .await
+                .map_err(domain)?;
+        }
+        let rows = feeds::scoped(tx, 0, true, None, None, None, Some(ids))
+            .await
+            .map_err(storage)?;
+        let mut result = vec![];
+        for feed in rows {
+            let mut item = json!(feed.project(Some(key), true).map_err(domain)?);
+            item.as_object_mut()
+                .ok_or(InferenceError::Storage)?
+                .remove("connection_id");
+            result.push(item);
+        }
+        if self.memory.is_some() {
+            result.push(json!({"id":null,"code":"memory","source_kind":"memory","label":"Memory","writable":false,
+                "actions_enabled":false,"informational":true,"selection":"calendar_events(include_memory=True)"}));
+        }
+        Ok(Value::Array(result))
+    }
+
+    async fn creation(
+        &self,
+        tx: &mut Tx<'_>,
+        mut args: Value,
+    ) -> Result<(Vec<i32>, i32, super::event_commands::Create), InferenceError> {
+        if self.op != Operation::Create {
+            return Err(InferenceError::Forbidden);
+        }
+        let fields = args.as_object_mut().ok_or(INVALID)?;
+        let allowed = schema(self.op);
+        if fields
+            .keys()
+            .any(|key| allowed["properties"].get(key).is_none())
+        {
+            return Err(INVALID);
+        }
+        let mut selection = json!({});
+        for name in ["service_code", "account_email", "calendar_id"] {
+            if let Some(value) = fields.remove(name) {
+                selection[name] = value;
+            }
+        }
+        let query: Query = serde_json::from_value(selection).map_err(|_| INVALID)?;
+        let account = self.select(&query)?;
+        if let Some(zone) = fields.remove("timezone_name") {
+            fields.insert("timezone".into(), zone);
+        }
+        let ids = if change::resolve_schedule(tx, self.agent, &mut args).await? {
+            vec![account.connection]
+        } else {
+            self.connections_for(tx, account).await?
+        };
+        Ok((
+            ids,
+            query.calendar_id.ok_or(INVALID)?,
+            serde_json::from_value(args).map_err(|_| INVALID)?,
+        ))
+    }
+
+    pub(crate) async fn verify_write(
+        &self,
+        tx: &mut Tx<'_>,
+        args: Value,
+        result: &Value,
+        key: Option<&Encryption>,
+    ) -> Result<(), InferenceError> {
+        if let Some(change) = self.op.change() {
+            return self.verify_enabled(tx, change, args, result, key).await;
+        }
+        let (ids, id, data) = self.creation(tx, args).await?;
+        let feed = event_store::delegated_feed(tx, &ids, id, false)
+            .await
+            .map_err(storage)?
+            .ok_or(InferenceError::Forbidden)?;
+        let uid = result["uid"].as_str().ok_or(InferenceError::Forbidden)?;
+        let event = event_store::by_uid(tx, id, uid)
+            .await
+            .map_err(domain)?
+            .ok_or(InferenceError::Forbidden)?;
+        if !feed.active
+            || !feed.writable
+            || event.deleted
+            || event.process_definition_id != data.process_definition_id
+            || (event.process_definition_id.is_some()
+                && (!event.process_scheduled_by_agent || self.agent != feed.agent_id))
+            || result["calendar_id"] != id
+            || result["event_id"] != json!(event.id)
+            || result["revision"] != event.revision
+            || result["contact_id"] != json!(event.contact_id)
+        {
+            return Err(InferenceError::Forbidden);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn call(
+        &self,
+        tx: &mut Tx<'_>,
+        args: Value,
+        key: &Encryption,
+        operation: uuid::Uuid,
+    ) -> Result<Value, InferenceError> {
+        if let Some(change) = self.op.change() {
+            return self.write_enabled(tx, change, args, key, operation).await;
+        }
+        if self.op == Operation::Create {
+            use sqlx::Acquire;
+            let (ids, id, data) = self.creation(tx, args).await?;
+            let mut savepoint = tx.begin().await.map_err(storage)?;
+            let receipt = Box::pin(super::event_commands::create_for_agent(
+                &mut savepoint,
+                &ids,
+                id,
+                key,
+                data,
+            ))
+            .await
+            .map_err(domain)?;
+            let result = change::present(&mut savepoint, self.agent, receipt).await?;
+            savepoint.commit().await.map_err(storage)?;
+            return Ok(result);
+        }
+        let query: Query = serde_json::from_value(args).map_err(|_| INVALID)?;
+        let account = self.select(&query)?;
+        let config = calendar::resolve(
+            tx,
+            self.agent,
+            Some(account.connection),
+            Some(&account.code),
+            false,
+        )
+        .await
+        .map_err(denied)?;
+        let ids = self.connections_for(tx, account).await?;
+        if self.op == Operation::List {
+            return self.list(tx, account, &ids, key).await;
+        }
+        if matches!(self.op, Operation::Detail | Operation::Actions) {
+            let id = query.calendar_id.ok_or(INVALID)?;
+            let uid = query.uid.as_deref().ok_or(INVALID)?;
+            let feed = event_store::delegated_feed(tx, &ids, id, false)
+                .await
+                .map_err(storage)?
+                .ok_or(INVALID)?;
+            let row = event_store::by_uid(tx, id, uid)
+                .await
+                .map_err(domain)?
+                .ok_or(INVALID)?;
+            if self.op == Operation::Actions {
+                if row.deleted {
+                    return Err(INVALID);
+                }
+                let actions = super::journal::event_actions(tx, row.id, Some(key))
+                    .await
+                    .map_err(domain)?;
+                return Ok(json!(actions));
+            }
+            let mut item =
+                event_read::detail_value(tx, &feed, &row, query.recurrence_key.as_deref(), key)
+                    .await
+                    .map_err(domain)?;
+            item.as_object_mut()
+                .ok_or(InferenceError::Storage)?
+                .remove("process_definition_id");
+            return Ok(item);
+        }
+        if self.op != Operation::Events && (query.start.is_none() || query.end.is_none()) {
+            return Err(INVALID);
+        }
+        let now = Utc::now();
+        let start = query.start.unwrap_or(now);
+        let end = query.end.unwrap_or(now + TimeDelta::days(30));
+        if !(1..=9999).contains(&chrono::Datelike::year(&start))
+            || !(1..=9999).contains(&chrono::Datelike::year(&end))
+        {
+            return Err(INVALID);
+        }
+        let requested = query.calendar_ids.as_deref();
+        let feeds = event_store::delegated_feeds(tx, &ids, requested)
+            .await
+            .map_err(storage)?;
+        let mut window = event_read::window(tx, key, &feeds, start, end, requested)
+            .await
+            .map_err(domain)?;
+        if self.op == Operation::Events {
+            if query.include_memory.unwrap_or(true) && self.memory.is_some() {
+                let (memories, complete) =
+                    crate::app::memory::agenda(tx, key, self.agent, start, end)
+                        .await
+                        .map_err(storage)?;
+                window.complete &= complete;
+                window.items.extend(memories);
+                window.items.sort_by_cached_key(|event| {
+                    (
+                        event["start"]
+                            .as_str()
+                            .and_then(|s| s.parse::<DateTime<Utc>>().ok()),
+                        event["source_kind"].as_str().unwrap_or_default().to_owned(),
+                        event["uid"].as_str().unwrap_or_default().to_owned(),
+                    )
+                });
+                window.total = window.items.len();
+            }
+            return Ok(json!(window));
+        }
+        let remote: Vec<i32> = feeds
+            .iter()
+            .filter(|feed| feed.remote())
+            .map(|feed| feed.id)
+            .collect();
+        let unsent:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM public.calendar_events WHERE calendar_id=ANY($1) AND synced_revision<revision)")
+            .bind(remote).fetch_one(&mut **tx).await.map_err(storage)?;
+        let complete = !feeds.is_empty() && window.complete && !unsent;
+        window.items.retain(|row| {
+            row["transparent"] != true
+                && !row["status"]
+                    .as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("CANCELLED"))
+        });
+        if self.op == Operation::Availability {
+            return Ok(
+                json!({"start":start,"end":end,"available":complete.then_some(window.items.is_empty()),
+                "complete":complete,"conflicts":window.items}),
+            );
+        }
+        if !complete {
+            return Err(InferenceError::Unavailable(
+                "Calendar freshness is insufficient; availability is unknown",
+            ));
+        }
+        slots::find(tx, &config, &query, start, end, &window.items).await
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

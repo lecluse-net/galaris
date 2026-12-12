@@ -160,7 +160,7 @@ const SOURCE_MEDIA: &[&str] = &[
     "text/x-java-source",
 ];
 
-fn source_code(name: &str, media_type: &str) -> bool {
+pub(crate) fn source_code(name: &str, media_type: &str) -> bool {
     let name = name
         .rsplit(['/', '\\'])
         .next()

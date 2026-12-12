@@ -183,10 +183,14 @@ async fn perplexity_chat_preserves_the_python_allowlist_and_never_sends_effort()
 
 #[tokio::test]
 async fn perplexity_chat_keeps_tools_and_structured_format_on_the_wire() {
-    let mut provider = mock_provider(StatusCode::BAD_REQUEST, HeaderMap::new(), "{}".into()).await;
+    let provider = mock_provider(StatusCode::BAD_REQUEST, HeaderMap::new(), "{}".into()).await;
     let driver = driver(&provider, protocol(), "sonar")
         .perplexity_chat()
         .unwrap();
+    chat_tools(provider, driver, false).await;
+}
+
+pub(super) async fn chat_tools(mut provider: Provider, driver: RigDriver, parallel: bool) {
     let schema = json!({"type":"object","properties":{"decision":{"type":"boolean"}},
             "required":["decision"],"additionalProperties":false});
     for (output, field) in [
@@ -231,32 +235,43 @@ async fn perplexity_chat_keeps_tools_and_structured_format_on_the_wire() {
             &sent.body["response_format"]["json_schema"]["schema"]
         };
         assert_eq!(projected["properties"], schema["properties"]);
-        assert!(sent.body.get("parallel_tool_calls").is_none());
+        assert_eq!(
+            sent.body.get("parallel_tool_calls"),
+            (parallel && field == "tools").then_some(&Value::Bool(true))
+        );
         assert!(provider.requests.try_recv().is_err());
     }
 }
 
 #[tokio::test]
 async fn perplexity_responses_replays_the_portable_tool_without_provider_item_ids() {
+    portable_tool(protocol(), "sonar").await;
+}
+
+pub(super) async fn portable_tool(protocol: RigProtocol, model: &str) {
+    retry_tool(protocol, model, false).await;
+}
+
+pub(super) async fn retry_tool(protocol: RigProtocol, model: &str, encrypted: bool) {
     let fixture = |arguments: &str| {
         let items = [
-            json!({"type":"reasoning","id":"rs_synthetic_perplexity","summary":[],
+            json!({"type":"reasoning","id":"rs_synthetic_provider","summary":[],
                 "encrypted_content":"synthetic-private-state"}),
-            json!({"type":"function_call","id":"fc_synthetic_perplexity","call_id":"call_synthetic_retry",
+            json!({"type":"function_call","id":"fc_synthetic_provider","call_id":"call_synthetic_retry",
                 "status":"completed","name":"final_result","arguments":arguments}),
         ];
         event_stream(vec![
             json!({"type":"response.output_item.done","output_index":0,"item":items[0]}),
             json!({"type":"response.output_item.done","output_index":1,"item":items[1]}),
             json!({"type":"response.completed","response":{
-                "id":"resp_synthetic_perplexity","object":"response","model":"sonar",
+                "id":"resp_synthetic_provider","object":"response","model":model,
                 "status":"completed","output":items,
                 "usage":{"input_tokens":11,"output_tokens":4,"total_tokens":15}
             }}),
         ])
     };
     let mut invalid = sse_provider(fixture(r#"{"decision":"true"}"#)).await;
-    let initial = driver(&invalid, protocol(), "sonar");
+    let initial = driver(&invalid, protocol, model);
     let mut input = request();
     input.output = Output::Registered {
         spec: StructuredOutputSpec::specification(
@@ -286,13 +301,13 @@ async fn perplexity_responses_replays_the_portable_tool_without_provider_item_id
         panic!("expected a structured correction");
     };
     let trace = serde_json::to_string(retry).unwrap();
-    assert!(trace.contains("rs_synthetic_perplexity") && trace.contains("fc_synthetic_perplexity"));
+    assert!(trace.contains("rs_synthetic_provider") && trace.contains("fc_synthetic_provider"));
     retry.clone().apply_to(&mut input);
     let first = invalid.requests.try_recv().unwrap();
     assert_eq!(first.body["parallel_tool_calls"], false);
 
     let mut valid = sse_provider(fixture(r#"{"decision":true}"#)).await;
-    let corrected = driver(&valid, protocol(), "sonar");
+    let corrected = driver(&valid, protocol, model);
     let result = InferenceFacade::run(&corrected, input).await;
     assert!(result.success);
     assert_eq!(result.structured_output, Some(json!({"decision":true})));
@@ -301,14 +316,21 @@ async fn perplexity_responses_replays_the_portable_tool_without_provider_item_id
     let sent = valid.requests.try_recv().unwrap();
     assert_eq!(sent.path, "/v1/responses");
     let items = sent.body["input"].as_array().unwrap();
-    assert!(items.iter().all(|item| item["type"] != "reasoning"));
+    let reasoning = items.iter().find(|item| item["type"] == "reasoning");
+    if encrypted {
+        let reasoning = reasoning.unwrap();
+        assert_eq!(reasoning["id"], "rs_synthetic_provider");
+        assert_eq!(reasoning["encrypted_content"], "synthetic-private-state");
+    } else {
+        assert!(reasoning.is_none());
+    }
     let replayed = items
         .iter()
         .find(|item| item["type"] == "function_call")
         .unwrap();
     assert_eq!(replayed["name"], "final_result");
     assert_eq!(replayed["call_id"], "call_synthetic_retry");
-    assert_ne!(replayed["id"], "fc_synthetic_perplexity");
+    assert_eq!(replayed["id"] == "fc_synthetic_provider", encrypted);
     let feedback = items
         .iter()
         .find(|item| item["type"] == "function_call_output")

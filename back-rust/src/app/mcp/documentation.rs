@@ -13,9 +13,9 @@ use tokio::sync::OnceCell;
 
 use crate::{
     app::{
-        agent::contracts::InferenceError,
         documentation::{self, Corpus, EmbeddingQuery, SearchFilters, Snapshots},
         file_share::documentation_read,
+        harness::contracts::InferenceError,
         llm::configured_embeddings::{self, ConfiguredEmbedding},
         services::native_capabilities::{DocumentationTool, FILE_READ, documentation_access},
     },

@@ -1,5 +1,9 @@
 //! Paid image transport, fenced by one committed LLM ledger permit per request.
 
+#[cfg(target_os = "linux")]
+pub(crate) mod delegated;
+#[cfg(test)]
+pub(crate) mod fixture;
 use std::time::Duration;
 
 use serde_json::json;
@@ -9,11 +13,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     app::{
-        agent::contracts::InferenceError,
+        harness::contracts::InferenceError,
         llm::{
             model_admission::{
                 AdmissionError,
-                specialist::avatar::{AvatarModel, select_default_in},
+                specialist::avatar::{AvatarModel, select_default_in, select_delegated_in},
             },
             store::specialist::{
                 SpecialistError,
@@ -67,9 +71,14 @@ impl From<SpecialistError> for Error {
 async fn selection(
     tx: &mut Transaction<'_, Postgres>,
     encryption: Option<&Encryption>,
-    requester: i32,
+    source: Source,
 ) -> Result<(AvatarModel, native::Driver), Error> {
-    let model = select_default_in(tx, encryption, requester).await?;
+    let model = match source {
+        Source::Browser(requester) => select_default_in(tx, encryption, requester).await?,
+        Source::Agent(agent) => {
+            select_delegated_in(tx, encryption.ok_or(Error::Unavailable)?, agent).await?
+        }
+    };
     let driver =
         native::Driver::for_provider(&model.binding().provider_code).ok_or(Error::Unavailable)?;
     Ok((model, driver))
@@ -81,15 +90,24 @@ pub(crate) async fn portrait_available_in(
     encryption: Option<&Encryption>,
     requester: i32,
 ) -> Result<bool, Error> {
-    match selection(tx, encryption, requester).await {
+    match selection(tx, encryption, Source::Browser(requester)).await {
         Ok(_) => Ok(true),
         Err(Error::Unavailable | Error::Forbidden) => Ok(false),
         Err(error) => Err(error),
     }
 }
 
+#[derive(Clone, Copy)]
+enum Source {
+    Browser(i32),
+    Agent(i32),
+}
+
+pub(crate) use crate::app::llm::store::specialist::avatar::WorkSource;
 struct Job {
-    requester: i32,
+    preferred: Option<Pixels>,
+    work: Option<WorkSource>,
+    source: Source,
     target: i32,
     prompt: String,
 }
@@ -121,31 +139,72 @@ pub(crate) async fn prepare_portrait_in(
     target: i32,
     prompt: String,
 ) -> Result<Prepared, Error> {
-    let (model, driver) = selection(tx, encryption, requester).await?;
+    prepare_in(
+        tx,
+        encryption,
+        Job {
+            source: Source::Browser(requester),
+            work: None,
+            target,
+            prompt,
+            preferred: Some(Pixels::new(PORTRAIT_SIZE, PORTRAIT_SIZE)),
+        },
+        Vec::new(),
+    )
+    .await
+}
+
+pub(crate) async fn delegated_binding(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &Encryption,
+    agent: i32,
+) -> Result<serde_json::Value, Error> {
+    let (model, _) = selection(tx, Some(key), Source::Agent(agent)).await?;
+    Ok(json!(model.approval_tag(key)))
+}
+
+pub(crate) async fn prepare_delegated_in(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &Encryption,
+    agent: i32,
+    prompt: String,
+    work: Option<WorkSource>,
+) -> Result<Prepared, Error> {
+    prepare_in(
+        tx,
+        Some(key),
+        Job {
+            source: Source::Agent(agent),
+            work,
+            target: agent,
+            prompt,
+            preferred: Some(Pixels::new(PORTRAIT_SIZE, PORTRAIT_SIZE)),
+        },
+        Vec::new(),
+    )
+    .await
+}
+
+async fn prepare_in(
+    tx: &mut Transaction<'_, Postgres>,
+    encryption: Option<&Encryption>,
+    job: Job,
+    sources: Vec<native::Source>,
+) -> Result<Prepared, Error> {
+    let (model, driver) = selection(tx, encryption, job.source).await?;
     let attempt = driver
         .prepare(
             &model.binding().provider_base_url,
             model.credential().to_owned(),
             native::Input {
                 model: model.binding().model.clone(),
-                prompt: prompt.clone(),
-                preferred: Some(Pixels::new(PORTRAIT_SIZE, PORTRAIT_SIZE)),
-                sources: Vec::new(),
+                prompt: job.prompt.clone(),
+                preferred: job.preferred,
+                sources,
             },
         )
         .map_err(|_| Error::Unavailable)?;
-    reserve(
-        tx,
-        Job {
-            requester,
-            target,
-            prompt,
-        },
-        model,
-        attempt,
-        false,
-    )
-    .await
+    reserve(tx, job, model, attempt, false).await
 }
 
 async fn reserve(
@@ -158,11 +217,11 @@ async fn reserve(
     let trace = json!({
         "prompt":job.prompt,
         "history":[{"role":"user","content":job.prompt}],
-        "preferred_size":{"width":PORTRAIT_SIZE,"height":PORTRAIT_SIZE},
+        "preferred_size":job.preferred.map(|v|json!({"width":v.width,"height":v.height})),
         "selected_size":attempt.selected.as_ref().map(|size| json!({"width":size.pixels.width,"height":size.pixels.height})),
         "retry_same_model_without_resolution":retry,
     });
-    let call = begin_in(tx, &model, job.target, &trace).await?;
+    let call = begin_in(tx, &model, job.target, &trace, job.work).await?;
     Ok(Prepared {
         job,
         model,
@@ -180,7 +239,7 @@ impl Retry {
         tx: &mut Transaction<'_, Postgres>,
         encryption: Option<&Encryption>,
     ) -> Result<Prepared, Error> {
-        let (current, _) = selection(tx, encryption, self.job.requester).await?;
+        let (current, _) = selection(tx, encryption, self.job.source).await?;
         if !self.model.matches(&current) {
             return Err(Error::Changed);
         }

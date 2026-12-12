@@ -9,9 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
 
 use crate::{
-    app::agent::{
+    app::harness::{
         contracts::InferenceError,
         decision::{DecisionQuestions, DecisionRequest, ProviderDecisionResponse},
     },
@@ -34,12 +35,16 @@ mod tests;
 #[serde(deny_unknown_fields)]
 pub(crate) struct DecisionProfileBinding {
     pub selector: String,
-    pub profile_id: i32,
+    // Explicit Process models have no profile row. Existing serialized
+    // profile bindings still carry the same integer identifier.
+    pub profile_id: Option<i32>,
     pub reasoning_effort: Option<String>,
     requester: i32,
     profile_fingerprint: String,
     primary: ModelBinding,
     text_fallback: Option<ModelBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    decision_backup: Option<(i32, ModelBinding)>,
     #[serde(default, skip_serializing_if = "DecisionUsage::is_profile")]
     usage: DecisionUsage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,7 +57,23 @@ enum DecisionUsage {
     #[default]
     Profile,
     WorkDispatch,
+    DreamTopic {
+        agent_id: i32,
+    },
     GoalTracking,
+    ProcessGate {
+        agent_id: i32,
+    },
+    LabRun {
+        run_id: Uuid,
+    },
+    ContactOwner {
+        agent_id: i32,
+    },
+    MemoryDuplicate {
+        agent_id: i32,
+        role_id: Option<i32>,
+    },
 }
 
 impl DecisionUsage {
@@ -62,6 +83,89 @@ impl DecisionUsage {
 }
 
 impl DecisionProfileBinding {
+    /// Explicit Lab models cannot select a named profile or any fallback.
+    pub(crate) fn lab_run(&self) -> Option<Uuid> {
+        if let DecisionUsage::LabRun { run_id } = self.usage
+            && !run_id.is_nil()
+            && self.requester > 0
+            && self.primary.llm_id > 0
+            && self.profile_id.is_none()
+            && self.reasoning_effort.is_none()
+            && self.goal_agent_id.is_none()
+            && self.text_fallback.is_none()
+            && self.decision_backup.is_none()
+            && self.selector == format!("lab/model/{}", self.primary.llm_id)
+            && self.profile_fingerprint == fingerprint(json!({"lab_run":run_id}))
+        {
+            return Some(run_id);
+        }
+        None
+    }
+
+    pub(crate) fn dream_agent(&self) -> Option<i32> {
+        if let DecisionUsage::DreamTopic { agent_id } = self.usage
+            && agent_id > 0
+            && self.goal_agent_id.is_none()
+        {
+            Some(agent_id)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn process_agent(&self) -> Option<i32> {
+        if let DecisionUsage::ProcessGate { agent_id } = self.usage
+            && agent_id > 0
+            && self.profile_id.is_none_or(|id| id > 0)
+            && self.text_fallback.is_none()
+            && self.goal_agent_id.is_none()
+            && self.reasoning_effort.is_none()
+            && self.selector == format!("process/model/{}", self.primary.llm_id)
+            && self.profile_fingerprint.is_empty()
+        {
+            return Some(agent_id);
+        }
+        None
+    }
+
+    pub(crate) fn contact_agent(&self) -> Option<i32> {
+        if let DecisionUsage::ContactOwner { agent_id } = self.usage
+            && agent_id > 0
+            && self.goal_agent_id.is_none()
+        {
+            return Some(agent_id);
+        }
+        None
+    }
+
+    pub(crate) async fn authorize_contact_text(
+        &self,
+        db: &mut PgConnection,
+        requester: i32,
+        text_model: i32,
+    ) -> Result<(), InferenceError> {
+        self.contact_agent().ok_or(InferenceError::Forbidden)?;
+        self.recheck_profile(db, requester, true).await?;
+        let current = read_memory_profile(db, self.profile_id.ok_or(CHANGED_PROFILE)?, true)
+            .await
+            .map_err(storage_error)?
+            .ok_or(CHANGED_PROFILE)?;
+        if current.text_standard_llm_id != Some(text_model) {
+            return Err(CHANGED_PROFILE);
+        }
+        check_requester(db, requester, true).await
+    }
+
+    pub(crate) fn memory_scope(&self) -> Option<(i32, Option<i32>)> {
+        if let DecisionUsage::MemoryDuplicate { agent_id, role_id } = self.usage
+            && agent_id > 0
+            && self.goal_agent_id.is_none()
+        {
+            return Some((agent_id, role_id));
+        }
+        None
+    }
+
     pub(crate) fn is_direct_profile(&self) -> bool {
         self.usage == DecisionUsage::Profile && self.goal_agent_id.is_none()
     }
@@ -90,9 +194,27 @@ impl DecisionProfileBinding {
         self.text_fallback.is_some()
     }
 
+    pub(crate) fn decision_alternate(&self) -> Option<(i32, i32)> {
+        self.process_agent()?;
+        let primary = self.profile_id?;
+        let (profile, model) = self.decision_backup.as_ref()?;
+        (*profile > 0 && *profile != primary && self.primary.llm_id != model.llm_id)
+            .then_some((*profile, model.llm_id))
+    }
+
+    pub(crate) fn has_alternate(&self) -> bool {
+        self.has_text_fallback() || self.decision_alternate().is_some()
+    }
+
     fn model(&self, leg: Leg) -> Result<&ModelBinding, InferenceError> {
         match leg {
             Leg::Primary => Ok(&self.primary),
+            Leg::Backup if self.decision_alternate().is_some() => Ok(&self
+                .decision_backup
+                .as_ref()
+                .ok_or(InferenceError::Forbidden)?
+                .1),
+            Leg::Backup => Err(InferenceError::Forbidden),
             Leg::Text => self.text_fallback.as_ref().ok_or(InferenceError::Forbidden),
         }
     }
@@ -106,14 +228,34 @@ impl DecisionProfileBinding {
         if self.requester != requester || requester < 1 {
             return Err(InferenceError::Forbidden);
         }
-        let profile = if let Some(agent) = self.goal_agent_id() {
+        if matches!(self.usage, DecisionUsage::LabRun { .. }) && self.lab_run().is_none() {
+            return Err(InferenceError::Forbidden);
+        }
+        if self.process_agent().is_some() || self.lab_run().is_some() {
+            // The owning domain authorizes this exact model and occurrence
+            // in the journal. Model admission still verifies the live account.
+            return Ok(());
+        }
+        let profile_id = self.profile_id.ok_or(CHANGED_PROFILE)?;
+        let profile = if let Some(agent) = self
+            .memory_scope()
+            .map(|s| s.0)
+            .or_else(|| self.contact_agent())
+            .or_else(|| self.dream_agent())
+        {
+            let selected = effective_goal_profile_id(connection, agent, lock)
+                .await
+                .map_err(storage_error)?
+                .ok_or(CHANGED_PROFILE)?;
+            read_memory_profile(connection, selected, lock).await
+        } else if let Some(agent) = self.goal_agent_id() {
             let selected = effective_goal_profile_id(connection, agent, lock)
                 .await
                 .map_err(storage_error)?
                 .ok_or(CHANGED_PROFILE)?;
             read_goal_tracking_profile(connection, selected, lock).await
         } else if self.is_work_dispatch() && self.goal_agent_id.is_none() {
-            read_work_dispatch_profile(connection, self.profile_id, lock).await
+            read_work_dispatch_profile(connection, profile_id, lock).await
         } else if self.is_direct_profile() {
             read_profile(connection, selector_profile(&self.selector)?, lock).await
         } else {
@@ -121,7 +263,7 @@ impl DecisionProfileBinding {
         }
         .map_err(storage_error)?
         .ok_or(CHANGED_PROFILE)?;
-        if profile.id != self.profile_id
+        if profile.id != profile_id
             || profile.fingerprint() != self.profile_fingerprint
             || profile.effort() != self.reasoning_effort
             || profile.decision_llm_id != Some(self.primary.llm_id)
@@ -145,13 +287,14 @@ struct ModelBinding {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Leg {
     Primary,
+    Backup,
     Text,
 }
 
 /// In-memory proof of the exact selected model and the credential version used
 /// to initialize its transport. Credential fingerprints are never persisted.
 pub(crate) struct DecisionPermit {
-    profile_id: i32,
+    profile_id: Option<i32>,
     profile_fingerprint: String,
     requester: i32,
     leg: Leg,
@@ -188,6 +331,9 @@ impl DecisionPermit {
 
     pub(crate) fn is_text_fallback(&self) -> bool {
         self.leg == Leg::Text
+    }
+    pub(crate) fn is_decision_alternate(&self) -> bool {
+        self.leg == Leg::Backup
     }
 }
 
@@ -268,12 +414,13 @@ pub(crate) async fn resolve_decision_profile(
     transaction.commit().await.map_err(storage_error)?;
     Ok(DecisionProfileBinding {
         selector: selector.to_owned(),
-        profile_id: profile.id,
+        profile_id: Some(profile.id),
         reasoning_effort: profile.effort(),
         requester,
         profile_fingerprint: profile.fingerprint(),
         primary: primary.binding(),
         text_fallback,
+        decision_backup: None,
         usage: DecisionUsage::Profile,
         goal_agent_id: None,
     })
@@ -292,6 +439,112 @@ pub(crate) async fn resolve_work_dispatch_decision_in(
         .await
         .map_err(storage_error)?
         .ok_or(InferenceError::ModelNotFound)?;
+    bind_profile_in(
+        connection,
+        encryption,
+        requester,
+        profile,
+        DecisionUsage::WorkDispatch,
+    )
+    .await
+}
+
+pub(crate) async fn resolve_contact_in(
+    connection: &mut PgConnection,
+    encryption: Option<&Encryption>,
+    agent_id: i32,
+    requester: i32,
+) -> Result<(DecisionProfileBinding, i32), InferenceError> {
+    resolve_dream_in(
+        connection,
+        encryption,
+        agent_id,
+        requester,
+        DecisionUsage::ContactOwner { agent_id },
+    )
+    .await
+}
+
+pub(crate) async fn resolve_topic_in(
+    connection: &mut PgConnection,
+    encryption: Option<&Encryption>,
+    agent_id: i32,
+    requester: i32,
+) -> Result<DecisionProfileBinding, InferenceError> {
+    let (binding, text) = resolve_dream_in(
+        connection,
+        encryption,
+        agent_id,
+        requester,
+        DecisionUsage::DreamTopic { agent_id },
+    )
+    .await?;
+    read_model(connection, text, true)
+        .await
+        .map_err(storage_error)?
+        .ok_or(CHANGED_PROFILE)?
+        .authorize(Leg::Text, requester)?;
+    Ok(binding)
+}
+
+async fn resolve_dream_in(
+    connection: &mut PgConnection,
+    encryption: Option<&Encryption>,
+    agent_id: i32,
+    requester: i32,
+    usage: DecisionUsage,
+) -> Result<(DecisionProfileBinding, i32), InferenceError> {
+    let id = effective_goal_profile_id(connection, agent_id, true)
+        .await
+        .map_err(storage_error)?
+        .ok_or(CHANGED_PROFILE)?;
+    let profile = read_memory_profile(connection, id, true)
+        .await
+        .map_err(storage_error)?
+        .ok_or(CHANGED_PROFILE)?;
+    // Owner extraction always uses Dream text, even when the profile
+    // disallows a text fallback for the separate closed-choice decision.
+    let text = profile.text_standard_llm_id.ok_or(CHANGED_PROFILE)?;
+    let (binding, _) = bind_profile_in(connection, encryption, requester, profile, usage)
+        .await?
+        .ok_or(CHANGED_PROFILE)?;
+    Ok((binding, text))
+}
+
+pub(crate) async fn resolve_memory_duplicate_in(
+    connection: &mut PgConnection,
+    encryption: Option<&Encryption>,
+    agent_id: i32,
+    role_id: Option<i32>,
+    requester: i32,
+) -> Result<DecisionProfileBinding, InferenceError> {
+    let id = effective_goal_profile_id(connection, agent_id, true)
+        .await
+        .map_err(storage_error)?
+        .ok_or(CHANGED_PROFILE)?;
+    let profile = read_memory_profile(connection, id, true)
+        .await
+        .map_err(storage_error)?
+        .ok_or(CHANGED_PROFILE)?;
+    bind_profile_in(
+        connection,
+        encryption,
+        requester,
+        profile,
+        DecisionUsage::MemoryDuplicate { agent_id, role_id },
+    )
+    .await?
+    .map(|(binding, _)| binding)
+    .ok_or(CHANGED_PROFILE)
+}
+
+async fn bind_profile_in(
+    connection: &mut PgConnection,
+    encryption: Option<&Encryption>,
+    requester: i32,
+    profile: ProfileRow,
+    usage: DecisionUsage,
+) -> Result<Option<(DecisionProfileBinding, String)>, InferenceError> {
     let Some(primary_id) = profile.decision_llm_id else {
         return Ok(None);
     };
@@ -315,13 +568,14 @@ pub(crate) async fn resolve_work_dispatch_decision_in(
     Ok(Some((
         DecisionProfileBinding {
             selector: format!("{}/decision/default", profile.code),
-            profile_id,
+            profile_id: Some(profile.id),
             reasoning_effort: profile.effort(),
             requester,
             profile_fingerprint: profile.fingerprint(),
             primary: primary.binding(),
             text_fallback,
-            usage: DecisionUsage::WorkDispatch,
+            decision_backup: None,
+            usage,
             goal_agent_id: None,
         },
         model_code,
@@ -358,25 +612,103 @@ pub(crate) async fn resolve_goal_tracking_decision_in(
     primary.decision_credential(encryption)?;
     Ok(Some(DecisionProfileBinding {
         selector: format!("{}/decision/default", profile.code),
-        profile_id,
+        profile_id: Some(profile_id),
         reasoning_effort: None,
         requester,
         profile_fingerprint: profile.fingerprint(),
         primary: primary.binding(),
         text_fallback: None,
+        decision_backup: None,
         usage: DecisionUsage::GoalTracking,
         goal_agent_id: Some(agent),
     }))
 }
 
+pub(crate) async fn resolve_lab_in(
+    db: &mut PgConnection,
+    requester: i32,
+    model: i32,
+    run: Uuid,
+) -> Result<Option<DecisionProfileBinding>, sqlx::Error> {
+    if requester < 1 || model < 1 || run.is_nil() {
+        return Ok(None);
+    }
+    let Some(primary) = read_model(db, model, true).await? else {
+        return Ok(None);
+    };
+    if primary.authorize(Leg::Primary, requester).is_err() {
+        return Ok(None);
+    }
+    Ok(Some(DecisionProfileBinding {
+        selector: format!("lab/model/{model}"),
+        profile_id: None,
+        decision_backup: None,
+        reasoning_effort: None,
+        requester,
+        profile_fingerprint: fingerprint(json!({"lab_run":run})),
+        primary: primary.binding(),
+        text_fallback: None,
+        usage: DecisionUsage::LabRun { run_id: run },
+        goal_agent_id: None,
+    }))
+}
+
+pub(crate) async fn process_gate(
+    db: &mut PgConnection,
+    source: &super::super::process::Decision,
+) -> Result<Option<DecisionProfileBinding>, sqlx::Error> {
+    let (agent_id, requester, model) = (source.agent, source.requester, source.model);
+    let Some(primary) = read_model(db, model, true).await? else {
+        return Ok(None);
+    };
+    if primary.authorize(Leg::Primary, requester).is_err() {
+        return Ok(None);
+    }
+    let decision_backup = if let Some(backup) = &source.backup {
+        let Some(row) = read_model(db, backup.llm_id, true).await? else {
+            return Ok(None);
+        };
+        if row.authorize(Leg::Backup, requester).is_err() {
+            return Ok(None);
+        }
+        Some((backup.profile_id, row.binding()))
+    } else {
+        None
+    };
+    Ok(Some(DecisionProfileBinding {
+        selector: format!("process/model/{model}"),
+        profile_id: source.tier.as_ref().map(|m| m.profile_id),
+        decision_backup,
+        reasoning_effort: None,
+        requester,
+        profile_fingerprint: String::new(),
+        primary: primary.binding(),
+        text_fallback: None,
+        usage: DecisionUsage::ProcessGate { agent_id },
+        goal_agent_id: None,
+    }))
+}
+
+#[cfg(test)]
 pub(crate) async fn admit_decision_primary(
     pool: &PgPool,
     encryption: Option<&Encryption>,
     binding: &DecisionProfileBinding,
     requester: i32,
 ) -> Result<AdmittedDecisionModel, InferenceError> {
-    let selected = read_bound_model(pool, binding, requester, Leg::Primary).await?;
-    let proof = selected.permit(binding, Leg::Primary);
+    admit_specialized(pool, encryption, binding, requester, false).await
+}
+
+pub(crate) async fn admit_specialized(
+    pool: &PgPool,
+    encryption: Option<&Encryption>,
+    binding: &DecisionProfileBinding,
+    requester: i32,
+    alternate: bool,
+) -> Result<AdmittedDecisionModel, InferenceError> {
+    let leg = if alternate { Leg::Backup } else { Leg::Primary };
+    let selected = read_bound_model(pool, binding, requester, leg).await?;
+    let proof = selected.permit(binding, leg);
     let api_key = selected.decision_credential(encryption)?;
     Ok(AdmittedDecisionModel {
         proof,
@@ -596,6 +928,22 @@ async fn read_work_dispatch_profile(
         .await
 }
 
+async fn read_memory_profile(
+    connection: &mut PgConnection,
+    id: i32,
+    lock: bool,
+) -> Result<Option<ProfileRow>, sqlx::Error> {
+    let suffix = if lock { " FOR SHARE" } else { "" };
+    sqlx::query_as(&format!(
+        "SELECT id,code,decision_llm_id,text_ultra_low_llm_id AS text_standard_llm_id,
+         text_ultra_low_reasoning_effort AS text_standard_reasoning_effort,decision_fallback_policy
+         FROM public.llm_profiles WHERE id=$1 AND text_ultra_low_llm_id IS NOT NULL{suffix}"
+    ))
+    .bind(id)
+    .fetch_optional(connection)
+    .await
+}
+
 async fn read_goal_tracking_profile(
     connection: &mut PgConnection,
     id: i32,
@@ -629,7 +977,7 @@ impl DecisionModelRow {
         self.model
             .subscription_access(ModelAccess::Scoped(Some(requester)))?;
         let capability = match leg {
-            Leg::Primary => "decision",
+            Leg::Primary | Leg::Backup => "decision",
             Leg::Text => "chat",
         };
         if !self
@@ -640,7 +988,7 @@ impl DecisionModelRow {
             return Err(InferenceError::ModelNotFound);
         }
         match leg {
-            Leg::Primary
+            Leg::Primary | Leg::Backup
                 if self.model.catalog_code.as_deref() != Some("openrouter")
                     || self.model.provider_type != "openai_compatible" =>
             {

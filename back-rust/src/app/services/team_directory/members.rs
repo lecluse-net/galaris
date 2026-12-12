@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{FromRow, Postgres, Transaction};
 
-use crate::app::agent::contracts::InferenceError;
+use crate::app::harness::contracts::InferenceError;
 
 use super::{DirectoryReadOutcome, MAX_PAGE_CHARS, preview};
 

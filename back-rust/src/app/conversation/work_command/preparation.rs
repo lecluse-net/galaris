@@ -9,13 +9,13 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::{
-            contracts::{InferenceError, InferenceOrigin, InferenceRequest, Output},
-            dialogue::lock_human_dialogue_for_role,
-            inference::InferenceFacade,
-            policy::Effort,
-        },
+        agent::dialogue::lock_human_dialogue_for_role,
         conversation::inference::RoundClaim,
+        dispatch::Effort,
+        harness::{
+            contracts::{InferenceError, InferenceOrigin, InferenceRequest, Output},
+            inference::InferenceFacade,
+        },
         llm::store::{AttemptSnapshot, InferenceAuthority, InferenceState, InferenceStore},
         messenger::native_input::{self, Target},
     },
@@ -38,6 +38,8 @@ pub(super) const OUTPUT_RETRIES: u32 = 2;
 #[serde(deny_unknown_fields)]
 pub(super) struct WorkObjectiveSeal {
     pub(super) kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) external_target: Option<crate::app::harnesses::external::Target>,
     pub(super) round: RoundClaim,
     pub(super) input_id: Uuid,
     pub(super) source_digest: String,
@@ -49,6 +51,7 @@ pub(super) struct WorkObjectiveSeal {
 }
 
 pub(super) struct Prepared {
+    pub(super) external_target: Option<crate::app::harnesses::external::Target>,
     pub(super) round_id: Uuid,
     pub(super) attempt_id: Uuid,
     pub(super) lease_token: Uuid,
@@ -204,7 +207,9 @@ pub(super) async fn accepted_anchor_in(
     inference_id: Uuid,
     scope: SourceScope,
 ) -> Result<AcceptedAnchor, InferenceError> {
-    let AcceptedReceipt { seal, completed_at, .. } = accepted_receipt_in(db, store, inference_id, scope).await?;
+    let AcceptedReceipt {
+        seal, completed_at, ..
+    } = accepted_receipt_in(db, store, inference_id, scope).await?;
     let round = &seal.round;
     let source = sqlx::query_scalar::<_, String>(
         "SELECT r.execution_result->>'prompt' FROM public.conversation_rounds r
@@ -244,7 +249,12 @@ pub(super) async fn accepted_anchor_in(
     }
     Ok(AcceptedAnchor {
         input_id: seal.input_id,
-        action_key: direct_action_key(&demand, effort, seal.reasoning_effort_override.as_deref()),
+        action_key: direct_action_key(
+            &demand,
+            effort,
+            seal.reasoning_effort_override.as_deref(),
+            crate::app::dispatch::requested_route(&source),
+        ),
     })
 }
 
@@ -255,8 +265,13 @@ async fn verified_receipt_in(
     scope: SourceScope,
     active_target: Option<&Target>,
 ) -> Result<Prepared, InferenceError> {
-    let AcceptedReceipt { seal, authority, completed_at, cost, output } =
-        accepted_receipt_in(db, store, inference_id, scope).await?;
+    let AcceptedReceipt {
+        seal,
+        authority,
+        completed_at,
+        cost,
+        output,
+    } = accepted_receipt_in(db, store, inference_id, scope).await?;
     let (source, demand) = match active_target {
         Some(target) => {
             authorize_source_in(db, target, &seal, &authority, Some(completed_at)).await?
@@ -281,8 +296,10 @@ async fn verified_receipt_in(
         &demand,
         seal.effort,
         seal.reasoning_effort_override.as_deref(),
+        crate::app::dispatch::requested_route(&source.source_text),
     );
     Ok(Prepared {
+        external_target: seal.external_target,
         round_id: seal.round.round_id,
         attempt_id: seal.round.attempt_id,
         lease_token: seal.round.lease_token,
@@ -449,7 +466,7 @@ async fn verified_source_in(
         return Err(InferenceError::Forbidden);
     }
     let source = load_source(db, scope, seal, completed_at, already_accepted).await?;
-    let (effort, demand) = parse_directive(
+    let (effort, demand) = super::parse_directive(
         &source.source_text,
         source.work_requested || source.reasoning_effort_override.is_some(),
     )
@@ -470,7 +487,7 @@ pub(super) fn validate_candidate(candidate: &Value) -> Result<(), InferenceError
 }
 
 fn validated_context(candidate: &Value) -> Result<Generated, InferenceError> {
-    let output = Generated::deserialize(candidate).map_err(|_| {
+    let mut output = Generated::deserialize(candidate).map_err(|_| {
         InferenceError::InvalidOutput(
             "Return a Work label, a textual context, and no write targets.",
         )
@@ -479,12 +496,15 @@ fn validated_context(candidate: &Value) -> Result<Generated, InferenceError> {
         || output.label.contains('\0')
         || output.label.chars().count() > 400
         || !output.write_targets.is_empty()
-        || !crate::app::work::chat_admission::validate_context_html(output.objective.trim())
     {
         return Err(InferenceError::InvalidOutput(
             "Return a short Work label and plain-text or paragraph HTML without resource references or write targets.",
         ));
     }
+    output.objective = crate::app::work::chat_admission::normalize_context_html(&output.objective)
+        .ok_or(InferenceError::InvalidOutput(
+            "Return a textual Work objective without resource references.",
+        ))?;
     Ok(output)
 }
 
@@ -619,10 +639,6 @@ async fn matches_receipts(
     Ok(true)
 }
 
-fn word_character(character: char) -> bool {
-    character == '_' || character.is_alphanumeric()
-}
-
 /// Parse bare direct WorkItems and the supported explicit EXEC commands.
 /// Retain the original separately and use only this demand for the action key.
 pub(super) fn valid_reasoning_effort(effort: Option<&str>) -> bool {
@@ -641,25 +657,16 @@ pub(super) fn parse_directive(
     }
     let mut work = work_requested;
     let mut exec = false;
+    let mut plan = false;
     let mut effort = None;
     let mut demand = String::new();
     let mut start = 0;
-    for (index, _) in source.match_indices('@') {
-        if source[..index]
-            .chars()
-            .next_back()
-            .is_some_and(word_character)
-        {
-            continue;
-        }
-        let tail = &source[index + 1..];
-        let end = tail
-            .find(|character| !word_character(character))
-            .unwrap_or(tail.len());
-        let tag = tail[..end].to_ascii_lowercase();
+    for (index, directive) in crate::app::dispatch::directives(source) {
+        let tag = directive.to_ascii_lowercase();
         match tag.as_str() {
             "work" | "effort" => work = true,
             "exec" => exec = true,
+            "plan" => plan = true,
             "high" | "standard" => {
                 let selected = if tag == "high" {
                     Effort::High
@@ -671,11 +678,11 @@ pub(super) fn parse_directive(
                 }
                 effort = Some(selected);
             }
-            "plan" | "eff" | "approve" | "deep" | "topic" | "steer" => return None,
+            "eff" | "approve" | "deep" | "topic" | "steer" => return None,
             _ => continue,
         }
         demand.push_str(&source[start..index]);
-        start = index + 1 + end;
+        start = index + 1 + directive.len();
     }
     demand.push_str(&source[start..]);
     let mut compact = String::new();
@@ -692,20 +699,31 @@ pub(super) fn parse_directive(
         }
     }
     let compact = compact.trim();
-    (work && exec == effort.is_some() && !compact.is_empty()).then(|| (effort, compact.to_owned()))
+    if plan {
+        if exec || effort == Some(Effort::Standard) {
+            return None;
+        }
+        effort = Some(Effort::High);
+    }
+    ((work || plan) && !compact.is_empty()).then(|| (effort, compact.to_owned()))
 }
 
-fn direct_action_key(demand: &str, effort: Option<Effort>, reasoning: Option<&str>) -> String {
+fn direct_action_key(
+    demand: &str,
+    effort: Option<Effort>,
+    reasoning: Option<&str>,
+    route: Option<&str>,
+) -> String {
     let label = demand.chars().take(120).collect::<String>();
-    let (forced_route, forced_effort) = match effort {
-        Some(Effort::Standard) => ("EXEC", "standard"),
-        Some(Effort::High) => ("EXEC", "high"),
-        None => ("", ""),
+    let forced_effort = match effort {
+        Some(Effort::Standard) => "standard",
+        Some(Effort::High) => "high",
+        None => "",
     };
     let fields = [
         label.as_str(),
         demand,
-        forced_route,
+        route.unwrap_or_default(),
         forced_effort,
         reasoning.unwrap_or_default(),
         "False",
@@ -725,17 +743,31 @@ mod tests {
         assert_eq!(effort, Some(Effort::High));
         assert_eq!(demand, "Synthetic demand");
         assert_eq!(
-            direct_action_key(&demand, effort, None),
+            direct_action_key(&demand, effort, None, Some("EXEC")),
             "direct-submit:588a0c08338a2bd598364484754b8450",
         );
         assert!(parse_directive("@exec @high Synthetic demand", true).is_some());
         assert!(parse_directive("@exec @high Synthetic demand", false).is_none());
+        assert_eq!(
+            super::super::parse_directive("@exec @high Synthetic demand", false),
+            Some((Some(Effort::High), "Synthetic demand".into()))
+        );
         assert!(parse_directive("@work @exec @high @approve Synthetic demand", false).is_none());
         assert!(parse_directive("@work @exec @standard @plan Synthetic demand", false).is_none());
+        assert!(parse_directive("@work @plan @standard Synthetic demand", false).is_none());
+        assert_eq!(
+            parse_directive("@work @plan Synthetic demand", false),
+            Some((Some(Effort::High), "Synthetic demand".into()))
+        );
     }
 
     #[test]
     fn bare_work_keeps_both_dispatch_controls_unset() {
+        assert!(parse_directive("Explain `@work` to me", false).is_none());
+        assert_eq!(
+            parse_directive("@work Explain « @plan »", false),
+            Some((None, "Explain « @plan »".into()))
+        );
         for (text, hidden) in [
             (" @WORK Synthetic\t demand", false),
             (" @effort Synthetic\t demand", false),
@@ -746,15 +778,25 @@ mod tests {
             assert_eq!(effort, None);
             assert_eq!(demand, "Synthetic demand");
             assert_eq!(
-                direct_action_key(&demand, effort, None),
+                direct_action_key(&demand, effort, None, None),
                 "direct-submit:975f0c75dcf87e6ddf1e03f205efec62",
+            );
+        }
+        for (text, effort) in [
+            ("@work @exec demand", None),
+            ("@work @high demand", Some(Effort::High)),
+            ("@plan demand", Some(Effort::High)),
+            ("@work @standard demand", Some(Effort::Standard)),
+        ] {
+            assert_eq!(
+                parse_directive(text, false),
+                Some((effort, "demand".into()))
             );
         }
         for text in [
             "@work",
-            "@work @exec demand",
-            "@work @high demand",
             "@task Synthetic demand",
+            "@work @exec @plan demand",
         ] {
             assert!(parse_directive(text, false).is_none());
         }
@@ -764,6 +806,7 @@ mod tests {
     #[test]
     fn frozen_effort_accepts_existing_explicit_values_and_requires_a_field_for_auto() {
         let seal = WorkObjectiveSeal {
+            external_target: None,
             kind: "work_objective".into(),
             round: RoundClaim {
                 round_id: Uuid::new_v4(),
@@ -800,6 +843,18 @@ mod tests {
     fn a_closed_text_preparation_cannot_manufacture_write_targets() {
         let mut candidate = json!({"label":"Synthetic title","objective":"<p>Some context.</p>","write_targets":[]});
         assert!(validate_candidate(&candidate).is_ok());
+        candidate["objective"] = json!("<p><em>Some context.");
+        let repaired = validated_context(&candidate).unwrap();
+        assert_eq!(repaired.objective, "<p>Some context.</p>");
+        for invalid in [
+            "<p>document&#58;//synthetic",
+            "<script>hidden</script>",
+            "<p>![image](local)",
+        ] {
+            candidate["objective"] = json!(invalid);
+            assert!(validate_candidate(&candidate).is_err());
+        }
+        candidate["objective"] = json!("<p>Some context.");
         candidate["write_targets"] = json!([{"target":"document://synthetic"}]);
         assert!(matches!(
             validate_candidate(&candidate),

@@ -24,9 +24,12 @@ use crate::{
 
 const MAX_INSTRUCTIONS: usize = 4000;
 
+pub(super) fn availability() -> Router<AppState> {
+    Router::new().route("/api/agents/avatar-generation", get(available))
+}
+
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/agents/avatar-generation", get(available))
         .route("/api/agents/{id}/avatar/generate", post(generate))
         // A 4000-character JSON string may use twelve ASCII escapes per
         // supplementary Unicode character.
@@ -170,6 +173,20 @@ async fn target_in(
 ) -> Result<Snapshot, ApiError> {
     lock_editor(tx, actor, headers).await?;
     let global = authorize::lock_any(tx, actor.user.id, actor.role_id, GLOBAL).await?;
+    let target = lock_snapshot(tx, id).await?;
+    require_target(
+        global,
+        target.as_ref().map(|row| row.user_id),
+        actor.user.id,
+        headers,
+    )?;
+    target.ok_or_else(ApiError::internal)
+}
+
+async fn lock_snapshot(
+    tx: &mut Transaction<'_, Postgres>,
+    id: i32,
+) -> Result<Option<Snapshot>, sqlx::Error> {
     let target: Option<Snapshot> = sqlx::query_as(
         "SELECT a.user_id,a.updated_at,a.first_name,a.last_name,t.gender,
                 a.personality,a.job_title,a.job_description
@@ -180,13 +197,53 @@ async fn target_in(
     .bind(id)
     .fetch_optional(&mut **tx)
     .await?;
-    require_target(
-        global,
-        target.as_ref().map(|row| row.user_id),
-        actor.user.id,
-        headers,
-    )?;
-    target.ok_or_else(ApiError::internal)
+    Ok(target)
+}
+
+pub(crate) async fn delegated_snapshot(
+    tx: &mut Transaction<'_, Postgres>,
+    id: i32,
+) -> Result<Option<Value>, sqlx::Error> {
+    let Some(profile) = lock_snapshot(tx, id).await? else {
+        return Ok(None);
+    };
+    let digest: Option<String> =
+        sqlx::query_scalar("SELECT encode(sha256(avatar),'hex') FROM public.agents WHERE id=$1")
+            .bind(id)
+            .fetch_one(&mut **tx)
+            .await?;
+    Ok(Some(
+        json!({"manager":profile.user_id,"revision":profile.updated_at,"digest":digest,"profile":profile}),
+    ))
+}
+
+pub(crate) async fn delegated_prompt(
+    tx: &mut Transaction<'_, Postgres>,
+    id: i32,
+    instructions: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    Ok(lock_snapshot(tx, id)
+        .await?
+        .map(|target| portrait_prompt(&target, instructions)))
+}
+
+pub(crate) async fn delegated_jpeg(bytes: Vec<u8>) -> Option<Vec<u8>> {
+    tokio::task::spawn_blocking(move || normalize(&bytes))
+        .await
+        .ok()
+        .flatten()
+}
+
+pub(crate) async fn publish_delegated(
+    tx: &mut Transaction<'_, Postgres>,
+    id: i32,
+    manager: i32,
+    jpeg: Vec<u8>,
+) -> Result<Value, sqlx::Error> {
+    replace_avatar_in(tx, id, manager, Some(jpeg)).await?;
+    Ok(
+        json!({"agent_id":id,"resource_uri":format!("galaris://agent/{id}"),"status":"success","registered":true}),
+    )
 }
 
 fn portrait_prompt(snapshot: &Snapshot, instructions: &str) -> String {

@@ -100,7 +100,7 @@ async fn public_if_visible(
     global: bool,
     process_admin: bool,
 ) -> Result<Option<Value>, ApiError> {
-    Ok(sqlx::query_scalar(concat!(
+    let mut output: Option<Value> = sqlx::query_scalar(concat!(
         include_str!("access.sql"),
         " SELECT ",
         include_str!("public-fields.sql"),
@@ -113,5 +113,9 @@ async fn public_if_visible(
     .bind(global)
     .bind(false)
     .fetch_optional(db)
-    .await?)
+    .await?;
+    if let Some(item) = &mut output {
+        super::source::normalize_dates(item)?;
+    }
+    Ok(output)
 }

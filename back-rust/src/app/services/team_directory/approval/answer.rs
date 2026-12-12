@@ -37,6 +37,9 @@ pub(crate) async fn answer(
         return Err(InferenceError::Forbidden);
     }
     if remember.is_some() {
+        if !matches!(proposal.context, super::ApprovalContext::Deep(_)) {
+            return Err(InferenceError::Forbidden);
+        }
         // Same order as parking and consumption. Take the Service writer lock
         // before reading the effective policy or the absent override row.
         lock_owner(db, proposal.agent_id).await?;
@@ -88,6 +91,13 @@ pub(crate) async fn answer(
     if updated != Some(request_id) {
         return Ok(false);
     }
+    if !approved && let super::DirectoryApprovalInput::Mail(mail)=&proposal.arguments && mail.receipt.is_some(){
+        mail.apply(db,Some(request_id),false).await?;
+    }
+    if !approved && let super::DirectoryApprovalInput::Mail(mail)=&proposal.arguments && let Some(delivery)=mail.delivery{
+        sqlx::query("UPDATE public.mail_outbound_deliveries SET status='rejected',reviewed_at=now(),updated_at=now(),reviewed_by_user_id=approver_user_id WHERE id=$1 AND authorization_id=$2 AND status='claimed'")
+        .bind(delivery).bind(request_id).execute(&mut **db).await.map_err(storage)?;
+    }
     if let Some(mode) = mode {
         sqlx::query(
             "INSERT INTO public.connection_function_state (connection_id, capability_kind, function_name, enabled, state)
@@ -105,7 +115,7 @@ pub(crate) async fn answer(
     Ok(true)
 }
 
-pub(super) async fn lock_human_privilege(
+pub(crate) async fn lock_human_privilege(
     db: &mut Tx<'_>,
     actor: &Actor,
     role: i32,

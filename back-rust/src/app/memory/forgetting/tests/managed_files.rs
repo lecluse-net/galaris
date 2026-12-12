@@ -8,9 +8,9 @@ use crate::{
     },
 };
 
-const CONTENT: &str = "Synthetic immutable contact fixture";
+pub(super) const CONTENT: &str = "Synthetic immutable contact fixture";
 
-async fn registered(
+pub(super) async fn registered(
     db: &mut PgConnection,
     root: &Path,
     id: Uuid,
@@ -66,12 +66,13 @@ async fn postgres_memory_contact_managed_manifests_purge_only_retired_owned_inte
     sync_contact_projection(
         &mut tx,
         ContactProjection {
+            user: None,
             agent,
             id: contact,
             source_ref: &format!("managed-fixture:{contact}"),
             title: "Contact synthétique".into(),
             metadata: json!({}),
-            search_text: CONTENT.into(),
+            html: CONTENT.into(),
             keywords: Vec::new(),
         },
         true,

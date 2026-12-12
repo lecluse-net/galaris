@@ -52,6 +52,39 @@ impl CleanupRoots {
         process_bound_legacy_cleanup(pool, &self.legacy, job, self.legacy_binding).await
     }
 
+    /// Attempt this request's durable receipts after commit. A failed
+    /// attempt or shutdown leaves the same receipt available for replay.
+    pub(crate) async fn process_committed(
+        &self,
+        pool: &PgPool,
+        shutdown: &CancellationToken,
+        legacy: Vec<Uuid>,
+        managed: Vec<Uuid>,
+    ) -> i64 {
+        let mut removed = 0;
+        for job in legacy {
+            if shutdown.is_cancelled() {
+                return removed;
+            }
+            match self.process_legacy(pool, Some(job)).await {
+                Ok(LegacyCleanup::Removed) => removed += 1,
+                Err(_) => tracing::warn!(%job, "Memory legacy cleanup left for replay"),
+                _ => {}
+            }
+        }
+        for job in managed {
+            if shutdown.is_cancelled() {
+                return removed;
+            }
+            match process_managed_cleanup(pool, &self.managed, Some(job)).await {
+                Ok(ManagedCleanup::Removed) => removed += 1,
+                Err(_) => tracing::warn!(%job, "Memory managed cleanup left for replay"),
+                _ => {}
+            }
+        }
+        removed
+    }
+
     pub(crate) async fn serve(self, pool: PgPool, shutdown: CancellationToken) {
         let mut tick = interval(Duration::from_secs(2));
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);

@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, sync::LazyLock};
 
 use caseless::Caseless;
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
 use super::{
@@ -18,20 +18,20 @@ static MESSAGING_PHONE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A\+?\d[\d ().\-]*\d\z").expect("valid messaging number pattern")
 });
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Kind {
     Email,
+    InstantMessaging,
     Phone,
     PostalAddress,
-    InstantMessaging,
 }
 
 #[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) struct Key {
-    kind: Kind,
-    platform: String,
-    value: String,
+    pub(super) kind: Kind,
+    pub(super) platform: String,
+    pub(super) value: String,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -92,17 +92,17 @@ fn canonical_value(
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Observation {
     #[serde(rename = "type")]
-    kind: Kind,
-    value: String,
-    normalized_value: String,
-    start: usize,
-    end: usize,
-    country: Option<String>,
-    platform: Option<String>,
+    pub(super) kind: Kind,
+    pub(super) value: String,
+    pub(super) normalized_value: String,
+    pub(super) start: usize,
+    pub(super) end: usize,
+    pub(super) country: Option<String>,
+    pub(super) platform: Option<String>,
 }
 
 impl Observation {

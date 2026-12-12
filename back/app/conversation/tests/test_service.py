@@ -968,6 +968,33 @@ async def test_build_turn_uses_only_the_current_internal_process_editor_snapshot
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("current,editable", [(True, True), (True, False), (False, True)])
+async def test_task_editor_context_is_bound_to_the_newest_message(db: AsyncSession, current: bool, editable: bool) -> None:
+    from app.messenger.contracts import EDITOR_TOOL_SURFACE_KEY
+    from core.user import UserModel
+
+    agent, connection, room = await _scope(db)
+    requester = UserModel(email=f"editor-{uuid4()}@example.test", hashed_password="unused", is_active=True)
+    db.add(requester)
+    await db.flush()
+    for index in (1, 2):
+        message = await _message(db, connection, room, index, "Review the task")
+        message.platform = "internal"
+        message.requester_user_id = requester.id
+        message.metadata_ = {"project_task_id": 41} if index == 1 or current else {}
+        if editable and message.metadata_:
+            message.metadata_[EDITOR_TOOL_SURFACE_KEY] = "project"
+        await db.flush()
+        assert await admit_message(message, agent_id=agent.id, connection_id=connection.id)
+    round_ = await claim_next_round("task-editor-worker")
+    assert round_ is not None
+    turn = await build_turn(round_.id, lease_token=round_.lease_token)
+    assert turn.project_task_id == (41 if current else None)
+    assert ("galaris://project_task/41" in turn.display_context) is current
+    assert turn.editor_tool_surface == ("project" if current and editable else None)
+
+
+@pytest.mark.asyncio
 async def test_build_turn_treats_plan_directive_as_a_direct_work(
     db: AsyncSession,
 ) -> None:

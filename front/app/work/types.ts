@@ -143,6 +143,7 @@ export interface WorkSummary extends Work {}
 export interface WorkFull extends WorkWithAssignments {}
 
 export interface WorkCreate {
+  project_task_uri?: string
   label: string
   objective?: string
   status?: WorkStatus

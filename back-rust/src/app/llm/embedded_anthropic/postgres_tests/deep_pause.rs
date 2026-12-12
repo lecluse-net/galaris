@@ -48,6 +48,13 @@ pub(super) async fn qualify(
     let mut claim = fixture.claim.clone();
     let (token, binding) = mint(pool, encryption, &claim).await;
     let arguments = json!({"search":claim.submission_id.to_string(),"limit":1});
+    let team_id: i32 = sqlx::query_scalar(
+        "INSERT INTO public.agent_groups(name,description) VALUES($1,'Synthetic directory') RETURNING id",
+    )
+    .bind(claim.submission_id.to_string())
+    .fetch_one(pool)
+    .await
+    .unwrap();
     let directory =
         DeepTeamDirectory::new(pool.clone(), Arc::clone(encryption), claim.clone(), binding);
     let outcome = directory
@@ -56,6 +63,7 @@ pub(super) async fn qualify(
         .unwrap();
     assert!(outcome.succeeded());
     let content = outcome.content();
+    assert_eq!(serde_json::from_str::<Value>(content).unwrap()["items"][0]["id"], team_id);
     let followup = json!({
         "model": WIRE_MODEL, "stream": true, "max_tokens": 64,
         "tools":[{"name":team_directory::WIRE_NAME,"input_schema":team_directory::input_schema()}],
@@ -95,6 +103,36 @@ pub(super) async fn qualify(
     assert_active(client, base, &token, &followup).await;
     assert_eq!(count_requests.load(Ordering::SeqCst), counts + 1);
     assert_eq!(fixture.physical_calls(pool).await, calls);
+
+    // Neither edited text nor a genuine receipt for a withdrawn team can
+    // reach the provider, even within the same still-authorized turn.
+    let mut altered = followup.clone();
+    altered["messages"][2]["content"][0]["content"][0]["text"] = json!("Edited receipt");
+    for endpoint in ["messages/count_tokens", "messages"] {
+        assert_eq!(
+            post(client, base, endpoint, &token, &altered).send().await.unwrap().status(),
+            StatusCode::FORBIDDEN,
+        );
+    }
+    sqlx::query("UPDATE public.agent_groups SET deleted_at=clock_timestamp() WHERE id=$1")
+        .bind(team_id).execute(pool).await.unwrap();
+    // The local journal retains its historical proof without another read.
+    // Reusing it for a provider request still requires current visibility.
+    assert_eq!(
+        directory.execute(TOOL_CALL, arguments.as_object().unwrap().clone()).await.unwrap(),
+        outcome,
+    );
+    for endpoint in ["messages/count_tokens", "messages"] {
+        assert_eq!(
+            post(client, base, endpoint, &token, &followup).send().await.unwrap().status(),
+            StatusCode::FORBIDDEN,
+        );
+    }
+    assert_eq!(count_requests.load(Ordering::SeqCst), counts + 1);
+    assert_eq!(generation_requests.load(Ordering::SeqCst), generations);
+    assert_eq!(fixture.physical_calls(pool).await, calls);
+    sqlx::query("UPDATE public.agent_groups SET deleted_at=NULL WHERE id=$1")
+        .bind(team_id).execute(pool).await.unwrap();
 
     // Keep the row running and keep its live lease. Only the authenticated
     // checkpoint status changes, leaving the same durable tool receipt.
@@ -169,6 +207,8 @@ pub(super) async fn qualify(
     assert_eq!(generation_requests.load(Ordering::SeqCst), generations);
     assert_eq!(fixture.physical_calls(pool).await, calls);
     fixture.remove(pool).await;
+    sqlx::query("DELETE FROM public.agent_groups WHERE id=$1")
+        .bind(team_id).execute(pool).await.unwrap();
 }
 
 async fn mint(

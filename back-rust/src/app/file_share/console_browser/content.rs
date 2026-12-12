@@ -79,12 +79,17 @@ pub(super) fn response(
     } else {
         response
     };
+    response
+        .body(stream(files, entry.path, first, length))
+        .map_err(|_| ApiError::internal())
+}
+
+pub(super) fn stream(files: ConsoleFiles, path: String, first: u64, length: u64) -> Body {
     let (sender, receiver) = mpsc::channel(4);
     let body = Body::from_stream(futures_util::stream::unfold(
         receiver,
         |mut receiver| async { receiver.recv().await.map(|chunk| (chunk, receiver)) },
     ));
-    let response = response.body(body).map_err(|_| ApiError::internal())?;
     if length != 0 {
         tokio::spawn(async move {
             let writer = StreamWriter {
@@ -92,18 +97,20 @@ pub(super) fn response(
                 deadline: Instant::now() + Duration::from_secs(60),
             };
             if files
-                .download_to(entry.path, writer, first, Some(length), MAX_BYTES, true)
+                .download_to(path, writer, first, Some(length), length, true)
                 .await
                 .is_err()
             {
-                let _ = sender.try_send(Err(io::Error::other("Console stream did not complete")));
+                let _ = sender
+                    .send(Err(io::Error::other("Console stream did not complete")))
+                    .await;
             }
         });
     }
-    Ok(response)
+    body
 }
 
-fn unsatisfiable(size: u64) -> Result<Response, ApiError> {
+pub(in crate::app::file_share) fn unsatisfiable(size: u64) -> Result<Response, ApiError> {
     Response::builder()
         .status(StatusCode::RANGE_NOT_SATISFIABLE)
         .header(header::CONTENT_RANGE, format!("bytes */{size}"))
@@ -112,7 +119,7 @@ fn unsatisfiable(size: u64) -> Result<Response, ApiError> {
         .map_err(|_| ApiError::internal())
 }
 
-fn presentation(media: &'static str, preview: bool) -> (&'static str, &'static str) {
+pub(in crate::app::file_share) fn presentation(media: &str, preview: bool) -> (&str, &'static str) {
     if !preview {
         return (media, "attachment");
     }
@@ -124,7 +131,7 @@ fn presentation(media: &'static str, preview: bool) -> (&'static str, &'static s
     }
 }
 
-fn parse_range(value: &str, size: u64) -> Option<(u64, u64)> {
+pub(in crate::app::file_share) fn parse_range(value: &str, size: u64) -> Option<(u64, u64)> {
     let (first, last) = value.strip_prefix("bytes=")?.split_once('-')?;
     if size == 0 {
         return None;

@@ -1,4 +1,5 @@
-//! Browser portrait generation uses the default profile, not the target's agent profile.
+//! Browser portraits use the default profile. A delegated portrait uses
+//! exactly one effective profile belonging to the caller.
 
 use super::{Binding, MISSING, Model, Selected, reserve_in};
 use crate::app::llm::model_admission::{
@@ -11,6 +12,10 @@ use sqlx::{Postgres, Transaction};
 pub(crate) struct AvatarModel {
     model: Model,
     requester: i32,
+    delegated_agent: Option<i32>,
+    profile: i32,
+    provider_owner: Option<i32>,
+    subscription: bool,
     pub(crate) model_code: String,
     pub(crate) pricing: TokenPricing,
 }
@@ -26,9 +31,45 @@ impl AvatarModel {
 
     pub(crate) fn matches(&self, current: &Self) -> bool {
         self.requester == current.requester
+            && self.delegated_agent == current.delegated_agent
+            && self.profile == current.profile
+            && self.provider_owner == current.provider_owner
+            && self.subscription == current.subscription
+            && self.rates() == current.rates()
             && self.model.binding == current.model.binding
             && self.model.credential == current.model.credential
             && self.model_code == current.model_code
+    }
+
+    fn rates(&self) -> [Option<u64>; 3] {
+        [
+            self.pricing.input,
+            self.pricing.cached_input,
+            self.pricing.output,
+        ]
+        .map(|v| v.map(f64::to_bits))
+    }
+
+    pub(in crate::app::llm) fn delegated_agent(&self) -> Option<i32> {
+        self.delegated_agent
+    }
+
+    /// Only the keyed tag can leave model admission. The endpoint and
+    /// credential are never present in the approval payload.
+    pub(crate) fn approval_tag(&self, key: &Encryption) -> String {
+        let canonical = serde_json::json!([
+            self.delegated_agent,
+            self.requester,
+            self.profile,
+            self.provider_owner,
+            self.subscription,
+            self.binding(),
+            self.model_code,
+            self.rates(),
+            self.credential()
+        ])
+        .to_string();
+        hex::encode(key.authenticate(b"galaris.agent-avatar-model/v1\0", canonical.as_bytes()))
     }
 
     pub(in crate::app::llm) fn provider_name(&self) -> &str {
@@ -52,15 +93,47 @@ pub(crate) async fn select_default_in(
     encryption: Option<&Encryption>,
     requester: i32,
 ) -> Result<AvatarModel, AdmissionError> {
-    let profile = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM public.params WHERE name='llm_profile_id' FOR SHARE",
+    select_in(tx, encryption, requester, None, None).await
+}
+
+pub(crate) async fn select_delegated_in(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &Encryption,
+    agent: i32,
+) -> Result<AvatarModel, AdmissionError> {
+    let (owner, profile): (i32, Option<i32>) = sqlx::query_as(
+        "SELECT a.user_id,a.profile_id FROM public.agents a
+         JOIN public.users u ON u.id=a.user_id AND u.is_active
+         WHERE a.id=$1 AND a.deleted_at IS NULL FOR SHARE OF a,u",
     )
+    .bind(agent)
     .fetch_optional(&mut **tx)
     .await?
-    .flatten()
-    .and_then(|value| value.trim().parse::<i32>().ok())
-    .filter(|id| *id > 0)
-    .ok_or(MISSING)?;
+    .ok_or(AdmissionError::Inference(
+        crate::app::harness::contracts::InferenceError::Forbidden,
+    ))?;
+    select_in(tx, Some(key), owner, Some(agent), profile).await
+}
+
+async fn select_in(
+    tx: &mut Transaction<'_, Postgres>,
+    encryption: Option<&Encryption>,
+    requester: i32,
+    delegated_agent: Option<i32>,
+    profile: Option<i32>,
+) -> Result<AvatarModel, AdmissionError> {
+    let profile = match profile {
+        Some(id) => id,
+        None => sqlx::query_scalar::<_, Option<String>>(
+            "SELECT value FROM public.params WHERE name='llm_profile_id' FOR SHARE",
+        )
+        .fetch_optional(&mut **tx)
+        .await?
+        .flatten()
+        .and_then(|value| value.trim().parse::<i32>().ok())
+        .filter(|id| *id > 0)
+        .ok_or(MISSING)?,
+    };
     let llm_id = sqlx::query_scalar::<_, Option<i32>>(
         "SELECT image_llm_id FROM public.llm_profiles WHERE id=$1 FOR SHARE",
     )
@@ -102,19 +175,25 @@ pub(crate) async fn select_default_in(
         provider_base_url: model.base_url,
         model: model.model_name,
     };
+    let pricing = TokenPricing {
+        input: model.input_rate,
+        cached_input: model.cached_input_rate,
+        output: model.output_rate,
+    };
     Ok(AvatarModel {
         model: Model {
+            pricing,
             binding,
             provider_name: model.provider_name,
             credential,
             provider_limit: selected.provider_limit,
         },
         requester,
+        delegated_agent,
+        profile,
+        provider_owner: model.owner_id,
+        subscription: model.subscription,
         model_code: model.model_code,
-        pricing: TokenPricing {
-            input: model.input_rate,
-            cached_input: model.cached_input_rate,
-            output: model.output_rate,
-        },
+        pricing,
     })
 }

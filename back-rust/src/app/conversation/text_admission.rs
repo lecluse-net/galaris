@@ -13,13 +13,13 @@ use super::{
     },
 };
 use crate::app::{
-    agent::contracts::{InferenceError, InferenceRequest, ModelParameters, Output},
+    harness::contracts::{InferenceError, InferenceRequest, ModelParameters, Output},
     llm::store::InferenceStore,
     messenger::native_input::{self, Anchor, Target},
 };
 
 const INITIAL_LEASE_SECONDS: i32 = 45;
-const REQUEST_LIMIT: u32 = 2;
+pub(super) const NATIVE_INSTRUCTIONS: &str = "\n\nUse only the read-only directory tools explicitly offered for this turn. If none are available, answer from the conversation alone. Never change resources, enqueue work, or claim to have done so.";
 const CONTEXT_SOFT_MAX_CHARS: usize = 16_000;
 const CONTEXT_SOFT_OVERFLOW_CHARS: usize = 2_000;
 const CONTEXT_MESSAGE_OVERHEAD_CHARS: usize = 80;
@@ -118,8 +118,8 @@ pub(crate) async fn prepare(
     };
     let (model, mut system_prompt) =
         model_context(db, target.agent_id, language, TextTier::Conversation).await?;
-    system_prompt.push_str(super::TEXT_ONLY_INSTRUCTIONS);
-    let request_limit = request_limit(db).await?.min(REQUEST_LIMIT);
+    system_prompt.push_str("\n\nUse only tools explicitly offered for this turn. If none are available, answer from the conversation alone. Use work_list or work_get before acting on an existing Work. Only change a Work at the user's request. Never claim an action without a successful tool receipt.");
+    let request_limit = request_limit(db).await?;
     Ok(Plan(Admission::New(NewRound {
         model,
         system_prompt,
@@ -253,12 +253,41 @@ pub(crate) async fn admit(
     plan: Plan,
     turn: Turn<'_>,
 ) -> Result<Uuid, TextRejection> {
+    let selection = super::routing::decide(
+        db,
+        target.room_id,
+        target.agent_id,
+        turn.message_id,
+        Some(target.requester),
+        turn.language,
+    )
+    .await
+    .map_err(TextRejection::Inference)?;
+    if !matches!(
+        selection,
+        crate::app::dispatch::DispatchSelection::Deterministic {
+            reason: crate::app::dispatch::DispatchReason::HumanSender,
+            ..
+        }
+    ) {
+        return Err(TextRejection::Unsupported);
+    }
     let plan = match plan.0 {
         Admission::New(plan) => plan,
         Admission::Append(pending) => {
             if turn.image_uri.is_some() {
                 return Err(TextRejection::Busy);
             }
+            crate::app::contact::acquisition::capture_in(
+                db,
+                target.agent_id,
+                "conversation_round",
+                pending.claim.round_id,
+                turn.text,
+                &pending.request.history,
+                target.speakers(),
+            )
+            .await?;
             return deferred::append(
                 db,
                 pending,
@@ -344,6 +373,16 @@ pub(crate) async fn admit(
                 native_input::history(db, target, turn.message_id).await?,
             )
         };
+    crate::app::contact::acquisition::capture_in(
+        db,
+        target.agent_id,
+        "conversation_round",
+        round_id,
+        turn.text,
+        &history,
+        target.speakers(),
+    )
+    .await?;
     let request = InferenceRequest {
         run_id: round_id,
         llm_id: claim.model_id,
@@ -358,6 +397,9 @@ pub(crate) async fn admit(
     };
     let mut admission = json!({"model_id": claim.model_id, "model_code": claim.model_code,
         "reasoning_effort": claim.reasoning_effort, "request_limit": plan.request_limit});
+    admission["tool_call_limit"] =
+        json!(crate::app::llm::embedded_limit::tool_call_limit(db).await?);
+    admission["tool_calls_used"] = json!(0);
     if let Some(paused) = plan.paused
         && let Some(predecessor_attempt) = paused.draining_attempt
     {

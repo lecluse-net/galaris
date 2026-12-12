@@ -1,7 +1,7 @@
 use axum::{
     Extension, Json,
     extract::{Path, State, rejection::JsonRejection},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::json;
@@ -9,7 +9,7 @@ use sqlx::PgConnection;
 
 use crate::core::{
     http::{ApiError, AppState},
-    user::Actor,
+    user::LocalizedAccount,
 };
 
 use super::user_memberships::{
@@ -83,8 +83,7 @@ async fn summary(db: &mut PgConnection, team: i32) -> Result<Summary, ApiError> 
 pub(super) async fn create_team(
     State(state): State<AppState>,
     Extension(project): Extension<Projection>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     body: Result<Json<TeamWrite>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Summary>), ApiError> {
     let Json(body) = body.map_err(|_| invalid("Invalid team request"))?;
@@ -146,8 +145,7 @@ pub(super) async fn create_team(
 
 pub(super) async fn update_team(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     Path(team): Path<i32>,
     body: Result<Json<TeamWrite>, JsonRejection>,
 ) -> Result<Json<Summary>, ApiError> {
@@ -192,8 +190,7 @@ pub(super) async fn update_team(
 pub(super) async fn archive_team(
     State(state): State<AppState>,
     Extension(project): Extension<Projection>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     Path(team): Path<i32>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = begin(&state.pool, &actor, &headers, EDIT, false).await?;
@@ -229,8 +226,7 @@ pub(super) struct TeamMove {
 
 pub(super) async fn move_team(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     Path(team): Path<i32>,
     body: Result<Json<TeamMove>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {

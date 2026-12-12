@@ -1,0 +1,76 @@
+use super::*;
+
+#[test]
+fn reconnect_ignores_attempts_and_runtime_activity_from_another_generation() {
+    let run = Uuid::new_v4();
+    let mut row = json!({"run_id":run,"latest_attempt":{"id":Uuid::new_v4()},
+        "_live":{"attempt_id":Uuid::new_v4(),"run_id":run,"last_activity_at":"2026-03-01T10:00:10Z","result":{}},
+        "_runtime":{"run_id":Uuid::new_v4(),"at":"2026-03-01T10:00:11Z"},
+        "last_activity_at":"2026-03-01T10:00:00Z"});
+    project(&mut row);
+    assert!(row["live"].is_null());
+    assert_eq!(row["last_activity_at"], "2026-03-01T10:00:00Z");
+}
+
+#[test]
+fn operational_diagnostics_do_not_approve_uncertain_effects() {
+    let mut row = json!({"phase":"EXEC","_leased":true,"_operations":{
+        "identity":true,"driver":"internal","checkpoint":{"schema_version":1,
+            "runtime_run_id":"sample","driver_code":"internal","status":"running",
+            "data":{"version":5,"resume_safe":true,"effects":[{"status":"started","tool_name":"file_write"}]}}}});
+    let mut safe = row.clone();
+    safe["_operations"]["checkpoint"]["data"]["effects"][0]["status"] = "completed".into();
+    operations::annotate(&mut safe);
+    assert_eq!(safe["operational"]["amendable"], true);
+    operations::annotate(&mut row);
+    assert_eq!(row["operational"]["amendable"], false);
+    assert_eq!(row["operational"]["operational_state"], "RUNNING");
+    assert!(row["operational"]["amend_blocker"].is_string());
+}
+
+#[test]
+fn child_questions_keep_response_and_process_references() {
+    let process = Uuid::new_v4();
+    let resolved = Uuid::new_v4();
+    let mut row = json!({"phase":"PLAN","_operations":{"children":[{"id":Uuid::new_v4(),
+        "objective":"<p>Ready?</p>","marker":{"kind":"process","run_id":process,"process_label":"Sample"},
+        "resolved_by":resolved}]}, "_reasons":["plan"]});
+    operations::annotate(&mut row);
+    let status = &row["operational"];
+    assert_eq!(status["operational_state"], "WAITING");
+    assert_eq!(status["waits"][0]["kind"], "PROCESS");
+    assert_eq!(status["waits"][0]["process_run_id"], json!(process));
+    assert_eq!(status["waits"][0]["response_work_id"], json!(resolved));
+    assert_eq!(status["waits"][0]["question"], "Ready?");
+    assert_eq!(status["waits"][1]["kind"], "PLAN_STEP");
+}
+
+#[test]
+fn live_payloads_and_previews_are_redacted_before_truncation() {
+    let long = "é".repeat(9000);
+    let preview = checkpoints::preview(
+        json!({"access_token":"synthetic-sensitive","text":long}),
+        1000,
+    );
+    assert_eq!(preview["truncated"], true);
+    assert!(!preview.to_string().contains("synthetic-sensitive"));
+    assert!(preview.to_string().len() <= 1000);
+    let live = project_live(
+        json!({"result":{"prompt":"private","system_prompt":"private",
+        "metadata":{"internal":"private"},"messages":[{"native_session_ref":"private",
+            "content":long,"tool_arguments":{"password":"private"}}]}}),
+    );
+    assert!(!live.to_string().contains("private"));
+    assert_eq!(
+        live["result"]["messages"][0]["tool_arguments"]["password"],
+        "[REDACTED]"
+    );
+    assert_eq!(
+        live["result"]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
+        4000
+    );
+}

@@ -3,6 +3,7 @@
 from core.scheduling import PeriodicJobRegistrar
 
 from .embedding_events import register_embedding_change_listener
+from .inference_notifications import wake_coexisting_inference
 from .models import LLMCall
 from .budget_models import InferenceBudget as InferenceBudget
 from .budget import (
@@ -118,6 +119,7 @@ from .media_facade import available_media_functions, resolve_media_resource
 from .retention import register_trace_release
 
 __all__ = [
+    "wake_coexisting_inference",
     "LLMExecutionAuthority", "current_execution_authority",
     "configured_embedding_model", "ConfiguredEmbeddingModel", "EmbeddingError",
     "require_configured_embedding_model", "EmbeddingNotConfiguredError",

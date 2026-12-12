@@ -1,0 +1,222 @@
+use super::*;
+use crate::app::llm::model_admission::AdmissionError;
+
+pub(crate) async fn tick(
+    pool: &PgPool,
+    store: &InferenceStore,
+    key: Option<&Encryption>,
+) -> Result<(), StoreError> {
+    let mut tx = pool.begin().await?;
+    project(&mut tx, store, key).await?;
+    tx.commit().await?;
+    let mut tx = pool.begin().await?;
+    reserve(&mut tx, store, key).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+fn admission(error: InferenceError) -> StoreError {
+    StoreError::Admission(AdmissionError::Inference(error))
+}
+
+async fn reserve(
+    tx: &mut Tx<'_>,
+    store: &InferenceStore,
+    key: Option<&Encryption>,
+) -> Result<(), StoreError> {
+    let candidates:Vec<(Uuid,Uuid,Option<Uuid>,i32,i32,i32)>=sqlx::query_as(
+        concat!("SELECT m.id,r.id,previous.topic_id,a.id,a.user_id,role.role_id
+        FROM messenger_messages m
+        JOIN messenger_rooms r ON r.id=m.messenger_room_id AND r.topic_id IS NULL AND r.deleted_at IS NULL
+        JOIN connections c ON c.id=r.connection_id AND c.active
+        JOIN agents a ON a.id=c.agent_id AND a.deleted_at IS NULL AND a.user_id=m.requester_user_id
+        JOIN assignments role ON role.user_id=a.user_id AND role.is_default AND role.deleted_at IS NULL
+        JOIN llm_profiles p ON p.id=coalesce(a.profile_id,(SELECT CASE WHEN pg_input_is_valid(btrim(value),'integer')
+                THEN btrim(value)::integer END FROM params WHERE name='llm_profile_id'))
+             AND p.decision_llm_id IS NOT NULL AND p.text_ultra_low_llm_id IS NOT NULL
+             AND coalesce(p.updated_at,p.created_at)<=m.created_at
+        LEFT JOIN LATERAL (SELECT h.topic_id FROM messenger_messages h WHERE h.messenger_room_id=r.id
+                   AND h.deleted_at IS NULL AND btrim(h.text)<>'' AND (h.created_at,h.id)<(m.created_at,m.id)
+                   ORDER BY h.created_at DESC,h.id DESC LIMIT 1) previous ON true
+        WHERE m.created_at>now()-interval '10 minutes' AND m.direction='inbound' AND m.platform='internal'
+          AND EXISTS(SELECT FROM topics WHERE deleted_at IS NULL)
+          AND m.status='admitted' AND m.metadata->>'native_topic'='live' AND m.topic_id IS NULL
+          AND NOT m.topic_overridden AND m.deleted_at IS NULL AND btrim(m.text)<>''",
+          include_str!("eligible.sql"),"
+          AND NOT EXISTS(SELECT FROM dream_receipts d WHERE d.mechanism_key='topic.classify_message'
+                AND d.subject_kind='message' AND d.subject_id=m.id::text)
+          AND NOT EXISTS(SELECT FROM dream_receipts d JOIN messenger_messages h ON h.id::text=d.subject_id
+                WHERE d.mechanism_key='topic.classify_message' AND d.subject_kind='message'
+                AND d.status='running' AND h.messenger_room_id=r.id AND d.lease_expires_at>now())
+        ORDER BY m.created_at,m.id LIMIT 8 FOR UPDATE OF r SKIP LOCKED"))
+        .fetch_all(&mut **tx).await?;
+    for (message, room, topic, agent, requester, role) in candidates {
+        let s = Source {
+            receipt: Uuid::new_v4(),
+            message,
+            room,
+            topic,
+            agent,
+            requester,
+            role,
+            reuse: topic.is_none(),
+        };
+        let binding = match resolve_topic_in(tx, key, agent, requester).await {
+            Ok(binding) => binding,
+            Err(InferenceError::Storage) => return Err(admission(InferenceError::Storage)),
+            Err(_) => continue,
+        };
+        let request = match s.request(tx, &binding).await {
+            Ok(request) => request,
+            Err(InferenceError::Storage) => return Err(admission(InferenceError::Storage)),
+            Err(_) => continue,
+        };
+        if InferenceFacade::validate(&request).is_err()
+            || contact_budget_blocked(tx, requester)
+                .await
+                .map_err(admission)?
+        {
+            continue;
+        }
+        let added=sqlx::query("INSERT INTO dream_receipts(id,mechanism_key,subject_kind,subject_id,status,
+            attempts,lease_token,lease_owner,lease_expires_at) VALUES($1,'topic.classify_message','message',
+            $2,'running',1,$3,'rust:live',clock_timestamp()+interval '10 minutes') ON CONFLICT DO NOTHING")
+            .bind(s.receipt).bind(s.message.to_string()).bind(s.id()).execute(&mut **tx).await?;
+        if added.rows_affected() == 0 {
+            continue;
+        }
+        enqueue(tx, store, &s, &request, &binding).await?;
+        break;
+    }
+    Ok(())
+}
+
+async fn enqueue(
+    tx: &mut Tx<'_>,
+    store: &InferenceStore,
+    s: &Source,
+    request: &InferenceRequest,
+    binding: &DecisionProfileBinding,
+) -> Result<(), StoreError> {
+    let mut stored = json!(request);
+    stored["agent_id"] = json!(s.agent);
+    stored["api_request"] = json!({"request_limit":if binding.has_text_fallback(){2}else{1},"allow_profile_fallback":false});
+    stored[llm::PROFILE_BINDING] = json!(binding);
+    stored[llm::document_summary::PRIVATE_REQUEST_FIELD] = json!(true);
+    stored["correlation_ref"] = json!(format!("dream:{}", s.receipt));
+    store
+        .create_in(tx, s.id(), &stored, &s.authority(), false)
+        .await?;
+    Ok(())
+}
+
+async fn project(
+    tx: &mut Tx<'_>,
+    store: &InferenceStore,
+    key: Option<&Encryption>,
+) -> Result<(), StoreError> {
+    let Some((receipt,id))=sqlx::query_as::<_,(Uuid,Uuid)>(
+        "SELECT d.id,d.lease_token FROM dream_receipts d JOIN llm_inferences i ON i.id=d.lease_token
+          WHERE d.mechanism_key='topic.classify_message' AND d.subject_kind='message'
+            AND d.status='running' AND d.lease_owner='rust:live'
+            AND i.status IN ('completed','failed','interrupted','stopped')
+          ORDER BY d.created_at LIMIT 1 FOR UPDATE OF d SKIP LOCKED")
+        .fetch_optional(&mut **tx).await? else{return Ok(())};
+    let Some((saved, auth, status, result)) = store.terminal_in(tx, id).await? else {
+        return Ok(());
+    };
+    let mut source = source(&auth).map_err(admission)?;
+    let valid = receipt == source.receipt && status == InferenceState::Completed && result.success;
+    let mut applied = false;
+    let cost: f64 = sqlx::query_scalar(
+        "SELECT coalesce(sum(c.cost),0)::float8 FROM llm_calls c
+        JOIN llm_inference_attempts a ON a.id=c.inference_attempt_id WHERE a.inference_id=$1",
+    )
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if valid
+        && let Ok(binding) = resolve_topic_in(tx, key, source.agent, source.requester).await
+        && saved[llm::PROFILE_BINDING] == json!(binding)
+        && let Ok(request) = serde_json::from_value::<InferenceRequest>(saved)
+        && authorize(tx, id, &request, &auth, &binding).await.is_ok()
+    {
+        let answers = result.structured_output.unwrap_or_default();
+        let choice = if source.reuse {
+            answers.pointer("/answers/topic/choice")
+        } else {
+            answers.pointer("/answers/continuity/choice")
+        }
+        .and_then(Value::as_str);
+        match (source.reuse, choice) {
+            (false, Some("different")) => {
+                source.reuse = true;
+                let follow = source.request(tx, &binding).await.map_err(admission)?;
+                enqueue(tx, store, &source, &follow, &binding).await?;
+                sqlx::query("UPDATE dream_receipts SET lease_token=$2,cost=cost+$3,updated_at=clock_timestamp()
+                   WHERE id=$1 AND status='running' AND lease_token=$4")
+                    .bind(receipt).bind(source.id()).bind(cost).bind(id).execute(&mut **tx).await?;
+                return Ok(());
+            }
+            (false, Some("same")) => applied = true,
+            (true, Some(chosen)) if chosen != "new" => {
+                if let Output::Decision { questions } = &request.output
+                    && questions
+                        .get("topic")
+                        .is_some_and(|q| q.criteria.contains_key(chosen))
+                    && let Ok(topic) = Uuid::parse_str(chosen)
+                {
+                    source.topic = Some(topic);
+                    applied = true;
+                }
+            }
+            _ => {}
+        }
+        if applied {
+            apply(tx, &source).await?;
+        }
+    }
+    sqlx::query(
+        "UPDATE dream_receipts SET status=$2,cost=cost+$3,result_count=$4,prepared_payload=$5,
+         lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp()
+         WHERE id=$1 AND status='running' AND lease_token=$6",
+    )
+    .bind(receipt)
+    .bind(if valid { "success" } else { "error" })
+    .bind(cost)
+    .bind(i32::from(applied))
+    .bind(if applied {
+        json!({"classification_trigger":"message_admission","topic_id":source.topic})
+    } else {
+        json!({})
+    })
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn apply(tx: &mut Tx<'_>, s: &Source) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE messenger_messages SET topic_id=$2 WHERE id=$1 AND NOT topic_overridden AND topic_id IS NULL")
+        .bind(s.message).bind(s.topic).execute(&mut **tx).await?;
+    let rounds: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE conversation_rounds r SET topic_id=$2 FROM conversation_round_messages m
+         WHERE m.round_id=r.id AND m.role='input' AND m.message_id=$1 AND r.topic_id IS NULL
+           AND NOT EXISTS(SELECT FROM conversation_round_messages newer WHERE newer.round_id=r.id
+            AND newer.role='input' AND newer.sequence>m.sequence) RETURNING r.id",
+    )
+    .bind(s.message)
+    .bind(s.topic)
+    .fetch_all(&mut **tx)
+    .await?;
+    sqlx::query(
+        "UPDATE messenger_messages m SET topic_id=$2 FROM conversation_round_messages link
+        WHERE link.message_id=m.id AND link.role='output' AND link.round_id=ANY($1)
+           AND NOT m.topic_overridden AND m.topic_id IS NULL AND m.deleted_at IS NULL",
+    )
+    .bind(&rounds)
+    .bind(s.topic)
+    .execute(&mut **tx)
+    .await?;
+    messenger::notify_message(tx, s.room, s.message, false).await
+}

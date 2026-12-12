@@ -13,8 +13,8 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 use crate::{
     app::{
-        agent::contracts::{AIResult, InferenceRequest},
         conversation::execution,
+        harness::contracts::{AIResult, InferenceRequest},
         llm::{rig::provider_transport, worker},
     },
     core::{
@@ -26,6 +26,10 @@ use crate::{
 mod activity_http;
 mod deep_fifo_http;
 mod deep_steer_http;
+mod directory_http;
+mod live_topic;
+mod process_inputs;
+mod gate;
 mod draft_http;
 mod image_http;
 mod knowledge_http;
@@ -51,12 +55,14 @@ fn chat_message_accepts_only_the_canonical_work_request_field() {
     }))
     .unwrap();
     assert!(request.work().unwrap().requested());
-    assert!(serde_json::from_value::<MessageCreate>(json!({
-        "client_message_id": client_message_id,
-        "text": "Prépare le rapport synthétique.",
-        "task_requested": true
-    }))
-    .is_err());
+    assert!(
+        serde_json::from_value::<MessageCreate>(json!({
+            "client_message_id": client_message_id,
+            "text": "Prépare le rapport synthétique.",
+            "task_requested": true
+        }))
+        .is_err()
+    );
 }
 
 #[test]
@@ -123,6 +129,12 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
         .bind(owner).bind(send_role).bind(unprivileged_role).bind(stranger).execute(&pool).await.unwrap();
     let (agent_id, connection_id, service_id) =
         seed_chat_agent(&pool, &unique, owner, &upstream_url).await;
+    // This journey exercises live text before provider completion. An inherited
+    // skill exposes revocable context, which keeps the response private until
+    // final authorization. Opt only this synthetic agent out of global skills.
+    crate::app::skill::disable_shared_for_test(&pool, agent_id)
+        .await
+        .unwrap();
     let client = provider_transport().unwrap();
     let client = client.inner().unwrap();
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
@@ -367,7 +379,7 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
     let activity =
         activity_http::Journey::new(&endpoint, &owner_token, round, receipt["id"].clone());
     activity.check_queued(&client, &reader, &outsider).await;
-    let call = {
+    let mut call = {
         let pool = pool.clone();
         let encryption = encryption.clone();
         let shutdown = shutdown.clone();
@@ -383,7 +395,10 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
             .unwrap();
         })
     };
-    let sequence = activity.check_partial(&client).await;
+    let sequence = tokio::select! {
+        sequence = activity.check_partial(&client) => sequence,
+        result = &mut call => panic!("Worker stopped before the provider was released {result:?}"),
+    };
     release_first.notify_one();
     call.await.unwrap();
     let (reply_id, reply_remote, reply_text): (Uuid, String, String) = sqlx::query_as(
@@ -631,7 +646,12 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
     sqlx::query("UPDATE llm_providers p SET catalog_code = NULL FROM llms m WHERE m.id = $1 AND p.id = m.llm_provider_id")
         .bind(standard_model).execute(&pool).await.unwrap();
     drafts
-        .assert_autosave_cannot_restore_sent_message(&client, &endpoint, another_browser_revision, false)
+        .assert_autosave_cannot_restore_sent_message(
+            &client,
+            &endpoint,
+            another_browser_revision,
+            false,
+        )
         .await;
     shutdown.cancel();
     runtime_monitor.await.unwrap();

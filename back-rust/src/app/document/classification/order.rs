@@ -225,6 +225,7 @@ async fn reorder_in(
         } else {
             &[]
         };
+        super::stage_placements(db, user, documents, folder_changed).await?;
         snapshot
             .reconcile_tree(db, user, documents, folders, &HashSet::new())
             .await?

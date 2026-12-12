@@ -81,7 +81,7 @@ async fn postgres_agent_preparation_http_limits_catalogues_and_manager_scope()
     let (manager_id, manager) = user(
         &mut tx,
         &format!("manager-{tag}"),
-        &["AGENT_EDIT", "AGENT_MANAGE_ALL"],
+        &["AGENT_EDIT", "AGENT_MANAGE_ALL", "TEAM_EDIT", "TEAM_ACCESS"],
         true,
     )
     .await?;
@@ -150,15 +150,15 @@ async fn postgres_agent_preparation_http_limits_catalogues_and_manager_scope()
         .iter()
         .map(|driver| driver["name"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        codes,
-        ["internal", "claude_embedded", "openai_messages"]
-    );
+    assert_eq!(codes, ["internal", "claude_embedded", "openai_messages"]);
     assert_eq!(drivers[0]["default_for_creation"], true);
     assert_eq!(drivers[1]["default_for_creation"], false);
     assert_eq!(drivers[1]["available"], false);
     assert!(drivers[1]["reason"].is_string());
-    assert_eq!(drivers[2]["available"], false);
+    assert_eq!(drivers[2]["available"], true);
+    assert_eq!(drivers[2]["supports_streaming"], true);
+    assert_eq!(drivers[2]["supports_cancellation"], true);
+    assert_eq!(drivers[2]["uses_llm_calls"], false);
     let titles = expect(get("titles?limit=500", &reader), StatusCode::OK).await;
     let position = titles
         .as_array()
@@ -240,12 +240,67 @@ async fn postgres_agent_preparation_http_limits_catalogues_and_manager_scope()
             .iter()
             .all(|row| row["is_current_user"] == (row["id"] == manager_id))
     );
+    let agent: i32 = sqlx::query_scalar(
+        "INSERT INTO agents(title_id,user_id,first_name,last_name,code)
+         VALUES($1,$2,'Synthetic','Catalogue',$3) RETURNING id",
+    )
+    .bind(title)
+    .bind(manager_id)
+    .bind(format!("agent-{tag}"))
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query("INSERT INTO agent_teams(agent_id,team_id) VALUES($1,$2)")
+        .bind(agent)
+        .bind(groups[0])
+        .execute(&pool)
+        .await?;
+    let change = |token: &str| {
+        client
+            .put(format!("{origin}/titles/{title}"))
+            .bearer_auth(token)
+            .header("Content-Type", "application/json")
+            .body(r#"{"label":"Changed"}"#)
+    };
+    expect(change(&editor), StatusCode::FORBIDDEN).await;
+    assert_eq!(
+        expect(change(&manager), StatusCode::OK).await["gender"],
+        "F"
+    );
+    let remove = |path: String| {
+        client
+            .delete(format!("{origin}/{path}"))
+            .bearer_auth(&manager)
+    };
+    expect(remove(format!("titles/{title}")), StatusCode::CONFLICT).await;
+    assert_eq!(
+        remove(format!("groups/{}", groups[0]))
+            .send()
+            .await?
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let detached: bool =
+        sqlx::query_scalar("SELECT NOT EXISTS(SELECT FROM agent_teams WHERE agent_id=$1)")
+            .bind(agent)
+            .fetch_one(&pool)
+            .await?;
+    assert!(detached);
+    let projections:i64=sqlx::query_scalar("SELECT count(*) FROM memory_automation_jobs
+        WHERE kind='source_projection' AND payload->>'source_kind'='agent' AND payload->>'source_id'=$1")
+        .bind(agent.to_string()).fetch_one(&pool).await?;
+    assert_eq!(projections, 2);
     sqlx::query("DELETE FROM role_privileges WHERE role_id=(SELECT role_id FROM assignments WHERE user_id=$1)
                  AND privilege_id=(SELECT id FROM privileges WHERE code='AGENT_MANAGE_ALL')")
         .bind(manager_id).execute(&pool).await?;
     let own_now = expect(get("managers", &manager), StatusCode::OK).await;
     assert_eq!(own_now.as_array().unwrap().len(), 1);
     assert_eq!(own_now[0]["id"], manager_id);
+    expect(change(&manager), StatusCode::FORBIDDEN).await;
+    expect(
+        remove(format!("groups/{}", groups[1])),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
     server.abort();
     Ok(())
 }

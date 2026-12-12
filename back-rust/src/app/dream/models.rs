@@ -1,6 +1,25 @@
 use crate::core::dbadmin::model::{Column as C, Index as I, Model};
 
-pub(super) const MODELS: &[&Model] = &[&DREAM_RECEIPTS];
+pub(super) const MODELS: &[&Model] = &[&DREAM_RECEIPTS, &DREAM_MONITORING];
+
+const DREAM_MONITORING: Model = Model {
+    table: "dream_monitoring",
+    columns: &[
+        C::required("id", "serial"),
+        C::required("publisher", "uuid"),
+        C::required("runtime", "jsonb"),
+        C::required("published_at", "timestamptz"),
+        C::required("pending_requested", "boolean").default("'false'"),
+        C::optional("pending", "jsonb"),
+        C::optional("pending_at", "timestamptz"),
+    ],
+    constraints: &[
+        "CONSTRAINT ck_dream_monitoring_singleton CHECK (id = 1)",
+        "PRIMARY KEY (id)",
+    ],
+    foreign_keys: &[],
+    indexes: &[],
+};
 
 const DREAM_RECEIPTS: Model = Model {
     table: "dream_receipts",

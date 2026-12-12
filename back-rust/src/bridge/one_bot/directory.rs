@@ -1,0 +1,135 @@
+//! OneBot account checks and directory semantics. Only the reverse socket
+//! transport is still owned by the coexisting Python listener.
+use std::{collections::BTreeMap, time::Duration};
+
+use caseless::Caseless;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+
+use crate::{
+    app::{
+        connection::messenger_account::messenger_values_in,
+        messenger::external_ingress::{self, Scope},
+    },
+    core::http::AppState,
+};
+
+mod transport;
+use transport::Transport;
+
+struct Binding {
+    scope: Scope,
+    platform: String,
+    user: String,
+    token_digest: String,
+    fingerprint: [u8; 32],
+}
+
+async fn binding(state: &AppState, scope: Scope) -> Option<Binding> {
+    if scope.protocol != "one_bot" {
+        return None;
+    }
+    let key = state.encryption.as_deref()?;
+    let mut db = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await.ok()?;
+    external_ingress::lock_scope(&mut db, scope).await.ok()?;
+    let platform: String = sqlx::query_scalar(
+        "SELECT messenger_config #>> '{settings,platform}' FROM public.services
+         WHERE id=$1 AND coalesce(messenger_config #>> '{param_map,user_id}','')<>''",
+    )
+    .bind(scope.service_id)
+    .fetch_one(&mut *db)
+    .await.ok()?;
+    let values = messenger_values_in(
+        &mut db, scope.connection_id, scope.service_id, scope.agent_id,
+        scope.protocol, &["user_id", "token"],
+    ).await.ok()??;
+    let user = values.value("user_id", Some(key)).ok()??;
+    let token = values.value("token", Some(key)).ok()??;
+    if platform.is_empty() || user.is_empty() || token.is_empty() {
+        return None;
+    }
+    db.commit().await.ok()?;
+    Some(Binding {
+        scope, platform, user,
+        token_digest: hex::encode(Sha256::digest(token.as_bytes())),
+        fingerprint: values.fingerprint(key).ok()?,
+    })
+}
+
+pub(crate) async fn directory(
+    state: &AppState,
+    scope: Scope,
+    query: Option<&str>,
+) -> Option<(String, String, Vec<(String, String)>)> {
+    let account = binding(state, scope).await?;
+    let users = tokio::time::timeout(Duration::from_secs(20), async {
+        let mut transport = Transport::open(state, &account).await?;
+        let login = transport.call("get_login_info", None).await?;
+        if identifier(&login["user_id"])? != account.user {
+            return None;
+        }
+        let Some(query) = query else { return Some(Vec::new()) };
+        let mut users = Users::new(&account.user, query);
+        users.extend(transport.call("get_friend_list", None).await?)?;
+        let groups = transport.call("get_group_list", None).await?;
+        for group in groups.as_array()? {
+            if let Some(id) = identifier(&group["group_id"]) {
+                users.extend(transport.call("get_group_member_list", Some(&id)).await?)?;
+            }
+        }
+        Some(users.sorted())
+    }).await.ok()??;
+    let now = binding(state, scope).await?;
+    if account.platform != now.platform || !bool::from(account.fingerprint.ct_eq(&now.fingerprint)) {
+        return None;
+    }
+    Some((account.user.clone(), account.user, users))
+}
+
+fn identifier(value: &Value) -> Option<String> {
+    match value {
+        Value::String(id) if !id.trim().is_empty() => Some(id.trim().to_owned()),
+        Value::Number(id) if id.is_i64() || id.is_u64() => Some(id.to_string()),
+        _ => None,
+    }
+}
+
+fn fold(value: &str) -> String {
+    value.chars().default_case_fold().collect()
+}
+
+struct Users<'a> {
+    bot: &'a str,
+    needle: String,
+    names: BTreeMap<String, String>,
+}
+
+impl<'a> Users<'a> {
+    fn new(bot: &'a str, query: &str) -> Self {
+        Self { bot, needle: fold(query.trim()), names: BTreeMap::new() }
+    }
+
+    fn extend(&mut self, data: Value) -> Option<()> {
+        for row in data.as_array()? {
+            let Some(id) = identifier(&row["user_id"]).filter(|id| id != self.bot) else { continue };
+            let name = ["card", "remark", "nickname"].into_iter()
+                .find_map(|field| row[field].as_str().filter(|v| !v.is_empty()))
+                .unwrap_or(&id).trim();
+            if self.needle.is_empty() || fold(&id).contains(&self.needle) || fold(name).contains(&self.needle) {
+                let name = name.to_owned();
+                self.names.insert(id, name);
+            }
+        }
+        Some(())
+    }
+
+    fn sorted(self) -> Vec<(String, String)> {
+        let mut rows: Vec<_> = self.names.into_iter().collect();
+        rows.sort_by_cached_key(|(id, name)| (fold(if name.is_empty() { id } else { name }), id.clone()));
+        rows
+    }
+}
+
+#[cfg(test)]
+mod tests;

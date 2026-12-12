@@ -1,4 +1,6 @@
-//! HTTP lifecycle for native paragraph-only personal memories.
+//! Memory reads, private forgetting and native paragraph writes.
+
+mod forget;
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -7,9 +9,9 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, Query, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use caseless::Caseless;
 use regex::Regex;
@@ -26,7 +28,7 @@ use crate::core::{
 };
 
 use super::{
-    items::{self, Draft, Head},
+    items::{self, Draft},
     privileges::READ,
     projection::{digest, strip},
 };
@@ -36,8 +38,14 @@ const EDIT: &[&str] = &["MEMORY_EDIT"];
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/memory/items", post(create))
-        .route("/api/memory/items/{id}", get(detail).put(replace))
+        .route("/api/memory/items/{id}", put(replace))
+}
+
+pub(super) fn coexist_routes() -> Router<AppState> {
+    Router::new()
         .route("/api/memory/items/{id}/revisions", get(history))
+        .route("/api/memory/items/{id}", get(detail).delete(forget::handle))
+        .route("/api/memory/items/{id}/links", get(links))
 }
 
 #[derive(Deserialize)]
@@ -85,7 +93,7 @@ struct HistoryQuery {
 }
 
 #[derive(Deserialize)]
-struct ReplaceQuery {
+struct ActorQuery {
     actor_agent_id: Option<i32>,
 }
 
@@ -208,7 +216,7 @@ fn prepare(
 
 /// Check a role with live locks, then lock the requested agent. An explicit
 /// agent always narrows access even for a global manager.
-async fn authorize_agent(
+pub(super) async fn authorize_agent(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
     agent: Option<i32>,
@@ -269,12 +277,97 @@ async fn create(
         Some(title),
         input.keywords,
     )?;
-    if items::any_vector_candidates(&mut tx, input.owner_agent_id).await? {
-        return Err(unsupported());
+    let mail = authorize::lock_any(
+        &mut tx,
+        actor.user.id,
+        actor.role_id,
+        &["MAIL_ACCESS", "MAIL_EDIT"],
+    )
+    .await?;
+    let mut decision = None;
+    let mut semantic_target = None;
+    if let Some(model) = items::duplicate_probe(&mut tx, input.owner_agent_id).await?
+        && !super::browse::semantic::duplicate_candidates(
+            &mut tx,
+            input.owner_agent_id,
+            mail,
+            &model.key(),
+            None,
+        )
+        .await?
+        .is_empty()
+    {
+        // Never hold the role, owner or profile locks during an external
+        // embedding. An unavailable novelty check preserves the new fact.
+        tx.rollback().await?;
+        let vectors = model
+            .embed(
+                state.encryption.as_deref(),
+                vec![draft.visible.trim().to_owned()],
+                std::time::Duration::from_secs(5),
+            )
+            .await;
+        tx = state.pool.begin().await?;
+        authorize_agent(&mut tx, &actor, Some(input.owner_agent_id), EDIT, true).await?;
+        let mail = authorize::lock_any(
+            &mut tx,
+            actor.user.id,
+            actor.role_id,
+            &["MAIL_ACCESS", "MAIL_EDIT"],
+        )
+        .await?;
+        if let Some(active) = items::duplicate_probe(&mut tx, input.owner_agent_id).await? {
+            if active.key() != model.key() {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "The embedding model changed. Retry.",
+                ));
+            }
+            if let Ok(vectors) = vectors
+                && let [vector] = vectors.as_slice()
+            {
+                let (candidates, threshold) = items::similar_notes(
+                    &mut tx,
+                    input.owner_agent_id,
+                    mail,
+                    &active.key(),
+                    vector,
+                )
+                .await?;
+                if !candidates.is_empty() {
+                    if !super::deduplication::supported(&mut tx, input.owner_agent_id, &candidates)
+                        .await?
+                    {
+                        return Err(unsupported());
+                    }
+                    tx.rollback().await?;
+                    let result = super::deduplication::Decision::resolve(
+                        &state,
+                        &actor,
+                        &headers,
+                        input.owner_agent_id,
+                        &draft.html,
+                        candidates,
+                        threshold,
+                    )
+                    .await?;
+                    tx = state.pool.begin().await?;
+                    authorize_agent(&mut tx, &actor, Some(input.owner_agent_id), EDIT, true)
+                        .await?;
+                    semantic_target = result.target(&mut tx, input.owner_agent_id).await?;
+                    decision = Some(result);
+                }
+            }
+        }
     }
-    let duplicate =
-        items::exact_duplicate(&mut tx, input.owner_agent_id, &digest(&draft.html)).await?;
+    let (semantic_target, projection) = semantic_target.unzip();
+    let projection = projection.flatten();
+    let duplicate = match semantic_target {
+        Some(target) => Some(target),
+        None => items::exact_duplicate(&mut tx, input.owner_agent_id, &digest(&draft.html)).await?,
+    };
     let item = match duplicate {
+        Some(id) if projection.is_some() => id,
         Some(id) => {
             if items::head(&mut tx, id, Some(input.owner_agent_id), true)
                 .await?
@@ -303,9 +396,13 @@ async fn create(
         title,
         input.read_only,
         duplicate.is_some(),
+        decision.as_ref().map(|value| (value, semantic_target)),
     )
     .await?;
-    let body = items::public_item(&mut tx, item, true).await?;
+    let body = match projection {
+        Some(body) => body,
+        None => items::public_item(&mut tx, item, true).await?,
+    };
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(body)))
 }
@@ -315,7 +412,7 @@ async fn replace(
     actor: Actor,
     headers: HeaderMap,
     Path(item): Path<Uuid>,
-    Query(query): Query<ReplaceQuery>,
+    Query(query): Query<ActorQuery>,
     Json(input): Json<Replace>,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = state.pool.begin().await?;
@@ -369,76 +466,162 @@ async fn replace(
     Ok(Json(body))
 }
 
-fn detail_text(row: Head, revision: Option<Value>, output: &mut Value) -> Result<(), ApiError> {
-    let content = if let Some(revision) = revision {
-        let text = revision["text"]
-            .as_str()
-            .ok_or_else(unsupported)?
-            .to_owned();
-        for key in ["revision", "title", "keywords", "content_hash", "temporal"] {
-            output[key] = revision[key].clone();
-        }
-        output["size_bytes"] = json!(text.len());
-        text
+type Snapshot = Transaction<'static, Postgres>;
+
+/// Read-only Memory detail also permits a direct human Document reader.
+/// Revision and link listings require an explicit agent or global management.
+async fn read_scope(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    snapshots: Option<&crate::app::documentation::Snapshots>,
+    item: Uuid,
+    agent: Option<i32>,
+    allow_human: bool,
+) -> Result<(Snapshot, items::ItemScope, bool), ApiError> {
+    let mut tx = state
+        .pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
+        .await?;
+    let human = if allow_human && agent.is_none() {
+        super::router::require_read(&mut tx, actor, headers).await?;
+        !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?
     } else {
-        row.content.ok_or_else(unsupported)?
+        authorize_agent(&mut tx, actor, agent, READ, false).await?;
+        false
     };
-    if output["content_hash"].as_str() != Some(digest(&content).as_str()) {
-        return Err(ApiError::internal());
+    let scope = items::item_scope(&mut tx, item).await?.ok_or_else(absent)?;
+    if human {
+        let admin =
+            authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["PROCESS_ADMIN"]).await?;
+        let write = crate::app::document::human_memory_access(&mut tx, actor.user.id, admin, item)
+            .await?
+            .ok_or_else(forbidden)?;
+        return Ok((tx, scope, write));
     }
-    output["payload"] = json!({"text":content,"base64":null});
-    Ok(())
+    if scope.orphan_process {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "An orphan Process is accessible only to human administrators",
+        ));
+    }
+    let write = if let Some(agent) = agent {
+        if scope.live_source {
+            tx = super::browse::authorize_item(state, actor, headers, snapshots, tx, agent, item)
+                .await?;
+            // A provider probe can reopen the transaction. A document newly
+            // mapped to this UUID must never expose old private revisions.
+            if items::item_scope(&mut tx, item).await?.as_ref() != Some(&scope) {
+                return Err(forbidden());
+            }
+        }
+        if scope.document {
+            items::document_access(&mut tx, agent, item)
+                .await?
+                .ok_or_else(forbidden)?
+        } else if scope.owner_agent_id == Some(agent) {
+            !scope.read_only
+        } else if scope.public_projection || scope.structural {
+            false
+        } else {
+            return Err(forbidden());
+        }
+    } else {
+        !scope.source_managed || scope.catalogue
+    };
+    Ok((tx, scope, write))
 }
 
 async fn detail(
     State(state): State<AppState>,
+    snapshots: Option<axum::Extension<crate::app::documentation::Snapshots>>,
     actor: Actor,
+    headers: HeaderMap,
     Path(item): Path<Uuid>,
-    Query(query): Query<DetailQuery>,
+    query: Result<Query<DetailQuery>, QueryRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = state.pool.begin().await?;
-    authorize_agent(&mut tx, &actor, query.agent_id, READ, false).await?;
+    let Query(query) = query.map_err(|_| invalid("Invalid Memory detail query."))?;
     if query.revision.is_some_and(|revision| revision <= 0) {
         return Err(invalid("Invalid Memory revision."));
     }
-    let row = items::head(&mut tx, item, query.agent_id, false)
-        .await?
-        .ok_or_else(absent)?;
-    let selected = match query.revision {
-        Some(revision) if revision != row.revision => Some(
-            items::revision(&mut tx, item, revision)
-                .await?
-                .ok_or_else(absent)?,
-        ),
-        _ => None,
-    };
-    let can_write = query.agent_id.is_none() || !row.read_only;
-    let mut output = items::public_item(&mut tx, item, can_write).await?;
-    detail_text(row, selected, &mut output)?;
-    output["source_refs"] = json!(items::source_refs(&mut tx, item).await?);
+    let (mut tx, scope, write) = read_scope(
+        &state,
+        &actor,
+        &headers,
+        snapshots.as_ref().map(|s| &s.0),
+        item,
+        query.agent_id,
+        true,
+    )
+    .await?;
+    let output = items::detail(&mut tx, item, &scope, write, query.revision).await?;
     tx.commit().await?;
     Ok(Json(output))
 }
 
 async fn history(
     State(state): State<AppState>,
+    snapshots: Option<axum::Extension<crate::app::documentation::Snapshots>>,
     actor: Actor,
+    headers: HeaderMap,
     Path(item): Path<Uuid>,
-    Query(query): Query<HistoryQuery>,
+    query: Result<Query<HistoryQuery>, QueryRejection>,
 ) -> Result<Json<Vec<Value>>, ApiError> {
+    let Query(query) = query.map_err(|_| invalid("Invalid Memory revision query."))?;
     let limit = query.limit.unwrap_or(50);
     let offset = query.offset.unwrap_or_default();
     if !(1..=500).contains(&limit) || offset < 0 {
         return Err(invalid("Invalid Memory revision pagination."));
     }
-    let mut tx = state.pool.begin().await?;
-    authorize_agent(&mut tx, &actor, query.agent_id, READ, false).await?;
-    items::head(&mut tx, item, query.agent_id, false)
-        .await?
-        .ok_or_else(absent)?;
-    let history = items::revisions(&mut tx, item, limit, offset).await?;
+    let (mut tx, scope, _) = read_scope(
+        &state,
+        &actor,
+        &headers,
+        snapshots.as_ref().map(|s| &s.0),
+        item,
+        query.agent_id,
+        false,
+    )
+    .await?;
+    let history = if scope.document {
+        Vec::new()
+    } else {
+        items::revisions(&mut tx, item, limit, offset).await?
+    };
     tx.commit().await?;
     Ok(Json(history))
+}
+
+async fn links(
+    State(state): State<AppState>,
+    snapshots: Option<axum::Extension<crate::app::documentation::Snapshots>>,
+    actor: Actor,
+    headers: HeaderMap,
+    Path(item): Path<Uuid>,
+    query: Result<Query<ActorQuery>, QueryRejection>,
+) -> Result<Json<Vec<Value>>, ApiError> {
+    let Query(query) = query.map_err(|_| invalid("Invalid Memory link query."))?;
+    let (mut tx, _, _) = read_scope(
+        &state,
+        &actor,
+        &headers,
+        snapshots.as_ref().map(|s| &s.0),
+        item,
+        query.actor_agent_id,
+        false,
+    )
+    .await?;
+    let mut links = items::links(&mut tx, item).await?;
+    if let Some(agent) = query.actor_agent_id
+        && !links.is_empty()
+    {
+        let ids = links.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        let visible =
+            super::browse::visible_neighbors(&mut tx, &state, &actor, agent, item, &ids).await?;
+        links.retain(|(id, _)| visible.contains(id));
+    }
+    tx.commit().await?;
+    Ok(Json(links.into_iter().map(|(_, edge)| edge).collect()))
 }
 
 #[cfg(test)]

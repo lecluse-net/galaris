@@ -1376,9 +1376,8 @@ The `process_admin_*` functions use the same service and enforce the connection'
 Team and global scopes require human delegation. Discovering or synchronizing engines and
 binding an external workflow require global scope.
 
-The canonical API is `/api/processes/...` and the frontend page is `/process`. The former
-`/api/processus/...` prefix remains a hidden, deprecated alias so already deployed callbacks
-do not break. Never use this alias in new code.
+The Process API uses only `/api/processes/...`. The frontend page is `/process`.
+Before upgrading, replace `/api/processus/` with `/api/processes/` in saved callback URLs and bookmarks.
 
 Start recovery can repeat a submission: every integration must pass stable correlation
 to the software and deduplicate its effects. The n8n bridge uses

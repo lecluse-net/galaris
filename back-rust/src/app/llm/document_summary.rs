@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::{
-    app::agent::{
+    app::harness::{
         contracts::{InferenceError, InferenceOrigin, InferenceRequest, ModelParameters, Output},
         inference::InferenceFacade,
         structured_output::{DOCUMENT_SUMMARY, StructuredMode, StructuredOutputSpec},
@@ -26,7 +26,7 @@ mod tests;
 
 const PURPOSE: &str = "document_summary_regenerate";
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
-pub(super) const PRIVATE_REQUEST_FIELD: &str = "private_document_summary";
+pub(crate) const PRIVATE_REQUEST_FIELD: &str = "private_document_summary";
 
 pub(super) fn is_private_request(request: &Value) -> bool {
     request[PRIVATE_REQUEST_FIELD] == true

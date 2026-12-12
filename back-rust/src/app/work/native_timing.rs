@@ -150,7 +150,7 @@ async fn journal(
     ids: &[Uuid],
 ) -> Result<HashMap<Uuid, Vec<Interval>>, sqlx::Error> {
     let rows: Vec<Interval> = sqlx::query_as(
-        r#"WITH linked AS (
+        concat!(r#"WITH linked AS (
             SELECT l.round_id,l.work_id FROM public.conversation_work_links l WHERE l.work_id=ANY($1)
               AND NOT EXISTS (SELECT FROM public.conversation_work_links other
                               WHERE other.round_id=l.round_id AND other.work_id<>l.work_id)
@@ -163,25 +163,40 @@ async fn journal(
             WHERE c.work_id IS NULL AND c.purpose='conversation.work_objective'
         )
         SELECT c.work_id,c.id AS call_id,c.purpose,c.started_at,c.completed_at,greatest(0,c.duration) AS seconds,
-               coalesce(c.first_output_at,(
-                   SELECT e.created_at FROM public.llm_call_events e
-                   WHERE e.call_id=c.id AND e.created_at>=c.started_at
-                   AND c.purpose IN ('agent.exec','agent.synthesis','conversation.text','conversation.audio')
-                   AND e.payload->>'kind'='message' AND (
-                       (e.payload->'message'->>'type'='text' AND
-                        length(regexp_replace(e.payload->'message'->>'content','[[:space:]]','','g'))>0)
-                       OR (e.payload->'message'->>'type'='tool' AND
-                           length(btrim(e.payload->'message'->>'tool_name'))>0)
-                   ) ORDER BY e.created_at LIMIT 1
-               )) AS first_output_at,
+"#,include_str!("first_output.sql"),r#" AS first_output_at,
                coalesce(starts_with(c.fallback_reason,'MailSubscriptionAccessError:'),false) AS mail_fallback
-        FROM calls c ORDER BY c.work_id,c.started_at,c.id"#,
+        FROM calls c ORDER BY c.work_id,c.started_at,c.id"#),
     ).bind(ids).fetch_all(db).await?;
     let mut result: HashMap<_, Vec<_>> = HashMap::new();
     for row in rows {
         result.entry(row.work_id).or_default().push(row);
     }
     Ok(result)
+}
+
+pub(crate) async fn round_timings(
+    db: &mut PgConnection,
+    round: Uuid,
+    agent: i32,
+    calls: &[Uuid],
+) -> Result<(Value, Vec<Value>), sqlx::Error> {
+    let intervals:Vec<Interval>=sqlx::query_as(concat!("SELECT c.conversation_round_id AS work_id,c.id AS call_id,c.purpose,c.started_at,c.completed_at,greatest(0,c.duration) AS seconds,",
+        include_str!("first_output.sql")," AS first_output_at,false AS mail_fallback FROM public.llm_calls c
+         WHERE c.conversation_round_id=$1 AND c.agent_id=$2 AND c.work_id IS NULL AND c.id=ANY($3) ORDER BY c.started_at,c.id"))
+         .bind(round).bind(agent).bind(calls).fetch_all(&mut *db).await?;
+    let mut activity:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('work_id',w.id,'_timing',jsonb_build_object(
+        'label',w.label,'admission',w.data->'_startup_timing','lifecycle',w.lifecycle_timing,'claimed',initial.data->'claimed_at'))
+        FROM public.work w LEFT JOIN public.work_attempts initial ON initial.work_id=w.id AND initial.attempt_number=1
+        WHERE w.agent_id=$2 AND w.deleted_at IS NULL AND w.id IN (SELECT work_id FROM public.conversation_work_links WHERE round_id=$1) ORDER BY w.id")
+        .bind(round).bind(agent).fetch_all(&mut *db).await?;
+    attach(db, &mut activity).await?;
+    Ok((
+        json!(output_timing(&intervals)),
+        activity
+            .into_iter()
+            .map(|mut row| row["startup_timing"].take())
+            .collect(),
+    ))
 }
 
 pub(super) async fn attach(

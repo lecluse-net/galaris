@@ -15,7 +15,7 @@ use super::{
 };
 use crate::core::{
     authorize,
-    http::{ApiError, AppState},
+    http::{ApiError, AppState, file_response},
     user::Actor,
 };
 
@@ -23,12 +23,20 @@ const READ: &[&str] = &["SKILL_ACCESS", "SKILL_EDIT", "SKILL_ASSIGN"];
 const EDIT: &[&str] = &["SKILL_EDIT"];
 const MANAGE_ALL: &[&str] = &["AGENT_MANAGE_ALL"];
 
+mod generation;
 mod ownership;
 mod personal;
 mod policy;
 
 pub(crate) fn routes() -> Router<AppState> {
     with_library(Library::default())
+}
+
+pub(crate) fn coexist_routes() -> Router<AppState> {
+    routes().route(
+        "/api/services/{id}/generate-skill",
+        axum::routing::post(generation::request),
+    )
 }
 
 fn with_library(library: Library) -> Router<AppState> {
@@ -83,6 +91,19 @@ async fn transaction(
     if !authorize::lock_any(&mut db, actor.user.id, actor.role_id, privileges).await? {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "Skill access denied"));
     }
+    Ok(db)
+}
+
+/// Keep the catalogue identity stable while opening files. Ownership changes
+/// swap directories under the same advisory lock in Python and Rust.
+async fn catalogue_read(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    privileges: &[&str],
+) -> Result<Transaction<'static, Postgres>, ApiError> {
+    let mut db = transaction(state, actor, headers, privileges).await?;
+    service::read_catalogue(&mut db).await?;
     Ok(db)
 }
 
@@ -192,7 +213,7 @@ async fn list(
     actor: Actor,
     headers: HeaderMap,
 ) -> Result<Json<Vec<SharedSkill>>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, READ).await?;
+    let mut db = catalogue_read(&state, &actor, &headers, READ).await?;
     let list = service::shared(&mut db, None).await?;
     let skills =
         io(move || Ok(list.into_iter().map(|row| row.inspect(&library)).collect())).await?;
@@ -207,7 +228,7 @@ async fn detail(
     headers: HeaderMap,
     Path(id): Path<i32>,
 ) -> Result<Json<SharedSkill>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, READ).await?;
+    let mut db = catalogue_read(&state, &actor, &headers, READ).await?;
     let row = record(&mut db, id).await?;
     let result = io(move || Ok(row.inspect(&library))).await?;
     db.commit().await?;
@@ -232,7 +253,7 @@ async fn files(
     headers: HeaderMap,
     Path(id): Path<i32>,
 ) -> Result<Json<Vec<Entry>>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, READ).await?;
+    let mut db = catalogue_read(&state, &actor, &headers, READ).await?;
     let row = record(&mut db, id).await?;
     let files = io(move || match library.package(&row.code, None) {
         Ok(package) => package.list(),
@@ -257,7 +278,7 @@ async fn content(
     Path(id): Path<i32>,
     Query(query): Query<ContentQuery>,
 ) -> Result<Json<Content>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, READ).await?;
+    let mut db = catalogue_read(&state, &actor, &headers, READ).await?;
     let row = record(&mut db, id).await?;
     let content = io(move || library.package(&row.code, None)?.read_text(&query.path)).await?;
     db.commit().await?;
@@ -271,7 +292,7 @@ async fn download(
     headers: HeaderMap,
     Path(id): Path<i32>,
 ) -> Result<Response, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, READ).await?;
+    let mut db = catalogue_read(&state, &actor, &headers, READ).await?;
     let row = record(&mut db, id).await?;
     let (code, archive) = io(move || {
         let package = library.package(&row.code, None)?;
@@ -307,9 +328,7 @@ async fn download_file(
     Path(id): Path<i32>,
     Query(query): Query<ContentQuery>,
 ) -> Result<Response, ApiError> {
-    use axum::body::Body;
-    use tokio::io::AsyncReadExt;
-    let mut db = transaction(&state, &actor, &headers, READ).await?;
+    let mut db = catalogue_read(&state, &actor, &headers, READ).await?;
     let row = record(&mut db, id).await?;
     let path = query.path;
     let (name, file, size) = io(move || {
@@ -320,43 +339,21 @@ async fn download_file(
     })
     .await?;
     db.commit().await?;
-    let payload = async_stream::stream! {
-        let mut file = tokio::fs::File::from_std(file).take(size);
-        let mut buf = vec![0_u8; 64 * 1024];
-        loop {
-            match file.read(&mut buf).await {
-                Ok(0) => break,
-                Ok(count) => yield Ok(axum::body::Bytes::copy_from_slice(&buf[..count])),
-                Err(error) => { yield Err(error); break; }
-            }
-        }
-    };
-    fn attach(name: &str) -> Result<HeaderValue, ApiError> {
-        let encoded = name
-            .bytes()
-            .map(|byte| format!("%{byte:02X}"))
-            .collect::<String>();
-        HeaderValue::from_str(&format!(
-            "attachment; filename=\"skill-file\"; filename*=UTF-8''{encoded}"
-        ))
-        .map_err(|_| ApiError::internal())
-    }
-    let mut response = Body::from_stream(payload).into_response();
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/octet-stream"),
-    );
-    response
-        .headers_mut()
-        .insert(header::CONTENT_LENGTH, HeaderValue::from(size));
-    response
-        .headers_mut()
-        .insert(header::CONTENT_DISPOSITION, attach(&name)?);
-    response.headers_mut().insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    Ok(response)
+    file_response::serve(
+        tokio::fs::File::from_std(file),
+        file_response::Representation {
+            name: &name,
+            media_type: mime_guess::from_path(&name)
+                .first_raw()
+                .unwrap_or("application/octet-stream"),
+            size,
+            sha256: "",
+            disposition: file_response::Disposition::Attachment,
+            content_security_policy: Some("sandbox; default-src 'none'"),
+        },
+        &headers,
+    )
+    .await
 }
 
 async fn agents(
@@ -506,7 +503,10 @@ async fn import(
     headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Result<Json<ImportResult>, ApiError> {
-    let db = global_edit(&state, &actor, &headers).await?;
+    // Check admission without holding a connection or the catalogue lock
+    // while the request body arrives. Recheck both grants before extraction.
+    authorize::require_any(&state.pool, &actor, &headers, EDIT).await?;
+    authorize::require_any(&state.pool, &actor, &headers, MANAGE_ALL).await?;
     let mut upload = None;
     let mut requested_code = None;
     let mut requested_label = None;
@@ -565,6 +565,7 @@ async fn import(
         }
     }
     let (filename, data) = upload.ok_or_else(|| invalid("Fichier téléversé absent"))?;
+    let db = global_edit(&state, &actor, &headers).await?;
     let (files, metadata_code) = io(move || {
         let files = archives::read_upload(&filename, data)?;
         let markdown = std::str::from_utf8(

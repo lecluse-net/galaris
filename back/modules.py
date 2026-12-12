@@ -57,6 +57,7 @@ MODULES = [
     "app.dream",
     "app.work",
     "app.goal",
+    "app.project",
     "app.dashboard",
     "app.lab",
     "app.messenger",

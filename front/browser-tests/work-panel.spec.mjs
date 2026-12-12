@@ -190,6 +190,10 @@ test('custom Harness uses only correlated calls and replaces updates and deleted
   await page.evaluate(data => window.testApp.emitSocket('agent_run.event', { data }),
     { work_id: item.id, run_id: 'run', sequence: 1, kind: 'message', message: { type: 'text', content: 'Native text must stay separate' } })
   await expect(operations).not.toContainText('Native text')
+  calls[0].response_text = 'Reconciled response'
+  await page.evaluate(() => window.testApp.emitSocket('llm_call.invalidate', { data: {} }))
+  await expect(operations).toContainText('Reconciled response')
+  await expect(operations).not.toContainText('Private previous run')
   calls[0].response_text = 'Updated response'
   await page.evaluate(data => window.testApp.emitSocket('llm_call.update', { data }), calls[0])
   await expect(operations).toContainText('Updated response')

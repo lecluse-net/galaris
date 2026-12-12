@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::FromRow;
 
-use super::{Actor, password::random_token};
+use super::{WebAccount, password::random_token};
 use crate::core::{
     http::{ApiError, AppState, localized},
     params::crypto::Encryption,
@@ -33,6 +33,7 @@ struct TokenResponse {
     label: Option<String>,
     token: String,
     enabled: bool,
+    #[serde(serialize_with = "crate::core::http::timestamp")]
     created_at: DateTime<Utc>,
 }
 
@@ -107,9 +108,10 @@ fn not_found(headers: &HeaderMap) -> ApiError {
 
 fn validate_label(label: Option<&str>) -> Result<(), ApiError> {
     if label.is_some_and(|label| label.chars().count() > 100) {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Token label must contain at most 100 characters",
+        return Err(ApiError::body_validation(
+            "label",
+            "string_too_long",
+            "String should have at most 100 characters",
         ));
     }
     Ok(())
@@ -117,10 +119,8 @@ fn validate_label(label: Option<&str>) -> Result<(), ApiError> {
 
 async fn list(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    WebAccount(actor, _): WebAccount,
 ) -> Result<impl IntoResponse, ApiError> {
-    actor.require_web_session(&headers)?;
     let encryption = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
     let tokens: Vec<TokenRow> =
         sqlx::query_as("SELECT * FROM user_tokens WHERE user_id = $1 ORDER BY created_at DESC")
@@ -140,11 +140,9 @@ async fn list(
 
 async fn create(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    WebAccount(actor, headers): WebAccount,
     body: Result<Option<Json<Create>>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
-    actor.require_web_session(&headers)?;
     let Json(body) = body
         .map_err(|_| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid user token"))?
         .unwrap_or(Json(Create {
@@ -170,12 +168,10 @@ async fn create(
 
 async fn update(
     State(state): State<AppState>,
-    actor: Actor,
+    WebAccount(actor, headers): WebAccount,
     Path(id): Path<i32>,
-    headers: HeaderMap,
     body: Result<Json<Update>, JsonRejection>,
 ) -> Result<Json<TokenResponse>, ApiError> {
-    actor.require_web_session(&headers)?;
     let Json(body) =
         body.map_err(|_| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid user token"))?;
     validate_label(body.label.as_deref())?;
@@ -191,11 +187,9 @@ async fn update(
 
 async fn remove(
     State(state): State<AppState>,
-    actor: Actor,
+    WebAccount(actor, headers): WebAccount,
     Path(id): Path<i32>,
-    headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
-    actor.require_web_session(&headers)?;
     let mut tx = state.pool.begin().await?;
     actor.lock_web_session(&mut tx, &headers).await?;
     let result = sqlx::query("DELETE FROM user_tokens WHERE id = $1 AND user_id = $2")

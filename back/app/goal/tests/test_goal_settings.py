@@ -326,6 +326,16 @@ async def test_global_settings_update_refreshes_stale_cache(
     assert set(events) == {"goal_settings", "goal_runtime"}
     assert "schedule" in events["goal_settings"]
     assert "schedule" not in events["goal_runtime"]
+    from app.goal import events as policy
+    from core import websocket
+    from core.user import UserModel
+
+    policies: dict[str, websocket.EventAuthorization] = {}
+    monkeypatch.setattr(websocket, "register_event_authorization", policies.__setitem__)
+    policy.register_events()
+    runtime = policies["goal_runtime"]
+    assert await runtime(UserModel(), "update", events["goal_runtime"])
+    assert not await runtime(UserModel(), "update", events["goal_settings"])
 
 
 @pytest.mark.asyncio
@@ -384,3 +394,20 @@ def test_persisted_global_schedule_is_loaded_as_the_common_gate() -> None:
             )
         ],
     )
+
+
+@pytest.mark.asyncio
+async def test_scheduler_observes_native_pause_even_if_notification_is_lost(db) -> None:
+    from sqlalchemy.dialects.postgresql import insert
+
+    from core.params import Param, Params
+
+    for paused in (False, True):
+        raw = json.dumps({"globally_paused": paused})
+        await db.execute(
+            insert(Param)
+            .values(name=Params.GOAL_RUNTIME_SETTINGS, value=raw)
+            .on_conflict_do_update(index_elements=[Param.name], set_={"value": raw})
+        )
+        await db.commit()
+        assert (await settings_service.get_settings()).is_active is not paused

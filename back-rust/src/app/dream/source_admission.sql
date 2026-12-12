@@ -44,10 +44,15 @@ SELECT CASE
             LEFT JOIN LATERAL (
                 SELECT CASE
                     WHEN source.uri COLLATE "C" NOT LIKE 'chat://%' THEN
-                        CASE WHEN (/* configured external provider */ false) THEN 2 ELSE 0 END
+                        CASE (/* archived Messenger attachment */)
+                            WHEN 1 THEN CASE WHEN analysis.version = '{}'::jsonb OR
+                                analysis.version = jsonb_strip_nulls(jsonb_build_object('size', live.attachment_size))
+                                THEN 1 ELSE 0 END
+                            WHEN 0 THEN 0
+                            ELSE CASE WHEN (/* configured external provider */ false) THEN 2 ELSE 0 END
+                        END
                     WHEN NOT live.native_published THEN 0
-                    WHEN chat.decision = 2 THEN 2
-                    WHEN chat.decision = 1 AND (analysis.version = '{}'::jsonb
+                    WHEN chat.file_id IS NOT NULL AND (analysis.version = '{}'::jsonb
                         OR analysis.version = jsonb_strip_nulls(jsonb_build_object('size', chat.size_bytes)))
                     THEN 1 ELSE 0
                 END AS decision
@@ -60,3 +65,7 @@ SELECT CASE
     )
     ELSE 0
 END AS decision
+-- Preserve this single-row lateral result as a planning boundary. Otherwise
+-- PostgreSQL duplicates the entire conversation proof for every consumer of
+-- decision, including both the admitted and needs-provider aggregates.
+OFFSET 0

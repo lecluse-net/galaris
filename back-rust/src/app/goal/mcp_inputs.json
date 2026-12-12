@@ -1,0 +1,405 @@
+{
+  "goal_complete": {
+    "additionalProperties": false,
+    "properties": {
+      "goal_id": {
+        "type": "string"
+      },
+      "expected_revision": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "goal_id",
+      "expected_revision"
+    ],
+    "type": "object"
+  },
+  "goal_create": {
+    "$defs": {
+      "GoalScheduleWindow": {
+        "additionalProperties": false,
+        "description": "One local-time weekly window, optionally shared by several weekdays.",
+        "properties": {
+          "weekdays": {
+            "items": {
+              "maximum": 6,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 7,
+            "minItems": 1,
+            "type": "array"
+          },
+          "start_time": {
+            "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$",
+            "type": "string"
+          },
+          "end_time": {
+            "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "weekdays",
+          "start_time",
+          "end_time"
+        ],
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "agent_id": {
+        "type": "integer"
+      },
+      "service_code": {
+        "type": "string"
+      },
+      "referrer_user_id": {
+        "type": "string"
+      },
+      "referrer_display_name": {
+        "type": "string"
+      },
+      "title": {
+        "type": "string"
+      },
+      "description": {
+        "type": "string"
+      },
+      "cycle_delay_seconds": {
+        "default": 3600,
+        "type": "integer"
+      },
+      "referrer_max_reminders": {
+        "default": 1,
+        "type": "integer"
+      },
+      "schedule_enabled": {
+        "default": false,
+        "type": "boolean"
+      },
+      "schedule": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/$defs/GoalScheduleWindow"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "active": {
+        "default": true,
+        "type": "boolean"
+      },
+      "account_email": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "process_code": {
+        "anyOf": [
+          {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "required": [
+      "agent_id",
+      "service_code",
+      "referrer_user_id",
+      "referrer_display_name",
+      "title",
+      "description"
+    ],
+    "type": "object"
+  },
+  "goal_delete": {
+    "additionalProperties": false,
+    "properties": {
+      "goal_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "goal_id"
+    ],
+    "type": "object"
+  },
+  "goal_pause": {
+    "additionalProperties": false,
+    "properties": {
+      "goal_id": {
+        "type": "string"
+      },
+      "expected_revision": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "goal_id",
+      "expected_revision"
+    ],
+    "type": "object"
+  },
+  "goal_resume": {
+    "additionalProperties": false,
+    "properties": {
+      "goal_id": {
+        "type": "string"
+      },
+      "expected_revision": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "goal_id",
+      "expected_revision"
+    ],
+    "type": "object"
+  },
+  "goal_run_now": {
+    "additionalProperties": false,
+    "properties": {
+      "goal_id": {
+        "type": "string"
+      },
+      "expected_revision": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "goal_id",
+      "expected_revision"
+    ],
+    "type": "object"
+  },
+  "goal_update": {
+    "$defs": {
+      "GoalScheduleWindow": {
+        "additionalProperties": false,
+        "description": "One local-time weekly window, optionally shared by several weekdays.",
+        "properties": {
+          "weekdays": {
+            "items": {
+              "maximum": 6,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 7,
+            "minItems": 1,
+            "type": "array"
+          },
+          "start_time": {
+            "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$",
+            "type": "string"
+          },
+          "end_time": {
+            "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "weekdays",
+          "start_time",
+          "end_time"
+        ],
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "goal_id": {
+        "type": "string"
+      },
+      "expected_revision": {
+        "type": "integer"
+      },
+      "title": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "description": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "agent_id": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "service_code": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "account_email": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "referrer_user_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "referrer_display_name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "cycle_delay_seconds": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "referrer_max_reminders": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "schedule_enabled": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "schedule": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/$defs/GoalScheduleWindow"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "process_code": {
+        "anyOf": [
+          {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "clear_process": {
+        "default": false,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "goal_id",
+      "expected_revision"
+    ],
+    "type": "object"
+  },
+  "goal_update_suivi": {
+    "additionalProperties": false,
+    "properties": {
+      "goal_id": {
+        "type": "string"
+      },
+      "expected_revision": {
+        "type": "integer"
+      },
+      "tracking_content": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "goal_id",
+      "expected_revision",
+      "tracking_content"
+    ],
+    "type": "object"
+  }
+}

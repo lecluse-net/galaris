@@ -1,0 +1,356 @@
+use super::*;
+use crate::app::llm::{store::InferenceStore, worker};
+use axum::{Json, routing::post};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL rust_test and local HTTP"]
+async fn postgres_process_model_gate_releases_only_the_current_branch() {
+    let pool = disposable_database().await;
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let marker = Uuid::new_v4().simple().to_string();
+    let owner = user(&pool, format!("decision-{marker}"), Some("PROCESS_LAUNCH")).await;
+    let (agent, definition, _) = seed_definition(&pool, owner.id, &marker).await;
+    let count = Arc::new(AtomicUsize::new(0));
+    let seen = count.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<Value>| {
+            let seen = seen.clone();
+            async move {
+                let prompt = body["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|m| m["role"] == "user")
+                    .unwrap()["content"]
+                    .as_str()
+                    .unwrap();
+                let contract: Value = serde_json::from_str(
+                    prompt
+                        .split_once("Process activity contract (JSON):\n")
+                        .unwrap()
+                        .1,
+                )
+                .unwrap();
+                assert_eq!(contract["input_variables"][0]["typed_value"]["value"], 12);
+                assert!(body["tools"].is_null());
+                seen.fetch_add(1, Ordering::SeqCst);
+                let response = if prompt.contains("Is the amount positive") {
+                    assert_eq!(contract["control_result"]["type"], "bool");
+                    r#"{"decision":true}"#
+                } else if prompt.contains("Increment the amount") {
+                    assert_eq!(contract["output_variables"][0]["name"], "amount");
+                    r#"{"output":{"amount":13}}"#
+                } else {
+                    r#"{"output":{"amount":14,"unexpected":true}}"#
+                };
+                worker::tests::stream_answer("synthetic-structured", response)
+            }
+        }),
+    );
+    let app=app.route("/api/alpha/decisions",post(|Json(body):Json<Value>|async move{
+        use axum::response::IntoResponse;
+        if body["model"]=="synthetic-offline" {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        let fallback=body["model"]=="synthetic-backup";
+        assert!(fallback||body["model"]=="synthetic-gate-decision");
+        assert!(body["state"].as_str().unwrap().contains("Is the amount positive?"));
+        assert_eq!(body["questions"]["decision"]["criteria"].as_object().unwrap().len(),2);
+        let choice=if fallback{"false"}else{"true"};
+        Json(json!({"model":body["model"],"id":"specialist-gate",
+            "answers":{"decision":{"choice":choice,"probabilities":{"true":0.5,"false":0.5},"confidence":0.5}},
+            "usage":{"input_tokens":8,"output_tokens":2,"cost":0.02}})).into_response()
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let model:i32=sqlx::query_scalar("WITH provider AS (
+        INSERT INTO llm_providers(name,provider_type,base_url,api_key,max_concurrent_calls,is_active)
+        VALUES($1,'openai_compatible',$2,'synthetic-key',1,true) RETURNING id)
+        INSERT INTO llms(llm_provider_id,code,llm_name,label,cost_per_input_token,cost_per_output_token)
+        SELECT id,$1,'synthetic-structured','Synthetic decision',1000,2000 FROM provider RETURNING id")
+        .bind(format!("gate-{marker}")).bind(&endpoint).fetch_one(&pool).await.unwrap();
+    let xml=r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:g="https://galaris.ai/bpmn/v1">
+        <process id="Process" isExecutable="true">
+        <extensionElements><g:workflow>{"schema_version":"galaris.bpmn/v2","token_semantics":"galaris",
+        "variables":[{"name":"amount","type":"int","nullable":false,"default":{"type":"int","value":12}}]}</g:workflow></extensionElements>
+        <startEvent id="Start"><extensionElements><g:variables>{"inputs":["amount"],"outputs":[]}</g:variables><g:config>{}</g:config></extensionElements></startEvent>
+        <exclusiveGateway id="Gate"><extensionElements><g:variables>{"inputs":["amount"],"outputs":[]}</g:variables>
+        <g:config>{"mode":"ai","ai_mode":"llm","llm_id":MODEL,"prompt":"Is the amount positive?"}</g:config></extensionElements></exclusiveGateway>
+        <endEvent id="Yes"><extensionElements><g:variables>{"inputs":[],"outputs":["amount"]}</g:variables><g:config>{}</g:config></extensionElements></endEvent>
+        <endEvent id="No"><extensionElements><g:variables>{"inputs":[],"outputs":[]}</g:variables><g:config>{}</g:config></extensionElements></endEvent>
+        <sequenceFlow id="Review" sourceRef="Start" targetRef="Gate"/>
+        <sequenceFlow id="Positive" sourceRef="Gate" targetRef="Yes"><conditionExpression>decision</conditionExpression></sequenceFlow>
+        <sequenceFlow id="Negative" sourceRef="Gate" targetRef="No"/>
+        </process></definitions>"#.replace(":MODEL",&format!(":{model}"));
+    let parsed = crate::app::process::execution_plan::Plan::compile(&xml)
+        .unwrap()
+        .0;
+    assert!(!parsed.is_local());
+    sqlx::query("UPDATE public.process_definitions SET bpmn_xml=$2 WHERE id=$1")
+        .bind(definition)
+        .bind(&xml)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let launch = || async {
+        let mut tx = pool.begin().await.unwrap();
+        let run = admit_calendar(&mut tx, agent, definition, Uuid::new_v4(), false)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        for _ in 0..3 {
+            assert!(scheduled_worker::step(&pool).await.unwrap());
+        }
+        let id:Uuid=sqlx::query_scalar("SELECT (context->>'llm_inference_id')::uuid FROM process_node_runs WHERE run_id=$1 AND node_key='Gate'")
+        .bind(run).fetch_one(&pool).await.unwrap();
+        (run, id)
+    };
+    let store = InferenceStore::new(pool.clone());
+    let (run, id) = launch().await;
+    assert!(!store.can_access(id, Some(owner.id), None).await.unwrap());
+    for _ in 0..2 {
+        worker::execute(id, &store, &pool, None, &CancellationToken::new())
+            .await
+            .unwrap();
+    }
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    for _ in 0..2 {
+        assert!(scheduled_worker::step(&pool).await.unwrap());
+    }
+    let result: Value =
+        sqlx::query_scalar("SELECT output FROM process_runs WHERE id=$1 AND status='success'")
+            .bind(run)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(result["amount"]["value"], 12);
+    let calls:i64=sqlx::query_scalar("SELECT count(*) FROM llm_calls WHERE process_run_id=$1 AND total_tokens=10 AND purpose='process.exec'")
+        .bind(run).fetch_one(&pool).await.unwrap();
+    assert_eq!(calls, 1);
+    let browser = ControlServer::start(&pool).await;
+    let (cancelled, pending) = launch().await;
+    for _ in 0..2 {
+        let response = browser
+            .http
+            .post(format!("{}/internal/runs/{cancelled}/cancel", browser.root))
+            .bearer_auth(owner.token(&browser.key))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = response.text().await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    worker::execute(pending, &store, &pool, None, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        store.read(pending).await.unwrap().status,
+        crate::app::llm::store::InferenceState::Stopped
+    );
+    let (before, _) = xml.split_once("<exclusiveGateway").unwrap();
+    let (_, after) = xml.split_once("</exclusiveGateway>").unwrap();
+    let (yes, _) = after.split_once("<endEvent id=\"No\"").unwrap();
+    let task = before.to_string()
+        + r#"<task id="Gate"><extensionElements><g:variables>{"inputs":["amount"],"outputs":["amount"]}</g:variables>
+        <g:config>{"ai_mode":"llm","llm_id":MODEL,"prompt":"Increment the amount"}</g:config></extensionElements></task>"#
+        + yes
+        + r#"
+        <sequenceFlow id="Review" sourceRef="Start" targetRef="Gate"/>
+        <sequenceFlow id="Positive" sourceRef="Gate" targetRef="Yes"/>
+        </process></definitions>"#;
+    let task = task.replace(":MODEL", &format!(":{model}"));
+    for valid in [true, false] {
+        let task = if valid {
+            task.clone()
+        } else {
+            task.replace("Increment the amount", "Return an undeclared output")
+        };
+        sqlx::query("UPDATE public.process_definitions SET bpmn_xml=$2 WHERE id=$1")
+            .bind(definition)
+            .bind(task)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (run, pending) = launch().await;
+        worker::execute(pending, &store, &pool, None, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(scheduled_worker::step(&pool).await.unwrap());
+        if valid {
+            assert!(scheduled_worker::step(&pool).await.unwrap());
+        }
+        let (status,data,changes):(String,Value,i64)=sqlx::query_as("SELECT status,data,(SELECT count(*) FROM process_variable_changes WHERE run_id=$1 AND origin='run') FROM process_runs WHERE id=$1")
+            .bind(run).fetch_one(&pool).await.unwrap();
+        assert_eq!(status, if valid { "success" } else { "error" });
+        assert_eq!(data["amount"]["value"], if valid { 13 } else { 12 });
+        assert_eq!(changes, if valid { 1 } else { 0 });
+    }
+    assert_eq!(count.load(Ordering::SeqCst), 3);
+    let profile: i32 = sqlx::query_scalar(
+        "INSERT INTO public.llm_profiles(code,label,created_at,updated_at,text_low_llm_id)
+        VALUES($1,$1,now(),now(),$2) RETURNING id",
+    )
+    .bind(format!("tier-{marker}"))
+    .bind(model)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let tier = task.replace(
+        &format!(r#""llm_id":{model}"#),
+        &format!(r#""llm_profile":{{"profile_id":{profile},"model_field":"text_low_llm_id"}}"#),
+    );
+    sqlx::query("UPDATE public.process_definitions SET bpmn_xml=$2 WHERE id=$1")
+        .bind(definition)
+        .bind(tier)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for changed in [false, true] {
+        let (run, pending) = launch().await;
+        if changed {
+            sqlx::query("UPDATE public.llm_profiles SET text_low_llm_id=NULL WHERE id=$1")
+                .bind(profile)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        worker::execute(pending, &store, &pool, None, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(scheduled_worker::step(&pool).await.unwrap());
+        if !changed {
+            assert!(scheduled_worker::step(&pool).await.unwrap());
+        }
+        let (status, data): (String, Value) =
+            sqlx::query_as("SELECT status,data FROM process_runs WHERE id=$1")
+                .bind(run)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status, if changed { "error" } else { "success" });
+        assert_eq!(data["amount"]["value"], if changed { 12 } else { 13 });
+        assert_eq!(count.load(Ordering::SeqCst), 4);
+    }
+    sqlx::query("UPDATE public.process_definitions SET bpmn_xml=$2 WHERE id=$1")
+        .bind(definition)
+        .bind(&xml)
+        .execute(&pool)
+        .await
+        .unwrap();
+    crate::app::llm::fixture_catalog::with_catalog_slot(&pool,"openrouter",async {
+        let specialist:i32=sqlx::query_scalar("WITH provider AS (
+            INSERT INTO llm_providers(name,catalog_code,provider_type,base_url,api_key)
+            VALUES($1,'openrouter','openai_compatible',$2,'synthetic-key') RETURNING id)
+            INSERT INTO llms(llm_provider_id,code,llm_name,label,primary_capability,service_capabilities)
+            SELECT id,$1,'synthetic-gate-decision','Synthetic IF','decision','[\"decision\"]' FROM provider RETURNING id")
+            .bind(format!("gate-decision-{marker}"))
+            .bind(endpoint.replace("/v1","/api/v1")).fetch_one(&pool).await.unwrap();
+        let specialized=xml.replace(&format!(r#""llm_id":{model}"#),&format!(r#""llm_id":{specialist}"#));
+        sqlx::query("UPDATE public.process_definitions SET bpmn_xml=$2 WHERE id=$1")
+            .bind(definition).bind(specialized).execute(&pool).await.unwrap();
+        for changed in [false,true]{
+            let (run,pending)=launch().await;
+            assert!(!store.can_access(pending,Some(owner.id),None).await.unwrap());
+            if changed {
+                sqlx::query("UPDATE public.llms SET service_capabilities='[\"chat\"]' WHERE id=$1")
+                    .bind(specialist).execute(&pool).await.unwrap();
+            }
+            for _ in 0..2 {
+                worker::execute(pending,&store,&pool,None,&CancellationToken::new()).await.unwrap();
+            }
+            assert!(scheduled_worker::step(&pool).await.unwrap());
+            if !changed{assert!(scheduled_worker::step(&pool).await.unwrap());}
+            let (status,output):(String,Option<Value>)=sqlx::query_as(
+                "SELECT status,output FROM process_runs WHERE id=$1")
+                .bind(run).fetch_one(&pool).await.unwrap();
+            assert_eq!(status,if changed{"error"}else{"success"});
+            if !changed{assert_eq!(output.unwrap()["amount"]["value"],12);}
+            let calls:Vec<(i32,i32,f64)>=sqlx::query_as(
+                "SELECT llm_id,total_tokens,cost FROM llm_calls WHERE process_run_id=$1")
+                .bind(run).fetch_all(&pool).await.unwrap();
+            assert_eq!(calls,if changed{vec![]}else{vec![(specialist,10,0.02)]});
+            assert_eq!(count.load(Ordering::SeqCst),4,"no silent fallback to Chat");
+        }
+        let previous:Option<i32>=sqlx::query_scalar("UPDATE public.llm_profiles SET is_default_fallback=false WHERE is_default_fallback RETURNING id")
+            .fetch_optional(&pool).await.unwrap();
+        let mut selected=vec![];
+        for (name,alternate) in [("synthetic-offline",false),("synthetic-backup",true)]{
+            let id:i32=sqlx::query_scalar("WITH candidate AS (
+                INSERT INTO llms(llm_provider_id,code,llm_name,label,primary_capability,service_capabilities)
+                SELECT llm_provider_id,$1,$2,$2,'decision','[\"decision\"]' FROM llms WHERE id=$3 RETURNING id)
+                INSERT INTO llm_profiles(code,label,created_at,updated_at,decision_llm_id,is_default_fallback)
+                SELECT $1,$2,now(),now(),id,$4 FROM candidate RETURNING id")
+                .bind(format!("{name}-{marker}")).bind(name).bind(specialist).bind(alternate)
+                .fetch_one(&pool).await.unwrap();
+            selected.push(id);
+        }
+        let xml=xml.replace(&format!(r#""llm_id":{model}"#),
+            &format!(r#""llm_profile":{{"profile_id":{},"model_field":"decision_llm_id"}}"#,selected[0]));
+        sqlx::query("UPDATE public.process_definitions SET bpmn_xml=$2 WHERE id=$1")
+            .bind(definition).bind(xml).execute(&pool).await.unwrap();
+        let (run,pending)=launch().await;
+        for _ in 0..2 {
+            worker::execute(pending,&store,&pool,None,&CancellationToken::new()).await.unwrap();
+            assert!(scheduled_worker::step(&pool).await.unwrap());
+        }
+        let nodes:Vec<String>=sqlx::query_scalar("SELECT node_key FROM process_node_runs n
+            JOIN process_runs r ON r.id=n.run_id WHERE n.run_id=$1 AND r.status='success' ORDER BY node_key")
+            .bind(run).fetch_all(&pool).await.unwrap();
+        assert_eq!(nodes,["Gate","No","Start"]);
+        let frozen=store.read(pending).await.unwrap();
+        let ids:Vec<i32>=sqlx::query_scalar("SELECT decision_llm_id FROM llm_profiles WHERE id=ANY($1) ORDER BY id")
+            .bind(&selected).fetch_all(&pool).await.unwrap();
+        assert_eq!(frozen.request["llm_id"],ids[0]);
+        assert_eq!(frozen.request["fallback_decision_llm_id"],ids[1]);
+        assert_eq!(frozen.attempts.len(),1);
+        assert!(frozen.attempts[0].result.as_ref().unwrap()["structured_output"]["fallback_reason"].as_str().is_some_and(|s|!s.is_empty()));
+        let calls:Vec<(String,String,Option<i32>,f64)>=sqlx::query_as(
+            "SELECT requested_model,status,fallback_profile_id,cost FROM llm_calls
+             WHERE process_run_id=$1 ORDER BY started_at")
+            .bind(run).fetch_all(&pool).await.unwrap();
+        assert_eq!(calls,[("synthetic-offline".to_owned(),"failed".to_owned(),None,0.),
+             ("synthetic-backup".to_owned(),"completed".to_owned(),Some(selected[1]),0.02)]);
+        let (stale,queued)=launch().await;
+        sqlx::query("UPDATE public.llm_profiles SET is_default_fallback=false WHERE id=$1")
+            .bind(selected[1]).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE public.llm_profiles SET is_default_fallback=true WHERE id=$1")
+            .bind(previous).execute(&pool).await.unwrap();
+        worker::execute(queued,&store,&pool,None,&CancellationToken::new()).await.unwrap();
+        assert!(scheduled_worker::step(&pool).await.unwrap());
+        let (status,count_calls):(String,i64)=sqlx::query_as(
+            "SELECT status,(SELECT count(*) FROM llm_calls WHERE process_run_id=$1) FROM process_runs WHERE id=$1")
+            .bind(stale).fetch_one(&pool).await.unwrap();
+        assert_eq!((status.as_str(),count_calls),("error",0));
+        assert_eq!(count.load(Ordering::SeqCst),4);
+    }).await;
+    sqlx::query("UPDATE public.process_definitions SET bpmn_xml=$2 WHERE id=$1")
+        .bind(definition)
+        .bind(&xml)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (revoked, pending) = launch().await;
+    sqlx::query("UPDATE public.process_definitions SET archived=true WHERE id=$1")
+        .bind(definition)
+        .execute(&pool)
+        .await
+        .unwrap();
+    worker::execute(pending, &store, &pool, None, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(scheduled_worker::step(&pool).await.unwrap());
+    let failed: String = sqlx::query_scalar("SELECT status FROM process_runs WHERE id=$1")
+        .bind(revoked)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(failed, "error");
+    assert_eq!(count.load(Ordering::SeqCst), 4);
+    browser.close().await;
+    server.abort();
+}

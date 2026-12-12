@@ -53,7 +53,7 @@ pub(crate) fn routes(pool: PgPool, runtime: Runtime) -> Result<Router, reqwest::
         client,
         last: Arc::default(),
     };
-    Ok(super::routes(pool.clone(), runtime.clone()).merge(
+    Ok(super::public_routes().with_state((pool.clone(), runtime.clone())).merge(
         Router::new()
             .route("/internal/health/coexist/ready", get(ready))
             .with_state((pool, runtime, python)),

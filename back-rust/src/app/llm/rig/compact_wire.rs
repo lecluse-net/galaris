@@ -47,6 +47,10 @@ impl RigDriver {
                 InferenceError::InvalidRequest("Invalid Compact request envelope"),
                 None,
             ))?;
+        if matches!(self.protocol, RigProtocol::Compatible { dialect, .. } if dialect == &xai::DIALECT)
+        {
+            crate::bridge::xai::prepare_compact(&mut body);
+        }
         body.insert("model".into(), Value::String(wire.model.clone()));
         let body = serde_json::to_vec(&body).map_err(|_| (InferenceError::Storage, None))?;
         let wire = CompactWire {

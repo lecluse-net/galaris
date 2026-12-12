@@ -1,5 +1,6 @@
 //! Only the canonical Topic owner may publish an ownerless Topic projection.
 
+use caseless::Caseless;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, types::Json};
 use uuid::Uuid;
@@ -18,6 +19,7 @@ impl From<sqlx::Error> for ProjectionError {
 }
 
 pub(crate) struct TopicProjection<'a> {
+    pub(crate) author: i32,
     pub(crate) topic: Uuid,
     pub(crate) current: Option<Uuid>,
     pub(crate) title: &'a str,
@@ -41,6 +43,7 @@ struct ExistingProjection {
     media_type: String,
     content_profile_version: Option<i32>,
     semantic_fingerprint: String,
+    updated_by: Option<i32>,
 }
 
 /// Stage the body, exact source, revision and indexing intent in the Topic
@@ -50,6 +53,7 @@ pub(crate) async fn sync_topic_projection(
     projection: TopicProjection<'_>,
 ) -> Result<Uuid, ProjectionError> {
     let TopicProjection {
+        author,
         topic,
         current,
         title,
@@ -59,22 +63,85 @@ pub(crate) async fn sync_topic_projection(
         language,
     } = projection;
     let reference = format!("topic:{topic}");
+    persist_html(
+        db,
+        ManagedHtml {
+            kind: "topic",
+            reference: &reference,
+            owner: None,
+            topic: Some(topic),
+            author: Some(author),
+            title,
+            html,
+            search_text,
+            keywords,
+            current,
+            metadata: json!({"memory_role":"topic","topic_id":topic,"language":language}),
+            filename: format!("topic-{topic}.md"),
+        },
+    )
+    .await
+}
+
+/// Private projections and Topics use the same revision, storage and
+/// provenance contract. The source transaction has already locked its row.
+pub(super) struct ManagedHtml<'a> {
+    pub(super) kind: &'static str,
+    pub(super) reference: &'a str,
+    pub(super) owner: Option<i32>,
+    pub(super) topic: Option<Uuid>,
+    pub(super) author: Option<i32>,
+    pub(super) current: Option<Uuid>,
+    pub(super) title: &'a str,
+    pub(super) html: &'a str,
+    pub(super) search_text: &'a str,
+    pub(super) keywords: &'a [String],
+    pub(super) metadata: Value,
+    pub(super) filename: String,
+}
+
+pub(super) async fn persist_html(
+    db: &mut PgConnection,
+    projection: ManagedHtml<'_>,
+) -> Result<Uuid, ProjectionError> {
+    let ManagedHtml {
+        kind,
+        reference,
+        owner,
+        topic,
+        author,
+        current,
+        title,
+        html,
+        search_text,
+        keywords,
+        mut metadata,
+        filename,
+    } = projection;
+    if !matches!(
+        (kind, owner, topic),
+        ("topic", None, Some(_)) | ("agent" | "goal" | "goal_cycle" | "media_analysis", Some(_), None)
+    ) {
+        return Err(ProjectionError::Conflict);
+    }
     let existing: Vec<ExistingProjection> = sqlx::query_as(
         "SELECT id, coalesce(source_managed AND read_only AND node_kind = 'memory'
-                    AND managed_source_kind = 'topic' AND managed_source_ref = $1 AND topic_id = $2
-                    AND owner_agent_id IS NULL AND owner_user_id IS NULL, false) AS is_ours,
+                    AND managed_source_kind = $4 AND managed_source_ref = $1 AND topic_id IS NOT DISTINCT FROM $2
+                    AND owner_agent_id IS NOT DISTINCT FROM $5 AND owner_user_id IS NULL, false) AS is_ours,
                 deleted_at IS NULL AS is_live, provider_code, content_hash, title, keywords,
-                metadata, content_type, media_type, content_profile_version, semantic_fingerprint
+                metadata, content_type, media_type, content_profile_version, semantic_fingerprint, updated_by
          FROM public.memory_items
-         WHERE (managed_source_kind = 'topic' AND managed_source_ref = $1) OR id = $3
+         WHERE (managed_source_kind = $4 AND managed_source_ref = $1) OR id = $3
          ORDER BY id FOR UPDATE",
     )
     .bind(&reference)
     .bind(topic)
     .bind(current)
+    .bind(kind)
+    .bind(owner)
     .fetch_all(&mut *db)
     .await?;
-    if existing.len() > 1
+    if existing.len() > 1 || (kind=="media_analysis" && !existing.is_empty())
         || existing
             .iter()
             .any(|row| !row.is_ours || !row.is_live || row.provider_code != "native")
@@ -82,19 +149,15 @@ pub(crate) async fn sync_topic_projection(
         return Err(ProjectionError::Conflict);
     }
 
-    let filename = format!("topic-{topic}.md");
-    let metadata = json!({
-        "memory_role": "topic", "topic_id": topic,
-        "language": language, "memory_filename": filename,
-    });
-    let source_metadata = json!({
-        "memory_role": "topic", "topic_id": topic, "language": language, "managed_projection": true,
-    });
+    let mut source_metadata = metadata.clone();
+    source_metadata["managed_projection"] = json!(true);
+    if !filename.is_empty(){metadata["memory_filename"] = json!(filename);}
     let keywords = normalized_memory_keywords(keywords);
     let content_hash = digest(html);
     let semantic = fingerprint(&content_hash, title, &keywords.0, "text", "text/html", "");
     let size = i64::try_from(html.len()).map_err(|_| ProjectionError::Conflict)?;
-    let (id, changed) = if let Some(row) = existing.into_iter().next() {
+    let creating = existing.is_empty();
+    let (id, changed, needs_index) = if let Some(row) = existing.into_iter().next() {
         let body_changed = row.content_hash != content_hash;
         let keywords_changed = row.keywords.0 != keywords.0;
         let changed = body_changed
@@ -104,13 +167,17 @@ pub(crate) async fn sync_topic_projection(
             || row.content_type != "text"
             || row.media_type != "text/html"
             || row.content_profile_version != Some(1);
-        if changed || row.semantic_fingerprint != semantic {
+        let needs_index = row.semantic_fingerprint != semantic;
+        if changed || needs_index || (author.is_some() && row.updated_by != author) {
+            // ORM flushes the projection, then the new revision. Preserve
+            // that optimistic lock sequence across alternating writers.
             sqlx::query(
                 "UPDATE public.memory_items SET
                    resource_id = coalesce($2, resource_id), content = $3, title = $4, keywords = $5,
                    metadata = $6, content_hash = $7, size_bytes = $8, search_text = $9,
                    semantic_fingerprint = $10, content_type = 'text', media_type = 'text/html',
-                   content_profile_version = 1,
+                   content_profile_version = 1, updated_by = coalesce($13,updated_by),
+                   lock_version = lock_version + CASE WHEN $12 THEN 2 ELSE 1 END,
                    updated_at = CASE WHEN $11 THEN now() ELSE updated_at END,
                    revision = revision + (CASE WHEN $12 THEN 1 ELSE 0 END)
                  WHERE id = $1",
@@ -127,10 +194,11 @@ pub(crate) async fn sync_topic_projection(
             .bind(&semantic)
             .bind(body_changed || keywords_changed)
             .bind(changed)
+            .bind(author)
             .execute(&mut *db)
             .await?;
         }
-        (row.id, changed)
+        (row.id, changed, needs_index)
     } else {
         let id = Uuid::new_v4();
         sqlx::query(
@@ -138,29 +206,34 @@ pub(crate) async fn sync_topic_projection(
                (id, topic_id, resource_id, content, title, content_type, media_type,
                 content_profile_version, keywords, metadata, read_only, source_managed,
                 managed_source_kind, managed_source_ref, content_hash, size_bytes, search_text,
-                semantic_fingerprint)
-             VALUES ($1,$2,$3,$4,$5,'text','text/html',1,$6,$7,true,true,'topic',$8,$9,$10,$11,$12)",
+                semantic_fingerprint,created_by,updated_by,title_is_projection,owner_agent_id)
+             VALUES ($1,$2,$3,$4,$5,'text','text/html',1,$6,$7,true,true,$14,$8,$9,$10,$11,$12,$13,$13,true,$15)",
         )
         .bind(id).bind(topic).bind(Uuid::new_v4().to_string()).bind(html).bind(title)
         .bind(&keywords).bind(&metadata).bind(&reference).bind(&content_hash).bind(size)
-        .bind(search_text).bind(&semantic)
+        .bind(search_text).bind(&semantic).bind(author).bind(kind).bind(owner)
         .execute(&mut *db).await?;
-        (id, true)
+        (id, true, true)
     };
     sqlx::query(
         "INSERT INTO public.memory_sources(id,item_id,source_kind,source_ref,excerpt,content_hash,metadata)
-         VALUES ($1,$2,'topic',$3,left($4,8000),$5,$6)
+         VALUES ($1,$2,$7,$3,left($4,8000),$5,$6)
          ON CONFLICT (item_id,source_kind,source_ref) DO UPDATE
          SET excerpt=excluded.excerpt, content_hash=excluded.content_hash, metadata=excluded.metadata
          WHERE (memory_sources.excerpt,memory_sources.content_hash,memory_sources.metadata)
            IS DISTINCT FROM (excluded.excerpt,excluded.content_hash,excluded.metadata)",
     )
     .bind(Uuid::new_v4()).bind(id).bind(&reference).bind(search_text)
-    .bind(&content_hash).bind(&source_metadata)
+    .bind(&content_hash).bind(&source_metadata).bind(kind)
     .execute(&mut *db).await?;
     if changed {
         snapshot_revision(db, id, None).await?;
+    }
+    if needs_index {
         stage_index(db, id, &semantic).await?;
+    }
+    if changed && !creating {
+        super::realtime::projection_updated(db, id).await?;
     }
     Ok(id)
 }
@@ -173,7 +246,7 @@ fn normalized_memory_keywords(keywords: &[String]) -> Json<Vec<String>> {
             .map(|value| strip(value))
             .filter(|value| !value.is_empty())
             .map(|value| value.chars().take(100).collect::<String>())
-            .filter(|value| seen.insert(value.to_lowercase()))
+            .filter(|value| seen.insert(value.chars().default_case_fold().collect::<String>()))
             .take(50)
             .collect(),
     )
@@ -307,29 +380,45 @@ pub(crate) async fn purge_topic_projection(
     db: &mut PgConnection,
     topic: Uuid,
     current: Option<Uuid>,
+    cleanup_available: bool,
 ) -> Result<(), ProjectionError> {
+    use super::forgetting::{ContactForgetError, Projection, inventory_storage};
+
     let reference = format!("topic:{topic}");
-    let records: Vec<(Uuid, bool, bool, String)> = sqlx::query_as(
+    let records: Vec<(Uuid, bool, String)> = sqlx::query_as(
         "SELECT id, coalesce(source_managed AND read_only AND node_kind='memory'
                    AND managed_source_kind='topic' AND managed_source_ref=$1 AND topic_id=$2
                    AND owner_agent_id IS NULL AND owner_user_id IS NULL,false),
-                provider_code='native' AND content IS NOT NULL AND file_sha256 IS NULL
-                   AND NOT (metadata ?| ARRAY['document_attachments','retained_document_attachments','content_images'])
-                   AND NOT EXISTS (SELECT FROM public.memory_revisions rev WHERE rev.item_id=item.id
-                                   AND (rev.provider_code<>'native' OR rev.content IS NULL)),
                 content_hash
          FROM public.memory_items item
          WHERE (managed_source_kind='topic' AND managed_source_ref=$1) OR id=$3
          ORDER BY id FOR UPDATE",
-    ).bind(&reference).bind(topic).bind(current).fetch_all(&mut *db).await?;
-    let [(item, true, true, hash)] = records.as_slice() else {
+    )
+    .bind(&reference)
+    .bind(topic)
+    .bind(current)
+    .fetch_all(&mut *db)
+    .await?;
+    let [(item, true, hash)] = records.as_slice() else {
         return if records.is_empty() && current.is_none() {
             Ok(())
         } else {
-            // Never irreversibly lose a legacy external payload or a foreign projection.
             Err(ProjectionError::Conflict)
         };
     };
+    // Keep ownership evidence and cleanup intents in the retirement transaction.
+    // The worker rechecks shared references and archives after commit.
+    let (_, files) = inventory_storage(db, *item, &[], Projection::Topic)
+        .await
+        .map_err(|error| match error {
+            ContactForgetError::Database(cause) => ProjectionError::Storage(cause),
+            _ => ProjectionError::Conflict,
+        })?;
+    if !cleanup_available && (!files.legacy.is_empty() || !files.managed.is_empty()) {
+        return Err(ProjectionError::Conflict);
+    }
+    super::legacy_cleanup::enqueue(db, &files.legacy).await?;
+    super::managed_cleanup::enqueue(db, &files.managed).await?;
     sqlx::query(
         "UPDATE public.memory_candidates SET title='Forgotten memory',content='[forgotten]',
            keywords='[]'::jsonb,status='rejected',metadata=$2 WHERE target_item_id=$1",

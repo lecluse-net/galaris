@@ -150,6 +150,7 @@ async fn move_in(
     }
     let sharing_changed = match previous {
         Some(snapshot) => {
+            super::stage_placements(tx, user, &request.document_ids, false).await?;
             snapshot
                 .reconcile_tree(tx, user, &request.document_ids, &[], &HashSet::new())
                 .await?

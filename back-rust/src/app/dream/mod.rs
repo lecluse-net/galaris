@@ -3,10 +3,20 @@ use crate::modules::Module;
 use futures_util::future::BoxFuture;
 use sqlx::PgPool;
 
+mod actions;
+mod findings;
+mod manual;
+mod structure;
+mod thumbnail;
 mod models;
+mod monitoring;
+pub(crate) mod live;
 mod privileges;
+mod receipts;
 mod source_admission;
+mod topic;
 
+pub(crate) use receipts::routes;
 pub(crate) use source_admission::evidence_source_sql;
 
 pub(crate) const ROOM: RoomPolicy = RoomPolicy {

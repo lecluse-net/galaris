@@ -1,10 +1,10 @@
 use crate::{
     app::{
-        agent::contracts::{
+        harness::contracts::{
             InferenceOrigin, InferenceRequest, ModelParameters, Output, UsageQuality,
         },
         llm::model_admission::decision::{
-            admit_decision_primary, admit_decision_text, resolve_decision_profile,
+            admit_decision_primary, admit_decision_text, resolve_decision_profile, resolve_lab_in,
         },
     },
     core::{database, settings::Settings},
@@ -19,7 +19,12 @@ async fn postgres_bound_decision_admits_only_one_text_successor_and_records_nati
     assert_eq!(settings.app_env, "test");
     assert_eq!(settings.database.name, "rust_test");
     let pool = database::pool(&settings.database);
-    crate::app::llm::fixture_catalog::with_catalog_slot(&pool, "openrouter", exercise_bound_decision(pool.clone())).await;
+    crate::app::llm::fixture_catalog::with_catalog_slot(
+        &pool,
+        "openrouter",
+        exercise_bound_decision(pool.clone()),
+    )
+    .await;
 }
 
 async fn exercise_bound_decision(pool: sqlx::PgPool) {
@@ -461,6 +466,59 @@ async fn exercise_bound_decision(pool: sqlx::PgPool) {
         trace,
         ("actual-decision-model".into(), "synthetic-native-id".into())
     );
+
+    // Neither a valid model permit nor a matching source label grants a
+    // physical Lab call without the original evaluation claim.
+    let lab_run = Uuid::new_v4();
+    let lab_id = Uuid::new_v4();
+    let mut tx = pool.begin().await.unwrap();
+    let lab_binding = resolve_lab_in(&mut tx, requester, primary_id, lab_run)
+        .await
+        .unwrap()
+        .unwrap();
+    tx.commit().await.unwrap();
+    let lab_model = admit_decision_primary(&pool, None, &lab_binding, requester)
+        .await
+        .unwrap();
+    let mut lab_request = request.clone();
+    lab_request.purpose = "lab.decision".into();
+    lab_request.run_id = lab_id;
+    let mut stored = json!(lab_request);
+    stored["decision_profile_binding"] = json!(lab_binding);
+    stored["correlation_ref"] = json!("synthetic-lab");
+    let forged = InferenceAuthority {
+        requester_user_id: Some(requester),
+        source_kind: Some("lab_run".into()),
+        source_id: Some(lab_run.to_string()),
+        origin_claim: Some(json!({"correlation_ref":"synthetic-lab"})),
+        ..Default::default()
+    };
+    store.create(lab_id, &stored, &forged, false).await.unwrap();
+    let lease = store.claim(lab_id).await.unwrap().unwrap().lease;
+    let admission = CallAdmission {
+        run_id: lab_id,
+        purpose: &lab_request.purpose,
+        ..native_admission
+    };
+    let mut tx = pool.begin().await.unwrap();
+    assert!(matches!(
+        store.start_decision_call_in(
+            &mut tx, &lease, &lab_binding, &lab_model.proof, &admission, None,
+        ).await,
+        Err(StoreError::Conflict(_))
+    ));
+    let admitted: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM llm_calls WHERE inference_attempt_id=$1)",
+    )
+    .bind(lease.attempt_id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert!(!admitted);
+    tx.rollback().await.unwrap();
+    let mut denied = AIResult::new(&lab_request);
+    denied.fail(InferenceError::Forbidden);
+    store.finish(&lease, &denied, false).await.unwrap();
 
     sqlx::query("UPDATE llm_providers SET catalog_code=NULL,is_active=false WHERE id=$1")
         .bind(provider)

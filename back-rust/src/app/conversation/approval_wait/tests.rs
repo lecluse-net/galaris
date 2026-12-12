@@ -59,4 +59,32 @@ fn parked_directory_checkpoint_preserves_legacy_list_and_binds_members_errors() 
     assert_eq!(opened.read, DirectoryRead::Members);
     assert_eq!(opened.resolution, Some(Resolution::ApprovedMissing));
     assert!(opened.call.input(DirectoryRead::List).is_err());
+
+    // Both the active continuation and its separately journalled decision
+    // must name the same request, including after a denial.
+    for decision in [Resolution::ApprovedMissing, Resolution::Denied] {
+        pending.resolution = Some(decision);
+        let sealed = pending.seal(&encryption).unwrap();
+        let mut stored: Value =
+            serde_json::from_str(&encryption.decrypt(&sealed).unwrap()).unwrap();
+        let read = |value: &Value| {
+            Pending::read(
+                &encryption,
+                &encryption.encrypt(&value.to_string()),
+                session,
+                submission,
+            )
+        };
+        let journal = &mut stored["data"]["rust_effect_journal"]["effects"];
+        journal[0]["approval_request_id"] = json!(Uuid::new_v4());
+        assert!(matches!(read(&stored), Err(InferenceError::Forbidden)));
+
+        // Historical v1 receipts still bind the request in the directory-specific payload.
+        stored["data"]["rust_effect_journal"]["effects"][0]
+            .as_object_mut().unwrap().remove("approval_request_id");
+        assert!(read(&stored).is_ok());
+        stored["data"]["rust_effect_journal"]["effects"][0]["receipt"]["request_id"] =
+            json!(Uuid::new_v4());
+        assert!(matches!(read(&stored), Err(InferenceError::Forbidden)));
+    }
 }

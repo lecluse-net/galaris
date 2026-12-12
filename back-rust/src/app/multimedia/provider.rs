@@ -243,6 +243,197 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
+    async fn sunoapi_distinguishes_rejected_admission_from_transient_polling_errors() {
+        let callback = "https://example.invalid/callback";
+        let routes = Router::new()
+            .route("/generate/sounds", post(move |headers:HeaderMap, Json(body):Json<Value>| async move {
+                assert_eq!(headers["authorization"],"Bearer synthetic");
+                assert_eq!(body,json!({"model":"V5","callBackUrl":callback,"prompt":"Rain","soundLoop":true}));
+                Json(json!({"code":429}))
+            }))
+            .route("/generate", post(move |Json(body):Json<Value>| async move {
+                assert_eq!(body,json!({"model":"V5_5","callBackUrl":callback,"prompt":"Words","title":"Rain","style":"Jazz","duration":360,"instrumental":false,"customMode":true}));
+                Json(json!({"code":200,"data":{"taskId":"song/1"}}))
+            }))
+            .route("/generate/record-info",get(|Query(query):Query<std::collections::HashMap<String,String>>| async move {
+                Json(match query["taskId"].as_str(){
+                    "song/1"=>json!({"code":429}),
+                    "callback"=>json!({"code":200,"data":{"status":"CALLBACK_EXCEPTION"}}),
+                    "failed"=>json!({"code":200,"data":{"status":"GENERATE_AUDIO_FAILED"}}),
+                    "tracks"=>json!({"code":200,"data":{"status":"SUCCESS","response":{"sunoData":[
+                        {"id":"first","audioUrl":"https://example.invalid/first.mp3"},
+                        {"audio_url":"https://example.invalid/second.mp3"}
+                    ]}}}),
+                    _=>panic!("unexpected poll"),
+                })
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let transport = Transport::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            "synthetic".into(),
+        )
+        .unwrap();
+        let service = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let provider = Provider::SunoApi;
+        let sound: Request = serde_json::from_value(
+            json!({"operation":"sound_generate","model":"sound:V5","prompt":"Rain","loop":true}),
+        )
+        .unwrap();
+        assert!(matches!(
+            provider
+                .submit(&transport, &sound, "http://example.invalid", &[])
+                .await,
+            Err(ExchangeError::InvalidRequest)
+        ));
+        assert!(matches!(
+            provider.submit(&transport, &sound, callback, &[]).await,
+            Err(ExchangeError::Rejected)
+        ));
+        let mut song:Request=serde_json::from_value(json!({"operation":"music_generate","model":"V5_5","prompt":"Song","title":"Rain","style":"Jazz","lyrics":"Words","duration":361})).unwrap();
+        assert!(matches!(
+            provider.submit(&transport, &song, callback, &[]).await,
+            Err(ExchangeError::InvalidRequest)
+        ));
+        song.duration = Some(360);
+        let Ok(Observation::Running { external_id }) =
+            provider.submit(&transport, &song, callback, &[]).await
+        else {
+            panic!("missing admission")
+        };
+        assert!(matches!(
+            provider.poll(&transport, &song, &external_id).await,
+            Err(ExchangeError::Unavailable)
+        ));
+        assert!(matches!(
+            provider.poll(&transport, &song, "callback").await,
+            Ok(Observation::Unknown)
+        ));
+        assert!(matches!(
+            provider.poll(&transport, &song, "failed").await,
+            Ok(Observation::Failed)
+        ));
+        let Ok(Observation::Complete { artifacts, .. }) =
+            provider.poll(&transport, &song, "tracks").await
+        else {
+            panic!("missing tracks")
+        };
+        assert_eq!(artifacts.len(), 2);
+        assert_eq!(artifacts[0].external_id, "first");
+        assert_eq!(artifacts[1].external_id, "1");
+        service.abort();
+    }
+
+    #[tokio::test]
+    async fn byteplus_checks_frames_before_submission_and_polls_without_resubmitting() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use contracts::{Frame, FrameRole, MediaType};
+        let (send, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let routes=Router::new()
+            .route("/contents/generations/tasks",post(move |headers:HeaderMap,Json(body):Json<Value>|async move{
+                assert_eq!(headers["authorization"],"Bearer synthetic");
+                send.send(body).unwrap();
+                Json(json!({"id":"job/1"}))
+            }))
+            .route("/contents/generations/tasks/{id}",get(|Path(id):Path<String>,headers:HeaderMap|async move{
+                assert_eq!(headers["authorization"],"Bearer synthetic");
+                Json(json!({"status":id,"content":{"video_url":"https://media.example.invalid/output.mp4"}}))
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let transport = Transport::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            "synthetic".into(),
+        )
+        .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let vendor = Provider::from_code("byteplus").unwrap();
+        let mut input:Request=serde_json::from_value(json!({"operation":"video_generate","model":"dreamina-seedance-2-0-260128",
+            "prompt":"Synthetic footage","resolution":"4k","aspect_ratio":"adaptive","duration":15})).unwrap();
+        let frame = |role, width| Frame {
+            role,
+            media_type: "image/png",
+            width,
+            height: 300,
+            bytes: b"\x89PNG\r\n\x1a\n".to_vec(),
+        };
+        for frames in [
+            vec![frame(FrameRole::Last, 300)],
+            vec![frame(FrameRole::First, 299)],
+            vec![frame(FrameRole::First, 751)],
+            vec![frame(FrameRole::First, 300), frame(FrameRole::First, 310)],
+        ] {
+            assert!(matches!(
+                vendor.submit(&transport, &input, "", &frames).await,
+                Err(ExchangeError::InvalidRequest)
+            ));
+        }
+        let frames = [frame(FrameRole::First, 300), frame(FrameRole::Last, 750)];
+        for (model, resolution, duration, allowed) in [
+            ("2-0-260128", "4k", 15, true),
+            ("2-0-fast-260128", "1080p", 4, false),
+            ("2-0-fast-260128", "720p", 4, true),
+            ("2-0-mini-260615", "480p", 3, false),
+            ("2-0-mini-260615", "480p", 6, true),
+            ("2-5-260628", "4k", 5, false),
+            ("2-5-260628", "1080p", 16, false),
+            ("2-5-260628", "1080p", 5, true),
+        ] {
+            input.model = format!("dreamina-seedance-{model}");
+            input.resolution = Some(resolution.to_owned());
+            input.duration = Some(duration);
+            let result = vendor.submit(&transport, &input, "", &frames).await;
+            if !allowed {
+                assert!(matches!(result, Err(ExchangeError::InvalidRequest)));
+                continue;
+            }
+            assert!(matches!(result,Ok(Observation::Running{external_id}) if external_id=="job/1"));
+            let body = received.try_recv().unwrap();
+            assert_eq!(body["model"], input.model);
+            assert_eq!(body["duration"], duration);
+            assert_eq!(body["resolution"], resolution);
+            assert_eq!(body["ratio"], "adaptive");
+            assert_eq!(
+                body["content"][0],
+                json!({"type":"text","text":"Synthetic footage"})
+            );
+            for (i, role) in ["first_frame", "last_frame"].iter().enumerate() {
+                assert_eq!(
+                    body["content"][i + 1],
+                    json!({"type":"image_url","role":role,
+                    "image_url":{"url":format!("data:image/png;base64,{}",STANDARD.encode(&frames[i].bytes))}})
+                );
+            }
+        }
+        for status in [
+            "running",
+            "queued",
+            "pending",
+            "failed",
+            "expired",
+            "cancelled",
+            "succeeded",
+        ] {
+            let result = vendor.poll(&transport, &input, status).await.unwrap();
+            match status {
+                "failed" | "expired" => assert!(matches!(result, Observation::Failed)),
+                "cancelled" => assert!(matches!(result, Observation::Cancelled { .. })),
+                "succeeded" => {
+                    let Observation::Complete { artifacts, .. } = result else {
+                        panic!("missing result")
+                    };
+                    assert_eq!(artifacts.len(), 1);
+                    assert_eq!(artifacts[0].media_type, MediaType::Mp4);
+                    assert!(
+                        matches!(&artifacts[0].source,ArtifactSource::PublicUrl(url) if url.path()=="/output.mp4")
+                    );
+                }
+                _ => assert!(matches!(result, Observation::Running { .. })),
+            }
+        }
+        assert!(received.try_recv().is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn asynchronous_providers_reuse_authenticated_task_ids_and_never_resubmit_on_poll() {
         let routes = Router::new()
             .route("/byte/contents/generations/tasks", post(|headers: HeaderMap, Json(body): Json<Value>| async move {

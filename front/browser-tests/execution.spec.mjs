@@ -300,6 +300,10 @@ test('live conversation progress survives delayed detail loading and stale snaps
   await page.evaluate(data => window.testApp.emitSocket('llm_call.update', { data }),
     { ...call, conversation_round_id: 'round-a', total_tokens: 200, cost: 0.25 })
   await expect(page.getByRole('region', { name: 'Recorded usage', exact: true })).toContainText('200 tokens · $0.2500')
+  // A native invalidation carries no call data. An older local row must not
+  // win against a newly authorized HTTP snapshot of the same call.
+  await page.evaluate(() => window.testApp.emitSocket('llm_call.invalidate', { data: {} }))
+  await expect(page.getByRole('region', { name: 'Recorded usage', exact: true })).toContainText('118 tokens · $0.0001')
   await page.locator('.trace-summary').click()
   await page.locator('.trace-summary').click()
   await expect(page.getByRole('region', { name: 'Initial startup', exact: true })).toContainText('3 s')

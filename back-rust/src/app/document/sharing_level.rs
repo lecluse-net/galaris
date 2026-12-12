@@ -35,6 +35,10 @@ use super::{
     },
 };
 
+pub(super) mod owner;
+#[cfg(test)]
+mod tests;
+
 const EDIT: &[&str] = &["DOCUMENT_EDIT", "DOCUMENT_ADMIN"];
 
 pub(super) fn routes() -> Router<AppState> {
@@ -57,6 +61,7 @@ struct Context {
     owner_user_id: Option<i32>,
     owner_agent_id: Option<i32>,
     agent_manager: Option<i32>,
+    read_only: bool,
     live_agent: bool,
     orphan_process: bool,
     revision: i32,
@@ -84,8 +89,16 @@ impl Context {
         revision: Option<i32>,
         lock_version: Option<i32>,
     ) -> Result<(), ApiError> {
-        if revision.is_some_and(|revision| revision != self.revision)
-            || lock_version.is_some_and(|lock| lock != self.lock_version)
+        if let Some(expected) = revision.filter(|expected| *expected != self.revision) {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                format!(
+                    "Document revision conflict: expected {expected}, current revision is {}.",
+                    self.revision
+                ),
+            ));
+        }
+        if lock_version.is_some_and(|lock| lock != self.lock_version)
             || self.lock_version == i32::MAX
         {
             return Err(conflict());
@@ -121,13 +134,13 @@ async fn set_global_access(
     {
         return Err(invalid("Invalid document global access or version"));
     }
-    let mut tx = scoped_transaction(&state, &actor, &headers, EDIT, true).await?;
+    let mut tx = sharing_transaction(&state, &actor, &headers).await?;
     let (context, writer) = editable_document(&mut tx, &actor, id).await?;
     context.check_version(Some(update.expected_revision), update.expected_lock_version)?;
     set_document_global_access(&mut tx, id, context.manager(), update.global_access)
         .await
         .map_err(update_error)?;
-    finish_public_write(tx, id, &writer, context.lock_version).await
+    finish_public_write(&state, tx, id, &writer, context.lock_version).await
 }
 
 #[derive(Deserialize)]
@@ -150,7 +163,7 @@ async fn set_collaborator(
     {
         return Err(invalid("Invalid document version"));
     }
-    let mut tx = scoped_transaction(&state, &actor, &headers, EDIT, true).await?;
+    let mut tx = sharing_transaction(&state, &actor, &headers).await?;
     let (context, writer) = editable_document(&mut tx, &actor, id).await?;
     require_managed_agent(&mut tx, &writer, agent).await?;
     context.check_version(None, update.expected_lock_version)?;
@@ -169,7 +182,7 @@ async fn set_collaborator(
     )
     .await
     .map_err(update_error)?;
-    finish_public_write(tx, id, &writer, context.lock_version).await
+    finish_public_write(&state, tx, id, &writer, context.lock_version).await
 }
 
 #[derive(Deserialize)]
@@ -191,7 +204,7 @@ async fn remove_collaborator(
     {
         return Err(invalid("Invalid document version"));
     }
-    let mut tx = scoped_transaction(&state, &actor, &headers, EDIT, true).await?;
+    let mut tx = sharing_transaction(&state, &actor, &headers).await?;
     let (context, writer) = editable_document(&mut tx, &actor, id).await?;
     require_managed_agent(&mut tx, &writer, agent).await?;
     context.check_version(None, update.expected_lock_version)?;
@@ -199,9 +212,9 @@ async fn remove_collaborator(
         .await
         .map_err(update_error)?;
     if effect.intent_changed {
-        finish_public_write(tx, id, &writer, context.lock_version).await
+        finish_public_write(&state, tx, id, &writer, context.lock_version).await
     } else {
-        finish_public_response(tx, id, &writer, effect.projection_changed).await
+        finish_public_response(&state, tx, id, &writer, effect.projection_changed).await
     }
 }
 
@@ -223,44 +236,44 @@ async fn require_managed_agent(
 }
 
 async fn finish_public_write(
+    state: &AppState,
     mut tx: Transaction<'_, Postgres>,
     id: Uuid,
     writer: &managed_write::Writer,
     previous_version: i32,
 ) -> Result<Json<Value>, ApiError> {
     advance_version(&mut tx, writer.user, id, previous_version).await?;
-    finish_public_response(tx, id, writer, true).await
+    finish_public_response(state, tx, id, writer, true).await
 }
 
 async fn finish_public_response(
+    state: &AppState,
     mut tx: Transaction<'_, Postgres>,
     id: Uuid,
     writer: &managed_write::Writer,
     notify: bool,
 ) -> Result<Json<Value>, ApiError> {
     let response = writer.public_if_visible(&mut tx, id).await?;
-    if notify && let Some(document) = &response {
-        websocket::notify(
-            &mut tx,
-            "document.update",
-            None,
-            json!({
-                "id":id, "node_kind":"document", "owner_agent_id":document["owner_agent_id"],
-                "owner_user_id":document["owner_user_id"], "revision":document["revision"],
-                "lock_version":document["lock_version"], "media_type":document["media_type"],
-                "content_profile":document["content_profile"],
-                "content_profile_version":document["content_profile_version"],
-            }),
-        )
-        .await?;
-    }
     if notify {
+        super::realtime::publish_update(&mut tx, id).await?;
         websocket::notify(&mut tx, "document.invalidate", None, json!({})).await?;
     }
     // An authorized revocation can remove the writer's only read path.
     // Commit the policy, but do not return a Document they can no longer read.
     tx.commit().await?;
+    if notify {
+        after_sharing(state, id).await;
+    }
     response.map(Json).ok_or_else(unavailable)
+}
+
+async fn after_sharing(state: &AppState, id: Uuid) {
+    if crate::app::memory::enqueue_document_projection(&state.pool, id)
+        .await
+        .is_err()
+    {
+        tracing::warn!("Memory Document sharing observer failed");
+    }
 }
 
 async fn replace(
@@ -295,10 +308,25 @@ async fn write(
     if !edit.valid_input() {
         return Err(invalid("Invalid sharing request"));
     }
-    let mut tx = scoped_transaction(state, actor, headers, EDIT, true).await?;
+    let mut tx = sharing_transaction(state, actor, headers).await?;
     let response = edit_in(&mut tx, actor, id, edit).await?;
     tx.commit().await?;
+    after_sharing(state, id).await;
     response.map(Json).ok_or_else(unavailable)
+}
+
+async fn sharing_transaction(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+) -> Result<Transaction<'static, Postgres>, ApiError> {
+    let mut tx = scoped_transaction(state, actor, headers, EDIT, true).await?;
+    // scoped_transaction pins web sessions. Recheck a personal token too
+    // after waiting for the resource-policy lock.
+    if !actor.web_session {
+        actor.lock_identity(&mut tx, headers).await?;
+    }
+    Ok(tx)
 }
 
 async fn editable_document(
@@ -306,8 +334,24 @@ async fn editable_document(
     actor: &Actor,
     id: Uuid,
 ) -> Result<(Context, managed_write::Writer), ApiError> {
+    // The global-access and collaborator endpoints apply the managed
+    // resource assertion, which hides missing resources behind a denial.
+    sharing_target(tx, actor, id).await.map_err(|error| {
+        if error.status() == StatusCode::NOT_FOUND {
+            denied()
+        } else {
+            error
+        }
+    })
+}
+
+async fn sharing_target(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    id: Uuid,
+) -> Result<(Context, managed_write::Writer), ApiError> {
     let context: Context = sqlx::query_as(
-        "SELECT d.share_id,d.owner_user_id,d.owner_agent_id,d.revision,d.lock_version,
+        "SELECT d.share_id,d.owner_user_id,d.owner_agent_id,d.revision,d.lock_version,d.read_only,
                 a.user_id AS agent_manager,a.id IS NOT NULL AS live_agent,
                 d.document_format='process' AND a.id IS NULL
                   AND NOT EXISTS (SELECT FROM public.users u WHERE u.id=d.owner_user_id AND u.is_active)
@@ -320,11 +364,20 @@ async fn editable_document(
     .bind(id)
     .fetch_optional(&mut **tx)
     .await?
-    .ok_or_else(denied)?;
-    let writer = managed_write::find(tx, actor, id, true)
-        .await?
-        .ok_or_else(denied)?;
+    .ok_or_else(unavailable)?;
+    if context.read_only {
+        return Err(denied());
+    }
     let admin = authorize::lock_any(tx, actor.user.id, actor.role_id, &["DOCUMENT_ADMIN"]).await?;
+    let Some(writer) = managed_write::find(tx, actor, id, true).await? else {
+        // Document administrators still need a writable principal. Orphan
+        // Process documents are reserved to Process administrators.
+        return Err(if admin && !context.orphan_process {
+            unavailable()
+        } else {
+            denied()
+        });
+    };
     if !context.can_manage(actor.user.id, &writer, admin) {
         return Err(denied());
     }
@@ -337,7 +390,7 @@ async fn edit_in(
     id: Uuid,
     edit: SharingEdit,
 ) -> Result<Option<State>, ApiError> {
-    let (context, writer) = editable_document(tx, actor, id).await?;
+    let (context, writer) = sharing_target(tx, actor, id).await?;
     context.check_version(None, Some(edit.expected_version()))?;
     let owner = context.owner();
     let policy = Policy::read(tx, context.share_id, "document")
@@ -351,6 +404,7 @@ async fn edit_in(
     // The projector consumes a version for effective changes. A successful
     // command also advances the source version when its effect is masked.
     let version = advance_version(tx, actor.user.id, id, context.lock_version).await?;
+    super::realtime::publish_update(tx, id).await?;
     websocket::notify(tx, "document.invalidate", None, json!({})).await?;
 
     // An administrator acting through a write grant can revoke their own
@@ -376,7 +430,7 @@ async fn edit_in(
     Ok(Some(policy.state(&candidates, owner, true, version)))
 }
 
-async fn advance_version(
+pub(super) async fn advance_version(
     tx: &mut Transaction<'_, Postgres>,
     user: i32,
     id: Uuid,

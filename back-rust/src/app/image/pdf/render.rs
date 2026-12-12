@@ -2,8 +2,7 @@
 
 use std::{
     fs::File,
-    io::{Seek, SeekFrom, Write},
-    os::fd::FromRawFd,
+    io::{Seek, SeekFrom},
     process::Stdio,
     time::Duration,
 };
@@ -36,31 +35,51 @@ fn snapshot(bytes: &[u8]) -> Result<File, Error> {
     if bytes.len() > MAX_PDF as usize || !bytes.starts_with(b"%PDF-") {
         return Err(Error::InvalidPdf);
     }
-    // SAFETY: name is NUL terminated; on success this call creates a new owned fd.
-    let fd = unsafe {
-        libc::memfd_create(
-            c"galaris-pdf-page".as_ptr(),
-            libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
-        )
+    crate::core::storage::sealed_file(bytes).map_err(|_|Error::Unavailable)
+}
+
+/// The metadata count and Poppler separators must agree before the caller
+/// can report complete page coverage. Empty pages retain their ordinal.
+pub(crate) async fn extract_text(
+    bytes: Vec<u8>,
+    cancel: &CancellationToken,
+) -> Result<Vec<String>, Error> {
+    let _slot = tokio::select! {
+        _=cancel.cancelled()=>return Err(Error::Cancelled),
+        slot=super::ACTIVE_RENDERERS.acquire()=>slot.map_err(|_|Error::Unavailable)?,
     };
-    if fd < 0 {
-        return Err(Error::Unavailable);
+    let deadline = Instant::now() + WALL_TIME;
+    let mut source = tokio::task::spawn_blocking(move || snapshot(&bytes))
+        .await
+        .map_err(|_| Error::Unavailable)??;
+    let meta = execute(
+        &mut source,
+        "/usr/bin/pdfinfo",
+        &["-f", "1", "-l", "1", "/proc/self/fd/0"],
+        METADATA_LIMIT,
+        deadline,
+        cancel,
+    )
+    .await?;
+    let (pages, _) = page_metadata(&meta, 1)?;
+    if pages > 4096 {
+        return Err(Error::OutputTooLarge);
     }
-    // SAFETY: memfd_create returned this uniquely owned descriptor.
-    let mut file = unsafe { File::from_raw_fd(fd) };
-    file.write_all(bytes).map_err(|_| Error::Unavailable)?;
-    // SAFETY: fd is still owned by file and all F_ADD_SEALS flags are integers.
-    let sealed = unsafe {
-        libc::fcntl(
-            fd,
-            libc::F_ADD_SEALS,
-            libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL,
-        )
-    };
-    if sealed == -1 {
-        return Err(Error::Unavailable);
+    let raw = execute(
+        &mut source,
+        "/usr/bin/pdftotext",
+        &["-enc", "UTF-8", "-eol", "unix", "/proc/self/fd/0", "-"],
+        8_000_000,
+        deadline,
+        cancel,
+    )
+    .await?;
+    let text = std::str::from_utf8(&raw).map_err(|_| Error::InvalidPdf)?;
+    let body = text.strip_suffix('\x0c').ok_or(Error::InvalidPdf)?;
+    if body.contains('\0') || body.split('\x0c').count() != pages as usize {
+        return Err(Error::InvalidPdf);
     }
-    Ok(file)
+    Ok(body.split('\x0c').map(|s| s.trim().to_owned()).collect())
 }
 
 pub(super) async fn page(

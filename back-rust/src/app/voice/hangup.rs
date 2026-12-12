@@ -17,9 +17,9 @@ use crate::{
 use super::{history_notice, ownership::audio_stopped};
 
 #[derive(FromRow)]
-struct Session {
-    id: Uuid,
-    agent_id: i32,
+pub(super) struct Session {
+    pub id: Uuid,
+    pub agent_id: i32,
 }
 
 #[derive(FromRow)]
@@ -45,13 +45,13 @@ pub(super) struct StopResult {
 /// The caller checks and locks its control grant in this same transaction.
 /// Resolve the current owner and fence the exact Voice session before locking
 /// its rounds, matching admission's session → rounds order.
-pub(super) async fn fence(
+pub(super) async fn lock_session(
     db: &mut PgConnection,
     actor_id: i32,
     global: bool,
     turn: Uuid,
-) -> Result<Option<Fenced>, StoreError> {
-    let session = sqlx::query_as::<_, Session>(
+) -> Result<Option<Session>, sqlx::Error> {
+    sqlx::query_as::<_, Session>(
         "SELECT s.id,c.agent_id FROM public.voice_sessions s
          JOIN public.messenger_rooms r ON r.id=s.messenger_room_id
          JOIN public.connections c ON c.id=r.connection_id
@@ -64,9 +64,17 @@ pub(super) async fn fence(
     .bind(turn)
     .bind(actor_id)
     .bind(global)
-    .fetch_optional(&mut *db)
-    .await?;
-    let Some(session) = session else {
+    .fetch_optional(db)
+    .await
+}
+
+pub(super) async fn fence(
+    db: &mut PgConnection,
+    actor_id: i32,
+    global: bool,
+    turn: Uuid,
+) -> Result<Option<Fenced>, StoreError> {
+    let Some(session) = lock_session(db, actor_id, global, turn).await? else {
         return Ok(None);
     };
     let rounds = sqlx::query_as::<_, Round>(

@@ -39,7 +39,7 @@ enum ErrorDetail {
 
 #[derive(Debug, Serialize)]
 struct ValidationIssue {
-    loc: [&'static str; 2],
+    loc: Vec<&'static str>,
     msg: &'static str,
     #[serde(rename = "type")]
     kind: &'static str,
@@ -60,14 +60,30 @@ impl ApiError {
         kind: &'static str,
         msg: &'static str,
     ) -> Self {
+        Self::validation(vec!["body", field], kind, msg)
+    }
+
+    pub(crate) fn invalid_body(kind: &'static str, msg: &'static str) -> Self {
+        Self::validation(vec!["body"], kind, msg)
+    }
+
+    pub(crate) fn path_validation(
+        field: &'static str,
+        kind: &'static str,
+        msg: &'static str,
+    ) -> Self {
+        Self::validation(vec!["path", field], kind, msg)
+    }
+
+    fn validation(loc: Vec<&'static str>, kind: &'static str, msg: &'static str) -> Self {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,
-            detail: ErrorDetail::Validation([ValidationIssue {
-                loc: ["body", field],
-                msg,
-                kind,
-            }]),
+            detail: ErrorDetail::Validation([ValidationIssue { loc, msg, kind }]),
         }
+    }
+
+    pub(crate) fn status(&self) -> StatusCode {
+        self.status
     }
 
     pub fn internal() -> Self {
@@ -109,6 +125,15 @@ impl IntoResponse for ApiError {
     }
 }
 
+pub(crate) fn query_flag(value: Option<&str>) -> Result<Option<bool>, ApiError> {
+    match value.map(str::to_ascii_lowercase).as_deref() {
+        None => Ok(None),
+        Some("true" | "1" | "yes" | "y" | "on" | "t") => Ok(Some(true)),
+        Some("false" | "0" | "no" | "n" | "off" | "f") => Ok(Some(false)),
+        _ => Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid boolean query parameter")),
+    }
+}
+
 pub fn localized<'a>(headers: &HeaderMap, translations: [&'a str; 3]) -> &'a str {
     let language = headers
         .get(header::ACCEPT_LANGUAGE)
@@ -123,5 +148,28 @@ pub fn localized<'a>(headers: &HeaderMap, translations: [&'a str; 3]) -> &'a str
         "fr" => translations[1],
         "zh" => translations[2],
         _ => translations[0],
+    }
+}
+
+// Pydantic preserves all six digits for non-zero PostgreSQL microseconds.
+pub(crate) fn timestamp<S: serde::Serializer>(
+    value: &chrono::DateTime<chrono::Utc>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let precision = if value.timestamp_subsec_micros() == 0 {
+        chrono::SecondsFormat::Secs
+    } else {
+        chrono::SecondsFormat::Micros
+    };
+    serializer.serialize_str(&value.to_rfc3339_opts(precision, true))
+}
+
+pub(crate) fn optional_timestamp<S: serde::Serializer>(
+    value: &Option<chrono::DateTime<chrono::Utc>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match value {
+        Some(value) => timestamp(value, serializer),
+        None => serializer.serialize_none(),
     }
 }

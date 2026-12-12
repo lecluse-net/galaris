@@ -98,7 +98,7 @@ pub(super) fn collapse(source: &str) -> String {
     source.split(editorial_space).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-pub(super) fn canonical_data(source: &str) -> Result<String, &'static str> {
+pub(crate) fn canonical_data(source: &str) -> Result<String, &'static str> {
     // RawValue keeps large JSON integers exact and never treats private serde
     // marker names in free-form user objects as number metadata.
     let raw: &RawValue = serde_json::from_str(source).map_err(|_| INVALID_DATA)?;

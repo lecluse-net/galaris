@@ -14,6 +14,9 @@ use sqlx::Row;
 
 use super::{definition_update as definitions, management_read as management};
 
+pub(crate) mod catalogue;
+mod deletion;
+mod exchange;
 #[cfg(test)]
 mod tests;
 use crate::{
@@ -28,14 +31,32 @@ use crate::{
     },
 };
 
-pub(super) fn routes() -> Router<AppState> {
+pub(crate) fn coexist_routes() -> Router<AppState> {
     Router::new()
         .route("/api/services", get(list).post(create))
-        .route("/api/services/{id}", get(detail).put(update))
+        .route("/api/services/catalog", get(catalogue::read))
+        .route("/api/services/{id}/deletion-impact", get(deletion::impact))
+        .route(
+            "/api/services/catalog/refresh",
+            axum::routing::post(catalogue::refresh),
+        )
+        .route("/api/services/{id}/export", get(exchange::export))
+        .route(
+            "/api/services/import",
+            axum::routing::post(exchange::import),
+        )
+        .route(
+            "/api/services/{id}",
+            get(detail).put(update).delete(deletion::remove),
+        )
         .route(
             "/api/services/{id}/global-params",
             get(read_globals).put(write_globals),
         )
+}
+
+pub(super) fn routes() -> Router<AppState> {
+    coexist_routes()
 }
 
 fn definition_result(
@@ -81,9 +102,6 @@ fn definition_result(
                 format!("A masked value requires an existing secret ({field})"),
             ),
             Rejection::Invalid(message) => ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message),
-            Rejection::Unsupported(message) => {
-                ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message)
-            }
             Rejection::EncryptionUnavailable => ApiError::internal(),
         }),
     }
@@ -256,6 +274,17 @@ async fn write_globals(
     let next =
         parameters::update_globals(&schema, &params, body.params, state.encryption.as_deref())
             .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error))?;
+    let result = persist_globals(&mut tx, id, &schema, next).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
+pub(super) async fn persist_globals(
+    db: &mut sqlx::PgConnection,
+    id: i32,
+    schema: &Value,
+    next: GlobalParams,
+) -> Result<Value, ApiError> {
     let next = serde_json::to_value(next).map_err(|_| ApiError::internal())?;
     sqlx::query(
         "UPDATE public.services SET global_params=$2, updated_at=clock_timestamp()
@@ -263,9 +292,7 @@ async fn write_globals(
     )
     .bind(id)
     .bind(&next)
-    .execute(&mut *tx)
+    .execute(db)
     .await?;
-    let result = json!({"service_id":id,"params":management::global_params(&schema,&next)});
-    tx.commit().await?;
-    Ok(Json(result))
+    Ok(json!({"service_id":id,"params":management::global_params(schema,&next)}))
 }

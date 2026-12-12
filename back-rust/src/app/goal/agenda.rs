@@ -38,7 +38,7 @@ pub(super) async fn view(
     let rows: Vec<Event> = sqlx::query_as(
         "WITH visible AS (
             SELECT g.id,g.title,g.status,g.recurrence,g.next_cycle_at FROM public.goals g
-            WHERE g.agent_id=$1 AND ($5 OR g.referrer_agent_id IS NULL OR EXISTS(
+            WHERE g.agent_id=$1 AND g.deleted_at IS NULL AND ($5 OR g.referrer_agent_id IS NULL OR EXISTS(
                SELECT FROM public.agents r WHERE r.id=g.referrer_agent_id AND r.user_id=$4 AND r.deleted_at IS NULL))
          ), events AS (
             SELECT o.id,o.goal_id,o.title,o.scheduled_at,o.timezone,o.state,o.cycle_id
@@ -58,9 +58,9 @@ pub(super) async fn view(
                WHEN w.id IS NULL THEN 'unavailable' WHEN w.paused THEN 'paused'
                WHEN w.status='SUCCESS' THEN 'done' WHEN w.status='ERROR' THEN 'error'
                WHEN w.status IN ('CREATE','DISPATCH') THEN 'queued' ELSE 'running' END,
-            'cycle_id',c.id,'sequence',c.sequence,'task_uri','galaris://work/'||c.work_id::text,
+            'cycle_id',c.id,'sequence',c.sequence,'work_uri','galaris://work/'||c.work_id::text,
             'process_run_reference',c.process_run_reference,'process_run_engine',c.process_run_engine,
-            'started_at',c.created_at,'finished_at',c.work_finished_at,'verdict',c.verdict,
+            'started_at',c.created_at,'finished_at',coalesce(c.process_finished_at,c.work_finished_at),'verdict',c.verdict,
             'reason',coalesce(c.reason,c.error))
          FROM events o LEFT JOIN public.goal_cycles c ON c.id=o.cycle_id AND c.goal_id=o.goal_id
          LEFT JOIN public.work w ON w.id=c.work_id AND w.deleted_at IS NULL
@@ -92,7 +92,7 @@ pub(super) async fn view(
     let plans: Vec<Source> = sqlx::query_as(
         "SELECT p.id,p.goal_id,p.title,p.config,p.valid_from,p.valid_until,g.status='ACTIVE'
          FROM public.goal_calendar_plans p JOIN public.goals g ON g.id=p.goal_id
-         WHERE g.agent_id=$1 AND p.valid_from<$3 AND (p.valid_until IS NULL OR p.valid_until>$2)
+         WHERE g.agent_id=$1 AND g.deleted_at IS NULL AND p.valid_from<$3 AND (p.valid_until IS NULL OR p.valid_until>$2)
             AND ($5 OR g.referrer_agent_id IS NULL OR EXISTS(
                SELECT FROM public.agents r WHERE r.id=g.referrer_agent_id AND r.user_id=$4 AND r.deleted_at IS NULL))
          ORDER BY p.valid_from,p.id LIMIT 501",
@@ -159,7 +159,7 @@ fn projection(
 ) -> Value {
     json!({
         "id":id,"goal_id":goal,"title":title,"scheduled_at":at,"timezone":zone,
-        "projected":future,"state":state,"cycle_id":null,"sequence":null,"task_uri":null,
+        "projected":future,"state":state,"cycle_id":null,"sequence":null,"work_uri":null,
         "process_run_reference":null,"process_run_engine":null,
         "started_at":null,"finished_at":null,"verdict":null,"reason":null,
     })

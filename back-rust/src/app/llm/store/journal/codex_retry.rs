@@ -3,7 +3,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::app::{
-    agent::contracts::{InferenceOrigin, InferenceRequest},
+    harness::contracts::{InferenceOrigin, InferenceRequest},
     llm::model_admission::lock_native_codex_physical_admission,
 };
 
@@ -205,7 +205,7 @@ impl InferenceStore {
         }
         insert_physical_call(
             transaction,
-            Some(lease),
+            super::CallOwner::Worker(lease),
             &authority,
             &stored_request,
             admission,

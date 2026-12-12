@@ -178,7 +178,7 @@ fn projection_failure(
     member: Option<i32>,
 ) -> BoxFuture<'_, Result<(), sqlx::Error>> {
     Box::pin(async move {
-        document::project_team_access(db, team, member).await?;
+        crate::project_team_access(db, team, member).await?;
         Err(sqlx::Error::Protocol(
             "synthetic team permission projection failure".into(),
         ))
@@ -213,7 +213,8 @@ async fn postgres_team_management_preserves_membership_authorization_projection_
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let app = user::routes()
-        .merge(super::user_routes(document::project_team_access))
+        .merge(crate::account_routes())
+        .merge(super::user_routes(crate::project_team_access))
         .with_state(state.clone());
     let server = tokio::spawn(async move {
         axum::serve(
@@ -238,7 +239,12 @@ async fn postgres_team_management_preserves_membership_authorization_projection_
         &pool,
         admin,
         &format!("team-all-{tag}"),
-        &["TEAM_ACCESS", "TEAM_EDIT", "TEAM_MEMBERS_EDIT"],
+        &[
+            "TEAM_ACCESS",
+            "TEAM_EDIT",
+            "TEAM_MEMBERS_EDIT",
+            "CREATE_USER",
+        ],
     )
     .await;
     let read = human(&pool, &address("read"), true, false).await;
@@ -582,6 +588,14 @@ async fn postgres_team_management_preserves_membership_authorization_projection_
         serde_json::from_str::<Value>(notification.payload()).unwrap(),
         json!({"name":"document.invalidate","room":null,"data":{}})
     );
+    let memory = tokio::time::timeout(Duration::from_secs(3), notices.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(memory.payload()).unwrap(),
+        json!({"name":"memory.invalidate","room":null,"data":{"scope":"teams"}})
+    );
     assert_eq!(audits("team.delete").await.unwrap().len(), 1);
     expect(endpoint(Method::DELETE, &path, &api), StatusCode::NOT_FOUND).await;
     expect(
@@ -613,5 +627,32 @@ async fn postgres_team_management_preserves_membership_authorization_projection_
             .unwrap(),
         2
     );
+    let account = expect(
+        json_body(
+            client
+                .post(format!("{origin}/api/auth/users"))
+                .bearer_auth(web),
+            json!({"email":address("initial"),"password":PASSWORD,
+                "team_ids":[secondary,secondary],"managed_team_ids":[secondary]}),
+        ),
+        StatusCode::CREATED,
+    )
+    .await;
+    let manager: i32 = sqlx::query_scalar("SELECT manager_user_id FROM agent_groups WHERE id=$1")
+        .bind(secondary)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(account["id"], manager);
+    for expected in ["document.invalidate", "memory.invalidate"] {
+        let event = tokio::time::timeout(Duration::from_secs(3), notices.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(event.payload()).unwrap()["name"],
+            expected
+        );
+    }
     server.abort();
 }

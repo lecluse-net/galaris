@@ -3,6 +3,34 @@ use super::*;
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL rust_test and local HTTP"]
 async fn postgres_together_chat_uses_the_admitted_provider_policy_in_json_and_sse() {
+    admitted_chat("together", "openai/gpt-oss-120b", "max").await;
+}
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL rust_test and local HTTP"]
+async fn postgres_nvidia_chat_uses_the_admitted_provider_policy_in_json_and_sse() {
+    admitted_chat("nvidia", "nvidia/fixture", "xhigh").await;
+}
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL rust_test and local HTTP"]
+async fn postgres_deepseek_chat_uses_the_admitted_provider_policy_in_json_and_sse() {
+    admitted_chat("deepseek", "deepseek-v4-pro", "max").await;
+}
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL rust_test and local HTTP"]
+async fn postgres_xai_chat_uses_the_admitted_provider_policy_in_json_and_sse() {
+    admitted_chat("xai", "grok-4.3", "high").await;
+}
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL rust_test and local HTTP"]
+async fn postgres_ollama_chat_uses_the_admitted_provider_policy_in_json_and_sse() {
+    admitted_chat("ollama", "qwen3", "high").await;
+}
+
+async fn admitted_chat(profile: &str, model: &str, xhigh: &str) {
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();
@@ -13,35 +41,49 @@ async fn postgres_together_chat_uses_the_admitted_provider_policy_in_json_and_ss
             .unwrap(),
         "rust_test"
     );
-    let (owner, caller) = token(&pool, "together-proxy-owner", false).await;
-    let (_, outsider) = token(&pool, "together-proxy-outsider", false).await;
+    let (owner, caller) = token(&pool, &format!("{profile}-proxy-owner"), false).await;
+    let (_, outsider) = token(&pool, &format!("{profile}-proxy-outsider"), false).await;
     let provider = Provider {
         sent: Arc::new(Mutex::new(Vec::new())),
         finish_live: Arc::new(Semaphore::new(0)),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}/together/V1", listener.local_addr().unwrap());
+    let ollama = profile == "ollama";
+    let prefix = if ollama { "/saved" } else { "/saved/V1" };
+    let path = if ollama {
+        "/saved/v1/chat/completions"
+    } else {
+        "/saved/V1/chat/completions"
+    };
+    let base_url = format!("http://{}{prefix}", listener.local_addr().unwrap());
     let mock = Router::new()
-        .route("/together/V1/chat/completions", post(upstream))
+        .route(path, post(upstream))
         .with_state(provider.clone());
     let upstream_server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
-    let code = format!("together-fixture-{}", Uuid::new_v4().simple());
+    let code = format!("{profile}-fixture-{}", Uuid::new_v4().simple());
     let provider_id: i32 = sqlx::query_scalar(
-        "INSERT INTO public.llm_providers(name,catalog_code,base_url,api_key,user_id)
-         VALUES($1,'together',$2,'synthetic-chat-provider-key',$3) RETURNING id",
+        "INSERT INTO public.llm_providers(name,catalog_code,base_url,api_key,user_id,provider_type)
+         VALUES($1,$4,$2,'synthetic-chat-provider-key',$3,$5) RETURNING id",
     )
     .bind(&code)
     .bind(base_url)
     .bind(owner)
+    .bind((!ollama).then_some(profile))
+    .bind(if ollama {
+        "ollama"
+    } else {
+        "openai_compatible"
+    })
     .fetch_one(&pool)
     .await
     .unwrap();
     let model_id: i32 = sqlx::query_scalar(
         "INSERT INTO public.llms(llm_provider_id,code,llm_name,label,service_capabilities)
-         VALUES($1,$2,'openai/gpt-oss-120b',$2,'[\"chat\"]') RETURNING id",
+         VALUES($1,$2,$3,$2,'[\"chat\"]') RETURNING id",
     )
     .bind(provider_id)
     .bind(&code)
+    .bind(model)
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -66,7 +108,7 @@ async fn postgres_together_chat_uses_the_admitted_provider_policy_in_json_and_ss
     let client = crate::app::llm::provider_resources::client().unwrap();
     let request = |stream: bool, effort: Value| {
         let mut body = json!({
-            "model":code, "messages":[{"role":"user","content":"Together fixture"}],
+            "model":code, "messages":[{"role":"user","content":"Chat fixture"}],
             "stream":stream, "max_tokens":40, "max_completion_tokens":20, "stop":["End"],
             "temperature":0.3,"top_p":0.7,"presence_penalty":0.25,"frequency_penalty":-0.2,
             "seed":17,"user":"external-caller", "logprobs":true,"top_logprobs":3,"logit_bias":{"1":2},
@@ -93,7 +135,7 @@ async fn postgres_together_chat_uses_the_admitted_provider_policy_in_json_and_ss
             );
         }
         assert!(provider.sent.lock().unwrap().is_empty());
-        for (stream, effort, expected) in [(false, "xhigh", "max"), (true, "none", "none")] {
+        for (stream, effort, expected) in [(false, "xhigh", xhigh), (true, "none", "none")] {
             let response = call(&caller, request(stream, json!(effort))).await.unwrap();
             let status = response.status();
             let id = response
@@ -116,7 +158,20 @@ async fn postgres_together_chat_uses_the_admitted_provider_policy_in_json_and_ss
                 assert_eq!(completion["usage"]["total_tokens"], 17);
             }
             let sent = provider.sent.lock().unwrap().last().unwrap().clone();
-            assert_eq!(sent["model"], "openai/gpt-oss-120b");
+            assert_eq!(sent["model"], model);
+            if ollama || profile == "xai" {
+                assert_eq!(sent["user"], "external-caller");
+            } else {
+                assert!(sent.get("user").is_none());
+            }
+            let deepseek = profile == "deepseek";
+            let thinking = deepseek && expected != "none";
+            if deepseek {
+                assert_eq!(
+                    sent["thinking"]["type"],
+                    if thinking { "enabled" } else { "disabled" }
+                );
+            }
             for (field, value) in [
                 ("max_tokens", json!(20)),
                 ("temperature", json!(0.3)),
@@ -130,14 +185,22 @@ async fn postgres_together_chat_uses_the_admitted_provider_policy_in_json_and_ss
                 ("frequency_penalty", json!(-0.2)),
                 ("reasoning_effort", json!(expected)),
             ] {
-                assert_eq!(sent[field], value, "Together {field}");
+                let omitted = match field {
+                    "stop" | "presence_penalty" | "frequency_penalty" if profile == "xai" => {
+                        expected != "none"
+                    }
+                    "reasoning_effort" => deepseek && !thinking,
+                    "logit_bias" | "seed" => deepseek,
+                    "stop" | "max_tokens" => false,
+                    _ => thinking,
+                };
+                if omitted {
+                    assert!(sent.get(field).is_none(), "{profile} {field}");
+                } else {
+                    assert_eq!(sent[field], value, "{profile} {field}");
+                }
             }
-            for field in [
-                "user",
-                "parallel_tool_calls",
-                "reasoning",
-                "max_completion_tokens",
-            ] {
+            for field in ["parallel_tool_calls", "reasoning", "max_completion_tokens"] {
                 assert!(sent.get(field).is_none(), "unexpected {field}");
             }
             let stored: (i32, i32, String, i32, i32, bool) = sqlx::query_as(

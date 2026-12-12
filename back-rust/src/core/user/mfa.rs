@@ -15,7 +15,7 @@ use sha2::Sha256;
 use sqlx::{FromRow, PgConnection, types::Json as SqlJson};
 use subtle::ConstantTimeEq;
 
-use super::{Actor, password, sessions};
+use super::{Actor, WebAccount, password, sessions};
 use crate::core::{
     http::{ApiError, AppState},
     params::crypto::Encryption,
@@ -178,10 +178,8 @@ fn private_json(value: Value) -> impl IntoResponse {
 
 async fn status(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    WebAccount(actor, _): WebAccount,
 ) -> Result<impl IntoResponse, ApiError> {
-    actor.require_web_session(&headers)?;
     let factor = load(&state.pool, actor.user.id).await?;
     Ok(private_json(json!({"enabled": factor.totp_enabled,
         "setup_pending": factor.totp_secret_encrypted.is_some() && !factor.totp_enabled,
@@ -202,8 +200,7 @@ fn uri_component(value: &str) -> String {
 
 async fn setup(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    WebAccount(actor, headers): WebAccount,
 ) -> Result<impl IntoResponse, ApiError> {
     let mut tx = state.pool.begin().await?;
     actor.lock_web_session(&mut tx, &headers).await?;
@@ -249,13 +246,15 @@ fn input<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
 }
 
 fn validate_code(code: &str) -> Result<(), ApiError> {
-    if !(6..=32).contains(&code.chars().count()) {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Authentication code must contain between 6 and 32 characters",
-        ));
+    match code.chars().count() {
+        0..=5 => Err(ApiError::body_validation(
+            "code", "string_too_short", "String should have at least 6 characters",
+        )),
+        6..=32 => Ok(()),
+        _ => Err(ApiError::body_validation(
+            "code", "string_too_long", "String should have at most 32 characters",
+        )),
     }
-    Ok(())
 }
 
 fn bad_code() -> ApiError {
@@ -267,8 +266,7 @@ fn bad_code() -> ApiError {
 
 async fn confirm(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    WebAccount(actor, headers): WebAccount,
     body: Result<Json<Code>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
     codes(state, actor, headers, input(body)?.code, true).await
@@ -276,8 +274,7 @@ async fn confirm(
 
 async fn regenerate(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    WebAccount(actor, headers): WebAccount,
     body: Result<Json<Code>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
     codes(state, actor, headers, input(body)?.code, false).await
@@ -291,7 +288,6 @@ async fn codes(
     confirm: bool,
 ) -> Result<impl IntoResponse, ApiError> {
     validate_code(&code)?;
-    actor.require_web_session(&headers)?;
     let key = sessions::signing_key(&state).await?;
     let encryption = encryption(&state)?;
     let mut tx = state.pool.begin().await?;
@@ -323,8 +319,7 @@ async fn codes(
 
 async fn disable(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    WebAccount(actor, headers): WebAccount,
     body: Result<Json<Disable>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
     let Disable {
@@ -332,7 +327,6 @@ async fn disable(
         password: secret,
     } = input(body)?;
     validate_code(&code)?;
-    actor.require_web_session(&headers)?;
     let key = sessions::signing_key(&state).await?;
     let mut tx = state.pool.begin().await?;
     actor.lock_web_session(&mut tx, &headers).await?;

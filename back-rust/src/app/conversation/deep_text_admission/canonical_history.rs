@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 
 use super::super::deep_checkout::{self, CheckoutBinding};
 use super::{Tx, Uuid, command_argument};
-use crate::app::agent::contracts::{InferenceError, PromptMessage, PromptRole};
+use crate::app::harness::contracts::{InferenceError, PromptMessage, PromptRole};
 
 pub(in crate::app::conversation) const DIGEST_FIELD: &str = "canonical_history_digest";
 pub(in crate::app::conversation) const SOURCE_FIELD: &str = "canonical_history_source";

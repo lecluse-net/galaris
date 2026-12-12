@@ -21,6 +21,8 @@ use crate::core::{
     user::Actor,
 };
 
+pub(super) mod diff;
+
 const ACCESS: &[&str] = &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"];
 
 pub(crate) fn routes() -> Router<AppState> {
@@ -50,6 +52,7 @@ struct Snapshot {
     agent_id: Option<i32>,
     current: bool,
     document_format: String,
+    format_version: i32,
     provider_code: Option<String>,
     resource_id: Option<String>,
     content: Option<String>,
@@ -130,6 +133,7 @@ async fn revision_detail(
     .await?;
     let content_type = row.content_type.as_deref().ok_or_else(ApiError::internal)?;
     let media_type = row.media_type.as_deref().ok_or_else(ApiError::internal)?;
+    normalize_dates(&mut metadata)?;
     metadata["content"] = if content_type == "text" {
         json!(std::str::from_utf8(&bytes).map_err(|_| ApiError::internal())?)
     } else {
@@ -157,7 +161,7 @@ async fn history(
     }
     let mut db = state.pool.acquire().await?;
     let (global, process_admin) = scope(&mut db, &actor, None, true).await?;
-    let page = sqlx::query_as::<_, HistoryPage>(concat!(
+    let mut page = sqlx::query_as::<_, HistoryPage>(concat!(
         include_str!("access.sql"),
         include_str!("history.sql")
     ))
@@ -173,6 +177,9 @@ async fn history(
     .await?
     .filter(|page| page.allowed)
     .ok_or_else(denied)?;
+    for item in page.items.as_array_mut().ok_or_else(ApiError::internal)? {
+        normalize_dates(item)?;
+    }
     Ok(Json(
         json!({"items":page.items,"total":page.total,"limit":limit,"offset":offset,
         "has_more":offset.saturating_add(limit) < page.total}),
@@ -210,8 +217,23 @@ async fn detail(
         .take()
         .ok_or_else(ApiError::internal)?;
     let (bytes, media_type) = snapshot.read(&mut db).await?;
+    normalize_dates(&mut item)?;
     item["payload"] = payload(&bytes, &content_type, &media_type);
     Ok(Json(json!({"item":item, "agent_id":agent_id})))
+}
+
+/// SQL builds the response envelope as JSONB. Apply the same UTC wire
+/// representation as typed responses, without touching user-supplied metadata.
+pub(super) fn normalize_dates(item: &mut Value) -> Result<(),ApiError> {
+    for name in ["created_at","updated_at","last_accessed_at","valid_from","valid_until"] {
+        if let Some(value) = item.get_mut(name).filter(|v| !v.is_null()) {
+            let time = value.as_str().and_then(|v| v.parse::<chrono::DateTime<chrono::Utc>>().ok())
+                .ok_or_else(ApiError::internal)?;
+            *value = crate::core::http::timestamp(&time,serde_json::value::Serializer)
+                .map_err(|_| ApiError::internal())?;
+        }
+    }
+    Ok(())
 }
 
 fn payload(bytes: &[u8], content_type: &str, media_type: &str) -> Value {
@@ -253,13 +275,23 @@ async fn source(
         false,
     )
     .await?;
-    if input.export_format.is_some() {
+    if input.export_format.is_some() && (snapshot.document_format != "mindmap" || snapshot.format_version != 1) {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "This document format does not support the requested conversion",
         ));
     }
     let (content, media_type) = snapshot.read(&mut db).await?;
+    drop(db);
+    let (content, media_type, extension) = if let Some(target) = input.export_format {
+        let (bytes, mime, extension) = tokio::task::spawn_blocking(move ||
+            super::mindmap_summary::export::convert(&content,&target))
+            .await.map_err(|_| ApiError::internal())?
+            .map_err(|detail| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY,detail))?;
+        (bytes,mime.to_string(),extension)
+    } else {
+        (content,media_type,"")
+    };
     let media_type = if media_type.starts_with("text/") && !media_type.contains(';') {
         format!("{media_type}; charset=utf-8")
     } else {
@@ -272,7 +304,8 @@ async fn source(
     );
     response.headers_mut().insert(
         header::CONTENT_DISPOSITION,
-        HeaderValue::from_static("attachment; filename=\"document-source\""),
+        HeaderValue::from_str(&format!("attachment; filename=\"document-source{extension}\""))
+            .map_err(|_| ApiError::internal())?,
     );
     Ok(response)
 }
@@ -286,6 +319,18 @@ async fn load(
     detail: bool,
 ) -> Result<(sqlx::pool::PoolConnection<sqlx::Postgres>, Snapshot), ApiError> {
     let mut db = pool.acquire().await?;
+    // Managed detail admission precedes validation of an explicitly selected
+    // Agent. An inaccessible document must not reveal whether that Agent exists.
+    if detail && agent.is_some() {
+        let (all_agents, _) = scope(&mut db, actor, None, true).await?;
+        let admitted = sqlx::query_scalar::<_,bool>(concat!(include_str!("access.sql"),
+            "SELECT allowed FROM access"))
+            .bind(id).bind(actor.user.id).bind(None::<i32>).bind(false).bind(all_agents)
+            .bind(true).fetch_optional(&mut *db).await?;
+        if admitted != Some(true) {
+            return Err(denied());
+        }
+    }
     let (global, process_admin) = scope(&mut db, actor, agent, detail).await?;
     let snapshot = sqlx::query_as::<_, Snapshot>(concat!(
         include_str!("access.sql"),

@@ -1,5 +1,5 @@
 /* browse selection */
-SELECT f.id, f.anchor, f.requires_source_check
+SELECT f.id, f.anchor
 FROM potential f
 /* owner order join */
 WHERE $3::bigint >= 0 AND $4::bigint > 0

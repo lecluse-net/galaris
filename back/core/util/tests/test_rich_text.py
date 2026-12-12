@@ -372,3 +372,13 @@ def test_editorial_inherited_colors_survive_normalization(color: str):
     assert normalize_html(saved) == saved
     assert f"color: {color}" in saved
     assert f"border-color: {color}" in saved
+
+
+@pytest.mark.parametrize("profile", ["document", "rich-text"])
+def test_project_card_keeps_only_the_live_reference(profile):
+    html = ('<blockquote class="galaris-link-card"><p><a href="galaris://project_task/51" '
+            'title="Private">Private</a></p><p>Private status</p></blockquote>')
+    result = normalize_html(html, profile=profile)
+    assert "galaris://project_task/51" in result
+    assert "Private" not in result
+    assert normalize_html(result, profile=profile) == result

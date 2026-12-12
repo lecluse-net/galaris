@@ -1,6 +1,8 @@
 //! Mutations of canonical Contact projections and their strong identities. These
 //! operations intentionally never write a body or use a generic Memory editor.
 
+mod projection;
+
 use std::collections::BTreeSet;
 
 use axum::http::StatusCode;
@@ -50,8 +52,8 @@ pub(super) fn missing() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "Contact not found.")
 }
 
-fn invalid(detail: &str) -> ApiError {
-    ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, detail)
+fn invalid(detail: &'static str) -> ApiError {
+    ApiError::invalid_body("value_error", detail)
 }
 
 fn conflict(detail: &str) -> ApiError {
@@ -60,8 +62,26 @@ fn conflict(detail: &str) -> ApiError {
 
 fn validate_name(display_name: &str) -> Result<String, ApiError> {
     let name = clean_space(display_name);
-    if !(1..=500).contains(&name.chars().count()) || name.chars().any(char::is_control) {
-        return Err(invalid("A contact name must contain 1 to 500 characters."));
+    if name.is_empty() {
+        return Err(ApiError::body_validation(
+            "display_name",
+            "string_too_short",
+            "String should have at least 1 character",
+        ));
+    }
+    if name.chars().count() > 500 {
+        return Err(ApiError::body_validation(
+            "display_name",
+            "string_too_long",
+            "String should have at most 500 characters",
+        ));
+    }
+    if name.chars().any(char::is_control) {
+        return Err(ApiError::body_validation(
+            "display_name",
+            "value_error",
+            "Invalid contact name.",
+        ));
     }
     Ok(name)
 }
@@ -74,7 +94,11 @@ async fn validate_coordinates(
         return Ok(None);
     };
     if !coordinates.normalize(default_country(db).await?) {
-        return Err(invalid("Invalid contact coordinates."));
+        return Err(ApiError::body_validation(
+            "coordinates",
+            "value_error",
+            "Invalid contact coordinates.",
+        ));
     }
     Ok(Some(coordinates))
 }
@@ -101,19 +125,23 @@ pub(super) async fn lock_contact(
     projection.ok_or_else(missing)
 }
 
-pub(super) async fn create(db: &mut PgConnection, input: Create) -> Result<Contact, ApiError> {
+pub(super) async fn create(
+    db: &mut PgConnection,
+    user: Option<i32>,
+    input: Create,
+) -> Result<Contact, ApiError> {
+    let name = validate_name(&input.display_name)?;
     let public_email = input
         .email
         .as_deref()
         .map(|address| {
-            mail_key::address_book_input(address).ok_or_else(|| invalid("Invalid email address."))
+            mail_key::address_book_input(address).ok_or_else(|| {
+                ApiError::body_validation("email", "value_error", "Invalid email address.")
+            })
         })
         .transpose()?;
-    let name = validate_name(&input.display_name)?;
-    let coordinates = validate_coordinates(db, input.coordinates)
-        .await?
-        .unwrap_or_default();
-    if public_email.is_none() && coordinates.is_empty() {
+    let coordinates = validate_coordinates(db, input.coordinates).await?;
+    if public_email.is_none() && coordinates.as_ref().is_none_or(Coordinates::is_empty) {
         return Err(invalid(
             "At least one email, phone number or postal address is required.",
         ));
@@ -130,34 +158,113 @@ pub(super) async fn create(db: &mut PgConnection, input: Create) -> Result<Conta
             galaris_user_id: None,
         })
         .collect::<Vec<_>>();
-    let contact = new_projection(
-        db,
-        input.agent_id,
-        "address-book",
-        &name,
-        &ids,
-        &coordinates,
+    create_projected(db, user, input.agent_id, &name, &ids, coordinates.as_ref()).await
+}
+
+async fn insert_identity(
+    db: &mut PgConnection,
+    agent: i32,
+    contact: Uuid,
+    identity: &Identity,
+) -> Result<(), ApiError> {
+    let inserted = sqlx::query(
+        "INSERT INTO public.memory_contact_identities
+           (id,owner_agent_id,contact_item_id,identity_kind,namespace,external_id,display_name)
+         VALUES ($1,$2,$3,'messenger',$4,$5,'') ON CONFLICT DO NOTHING",
     )
+    .bind(identity.id)
+    .bind(agent)
+    .bind(contact)
+    .bind(&identity.namespace)
+    .bind(&identity.external_id)
+    .execute(db)
     .await?;
-    for identity in ids {
-        let inserted = sqlx::query(
-            "INSERT INTO public.memory_contact_identities
-               (id,owner_agent_id,contact_item_id,identity_kind,namespace,external_id,display_name)
-             VALUES ($1,$2,$3,'messenger','mail',$4,'') ON CONFLICT DO NOTHING",
-        )
-        .bind(identity.id)
-        .bind(input.agent_id)
-        .bind(contact)
-        .bind(identity.external_id)
-        .execute(&mut *db)
-        .await?;
-        if inserted.rows_affected() != 1 {
-            return Err(conflict("This email already belongs to a contact."));
-        }
+    if inserted.rows_affected() != 1 {
+        return Err(conflict("This email already belongs to a contact."));
     }
-    directory::get(db, input.agent_id, contact)
+    Ok(())
+}
+
+async fn create_projected(
+    db: &mut PgConnection,
+    user: Option<i32>,
+    agent: i32,
+    name: &str,
+    ids: &[Identity],
+    coordinates: Option<&Coordinates>,
+) -> Result<Contact, ApiError> {
+    let contact = new_projection(db, user, agent, "address-book", name, ids, coordinates).await?;
+    for identity in ids {
+        insert_identity(db, agent, contact, identity).await?;
+    }
+    directory::get(db, agent, contact)
         .await?
         .ok_or_else(missing)
+}
+
+/// Acquisition receives an owner-locked snapshot and a literal observation.
+/// No model output supplies a new identity, permission or coordinate.
+pub(super) async fn apply_observation(
+    db: &mut PgConnection,
+    agent: i32,
+    existing: Option<Contact>,
+    name: &str,
+    email: Option<String>,
+    channel: Option<(String, String)>,
+    mut coordinates: Coordinates,
+) -> Result<Uuid, ApiError> {
+    if !coordinates.normalize("") {
+        return Err(invalid("Invalid contact coordinate."));
+    }
+    let identity = channel.map(|(namespace, external_id)| Identity {
+        id: Uuid::new_v4(),
+        kind: "messenger".into(),
+        namespace,
+        external_id,
+        display_name: String::new(),
+        galaris_user_id: None,
+    });
+    let Some(mut contact) = existing else {
+        if let Some(identity) = identity {
+            let name = validate_name(name)?;
+            return Ok(
+                create_projected(db, None, agent, &name, &[identity], Some(&coordinates))
+                    .await?
+                    .memory_item_id,
+            );
+        }
+        let input = Create {
+            agent_id: agent,
+            display_name: name.to_owned(),
+            email,
+            coordinates: Some(coordinates),
+        };
+        return Ok(create(db, None, input).await?.memory_item_id);
+    };
+    // Match historical acquisition: an enrichment appends a messaging
+    // identity, phone or address. Only creation assigns an email.
+    let id = contact.memory_item_id;
+    let mut projection = lock_contact(db, agent, id).await?;
+    if !contact.coordinates.merge(coordinates) {
+        return Err(conflict("The merged contact exceeds the coordinate limit."));
+    }
+    projection.metadata["coordinates"] = json!(contact.coordinates);
+    if let Some(identity) = identity {
+        insert_identity(db, agent, id, &identity).await?;
+        contact.identities.push(identity);
+        projection.metadata["identities_managed"] = json!(true);
+    }
+    refresh(
+        db,
+        None,
+        agent,
+        projection,
+        &contact.display_name,
+        &contact.identities,
+        &contact.coordinates,
+    )
+    .await?;
+    Ok(id)
 }
 
 fn split_selection(
@@ -191,6 +298,7 @@ fn split_selection(
 
 pub(super) async fn update(
     db: &mut PgConnection,
+    user: Option<i32>,
     agent: i32,
     id: Uuid,
     input: Update,
@@ -214,7 +322,10 @@ pub(super) async fn update(
         &identities,
     )?;
     let coordinates = match coordinates {
-        Some(value) => value,
+        Some(value) => {
+            projection.metadata["coordinates"] = json!(value);
+            value
+        }
         None => directory::coordinates_from(&projection.metadata)?,
     };
     let mut remaining = Vec::new();
@@ -225,11 +336,12 @@ pub(super) async fn update(
         }
         let target = new_projection(
             db,
+            user,
             agent,
             "split-contact",
             &name,
             std::slice::from_ref(&identity),
-            &Coordinates::default(),
+            None,
         )
         .await?;
         sqlx::query("UPDATE public.memory_contact_identities SET contact_item_id=$1 WHERE id=$2 AND owner_agent_id=$3 AND contact_item_id=$4")
@@ -237,6 +349,7 @@ pub(super) async fn update(
     }
     if !selected.is_empty() {
         let first = &remaining[0];
+        projection.metadata["display_name"] = json!(name);
         projection.metadata["identities_managed"] = json!(true);
         projection.metadata["messaging_id"] = json!(first.namespace);
         projection.metadata["user_id"] = json!(first.external_id);
@@ -246,8 +359,7 @@ pub(super) async fn update(
             .map(|fields| fields.remove("galaris_user_id"));
     }
     projection.metadata["display_name_override"] = json!(name);
-    projection.metadata["coordinates"] = json!(coordinates);
-    refresh(db, agent, projection, &name, &remaining, &coordinates).await?;
+    refresh(db, user, agent, projection, &name, &remaining, &coordinates).await?;
     directory::get(db, agent, id).await?.ok_or_else(missing)
 }
 
@@ -264,95 +376,52 @@ fn title(name: &str) -> String {
         .collect()
 }
 
-fn projection_text(
-    name: &str,
-    identities: &[Identity],
-    coordinates: &Coordinates,
-) -> (String, Vec<String>) {
-    let mut words = vec![
-        "contact".to_owned(),
-        "messenger".to_owned(),
-        name.to_owned(),
-    ];
-    for identity in identities {
-        words.extend([
-            identity.namespace.clone(),
-            identity.external_id.clone(),
-            identity.display_name.clone(),
-        ]);
-    }
-    for phone in &coordinates.phone_numbers {
-        words.extend([
-            phone.number.clone(),
-            phone.country.clone().unwrap_or_default(),
-            phone.label.clone(),
-        ]);
-    }
-    for address in &coordinates.postal_addresses {
-        words.extend([
-            address.street.clone(),
-            address.postal_code.clone(),
-            address.city.clone(),
-            address.region.clone(),
-            address.country.clone().unwrap_or_default(),
-            address.label.clone(),
-        ]);
-    }
-    let search = words
-        .iter()
-        .filter(|part| !part.is_empty())
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .join("\n");
-    let mut seen = BTreeSet::new();
-    let keywords = words
-        .iter()
-        .map(|word| word.trim().chars().take(100).collect::<String>())
-        .filter(|word| !word.is_empty() && seen.insert(word.to_lowercase()))
-        .take(50)
-        .collect::<Vec<_>>();
-    (search, keywords)
-}
-
 async fn new_projection(
     db: &mut PgConnection,
+    user: Option<i32>,
     agent: i32,
     source_prefix: &str,
     name: &str,
     identities: &[Identity],
-    coordinates: &Coordinates,
+    coordinates: Option<&Coordinates>,
 ) -> Result<Uuid, ApiError> {
     let id = Uuid::new_v4();
     let source_ref = format!("{source_prefix}:{}", Uuid::new_v4().simple());
     let filename = format!("messenger-contact-{source_ref}.json");
-    let (messaging_id, user_id) =
-        identities
-            .first()
-            .map_or(("address_book", source_ref.as_str()), |identity| {
-                (
-                    if identity.kind == "galaris_user" {
-                        "internal"
-                    } else {
-                        identity.namespace.as_str()
-                    },
-                    identity.external_id.as_str(),
-                )
-            });
-    let metadata = json!({
+    let (messaging_id, user_id) = identities
+        .first()
+        .filter(|identity| source_prefix != "address-book" || identity.namespace == "mail")
+        .map_or(("address_book", source_ref.as_str()), |identity| {
+            (
+                if identity.kind == "galaris_user" {
+                    "internal"
+                } else {
+                    identity.namespace.as_str()
+                },
+                identity.external_id.as_str(),
+            )
+        });
+    let mut metadata = json!({
         "projection_version":1,"source_kind":"messenger_contact","messaging_id":messaging_id,
         "user_id":user_id,"display_name":name,"display_name_override":name,"identities_managed":true,
-        "memory_filename":filename,"coordinates":coordinates,
+        "memory_filename":filename,
     });
-    let (search_text, keywords) = projection_text(name, identities, coordinates);
+    if let Some(value) = coordinates {
+        metadata["coordinates"] = json!(value);
+    }
+    let empty = Coordinates::default();
+    let (html, keywords) =
+        projection::render(name, identities, coordinates.unwrap_or(&empty), &metadata)?;
     sync_contact_projection(
         db,
         ContactProjection {
+            user,
             agent,
             id,
             source_ref: &source_ref,
             title: title(name),
             metadata,
-            search_text,
+            html,
             keywords,
         },
         true,
@@ -363,22 +432,24 @@ async fn new_projection(
 
 async fn refresh(
     db: &mut PgConnection,
+    user: Option<i32>,
     agent: i32,
     projection: Projection,
     name: &str,
     identities: &[Identity],
     coordinates: &Coordinates,
 ) -> Result<(), ApiError> {
-    let (search_text, keywords) = projection_text(name, identities, coordinates);
+    let (html, keywords) = projection::render(name, identities, coordinates, &projection.metadata)?;
     sync_contact_projection(
         db,
         ContactProjection {
+            user,
             agent,
             id: projection.id,
             source_ref: &projection.managed_source_ref,
             title: title(name),
             metadata: projection.metadata,
-            search_text,
+            html,
             keywords,
         },
         false,
@@ -389,6 +460,7 @@ async fn refresh(
 
 pub(super) async fn merge(
     db: &mut PgConnection,
+    user: Option<i32>,
     agent: i32,
     from: Uuid,
     to: Uuid,
@@ -397,9 +469,10 @@ pub(super) async fn merge(
         return Err(conflict("A contact cannot be merged into itself."));
     }
     lock_directory(db, agent).await?;
-    if let Some(owner) = directory::owner(db, to).await?
-        && owner != agent
-    {
+    let owner = directory::owner(db, to).await?.ok_or_else(|| {
+        ApiError::new(StatusCode::NOT_FOUND, "Source or target contact not found.")
+    })?;
+    if owner != agent {
         return Err(conflict(
             "Contacts owned by different agents cannot be merged.",
         ));
@@ -419,7 +492,10 @@ pub(super) async fn merge(
     if !coordinates.merge(directory::coordinates_from(&source.metadata)?) {
         return Err(conflict("The merged contact exceeds the coordinate limit."));
     }
-    let rewired = super::merge::rewire(db, agent, from, to).await?;
+    let mut rewired = super::merge::rewire(db, agent, from, to).await?;
+    if let Some(count) = rewired.remove("tasks") {
+        rewired.insert("work_items", count);
+    }
     let mut merged_ids = target
         .metadata
         .get("merged_contact_item_ids")
@@ -433,6 +509,14 @@ pub(super) async fn merge(
     target.metadata["merged_contact_item_ids"] = json!(merged_ids);
     target.metadata["coordinates"] = json!(coordinates);
     target.metadata["identities_managed"] = json!(true);
+    crate::app::memory::contact_projection::stage_merged_metadata(
+        db,
+        agent,
+        to,
+        user,
+        &target.metadata,
+    )
+    .await?;
     if let Some(fields) = target.metadata.as_object_mut() {
         fields.remove("galaris_user_id");
     }
@@ -441,8 +525,10 @@ pub(super) async fn merge(
         .await?
         .ok_or_else(missing)?
         .display_name;
-    refresh(db, agent, target, &name, &identities, &coordinates).await?;
-    if !crate::app::memory::contact_projection::retire_merged_contact(db, agent, from).await? {
+    refresh(db, user, agent, target, &name, &identities, &coordinates).await?;
+    if !crate::app::memory::contact_projection::retire_merged_contact(db, agent, from, to, user)
+        .await?
+    {
         return Err(conflict(
             "The source contact requires archival conversion before merging.",
         ));

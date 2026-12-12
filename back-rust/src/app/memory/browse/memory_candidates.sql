@@ -1,6 +1,16 @@
 -- Non-Document candidates for one authorized Agent. The caller must resolve
 -- requires_source_check before returning any results or counts from that scope.
 SELECT m.id,
+       CASE WHEN search.literal IS NOT NULL THEN
+           m.search_vector_folded @@ search.memory_query
+           OR strpos(lower(m.title), lower(search.literal)) > 0
+           OR strpos(lower(m.search_text), lower(search.literal)) > 0
+       END AS lexical_match,
+       CASE WHEN search.literal IS NOT NULL THEN
+           CASE WHEN search.entity_prefix IS NOT NULL AND lower(m.title) = lower(search.literal) THEN 2
+                ELSE ts_rank_cd(m.search_vector_folded, search.memory_query) END
+           + CASE WHEN m.search_vector_folded @@ search.entity_query THEN 1 ELSE 0 END
+       END AS lexical_rank,
        jsonb_build_object(
            'id', m.id, 'revision', m.revision, 'lock_version', m.lock_version,
            'topic_id', m.topic_id, 'document_id', NULL, 'document_revision', NULL,
@@ -28,6 +38,7 @@ SELECT m.id,
         OR (evidence.required
             AND NOT sources.admitted AND sources.needs_provider)) AS requires_source_check
 FROM public.memory_items m
+CROSS JOIN criteria search
 LEFT JOIN document_refs structure ON m.node_kind IN ('attachment', 'folder')
    AND structure.id = m.id AND structure.node_kind = m.node_kind
 CROSS JOIN LATERAL (
@@ -50,8 +61,6 @@ CROSS JOIN LATERAL (
     WHERE source.item_id = m.id AND evidence.required
 ) sources
 WHERE m.deleted_at IS NULL AND m.node_kind <> 'document'
-  AND (m.managed_source_kind IS DISTINCT FROM 'file_catalogue'
-       OR EXISTS (SELECT FROM visible_catalogue entry WHERE entry.node_id = m.id))
   AND CASE WHEN m.node_kind IN ('attachment', 'folder') THEN structure.id IS NOT NULL
            ELSE ownership.owned OR ownership.public_projection
       END

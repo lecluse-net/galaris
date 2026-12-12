@@ -52,6 +52,10 @@ pub(crate) fn fixture_policy() -> ProviderPolicy {
         host_identity: "b".repeat(64),
         revision: "c".repeat(40),
         is_dev: false,
+        catalogue_directory: std::env::temp_dir().join(Uuid::new_v4().simple().to_string()),
+        sample_directory: std::env::temp_dir().join(Uuid::new_v4().simple().to_string()),
+        python_packages: None,
+        python_digests: None,
         catalogue: None,
     }
 }
@@ -107,16 +111,22 @@ fn zip(
             "sha256":hex::encode(Sha256::digest(declared)),
         }],
     })).unwrap();
-    let signature = SigningKey::from_bytes(&[39; 32]).sign(&manifest).to_bytes();
     let extension = if format == 3 { "json" } else { "py" };
     let backend = format!("backend/{code}.{extension}");
+    signed_zip(&manifest, &[(backend.as_str(), stored)], extra)
+}
+
+pub(super) fn signed_zip(manifest: &[u8], files: &[(&str, &[u8])], extra: bool) -> Vec<u8> {
+    let signature = SigningKey::from_bytes(&[39; 32]).sign(manifest).to_bytes();
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     for (name, data) in [
-        ("manifest.json", manifest.as_slice()),
+        ("manifest.json", manifest),
         ("manifest.sig", signature.as_slice()),
-        (backend.as_str(), stored),
-    ] {
+    ]
+    .into_iter()
+    .chain(files.iter().copied())
+    {
         zip.start_file(name, options).unwrap();
         zip.write_all(data).unwrap();
     }
@@ -126,6 +136,53 @@ fn zip(
         zip.write_all(b"{}").unwrap();
     }
     zip.finish().unwrap().into_inner()
+}
+
+fn content_bundle(code: &str, data: &[u8], module: Option<&[u8]>) -> Vec<u8> {
+    let labels = json!({"en":"Fixture","fr":"Exemple"});
+    let mut entry = json!({
+        "family":"data_template", "code":code, "label":labels,
+        "contract_version":1, "sha256":hex::encode(Sha256::digest(data))
+    });
+    let members = if let Some(module) = module {
+        entry["family"] = json!("document_format");
+        entry["version"] = json!(1);
+        entry["frontend_sha256"] = json!(hex::encode(Sha256::digest(module)));
+        vec![
+            (format!("backend/{code}.py"), data),
+            (format!("frontend/{code}.mjs"), module),
+        ]
+    } else {
+        vec![(format!("data/{code}.json"), data)]
+    };
+    let manifest = serde_json::to_vec(&json!({
+        "format_version":2, "code":code, "version":"3.0.0", "label":labels, "description":labels,
+        "minimum_galaris_version":"0.1.0", "maximum_galaris_version_exclusive":"0.3.0",
+        "contributions":[entry],
+    }))
+    .unwrap();
+    let files: Vec<_> = members
+        .iter()
+        .map(|(name, data)| (name.as_str(), *data))
+        .collect();
+    signed_zip(&manifest, &files, false)
+}
+
+#[test]
+fn templates_require_json_and_document_assets_do_not_execute_the_backend() {
+    let policy = fixture_policy();
+    let code = "synthetic.signed";
+    let invalid = content_bundle(code, b"not-json", None);
+    assert_eq!(
+        archive::read(&invalid, &policy.publishers).unwrap_err(),
+        InvalidArchive::Invalid
+    );
+    let js = b"export default {}";
+    let bundle = content_bundle(code, b"raise NotImplementedError()", Some(js));
+    let verified = archive::read(&bundle, &policy.publishers).unwrap();
+    assert_eq!(verified.frontend[code].as_slice(), js);
+    assert!(verified.templates.is_empty());
+    assert!(verified.providers.is_empty());
 }
 
 #[test]
@@ -277,7 +334,7 @@ fn rejects_changed_member_undeclared_member_and_unsafe_provider_definition() {
     }
 }
 
-async fn token(pool: &PgPool, scope: &str, privileges: &[&str]) -> String {
+pub(super) async fn token(pool: &PgPool, scope: &str, privileges: &[&str]) -> String {
     let marker = format!("plugin-{scope}-{}", Uuid::new_v4().simple());
     let token = format!("ut_synthetic_{marker}");
     sqlx::query(
@@ -306,7 +363,7 @@ async fn token(pool: &PgPool, scope: &str, privileges: &[&str]) -> String {
     token
 }
 
-async fn receive(request: reqwest::RequestBuilder, expected: StatusCode) -> Value {
+pub(super) async fn receive(request: reqwest::RequestBuilder, expected: StatusCode) -> Value {
     let response = request.send().await.unwrap();
     let status = response.status();
     let body = response.text().await.unwrap();
@@ -345,7 +402,7 @@ async fn postgres_signed_provider_http_install_activate_replace_and_withdraw() {
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/plugins", listener.local_addr().unwrap());
-    let app = router::routes(Ok(policy.clone())).with_state(state);
+    let app = router::routes(Ok(policy.clone())).with_state(state.clone());
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
@@ -417,6 +474,35 @@ async fn postgres_signed_provider_http_install_activate_replace_and_withdraw() {
     );
     let first = inspect(&bytes).await;
     assert_eq!(first["compatibility"], "supported");
+    let catalogue = format!("{base}/catalog");
+    let download = format!("{catalogue}/{}", first["digest"].as_str().unwrap());
+    for url in [&catalogue, &download] {
+        receive(
+            client.get(url.as_str()).bearer_auth(&reader),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    }
+    std::fs::create_dir(&policy.catalogue_directory).unwrap();
+    std::fs::write(policy.catalogue_directory.join("release.zip"), &bytes).unwrap();
+    let entries = receive(client.get(&catalogue).bearer_auth(&editor), StatusCode::OK).await;
+    assert_eq!(entries, json!([first]));
+    let response = client
+        .get(&download)
+        .bearer_auth(&editor)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "application/zip");
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(response.bytes().await.unwrap().as_ref(), bytes.as_slice());
+    std::fs::remove_dir_all(&policy.catalogue_directory).unwrap();
+    receive(
+        client.get(&download).bearer_auth(&editor),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
     assert_eq!(
         install(&bytes, &first, StatusCode::OK).await["active"],
         false
@@ -582,5 +668,357 @@ async fn postgres_signed_provider_http_install_activate_replace_and_withdraw() {
             .unwrap()
             .is_none()
     );
+    let data = br#"[{"sku":"synthetic"}]"#;
+    let template = content_bundle(&code, data, None);
+    let preview = inspect(&template).await;
+    assert_eq!(preview["compatibility"], "supported");
+    install(&template, &preview, StatusCode::OK).await;
+    let template_url = format!("{base}/{code}/templates/{code}");
+    receive(client.get(&template_url), StatusCode::UNAUTHORIZED).await;
+    receive(
+        client.get(&template_url).bearer_auth(&reader),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    change("3.0.0", "activate", StatusCode::OK).await;
+    let response = client
+        .get(&template_url)
+        .bearer_auth(&reader)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "application/json");
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(response.bytes().await.unwrap().as_ref(), data);
+    change("3.0.0", "deactivate", StatusCode::OK).await;
+    change("3.0.0", "remove", StatusCode::OK).await;
+    receive(
+        client.get(&template_url).bearer_auth(&reader),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    // Rust can install an executable without importing it. Selection and
+    // qualification still belong to the Python worker that owns its registry.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let coexist = format!("http://{}/api/plugins", listener.local_addr().unwrap());
+    let app = router::configured_routes(Ok(policy.clone()), true).with_state(state);
+    let coexist_server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let drawing = format!("synthetic.drawing-{}", Uuid::new_v4().simple());
+    let js = b"export default {}";
+    let document = content_bundle(&drawing, b"# trusted fixture", Some(js));
+    let bundled = archive::read(&document, &policy.publishers).unwrap();
+    let asset_url = format!("{base}/assets/{}/{drawing}.mjs", bundled.digest);
+    let installed = receive(
+        client
+            .post(format!("{coexist}/install"))
+            .bearer_auth(&editor)
+            .multipart(
+                upload(&document)
+                    .text("digest", bundled.digest.clone())
+                    .text("host_identity", policy.host_identity.clone()),
+            ),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(installed["installed"], true);
+    assert_eq!(installed["active"], false);
+    assert_eq!(installed["selected"], false);
+    // Simulate the runtime selection, then its distinct success receipt.
+    let release: i32 = sqlx::query_scalar(
+        "UPDATE public.plugin_releases SET active=true
+         WHERE code=$1 AND digest=$2 AND installed AND NOT active RETURNING id",
+    )
+    .bind(&drawing)
+    .bind(&bundled.digest)
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    receive(client.get(&asset_url), StatusCode::NOT_FOUND).await;
+    sqlx::query("INSERT INTO public.plugin_events (release_id, operation, forced) VALUES($1, 'activated', false)")
+        .bind(release).execute(&mut *conn).await.unwrap();
+    let response = client.get(&asset_url).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(response.bytes().await.unwrap().as_ref(), js);
+    // A coexistence reader additionally requires a live generation from the
+    // API process. An unlocked file left behind after a crash is not enough.
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let asset = format!("{coexist}/assets/{}/{drawing}.mjs", bundled.digest);
+    let detail = format!("{coexist}/{drawing}");
+    receive(client.get(&asset), StatusCode::NOT_FOUND).await;
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&policy.catalogue_directory)
+        .unwrap();
+    let mut snapshot = std::fs::OpenOptions::new()
+        .mode(0o600)
+        .write(true)
+        .create_new(true)
+        .open(policy.catalogue_directory.join(".python-active.json"))
+        .unwrap();
+    snapshot.lock().unwrap();
+    snapshot
+        .write_all(&serde_json::to_vec(&[&bundled.digest]).unwrap())
+        .unwrap();
+    let published = receive(client.get(&detail).bearer_auth(&reader), StatusCode::OK).await;
+    assert_eq!(published["releases"][0]["active"], true);
+    let module = client.get(&asset).send().await.unwrap();
+    assert_eq!(module.status(), StatusCode::OK);
+    assert_eq!(module.bytes().await.unwrap().as_ref(), js);
+    drop(snapshot);
+    receive(client.get(&asset), StatusCode::NOT_FOUND).await;
+    let stopped = receive(client.get(&detail).bearer_auth(&reader), StatusCode::OK).await;
+    assert_eq!(stopped["releases"][0]["active"], false);
+    assert_eq!(stopped["releases"][0]["selected"], true);
+    coexist_server.abort();
+    let catalogue_key = SigningKey::from_bytes(&[29; 32]);
+    let cache = CatalogueCache::new(
+        &policy.catalogue_directory,
+        "https://catalogue.example.invalid/",
+        catalogue_key.verifying_key().to_bytes(),
+    );
+    let now = chrono::Utc::now();
+    let index = serde_json::to_vec(&json!({
+        "format_version": 1, "sequence": 1, "issued_at": now,
+        "expires_at": now + chrono::TimeDelta::hours(1),
+        "releases": [], "revoked": [bundled.digest],
+    }))
+    .unwrap();
+    let signature = catalogue_key.sign(&index).to_bytes();
+    let envelope = [signature.as_slice(), index.as_slice()].concat();
+    assert!(cache.accept(&envelope, || now).unwrap().is_some());
+    let mut withdrawn = policy.clone();
+    withdrawn.catalogue = Some(std::sync::Arc::new(cache));
+    for _ in 0..2 {
+        super::registry::apply_revocations(&pool, &withdrawn)
+            .await
+            .unwrap();
+    }
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM public.plugin_events WHERE release_id=$1 AND operation='revoked'",
+    )
+    .bind(release)
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(receipts, 1);
+    std::fs::remove_dir_all(&policy.catalogue_directory).unwrap();
+    receive(client.get(&asset_url), StatusCode::NOT_FOUND).await;
     server.abort();
+}
+
+#[test]
+fn signed_yaml_presets_require_matching_identity_and_connection_owned_credentials() {
+    let labels = json!({"en":"Fixture","fr":"Exemple"});
+    let policy = fixture_policy();
+    let bundle = |yaml: &str| {
+        let data = yaml.as_bytes();
+        let manifest = serde_json::to_vec(&json!({
+            "format_version":1, "code":"synthetic.catalogue", "version":"1.0.0",
+            "label":labels, "description":labels,
+            "minimum_galaris_version":"0.1.0", "maximum_galaris_version_exclusive":"2.0.0",
+            "contributions":[{
+                "family":"service_preset", "code":"fixture-rest", "label":labels,
+                "contract_version":1, "sha256":hex::encode(Sha256::digest(data))
+            }],
+        }))
+        .unwrap();
+        archive::read(
+            &signed_zip(&manifest, &[("services/fixture-rest.yaml", data)], false),
+            &policy.publishers,
+        )
+    };
+    let yaml = r#"
+code: fixture-rest
+label: Synthetic REST
+catalog:
+  version: 1.0.0
+capabilities: [rest.api]
+rest_config:
+  base_url: https://fixture.example.invalid
+"#;
+    let valid = bundle(yaml).unwrap();
+    assert!(valid.presets_supported);
+    assert_eq!(
+        valid.presets[0]["catalog"]["plugin_code"],
+        "synthetic.catalogue"
+    );
+    assert_eq!(valid.presets[0]["catalog"]["plugin_version"], "1.0.0");
+    assert!(bundle(&yaml.replace("fixture-rest", "other-name")).is_err());
+    assert!(
+        bundle(&format!(
+            "{yaml}connection_schema:\n  params:\n    key: {{type: password, default: forbidden}}"
+        ))
+        .is_err()
+    );
+    assert!(bundle(&format!("{yaml}description: &a value\nicon: *a")).is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL rust_test"]
+async fn postgres_coexist_plugin_mutations_keep_samples_and_signed_selection_separate() {
+    let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "rust_test",
+    );
+    let editor = token(&pool, "editor", &["PLUGIN_EDIT"]).await;
+    let reader = token(&pool, "reader", &["PLUGIN_ACCESS"]).await;
+    let mut policy = fixture_policy();
+    policy.is_dev = true;
+    let sample = policy.sample_directory.join("drawing");
+    std::fs::create_dir_all(&sample).unwrap();
+    let labels = json!({"en":"Fixture","fr":"Exemple"});
+    std::fs::write(
+        sample.join("manifest.json"),
+        json!({
+            "code":"sample.drawing", "version":"1.0.0", "label":labels,
+            "description":labels, "contributions":[{
+                "family":"document_format", "code":"sample.drawing", "label":labels,
+                "contract_version":1,
+            }],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/api/plugins", listener.local_addr().unwrap());
+    let app = router::configured_routes(Ok(policy.clone()), true).with_state(AppState {
+        pool: pool.clone(),
+        encryption: None,
+        secure_cookies: false,
+        shutdown: CancellationToken::new(),
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .unwrap();
+    let sample_state = async |active: bool| {
+        let entries = receive(client.get(&base).bearer_auth(&reader), StatusCode::OK).await;
+        let item = entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["manifest"]["code"] == "sample.drawing")
+            .unwrap();
+        assert_eq!(item["source"], "development_sample");
+        assert_eq!(item["active"], active);
+        let detail = receive(
+            client
+                .get(format!("{base}/sample.drawing"))
+                .bearer_auth(&reader),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(&detail["releases"][0], item);
+        assert_eq!(detail["events"], json!([]));
+    };
+    let change_sample = async |verb: &str, token: &str, status| {
+        receive(
+            client
+                .post(format!("{base}/sample.drawing/1.0.0/{verb}"))
+                .bearer_auth(token)
+                .json(&json!({"source":"development_sample"})),
+            status,
+        )
+        .await
+    };
+    sample_state(true).await;
+    change_sample("deactivate", &reader, StatusCode::FORBIDDEN).await;
+    sample_state(true).await;
+    for _ in 0..2 {
+        assert_eq!(
+            change_sample("deactivate", &editor, StatusCode::OK).await["active"],
+            false
+        );
+    }
+    sample_state(false).await;
+    assert_eq!(
+        change_sample("remove", &editor, StatusCode::CONFLICT).await["detail"],
+        "development_sample",
+    );
+    change_sample("activate", &editor, StatusCode::OK).await;
+    sample_state(true).await;
+
+    let code = format!("synthetic.data-{}", Uuid::new_v4().simple());
+    let bytes = content_bundle(&code, br#"{"fixture":true}"#, None);
+    let preview = receive(
+        client
+            .post(format!("{base}/preview"))
+            .bearer_auth(&editor)
+            .multipart(upload(&bytes)),
+        StatusCode::OK,
+    )
+    .await;
+    let digest = preview["digest"].as_str().unwrap();
+    let host = preview["host_identity"].as_str().unwrap();
+    let install = async |token: &str, expected: &str, status| {
+        receive(
+            client
+                .post(format!("{base}/install"))
+                .bearer_auth(token)
+                .multipart(
+                    upload(&bytes)
+                        .text("digest", expected.to_owned())
+                        .text("host_identity", host.to_owned())
+                        .text("force", "False"),
+                ),
+            status,
+        )
+        .await
+    };
+    install(&reader, digest, StatusCode::FORBIDDEN).await;
+    assert_eq!(
+        install(&editor, &"0".repeat(64), StatusCode::CONFLICT).await["detail"],
+        "preview_changed",
+    );
+    let (a, b) = tokio::join!(
+        install(&editor, digest, StatusCode::OK),
+        install(&editor, digest, StatusCode::OK),
+    );
+    assert_eq!(a, b);
+    assert_eq!(a["active"], false);
+    let change = async |verb: &str, status| {
+        receive(
+            client
+                .post(format!("{base}/{code}/3.0.0/{verb}"))
+                .bearer_auth(&editor)
+                .json(&json!({"host_identity":host})),
+            status,
+        )
+        .await
+    };
+    assert_eq!(change("activate", StatusCode::OK).await["active"], true);
+    assert_eq!(change("activate", StatusCode::OK).await["active"], true);
+    assert_eq!(
+        change("remove", StatusCode::CONFLICT).await["detail"],
+        "deactivate_first"
+    );
+    assert_eq!(change("deactivate", StatusCode::OK).await["active"], false);
+    assert_eq!(change("remove", StatusCode::OK).await["installed"], false);
+    let detail = receive(
+        client.get(format!("{base}/{code}")).bearer_auth(&reader),
+        StatusCode::OK,
+    )
+    .await;
+    let events = detail["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["operation"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(events, ["removed", "deactivated", "activated", "installed"]);
+    server.abort();
+    std::fs::remove_dir_all(&policy.sample_directory).unwrap();
 }

@@ -1,6 +1,43 @@
 use super::{library_state::seed_reader, media_sources::{CHECKSUM, KEYWORD, assert_hits, media_item}, *};
 
+mod webdav;
+mod affine;
+mod mail;
 type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
+const CATALOGUE: &str = "synthetic-archive";
+
+pub(super) async fn seed_catalogue(
+    db: &mut PgConnection, agent: i32, connection: i32, uri: &str,
+) -> TestResult<Uuid> {
+    let node = seed_memory(db, agent).await?;
+    bind_catalogue(db, node, connection, uri).await?;
+    Ok(node)
+}
+
+pub(super) async fn bind_catalogue(
+    db: &mut PgConnection, node: Uuid, connection: i32, uri: &str,
+) -> TestResult<()> {
+    sqlx::query("UPDATE public.memory_items SET title='Archive',keywords=$2,source_managed=true,
+                 managed_source_kind='file_catalogue',managed_source_ref=id::text,read_only=true
+                 WHERE id=$1")
+        .bind(node).bind(json!([CATALOGUE])).execute(&mut *db).await?;
+    sqlx::query("WITH location AS (
+           INSERT INTO public.memory_urls(id,memory_node_id,url) VALUES(gen_random_uuid(),$1,$2)
+           RETURNING id,url
+         )
+         INSERT INTO public.file_catalog_entries(id,agent_id,connection_id,binding_stamp,runtime,uri,
+            uri_key,generation,descriptor,notes,enrichment_text,present,operation_started_at,last_seen_at,memory_url_id)
+         SELECT gen_random_uuid(),c.agent_id,c.id,
+            encode(sha256(convert_to(jsonb_build_array(s.file_share_config,s.global_params,s.connection_schema,
+              s.mcp_config,(SELECT jsonb_object_agg(param_name,param_value) FROM public.connection_params
+                            WHERE connection_id=c.id))::text,'UTF8')),'hex'),
+            'internal',location.url,encode(sha256(convert_to(location.url,'UTF8')),'hex'),1,'{}','','',
+            true,now(),now(),location.id
+         FROM public.connections c JOIN public.services s ON s.id=c.service_id CROSS JOIN location
+         WHERE c.id=$3")
+        .bind(node).bind(uri).bind(connection).execute(db).await?;
+    Ok(())
+}
 
 pub(super) struct ChatFile {
     pub(super) connection: i32,
@@ -81,6 +118,16 @@ async fn postgres_memory_browse_checks_live_chat_attachments_and_managed_aliases
     sqlx::query("UPDATE public.params SET value='[\"internal\"]' WHERE name='MESSENGER_ENABLED_CHANNELS'")
         .execute(&mut *tx).await?;
     let current = seed_chat_file(&mut tx, service, agent).await?;
+    let node = seed_catalogue(&mut tx, agent, current.connection, &current.uri()).await?;
+    let body = "<p>Private archive notes</p>";
+    let digest = crate::app::memory::projection::digest(body);
+    sqlx::query("UPDATE public.memory_items SET content=$2,provider_code='native',content_type='text',
+                 content_hash=$3 WHERE id=$1")
+        .bind(node).bind(body).bind(&digest).execute(&mut *tx).await?;
+    let dependent = media_item(&mut tx, agent, "Archive analysis",
+        json!({ (format!("memory://{node}")): digest })).await?;
+    sqlx::query("UPDATE public.memory_items SET keywords=$2 WHERE id=$1")
+        .bind(dependent).bind(json!(["archive-analysis"])).execute(&mut *tx).await?;
     let foreign = seed_chat_file(&mut tx, service, other).await?;
     let managed_uri = format!("file://{}", current.id);
     let local_locator = format!("chat://{}/{}", current.room,
@@ -119,7 +166,7 @@ async fn postgres_memory_browse_checks_live_chat_attachments_and_managed_aliases
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let endpoint = format!("http://{}/api/memory/browse", listener.local_addr()?);
     let state = AppState { pool: pool.clone(), secure_cookies: false,
-        encryption: Some(encryption), shutdown: CancellationToken::new() };
+        encryption: Some(encryption.clone()), shutdown: CancellationToken::new() };
     let server = tokio::spawn(async move {
         axum::serve(listener, crate::app::memory::routes().with_state(state)).await
     });
@@ -134,8 +181,29 @@ async fn postgres_memory_browse_checks_live_chat_attachments_and_managed_aliases
         Ok::<Value, Box<dyn std::error::Error>>(response.json().await?)
     };
     let visible = ["A native Chat attachment", "B exact managed alias", "C local room locator"];
+    let catalogue = || async {
+        client.post(&endpoint).bearer_auth(&token)
+            .json(&json!({"agent_id":agent,"keyword":CATALOGUE,"query":"","hybrid":true}))
+            .send().await?.error_for_status()?.json::<Value>().await
+    };
+    let analysis = || async {
+        client.post(&endpoint).bearer_auth(&token)
+            .json(&json!({"agent_id":agent,"keyword":"archive-analysis","query":"","hybrid":true}))
+            .send().await?.error_for_status()?.json::<Value>().await
+    };
+    let archive = catalogue().await?;
+    assert_hits(&archive, 1, &["Archive"], false);
+    assert_eq!(archive["hits"][0]["item"]["urls"], json!([current.uri()]));
+    assert_hits(&analysis().await?, 1, &["Archive analysis"], false);
     assert_hits(&early().await?, 8, &visible, true);
-    assert_eq!(send(7, 1).await?.status(), StatusCode::NOT_IMPLEMENTED);
+    let legacy: Value = send(7, 1).await?.error_for_status()?.json().await?;
+    assert_hits(&legacy, 8, &["H legacy name"], false);
+    sqlx::query("UPDATE public.files SET name='renamed.wav' WHERE id=$1")
+        .bind(current.id).execute(&pool).await?;
+    let renamed: Value = send(7, 1).await?.error_for_status()?.json().await?;
+    assert_hits(&renamed, 8, &[], false);
+    sqlx::query("UPDATE public.files SET name='synthetic-chat.wav' WHERE id=$1")
+        .bind(current.id).execute(&pool).await?;
 
     sqlx::query("DELETE FROM public.file_aliases WHERE uri=$1 AND file_id=$2")
         .bind(current.uri()).bind(current.id).execute(&pool).await?;
@@ -145,6 +213,8 @@ async fn postgres_memory_browse_checks_live_chat_attachments_and_managed_aliases
 
     sqlx::query("UPDATE public.messenger_messages SET metadata='{\"conversation_output_pending\":true}' WHERE id=$1")
         .bind(current.message).execute(&pool).await?;
+    assert_hits(&catalogue().await?, 1, &[], false);
+    assert_hits(&analysis().await?, 1, &[], false);
     assert_hits(&early().await?, 8, &[], true);
     sqlx::query("UPDATE public.messenger_messages SET metadata='{}' WHERE id=$1")
         .bind(current.message).execute(&pool).await?;
@@ -175,11 +245,47 @@ async fn postgres_memory_browse_checks_live_chat_attachments_and_managed_aliases
         .execute(&pool).await?;
     assert_hits(&early().await?, 8, &visible, true);
 
+    // The fallback has a history cutoff, while a stored UUID remains exact.
+    sqlx::query("INSERT INTO public.messenger_messages(id,connection_id,service_id,platform,
+            remote_message_id,direction,messenger_room_id,room_id,created_at)
+         SELECT gen_random_uuid(),connection_id,service_id,platform,gen_random_uuid()::text,
+            direction,messenger_room_id,room_id,created_at + n * interval '1 second'
+         FROM public.messenger_messages CROSS JOIN generate_series(1,30) n WHERE id=$1")
+        .bind(current.message).execute(&pool).await?;
+    let stale: Value = send(7, 1).await?.error_for_status()?.json().await?;
+    assert_hits(&stale, 8, &[], false);
+    assert_hits(&early().await?, 8, &visible, true);
+
     sqlx::query("DELETE FROM public.messenger_message_files WHERE message_id=$1 AND file_id=$2")
         .bind(current.message).bind(current.id).execute(&pool).await?;
     assert_hits(&early().await?, 8, &[], true);
     sqlx::query("UPDATE public.params SET value=$1 WHERE name='MESSENGER_ENABLED_CHANNELS'")
         .bind(initial_channels).execute(&pool).await?;
+
+    // The dependency can also require external verification. An unconfigured
+    // Console has no credentials, so no external request is possible.
+    let mut tx = pool.begin().await?;
+    let connection: i32 = sqlx::query_scalar(
+        "INSERT INTO public.connections(service_id,agent_id,active)
+         SELECT id,$1,true FROM public.services WHERE code='console'
+         ON CONFLICT(service_id,agent_id,singleton_key) DO UPDATE SET active=true RETURNING id"
+    ).bind(agent).fetch_one(&mut *tx).await?;
+    sqlx::query("INSERT INTO public.connection_params(connection_id,param_name,param_value)
+                 VALUES($1,'services.fileindexing','known_uris') ON CONFLICT(connection_id,param_name)
+                 DO UPDATE SET param_value=excluded.param_value")
+        .bind(connection).execute(&mut *tx).await?;
+    bind_catalogue(&mut tx, node, connection, "console://synthetic.wav").await?;
+    tx.commit().await?;
+    let result = client.post(&endpoint).bearer_auth(&token)
+        .json(&json!({"agent_id":agent,"keyword":"archive-analysis","query":"","hybrid":true}))
+        .send().await?;
+    assert_eq!(result.status(), StatusCode::SERVICE_UNAVAILABLE);
+    sqlx::query("UPDATE public.connections SET active=false WHERE id=$1")
+        .bind(connection).execute(&pool).await?;
+    assert_hits(&analysis().await?, 1, &[], false);
+    webdav::exercise(&pool, agent, node, &encryption, &client, &endpoint, &token).await?;
+    affine::exercise(&pool, agent, node, &encryption, &client, &endpoint, &token).await?;
+    mail::exercise(&pool, agent, node, role, &encryption, &client, &endpoint, &token).await?;
     server.abort();
     Ok(())
 }

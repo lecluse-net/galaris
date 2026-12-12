@@ -10,6 +10,7 @@ pub(crate) enum Operation {
     SoundGenerate,
     MusicGenerate,
     VideoGenerate,
+    ImageRead,
     AudioRead,
     VideoRead,
 }

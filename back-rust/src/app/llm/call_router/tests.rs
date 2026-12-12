@@ -98,6 +98,7 @@ fn ids(rows: &Value) -> Vec<Uuid> {
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL after Rust DbAdmin synchronization"]
 async fn postgres_running_calls_http_keeps_live_scope_filters_and_private_traces() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();
@@ -359,15 +360,74 @@ async fn postgres_running_calls_http_keeps_live_scope_filters_and_private_traces
         shutdown: CancellationToken::new(),
     };
     let server = tokio::spawn(async move {
-        axum::serve(listener, routes().with_state(state))
-            .await
-            .unwrap()
+        axum::serve(
+            listener,
+            routes()
+                .merge(control_routes())
+                .merge(crate::app::llm::run_usage::routes())
+                .with_state(state),
+        )
+        .await
+        .unwrap()
     });
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
     let filters = format!("date_from={DAY}&date_to={DAY}");
     let scoped = format!("{url}?{filters}");
     let read = |params: &str, token: &str| client.get(params).bearer_auth(token).send();
+    let base = url.strip_suffix("/running").unwrap();
+    let work_filter = format!(
+        "{base}?work_ids={}&work_ids={work}&limit=500",
+        Uuid::new_v4()
+    );
+    let filtered = read(&work_filter, &owner_token).await.unwrap();
+    let filtered: Value = serde_json::from_slice(&filtered.bytes().await.unwrap()).unwrap();
+    assert_eq!(ids(&filtered), [by_work]);
+    for id in [outside, private_call, archived] {
+        assert_eq!(
+            read(&format!("{base}/{id}"), &owner_token)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(
+        read(&format!("{base}/{terminal}"), &owner_token)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        read(&format!("{base}/history"), &unprivileged_token)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    sqlx::query("UPDATE llm_calls SET cost=1.5 WHERE id=$1")
+        .bind(archived)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for errors in [false, true] {
+        let response = read(
+            &format!("{base}/history?{filters}&errors_only={errors}"),
+            &owner_token,
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let page: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(page["total"], if errors { 0 } else { 1 });
+        assert_eq!(page["summary"]["completed"], 1);
+        assert_eq!(page["summary"]["running"], 4);
+        assert_eq!(page["summary"]["total_cost"], 1.5);
+        if !errors {
+            assert_eq!(ids(&page["items"]), [terminal]);
+        }
+    }
     let data = read(&scoped, &owner_token).await.unwrap();
     assert_eq!(data.status(), StatusCode::OK);
     let data: Value = serde_json::from_slice(&data.bytes().await.unwrap()).unwrap();
@@ -385,9 +445,9 @@ async fn postgres_running_calls_http_keeps_live_scope_filters_and_private_traces
     assert_eq!(data[1]["process_label"], "Synthetic process");
     assert_eq!(data[2]["deep_room_id"], json!(room));
     assert_eq!(data[2]["purpose"], "conversation.text");
-    assert_eq!(data[3]["task_id"], json!(work));
-    assert_eq!(data[3]["task_label"], "Trace work");
-    assert_eq!(data[3]["task_status"], "EXEC");
+    assert_eq!(data[3]["work_id"], json!(work));
+    assert_eq!(data[3]["work_label"], "Trace work");
+    assert_eq!(data[3]["work_status"], "EXEC");
     assert_eq!(data[3]["prompt"], "<p>Original objective</p>");
 
     for (suffix, expected) in [
@@ -456,6 +516,305 @@ async fn postgres_running_calls_http_keeps_live_scope_filters_and_private_traces
             StatusCode::UNPROCESSABLE_ENTITY,
         );
     }
+
+    // Aggregate the whole logical run, including archived calls. A hidden
+    // runtime credential must own every contributing call.
+    let run = Uuid::new_v4();
+    sqlx::query("UPDATE llm_calls SET agent_run_id=$1 WHERE id IN ($2,$3)")
+        .bind(run)
+        .bind(terminal)
+        .bind(archived)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let runtime = format!("mcp_synthetic-runtime-{}", Uuid::new_v4());
+    use sha2::{Digest, Sha256};
+    let hash = hex::encode(Sha256::digest(runtime.as_bytes()));
+    sqlx::query(
+        "INSERT INTO agent_mcp_tokens(agent_id,token_hash,token_encrypted,enabled,hidden)
+        VALUES($1,$2,'synthetic',true,true)",
+    )
+    .bind(owned)
+    .bind(&hash)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let usage_url = format!(
+        "{}/llm/openai/runs/{run}/usage",
+        base.strip_suffix("/llm-calls").unwrap()
+    );
+    for bearer in [&owner_token, &runtime] {
+        let response = read(&usage_url, bearer).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let usage: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(usage["requests"], 2);
+        assert_eq!(usage["input_tokens"], 6);
+        assert_eq!(usage["cost"], 1.5);
+        assert_eq!(usage["token_quality"], "partial");
+    }
+    // Accounting must include calls beyond any display limit, including
+    // archived charges. Ownership must also cover the last of those calls.
+    let long_run = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.llm_calls(id,agent_id,agent_run_id,deleted_at,started_at,
+         created_at,updated_at,completed_at,status,provider_name,effective_model,requested_model,
+         stream,request_messages,prompt,system_prompt,response_text,reasoning,tool_calls,usage,
+         input_tokens,output_tokens,total_tokens,cache_read_tokens,cache_write_tokens,
+         reasoning_tokens,duration,cost,inference_cost,cost_estimated)
+         SELECT gen_random_uuid(),$1,$2,now(),now()+n*interval '1 microsecond',
+         now(),now(),now()+interval '1 second','completed','Synthetic','fixture','fixture',
+         false,'[]','','','','','[]','{}',1,0,1,0,0,0,0,0.001,0.001,false
+         FROM generate_series(1,10001) AS n",
+    )
+    .bind(owned)
+    .bind(long_run)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let long_url = usage_url.replace(&run.to_string(), &long_run.to_string());
+    let response = read(&long_url, &runtime).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let total: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(total["requests"], 10_001);
+    assert_eq!(total["input_tokens"], 10_001);
+    assert_eq!(total["cost_quality"], "exact");
+    assert!((total["cost"].as_f64().unwrap() - 10.001).abs() < 1e-8);
+    sqlx::query(
+        "UPDATE public.llm_calls SET agent_id=NULL WHERE id=(
+        SELECT id FROM public.llm_calls WHERE agent_run_id=$1 ORDER BY started_at DESC LIMIT 1)",
+    )
+    .bind(long_run)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        read(&long_url, &runtime).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    sqlx::query("UPDATE llm_calls SET agent_run_id=$1 WHERE id=$2")
+        .bind(run)
+        .bind(outside)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        read(&usage_url, &runtime).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    sqlx::query("UPDATE agent_mcp_tokens SET enabled=false WHERE token_hash=$1")
+        .bind(hash)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        read(&usage_url, &runtime).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let delete = |id: Uuid, token: &str| {
+        client
+            .delete(format!("{base}/{id}"))
+            .bearer_auth(token)
+            .send()
+    };
+    assert_eq!(
+        delete(terminal, &owner_token).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    let cleanup = || {
+        client
+            .delete(format!("{base}/cleanup"))
+            .bearer_auth(&owner_token)
+            .send()
+    };
+    assert_eq!(cleanup().await.unwrap().status(), StatusCode::FORBIDDEN);
+    grant(&pool, owner, "LLM_CALL_PURGE").await;
+    assert_eq!(
+        delete(outside, &owner_token).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        delete(private_call, &owner_token).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        delete(direct, &owner_token).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    sqlx::query("UPDATE llm_calls SET completed_at=started_at, cost=2.5, prompt=repeat('é',600) WHERE id=$1")
+        .bind(terminal).execute(&pool).await.unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            delete(terminal, &owner_token).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+    let archived_row:(i32,String,Value,f64)=sqlx::query_as(
+        "SELECT char_length(prompt),response_text,tool_calls,cost FROM llm_calls WHERE id=$1 AND deleted_at IS NOT NULL AND usage->>'trace_retention'='expired'"
+    ).bind(terminal).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        archived_row,
+        (
+            500,
+            String::new(),
+            json!([{"name":"mcp__galaris__lookup","status":"running"}]),
+            2.5
+        )
+    );
+    let mut tx = pool.begin().await.unwrap();
+    assert!(
+        archived_notice(&mut tx, Some(owner), terminal)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !archived_notice(&mut tx, Some(stranger), terminal)
+            .await
+            .unwrap()
+    );
+    tx.commit().await.unwrap();
+    let operation = Uuid::new_v4();
+    store
+        .create(
+            operation,
+            &json!({"prompt":"Synthetic","llm_id":1}),
+            &InferenceAuthority {
+                requester_user_id: Some(owner),
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(store.claim(operation).await.unwrap().is_some());
+    let current = store.read(operation).await.unwrap().attempts[0].id;
+    // Bulk purge crosses its 100-row boundary, without moving a foreign
+    // account's completed trace or the owner's still-running call.
+    let cleanup_run = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO llm_calls(id,agent_id,agent_run_id,started_at,completed_at,status,
+        provider_name,effective_model,requested_model,stream,request_messages,prompt,system_prompt,
+        response_text,reasoning,tool_calls,usage,input_tokens,output_tokens,total_tokens,
+        cache_read_tokens,cache_write_tokens,reasoning_tokens,duration,cost,created_at,updated_at)
+        SELECT gen_random_uuid(),CASE WHEN n=0 THEN $1 ELSE $2 END,$3,now(),now(),'completed',
+        'synthetic','model','model',false,'[]','request','','retained response','','[]','{}',
+        3,2,5,0,0,0,0,0.25,now(),now() FROM generate_series(0,101) AS n",
+    )
+    .bind(foreign)
+    .bind(owned)
+    .bind(cleanup_run)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for _ in 0..2 {
+        assert_eq!(cleanup().await.unwrap().status(), StatusCode::NO_CONTENT);
+    }
+    let counts:(i64,i64,f64)=sqlx::query_as("SELECT
+        count(*) FILTER(WHERE agent_id=$1 AND deleted_at IS NOT NULL AND response_text=''),
+        count(*) FILTER(WHERE agent_id=$2 AND deleted_at IS NULL AND response_text='retained response'),
+        sum(cost)::float8 FROM llm_calls WHERE agent_run_id=$3")
+        .bind(owned).bind(foreign).bind(cleanup_run).fetch_one(&pool).await.unwrap();
+    assert_eq!(counts, (101, 1, 25.5));
+    assert_eq!(
+        read(&format!("{base}/{direct}"), &owner_token)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    let controlled = call(
+        &pool,
+        Context {
+            agent: Some(owned),
+            inference_attempt: Some(current),
+            ..Default::default()
+        },
+        EVENING,
+        "running",
+        "Stop request",
+    )
+    .await;
+    let stop = |token: &str| {
+        client
+            .post(format!("{base}/{controlled}/stop"))
+            .bearer_auth(token)
+            .send()
+    };
+    assert_eq!(
+        stop(&owner_token).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            stop(&manager_token).await.unwrap().status(),
+            StatusCode::ACCEPTED
+        );
+    }
+    let commands: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM llm_inference_commands WHERE attempt_id=$1 AND action='stop'",
+    )
+    .bind(current)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(commands, 1);
+
+    // The autonomous endpoint cannot stop Python or an unknown future
+    // runtime. Only the coexistence entry may wake the old worker.
+    let legacy = Uuid::new_v4();
+    store
+        .create(
+            legacy,
+            &json!({"prompt":"Synthetic","llm_id":1}),
+            &InferenceAuthority {
+                requester_user_id: Some(owner),
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(store.claim(legacy).await.unwrap().is_some());
+    let attempt = store.read(legacy).await.unwrap().attempts[0].id;
+    let physical = call(
+        &pool,
+        Context {
+            agent: Some(owned),
+            inference_attempt: Some(attempt),
+            ..Default::default()
+        },
+        EVENING,
+        "running",
+        "Legacy stop",
+    )
+    .await;
+    for (schema, pilot, valid) in [
+        ("synthetic.future/v1", true, false),
+        ("galaris.text-inference-request/v1", false, false),
+        ("galaris.text-inference-request/v1", true, true),
+        ("galaris.text-inference-request/v1", true, true),
+    ] {
+        sqlx::query("UPDATE llm_inferences SET request=jsonb_set(request,'{schema_version}',to_jsonb($2::text)) WHERE id=$1")
+            .bind(legacy).bind(schema).execute(&pool).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let result =
+            super::super::store::stop_physical_call(&mut tx, physical, attempt, Some(owner), pilot)
+                .await;
+        if valid {
+            result.unwrap();
+            tx.commit().await.unwrap();
+        } else {
+            assert!(matches!(
+                result,
+                Err(super::super::store::StoreError::Conflict(_))
+            ));
+            tx.rollback().await.unwrap();
+        }
+    }
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT status='stopping' AND (SELECT count(*) FROM llm_inference_commands
+         WHERE inference_id=$1 AND attempt_id=$2 AND action='stop')=1 FROM llm_inferences WHERE id=$1"
+    ).bind(legacy).bind(attempt).fetch_one(&pool).await.unwrap());
 
     sqlx::query(
         "UPDATE public.assignments SET deleted_at=now() WHERE user_id=$1

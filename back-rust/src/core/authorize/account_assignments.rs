@@ -1,9 +1,9 @@
 use axum::{
     Extension, Json, Router,
-    extract::{Path, Query, State, rejection::JsonRejection},
-    http::{HeaderMap, StatusCode},
+    extract::{Path, Query, State, rejection::{JsonRejection, QueryRejection}},
+    http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{delete, get, put},
+    routing::{delete, get, post, put},
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection, types::Json as SqlJson};
@@ -16,7 +16,7 @@ use super::{
 use crate::core::{
     http::{ApiError, AppState, localized},
     user::{
-        Actor, PROFILE_COLUMNS, Profile, UserAccessObserver, lock_account_sharing,
+        LocalizedAccount, PROFILE_COLUMNS, Profile, UserAccessObserver, lock_account_sharing,
         notify_access_changed, profile,
     },
 };
@@ -53,12 +53,17 @@ struct WithUser<'a> {
     user: &'a Profile,
 }
 
-pub(super) fn routes() -> Router<AppState> {
+pub(super) fn read_routes() -> Router<AppState> {
     Router::new()
         .route("/api/authorize/users/{user_id}/assignments", get(list))
-        .route("/api/authorize/assignments/{id}/default", put(set_default))
         .route("/api/authorize/assignment-user-options", get(user_options))
-        .route("/api/authorize/assignments", get(list_all).post(create))
+        .route("/api/authorize/assignments", get(list_all))
+}
+
+pub(super) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/authorize/assignments/{id}/default", put(set_default))
+        .route("/api/authorize/assignments", post(create))
         .route("/api/authorize/assignments/{id}", delete(remove))
 }
 
@@ -76,11 +81,11 @@ struct UserOption {
 
 async fn user_options(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
-    Query(search): Query<Search>,
+    LocalizedAccount(actor, headers): LocalizedAccount,
+    query: Result<Query<Search>, QueryRejection>,
 ) -> Result<Json<Vec<UserOption>>, ApiError> {
     require_any(&state.pool, &actor, &headers, &[MANAGE_ASSIGNMENT]).await?;
+    let Query(search) = query.map_err(|_| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid user search"))?;
     if !(1..=200).contains(&search.q.chars().count()) || search.q.contains('\0') {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -125,9 +130,8 @@ struct Assignments {
 
 async fn list_all(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
-    Query(page): Query<Page>,
+    LocalizedAccount(actor, headers): LocalizedAccount,
+    query: Result<Query<Page>, QueryRejection>,
 ) -> Result<Json<Assignments>, ApiError> {
     require_any(
         &state.pool,
@@ -136,6 +140,7 @@ async fn list_all(
         &[READ_ASSIGNMENT, MANAGE_ASSIGNMENT],
     )
     .await?;
+    let Query(page) = query.map_err(|_| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid assignments page"))?;
     if page.skip < 0 || !(1..=500).contains(&page.limit) {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -173,8 +178,7 @@ struct NewAssignment {
 async fn create(
     State(state): State<AppState>,
     observer: Option<Extension<UserAccessObserver>>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     body: Result<Json<NewAssignment>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
     let mut tx = admin_write(&state.pool, &actor, &headers, MANAGE_ASSIGNMENT).await?;
@@ -203,8 +207,7 @@ async fn create(
 async fn remove(
     State(state): State<AppState>,
     observer: Option<Extension<UserAccessObserver>>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     Path(id): Path<i32>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = admin_write(&state.pool, &actor, &headers, MANAGE_ASSIGNMENT).await?;
@@ -246,12 +249,15 @@ async fn clear_default(
 
 async fn list(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     Path(user_id): Path<i32>,
 ) -> Result<Response, ApiError> {
-    if user_id != actor.user.id {
-        require_any(&state.pool, &actor, &headers, &[MANAGE_ASSIGNMENT]).await?;
+    if user_id != actor.user.id && !super::check_any(&state.pool, &actor, &[MANAGE_ASSIGNMENT]).await? {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, localized(&headers, [
+            "Access denied by assertion rule",
+            "Accès refusé par la règle d’autorisation",
+            "断言规则拒绝访问",
+        ])));
     }
     let rows: Vec<WithRole> = sqlx::query_as("SELECT a.id,a.user_id,a.role_id,a.is_default,r.code,r.display_name FROM assignments a JOIN roles r ON r.id=a.role_id WHERE a.user_id=$1 AND a.deleted_at IS NULL ORDER BY a.id")
         .bind(user_id).fetch_all(&state.pool).await?;
@@ -272,8 +278,7 @@ async fn list(
 
 async fn set_default(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     Path(id): Path<i32>,
 ) -> Result<Json<Assignment>, ApiError> {
     actor.require_web_session(&headers)?;

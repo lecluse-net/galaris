@@ -5,12 +5,12 @@ use serde_json::{Value, json};
 use sqlx::{FromRow, Postgres, Transaction};
 
 use crate::app::{
-    agent::{contracts::InferenceError, directory as agent_directory},
-    connection::capabilities::{Capability, Kind, State},
+    agent::directory as agent_directory, connection::capabilities::State,
+    harness::contracts::InferenceError,
 };
 
-use super::native_capabilities::{self, lock_active_manager};
 pub(crate) use super::native_capabilities::lock_internal_execute;
+use super::native_capabilities::{self, lock_active_manager};
 
 pub(crate) mod approval;
 pub(crate) mod members;
@@ -50,7 +50,8 @@ pub(crate) enum DirectoryRead {
 
 impl DirectoryRead {
     const ALL: [Self; 3] = [Self::List, Self::Members, Self::Agents];
-    pub(crate) const APPROVAL_TOOLS: [Self; 2] = [Self::List, Self::Members];
+    pub(crate) const WORK_APPROVAL_TOOLS: [Self; 3] = Self::ALL;
+    pub(crate) const APPROVAL_TOOLS: [Self; 3] = Self::ALL;
 
     pub(crate) fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|read| read.name() == name)
@@ -63,7 +64,7 @@ impl DirectoryRead {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::List => NAME,
-            Self::Members => "team_members",
+            Self::Members => native_capabilities::TEAM_MEMBERS.name,
             Self::Agents => native_capabilities::AGENT_LIST.name,
         }
     }
@@ -79,9 +80,7 @@ impl DirectoryRead {
     pub(crate) fn description(self) -> &'static str {
         match self {
             Self::List => DESCRIPTION,
-            Self::Members => {
-                "List one active team's users and non-deleted agents by team_id. The pair (kind, id) identifies a member. Filter by kind or a literal case-insensitive name substring. Follow next_offset until null, preserving the team and filters. Human account details are excluded and discovery grants no contact or management rights."
-            }
+            Self::Members => native_capabilities::TEAM_MEMBERS.description,
             Self::Agents => native_capabilities::AGENT_LIST.description,
         }
     }
@@ -128,6 +127,7 @@ impl DirectoryReads {
         agents: false,
     };
 
+    pub(crate) const AGENTS: Self = Self { list:false,members:false,agents:true };
     pub(crate) const MEMBERS: Self = Self {
         list: false,
         members: true,
@@ -235,21 +235,52 @@ pub(crate) async fn lock_policy(
 pub(crate) async fn lock_policy_for(
     db: &mut Transaction<'_, Postgres>,
     agent_id: i32,
-    read: DirectoryRead,
+    read: impl Into<approval::Action>,
 ) -> Result<(PolicyScope, PolicyMode, PolicySource), InferenceError> {
+    let action = read.into();
+    let code = if let approval::Action::Service(op) = action {
+        op.service_code()
+    } else if let approval::Action::Inspect(item)=action {
+        item.service()
+    } else if action == approval::Action::CreateFile {
+        super::builtin_documentation::FILE_SHARING
+    } else {
+        "agent"
+    };
     let (service_id, connection_id) =
-        native_capabilities::lock_native_account(db, agent_id, "agent").await?;
-    let capability = match read {
-        DirectoryRead::List => native_capabilities::TEAM_LIST.capability(),
-        DirectoryRead::Agents => native_capabilities::AGENT_LIST.capability(),
-        DirectoryRead::Members => Capability {
-            name: read.name(),
-            kind: Kind::Tool,
-            default: State::Enabled,
-            native: true,
-        },
+        native_capabilities::lock_native_account(db, agent_id, code).await?;
+    let capability = match action {
+        approval::Action::MailProcess|approval::Action::MailChange(_)=>return Err(InferenceError::Forbidden),
+        approval::Action::Service(item) => item.tool().capability(),
+        approval::Action::Change(item) => item.tool().capability(),
+        approval::Action::Inspect(item) => item.tool().capability(),
+        approval::Action::CreateFile => native_capabilities::FILE_CREATE.capability(),
+        approval::Action::List => native_capabilities::TEAM_LIST.capability(),
+        approval::Action::Agents => native_capabilities::AGENT_LIST.capability(),
+        approval::Action::Members => native_capabilities::TEAM_MEMBERS.capability(),
+        approval::Action::SetHarness => native_capabilities::AgentReference::SetHarness
+            .tool()
+            .capability(),
+        approval::Action::ResetHarness => native_capabilities::AgentReference::ResetHarness
+            .tool()
+            .capability(),
     };
     let current = native_capabilities::policy(db, service_id, connection_id, capability).await?;
+    project_policy(service_id,connection_id,current)
+}
+
+pub(crate) async fn proposal_policy(db:&mut Transaction<'_,Postgres>,proposal:&approval::DirectoryApprovalProposal)
+    -> Result<(PolicyScope, PolicyMode, PolicySource),InferenceError>{
+    if let approval::DirectoryApprovalInput::Mail(mail)=&proposal.arguments{
+        let current=native_capabilities::policy(db,mail.service,mail.account,mail.operation().tool().capability()).await?;
+        project_policy(mail.service,mail.account,current)
+    }else{
+        lock_policy_for(db,proposal.agent_id,proposal.read()).await
+    }
+}
+
+fn project_policy(service_id:i32,connection_id:i32,current:crate::app::connection::capabilities::Resolution<'_>)
+    -> Result<(PolicyScope,PolicyMode,PolicySource),InferenceError>{
     let mode = match current.effective_state {
         State::Enabled => PolicyMode::Enabled,
         State::Ask => PolicyMode::Ask,
@@ -303,6 +334,17 @@ pub(crate) async fn lock_proposal_scope(
     read: DirectoryRead,
 ) -> Result<PolicyScope, InferenceError> {
     if !DirectoryRead::APPROVAL_TOOLS.contains(&read) {
+        return Err(InferenceError::Forbidden);
+    }
+    lock_work_proposal_scope(db, agent_id, read).await
+}
+
+pub(crate) async fn lock_work_proposal_scope(
+    db: &mut Transaction<'_, Postgres>,
+    agent_id: i32,
+    read: DirectoryRead,
+) -> Result<PolicyScope, InferenceError> {
+    if !DirectoryRead::WORK_APPROVAL_TOOLS.contains(&read) {
         return Err(InferenceError::Forbidden);
     }
     lock_active_manager(db, agent_id).await?;
@@ -539,19 +581,68 @@ mod tests {
 
         use crate::app::connection::capabilities::{Level, write};
         let declaration = native_capabilities::TEAM_LIST.capability();
-        let scope = PolicyScope { service_id: service, connection_id: connection };
+        let scope = PolicyScope {
+            service_id: service,
+            connection_id: connection,
+        };
         for (global, local, expected_mode, expected_source) in [
-            (State::Default, State::Default, PolicyMode::Enabled, PolicySource::Software),
-            (State::Ask, State::Default, PolicyMode::Ask, PolicySource::Tool),
-            (State::Disabled, State::Ask, PolicyMode::Ask, PolicySource::Connection),
-            (State::Ask, State::Enabled, PolicyMode::Enabled, PolicySource::Connection),
-            (State::Enabled, State::Disabled, PolicyMode::Disabled, PolicySource::Connection),
+            (
+                State::Default,
+                State::Default,
+                PolicyMode::Enabled,
+                PolicySource::Software,
+            ),
+            (
+                State::Ask,
+                State::Default,
+                PolicyMode::Ask,
+                PolicySource::Tool,
+            ),
+            (
+                State::Disabled,
+                State::Ask,
+                PolicyMode::Ask,
+                PolicySource::Connection,
+            ),
+            (
+                State::Ask,
+                State::Enabled,
+                PolicyMode::Enabled,
+                PolicySource::Connection,
+            ),
+            (
+                State::Enabled,
+                State::Disabled,
+                PolicyMode::Disabled,
+                PolicySource::Connection,
+            ),
         ] {
-            write(&mut fixture, connection, service, declaration,
-                Level::Service { inherit_connection: false }, global).await.expect("store global team policy");
-            write(&mut fixture, connection, service, declaration,
-                Level::Connection, local).await.expect("store local team policy");
-            assert_eq!(lock_policy(&mut fixture, agent).await?, (scope, expected_mode, expected_source));
+            write(
+                &mut fixture,
+                connection,
+                service,
+                declaration,
+                Level::Service {
+                    inherit_connection: false,
+                },
+                global,
+            )
+            .await
+            .expect("store global team policy");
+            write(
+                &mut fixture,
+                connection,
+                service,
+                declaration,
+                Level::Connection,
+                local,
+            )
+            .await
+            .expect("store local team policy");
+            assert_eq!(
+                lock_policy(&mut fixture, agent).await?,
+                (scope, expected_mode, expected_source)
+            );
         }
         fixture.rollback().await?;
         Ok(())

@@ -114,6 +114,17 @@ async fn postgres_deferred_permit_locking_rejects_rewrites_revocation_and_double
     check_in(&mut tx, &encryption, permit, scope, &payload, Phase::Bind)
         .await
         .unwrap();
+    // A prepared permit cannot be consumed by an observation before dispatch.
+    reconcile_dispatch_in(
+        &mut tx,
+        Some(&encryption),
+        permit,
+        agent,
+        &json!({"status":"success"}),
+        Outcome::Completed,
+    )
+    .await
+    .unwrap();
     assert!(matches!(
         check_in(&mut tx, &encryption, permit, scope, &payload, Phase::Bind).await,
         Err(Error::Closed)
@@ -210,6 +221,17 @@ async fn postgres_deferred_permit_locking_rejects_rewrites_revocation_and_double
         Err(Error::Closed)
     ));
     let receipt = json!({"generation_id":Uuid::new_v4(),"status":"success"});
+    // A callback for another agent cannot prevent the legitimate completion.
+    reconcile_dispatch_in(
+        &mut tx,
+        Some(&encryption),
+        permit,
+        -1,
+        &json!({"status":"error"}),
+        Outcome::Failed,
+    )
+    .await
+    .unwrap();
     assert!(matches!(
         finish_in(
             &mut tx,

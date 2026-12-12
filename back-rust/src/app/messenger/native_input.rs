@@ -7,7 +7,7 @@ use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::native_reply::{lock_text_room, native_channel_enabled};
-use crate::app::agent::contracts::{InferenceError, PromptMessage, PromptRole};
+use crate::app::harness::contracts::{InferenceError, PromptMessage, PromptRole};
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
@@ -17,9 +17,9 @@ pub(crate) struct Target {
     pub agent_id: i32,
     pub requester: i32,
     pub topic_id: Option<Uuid>,
-    pub(super) connection_id: i32,
+    pub(crate) connection_id: i32,
     pub(super) service_id: i32,
-    locator: String,
+    pub(super) locator: String,
     pub(super) sender_id: Uuid,
     sender_external: String,
     sender_name: String,
@@ -29,6 +29,16 @@ pub(crate) struct Target {
     pub(super) agent_identity: Uuid,
     agent_external: String,
     agent_name: String,
+}
+
+impl Target {
+    pub(crate) fn speakers(&self) -> (&str, &str) {
+        (&self.sender_name, &self.agent_name)
+    }
+
+    pub(crate) fn file_uri(&self, id: Uuid) -> String {
+        format!("chat://{}/{id}", self.locator)
+    }
 }
 
 pub(crate) async fn channel_enabled(db: &mut Tx<'_>) -> Result<bool, sqlx::Error> {
@@ -113,7 +123,7 @@ pub(crate) async fn target_enabled(db: &mut Tx<'_>, target: &Target) -> Result<b
     connection_channel_enabled(db, target.service_id, target.connection_id).await
 }
 
-pub(super) async fn connection_channel_enabled(
+pub(crate) async fn connection_channel_enabled(
     db: &mut Tx<'_>,
     service_id: i32,
     connection_id: i32,
@@ -148,15 +158,32 @@ pub(super) async fn connection_channel_enabled(
     Ok(enabled.is_none_or(|value| value.eq_ignore_ascii_case("true") || value == "1"))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum PendingInteraction {
+    Goal(Uuid),
+    Choice(Uuid),
+    Process,
+    Other,
+}
+
 pub(crate) async fn pending_interaction(
     db: &mut Tx<'_>,
     target: &Target,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT FROM public.messenger_interactions
+) -> Result<Option<PendingInteraction>, sqlx::Error> {
+    sqlx::query_as::<_, (Option<bool>,Option<Uuid>,Option<Uuid>)>(
+        "SELECT bool_and(COALESCE(kind='process_human_activity' AND free_text AND user_id=$6
+                  AND metadata->'interpretation_required'='true'::jsonb
+                  AND metadata->'assigned_user_id'=to_jsonb($7::integer), false)),
+                 CASE WHEN count(*)=1 AND bool_and(kind='goal_referrer_question' AND free_text AND metadata ? 'native_referrer')
+                     THEN min(id::text)::uuid END,
+                 CASE WHEN count(*)=1 AND bool_and(kind='tool_action_authorization' AND NOT free_text AND user_id=$6 AND metadata->'native_decision'='true'::jsonb) THEN min(id::text)::uuid END
+         FROM public.messenger_interactions i
           WHERE connection_id = $1 AND service_id = $2 AND agent_id = $3 AND room_id IN ($4, $5)
             AND (user_id IS NULL OR user_id = $6) AND status = 'PENDING'
-            AND (expires_at IS NULL OR expires_at > clock_timestamp()))",
+            AND (expires_at IS NULL OR expires_at > clock_timestamp())
+            AND (i.metadata->'native_decision' IS DISTINCT FROM 'true'::jsonb OR EXISTS (
+              SELECT FROM public.service_action_authorizations a WHERE a.interaction_id=i.id AND a.status='pending'
+                AND a.agent_id=$3 AND a.approver_user_id=$7 AND (a.expires_at IS NULL OR a.expires_at>clock_timestamp())))",
     )
     .bind(target.connection_id)
     .bind(target.service_id)
@@ -164,18 +191,36 @@ pub(crate) async fn pending_interaction(
     .bind(target.room_id.to_string())
     .bind(&target.locator)
     .bind(&target.sender_external)
+    .bind(target.requester)
     .fetch_one(&mut **db)
     .await
+    .map(|(p,goal,choice)| {
+            if let Some(id)=choice{return Some(PendingInteraction::Choice(id))}
+        if let Some(id)=goal{return Some(PendingInteraction::Goal(id))}
+        p.map(|b| {
+            if b {
+                PendingInteraction::Process
+            } else {
+                PendingInteraction::Other
+            }
+        })
+    })
 }
 
 #[derive(FromRow)]
 pub(crate) struct Anchor {
+    pub(crate) clarification: bool,
+    id: Uuid,
     remote_message_id: String,
     text: String,
     direction: String,
 }
 
 impl Anchor {
+    pub(crate) fn id(&self) -> Uuid {
+        self.id
+    }
+
     pub(crate) fn remote_id(&self) -> &str {
         &self.remote_message_id
     }
@@ -191,7 +236,7 @@ pub(crate) async fn resolve_reply(
     reply: Uuid,
 ) -> Result<Option<Anchor>, sqlx::Error> {
     sqlx::query_as::<_, Anchor>(
-        "SELECT remote_message_id, left(text, 100000) AS text, direction
+        "SELECT id, remote_message_id, left(text, 100000) AS text, direction, metadata ? 'native_clarification' AS clarification
          FROM public.messenger_messages
          WHERE id = $1 AND messenger_room_id = $2 AND connection_id = $3 AND service_id = $4
            AND platform = 'internal' AND deleted_at IS NULL
@@ -286,9 +331,21 @@ pub(crate) struct JournalEntry {
     topic_overridden: bool,
     metadata: Value,
     live: bool,
+    attachment: Option<Value>,
 }
 
 impl JournalEntry {
+    pub(crate) fn attachment_source(&self) -> Option<&Value> {
+        self.metadata.get("rust_chat_file")
+    }
+    pub(crate) fn draft_key(&self) -> Option<Uuid> {
+        self.metadata["rust_chat_file"].as_str()?.parse().ok()
+    }
+
+    pub(crate) fn draft_uri(&self) -> Option<&str> {
+        self.metadata["resource_uris"].as_array()?.first()?.as_str()
+    }
+
     pub(crate) fn matches(
         &self,
         target: &Target,
@@ -345,10 +402,13 @@ impl JournalEntry {
             },
             direction: "inbound",
             is_mine: true,
-            resource_uris: serde_json::from_value(self.metadata["resource_uris"].clone())
-                .unwrap_or_default(),
+            resource_uris: if self.metadata.get("rust_chat_file").is_some() {
+                vec![]
+            } else {
+                serde_json::from_value(self.metadata["resource_uris"].clone()).unwrap_or_default()
+            },
             mcp_presentations: [],
-            files: [],
+            files: self.attachment.into_iter().collect(),
             deep_submission_id: None,
             deep_can_fork: false,
             interaction: None,
@@ -372,7 +432,7 @@ pub(crate) struct Receipt {
     topic_overridden: bool,
     sender: Sender,
     reply_to: Option<String>,
-    files: [(); 0],
+    files: Vec<Value>,
     status: String,
     created_at: DateTime<Utc>,
     is_mine: bool,
@@ -401,7 +461,14 @@ pub(crate) async fn existing(
     sqlx::query_as::<_, JournalEntry>(
         "SELECT id, remote_message_id, messenger_room_id, service_id, platform, requester_user_id,
                 sender_messenger_user_id, text, reply_to, status, created_at, topic_id, topic_overridden,
-                metadata, deleted_at IS NULL AS live
+                metadata, deleted_at IS NULL AS live,
+                CASE WHEN metadata ? 'rust_chat_file' THEN (
+                    SELECT jsonb_build_object('id',f.id,'name',stored.name,'kind',f.kind,'mime_type',f.mime_type,
+                              'size_bytes',f.size_bytes,'uri',messenger_messages.metadata->'resource_uris'->>0)
+                    FROM public.messenger_message_files l JOIN public.messenger_files f ON f.id=l.file_id
+                    JOIN public.files stored ON stored.id=f.id AND stored.deleted_at IS NULL AND stored.purged_at IS NULL
+                    WHERE l.message_id=messenger_messages.id AND l.position=0 AND f.connection_id=$1 AND f.deleted_at IS NULL
+                ) END AS attachment
          FROM public.messenger_messages
          WHERE connection_id = $1 AND remote_message_id = $2 AND direction = 'inbound' FOR SHARE",
     ).bind(target.connection_id).bind(client_id.to_string()).fetch_optional(&mut **db).await
@@ -428,6 +495,7 @@ pub(crate) async fn insert_with_work(
         "sender_is_ai": false, "sender_agent_id": null, "sender_profile": {},
         "recipient_id": target.agent_external, "recipient_display_name": target.agent_name,
         "recipient_agent_id": target.agent_id, "recipient_is_ai": true, "language": input.language,
+        "native_topic":"live",
     });
     if let Some(format) = input.format {
         metadata["chat_composer_text_format"] = json!(format);
@@ -531,3 +599,41 @@ pub(crate) async fn history(
 
 #[cfg(test)]
 mod tests;
+
+/// Transfer one already verified, locked draft image into the journal. Both
+/// aliases coexist until the private session releases its own reference.
+pub(crate) async fn publish_image(
+    db: &mut Tx<'_>,
+    target: &Target,
+    message: Uuid,
+    source: Value,
+    image: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO public.messenger_files(id,connection_id,name,mime_type,size_bytes,kind)
+         SELECT id,$2,name,media_type,size_bytes,'image' FROM public.files WHERE id=$1
+           AND backend='disk' AND media_type IN ('image/png','image/jpeg')
+           AND deleted_at IS NULL AND purged_at IS NULL",
+    )
+    .bind(image)
+    .bind(target.connection_id)
+    .execute(&mut **db)
+    .await?;
+    sqlx::query(
+        "INSERT INTO public.messenger_message_files(message_id,position,file_id) VALUES($1,0,$2)",
+    )
+    .bind(message)
+    .bind(image)
+    .execute(&mut **db)
+    .await?;
+    sqlx::query("INSERT INTO public.file_aliases(id,file_id,uri) VALUES(gen_random_uuid(),$1,$2)")
+        .bind(image)
+        .bind(target.file_uri(image))
+        .execute(&mut **db)
+        .await?;
+    sqlx::query(
+        "UPDATE public.messenger_messages SET metadata=metadata||jsonb_build_object('rust_chat_file',$2::jsonb)
+         WHERE id=$1 AND messenger_room_id=$3 AND connection_id=$4",
+    ).bind(message).bind(source).bind(target.room_id).bind(target.connection_id).execute(&mut **db).await?;
+    Ok(())
+}

@@ -10,8 +10,19 @@ use uuid::Uuid;
 
 use super::native_input::{channel_enabled, connection_channel_enabled};
 
-mod interactions;
+pub(crate) mod interactions;
+mod identities;
+pub(crate) mod delivery;
 mod presentations;
+pub(crate) mod questions;
+mod room_scope;
+pub(crate) use room_scope::{chat_membership, chat_room};
+pub(super) use room_scope::{CHAT_MEMBERSHIP, enabled_channels};
+pub(crate) mod repository;
+pub(crate) mod summary;
+pub(crate) mod talk;
+pub(crate) mod tools;
+pub(crate) mod topics;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
@@ -25,6 +36,10 @@ pub(crate) struct Membership {
     pub(super) connection_id: i32,
     pub(super) connection_active: bool,
     pub(super) service_id: i32,
+    pub(super) service_code: String,
+    pub(super) source: Option<String>,
+    pub(super) agent_view: bool,
+    viewer_agent_id: Option<i32>,
     messenger_label: String,
     pub(crate) agent_id: i32,
     agent_name: String,
@@ -41,6 +56,8 @@ pub(super) const PERSONAL_ROOM_COLUMNS: &str = "r.id AS room_id, r.external_id, 
     COALESCE(NULLIF(m.custom_label, ''), r.label) AS label,
     c.id AS connection_id, c.active AS connection_active,
     s.id AS service_id, s.label AS messenger_label, a.id AS agent_id,
+    s.code AS service_code, i.is_ai AS agent_view, i.agent_id AS viewer_agent_id,
+    CASE WHEN s.code <> 'chat' THEN lower(trim(coalesce(nullif(s.messenger_config->>'service',''),s.code))) END AS source,
     COALESCE(NULLIF(trim(concat_ws(' ', a.first_name, a.last_name)), ''), a.code) AS agent_name,
     $1::integer AS viewer_id, i.id AS identity_id, m.role, m.muted, m.archived,
     m.show_last_message, m.read_through_position";
@@ -93,6 +110,34 @@ async fn lock_membership(
     ))
     .bind(user)
     .bind(room)
+    .fetch_optional(&mut **db)
+    .await
+}
+
+/// Verify that the chosen Agent is both managed and a member. The recipient
+/// attached to the room's connection can be a different Agent.
+pub(crate) async fn managed_viewer_room(
+    db: &mut Tx<'_>,
+    room: Uuid,
+    viewer: i32,
+    user: i32,
+    global: bool,
+) -> Result<Option<i32>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT c.agent_id FROM public.messenger_rooms r
+         JOIN public.connections c ON c.id=r.connection_id
+         JOIN public.agents recipient ON recipient.id=c.agent_id AND recipient.deleted_at IS NULL
+         JOIN public.messenger_room_users m ON m.room_id=r.id
+         JOIN public.messenger_users u ON u.id=m.user_id AND u.is_ai AND u.deleted_at IS NULL
+         JOIN public.agents a ON a.id=u.agent_id AND a.deleted_at IS NULL
+         WHERE r.id=$1 AND r.conversation_type='text' AND r.deleted_at IS NULL
+           AND a.id=$2 AND (a.user_id=$3 OR $4)
+         LIMIT 1 FOR SHARE OF r,c,recipient,m,u,a",
+    )
+    .bind(room)
+    .bind(viewer)
+    .bind(user)
+    .bind(global)
     .fetch_optional(&mut **db)
     .await
 }
@@ -190,17 +235,24 @@ impl StoredMessage {
         membership: &Membership,
         avatar_url: Option<&str>,
         personal_projection: bool,
+        rights: Option<interactions::Rights>,
     ) -> Message {
         let mut files = self.files.0;
         if !files.is_empty() {
             let locator = encode_locator(membership.external_id.trim());
             for file in &mut files {
-                file.uri = format!("chat://{locator}/{}", file.id);
+                file.uri = format!("{}://{locator}/{}", membership.service_code, file.id);
             }
         }
         let mut sender = self.sender.map(|sender| sender.0);
-        let is_mine = self.is_mine && personal_projection;
-        if let Some(person) = sender.as_mut().filter(|_| is_mine) {
+        let is_mine = personal_projection && sender.as_ref().is_some_and(|person| {
+            if membership.agent_view {
+                person.is_ai && person.agent_id.is_some() && person.agent_id == membership.viewer_agent_id
+            } else {
+                !person.is_ai && self.is_mine
+            }
+        });
+        if let Some(person) = sender.as_mut().filter(|person| self.is_mine && !person.is_ai) {
             person.avatar_url = avatar_url.map(str::to_owned);
         }
         Message {
@@ -236,17 +288,15 @@ impl StoredMessage {
             status: self.status,
             created_at: self.created_at,
             is_mine,
-            interaction: self
-                .stored_prompt
-                .as_deref()
+            interaction: self.stored_prompt.as_deref()
                 .filter(|_| personal_projection)
-                .and_then(interactions::project),
+                .and_then(|prompt| interactions::project(prompt, rights)),
             interaction_answer: self.recorded_answer.map(|answer| answer.0),
         }
     }
 }
 
-fn encode_locator(locator: &str) -> String {
+pub(crate) fn encode_locator(locator: &str) -> String {
     let mut encoded = String::new();
     for byte in locator.bytes() {
         if byte.is_ascii_alphanumeric() || b"!$&'()*+,-.;=@_~:".contains(&byte) {
@@ -277,23 +327,31 @@ pub(super) const VISIBLE_SCOPED_MESSAGES: &str = concat!(
     visible_message!(),
 );
 
+pub(super) const CHAT_VISIBLE_MESSAGES: &str =
+    "message.messenger_room_id = scope.room_id AND message.connection_id = scope.connection_id
+     AND (message.service_id = scope.service_id OR message.service_id IS NULL)
+     AND (NOT scope.native OR message.platform = 'internal') AND message.deleted_at IS NULL
+     AND message.metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb";
+
 async fn load_messages(
     db: &mut Tx<'_>,
     memberships: &[&Membership],
     offset: i64,
     limit: i64,
+    selected: Option<&[Uuid]>,
 ) -> Result<Vec<StoredMessage>, sqlx::Error> {
     if memberships.is_empty() {
         return Ok(Vec::new());
     }
-    sqlx::query_as(&format!(
+    let prompt = interactions::PROJECTION;
+    let mut messages: Vec<StoredMessage> = sqlx::query_as(&format!(
         r"SELECT scope.room_id, message.id, message.remote_message_id AS external_id, message.direction,
                regexp_replace(message.text, '(?<!\w)@(work|eff(ort)?)\y[ \t]*', '', 'gi') AS text,
-               message.metadata->'resource_uris' AS resource_uris,
-               CASE WHEN message.direction = 'outbound'
+               CASE WHEN NOT (message.metadata ? 'rust_chat_file') THEN message.metadata->'resource_uris' END AS resource_uris,
+               CASE WHEN scope.native AND message.direction = 'outbound'
                     THEN (message.metadata->'galaris.mcp-presentations/v1')::text END AS stored_presentations,
                choice.projected::text AS stored_prompt, answer.projected AS recorded_answer,
-               CASE WHEN message.direction = 'outbound' THEN message.metadata->>'deep_submission' END AS deep_submission,
+               CASE WHEN scope.native AND message.direction = 'outbound' THEN message.metadata->>'deep_submission' END AS deep_submission,
                message.topic_id, message.topic_overridden, message.reply_to, message.status, message.created_at,
                CASE WHEN sender.id IS NOT NULL THEN jsonb_build_object(
                    'id', sender.id, 'external_id', sender.external_id,
@@ -301,22 +359,25 @@ async fn load_messages(
                    'avatar_url', NULL, 'is_ai', sender.is_ai, 'agent_id', sender.agent_id,
                    'role', COALESCE(member.role, 'member'), 'joined_at', member.joined_at,
                    'muted', COALESCE(member.muted, false)) END AS sender,
-               COALESCE(NOT sender.is_ai AND (sender.id = scope.identity_id OR sender.galaris_user_id = scope.viewer_id), false) AS is_mine,
+               COALESCE(NOT sender.is_ai AND (sender.galaris_user_id = scope.viewer_id OR
+                     (scope.native AND sender.external_id = 'user:' || scope.viewer_id::text)), false) AS is_mine,
                COALESCE((
-                   SELECT jsonb_agg(jsonb_build_object('id', f.id, 'name', f.name, 'mime_type', f.mime_type,
+                   SELECT jsonb_agg(jsonb_build_object('id', f.id, 'name', coalesce(stored.name,f.name), 'mime_type', f.mime_type,
                              'size_bytes', f.size_bytes, 'kind', f.kind) ORDER BY attachment.position)
                    FROM public.messenger_message_files attachment
                    JOIN public.messenger_files f ON f.id = attachment.file_id
                         AND f.connection_id = scope.connection_id AND f.deleted_at IS NULL
+                   LEFT JOIN public.files stored ON stored.id=f.id AND stored.deleted_at IS NULL AND stored.purged_at IS NULL
                    WHERE attachment.message_id = message.id
                ), '[]'::jsonb) AS files
-        FROM unnest($1::uuid[], $2::integer[], $3::integer[], $6::uuid[], $7::integer[], $8::integer[])
-             AS scope(room_id, connection_id, service_id, identity_id, viewer_id, agent_id)
+        FROM unnest($1::uuid[], $2::integer[], $3::integer[], $6::uuid[], $7::integer[], $8::integer[], $9::boolean[])
+             AS scope(room_id, connection_id, service_id, identity_id, viewer_id, agent_id, native)
         CROSS JOIN LATERAL (
-            SELECT message.id, message.remote_message_id, message.direction, message.text, message.metadata,
+            SELECT message.id, message.remote_message_id, message.direction, message.text, message.metadata, message.platform,
                    message.topic_id, message.topic_overridden, message.reply_to, message.status, message.created_at,
                    message.sender_messenger_user_id, message.user_id, message.service_id
-            FROM public.messenger_messages message WHERE {VISIBLE_SCOPED_MESSAGES}
+            FROM public.messenger_messages message WHERE {CHAT_VISIBLE_MESSAGES}
+              AND ($10::uuid[] IS NULL OR message.id = ANY($10))
             ORDER BY message.created_at DESC, message.id DESC OFFSET $4 LIMIT $5
         ) message
         LEFT JOIN public.messenger_users sender ON sender.service_id = scope.service_id AND sender.id = COALESCE(
@@ -326,14 +387,9 @@ async fn load_messages(
                                                    ELSE message.metadata->>'sender_id' END))
         LEFT JOIN public.messenger_room_users member ON member.room_id = scope.room_id AND member.user_id = sender.id
         LEFT JOIN LATERAL (
-            SELECT jsonb_build_object(
-                'id', i.id, 'reference', i.reference, 'title', i.title, 'body', i.body,
-                'kind', i.kind, 'options', i.options, 'free_text', i.free_text,
-                'status', i.status, 'expires_at', i.expires_at,
-                'selected_option', i.resolution->'option_id'
-            ) AS projected
+            SELECT {prompt} AS projected
             FROM public.messenger_interactions i
-            WHERE message.direction = 'outbound' AND i.prompt_message_id = message.id::text
+            WHERE message.platform='internal' AND message.direction = 'outbound' AND i.prompt_message_id = message.id::text
               AND i.connection_id = scope.connection_id AND i.service_id = message.service_id AND i.agent_id = scope.agent_id
               AND i.room_id = scope.room_id::text
               AND (i.user_id IS NULL OR i.user_id = 'user:' || scope.viewer_id::text)
@@ -347,7 +403,7 @@ async fn load_messages(
             CROSS JOIN LATERAL jsonb_array_elements(
                 CASE WHEN jsonb_typeof(i.options) = 'array' THEN i.options ELSE '[]'::jsonb END
             ) WITH ORDINALITY AS entry(option, position)
-            WHERE message.direction = 'inbound' AND i.reference = message.metadata->>'interaction_reference'
+            WHERE message.platform='internal' AND message.direction = 'inbound' AND i.reference = message.metadata->>'interaction_reference'
               AND i.connection_id = scope.connection_id AND i.service_id = message.service_id AND i.agent_id = scope.agent_id
               AND i.room_id = scope.room_id::text
               AND (i.user_id IS NULL OR i.user_id = 'user:' || scope.viewer_id::text)
@@ -357,7 +413,7 @@ async fn load_messages(
               AND jsonb_typeof(entry.option->'label') = 'string'
             ORDER BY entry.position LIMIT 1
         ) answer ON true
-        ORDER BY message.created_at ASC, message.id ASC"
+        ORDER BY array_position($10::uuid[], message.id), message.created_at ASC, message.id ASC"
     ))
     .bind(memberships.iter().map(|member| member.room_id).collect::<Vec<_>>())
     .bind(memberships.iter().map(|member| member.connection_id).collect::<Vec<_>>())
@@ -367,8 +423,25 @@ async fn load_messages(
     .bind(memberships.iter().map(|member| member.identity_id).collect::<Vec<_>>())
     .bind(memberships.iter().map(|member| member.viewer_id).collect::<Vec<_>>())
     .bind(memberships.iter().map(|member| member.agent_id).collect::<Vec<_>>())
+    .bind(memberships.iter().map(|member| member.source.is_none()).collect::<Vec<_>>())
+    .bind(selected)
     .fetch_all(&mut **db)
-    .await
+    .await?;
+    let sources: HashMap<_, _> = memberships
+        .iter()
+        .filter_map(|m| Some((m.room_id, m.source.as_deref()?)))
+        .collect();
+    if !sources.is_empty() {
+        let senders = messages
+            .iter_mut()
+            .filter_map(|message| {
+                let source = *sources.get(&message.room_id)?;
+                Some((source, &mut message.sender.as_mut()?.0))
+            })
+            .collect();
+        identities::enrich(db, senders).await?;
+    }
+    Ok(messages)
 }
 
 pub(super) async fn room_previews(
@@ -379,12 +452,12 @@ pub(super) async fn room_previews(
         .iter()
         .map(|member| (member.room_id, *member))
         .collect();
-    Ok(load_messages(db, memberships, 0, 1)
+    Ok(load_messages(db, memberships, 0, 1, None)
         .await?
         .into_iter()
         .map(|message| {
             let room_id = message.room_id;
-            (room_id, message.project(scopes[&room_id], None, false))
+            (room_id, message.project(scopes[&room_id], None, false, None))
         })
         .collect())
 }
@@ -417,39 +490,59 @@ impl MessagePage {
     }
 }
 
+impl Membership {
+    pub(crate) fn history_connection(&self) -> Option<i32> {
+        (self.connection_active && self.source.as_deref() == Some("nextcloud_talk"))
+            .then_some(self.connection_id)
+    }
+}
+
 pub(crate) async fn list(
     db: &mut Tx<'_>,
     membership: &Membership,
-    avatar_url: Option<&str>,
+    actor: &crate::core::user::Actor,
     page: i64,
     page_size: i64,
+    provider: Option<&talk::Page>,
+    has_cursor: bool,
 ) -> Result<MessagePage, sqlx::Error> {
     let total = sqlx::query_scalar(&format!(
-        "SELECT count(*) FROM public.messenger_messages message WHERE {VISIBLE_MESSAGES}"
+        "SELECT count(*) FROM public.messenger_messages message
+         CROSS JOIN (SELECT $1::uuid AS room_id, $2::integer AS connection_id,
+                            $3::integer AS service_id, $4::boolean AS native) scope
+         WHERE {CHAT_VISIBLE_MESSAGES}"
     ))
     .bind(membership.room_id)
     .bind(membership.connection_id)
     .bind(membership.service_id)
+    .bind(membership.source.is_none())
     .fetch_one(&mut **db)
     .await?;
-    let items = load_messages(
+    let selected = provider.filter(|_| has_cursor).map(|p| p.messages.as_slice());
+    let rows = load_messages(
         db,
         &[membership],
-        (page - 1).saturating_mul(page_size),
-        page_size,
+        if selected.is_some() { 0 } else { (page - 1).saturating_mul(page_size) },
+        selected.map_or(page_size, |ids| ids.len() as i64),
+        selected,
     )
-    .await?
-    .into_iter()
-    .map(|message| message.project(membership, avatar_url, true))
-    .collect();
+    .await?;
+    let rights = if !membership.agent_view && rows.iter().any(|message| message.stored_prompt.is_some()) {
+        Some(interactions::rights(db, actor).await?)
+    } else {
+        None
+    };
+    let items = rows.into_iter()
+        .map(|message| message.project(membership, actor.user.avatar_url.as_deref(), true, rights))
+        .collect();
     Ok(MessagePage {
         items,
         total,
         page,
         page_size,
-        provider_history: false,
-        history_has_more: false,
-        history_next_cursor: None,
+        provider_history: provider.is_some(),
+        history_has_more: provider.is_some_and(|p| p.has_more),
+        history_next_cursor: provider.and_then(|p| p.next_cursor.clone()),
     })
 }
 
@@ -465,7 +558,9 @@ pub(crate) struct Room {
     agent_id: i32,
     agent_name: String,
     agent_active: bool,
-    source: Option<()>,
+    source: Option<String>,
+    #[serde(skip)]
+    connection_active: bool,
     messenger_label: String,
     messenger_active: bool,
     writable: bool,
@@ -495,8 +590,9 @@ impl Room {
         last_message: Option<Message>,
     ) -> Self {
         let agent_active =
-            membership.role == "owner" && activity.transport_active && activity.expected_agent;
+            membership.source.is_none() && membership.role == "owner" && activity.transport_active && activity.expected_agent;
         let writable = membership.kind == "direct" && agent_active && activity.dialogue_allowed;
+        let label = membership.channel_label();
         Self {
             id: membership.room_id,
             external_id: membership.external_id,
@@ -508,8 +604,9 @@ impl Room {
             agent_id: membership.agent_id,
             agent_name: membership.agent_name,
             agent_active,
-            source: None,
-            messenger_label: membership.messenger_label,
+            connection_active: membership.connection_active,
+            messenger_label: label.map_or(membership.messenger_label, str::to_owned),
+            source: membership.source,
             messenger_active: activity.messenger_active,
             writable,
             role: membership.role,
@@ -530,24 +627,33 @@ pub(crate) async fn room(
     membership: Membership,
     dialogue_allowed: bool,
 ) -> Result<Room, sqlx::Error> {
-    let members = sqlx::query_as(
+    let mut members: Vec<Member> = sqlx::query_as(
         "SELECT i.id, i.external_id, COALESCE(NULLIF(i.display_name, ''), i.external_id) AS display_name,
                 NULL::text AS avatar_url, i.is_ai, i.agent_id, m.role, m.joined_at, m.muted
          FROM public.messenger_room_users m
          JOIN public.messenger_users i ON i.id = m.user_id AND i.service_id = $2 AND i.deleted_at IS NULL
-         WHERE m.room_id = $1 AND (i.id = $3 OR ($4 AND i.is_ai AND i.agent_id = $5))
+         WHERE m.room_id = $1 AND ($5 OR i.id = $3 OR (i.is_ai AND i.agent_id = $4))
          ORDER BY m.joined_at, i.display_name, i.id",
     )
     .bind(membership.room_id)
     .bind(membership.service_id)
     .bind(membership.identity_id)
-    .bind(dialogue_allowed)
     .bind(membership.agent_id)
+    .bind(membership.source.is_some())
     .fetch_all(&mut **db)
     .await?;
-    let transport_active = membership.connection_active
-        && connection_channel_enabled(db, membership.service_id, membership.connection_id).await?;
-    let messenger_active = transport_active && channel_enabled(db).await?;
+    if let Some(source) = membership.source.as_deref() {
+        identities::enrich(db, members.iter_mut().map(|member| (source, member)).collect()).await?;
+    }
+    if !dialogue_allowed {
+        members.retain(|member| member.agent_id != Some(membership.agent_id));
+    }
+    let transport_active = membership.connection_active && (membership.source.is_some()
+        || connection_channel_enabled(db, membership.service_id, membership.connection_id).await?);
+    let messenger_active = transport_active && match &membership.source {
+        Some(_) => membership.channel_active(&enabled_channels(db).await?),
+        None => channel_enabled(db).await?,
+    };
     let expected_agent: bool = sqlx::query_scalar(
         "SELECT count(*) = 1 AND COALESCE(bool_and(i.agent_id = $2), false)
          FROM public.messenger_room_users m JOIN public.messenger_users i ON i.id = m.user_id
@@ -561,7 +667,10 @@ pub(crate) async fn room(
         0
     } else {
         sqlx::query_scalar(&format!(
-            "SELECT count(*) FROM public.messenger_messages message WHERE {VISIBLE_MESSAGES}
+            "SELECT count(*) FROM public.messenger_messages message
+             CROSS JOIN (SELECT $1::uuid AS room_id, $2::integer AS connection_id,
+                                $3::integer AS service_id, $6::boolean AS native) scope
+             WHERE {CHAT_VISIBLE_MESSAGES}
              AND counts_as_unread AND journal_position > $4 AND sender_messenger_user_id IS DISTINCT FROM $5"
         ))
         .bind(membership.room_id)
@@ -569,13 +678,14 @@ pub(crate) async fn room(
         .bind(membership.service_id)
         .bind(membership.read_through_position.unwrap_or_default())
         .bind(membership.identity_id)
+        .bind(membership.source.is_none())
         .fetch_one(&mut **db)
         .await?
     };
-    let last_message = load_messages(db, &[&membership], 0, 1)
+    let last_message = load_messages(db, &[&membership], 0, 1, None)
         .await?
         .pop()
-        .map(|message| message.project(&membership, None, false));
+        .map(|message| message.project(&membership, None, false, None));
     let activity = RoomActivity {
         transport_active,
         messenger_active,

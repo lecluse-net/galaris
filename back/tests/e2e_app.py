@@ -58,7 +58,7 @@ from core.user.user_service import encrypt_password
 from tests.e2e_service_admin import router as service_admin_fixture, remote_app as service_admin_remote
 from tests import e2e_call_recovery
 from tests import e2e_conversation_control
-from tests import e2e_process_conversations
+from tests import e2e_process_conversations, e2e_project_chat
 from tests import e2e_document_authorization
 from tests import e2e_plugin_archives
 from app.harness.executor import stream as internal_work_stream
@@ -77,7 +77,7 @@ EMBEDDED_CONVERSATION_MODES = {"embedded-pydantic": "internal", "embedded-claude
 class ScriptedController:
     async def run(self, turn: ConversationTurn) -> ConversationOutcome:
         if turn.agent_id in first_mission_agents or modes.get(turn.room_id) in {
-            "conversation-control", "load-dialogue", "process-human", "document-authorization", *EMBEDDED_CONVERSATION_MODES,
+            "conversation-control", "load-dialogue", "project-chat", "process-human", "document-authorization", *EMBEDDED_CONVERSATION_MODES,
         }:
             from app.harness.conversation import HarnessConversationController
             return await HarnessConversationController().run(turn)
@@ -180,6 +180,8 @@ async def harness_model(llm, **kwargs):
             return topic_model
     if kwargs.get("agent_id") in e2e_document_authorization.states:
         return await e2e_document_authorization.build_model(llm, **kwargs)
+    if kwargs.get("agent_id") in e2e_project_chat.agents:
+        return e2e_project_chat.build_model()
     if kwargs.get("agent_id") in e2e_process_conversations.agents:
         return await e2e_process_conversations.build_model(llm, **kwargs)
     if kwargs.get("agent_id") in e2e_conversation_control.states:
@@ -385,7 +387,7 @@ async def elevenlabs_voices():
 
 @app.post("/api/__test/seed")
 async def seed(mode: str = "normal", mfa: bool = False, llm_configured: bool = True):
-    if mode not in {"normal", "tools", "error", "work", "work-tools", "call-recovery", "conversation-control", "load-dialogue", "process-human", "document-authorization", "first-mission", "missing-terminal", "interruptible", "mail", "mail-common", "mail-inbound", "file-catalogue", "personal-skills", "lab-repeatability", "contact-authorization", "incident-purge", *EMBEDDED_CONVERSATION_MODES}:
+    if mode not in {"normal", "tools", "error", "work", "work-tools", "call-recovery", "conversation-control", "load-dialogue", "project-chat", "process-human", "document-authorization", "first-mission", "missing-terminal", "interruptible", "mail", "mail-common", "mail-inbound", "file-catalogue", "personal-skills", "lab-repeatability", "contact-authorization", "incident-purge", *EMBEDDED_CONVERSATION_MODES}:
         raise HTTPException(400, "Unknown scenario")
     suffix = uuid4().hex[:12]
     async with get_db_session() as db:
@@ -520,7 +522,7 @@ async def seed(mode: str = "normal", mfa: bool = False, llm_configured: bool = T
             tool_trace_gates[agent.id] = asyncio.Event()
         if mode == "call-recovery":
             e2e_call_recovery.register(agent.id)
-        if mode in {"conversation-control", "load-dialogue", "process-human", "document-authorization"}:
+        if mode in {"conversation-control", "load-dialogue", "project-chat", "process-human", "document-authorization"}:
             # Other journeys can select an image-only installation profile.
             # This real-harness scenario owns its text configuration.
             from app.llm import LLM, LlmProfile
@@ -539,6 +541,8 @@ async def seed(mode: str = "normal", mfa: bool = False, llm_configured: bool = T
             e2e_conversation_control.register(agent.id, response_delay=1.2 if mode == "load-dialogue" else None)
             if mode == "process-human":
                 e2e_process_conversations.agents.add(agent.id)
+            if mode == "project-chat":
+                await e2e_project_chat.seed(agent.id)
             if mode == "document-authorization":
                 await e2e_document_authorization.seed(agent.id)
         if mode == 'file-catalogue':

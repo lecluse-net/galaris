@@ -83,7 +83,7 @@ async fn matrix(
     {
         return Err(invalid("Filtre d’autorisation invalide"));
     }
-    let mut db = transaction(&state, &actor, &headers, ASSIGN).await?;
+    let mut db = catalogue_read(&state, &actor, &headers, ASSIGN).await?;
     let global = authorize::lock_any(&mut db, actor.user.id, actor.role_id, MANAGE_ALL).await?;
     if let Some(agent) = filters.agent_id {
         require_agent(&mut db, agent, &actor, global).await?;
@@ -347,6 +347,9 @@ async fn assign_category(
     Path(id): Path<i32>,
     Json(payload): Json<CategoryId>,
 ) -> Result<Json<CategoryAssignment>, ApiError> {
+    if payload.category_id.is_some_and(|id| id <= 0) {
+        return Err(invalid("Identifiant de catégorie invalide"));
+    }
     let mut db = global_edit(&state, &actor, &headers).await?;
     record(&mut db, id).await?;
     if let Some(category) = payload.category_id {

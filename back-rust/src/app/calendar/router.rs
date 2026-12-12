@@ -1,4 +1,7 @@
-//! Calendar management reads use the human's selected role and agent ownership.
+//! Calendar management routes use the human's selected role and agent ownership.
+
+#[cfg(test)]
+mod tests;
 
 use axum::{
     Json, Router,

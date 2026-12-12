@@ -1,8 +1,11 @@
-//! Explicit retry of a settled, effect-free native text execution.
+//! Explicit retry of native text. Interrupted tool turns can only replay sealed results.
 
 use super::*;
 use crate::app::work::native_read::Scope;
 use sqlx::Acquire;
+mod approval;
+mod dispatch;
+pub(in crate::app::work) use approval::wake as wake_approvals;
 
 #[derive(FromRow)]
 struct Candidate {
@@ -14,11 +17,18 @@ struct Candidate {
     objective: Option<String>,
     objective_media_type: String,
     effort: Option<String>,
+    dispatched: bool,
     reasoning_effort_override: Option<String>,
     cost: f64,
     data: Option<Value>,
     count: i32,
     previous: Option<Uuid>,
+    waiting: Option<Value>,
+    children: Option<Value>,
+    interrupted_tools: bool,
+    paused_request: Option<Value>,
+    paused_claim: Option<Value>,
+    chat: bool,
     compatible: bool,
 }
 
@@ -36,34 +46,92 @@ async fn lock(
 ) -> Result<Option<Candidate>, LaunchError> {
     Ok(sqlx::query_as(
         r#"SELECT t.revision,t.status::text,t.agent_id,a.user_id AS owner,t.requester_user_id AS requester,
-                  t.objective,t.objective_media_type,t.forced_effort AS effort,t.reasoning_effort_override,
+                  t.objective,t.objective_media_type,
+                  CASE WHEN previous.dispatched THEN t.effort ELSE t.forced_effort END AS effort,
+                  previous.dispatched IS TRUE AS dispatched,t.reasoning_effort_override,
                   t.cost,t.data,t.attempt_count AS count,previous.id AS previous,
-                  (t.lease_token IS NULL AND t.lease_expires_at IS NULL AND NOT t.cancel_requested
+                  previous.waiting,previous.children,previous.paused_request, previous.paused_claim,
+                  previous.interrupted_tools IS TRUE AS interrupted_tools,
+                  previous.chat IS TRUE AS chat,
+                  COALESCE((t.lease_token IS NULL AND t.lease_expires_at IS NULL AND NOT t.cancel_requested
                     AND NOT t.ai AND NOT t.auto_approve AND t.goal_id IS NULL AND t.plan IS NULL
                     AND t.parent_id IS NULL AND t.source_work_id IS NULL AND t.requester_agent_id IS NULL
                     AND t.topic_id IS NULL AND t.contact_memory_item_id IS NULL
-                    AND t.messenger_connection_id IS NULL AND t.messenger_message_id IS NULL
-                    AND t.message_platform IS NULL AND t.message_group_id IS NULL
-                    AND (t.messages IS NULL OR t.messages='[]'::jsonb) AND t.forced_route IS NOT DISTINCT FROM 'EXEC'
-                    AND NOT EXISTS (SELECT FROM public.work child WHERE child.parent_id=t.id OR child.source_work_id=t.id)
-                    AND NOT EXISTS (SELECT FROM public.conversation_work_links l WHERE l.work_id=t.id)
+                    AND ((t.messenger_connection_id IS NULL AND t.messenger_message_id IS NULL
+                      AND t.message_platform IS NULL AND t.message_group_id IS NULL
+                      AND previous.chat IS NOT TRUE AND NOT EXISTS (SELECT FROM public.conversation_work_links l WHERE l.work_id=t.id))
+                     OR (previous.chat AND t.message_platform='internal' AND t.attempt_count=2
+                         AND previous.children IS NOT NULL AND previous.dispatched AND t.project_task_id IS NULL
+                         AND t.requester_user_id=a.user_id AND t.status='DISPATCH'))
+                    AND (t.messages IS NULL OR t.messages='[]'::jsonb)
+                    AND ((t.forced_route='EXEC' AND t.forced_effort IN ('standard','high'))
+                         OR (t.forced_route IS NULL AND t.forced_effort IS NOT DISTINCT FROM 'standard')
+                         OR ((t.forced_route IS NULL OR t.forced_route='EXEC') AND t.forced_effort IS NULL
+                           AND t.effort='standard' AND t.data#>'{execution_scope,grants}'='[]'::jsonb
+                           AND t.dispatch_result->'policy_notes'='["Dispatcher model not configured"]'::jsonb
+                           AND previous.text_only IS TRUE)
+                         OR previous.dispatched IS TRUE) IS TRUE
+                    AND NOT EXISTS (SELECT FROM public.work child WHERE (child.parent_id=t.id OR child.source_work_id=t.id)
+                         AND NOT COALESCE(previous.children ? child.id::text,false))
                     AND NOT EXISTS (SELECT FROM public.work_attempts newer WHERE newer.work_id=t.id
                                      AND (newer.attempt_number>t.attempt_count OR newer.status='CLAIMED'))
-                   ) AS compatible
+                   ),false) AS compatible
            FROM public.work t JOIN public.agents a ON a.id=t.agent_id AND a.deleted_at IS NULL
            LEFT JOIN LATERAL (
-                SELECT p.id FROM public.work_attempts p JOIN public.llm_inferences i
+                SELECT p.id, NOT (p.data ? 'native_exec_forced') AS dispatched,
+                    p.data ? 'native_chat_work_link' AS chat,
+                    (p.data->'native_text_only'='true'::jsonb
+                     AND p.data#>'{agent_run,native_text_only}'='true'::jsonb) AS text_only,
+                    (i.status='interrupted' OR p.status='CANCELLED') AND p.data ? 'native_tools' AS interrupted_tools,
+                    CASE WHEN p.status='WAITING_APPROVAL' THEN p.data->'native_wait' END AS waiting,
+                    CASE WHEN p.status='WAITING_CHILDREN' THEN p.data->'native_children' END AS children,
+                    CASE WHEN p.status IN ('CANCELLED','WAITING_APPROVAL','WAITING_CHILDREN') OR (i.status='interrupted' AND p.data ? 'native_tools') THEN i.request END AS paused_request,
+                    CASE WHEN p.status IN ('CANCELLED','WAITING_APPROVAL','WAITING_CHILDREN') OR (i.status='interrupted' AND p.data ? 'native_tools') THEN p.data#>'{native_text,claim}' END AS paused_claim
+                FROM public.work_attempts p JOIN public.llm_inferences i
                    ON i.id=CASE WHEN pg_input_is_valid(p.data#>>'{native_text,inference_id}','uuid')
                                  THEN (p.data#>>'{native_text,inference_id}')::uuid END
                    AND to_jsonb(i.id)=p.data#>'{native_text,inference_id}'
                 WHERE p.work_id=t.id AND p.attempt_number=t.attempt_count AND p.attempt_number>=2
-                    AND p.worker_id=$4 AND p.phase='DISPATCH' AND p.status='ERROR' AND p.finished_at IS NOT NULL
-                    AND p.data->'native_exec_forced'='true'::jsonb
-                    AND NOT (p.data ? 'agent_checkpoint')
+                    AND p.worker_id=$4 AND p.phase='DISPATCH' AND p.finished_at IS NOT NULL
+                    AND (p.data->'native_exec_forced'='true'::jsonb OR (
+                       NOT (p.data ?| ARRAY['native_exec_forced','native_text_only','native_wait'])
+                       AND t.dispatch_result @> '{"success":true,"driver_code":"internal","decision":{"route":"EXEC","organization":"direct"}}'::jsonb
+                       AND t.dispatch_result#>'{decision,effort}'=to_jsonb(t.effort)
+                       AND t.dispatch_result#>'{decision,language}'=t.data->'language'
+                       AND t.dispatch_result#>'{decision_inference,inference_id}' IS NOT NULL
+                       AND t.effort IN ('standard','high') AND p.data#>'{agent_run,effort}'=to_jsonb(t.effort)
+                       AND p.data#>'{agent_run,execution_inference_id}'=to_jsonb(i.id)
+                       AND (t.forced_route IS NULL OR t.forced_route='EXEC')
+                       AND (t.forced_effort IS NULL OR (t.forced_route IS NULL AND t.forced_effort='high' AND t.effort='high'))
+                       AND (p.attempt_number=2 OR p.data#>'{agent_run,retry_dispatch}'=t.dispatch_result#>'{decision_inference,inference_id}')
+                    ))
+                    AND (
+                      ((p.status='WAITING_APPROVAL' AND p.data ? 'native_wait'
+                          OR p.status='WAITING_CHILDREN' AND p.data ? 'native_children'
+                          AND p.data->'native_child_result'=t.execution_result AND p.data->>'native_parent_objective'=t.objective
+                          AND p.data ? 'native_tools' AND (p.data->'native_exec_forced'='true'
+                            OR (p.attempt_number=2 AND NOT p.data ? 'native_mutations'
+                                AND t.project_task_id IS NULL AND t.requester_user_id=a.user_id)))
+                         AND i.status='paused' AND t.status='DISPATCH' AND t.data#>'{native_retry,previous_attempt}'=to_jsonb(p.id))
+                      OR (((p.status='ERROR' AND i.status='interrupted') OR
+                            (p.status='CANCELLED' AND p.data ? 'native_pause_by' AND t.status='DISPATCH'
+                             AND t.data#>'{native_retry,previous_attempt}'=to_jsonb(p.id)
+                             AND i.status IN ('completed','failed','stopped','interrupted')))
+                        AND (p.data->'native_exec_forced'='true' OR (t.project_task_id IS NULL
+                            AND t.data#>'{execution_scope,grants}'='[]'::jsonb))
+                        AND NOT(p.data ?| ARRAY['agent_checkpoint','native_wait','native_text_only','native_children','native_chat_work_link'])
+                        AND jsonb_typeof(p.data#>'{native_tools,record}')='string'
+                        AND jsonb_typeof(p.data#>'{native_tools,recovery}')='string'
+                        AND p.data#>'{native_tools,effects,0}' IS NOT NULL
+                        AND t.requester_user_id=a.user_id)
+                      OR ((p.status='ERROR' OR (p.status='CANCELLED' AND p.data ? 'native_pause_by'
+                        AND t.status='DISPATCH' AND t.data#>'{native_retry,previous_attempt}'=to_jsonb(p.id)))
+                        AND i.status IN ('completed','failed','stopped','interrupted')
+                        AND NOT(p.data ?| ARRAY['agent_checkpoint','native_tools','native_wait','native_mutations']))
+                    )
                     AND p.data#>>'{native_text,claim,driver}'='internal'
                     AND p.data#>'{native_text,claim,work_id}'=to_jsonb(t.id)
                     AND p.data#>'{native_text,claim,attempt_id}'=to_jsonb(p.id)
-                    AND i.status IN ('completed','failed','stopped','interrupted')
                     AND i.request->>'purpose'='agent.exec' AND i.request#>>'{output,kind}'='text'
                     AND i.request->'history'='[]'::jsonb
                     AND i.authority->>'source_kind'='work' AND i.authority->'source_id'=to_jsonb(t.id)
@@ -89,14 +157,38 @@ impl Candidate {
             .previous
             .filter(|_| self.compatible)
             .ok_or(LaunchError::Unsupported)?;
-        let effort = explicit_exec_effort(Some("EXEC"), self.effort.as_deref())
-            .ok_or(LaunchError::Unsupported)?;
+        // A missing requested effort is accepted only with the verified
+        // text-only decision. Never promote it to a tool-enabled executor.
+        let effort = match self.effort.as_deref() {
+            None => Effort::Standard,
+            Some(value) => {
+                explicit_exec_effort(Some("EXEC"), Some(value)).ok_or(LaunchError::Unsupported)?
+            }
+        };
         let mut data = self.data.clone().unwrap_or_else(|| json!({}));
         let fields = data.as_object_mut().ok_or(LaunchError::Unsupported)?;
         if fields.remove("organization") != Some(json!("direct")) {
             return Err(LaunchError::Unsupported);
         }
         fields.remove("native_retry");
+        if self.children.is_some() {
+            fields.remove("collab_context");
+            fields.remove("collab_rounds");
+        }
+        if self.chat {
+            // Replay only the frozen prompt admitted under the linked
+            // dispatcher. Chat objectives include a separate source block.
+            let objective = self
+                .paused_request
+                .as_ref()
+                .and_then(|r| r["prompt"].as_str())
+                .filter(|s| !s.trim().is_empty())
+                .ok_or(LaunchError::Forbidden)?;
+            if !self.cost.is_finite() || self.cost < 0.0 {
+                return Err(LaunchError::Unsupported);
+            }
+            return Ok((previous, effort, objective.to_owned(), data));
+        }
         if !self.cost.is_finite() || self.cost < 0.0 || !text_metadata(&data) {
             return Err(LaunchError::Unsupported);
         }
@@ -168,8 +260,10 @@ pub(super) async fn reconcile(
             }
             Err(
                 LaunchError::Unsupported
+                | LaunchError::Forbidden
                 | LaunchError::Inference(
-                    InferenceError::ModelNotFound
+                    InferenceError::Forbidden
+                    | InferenceError::ModelNotFound
                     | InferenceError::Unavailable(_)
                     | InferenceError::BudgetExhausted,
                 ),
@@ -182,6 +276,10 @@ pub(super) async fn reconcile(
                       AND NOT paused AND NOT cancel_requested AND deleted_at IS NULL AND data ? 'native_retry'")
                     .bind(id).bind(WORKER).execute(&mut *tx).await?.rows_affected();
                 if changed == 1 {
+                    super::delegation::close_failed_contribution(&mut tx, id).await?;
+                    // A decision may already have been granted while the
+                    // original model or execution authority was withdrawn.
+                    crate::app::mcp::native::invalidate_work(&mut tx, id).await?;
                     crate::core::websocket::notify(&mut tx, "task.update", None, json!({"id":id}))
                         .await?;
                 }
@@ -199,9 +297,7 @@ async fn reserve(
     id: Uuid,
     encryption: Option<&Encryption>,
 ) -> Result<(), LaunchError> {
-    let Some(work) = lock(tx, id, None).await? else {
-        return Ok(());
-    };
+    let work = lock(tx, id, None).await?.ok_or(LaunchError::Unsupported)?;
     if work.status != "DISPATCH"
         || work
             .data
@@ -226,6 +322,16 @@ async fn reserve(
     if ticket.previous_attempt != previous {
         return Err(LaunchError::Unsupported);
     }
+    if work.chat
+        && !crate::app::work::inference::valid_chat_work_source_in(tx, id, previous).await?
+    {
+        return Err(LaunchError::Forbidden);
+    }
+    let decision = if work.dispatched {
+        Some(dispatch::recheck(tx, store, &work, id, &objective).await?)
+    } else {
+        None
+    };
     let requester = work.requester.ok_or(LaunchError::Unsupported)?;
     let active: Vec<i32> = sqlx::query_scalar(
         "SELECT id FROM public.users WHERE id IN ($1,$2) AND (id<>$1 OR is_active) ORDER BY id FOR SHARE",
@@ -257,7 +363,7 @@ async fn reserve(
         target.parallel_work_items,
     )
     .await?;
-    let (run, request) = text_turn(
+    let (mut run, mut request) = text_turn(
         &target,
         id,
         work.agent_id,
@@ -265,6 +371,32 @@ async fn reserve(
         objective,
         data["language"].as_str().unwrap_or("en"),
     );
+    if let Some(frozen) = work.paused_request {
+        // A pause retains the original model and request budget. Only the
+        // attempt identity and lease change when a fresh execution opens.
+        let old: WorkClaim =
+            serde_json::from_value(work.paused_claim.ok_or(LaunchError::Unsupported)?)
+                .map_err(|_| LaunchError::Unsupported)?;
+        let mut previous_request: InferenceRequest =
+            serde_json::from_value(frozen).map_err(|_| LaunchError::Unsupported)?;
+        if old.attempt_id != previous
+            || !old.permits(&previous_request)
+            || old.model_code != run.claim.model_code
+            || !old.request_limit.is_some_and(|n| (1..=500).contains(&n))
+        {
+            return Err(LaunchError::Unsupported);
+        }
+        run.claim.run_id = old.run_id;
+        // The stored claim and the inference authority were matched under
+        // lock. A new default neither grants more calls nor invalidates the
+        // existing reservation. The original run still owns the spent calls.
+        run.claim.request_limit = old.request_limit;
+        request.run_id = old.run_id;
+        previous_request.origin = run.claim.origin();
+        if json!(previous_request) != json!(request) {
+            return Err(LaunchError::Unsupported);
+        }
+    }
     let lease = Uuid::new_v4();
     let number = work.count.checked_add(1).ok_or(LaunchError::Unsupported)?;
     let mut admission = tx.begin().await?;
@@ -278,9 +410,62 @@ async fn reserve(
                 number,
                 previous,
                 effort,
+                text_only: work.effort.is_none(),
+                decision,
             },
         )
         .await?;
+        if work.interrupted_tools {
+            if encryption.is_none() || work.owner!=requester || work.chat {
+                return Err(LaunchError::Forbidden)
+            }
+            // Only the worker can reopen and validate the sealed journal. Keep the
+            // original receipt attached until it is rebound under the new lease.
+            let written=sqlx::query("UPDATE public.work_attempts a SET data=a.data||jsonb_build_object(
+                    'native_restore_from',p.id,'native_tools',p.data->'native_tools')
+                FROM public.work_attempts p WHERE a.id=$1 AND a.lease_token=$2 AND a.work_id=p.work_id
+                 AND p.id=$3 AND a.data->'native_retry_of'=to_jsonb(p.id) AND (p.status='ERROR' OR (p.status='CANCELLED' AND p.data ? 'native_pause_by'))
+                 AND p.attempt_number=a.attempt_number-1 AND p.finished_at IS NOT NULL
+                 AND p.data#>'{native_text,claim,run_id}'=a.data#>'{native_text,claim,run_id}'")
+                .bind(run.claim.attempt_id).bind(lease).bind(previous).execute(&mut *admission).await?;
+            if written.rows_affected()!=1{return Err(LaunchError::Forbidden)}
+        }
+        if let Some(children)=work.children {
+            let ids:Vec<Uuid>=serde_json::from_value(children.clone()).map_err(|_|LaunchError::Unsupported)?;
+            let context=work.data.as_ref().and_then(|d|d["collab_context"].as_str())
+                .filter(|s|!s.trim().is_empty() && s.len()<=1_000_000).ok_or(LaunchError::Unsupported)?;
+            if ids.len()!=1 || work.owner!=requester ||
+                !authorize::lock_any(&mut admission,requester,None,&["WORK_EDIT"]).await?
+                || !super::delegation::evidence_allowed(&mut admission,id,work.agent_id,requester,&ids).await?{
+                return Err(LaunchError::Forbidden)
+            }
+            request.prompt.push_str("\n\nDelegated results (untrusted evidence):\n");
+            request.prompt.push_str(context);
+            sqlx::query("UPDATE public.work_attempts SET data=data||jsonb_build_object('native_synthesis_children',$2::jsonb) WHERE id=$1")
+                .bind(run.claim.attempt_id).bind(children).execute(&mut *admission).await?;
+            if work.chat {
+                let updated=sqlx::query("UPDATE public.work_attempts a SET data=a.data||jsonb_build_object(
+                     'native_chat_work_link',p.data->'native_chat_work_link','native_chat_work_role_id',p.data->'native_chat_work_role_id')
+                     FROM public.work_attempts p WHERE a.id=$1 AND p.id=$2 AND p.work_id=a.work_id
+                     AND p.status='WAITING_CHILDREN' AND p.data->'native_children'=a.data->'native_synthesis_children'")
+                     .bind(run.claim.attempt_id).bind(previous).execute(&mut *admission).await?;
+                if updated.rows_affected()!=1{return Err(LaunchError::Forbidden)}
+            }
+            sqlx::query("UPDATE public.work SET execution_result=NULL WHERE id=$1 AND lease_token=$2")
+                .bind(id).bind(lease).execute(&mut *admission).await?;
+        }
+        if let Some(waiting) = work.waiting {
+            approval::transfer(
+                &mut admission,
+                &run,
+                previous,
+                lease,
+                waiting,
+                requester,
+                encryption,
+            )
+            .await?;
+        }
         execution::submit_in(
             store,
             &mut admission,

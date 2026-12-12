@@ -96,8 +96,7 @@ async fn postgres_service_catalogue_opens_installed_services_without_exposing_cr
         assert_eq!(detail["listener_config"]["token_configured"], true);
         assert_eq!(detail["connection_schema"]["params"]["token"]["type"], "password");
         assert_eq!(detail["connection_schema"]["params"]["token"]["default"], "");
-        // The Rust artifact still serves the pre-rename frontend payload.
-        assert_eq!(detail["task_config"]["objective"], "<p>Open the fixture.</p>");
+        assert_eq!(detail["work_config"]["objective"], "<p>Open the fixture.</p>");
         assert!(!detail.to_string().contains("synthetic legacy"));
         assert!(!detail.to_string().contains("synthetic private"));
         assert!(!detail.to_string().contains(&stored_secret));
@@ -110,5 +109,33 @@ async fn postgres_service_catalogue_opens_installed_services_without_exposing_cr
         assert!(params["params"].get("services.management_scope").is_none());
     }
     assert_eq!(get(client, &format!("{url}/-1"), &readers[0]).await.0, StatusCode::NOT_FOUND);
+    let update = |token: &str, params: Value| {
+        client.put(&params_url).bearer_auth(token).json(&json!({"params":params}))
+    };
+    let change = json!({"region":{"value":"us"}, "token":{"value":"********"}});
+    assert_eq!(
+        update(&readers[0], change.clone()).send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        update(&readers[1], json!({
+            "region":{"value":"us"}, "services.management_scope":{"value":"all"}
+        })).send().await.unwrap().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let (_, unchanged) = get(client, &params_url, &readers[0]).await;
+    assert_eq!(unchanged["params"]["region"]["value"], "eu");
+    let saved: Value = update(&readers[1], change).send().await.unwrap()
+        .error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(saved["params"]["token"], json!({
+        "value":null,"configured":true,"secret":true,"forced":false
+    }));
+    let (_, reopened) = get(client, &detail_url, &readers[0]).await;
+    assert_eq!(reopened["global_params"], saved["params"]);
+    assert_eq!(reopened["global_params"]["region"]["value"], "us");
+    let stored: String = sqlx::query_scalar(
+        "SELECT global_params #>> '{token,value}' FROM public.services WHERE id=$1"
+    ).bind(service_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(stored, stored_secret);
     server.abort();
 }

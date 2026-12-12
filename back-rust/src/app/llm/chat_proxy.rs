@@ -23,7 +23,7 @@ use super::{
     worker,
 };
 use crate::{
-    app::agent::{
+    app::harness::{
         contracts::{
             InferenceError, InferenceOrigin, InferenceRequest, ModelParameters, Output,
             PromptMessage, PromptRole,
@@ -36,7 +36,15 @@ use crate::{
     },
 };
 
+pub(super) mod anthropic;
+pub(super) mod client_tools;
+pub(super) mod format;
+pub(super) mod image;
+mod document;
+pub(crate) use document::{file_passages,PassageSearch};
 mod responses;
+pub(super) use responses::prepare;
+mod runtime;
 mod stream;
 #[cfg(test)]
 mod tests;
@@ -111,13 +119,58 @@ pub(super) fn is_responses_stream_request(api: &Value) -> bool {
     protocol_request(api) == Some(ExternalProtocol::Responses) && api["stream"] == true
 }
 
+/// Reuse the text parsers without looking up today's model for a historical
+/// selector. The authenticated journal already holds the concrete model ID.
+pub(super) fn frozen_text(
+    id: Uuid,
+    model: i32,
+    api: &Value,
+    deadline: Option<f64>,
+) -> Result<InferenceRequest, ApiError> {
+    let body = &api["body"];
+    if body["stream"] == true || body["store"] == true || body.get("tools").is_some() {
+        return Err(invalid("Expected a nonstreaming standalone text request"));
+    }
+    let effort = match &api["reasoning_effort"] {
+        Value::Null => None,
+        Value::String(value) => normalize_effort(Some(value))?,
+        _ => return Err(invalid("Invalid historical reasoning effort")),
+    };
+    // The historical gateway already resolved header overrides. A conflicting
+    // value still present in the wire body must not change that decision.
+    let mut headers = HeaderMap::new();
+    if let Some(effort) = effort {
+        headers.insert("x-galaris-reasoning-effort", HeaderValue::from_static(effort));
+    }
+    match protocol_request(api) {
+        Some(ExternalProtocol::Chat) => {
+            let input: ChatInput = serde_json::from_value(body.clone())
+                .map_err(|_| invalid("Expected text messages"))?;
+            if input.explicit_id()?.is_some_and(|explicit| explicit != model) {
+                return Err(invalid("Inconsistent frozen model"));
+            }
+            input.into_inference(
+                id, model, TierEffort::Profile(effort), RawReasoningPolicy::Strict, deadline, &headers,
+            )
+        }
+        Some(ExternalProtocol::Responses) => {
+            let input: responses::ResponsesInput = serde_json::from_value(body.clone())
+                .map_err(|_| invalid("Expected text input"))?;
+            input.into_request(id, model, effort, RawReasoningPolicy::Strict, deadline, &headers)
+        }
+        _ => Err(invalid("Unsupported historical protocol")),
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ChatInput {
     #[serde(default)]
     model: Value,
     messages: Vec<ChatMessage>,
+    response_format: Option<format::ResponseFormat>,
     stream: Option<bool>,
+    store: Option<bool>,
     stream_options: Option<StreamOptions>,
     n: Option<u32>,
     temperature: Option<f64>,
@@ -153,6 +206,7 @@ enum Stop {
 #[serde(deny_unknown_fields)]
 struct StreamOptions {
     include_usage: Option<bool>,
+    include_obfuscation: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -232,11 +286,13 @@ impl ChatInput {
         llm_id: i32,
         tier_effort: TierEffort<'_>,
         reasoning_policy: RawReasoningPolicy,
-        timeout: f64,
+        timeout: impl Into<Option<f64>>,
         headers: &HeaderMap,
     ) -> Result<InferenceRequest, ApiError> {
-        if self.n.is_some_and(|count| count != 1)
+        if self.store == Some(true)
+            || self.n.is_some_and(|count| count != 1)
             || self.stream_options.is_some() && self.stream != Some(true)
+            || self.stream_options.as_ref().is_some_and(|options| options.include_obfuscation == Some(true))
         {
             return Err(invalid("Unsupported Chat Completions options"));
         }
@@ -267,6 +323,12 @@ impl ChatInput {
             .ok_or_else(|| invalid("A final user text message is required"))?
             .content;
         let mut additional = Map::new();
+        if matches!(
+            self.response_format,
+            Some(format::ResponseFormat::JsonObject)
+        ) {
+            additional.insert("response_format".into(), json!({"type":"json_object"}));
+        }
         if let Some(seed) = self.seed {
             additional.insert("seed".into(), json!(seed));
         }
@@ -345,9 +407,13 @@ impl ChatInput {
                 .min(),
                 additional,
             },
-            output: Output::Text,
+            output: self
+                .response_format
+                .map(format::ResponseFormat::output)
+                .transpose()?
+                .unwrap_or(Output::Text),
             purpose: PURPOSE.into(),
-            deadline_seconds: Some(timeout),
+            deadline_seconds: timeout.into(),
         };
         InferenceFacade::validate(&request).map_err(admission_error)?;
         Ok(request)
@@ -418,10 +484,13 @@ fn has_runtime_claim(headers: &HeaderMap, body: &Map<String, Value>) -> bool {
     [
         "x-galaris-task-id",
         "x-galaris-work-id",
+        "x-galaris-work-attempt-id",
         "x-galaris-agent-run-id",
         "x-galaris-conversation-round-id",
         "x-galaris-process-run-id",
         "x-galaris-run-context",
+        "x-galaris-deep-context",
+        "x-galaris-deep-session",
         "x-galaris-deep-session-id",
         "x-galaris-deep-submission-id",
     ]
@@ -452,28 +521,103 @@ fn has_runtime_claim(headers: &HeaderMap, body: &Map<String, Value>) -> bool {
 
 async fn complete(
     State(state): State<AppState>,
-    actor: Actor,
+    actor: Result<Actor, ApiError>,
     Extension(surface): Extension<ChatSurface>,
     request: Request,
 ) -> Result<Response, ApiError> {
+    let (headers, body, principal) = authenticated_request(&state, actor, surface, request).await?;
+    submit(state, principal, surface, &headers, body, None).await
+}
+
+async fn authenticated_request(
+    state: &AppState,
+    actor: Result<Actor, ApiError>,
+    surface: ChatSurface,
+    request: Request,
+) -> Result<(HeaderMap, Value, Principal), ApiError> {
     let (parts, body) = request.into_parts();
-    require_llm_api(&state, &actor, &parts.headers).await?;
+    let principal = if matches!(surface, ChatSurface::Concrete)
+        && runtime::claimed(&parts.headers)
+    {
+        Principal::Managed(runtime::authenticate(state, &parts.headers).await?)
+    } else {
+        let actor = actor?;
+        require_llm_api(state, &actor, &parts.headers).await?;
+        Principal::User(actor)
+    };
     let bytes = to_bytes(body, MAX_BODY_BYTES).await.map_err(|_| {
         ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "Chat Completions request is too large",
+            "The completion request is too large",
         )
     })?;
     let mut body: Map<String, Value> = serde_json::from_slice(&bytes)
-        .map_err(|_| invalid("Expected a JSON Chat Completions request"))?;
-    if has_runtime_claim(&parts.headers, &body) {
-        return Err(runtime_required(&parts.headers));
+        .map_err(|_| invalid("Expected a JSON completion request"))?;
+    let mut headers = parts.headers;
+    if let Principal::Managed(gateway) = &principal {
+        runtime::check_identity(gateway, &mut headers, &mut body)?;
+    }
+    if has_runtime_claim(&headers, &body) {
+        return Err(runtime_required(&headers));
     }
     // This historical field has no authority. The journal binds the actual
     // authenticated token label out of band and never forwards the body value.
     body.remove("api_token_label");
-    let raw = Value::Object(body);
-    let input: ChatInput = serde_json::from_value(raw.clone())
+    Ok((headers, Value::Object(body), principal))
+}
+
+enum Principal {
+    User(Actor),
+    Managed(crate::app::services::runtime_grants::RuntimeGateway),
+}
+impl Principal {
+    fn authority(self) -> (InferenceAuthority,Option<Actor>) {
+        let (requester, api_token_label, work_gateway,actor) = match self {
+            Self::User(actor) => (actor.user.id, actor.api_token_label.clone(), None,Some(actor)),
+            Self::Managed(gateway) => (gateway.requester, None, Some(gateway),None),
+        };
+        (InferenceAuthority {
+            requester_user_id: Some(requester),
+            api_token_label,
+            work_gateway,
+            authenticated_direct: true,
+            ..Default::default()
+        },actor)
+    }
+}
+
+async fn submit(
+    state: AppState,
+    principal: Principal,
+    surface: ChatSurface,
+    headers: &HeaderMap,
+    mut raw: Value,
+    messages_api: Option<anthropic::Protocol>,
+) -> Result<Response, ApiError> {
+    let (mut authority, actor) = principal.authority();
+    let requester = authority
+        .requester_user_id
+        .ok_or_else(|| runtime_required(headers))?;
+    let inline = image::take(&mut raw).map_err(admission_error)?;
+    let functions = client_tools::parse(&raw).map_err(admission_error)?;
+    if inline.is_some()
+        && functions
+            .as_ref()
+            .is_some_and(|turn| !turn.history.is_empty())
+    {
+        return Err(invalid("Cannot attach an image to a function history"));
+    }
+    let mut text_request = raw.clone();
+    if let Some(fields) = text_request.as_object_mut() {
+        fields.remove("tools");
+        fields.remove("tool_choice");
+        if let Some(messages) = fields.get_mut("messages").and_then(Value::as_array_mut)
+            && let Some(boundary) = client_tools::boundary(messages)
+        {
+            messages.truncate(boundary);
+        }
+    }
+    let input: ChatInput = serde_json::from_value(text_request)
         .map_err(|_| invalid("Unsupported Chat Completions request; expected text messages"))?;
     let (selection, profile_selector) = match surface {
         ChatSurface::Concrete => {
@@ -516,7 +660,7 @@ async fn complete(
         &state.pool,
         state.encryption.as_deref(),
         selection.id,
-        actor.user.id,
+        requester,
         false,
     )
     .await
@@ -525,7 +669,12 @@ async fn complete(
         Err(InferenceError::BudgetExhausted) => return Ok(stream::budget_unavailable()),
         Err(error) => return Err(admission_error(error)),
     };
-    let request = input.into_inference(
+    if authority.work_gateway.as_ref().is_some_and(|gateway| {
+        model.model_code != gateway.model || model.codex.is_some() || model.is_subscription
+    }) {
+        return Err(runtime_required(headers));
+    }
+    let mut request = input.into_inference(
         id,
         selection.id,
         match surface {
@@ -534,8 +683,11 @@ async fn complete(
         },
         model.driver.raw_reasoning_policy(),
         timeout,
-        &parts.headers,
+        headers,
     )?;
+    if messages_api.is_some() {
+        request.purpose = "api.anthropic.messages".into();
+    }
     model
         .driver
         .validate_request(&request)
@@ -552,13 +704,22 @@ async fn complete(
         "request_limit":1, "reasoning_effort":request.parameters.additional.get("reasoning_effort"),
         "allow_profile_fallback":false,
     });
-    let authority = InferenceAuthority {
-        requester_user_id: Some(actor.user.id),
-        api_token_label: actor.api_token_label,
-        authenticated_direct: true,
-        ..Default::default()
-    };
-    stream::respond(
+    let (sealed_proxy_image, document) = image::admit(
+        &state,
+        requester,
+        actor.as_ref(),
+        headers,
+        &request,
+        &model.driver,
+        &mut stored,
+        inline,
+    )
+    .await?;
+    authority.sealed_proxy_image = sealed_proxy_image;
+    if let Some(api) = messages_api {
+        return stream::respond_messages(state, id, stored, authority, streaming, api).await;
+    }
+    let response = stream::respond(
         state,
         id,
         model.model_name,
@@ -567,7 +728,11 @@ async fn complete(
         streaming,
         include_usage,
     )
-    .await
+    .await?;
+    Ok(match document {
+        Some(coverage) => coverage.annotate(response),
+        None => response,
+    })
 }
 
 fn invalid(message: &'static str) -> ApiError {

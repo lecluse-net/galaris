@@ -1,9 +1,9 @@
 use serde_json::Value;
 
-use crate::app::agent::{
+use crate::app::dispatch::plan::{PlanLimits, repeated_work_requires_structure};
+use crate::app::harness::{
     contracts::InferenceError,
     inference::OutputValidator,
-    policy::plan::{PlanLimits, repeated_work_requires_structure},
 };
 
 pub(in crate::app::work) fn validator(limits: PlanLimits) -> OutputValidator {

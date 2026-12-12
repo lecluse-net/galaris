@@ -15,9 +15,9 @@ use super::{
     creation::{editorial, invalid_body, preferences, require_locked},
     management_read::profile_in,
     manager_transfer::{ProjectTransfer, transfer_in},
-    policy::DriverPolicy,
     team_membership,
 };
+use crate::app::dispatch::DriverPolicy;
 use crate::core::{
     authorize,
     http::{ApiError, AppState, localized},
@@ -126,26 +126,86 @@ async fn update(
     let Json(payload) = payload.map_err(|_| invalid_body(&headers))?;
     let mut db = state.pool.begin().await?;
     lock_account_sharing(&mut db).await?;
-    if actor.web_session {
-        actor.lock_web_session(&mut db, &headers).await?;
-    }
-    require_locked(&mut db, &actor, &headers, EDIT).await?;
+    actor.lock_grant(&mut db, &headers, EDIT).await?;
     let global = authorize::lock_any(&mut db, actor.user.id, actor.role_id, GLOBAL).await?;
     // Skills owns a catalogue-before-Agent lock order, even when the Agent is
     // only locked NO KEY UPDATE here. Never wait for its catalogue afterwards.
     (project.lock_skills)(&mut db).await?;
+    let profile = apply_update(
+        &mut db,
+        project,
+        Editor::Web(&actor),
+        global,
+        headers,
+        id,
+        payload,
+    )
+    .await?;
+    db.commit().await?;
+    Ok(Json(profile))
+}
+enum Editor<'a> {
+    Web(&'a Actor),
+    Delegated(i32),
+}
+
+/// The MCP port has already locked the delegation and the account-sharing and
+/// skill catalogues. Use the same validation, projections and activation rules.
+pub(super) async fn delegated_update(
+    db: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    manager: i32,
+    global: bool,
+    id: i32,
+    payload: Value,
+) -> Result<Value, ApiError> {
+    let project = Projections {
+        lock_skills: |db| Box::pin(crate::app::skill::lock_agent_assignment_catalogue(db)),
+        refresh_skills: |db, id| Box::pin(crate::app::skill::initialize_agent_assignments(db, id)),
+        manager_transfer: crate::app::document::project_agent_manager_transfer,
+        agent_team: crate::app::document::project_agent_team_access,
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-editorial-profile-version",
+        axum::http::HeaderValue::from_static("1"),
+    );
+    apply_update(
+        db,
+        project,
+        Editor::Delegated(manager),
+        global,
+        headers,
+        id,
+        payload,
+    )
+    .await
+}
+
+async fn apply_update(
+    db: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project: Projections,
+    editor: Editor<'_>,
+    global: bool,
+    headers: HeaderMap,
+    id: i32,
+    payload: Value,
+) -> Result<Value, ApiError> {
+    let operator = match editor {
+        Editor::Web(actor) => actor.user.id,
+        Editor::Delegated(manager) => manager,
+    };
     let current = sqlx::query_as::<_, CurrentAgent>(
         "SELECT user_id,code,agent_driver,title_id,first_name,last_name,personality,job_description,
                 job_title,profile_id,fallback_profile_id,voice
          FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE",
     )
     .bind(id)
-    .fetch_optional(&mut *db)
+    .fetch_optional(&mut **db)
     .await?;
     if !global
         && current
             .as_ref()
-            .is_none_or(|agent| agent.user_id != actor.user.id)
+            .is_none_or(|agent| agent.user_id != operator)
     {
         return Err(denied(&headers));
     }
@@ -154,48 +214,55 @@ async fn update(
     let mut data: AgentUpdate =
         serde_json::from_value(payload).map_err(|_| invalid_body(&headers))?;
     let manager = std::mem::take(&mut data.user_id).required(&headers)?;
-    if !global && manager.is_some_and(|manager| manager != actor.user.id) {
+    if !global && manager.is_some_and(|manager| manager != operator) {
         return Err(denied(&headers));
     }
     let teams = std::mem::take(&mut data.team_ids).required(&headers)?;
     if teams.is_some() {
         for privilege in ["TEAM_ACCESS", "TEAM_MEMBERS_EDIT"] {
-            require_locked(&mut db, &actor, &headers, &[privilege]).await?;
+            match editor {
+                Editor::Web(actor) => require_locked(db, actor, &headers, &[privilege]).await?,
+                Editor::Delegated(_) => {
+                    if !authorize::lock_any(db, operator, None, &[privilege]).await? {
+                        return Err(denied(&headers));
+                    }
+                }
+            }
         }
     }
     validate_identity(&current, &data, &headers)?;
-    let fields = fill_fields(&mut db, &current.fields, data, &headers).await?;
+    let fields = fill_fields(db, &current.fields, data, &headers).await?;
     if fields != current.fields {
-        save_fields(&mut db, id, actor.user.id, fields).await?;
+        save_fields(db, id, operator, fields).await?;
     }
     if let Some(teams) = teams {
-        replace_teams(
-            &mut db,
-            project.agent_team,
-            actor.user.id,
-            id,
-            teams,
-            &headers,
-        )
-        .await?;
+        replace_teams(db, project.agent_team, operator, id, teams, &headers).await?;
     }
     if let Some(manager) = manager {
-        transfer_in(
-            &mut db,
-            &actor,
-            &headers,
-            id,
-            manager,
-            project.manager_transfer,
-        )
-        .await?;
+        match editor {
+            Editor::Web(actor) => {
+                transfer_in(db, actor, &headers, id, manager, project.manager_transfer).await?
+            }
+            Editor::Delegated(_) => {
+                super::manager_transfer::transfer_admitted(
+                    db,
+                    operator,
+                    global,
+                    &headers,
+                    id,
+                    manager,
+                    project.manager_transfer,
+                )
+                .await?
+            }
+        };
     }
-    (project.refresh_skills)(&mut db, id).await?;
-    let profile = profile_in(&mut db, actor.user.id, global, id)
+    (project.refresh_skills)(db, id).await?;
+    crate::app::memory::stage_agent_profiles(db, &[id]).await?;
+    let profile = profile_in(db, operator, global, id)
         .await?
         .ok_or_else(ApiError::internal)?;
-    db.commit().await?;
-    Ok(Json(profile))
+    Ok(profile)
 }
 
 fn validate_identity(

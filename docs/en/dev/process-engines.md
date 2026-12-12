@@ -402,7 +402,7 @@ Callbacks accept only `running`, `waiting`, `success`, `error` and
 For errors, supply `error: {"code": "conversion_failed", "message": "..."}`.
 Keep the same `event_id` when redelivering the same event: uniqueness is per run.
 UUIDs and job references do not replace the token.
-The former `/api/processus` prefix is a deprecated alias.
+Engines must use callback URLs under `/api/processes/`.
 
 Cancellation can be local for a job not yet submitted. Otherwise, the engine receives
 the request; HTTP acceptance of a stop is not evidence of physical termination.

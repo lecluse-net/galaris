@@ -1,3 +1,4 @@
+use futures_util::FutureExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
@@ -15,7 +16,7 @@ async fn postgres_external_chat_uses_chat_wire_for_api_keys_without_loosening_co
             .unwrap(),
         "rust_test"
     );
-    let (_, caller) = token(&pool, "openai-wire-caller", false).await;
+    let (caller_id, caller) = token(&pool, "openai-wire-caller", false).await;
     let (subscription_owner, _) = token(&pool, "openai-wire-subscription-owner", false).await;
     let provider = Provider {
         sent: Arc::new(Mutex::new(Vec::new())),
@@ -27,6 +28,13 @@ async fn postgres_external_chat_uses_chat_wire_for_api_keys_without_loosening_co
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let mock = Router::new()
         .route("/v1/chat/completions", post(upstream))
+        .route("/v1/embeddings",post(|Json(input):Json<Value>|async move{
+            let vectors:Vec<_>=input["input"].as_array().unwrap().iter().enumerate().map(|(index,text)|{
+                let matched=index==0 || text.as_str().unwrap().contains("Aurora 8731");
+                json!({"index":index,"embedding":if matched{[1.0,0.0]}else{[-1.0,0.0]}})
+            }).collect();
+            Json(json!({"data":vectors,"model":"synthetic-vector","usage":{"prompt_tokens":8,"total_tokens":8}}))
+        }))
         .route("/openai/v1/chat/completions", post(upstream))
         .fallback(move || {
             let wrong = wrong.clone();
@@ -80,22 +88,34 @@ async fn postgres_external_chat_uses_chat_wire_for_api_keys_without_loosening_co
     ).bind(codex).bind(&codex_code).execute(&pool).await.unwrap();
 
     let shutdown = CancellationToken::new();
+    let key = Arc::new(
+        crate::core::params::crypto::Encryption::from_master_key(
+            Some("synthetic legacy master passphrase 01"),
+            false,
+        )
+        .unwrap(),
+    );
     let state = AppState {
         pool: pool.clone(),
-        encryption: None,
+        encryption: Some(key.clone()),
         secure_cookies: false,
         shutdown: shutdown.clone(),
     };
-    let worker = tokio::spawn(worker::serve(pool.clone(), None, shutdown.clone()));
+    let worker = tokio::spawn(worker::serve(pool.clone(), Some(key), shutdown.clone()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api = format!(
         "http://{}/api/llm/openai/chat/completions",
         listener.local_addr().unwrap()
     );
     let server = tokio::spawn(async move {
-        axum::serve(listener, routes().with_state(state))
-            .await
-            .unwrap()
+        axum::serve(
+            listener,
+            routes()
+                .merge(crate::app::llm::embedded_anthropic::routes())
+                .with_state(state),
+        )
+        .await
+        .unwrap()
     });
     let client = crate::app::llm::provider_resources::client().unwrap();
     let generate = async |code: &str| {
@@ -120,6 +140,215 @@ async fn postgres_external_chat_uses_chat_wire_for_api_keys_without_loosening_co
     assert!(!response.headers().contains_key("x-galaris-inference-id"));
     assert_eq!(unexpected.load(Ordering::Relaxed), 0);
     assert_eq!(provider.sent.lock().unwrap().len(), fixtures.len());
+    let png = crate::app::messenger::native_resources::image_fixture::PNG;
+    let url = format!("data:image/png;base64,{png}");
+    let vision = async |url: &str| {
+        client
+            .post(&api)
+            .bearer_auth(&caller)
+            .json(&json!({
+                "model":fixtures[0].1,"messages":[{"role":"user","content":[
+                    {"type":"text","text":"Légende 🖼"},
+                    {"type":"image_url","image_url":{"url":url}},
+                    {"type":"text","text":"Describe the synthetic pixel"}
+                ]}],"max_tokens":64
+            }))
+            .send()
+            .await
+            .unwrap()
+    };
+    sqlx::query("UPDATE public.llms SET input_image=false WHERE code=$1")
+        .bind(&fixtures[0].1)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        vision(&url).await.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    sqlx::query("UPDATE public.llms SET input_image=true WHERE code=$1")
+        .bind(&fixtures[0].1)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for invalid in [
+        "https://example.invalid/never-fetch",
+        "data:image/png;base64,Zm9v",
+    ] {
+        assert_eq!(
+            vision(invalid).await.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    let admitted = vision(&url).await;
+    assert_eq!(admitted.status(), StatusCode::OK);
+    let id: Uuid = admitted.headers()["x-galaris-inference-id"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    {
+        let sent = provider.sent.lock().unwrap();
+        assert_eq!(sent.len(), fixtures.len() + 1);
+        let body = sent.last().unwrap()["messages"].to_string();
+        let position = body.find(png).unwrap();
+        assert!(body.find("Légende 🖼").unwrap() < position);
+        assert!(position < body.find("Describe the synthetic pixel").unwrap());
+    }
+    let (request,authority,events):(Value,Value,Value)=sqlx::query_as(
+        "SELECT request,authority,(SELECT jsonb_agg(payload) FROM public.llm_call_events WHERE inference_id=$1)
+         FROM public.llm_inferences WHERE id=$1")
+        .bind(id).fetch_one(&pool).await.unwrap();
+    assert_eq!(request["api_request"]["inline_image"], true);
+    let sealed = authority["sealed_proxy_image"].as_str().unwrap();
+    assert!(!sealed.contains(png) && !events.is_null());
+    for public in [request, events] {
+        let text = public.to_string();
+        assert!(!text.contains(png) && !text.contains(sealed));
+    }
+    let messages = api.replace("/openai/chat/completions", "/anthropic/v1/messages");
+    let payload = json!({"model":fixtures[0].1,"max_tokens":64,"messages":[{"role":"user","content":[
+        {"type":"image","source":{"type":"base64","media_type":"image/png","data":png}},
+        {"type":"text","text":"Test"}
+    ]}]});
+    let count = client
+        .post(format!("{messages}/count_tokens"))
+        .header("x-api-key", &caller)
+        .json(&payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(count.status(), StatusCode::OK);
+    assert_eq!(count.json::<Value>().await.unwrap()["input_tokens"], 308);
+    let response = client
+        .post(&messages)
+        .bearer_auth(&caller)
+        .json(&payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["content"][0]["text"],
+        "Bonjour à tous"
+    );
+    {
+        let sent = provider.sent.lock().unwrap();
+        assert_eq!(sent.len(), fixtures.len() + 2);
+        let body = sent.last().unwrap()["messages"].to_string();
+        assert!(body.find(png).unwrap() < body.find("Test").unwrap());
+    }
+
+    let pdf = "JVBERi0xLjQKJSVFT0YK";
+    let payload = json!({"model":fixtures[0].1,"max_tokens":64,"messages":[{"role":"user","content":[
+        {"type":"text","text":"Test"},
+        {"type":"document","source":{"type":"base64","media_type":"application/pdf","data":pdf}},
+        {"type":"text","text":"Next"}
+    ]}]});
+    let count = client
+        .post(format!("{messages}/count_tokens"))
+        .bearer_auth(&caller)
+        .json(&payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(count.json::<Value>().await.unwrap()["input_tokens"], 4105);
+    let send_pdf = || {
+        client
+            .post(&messages)
+            .bearer_auth(&caller)
+            .json(&payload)
+            .send()
+    };
+    assert_eq!(send_pdf().await.unwrap().status(), StatusCode::BAD_REQUEST);
+    sqlx::query("UPDATE public.llms SET input_image=false,input_file=true WHERE code=$1")
+        .bind(&fixtures[0].1)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let received = send_pdf().await.unwrap();
+    assert_eq!(received.status(), StatusCode::OK);
+    let id: Uuid = received.headers()["x-galaris-inference-id"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let raw: Value = sqlx::query_scalar("SELECT request FROM public.llm_inferences WHERE id=$1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(raw["api_request"]["inline_pdf"], true);
+    assert!(!raw.to_string().contains(pdf));
+    {
+        let sent = provider.sent.lock().unwrap();
+        assert_eq!(sent.len(), fixtures.len() + 3);
+        let body = sent.last().unwrap()["messages"].to_string();
+        let offset = body.find(pdf).unwrap();
+        assert!(body.find("Test").unwrap() < offset && offset < body.find("Next").unwrap());
+    }
+    let mut mixed = payload.clone();
+    mixed["messages"][0]["content"]
+        .as_array_mut()
+        .unwrap()
+        .insert(
+            0,
+            json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":png}}),
+        );
+    let send_mixed = || {
+        client
+            .post(&messages)
+            .bearer_auth(&caller)
+            .json(&mixed)
+            .send()
+    };
+    assert_eq!(
+        send_mixed().await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    sqlx::query("UPDATE public.llms SET input_image=true WHERE code=$1")
+        .bind(&fixtures[0].1)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let received = send_mixed().await.unwrap();
+    assert_eq!(received.status(), StatusCode::OK);
+    let id: Uuid = received.headers()["x-galaris-inference-id"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let raw: Value = sqlx::query_scalar("SELECT request FROM public.llm_inferences WHERE id=$1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(raw["api_request"]["inline_pdf"], true);
+    assert_eq!(raw["api_request"]["inline_image"], true);
+    assert!(!raw.to_string().contains(pdf) && !raw.to_string().contains(png));
+    {
+        let sent = provider.sent.lock().unwrap();
+        assert_eq!(sent.len(), fixtures.len() + 4);
+        let body = sent.last().unwrap()["messages"].to_string();
+        assert!(body.find(png).unwrap() < body.find("Test").unwrap());
+        assert!(body.find("Test").unwrap() < body.find(pdf).unwrap());
+        assert!(body.find(pdf).unwrap() < body.find("Next").unwrap());
+    }
+    let journal = std::panic::AssertUnwindSafe(async {
+        check_journal(&pool, &client, &api, &caller, &fixtures[0].1).await;
+        check_text_document(
+            &pool,
+            &client,
+            &api,
+            &caller,
+            &fixtures[0].1,
+            &provider,
+            caller_id,
+        )
+        .await;
+    })
+    .catch_unwind()
+    .await;
     let mut providers: Vec<i32> = fixtures.into_iter().map(|fixture| fixture.0).collect();
     providers.push(codex);
     sqlx::query("UPDATE public.llm_providers SET deleted_at=clock_timestamp() WHERE id=ANY($1)")
@@ -131,4 +360,220 @@ async fn postgres_external_chat_uses_chat_wire_for_api_keys_without_loosening_co
     worker.await.unwrap();
     server.abort();
     upstream_server.abort();
+    if let Err(failure) = journal {
+        std::panic::resume_unwind(failure);
+    }
+}
+
+async fn check_text_document(
+    pool: &PgPool,
+    client: &reqwest::Client,
+    api: &str,
+    caller: &str,
+    model: &str,
+    provider: &Provider,
+    caller_id: i32,
+) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let text = format!(
+        "PRIVATE-HEAD {}\nRésolution écarlate. Étape Aurora 8731",
+        "Échantillon neutre. ".repeat(1100)
+    );
+    let data = STANDARD.encode(text.as_bytes());
+    let payload = json!({
+        "model":model, "max_tokens":400,
+        "messages":[{"role":"user","content":[
+            {"type":"text","text":"Quelle resolution ecarlate ?"},
+            {"type":"file","file":{"filename":"report.txt","file_data":format!("data:text/plain;base64,{data}")}}
+        ]}]
+    });
+    let calls = provider.sent.lock().unwrap().len();
+    for (limit, mode) in [(640, "denied"), (3200, "rag"), (48000, "prepared")] {
+        sqlx::query("UPDATE public.llms SET context_length=$2, input_file=false, input_image=false WHERE code=$1")
+            .bind(model).bind(limit).execute(pool).await.unwrap();
+        let response = client
+            .post(api)
+            .bearer_auth(caller)
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        if mode == "denied" {
+            assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+            assert_eq!(provider.sent.lock().unwrap().len(), calls);
+            continue;
+        }
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-galaris-document-mode"], mode);
+        let id: Uuid = response.headers()["x-galaris-inference-id"]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let stored: String =
+            sqlx::query_scalar("SELECT request::text FROM public.llm_inferences WHERE id=$1")
+                .bind(id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert!(!stored.contains("Aurora") && !stored.contains(&data));
+        let sent = provider.sent.lock().unwrap().last().unwrap()["messages"].to_string();
+        assert!(sent.contains("Aurora 8731"));
+        assert_eq!(sent.contains("PRIVATE-HEAD"), mode == "prepared");
+        assert_eq!(sent.contains("physical page 1; chars"), mode == "rag");
+        assert!(!sent.contains("base64,"));
+    }
+    assert_eq!(provider.sent.lock().unwrap().len(), calls + 2);
+    let vector:i32=sqlx::query_scalar(
+        "INSERT INTO public.llms(llm_provider_id,code,llm_name,label,
+         primary_capability,service_capabilities,cost_per_input_token,cost_per_output_token)
+         SELECT llm_provider_id,$2,'synthetic-vector','Synthetic vector','embedding','[\"embedding\"]',2000,0
+         FROM public.llms WHERE code=$1 RETURNING id"
+    ).bind(model).bind(format!("vector-{model}")).fetch_one(pool).await.unwrap();
+    let profile: i32 = sqlx::query_scalar(
+        "INSERT INTO public.llm_profiles(code,label,created_at,updated_at,vector_llm_id)
+         VALUES($1,'Vector fixture',now(),now(),$2) RETURNING id",
+    )
+    .bind(format!("vector-{model}"))
+    .bind(vector)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO public.params(name,value) VALUES('llm_profile_id',$1) ON CONFLICT(name) DO UPDATE SET value=$1")
+        .bind(profile.to_string()).execute(pool).await.unwrap();
+    sqlx::query("UPDATE public.llms SET context_length=3200 WHERE code=$1")
+        .bind(model)
+        .execute(pool)
+        .await
+        .unwrap();
+    let mut semantic = payload;
+    semantic["messages"][0]["content"][0]["text"] = json!("décision carmin");
+    let result = client
+        .post(api)
+        .bearer_auth(caller)
+        .json(&semantic)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(result.status(), StatusCode::OK);
+    let call: Uuid = result.headers()["x-galaris-document-embedding-call-id"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let paid:(i32,i32,i32,f64,bool)=sqlx::query_as(
+        "SELECT requester_user_id,llm_id,total_tokens,cost,
+         NOT EXISTS(SELECT FROM public.llm_provider_permits WHERE call_id=c.id)
+         FROM public.llm_calls c WHERE id=$1 AND status='completed' AND purpose='profile.embedding'"
+    ).bind(call).fetch_one(pool).await.unwrap();
+    assert_eq!(paid, (caller_id, vector, 8, 0.016, true));
+    let trace: String = sqlx::query_scalar(
+        "SELECT payload::text FROM public.llm_call_events WHERE call_id=$1 AND sequence=1",
+    )
+    .bind(call)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(
+        trace.contains("document_retrieval")
+            && !trace.contains("PRIVATE-HEAD")
+            && !trace.contains("Aurora")
+    );
+    let generation: Uuid = result.headers()["x-galaris-inference-id"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let link:String=sqlx::query_scalar(
+        "SELECT request#>>'{api_request,document_embedding_call}' FROM public.llm_inferences WHERE id=$1"
+    ).bind(generation).fetch_one(pool).await.unwrap();
+    assert_eq!(link, call.to_string());
+    let sent = provider.sent.lock().unwrap().last().unwrap()["messages"].to_string();
+    assert!(
+        sent.contains("hybrid") && sent.contains("Aurora 8731") && !sent.contains("PRIVATE-HEAD")
+    );
+    sqlx::query("UPDATE public.llm_user_budgets SET monthly_limit=0 WHERE user_id=$1")
+        .bind(caller_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    let denied = client
+        .post(api)
+        .bearer_auth(caller)
+        .json(&semantic)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::TOO_MANY_REQUESTS);
+    let paid_calls: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM public.llm_calls WHERE llm_id=$1")
+            .bind(vector)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(paid_calls, 1);
+    assert_eq!(provider.sent.lock().unwrap().len(), calls + 3);
+}
+
+async fn check_journal(
+    pool: &PgPool,
+    client: &reqwest::Client,
+    api: &str,
+    caller: &str,
+    model: &str,
+) {
+    for (prompt, expected) in [
+        ("journal-burst", "é".repeat(32)),
+        ("journal-unicode", format!("x{}", "é".repeat(50_000))),
+    ] {
+        let response = client
+            .post(api)
+            .bearer_auth(caller)
+            .json(&json!({
+                "model":model,"stream":true,"messages":[{"role":"user","content":prompt}]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let id: Uuid = response.headers()["x-galaris-inference-id"]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let bytes = response.bytes().await.unwrap();
+        let frames: Vec<_> = std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .collect();
+        assert_eq!(frames.last(), Some(&"[DONE]"));
+        let chunks: Vec<Value> = frames[..frames.len() - 1]
+            .iter()
+            .map(|frame| serde_json::from_str(frame).unwrap())
+            .collect();
+        let text: String = chunks
+            .iter()
+            .filter_map(|chunk| chunk["choices"][0]["delta"]["content"].as_str())
+            .collect();
+        assert_eq!(text.len(), expected.len());
+        assert!(text == expected);
+        let (commits, largest, saved): (i64, i32, String) = sqlx::query_as(
+            "SELECT count(DISTINCT xmin::text), max(octet_length(payload#>>'{message,content}')),
+                    string_agg(payload#>>'{message,content}', '' ORDER BY inference_sequence)
+             FROM public.llm_call_events WHERE inference_id=$1 AND payload->>'kind'='message'
+                AND payload#>>'{message,content}' <> ''",
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(saved.len(), expected.len(), "{prompt}: {commits} commits");
+        assert!(saved == expected);
+        assert!(largest <= 65_536, "{prompt}: largest fragment {largest}");
+        assert!(
+            commits <= 2,
+            "{prompt}: {commits} transactions for one response burst"
+        );
+    }
 }

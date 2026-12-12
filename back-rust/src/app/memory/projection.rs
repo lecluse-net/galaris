@@ -1,17 +1,36 @@
 //! Revision snapshots and durable indexing intents shared by Memory writers.
 
+pub(super) mod sources;
+
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-const INDEX_VERSION: u8 = 6;
+pub(super) const INDEX_VERSION: u8 = 6;
+
+/// Pilot-only handoff to the legacy automation owner. The autonomous
+/// semantic repair worker scans the effective embedding key directly.
+pub(crate) async fn enqueue_embedding_reconciliation(
+    db: &mut PgConnection,
+) -> Result<(), sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.memory_automation_jobs(id,kind,idempotency_key,payload)
+        VALUES($1,'semantic_reconcile',$2,'{}')",
+    )
+    .bind(id)
+    .bind(digest(&format!("semantic_reconcile:{id}")))
+    .execute(db)
+    .await?;
+    Ok(())
+}
 
 pub(super) fn digest(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
 }
 
-pub(super) fn fingerprint(
+pub(crate) fn fingerprint(
     content_hash: &str,
     title: &str,
     keywords: &[String],
@@ -61,7 +80,7 @@ pub(super) async fn snapshot_revision(
 }
 
 /// Stage the existing asynchronous contract without requiring an active model.
-pub(super) async fn stage_index(
+pub(crate) async fn stage_index(
     db: &mut PgConnection,
     item: Uuid,
     fingerprint: &str,
@@ -78,5 +97,129 @@ pub(super) async fn stage_index(
     .bind(json!({"item_id":item,"source_fingerprint":fingerprint}))
     .execute(db)
     .await?;
+    Ok(())
+}
+
+/// Committed Document observers. Each of the index and update
+/// lifecycle actions refreshes the Document structure. Goal updates use
+/// their own source refresh contract.
+pub(crate) async fn enqueue_document_projections(
+    pool: &sqlx::PgPool,
+    documents: &[Uuid],
+    goals: &[Uuid],
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO public.memory_automation_jobs(id,kind,idempotency_key,payload)
+         SELECT gen_random_uuid(), 'document_projection',
+                'document_projection:' || document::text || ':' || gen_random_uuid()::text,
+                jsonb_build_object('identity',document,'folder',false)
+         FROM unnest($1::uuid[]) AS docs(document)
+         CROSS JOIN (VALUES ('index'), ('update')) AS events(action)",
+    )
+    .bind(documents)
+    .execute(&mut *tx)
+    .await?;
+    stage_goal_projections(&mut tx, goals).await?;
+    tx.commit().await
+}
+
+/// Stage the refresh in the transaction that changed the Goal or its cycle.
+pub(crate) async fn stage_goal_projections(
+    db: &mut PgConnection,
+    goals: &[Uuid],
+) -> Result<(), sqlx::Error> {
+    if goals.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO public.memory_automation_jobs(id,kind,idempotency_key,payload)
+         SELECT gen_random_uuid(), 'source_projection',
+                encode(sha256(convert_to('source_projection:goal:' || goal::text || ':upsert:'
+                       || gen_random_uuid()::text,'UTF8')), 'hex'),
+                jsonb_build_object('source_kind','goal','source_id',goal,'action','upsert')
+         FROM unnest($1::uuid[]) AS sources(goal)",
+    )
+    .bind(goals)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Schedule one structural refresh on document creation or sharing changes.
+pub(crate) async fn enqueue_document_projection(
+    pool: &sqlx::PgPool,
+    document: Uuid,
+) -> Result<(), sqlx::Error> {
+    let nonce = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.memory_automation_jobs (id,kind,idempotency_key,payload)
+         VALUES($1,'document_projection',$2,$3)",
+    )
+    .bind(nonce)
+    .bind(format!("document_projection:{document}:{nonce}"))
+    .bind(json!({"identity":document,"folder":false}))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// A personal placement change requires one structure refresh per affected
+/// source. It changes no document revision and does not advance tracking Goals.
+pub(crate) async fn stage_document_structure(
+    db: &mut PgConnection,
+    documents: &[Uuid],
+    folders: &[Uuid],
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO public.memory_automation_jobs(id,kind,idempotency_key,payload)
+         SELECT gen_random_uuid(), 'document_projection',
+                'document_projection:' || source.id::text || ':' || gen_random_uuid()::text,
+                jsonb_build_object('identity',source.id,'folder',source.folder)
+           FROM (SELECT unnest($1::uuid[]) AS id,false AS folder
+                 UNION SELECT unnest($2::uuid[]),true) source",
+    )
+    .bind(documents)
+    .bind(folders)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Publish refresh intents in the same transaction as the profile change.
+pub(crate) async fn stage_agent_profiles(
+    db: &mut PgConnection,
+    agents: &[i32],
+) -> Result<(), sqlx::Error> {
+    stage_profile_changes(db, agents, "upsert").await
+}
+
+pub(crate) async fn stage_agent_archive(
+    db: &mut PgConnection,
+    agent: i32,
+) -> Result<(), sqlx::Error> {
+    stage_profile_changes(db, &[agent], "delete").await
+}
+
+async fn stage_profile_changes(
+    db: &mut PgConnection,
+    agents: &[i32],
+    action: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO public.memory_automation_jobs(id,kind,idempotency_key,payload)
+         SELECT gen_random_uuid(), 'source_projection',
+                encode(sha256(convert_to('source_projection:agent:' || agent::text || ':' || $2::text || ':'
+                       || gen_random_uuid()::text, 'UTF8')), 'hex'),
+                jsonb_build_object('source_kind','agent','source_id',agent::text,'action',$2::text)
+         FROM unnest($1::int[]) AS sources(agent)",
+    )
+    .bind(agents)
+    .bind(action)
+    .execute(&mut *db)
+    .await?;
+    for &agent in agents {
+        super::realtime::invalidate_agent(db, agent).await?;
+    }
     Ok(())
 }

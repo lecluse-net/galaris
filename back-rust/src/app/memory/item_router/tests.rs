@@ -94,8 +94,13 @@ async fn postgres_memory_lifecycle_preserves_receipts_scope_and_historical_conte
     let pool = database::pool(&settings.database);
     let mut tx = pool.begin().await?;
     let (agent, owner, email) = seed_agent(&mut tx).await?;
-    let (foreign, _, _) = seed_agent(&mut tx).await?;
+    let (foreign, peer, _) = seed_agent(&mut tx).await?;
     let editor = role(&mut tx, owner, "MEMORY_EDIT", true).await?;
+    sqlx::query("INSERT INTO public.assignments(user_id,role_id,is_default) VALUES($1,$2,true)")
+        .bind(peer)
+        .bind(editor)
+        .execute(&mut *tx)
+        .await?;
     let reader = role(&mut tx, owner, "MEMORY_ACCESS", false).await?;
     tx.commit().await?;
 
@@ -122,9 +127,8 @@ async fn postgres_memory_lifecycle_preserves_receipts_scope_and_historical_conte
         encryption: Some(encryption),
         shutdown: CancellationToken::new(),
     };
-    let server = tokio::spawn(async move {
-        axum::serve(listener, crate::app::memory::routes().with_state(state)).await
-    });
+    let routes = crate::app::memory::routes().with_state(state.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await });
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = Client::builder().no_proxy().build()?;
     let send = |method, url: &str, bearer: &str, payload: &Value, profile: bool| {
@@ -228,6 +232,77 @@ async fn postgres_memory_lifecycle_preserves_receipts_scope_and_historical_conte
     assert_eq!(historical["payload"]["text"], old_text);
     assert_eq!(historical["content_hash"], created["content_hash"]);
     assert_eq!(current["payload"]["text"], new_text);
+    assert_eq!(
+        read(&format!("{endpoint}/{id}")).send().await?.status(),
+        StatusCode::FORBIDDEN
+    );
+    let doc = Uuid::new_v4();
+    let summary = "<p>A short synopsis</p>";
+    sqlx::query(
+        "WITH config AS (
+            INSERT INTO public.share_configs(id,resource_kind) VALUES ($1,'document') RETURNING id
+        ), document AS (
+            INSERT INTO public.documents(id,share_id,share_kind,title,owner_user_id,provider_code,
+                resource_id,content,content_hash,summary_resource_id,summary_content,
+                summary_content_hash,summary_size_bytes)
+            SELECT $1,id,'document','Synthetic reference',$2,'native',$1::uuid::text,
+                   'Private original',repeat('0',64),gen_random_uuid()::text,$3,
+                   encode(sha256(convert_to($3,'UTF8')),'hex'),octet_length($3::text)
+            FROM config RETURNING id
+        ) INSERT INTO public.memory_items(id,owner_user_id,node_kind,resource_id,content_hash)
+          SELECT id,$2,'document','',repeat('0',64) FROM document",
+    )
+    .bind(doc)
+    .bind(owner)
+    .bind(summary)
+    .execute(&pool)
+    .await?;
+    let direct = format!("{endpoint}/{doc}?revision=10");
+    let synthesis = unpack(read(&direct).send().await?, StatusCode::OK).await?;
+    assert_eq!(synthesis["payload"]["text"], summary);
+    assert_eq!(synthesis["revision"], 1);
+    assert_eq!(synthesis["access"]["can_write"], true);
+    let explicit = format!("{direct}&agent_id={agent}");
+    assert_eq!(
+        read(&explicit).send().await?.status(),
+        StatusCode::FORBIDDEN
+    );
+    let linked = format!("{endpoint}/{id}/links?actor_agent_id={agent}");
+    sqlx::query(
+        "INSERT INTO public.memory_links(id,source_item_id,target_item_id,relation_type)
+                 VALUES(gen_random_uuid(), $1, $2, 'references')",
+    )
+    .bind(id)
+    .bind(doc)
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        unpack(read(&linked).send().await?, StatusCode::OK).await?,
+        json!([])
+    );
+    sqlx::query("UPDATE public.share_configs SET global_access=1 WHERE id=$1")
+        .bind(doc)
+        .execute(&pool)
+        .await?;
+    let shared = unpack(read(&explicit).send().await?, StatusCode::OK).await?;
+    assert_eq!(shared["access"]["can_write"], false);
+    assert_eq!(shared["payload"]["text"], summary);
+    assert_eq!(
+        unpack(read(&linked).send().await?, StatusCode::OK).await?[0]["target_item_id"],
+        json!(doc)
+    );
+    sqlx::query("UPDATE public.share_configs SET global_access=0 WHERE id=$1")
+        .bind(doc)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        unpack(read(&linked).send().await?, StatusCode::OK).await?,
+        json!([])
+    );
+    assert_eq!(
+        read(&explicit).send().await?.status(),
+        StatusCode::FORBIDDEN
+    );
     let revisions = unpack(
         read(&format!(
             "{endpoint}/{id}/revisions?agent_id={agent}&limit=1&offset=1"
@@ -239,6 +314,71 @@ async fn postgres_memory_lifecycle_preserves_receipts_scope_and_historical_conte
     .await?;
     assert_eq!(revisions[0]["revision"], 2);
     assert!(revisions.get(1).is_none());
+    assert!(revisions[0].get("task_id").is_none());
+    assert!(revisions[0].get("content").is_none());
+    let history = format!("{endpoint}/{id}/revisions");
+    let scoped = format!("{history}?agent_id={agent}");
+    for (url, status) in [
+        (history.clone(), StatusCode::FORBIDDEN),
+        (
+            format!("{history}?agent_id={foreign}"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("{scoped}&limit=oops"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            format!("{scoped}&limit=501"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        assert_eq!(read(&url).send().await?.status(), status);
+    }
+
+    // Historical metadata is independent of the current editing profile and
+    // recall window, but remains subject to live evidence and role checks.
+    sqlx::query("UPDATE public.memory_revisions SET temporal='{\"day\":14}' WHERE item_id=$1 AND revision=1")
+        .bind(id).execute(&pool).await?;
+    sqlx::query("UPDATE public.memory_items SET metadata=metadata || '{\"evidence_validator\":\"conversation\"}'::jsonb,
+                 valid_until=now() - interval '1 day' WHERE id=$1")
+        .bind(id).execute(&pool).await?;
+    let listed = unpack(
+        read(&format!("{scoped}&limit=500")).send().await?,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(
+        listed[0]["temporal"],
+        json!({
+            "day":14,"year":null,"month":null,"weekday":null,"hour":null,"minute":null
+        })
+    );
+    assert_eq!(listed[1], revisions[0]);
+    assert_eq!(
+        unpack(read(&item_url).send().await?, StatusCode::OK).await?["payload"]["text"],
+        new_text
+    );
+    sqlx::query("UPDATE public.memory_sources SET metadata='{\"evidence_validator\":\"revoked\"}' WHERE item_id=$1")
+        .bind(id).execute(&pool).await?;
+    assert_eq!(read(&scoped).send().await?.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        read(&item_url).send().await?.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(read(&linked).send().await?.status(), StatusCode::FORBIDDEN);
+    sqlx::query(
+        "INSERT INTO public.role_privileges (role_id,privilege_id)
+                 SELECT $1,id FROM public.privileges WHERE code='AGENT_MANAGE_ALL'",
+    )
+    .bind(reader)
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        unpack(read(&history).send().await?, StatusCode::OK).await?,
+        listed
+    );
+    assert_eq!(read(&scoped).send().await?.status(), StatusCode::FORBIDDEN);
     let records: (i64, i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM public.memory_revisions WHERE item_id=$1),
                 (SELECT count(*) FROM public.memory_candidates WHERE target_item_id=$1),
@@ -250,6 +390,111 @@ async fn postgres_memory_lifecycle_preserves_receipts_scope_and_historical_conte
     .fetch_one(&pool)
     .await?;
     assert_eq!(records, (2, 2, 2, 0));
+    let erase = |url: &str, bearer: &str| client.delete(url).bearer_auth(bearer);
+    for (url, bearer, status) in [
+        (&write_url, &read_token, StatusCode::FORBIDDEN),
+        (&write_url, &edit_token, StatusCode::FORBIDDEN), // revoked evidence
+        (
+            &format!("{endpoint}/{id}"),
+            &edit_token,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            &format!("{endpoint}/{doc}?actor_agent_id={agent}"),
+            &edit_token,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            &format!("{endpoint}/{id}?actor_agent_id={foreign}"),
+            &edit_token,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            &format!("{endpoint}/{id}?actor_agent_id=0"),
+            &edit_token,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        assert_eq!(erase(url, bearer).send().await?.status(), status);
+    }
+    sqlx::query("UPDATE public.memory_items SET metadata='{}',read_only=true,deletion_protected=true WHERE id=$1")
+        .bind(id).execute(&pool).await?;
+    assert_eq!(
+        erase(&write_url, &edit_token).send().await?.status(),
+        StatusCode::FORBIDDEN
+    );
+    // Unknown historical storage must leave both the live item and its revisions intact.
+    sqlx::query("UPDATE public.memory_items SET deletion_protected=false WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE public.memory_revisions SET provider_code='unavailable' WHERE item_id=$1 AND revision=1")
+        .bind(id).execute(&pool).await?;
+    assert_eq!(
+        erase(&write_url, &edit_token).send().await?.status(),
+        StatusCode::CONFLICT
+    );
+    sqlx::query(
+        "UPDATE public.memory_revisions SET provider_code='native' WHERE item_id=$1 AND revision=1",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await?;
+    let mut notices = sqlx::postgres::PgListener::connect_with(&pool).await?;
+    notices.listen(crate::core::websocket::CHANNEL).await?;
+    let (a, b) = tokio::try_join!(
+        erase(&write_url, &edit_token).send(),
+        erase(&write_url, &edit_token).send()
+    )?;
+    let (committed, duplicate) = if a.status().is_success() {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    assert_eq!(duplicate.status(), StatusCode::NOT_FOUND);
+    let result = unpack(committed, StatusCode::OK).await?;
+    assert_eq!(result, json!({"memory_id":id,"resources_deleted":2}));
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let event: Value = serde_json::from_str(notices.recv().await?.payload())?;
+            if event["name"] == "memory.delete" && event["data"]["id"] == json!(id) {
+                assert_eq!(
+                    event,
+                    json!({"name":"memory.delete","room":null,"data":{"id":id,"personal":true}})
+                );
+                break Ok::<_, Box<dyn std::error::Error>>(());
+            }
+        }
+    })
+    .await??;
+    crate::app::memory::realtime::check_deletion(&pool, id, owner, editor, peer).await?;
+    assert_eq!(
+        erase(&write_url, &edit_token).send().await?.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(read(&history).send().await?.status(), StatusCode::NOT_FOUND);
+    let scrubbed: bool = sqlx::query_scalar(
+        "SELECT deleted_at IS NOT NULL AND deleted_by=$2 AND content='' AND resource_id='forgotten'
+          AND NOT EXISTS (SELECT FROM public.memory_revisions WHERE item_id=$1)
+          AND NOT EXISTS (SELECT FROM public.memory_sources WHERE item_id=$1)
+          AND NOT EXISTS (SELECT FROM public.memory_links WHERE source_item_id=$1 OR target_item_id=$1)
+          AND NOT EXISTS (SELECT FROM public.memory_automation_jobs WHERE kind='semantic_index'
+                          AND payload->>'item_id'=$1::uuid::text)
+          AND (SELECT count(*) FROM public.memory_candidates WHERE target_item_id=$1
+               AND metadata->>'forget_kind'='explicit' AND content='[forgotten]' AND status='rejected')=2
+         FROM public.memory_items WHERE id=$1",
+    ).bind(id).bind(owner).fetch_one(&pool).await?;
+    assert!(scrubbed);
+    #[cfg(target_os = "linux")]
+    crate::app::memory::forgetting::verify_storage(
+        &state,
+        agent,
+        owner,
+        &edit_token,
+        &client,
+        &endpoint,
+    )
+    .await?;
     sqlx::query("UPDATE public.assignments SET deleted_at=now() WHERE user_id=$1 AND role_id=$2")
         .bind(owner)
         .bind(reader)
@@ -259,6 +504,7 @@ async fn postgres_memory_lifecycle_preserves_receipts_scope_and_historical_conte
         read(&item_url).send().await?.status(),
         StatusCode::FORBIDDEN
     );
+    assert_eq!(read(&history).send().await?.status(), StatusCode::FORBIDDEN);
     server.abort();
     Ok(())
 }

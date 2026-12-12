@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use sqlx::{Acquire, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+pub(crate) mod referrer;
 use super::{
     native_create::{draft_scope, editorial_html},
     native_text::{LaunchError, ScheduledSource, WORKER, launch_draft_in, plain_objective},
@@ -155,7 +156,7 @@ async fn admit_goal_in(
         pool,
         tx,
         id,
-        owner,
+        (owner, None),
         false,
         Some(ScheduledSource::Goal {
             goal: draft.goal,
@@ -176,26 +177,60 @@ fn escaped(value: &str) -> String {
         .replace('\0', "")
 }
 
+fn calendar_ids(agent: i32, trigger: Uuid) -> (Uuid, Uuid) {
+    let id = |domain: &str| {
+        Uuid::new_v5(
+            &Uuid::NAMESPACE_URL,
+            format!("galaris:{domain}:{agent}:calendar:{trigger}").as_bytes(),
+        )
+    };
+    (id("work"), id("task"))
+}
+
+/// Reconcile a lost Calendar receipt without resubmitting an archived Work.
+/// The current ID has precedence over the historical one, even on a mismatch.
+pub(crate) async fn calendar_receipts(
+    db: &mut sqlx::PgConnection,
+    agent: i32,
+    triggers: &[Uuid],
+) -> Result<std::collections::BTreeMap<Uuid, Uuid>, sqlx::Error> {
+    let mut receipts = std::collections::BTreeMap::new();
+    for batch in triggers.chunks(500) {
+        let (current, legacy): (Vec<_>, Vec<_>) = batch.iter()
+            .map(|&trigger| calendar_ids(agent, trigger))
+            .unzip();
+        let rows = sqlx::query_as::<_, (Uuid, Uuid)>(
+            "SELECT t.trigger_id, receipt.id
+             FROM unnest($1::uuid[], $2::uuid[], $3::uuid[]) AS t(trigger_id, current_id, legacy_id)
+             CROSS JOIN LATERAL (
+                 SELECT id, agent_id, data->>'calendar_trigger_id' AS proof
+                 FROM public.work WHERE id IN (t.current_id, t.legacy_id)
+                 ORDER BY (id=t.current_id) DESC LIMIT 1
+             ) receipt WHERE receipt.agent_id=$4 AND receipt.proof=t.trigger_id::text",
+        )
+        .bind(batch)
+        .bind(current)
+        .bind(legacy)
+        .bind(agent)
+        .fetch_all(&mut *db)
+        .await?;
+        receipts.extend(rows);
+    }
+    Ok(receipts)
+}
+
 pub(crate) async fn admit_calendar(
     pool: &PgPool,
     tx: &mut Transaction<'_, Postgres>,
     key: &Encryption,
     draft: CalendarDraft<'_>,
 ) -> Result<Uuid, LaunchError> {
-    let delivery = format!("calendar:{}", draft.trigger);
-    let id = Uuid::new_v5(
-        &Uuid::NAMESPACE_URL,
-        format!("galaris:work:{}:{delivery}", draft.agent).as_bytes(),
-    );
+    let (id, legacy) = calendar_ids(draft.agent, draft.trigger);
     let lock = i64::from_be_bytes(id.as_bytes()[..8].try_into().expect("UUID prefix"));
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(lock)
         .execute(&mut **tx)
         .await?;
-    let legacy = Uuid::new_v5(
-        &Uuid::NAMESPACE_URL,
-        format!("galaris:task:{}:{delivery}", draft.agent).as_bytes(),
-    );
     if let Some((found, agent, proof)) = sqlx::query_as::<_, (Uuid, Option<i32>, Option<String>)>(
         "SELECT id,agent_id,data->>'calendar_trigger_id' FROM public.work
          WHERE id=$1 OR id=$2 ORDER BY (id=$1) DESC LIMIT 1 FOR SHARE",
@@ -243,11 +278,134 @@ pub(crate) async fn admit_calendar(
         pool,
         tx,
         id,
-        owner,
+        (owner, None),
         false,
         Some(ScheduledSource::Calendar(draft.trigger)),
         Some(key),
     )
     .await?;
     Ok(id)
+}
+
+pub(crate) struct ProcessDraft<'a> {
+    pub(crate) run: Uuid,
+    pub(crate) node: Uuid,
+    pub(crate) agent: i32,
+    pub(crate) requester: i32,
+    pub(crate) label: &'a str,
+    pub(crate) objective: &'a str,
+}
+
+pub(crate) async fn stage_process(
+    tx: &mut Transaction<'_, Postgres>,
+    draft: &ProcessDraft<'_>,
+) -> Result<Uuid, LaunchError> {
+    let label: String = draft.label.trim().chars().take(400).collect();
+    if label.is_empty()
+        || !crate::core::editorial::safe_text(&label)
+        || draft.objective.chars().count() > 100_000
+        || draft.objective.contains('\0')
+    {
+        return Err(LaunchError::InvalidInput);
+    }
+    let id = Uuid::new_v5(&draft.node, b"process-agent-work");
+    let objective = format!("<p>{}</p>", escaped(draft.objective).replace('\n', "<br>"));
+    let data = json!({"execution_scope":draft_scope(id,draft.objective,1),"_original_demand":draft.objective,
+ "process_run_id":draft.run,"process_node_run_id":draft.node,"native_process_activity":true});
+    sqlx::query("INSERT INTO public.work
+ (id,label,objective,objective_media_type,status,ai,cost,effort,agent_id,requester_agent_id,requester_user_id,lease_owner,data,forced_route,forced_effort)
+ VALUES($1,$2,$3,'text/html','CREATE',true,0,'standard',$4,$4,$5,$6,$7,'EXEC','standard')")
+ .bind(id).bind(label).bind(objective).bind(draft.agent).bind(draft.requester).bind(WORKER).bind(data).execute(&mut **tx).await?;
+    Ok(id)
+}
+
+pub(crate) async fn start_process(
+    pool: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
+    key: &Encryption,
+    draft: &ProcessDraft<'_>,
+    id: Uuid,
+) -> Result<Uuid, LaunchError> {
+    Box::pin(launch_draft_in(
+        pool,
+        tx,
+        id,
+        (draft.requester, None),
+        false,
+        Some(ScheduledSource::Process {
+            run: draft.run,
+            node: draft.node,
+        }),
+        Some(key),
+    ))
+    .await
+}
+
+pub(crate) async fn stop_process(
+    tx: &mut Transaction<'_, Postgres>,
+    work: Uuid,
+    run: Uuid,
+    node: Uuid,
+) -> Result<bool, LaunchError> {
+    let (revision,user,finished):(i32,i32,bool)=sqlx::query_as("SELECT revision,requester_user_id,status IN ('SUCCESS','ERROR') FROM public.work
+ WHERE id=$1 AND data->>'process_run_id'=$2 AND data->>'process_node_run_id'=$3 AND data->'native_process_activity'='true'
+ AND requester_agent_id=agent_id AND (lease_owner=$4 OR status IN ('SUCCESS','ERROR')) FOR UPDATE SKIP LOCKED")
+ .bind(work).bind(run.to_string()).bind(node.to_string()).bind(WORKER).fetch_optional(&mut **tx).await?.ok_or(LaunchError::Conflict)?;
+    if finished {
+        return Ok(false);
+    }
+    super::native_control::cancel_in(
+        tx,
+        work,
+        user,
+        true,
+        revision,
+        "The Process was cancelled",
+        true,
+    )
+    .await?;
+    Ok(true)
+}
+
+use crate::app::harness::contracts::InferenceError;
+pub(crate) async fn request_input(
+    tx: &mut Transaction<'_, Postgres>,
+    work: Uuid,
+    agent: i32,
+    id: Uuid,
+) -> Result<(), InferenceError> {
+    let count=sqlx::query("UPDATE public.work SET data=jsonb_set(data,'{input_request}',jsonb_build_object('key',$3::uuid,'status','pending','request_run_id',data#>'{_agent_run_identity,request_run_id}'))
+ WHERE id=$1 AND agent_id=$2 AND data->'native_process_activity'='true' AND status='EXEC' AND NOT paused AND NOT cancel_requested AND lease_owner=$4 AND lease_token IS NOT NULL AND lease_expires_at>clock_timestamp() AND data->>'input_request' IS NULL")
+ .bind(work).bind(agent).bind(id).bind(WORKER).execute(&mut **tx).await.map_err(|_|InferenceError::Storage)?.rows_affected();
+    if count != 1 {
+        return Err(InferenceError::Forbidden);
+    }
+    Ok(())
+}
+
+pub(crate) async fn answer_input(
+    tx: &mut Transaction<'_, Postgres>,
+    work: Uuid,
+    agent: i32,
+    id: Uuid,
+    question: &str,
+    response: &Value,
+) -> Result<(), InferenceError> {
+    let input = json!({"question_id":id,"question":question,"response":response});
+    let count=sqlx::query("UPDATE public.work w SET
+ data=jsonb_set(data,'{input_request}',(data->'input_request')||jsonb_build_object('status','delivered','response',$5::text))
+ ||jsonb_build_object('input_context',$5::text,'pause_reasons',(data->'pause_reasons')-'input'),
+ paused=jsonb_array_length((data->'pause_reasons')-'input')>0,revision=revision+1,updated_at=clock_timestamp()
+ WHERE id=$1 AND agent_id=$2 AND data->'native_process_activity'='true' AND status='DISPATCH' AND paused AND data->'pause_reasons' ? 'input' AND NOT cancel_requested AND deleted_at IS NULL
+ AND lease_owner=$4 AND lease_token IS NULL AND data#>'{input_request,key}'=to_jsonb($3::uuid) AND data#>>'{input_request,status}'='pending'
+ AND EXISTS(SELECT FROM public.work_attempts p WHERE p.work_id=w.id AND p.worker_id=$4 AND p.attempt_number=w.attempt_count AND p.status='SUCCESS' AND p.data ? 'native_input'
+ AND p.data->'native_input'=to_jsonb($3::uuid) AND p.data->'native_input_result'=w.execution_result)")
+ .bind(work).bind(agent).bind(id).bind(WORKER).bind(input.to_string()).execute(&mut **tx).await.map_err(|_|InferenceError::Storage)?.rows_affected();
+    if count != 1 {
+        return Err(InferenceError::Forbidden);
+    }
+    crate::core::websocket::notify(tx, "task.update", None, json!({"id":work}))
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    Ok(())
 }

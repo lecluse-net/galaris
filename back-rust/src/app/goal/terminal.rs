@@ -179,6 +179,7 @@ async fn reconcile(
             .bind(profile_error)
             .execute(&mut **tx)
             .await?;
+            crate::app::memory::stage_goal_projections(tx, &[candidate.goal]).await?;
         }
         let mut reserved = false;
         if profile_error.is_none()
@@ -263,6 +264,7 @@ async fn reconcile(
     }
     calendar::sync_plan(tx, candidate.goal, goal.status == "ACTIVE").await?;
     cycles::enqueue_children(tx, candidate.goal, candidate.cycle).await?;
+    crate::app::memory::stage_goal_projections(tx, &[candidate.goal]).await?;
     Ok(Transition::Decided)
 }
 

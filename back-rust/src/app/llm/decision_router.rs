@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{
-    app::agent::{
+    app::harness::{
         contracts::{InferenceOrigin, InferenceRequest, ModelParameters, Output},
         decision::{DecisionQuestions, DecisionResult},
         inference::InferenceFacade,
@@ -27,7 +27,7 @@ use crate::{
 use super::{
     decision_execution::{DECISION_DEADLINE, PROFILE_BINDING, PURPOSE},
     inference_router::{map_admission_error, map_store_error, require_llm_api},
-    model_admission::decision::resolve_decision_profile,
+    model_admission::decision::{resolve_decision_profile, resolve_memory_duplicate_in},
     store::{InferenceAction, InferenceAuthority, InferenceStore},
 };
 
@@ -64,7 +64,49 @@ async fn decide(
     )
     .await
     .map_err(|error| map_admission_error(error, &headers))?;
+    submit(&state, &actor, &headers, input, binding)
+        .await
+        .map(Json)
+}
+
+pub(crate) async fn memory_duplicate(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    agent: i32,
+    questions: DecisionQuestions,
+    prompt: String,
+    system_prompt: String,
+) -> Result<DecisionResult, ApiError> {
+    let mut tx = state.pool.begin().await?;
+    let binding = resolve_memory_duplicate_in(
+        &mut tx,
+        state.encryption.as_deref(),
+        agent,
+        actor.role_id,
+        actor.user.id,
+    )
+    .await
+    .map_err(|error| map_admission_error(error, headers))?;
+    tx.commit().await?;
+    let input = ProfileDecisionInput {
+        model: binding.selector.clone(),
+        prompt,
+        system_prompt,
+        questions,
+    };
+    submit(state, actor, headers, input, binding).await
+}
+
+async fn submit(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    input: ProfileDecisionInput,
+    binding: super::model_admission::decision::DecisionProfileBinding,
+) -> Result<DecisionResult, ApiError> {
     let id = Uuid::new_v4();
+    let memory = binding.memory_scope();
     let request = InferenceRequest {
         run_id: id,
         llm_id: binding.primary_llm_id(),
@@ -76,19 +118,29 @@ async fn decide(
         output: Output::Decision {
             questions: input.questions,
         },
-        purpose: PURPOSE.into(),
+        purpose: if memory.is_some() {
+            crate::app::memory::deduplication::PURPOSE
+        } else {
+            PURPOSE
+        }
+        .into(),
         deadline_seconds: Some(DECISION_DEADLINE.as_secs_f64()),
     };
     InferenceFacade::validate(&request).map_err(|error| map_admission_error(error, &headers))?;
     let mut stored = serde_json::to_value(request).map_err(|_| ApiError::internal())?;
     stored["correlation_ref"] = json!(binding.selector);
+    if let Some((agent, _)) = memory {
+        stored["agent_id"] = json!(agent);
+    }
     stored[PROFILE_BINDING] = serde_json::to_value(binding).map_err(|_| ApiError::internal())?;
 
-    let store = InferenceStore::new(state.pool);
+    let store = InferenceStore::new(state.pool.clone());
     let authority = InferenceAuthority {
         requester_user_id: Some(actor.user.id),
-        api_token_label: actor.api_token_label,
-        authenticated_direct: true,
+        api_token_label: actor.api_token_label.clone(),
+        authenticated_direct: memory.is_none(),
+        source_kind: memory.map(|_| "memory_duplicate".into()),
+        source_id: memory.map(|_| id.to_string()),
         ..Default::default()
     };
     store
@@ -108,7 +160,6 @@ async fn decide(
     stop.store = None;
     if completed["success"] == true {
         return serde_json::from_value(completed["structured_output"].clone())
-            .map(Json)
             .map_err(|_| ApiError::internal());
     }
     let status = match completed

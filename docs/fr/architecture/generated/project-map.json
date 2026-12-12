@@ -564,7 +564,8 @@
       },
       {
         "files": [
-          "back/app/chat/mcp.py"
+          "back/app/chat/mcp.py",
+          "back/app/chat/router.py"
         ],
         "source": "app.chat",
         "target": "app.file_share"
@@ -1990,6 +1991,7 @@
           "back/app/dream/mechanisms/work_memory.py",
           "back/app/dream/mechanisms/work_outcome_reflection.py",
           "back/app/dream/models.py",
+          "back/app/dream/monitoring_publisher.py",
           "back/app/dream/monitoring_service.py",
           "back/app/dream/scheduler.py",
           "back/app/dream/service.py"
@@ -2502,7 +2504,8 @@
           "back/app/goal/resource_facade.py",
           "back/app/goal/retrospective.py",
           "back/app/goal/router.py",
-          "back/app/goal/runner.py"
+          "back/app/goal/runner.py",
+          "back/app/goal/settings_service.py"
         ],
         "source": "app.goal",
         "target": "core.database"
@@ -3504,6 +3507,7 @@
           "back/app/memory/assertions.py",
           "back/app/memory/automation.py",
           "back/app/memory/bootstrap.py",
+          "back/app/memory/coexist_events.py",
           "back/app/memory/conversation_summary.py",
           "back/app/memory/dream_actions.py",
           "back/app/memory/events.py",
@@ -3553,6 +3557,7 @@
       {
         "files": [
           "back/app/memory/bootstrap.py",
+          "back/app/memory/coexist_events.py",
           "back/app/memory/link_reconciliation.py",
           "back/app/memory/source_projection.py"
         ],
@@ -3563,6 +3568,7 @@
         "files": [
           "back/app/memory/__init__.py",
           "back/app/memory/acquisition_service.py",
+          "back/app/memory/coexist_events.py",
           "back/app/memory/conversation_summary.py",
           "back/app/memory/embedding.py"
         ],
@@ -3586,6 +3592,7 @@
       },
       {
         "files": [
+          "back/app/memory/coexist_events.py",
           "back/app/memory/link_reconciliation.py"
         ],
         "source": "app.memory",
@@ -3601,6 +3608,7 @@
       {
         "files": [
           "back/app/memory/automation.py",
+          "back/app/memory/coexist_events.py",
           "back/app/memory/link_reconciliation.py",
           "back/app/memory/mcp.py",
           "back/app/memory/recall_scope.py",
@@ -3627,6 +3635,7 @@
           "back/app/memory/attachment_description.py",
           "back/app/memory/automation.py",
           "back/app/memory/catalogue_projection.py",
+          "back/app/memory/coexist_events.py",
           "back/app/memory/contact_directory.py",
           "back/app/memory/deduplication.py",
           "back/app/memory/document_projection.py",
@@ -3728,6 +3737,7 @@
       {
         "files": [
           "back/app/memory/access.py",
+          "back/app/memory/coexist_events.py",
           "back/app/memory/contact_directory.py",
           "back/app/memory/events.py",
           "back/app/memory/maintenance.py",
@@ -3772,6 +3782,7 @@
           "back/app/messenger/mcp.py",
           "back/app/messenger/native_facade.py",
           "back/app/messenger/native_resources.py",
+          "back/app/messenger/permission_delivery.py",
           "back/app/messenger/permission_router.py",
           "back/app/messenger/permissions.py",
           "back/app/messenger/router.py",
@@ -3794,6 +3805,7 @@
           "back/app/messenger/mcp.py",
           "back/app/messenger/native_facade.py",
           "back/app/messenger/native_interactions.py",
+          "back/app/messenger/permission_delivery.py",
           "back/app/messenger/service.py",
           "back/app/messenger/session.py"
         ],
@@ -3849,6 +3861,7 @@
           "back/app/messenger/mcp.py",
           "back/app/messenger/native_facade.py",
           "back/app/messenger/native_interactions.py",
+          "back/app/messenger/permission_delivery.py",
           "back/app/messenger/service.py",
           "back/app/messenger/session.py",
           "back/app/messenger/user_service.py"
@@ -3869,6 +3882,7 @@
       {
         "files": [
           "back/app/messenger/interactions.py",
+          "back/app/messenger/native_facade.py",
           "back/app/messenger/native_resources.py",
           "back/app/messenger/permission_router.py",
           "back/app/messenger/permissions.py",
@@ -3893,6 +3907,7 @@
           "back/app/messenger/native_facade.py",
           "back/app/messenger/native_interactions.py",
           "back/app/messenger/native_resources.py",
+          "back/app/messenger/permission_delivery.py",
           "back/app/messenger/permissions.py",
           "back/app/messenger/room_service.py",
           "back/app/messenger/service.py",
@@ -4471,6 +4486,43 @@
         ],
         "source": "app.process",
         "target": "core.util"
+      },
+      {
+        "files": [
+          "back/app/project/facade.py",
+          "back/app/project/mcp.py"
+        ],
+        "source": "app.project",
+        "target": "app.services"
+      },
+      {
+        "files": [
+          "back/app/project/mcp.py"
+        ],
+        "source": "app.project",
+        "target": "app.share"
+      },
+      {
+        "files": [
+          "back/app/project/facade.py"
+        ],
+        "source": "app.project",
+        "target": "core.authorize"
+      },
+      {
+        "files": [
+          "back/app/project/models.py"
+        ],
+        "source": "app.project",
+        "target": "core.database"
+      },
+      {
+        "files": [
+          "back/app/project/events.py",
+          "back/app/project/facade.py"
+        ],
+        "source": "app.project",
+        "target": "core.user"
       },
       {
         "files": [
@@ -5202,6 +5254,7 @@
           "back/app/work/models.py",
           "back/app/work/operational_state.py",
           "back/app/work/outcome.py",
+          "back/app/work/project.py",
           "back/app/work/replacement.py",
           "back/app/work/router.py",
           "back/app/work/run_events.py",
@@ -5229,6 +5282,7 @@
           "back/app/work/activity_snapshot.py",
           "back/app/work/budget.py",
           "back/app/work/cost_report.py",
+          "back/app/work/facade.py",
           "back/app/work/mcp.py",
           "back/app/work/scheduler.py",
           "back/app/work/startup_timing.py",
@@ -5288,6 +5342,7 @@
           "back/app/work/models.py",
           "back/app/work/outcome.py",
           "back/app/work/progress.py",
+          "back/app/work/project.py",
           "back/app/work/replacement.py",
           "back/app/work/replacement_tree.py",
           "back/app/work/resource_facade.py",
@@ -6021,6 +6076,7 @@
         "files": [
           "back/bridge/one_bot/__init__.py",
           "back/bridge/one_bot/client.py",
+          "back/bridge/one_bot/coexist.py",
           "back/bridge/one_bot/messenger.py",
           "back/bridge/one_bot/router.py"
         ],
@@ -6029,6 +6085,7 @@
       },
       {
         "files": [
+          "back/bridge/one_bot/coexist.py",
           "back/bridge/one_bot/router.py"
         ],
         "source": "bridge.one_bot",
@@ -6840,7 +6897,7 @@
           "app.work"
         ]
       ],
-      "domain_edges": 283,
+      "domain_edges": 285,
       "fan_in": [
         {
           "count": 42,
@@ -6891,7 +6948,7 @@
           ]
         },
         {
-          "count": 34,
+          "count": 35,
           "module": "app.services",
           "modules": [
             "app.agent",
@@ -6919,6 +6976,7 @@
             "app.onboarding",
             "app.plugin",
             "app.process",
+            "app.project",
             "app.skill",
             "app.topic",
             "app.voice",
@@ -7198,6 +7256,16 @@
         },
         {
           "count": 4,
+          "module": "app.share",
+          "modules": [
+            "app.agent",
+            "app.document",
+            "app.process",
+            "app.project"
+          ]
+        },
+        {
+          "count": 4,
           "module": "app.topic",
           "modules": [
             "app.chat",
@@ -7222,15 +7290,6 @@
             "app.calendar",
             "app.dream",
             "bridge.mail"
-          ]
-        },
-        {
-          "count": 3,
-          "module": "app.share",
-          "modules": [
-            "app.agent",
-            "app.document",
-            "app.process"
           ]
         },
         {
@@ -7772,6 +7831,14 @@
           "modules": [
             "app.agent",
             "app.services"
+          ]
+        },
+        {
+          "count": 2,
+          "module": "app.project",
+          "modules": [
+            "app.services",
+            "app.share"
           ]
         },
         {
@@ -8519,7 +8586,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "chat_choice_resolve",
-        "line": 986,
+        "line": 1013,
         "module": "app.conversation",
         "name": "chat_choice_resolve",
         "namespace": "chat"
@@ -9871,7 +9938,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "process_pending",
-        "line": 1045,
+        "line": 1072,
         "module": "app.conversation",
         "name": "process_pending",
         "namespace": "process"
@@ -9879,7 +9946,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "process_prepare",
-        "line": 1137,
+        "line": 1164,
         "module": "app.conversation",
         "name": "process_prepare",
         "namespace": "process"
@@ -9887,7 +9954,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "process_respond",
-        "line": 1036,
+        "line": 1063,
         "module": "app.conversation",
         "name": "process_respond",
         "namespace": "process"
@@ -9975,7 +10042,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "process_start_conversation",
-        "line": 1170,
+        "line": 1197,
         "module": "app.conversation",
         "name": "process_start_conversation",
         "namespace": "process"
@@ -9995,6 +10062,166 @@
         "module": "app.process",
         "name": "process_validate",
         "namespace": "process"
+      },
+      {
+        "file": "back/app/project/mcp.py",
+        "handler": "project_archive",
+        "line": 421,
+        "module": "app.project",
+        "name": "project_archive",
+        "namespace": "project"
+      },
+      {
+        "file": "back/app/project/mcp.py",
+        "handler": "project_attach",
+        "line": 368,
+        "module": "app.project",
+        "name": "project_attach",
+        "namespace": "project"
+      },
+      {
+        "file": "back/app/project/mcp.py",
+        "handler": "project_catalog",
+        "line": 139,
+        "module": "app.project",
+        "name": "project_catalog",
+        "namespace": "project"
+      },
+      {
+        "file": "back/app/project/mcp.py",
+        "handler": "project_comment",
+        "line": 341,
+        "module": "app.project",
+        "name": "project_comment",
+        "namespace": "project"
+      },
+      {
+        "file": "back/app/project/mcp.py",
+        "handler": "project_configure",
+        "line": 574,
+        "module": "app.project",
+        "name": "project_configure",
+        "namespace": "project"
+      },
+      {
+        "file": "back/app/project/mcp.py",
+        "handler": "project_create",
+        "line": 170,
+        "module": "app.project",
+        "name": "project_create",
+        "namespace": "project"
+      },
+      {
+        "file": "back/app/project/mcp.py",
+        "handler": "project_edit",
+        "line": 209,
+        "module": "app.project",
+        "name": "project_edit",
+        "namespace": "project"
+      },
+      {
+        "file": "back/app/project/mcp.py",
+        "handler": "project_get",
+        "line": 123,
+        "module": "app.project",
+        "name": "project_get",
+        "namespace": "project"
+      },
+      {
+        "file": "back/app/project/mcp.py",
+        "handler": "project_link",
+        "line": 446,
+        "module": "app.project",
+        "name": "project_link",
+        "namespace": "project"
+      },
+      {
+        "file": "back/app/project/mcp.py",
+        "handler": "project_list",
+        "line": 77,
+        "module": "app.project",
+        "name": "project_list",
+        "namespace": "project"
+      },
+      {
+        "file": "back/app/project/mcp.py",
+        "handler": "project_move",
+        "line": 260,
+        "module": "app.project",
+        "name": "project_move",
+        "namespace": "project"
+      },
+      {
+        "file": "back/app/project/mcp.py",
+        "handler": "project_preview",
+        "line": 154,
+        "module": "app.project",
+        "name": "project_preview",
+        "namespace": "project"
+      },
+      {
+        "file": "back/app/project/mcp.py",
+        "handler": "project_share",
+        "line": 312,
+        "module": "app.project",
+        "name": "project_share",
+        "namespace": "project"
+      },
+      {
+        "file": "back/app/project/mcp.py",
+        "handler": "project_time",
+        "line": 393,
+        "module": "app.project",
+        "name": "project_time",
+        "namespace": "project"
+      },
+      {
+        "file": "back/app/project/mcp.py",
+        "handler": "project_topic",
+        "line": 500,
+        "module": "app.project",
+        "name": "project_topic",
+        "namespace": "project"
+      },
+      {
+        "file": "back/app/project/mcp.py",
+        "handler": "project_transfer",
+        "line": 286,
+        "module": "app.project",
+        "name": "project_transfer",
+        "namespace": "project"
+      },
+      {
+        "file": "back/app/project/mcp.py",
+        "handler": "project_transition",
+        "line": 234,
+        "module": "app.project",
+        "name": "project_transition",
+        "namespace": "project"
+      },
+      {
+        "file": "back/app/project/mcp.py",
+        "handler": "project_unlink",
+        "line": 473,
+        "module": "app.project",
+        "name": "project_unlink",
+        "namespace": "project"
+      },
+      {
+        "file": "back/app/project/mcp.py",
+        "handler": "project_untopic",
+        "line": 525,
+        "module": "app.project",
+        "name": "project_untopic",
+        "namespace": "project"
+      },
+      {
+        "file": "back/app/project/mcp.py",
+        "handler": "project_work",
+        "line": 550,
+        "module": "app.project",
+        "name": "project_work",
+        "namespace": "project"
       },
       {
         "file": "back/app/services/mcp.py",
@@ -10255,7 +10482,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "work_cancel",
-        "line": 1120,
+        "line": 1147,
         "module": "app.conversation",
         "name": "work_cancel",
         "namespace": "work"
@@ -10263,7 +10490,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "work_get",
-        "line": 964,
+        "line": 991,
         "module": "app.conversation",
         "name": "work_get",
         "namespace": "work"
@@ -10271,7 +10498,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "work_list",
-        "line": 919,
+        "line": 946,
         "module": "app.conversation",
         "name": "work_list",
         "namespace": "work"
@@ -10279,7 +10506,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "work_pause",
-        "line": 1074,
+        "line": 1101,
         "module": "app.conversation",
         "name": "work_pause",
         "namespace": "work"
@@ -10287,7 +10514,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "work_resume",
-        "line": 1093,
+        "line": 1120,
         "module": "app.conversation",
         "name": "work_resume",
         "namespace": "work"
@@ -10295,7 +10522,7 @@
       {
         "file": "back/app/conversation/mcp.py",
         "handler": "work_run",
-        "line": 606,
+        "line": 626,
         "module": "app.conversation",
         "name": "work_run",
         "namespace": "work"
@@ -11299,11 +11526,20 @@
         "table": "documents"
       },
       {
+        "class_name": "DreamMonitoring",
+        "file": "back/app/dream/models.py",
+        "foreign_keys": [],
+        "history_mixin": false,
+        "line": 27,
+        "module": "app.dream",
+        "table": "dream_monitoring"
+      },
+      {
         "class_name": "DreamReceipt",
         "file": "back/app/dream/models.py",
         "foreign_keys": [],
         "history_mixin": false,
-        "line": 26,
+        "line": 42,
         "module": "app.dream",
         "table": "dream_receipts"
       },
@@ -12556,6 +12792,15 @@
         "table": "process_variable_changes"
       },
       {
+        "class_name": "ProjectTask",
+        "file": "back/app/project/models.py",
+        "foreign_keys": [],
+        "history_mixin": false,
+        "line": 8,
+        "module": "app.project",
+        "table": "project_tasks"
+      },
+      {
         "class_name": "ResourceIndexContent",
         "file": "back/app/file_share/models.py",
         "foreign_keys": [
@@ -12913,6 +13158,7 @@
           "goals.id",
           "memory_items.id",
           "messenger_messages.id",
+          "project_tasks.id",
           "topics.id",
           "users.id",
           "work.id"
@@ -12929,7 +13175,7 @@
           "work.id"
         ],
         "history_mixin": false,
-        "line": 266,
+        "line": 268,
         "module": "app.work",
         "table": "work_amendments"
       },
@@ -12940,7 +13186,7 @@
           "work.id"
         ],
         "history_mixin": false,
-        "line": 299,
+        "line": 301,
         "module": "app.work",
         "table": "work_attempts"
       },
@@ -12951,7 +13197,7 @@
           "work.id"
         ],
         "history_mixin": false,
-        "line": 253,
+        "line": 255,
         "module": "app.work",
         "table": "work_file_link_repairs"
       }
@@ -13361,6 +13607,20 @@
         "layer": "app",
         "name": "app.goal",
         "path": "back/app/goal"
+      },
+      {
+        "capabilities": [
+          "facade.py",
+          "mcp.py",
+          "models.py",
+          "privileges.py",
+          "tests/"
+        ],
+        "conditional": false,
+        "exists": true,
+        "layer": "app",
+        "name": "app.project",
+        "path": "back/app/project"
       },
       {
         "capabilities": [
@@ -14623,6 +14883,41 @@
         "line": 3,
         "module": "app.process",
         "value": "privilege.PROCESS_READ"
+      },
+      {
+        "constant": "PROJECT_ACCESS",
+        "file": "back/app/project/privileges.py",
+        "line": 3,
+        "module": "app.project",
+        "value": "privilege.PROJECT_ACCESS"
+      },
+      {
+        "constant": "PROJECT_ADMIN",
+        "file": "back/app/project/privileges.py",
+        "line": 7,
+        "module": "app.project",
+        "value": "privilege.PROJECT_ADMIN"
+      },
+      {
+        "constant": "PROJECT_COMMENT",
+        "file": "back/app/project/privileges.py",
+        "line": 5,
+        "module": "app.project",
+        "value": "privilege.PROJECT_COMMENT"
+      },
+      {
+        "constant": "PROJECT_CONFIG_EDIT",
+        "file": "back/app/project/privileges.py",
+        "line": 6,
+        "module": "app.project",
+        "value": "privilege.PROJECT_CONFIG_EDIT"
+      },
+      {
+        "constant": "PROJECT_EDIT",
+        "file": "back/app/project/privileges.py",
+        "line": 4,
+        "module": "app.project",
+        "value": "privilege.PROJECT_EDIT"
       },
       {
         "constant": "PERMISSION_ACCESS",
@@ -16163,7 +16458,7 @@
         "declared_path": "/chat/agents/{agent_id}/avatar",
         "file": "back/app/chat/router.py",
         "handler": "read_agent_avatar",
-        "line": 566,
+        "line": 577,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16172,7 +16467,7 @@
         "declared_path": "/chat/agents/{agent_id}/profile",
         "file": "back/app/chat/router.py",
         "handler": "read_agent_profile",
-        "line": 586,
+        "line": 597,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16181,7 +16476,7 @@
         "declared_path": "/chat/desktop-screen",
         "file": "back/app/chat/router.py",
         "handler": "disconnect_desktop_screen",
-        "line": 245,
+        "line": 246,
         "method": "DELETE",
         "module": "app.chat"
       },
@@ -16190,7 +16485,7 @@
         "declared_path": "/chat/desktop-screen/poll",
         "file": "back/app/chat/router.py",
         "handler": "poll_desktop_screen",
-        "line": 229,
+        "line": 230,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16199,7 +16494,7 @@
         "declared_path": "/chat/desktop-screen/{identifier}/complete",
         "file": "back/app/chat/router.py",
         "handler": "complete_desktop_screen",
-        "line": 254,
+        "line": 255,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16208,7 +16503,7 @@
         "declared_path": "/chat/documents/{document_id}/conversation",
         "file": "back/app/chat/router.py",
         "handler": "read_document_conversation_preference",
-        "line": 274,
+        "line": 275,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16217,7 +16512,7 @@
         "declared_path": "/chat/documents/{document_id}/conversation",
         "file": "back/app/chat/router.py",
         "handler": "update_document_conversation_preference",
-        "line": 287,
+        "line": 288,
         "method": "PUT",
         "module": "app.chat"
       },
@@ -16226,7 +16521,7 @@
         "declared_path": "/chat/emojis/frequent",
         "file": "back/app/chat/router.py",
         "handler": "read_frequent_emojis",
-        "line": 485,
+        "line": 496,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16235,7 +16530,7 @@
         "declared_path": "/chat/emojis/usage",
         "file": "back/app/chat/router.py",
         "handler": "create_emoji_usage",
-        "line": 494,
+        "line": 505,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16244,7 +16539,7 @@
         "declared_path": "/chat/identities",
         "file": "back/app/chat/router.py",
         "handler": "read_identity_mappings",
-        "line": 504,
+        "line": 515,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16253,7 +16548,7 @@
         "declared_path": "/chat/identities/{service_id}",
         "file": "back/app/chat/router.py",
         "handler": "delete_identity_mapping",
-        "line": 534,
+        "line": 545,
         "method": "DELETE",
         "module": "app.chat"
       },
@@ -16262,7 +16557,7 @@
         "declared_path": "/chat/identities/{service_id}",
         "file": "back/app/chat/router.py",
         "handler": "update_identity_mapping",
-        "line": 513,
+        "line": 524,
         "method": "PUT",
         "module": "app.chat"
       },
@@ -16271,7 +16566,7 @@
         "declared_path": "/chat/inbox",
         "file": "back/app/chat/router.py",
         "handler": "read_inbox",
-        "line": 440,
+        "line": 451,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16280,7 +16575,7 @@
         "declared_path": "/chat/push/configuration",
         "file": "back/app/chat/router.py",
         "handler": "read_push_configuration",
-        "line": 452,
+        "line": 463,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16289,7 +16584,7 @@
         "declared_path": "/chat/push/subscriptions",
         "file": "back/app/chat/router.py",
         "handler": "remove_push_subscription",
-        "line": 475,
+        "line": 486,
         "method": "DELETE",
         "module": "app.chat"
       },
@@ -16298,7 +16593,7 @@
         "declared_path": "/chat/push/subscriptions",
         "file": "back/app/chat/router.py",
         "handler": "create_push_subscription",
-        "line": 462,
+        "line": 473,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16307,7 +16602,7 @@
         "declared_path": "/chat/recipients",
         "file": "back/app/chat/router.py",
         "handler": "read_recipients",
-        "line": 541,
+        "line": 552,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16316,7 +16611,7 @@
         "declared_path": "/chat/rooms",
         "file": "back/app/chat/router.py",
         "handler": "read_rooms",
-        "line": 620,
+        "line": 631,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16325,7 +16620,7 @@
         "declared_path": "/chat/rooms",
         "file": "back/app/chat/router.py",
         "handler": "create_room",
-        "line": 654,
+        "line": 665,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16334,7 +16629,7 @@
         "declared_path": "/chat/rooms/active-agents",
         "file": "back/app/chat/router.py",
         "handler": "read_room_active_agents",
-        "line": 613,
+        "line": 624,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16343,7 +16638,7 @@
         "declared_path": "/chat/rooms/participants",
         "file": "back/app/chat/router.py",
         "handler": "read_room_participants",
-        "line": 601,
+        "line": 612,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16352,7 +16647,7 @@
         "declared_path": "/chat/rooms/{room_id}",
         "file": "back/app/chat/router.py",
         "handler": "read_room",
-        "line": 684,
+        "line": 695,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16361,7 +16656,7 @@
         "declared_path": "/chat/rooms/{room_id}",
         "file": "back/app/chat/router.py",
         "handler": "update_room_preferences",
-        "line": 704,
+        "line": 715,
         "method": "PATCH",
         "module": "app.chat"
       },
@@ -16370,7 +16665,7 @@
         "declared_path": "/chat/rooms/{room_id}/activity",
         "file": "back/app/chat/router.py",
         "handler": "read_activity",
-        "line": 1222,
+        "line": 1233,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16379,7 +16674,7 @@
         "declared_path": "/chat/rooms/{room_id}/activity/{round_id}",
         "file": "back/app/chat/router.py",
         "handler": "read_activity_detail",
-        "line": 1237,
+        "line": 1248,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16388,7 +16683,7 @@
         "declared_path": "/chat/rooms/{room_id}/activity/{round_id}/control",
         "file": "back/app/chat/router.py",
         "handler": "control_response",
-        "line": 1251,
+        "line": 1262,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16397,7 +16692,7 @@
         "declared_path": "/chat/rooms/{room_id}/archive",
         "file": "back/app/chat/router.py",
         "handler": "update_room_archive",
-        "line": 722,
+        "line": 733,
         "method": "PATCH",
         "module": "app.chat"
       },
@@ -16406,7 +16701,7 @@
         "declared_path": "/chat/rooms/{room_id}/attachments",
         "file": "back/app/chat/router.py",
         "handler": "create_attachment_message",
-        "line": 1514,
+        "line": 1526,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16415,7 +16710,7 @@
         "declared_path": "/chat/rooms/{room_id}/calls",
         "file": "back/app/chat/router.py",
         "handler": "start_call",
-        "line": 1735,
+        "line": 1749,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16424,7 +16719,7 @@
         "declared_path": "/chat/rooms/{room_id}/calls/active",
         "file": "back/app/chat/router.py",
         "handler": "read_active_call",
-        "line": 1794,
+        "line": 1808,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16433,7 +16728,7 @@
         "declared_path": "/chat/rooms/{room_id}/calls/status",
         "file": "back/app/chat/router.py",
         "handler": "read_voice_call_status",
-        "line": 1708,
+        "line": 1722,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16442,7 +16737,7 @@
         "declared_path": "/chat/rooms/{room_id}/calls/{call_id}",
         "file": "back/app/chat/router.py",
         "handler": "stop_call",
-        "line": 1853,
+        "line": 1867,
         "method": "DELETE",
         "module": "app.chat"
       },
@@ -16451,7 +16746,7 @@
         "declared_path": "/chat/rooms/{room_id}/calls/{call_id}/candidates",
         "file": "back/app/chat/router.py",
         "handler": "add_call_candidate",
-        "line": 1818,
+        "line": 1832,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16460,7 +16755,7 @@
         "declared_path": "/chat/rooms/{room_id}/commands",
         "file": "back/app/chat/router.py",
         "handler": "read_room_commands",
-        "line": 763,
+        "line": 774,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16469,7 +16764,7 @@
         "declared_path": "/chat/rooms/{room_id}/deep",
         "file": "back/app/chat/router.py",
         "handler": "read_deep_room",
-        "line": 777,
+        "line": 788,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16478,7 +16773,7 @@
         "declared_path": "/chat/rooms/{room_id}/deep/{submission_id}/events",
         "file": "back/app/chat/router.py",
         "handler": "read_deep_events",
-        "line": 783,
+        "line": 794,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16487,7 +16782,7 @@
         "declared_path": "/chat/rooms/{room_id}/deep/{submission_id}/fork",
         "file": "back/app/chat/router.py",
         "handler": "fork_deep_room_submission",
-        "line": 802,
+        "line": 813,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16496,7 +16791,7 @@
         "declared_path": "/chat/rooms/{room_id}/deep/{submission_id}/stop",
         "file": "back/app/chat/router.py",
         "handler": "stop_deep_room_submission",
-        "line": 794,
+        "line": 805,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16505,7 +16800,7 @@
         "declared_path": "/chat/rooms/{room_id}/dictation",
         "file": "back/app/chat/router.py",
         "handler": "transcribe_dictation",
-        "line": 1463,
+        "line": 1475,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16514,7 +16809,7 @@
         "declared_path": "/chat/rooms/{room_id}/documents",
         "file": "back/app/chat/router.py",
         "handler": "read_room_documents",
-        "line": 1289,
+        "line": 1300,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16523,7 +16818,7 @@
         "declared_path": "/chat/rooms/{room_id}/documents",
         "file": "back/app/chat/router.py",
         "handler": "create_room_document",
-        "line": 1319,
+        "line": 1330,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16532,7 +16827,7 @@
         "declared_path": "/chat/rooms/{room_id}/draft",
         "file": "back/app/chat/router.py",
         "handler": "get_private_draft",
-        "line": 1885,
+        "line": 1899,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16541,7 +16836,7 @@
         "declared_path": "/chat/rooms/{room_id}/draft",
         "file": "back/app/chat/router.py",
         "handler": "save_private_draft",
-        "line": 1892,
+        "line": 1906,
         "method": "PUT",
         "module": "app.chat"
       },
@@ -16550,7 +16845,7 @@
         "declared_path": "/chat/rooms/{room_id}/draft/files/{key}",
         "file": "back/app/chat/router.py",
         "handler": "discard_private_draft_file",
-        "line": 1914,
+        "line": 1928,
         "method": "DELETE",
         "module": "app.chat"
       },
@@ -16559,7 +16854,7 @@
         "declared_path": "/chat/rooms/{room_id}/draft/files/{key}",
         "file": "back/app/chat/router.py",
         "handler": "upload_private_draft_file",
-        "line": 1902,
+        "line": 1916,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16568,7 +16863,7 @@
         "declared_path": "/chat/rooms/{room_id}/files/{file_id}",
         "file": "back/app/chat/router.py",
         "handler": "download_file",
-        "line": 1663,
+        "line": 1677,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16577,7 +16872,7 @@
         "declared_path": "/chat/rooms/{room_id}/files/{file_id}",
         "file": "back/app/chat/router.py",
         "handler": "rename_chat_attachment",
-        "line": 1653,
+        "line": 1667,
         "method": "PATCH",
         "module": "app.chat"
       },
@@ -16586,7 +16881,7 @@
         "declared_path": "/chat/rooms/{room_id}/interactions/{interaction_id}",
         "file": "back/app/chat/router.py",
         "handler": "read_interaction",
-        "line": 1365,
+        "line": 1376,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16595,7 +16890,7 @@
         "declared_path": "/chat/rooms/{room_id}/interactions/{interaction_id}/answer",
         "file": "back/app/chat/router.py",
         "handler": "answer_interaction",
-        "line": 1374,
+        "line": 1385,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16604,7 +16899,7 @@
         "declared_path": "/chat/rooms/{room_id}/messages",
         "file": "back/app/chat/router.py",
         "handler": "read_messages",
-        "line": 820,
+        "line": 831,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16613,7 +16908,7 @@
         "declared_path": "/chat/rooms/{room_id}/messages",
         "file": "back/app/chat/router.py",
         "handler": "create_message",
-        "line": 1394,
+        "line": 1405,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16622,7 +16917,7 @@
         "declared_path": "/chat/rooms/{room_id}/messages/{message_id}/mcp-apps/{presentation_id}",
         "file": "back/app/chat/router.py",
         "handler": "open_message_mcp_app",
-        "line": 849,
+        "line": 860,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16631,7 +16926,7 @@
         "declared_path": "/chat/rooms/{room_id}/messages/{message_id}/mcp-apps/{presentation_id}",
         "file": "back/app/chat/router.py",
         "handler": "filter_message_mcp_app",
-        "line": 857,
+        "line": 868,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16640,7 +16935,7 @@
         "declared_path": "/chat/rooms/{room_id}/messages/{message_id}/previews",
         "file": "back/app/chat/router.py",
         "handler": "read_message_previews",
-        "line": 995,
+        "line": 1006,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16649,7 +16944,7 @@
         "declared_path": "/chat/rooms/{room_id}/messages/{message_id}/previews/content",
         "file": "back/app/chat/router.py",
         "handler": "read_message_preview_content",
-        "line": 1176,
+        "line": 1187,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16658,7 +16953,7 @@
         "declared_path": "/chat/rooms/{room_id}/messages/{message_id}/previews/image",
         "file": "back/app/chat/router.py",
         "handler": "read_message_preview_image",
-        "line": 1123,
+        "line": 1134,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16667,7 +16962,7 @@
         "declared_path": "/chat/rooms/{room_id}/messages/{message_id}/previews/repository",
         "file": "back/app/chat/router.py",
         "handler": "open_message_directory_repository",
-        "line": 1092,
+        "line": 1103,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16676,7 +16971,7 @@
         "declared_path": "/chat/rooms/{room_id}/messages/{message_id}/speech",
         "file": "back/app/chat/router.py",
         "handler": "read_message_speech",
-        "line": 896,
+        "line": 907,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16685,7 +16980,7 @@
         "declared_path": "/chat/rooms/{room_id}/messages/{message_id}/topic",
         "file": "back/app/chat/router.py",
         "handler": "update_message_topic",
-        "line": 964,
+        "line": 975,
         "method": "PATCH",
         "module": "app.chat"
       },
@@ -16694,7 +16989,7 @@
         "declared_path": "/chat/rooms/{room_id}/mute",
         "file": "back/app/chat/router.py",
         "handler": "set_muted",
-        "line": 1645,
+        "line": 1659,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16703,7 +16998,7 @@
         "declared_path": "/chat/rooms/{room_id}/processes",
         "file": "back/app/chat/router.py",
         "handler": "read_room_processes",
-        "line": 1347,
+        "line": 1358,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16712,7 +17007,7 @@
         "declared_path": "/chat/rooms/{room_id}/read",
         "file": "back/app/chat/router.py",
         "handler": "mark_read",
-        "line": 1637,
+        "line": 1651,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16721,7 +17016,7 @@
         "declared_path": "/chat/rooms/{room_id}/repositories",
         "file": "back/app/chat/router.py",
         "handler": "discover_room_repositories",
-        "line": 1051,
+        "line": 1062,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16730,7 +17025,7 @@
         "declared_path": "/chat/rooms/{room_id}/repositories",
         "file": "back/app/chat/router.py",
         "handler": "open_room_repository",
-        "line": 1069,
+        "line": 1080,
         "method": "POST",
         "module": "app.chat"
       },
@@ -16739,7 +17034,7 @@
         "declared_path": "/chat/rooms/{room_id}/speech/status",
         "file": "back/app/chat/router.py",
         "handler": "read_message_speech_status",
-        "line": 870,
+        "line": 881,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16748,7 +17043,7 @@
         "declared_path": "/chat/rooms/{room_id}/topic",
         "file": "back/app/chat/router.py",
         "handler": "update_room_topic",
-        "line": 739,
+        "line": 750,
         "method": "PATCH",
         "module": "app.chat"
       },
@@ -16757,7 +17052,7 @@
         "declared_path": "/chat/rooms/{room_id}/work",
         "file": "back/app/chat/router.py",
         "handler": "read_room_work_items",
-        "line": 1268,
+        "line": 1279,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16766,7 +17061,7 @@
         "declared_path": "/chat/status",
         "file": "back/app/chat/router.py",
         "handler": "read_status",
-        "line": 430,
+        "line": 441,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16775,7 +17070,7 @@
         "declared_path": "/chat/viewer-agents",
         "file": "back/app/chat/router.py",
         "handler": "read_viewer_agents",
-        "line": 559,
+        "line": 570,
         "method": "GET",
         "module": "app.chat"
       },
@@ -22391,7 +22686,7 @@
         "declared_path": "/work/cleanup",
         "file": "back/app/work/router.py",
         "handler": "cleanup_work_items",
-        "line": 306,
+        "line": 313,
         "method": "DELETE",
         "module": "app.work"
       },
@@ -22409,7 +22704,7 @@
         "declared_path": "/work/{work_id}",
         "file": "back/app/work/router.py",
         "handler": "delete_work",
-        "line": 316,
+        "line": 323,
         "method": "DELETE",
         "module": "app.work"
       },
@@ -22427,7 +22722,7 @@
         "declared_path": "/work/{work_id}",
         "file": "back/app/work/router.py",
         "handler": "update_work",
-        "line": 220,
+        "line": 227,
         "method": "PUT",
         "module": "app.work"
       },
@@ -22445,7 +22740,7 @@
         "declared_path": "/work/{work_id}/cancel",
         "file": "back/app/work/router.py",
         "handler": "cancel_work",
-        "line": 274,
+        "line": 281,
         "method": "POST",
         "module": "app.work"
       },
@@ -22454,7 +22749,7 @@
         "declared_path": "/work/{work_id}/children",
         "file": "back/app/work/router.py",
         "handler": "read_work_children",
-        "line": 396,
+        "line": 403,
         "method": "GET",
         "module": "app.work"
       },
@@ -22472,7 +22767,7 @@
         "declared_path": "/work/{work_id}/force-terminate",
         "file": "back/app/work/router.py",
         "handler": "force_terminate_work",
-        "line": 289,
+        "line": 296,
         "method": "POST",
         "module": "app.work"
       },
@@ -22481,7 +22776,7 @@
         "declared_path": "/work/{work_id}/full",
         "file": "back/app/work/router.py",
         "handler": "read_work_full",
-        "line": 386,
+        "line": 393,
         "method": "GET",
         "module": "app.work"
       },
@@ -22490,7 +22785,7 @@
         "declared_path": "/work/{work_id}/pause",
         "file": "back/app/work/router.py",
         "handler": "pause_work",
-        "line": 347,
+        "line": 354,
         "method": "POST",
         "module": "app.work"
       },
@@ -22508,7 +22803,7 @@
         "declared_path": "/work/{work_id}/restore",
         "file": "back/app/work/router.py",
         "handler": "restore_work",
-        "line": 333,
+        "line": 340,
         "method": "POST",
         "module": "app.work"
       },
@@ -22517,7 +22812,7 @@
         "declared_path": "/work/{work_id}/resume",
         "file": "back/app/work/router.py",
         "handler": "resume_work",
-        "line": 364,
+        "line": 371,
         "method": "POST",
         "module": "app.work"
       },
@@ -22526,7 +22821,7 @@
         "declared_path": "/work/{work_id}/retry",
         "file": "back/app/work/router.py",
         "handler": "retry_work",
-        "line": 240,
+        "line": 247,
         "method": "POST",
         "module": "app.work"
       },
@@ -22535,7 +22830,7 @@
         "declared_path": "/work/{work_id}/run",
         "file": "back/app/work/router.py",
         "handler": "run_work",
-        "line": 419,
+        "line": 426,
         "method": "POST",
         "module": "app.work"
       },
@@ -22553,7 +22848,7 @@
         "declared_path": "/ws/onebot/{platform}/{user_id}",
         "file": "back/bridge/one_bot/router.py",
         "handler": "onebot_endpoint",
-        "line": 161,
+        "line": 162,
         "method": "WEBSOCKET",
         "module": "bridge.one_bot"
       }
@@ -22773,6 +23068,21 @@
         ],
         "source": "app/chat",
         "target": "app/conversation"
+      },
+      {
+        "files": [
+          "front/app/chat/components/AgentExecutionTrace.vue"
+        ],
+        "source": "app/chat",
+        "target": "app/llm"
+      },
+      {
+        "files": [
+          "front/app/chat/components/Composer.vue",
+          "front/app/chat/components/MessageResourcePreviews.vue"
+        ],
+        "source": "app/chat",
+        "target": "app/project"
       },
       {
         "files": [
@@ -23623,6 +23933,13 @@
       },
       {
         "files": [
+          "front/app/index/pages/index.vue"
+        ],
+        "source": "app/index",
+        "target": "app/project"
+      },
+      {
+        "files": [
           "front/app/index/pages/services.vue",
           "front/app/index/pages/tool-inventory.vue"
         ],
@@ -23845,6 +24162,7 @@
       {
         "files": [
           "front/app/llm/components/ExternalClientConfigDialog.vue",
+          "front/app/llm/components/LlmActivityPanel.vue",
           "front/app/llm/components/LlmCallStopButton.vue",
           "front/app/llm/components/LlmCalls.vue",
           "front/app/llm/pages/usage.vue",
@@ -23855,7 +24173,8 @@
           "front/app/llm/services/personalLlmService.ts",
           "front/app/llm/services/profileCatalogService.ts",
           "front/app/llm/stores/llmProviderStore.ts",
-          "front/app/llm/useLlmCallProgress.ts"
+          "front/app/llm/useLlmCallProgress.ts",
+          "front/app/llm/useLlmInvalidation.ts"
         ],
         "source": "app/llm",
         "target": "core/api"
@@ -23935,7 +24254,8 @@
         "files": [
           "front/app/llm/components/LlmActivityPanel.vue",
           "front/app/llm/components/LlmCalls.vue",
-          "front/app/llm/useLlmCallProgress.ts"
+          "front/app/llm/useLlmCallProgress.ts",
+          "front/app/llm/useLlmInvalidation.ts"
         ],
         "source": "app/llm",
         "target": "core/websocket"
@@ -24235,6 +24555,104 @@
       },
       {
         "files": [
+          "front/app/project/components/TaskActivity.vue",
+          "front/app/project/components/TaskAttachment.vue"
+        ],
+        "source": "app/project",
+        "target": "app/agent"
+      },
+      {
+        "files": [
+          "front/app/project/components/TaskAttachment.vue"
+        ],
+        "source": "app/project",
+        "target": "app/file_share"
+      },
+      {
+        "files": [
+          "front/app/project/components/TaskProperties.vue",
+          "front/app/project/detailTypes.ts",
+          "front/app/project/pages/index.vue",
+          "front/app/project/service.ts"
+        ],
+        "source": "app/project",
+        "target": "app/share"
+      },
+      {
+        "files": [
+          "front/app/project/components/TaskLinks.vue",
+          "front/app/project/pages/index.vue"
+        ],
+        "source": "app/project",
+        "target": "app/topic"
+      },
+      {
+        "files": [
+          "front/app/project/components/TaskDialog.vue",
+          "front/app/project/service.ts",
+          "front/app/project/useProjectReader.ts"
+        ],
+        "source": "app/project",
+        "target": "core/api"
+      },
+      {
+        "files": [
+          "front/app/project/components/TaskAttachment.vue",
+          "front/app/project/components/TaskDialog.vue",
+          "front/app/project/components/TaskLinks.vue",
+          "front/app/project/navigation.ts",
+          "front/app/project/pages/index.vue",
+          "front/app/project/pages/settings.vue",
+          "front/app/project/richContent.ts",
+          "front/app/project/useProjectReader.ts"
+        ],
+        "source": "app/project",
+        "target": "core/authorize"
+      },
+      {
+        "files": [
+          "front/app/project/navigation.ts",
+          "front/app/project/pages/index.vue",
+          "front/app/project/pages/settings.vue"
+        ],
+        "source": "app/project",
+        "target": "core/navigation"
+      },
+      {
+        "files": [
+          "front/app/project/components/TaskActivity.vue"
+        ],
+        "source": "app/project",
+        "target": "core/user"
+      },
+      {
+        "files": [
+          "front/app/project/components/Kanban.vue",
+          "front/app/project/components/ProjectCatalogEditor.vue",
+          "front/app/project/components/TaskActivity.vue",
+          "front/app/project/components/TaskAttachment.vue",
+          "front/app/project/components/TaskChildren.vue",
+          "front/app/project/components/TaskDialog.vue",
+          "front/app/project/components/TaskLinks.vue",
+          "front/app/project/components/TaskProperties.vue",
+          "front/app/project/components/TaskWork.vue",
+          "front/app/project/interface.ts",
+          "front/app/project/pages/index.vue",
+          "front/app/project/pages/settings.vue",
+          "front/app/project/richContent.ts"
+        ],
+        "source": "app/project",
+        "target": "core/util"
+      },
+      {
+        "files": [
+          "front/app/project/useProjectReader.ts"
+        ],
+        "source": "app/project",
+        "target": "core/websocket"
+      },
+      {
+        "files": [
           "front/app/services/components/ServiceMcpDiagnosticDialog.vue"
         ],
         "source": "app/services",
@@ -24368,6 +24786,7 @@
       {
         "files": [
           "front/app/topic/components/TopicBadge.vue",
+          "front/app/topic/components/TopicDetail.vue",
           "front/app/topic/components/TopicSelect.vue",
           "front/app/topic/navigation.ts",
           "front/app/topic/pages/index.vue"
@@ -24517,7 +24936,8 @@
           "front/app/work/components/WorkCosts.vue",
           "front/app/work/components/WorkDetail.vue",
           "front/app/work/richContent.ts",
-          "front/app/work/services/workService.ts"
+          "front/app/work/services/workService.ts",
+          "front/app/work/useWorkActivity.ts"
         ],
         "source": "app/work",
         "target": "core/api"
@@ -24964,10 +25384,10 @@
     ],
     "dependency_metrics": {
       "direct_cycles": [],
-      "domain_edges": 55,
+      "domain_edges": 62,
       "fan_in": [
         {
-          "count": 15,
+          "count": 16,
           "module": "app/agent",
           "modules": [
             "app/calendar",
@@ -24981,6 +25401,7 @@
             "app/llm",
             "app/memory",
             "app/process",
+            "app/project",
             "app/services",
             "app/skill",
             "app/voice",
@@ -24988,15 +25409,28 @@
           ]
         },
         {
-          "count": 6,
+          "count": 7,
           "module": "app/llm",
           "modules": [
+            "app/chat",
             "app/conversation",
             "app/dream",
             "app/index",
             "app/voice",
             "app/work",
             "bridge/ollama"
+          ]
+        },
+        {
+          "count": 6,
+          "module": "app/topic",
+          "modules": [
+            "app/chat",
+            "app/conversation",
+            "app/document",
+            "app/project",
+            "app/voice",
+            "app/work"
           ]
         },
         {
@@ -25013,23 +25447,13 @@
         },
         {
           "count": 5,
-          "module": "app/topic",
-          "modules": [
-            "app/chat",
-            "app/conversation",
-            "app/document",
-            "app/voice",
-            "app/work"
-          ]
-        },
-        {
-          "count": 4,
           "module": "app/share",
           "modules": [
             "app/dataset",
             "app/document",
             "app/memory",
-            "app/process"
+            "app/process",
+            "app/project"
           ]
         },
         {
@@ -25062,6 +25486,14 @@
           "modules": [
             "app/calendar",
             "app/work"
+          ]
+        },
+        {
+          "count": 2,
+          "module": "app/project",
+          "modules": [
+            "app/chat",
+            "app/index"
           ]
         },
         {
@@ -25102,6 +25534,13 @@
         },
         {
           "count": 1,
+          "module": "app/file_share",
+          "modules": [
+            "app/project"
+          ]
+        },
+        {
+          "count": 1,
           "module": "app/goal",
           "modules": [
             "app/calendar"
@@ -25138,7 +25577,7 @@
       ],
       "fan_out": [
         {
-          "count": 10,
+          "count": 11,
           "module": "app/index",
           "modules": [
             "app/agent",
@@ -25148,8 +25587,21 @@
             "app/llm",
             "app/onboarding",
             "app/process",
+            "app/project",
             "app/services",
             "app/voice",
+            "app/work"
+          ]
+        },
+        {
+          "count": 6,
+          "module": "app/chat",
+          "modules": [
+            "app/agent",
+            "app/conversation",
+            "app/llm",
+            "app/project",
+            "app/topic",
             "app/work"
           ]
         },
@@ -25177,16 +25629,6 @@
         },
         {
           "count": 4,
-          "module": "app/chat",
-          "modules": [
-            "app/agent",
-            "app/conversation",
-            "app/topic",
-            "app/work"
-          ]
-        },
-        {
-          "count": 4,
           "module": "app/connection",
           "modules": [
             "app/agent",
@@ -25203,6 +25645,16 @@
             "app/dataset",
             "app/share",
             "app/work"
+          ]
+        },
+        {
+          "count": 4,
+          "module": "app/project",
+          "modules": [
+            "app/agent",
+            "app/file_share",
+            "app/share",
+            "app/topic"
           ]
         },
         {
@@ -25843,6 +26295,36 @@
       },
       {
         "capabilities": [
+          "components",
+          "i18n.ts",
+          "navigation.ts",
+          "pages",
+          "presentation.ts"
+        ],
+        "exists": true,
+        "layer": "app",
+        "name": "app/project",
+        "pages": [
+          {
+            "file": "front/app/project/pages/[id].vue",
+            "module": "app/project",
+            "route_hint": "/project/:id"
+          },
+          {
+            "file": "front/app/project/pages/index.vue",
+            "module": "app/project",
+            "route_hint": "/project"
+          },
+          {
+            "file": "front/app/project/pages/settings.vue",
+            "module": "app/project",
+            "route_hint": "/project/settings"
+          }
+        ],
+        "path": "front/app/project"
+      },
+      {
+        "capabilities": [
           "components"
         ],
         "exists": true,
@@ -26385,6 +26867,21 @@
         "file": "front/app/process/pages/new-internal.vue",
         "module": "app/process",
         "route_hint": "/process/new-internal"
+      },
+      {
+        "file": "front/app/project/pages/index.vue",
+        "module": "app/project",
+        "route_hint": "/project"
+      },
+      {
+        "file": "front/app/project/pages/[id].vue",
+        "module": "app/project",
+        "route_hint": "/project/:id"
+      },
+      {
+        "file": "front/app/project/pages/settings.vue",
+        "module": "app/project",
+        "route_hint": "/project/settings"
       },
       {
         "file": "front/app/index/pages/services.vue",

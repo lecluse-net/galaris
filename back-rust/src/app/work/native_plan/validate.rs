@@ -4,16 +4,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::app::agent::policy::{
-    Effort,
-    plan::{
-        ArtifactPolicy, DeliveryPolicy, Plan, PlanLimits, PlanResultRequirements, PlanScope,
-        StepOrganization,
-    },
+use crate::app::dispatch::plan::{
+    ArtifactPolicy, DeliveryPolicy, Plan, PlanLimits, PlanResultRequirements, PlanScope, PlanStep,
 };
 
 use super::{PlanPublishError, PreparedPlan};
-use crate::app::work::{native_create::editorial_html, native_text::plain_objective};
+use crate::app::work::{native_create::generated_objective, native_text::plain_objective};
 
 const PLAN_FIELDS: &[&str] = &[
     "brief",
@@ -57,11 +53,22 @@ struct Requirement {
     source_reference: String,
 }
 
-pub(super) fn prepare_plan(
+#[cfg(test)]
+fn prepare_plan(
     output: Value,
     root_id: Uuid,
     scope: &Value,
     limits: PlanLimits,
+) -> Result<PreparedPlan, PlanPublishError> {
+    prepare_with_catalogue(output, root_id, scope, limits, &BTreeSet::new())
+}
+
+pub(super) fn prepare_with_catalogue(
+    output: Value,
+    root_id: Uuid,
+    scope: &Value,
+    limits: PlanLimits,
+    tools: &BTreeSet<String>,
 ) -> Result<PreparedPlan, PlanPublishError> {
     let known_requirements = validate_scope(root_id, scope)?;
     let output_fields = output.as_object().ok_or(PlanPublishError::Unsupported)?;
@@ -77,16 +84,21 @@ pub(super) fn prepare_plan(
     let raw_steps = output["steps"]
         .as_array()
         .ok_or(PlanPublishError::Unsupported)?;
-    if raw_steps.is_empty()
-        || raw_steps.iter().any(|step| {
-            step.as_object().is_none_or(|fields| {
-                fields
-                    .keys()
-                    .any(|key| !LEAF_FIELDS.contains(&key.as_str()))
-            })
-        })
-    {
+    if raw_steps.is_empty() {
         return Err(PlanPublishError::Unsupported);
+    }
+    let mut pending = raw_steps.iter().collect::<Vec<_>>();
+    while let Some(step) = pending.pop() {
+        if step.as_object().is_none_or(|fields| {
+            fields
+                .keys()
+                .any(|key| !LEAF_FIELDS.contains(&key.as_str()))
+        }) {
+            return Err(PlanPublishError::Unsupported);
+        }
+        if let Some(children) = step["steps"].as_array() {
+            pending.extend(children);
+        }
     }
 
     let empty = BTreeSet::new();
@@ -95,49 +107,39 @@ pub(super) fn prepare_plan(
         brief,
         clarification_questions,
         ..
-    } = Plan::from_output(
-        output,
-        limits,
-        &empty,
-        "",
-        PlanResultRequirements::default(),
-    )
-    .map_err(|_| PlanPublishError::Unsupported)?;
+    } = Plan::from_output(output, limits, tools, "", PlanResultRequirements::default())
+        .map_err(|_| PlanPublishError::Unsupported)?;
     if !clarification_questions.is_empty() {
         return Err(PlanPublishError::Unsupported);
     }
-    let mut leaves = Vec::with_capacity(steps.len());
-    for step in &mut steps {
-        if !step.steps.is_empty()
-            || step.collection.is_some()
-            || !step.tools.is_empty()
-            || !step.target_refs.is_empty()
-            || step.run_after_failure
-            || step.organization != StepOrganization::Direct
-            || step.effort != Effort::Standard
-            || step.artifact_policy != ArtifactPolicy::None
-            || step.delivery_policy != DeliveryPolicy::Forbidden
-            || step.item_count != Some(1)
-        {
-            return Err(PlanPublishError::Unsupported);
-        }
-        let label = step.label.trim();
-        if !bounded(label, 400) {
-            return Err(PlanPublishError::Unsupported);
-        }
-        step.label = label.to_owned();
-        let mut leaf = step.clone();
-        leaf.objective = canonical_objective(&step.objective)?;
-        leaves.push(leaf);
-    }
+    // Restrict each group to its own requirements before ordering the leaves.
     PlanScope {
         known_requirements: &known_requirements,
         granted_targets: &empty,
     }
-    .validate(&leaves, None)
+    .validate(&steps, None)
     .map_err(|_| PlanPublishError::Unsupported)?;
 
-    let mut plan = json!({"steps":steps,"cursor":0});
+    let collection = super::collection::prepare(&mut steps)?;
+    let mut paths = Vec::new();
+    let mut ordered = Vec::new();
+    order_text_steps(&mut steps, &mut Vec::new(), &mut paths, &mut ordered)?;
+    let mut plan = json!({"cursor":0});
+    if let Some(item) = collection {
+        plan["collection"] = json!(item);
+        if ordered.len() > 1 {
+            plan["collection_followups"] = json!(ordered.split_off(1));
+        }
+    }
+    plan["steps"] = json!(ordered);
+    if paths.iter().any(|path| path.len() > 1) {
+        plan["step_tree"] = json!(steps);
+        plan["leaf_paths"] = json!(paths);
+    }
+    let mut leaves = ordered;
+    for leaf in &mut leaves {
+        leaf.objective = canonical_objective(&leaf.objective)?;
+    }
     if let Some(brief) = brief {
         if !brief.objective.trim().is_empty() {
             canonical_objective(&brief.objective)?;
@@ -154,6 +156,42 @@ pub(super) fn prepare_plan(
         plan["brief"] = json!(brief);
     }
     Ok(PreparedPlan { plan, leaves })
+}
+
+/// Group nodes carry context, not an extra Work or inference. The cursor and
+/// receipt ordinal remain indexes into the same depth-first sequence.
+fn order_text_steps(
+    steps: &mut [PlanStep],
+    path: &mut Vec<usize>,
+    paths: &mut Vec<Vec<usize>>,
+    ordered: &mut Vec<PlanStep>,
+) -> Result<(), PlanPublishError> {
+    for (index, step) in steps.iter_mut().enumerate() {
+        if step.collection.is_some()
+            || (!step.steps.is_empty() && !step.tools.is_empty())
+            || step.tools.iter().collect::<BTreeSet<_>>().len() != step.tools.len()
+            || !step.target_refs.is_empty()
+            || (step.run_after_failure && !path.is_empty())
+            || step.artifact_policy != ArtifactPolicy::None
+            || step.delivery_policy != DeliveryPolicy::Forbidden
+            || !bounded(step.label.trim(), 400)
+        {
+            return Err(PlanPublishError::Unsupported);
+        }
+        step.label = step.label.trim().to_owned();
+        path.push(index);
+        if step.steps.is_empty() {
+            // Plan::from_output already bounded known mechanical batches and
+            // rejected repeated substantial work without an explicit tree.
+            ordered.push(step.clone());
+            paths.push(path.clone());
+        } else {
+            canonical_objective(&step.objective)?;
+            order_text_steps(&mut step.steps, path, paths, ordered)?;
+        }
+        path.pop();
+    }
+    Ok(())
 }
 
 pub(super) fn validate_scope(
@@ -184,8 +222,8 @@ pub(super) fn validate_scope(
     Ok(keys)
 }
 
-fn canonical_objective(value: &str) -> Result<String, PlanPublishError> {
-    editorial_html(value.trim())
+pub(super) fn canonical_objective(value: &str) -> Result<String, PlanPublishError> {
+    generated_objective(value)
         .filter(|html| {
             html.chars().count() <= 100_000 && plain_objective(html, "text/html").is_some()
         })
@@ -232,9 +270,34 @@ mod tests {
     }
 
     #[test]
+    fn inventory_admission_requires_both_accounts_without_granting_creation_to_items() {
+        let root = Uuid::new_v4();
+        let mut plan = json!({"steps":[{"requirement_ids":["answer","review"],"label":"Inventory","objective":"<p>Review items.</p>",
+                "tools":[],"steps":[],"effort":"standard","item_count":null,"item_work":"substantial",
+                "collection":{"inventory_objective":"<p>Enumerate the two synthetic items.</p>",
+                    "inventory_tools":["file_read","file_create"],"item_objective":"<p>Summarize this item.</p>"}}]});
+        let mut catalogue: BTreeSet<String> = ["file_read".into()].into();
+        assert!(
+            prepare_with_catalogue(plan.clone(), root, &scope(root), LIMITS, &catalogue).is_err()
+        );
+        catalogue.insert("file_create".into());
+        let prepared =
+            prepare_with_catalogue(plan.clone(), root, &scope(root), LIMITS, &catalogue).unwrap();
+        assert_eq!(prepared.leaves[0].tools, ["file_read", "file_create"]);
+        assert_eq!(prepared.plan["collection"]["tools"], json!([]));
+        plan["steps"][0]["tools"] = json!(["file_create"]);
+        assert!(prepare_with_catalogue(plan, root, &scope(root), LIMITS, &catalogue).is_err());
+    }
+
+    #[test]
     fn native_plan_preserves_the_plan_snapshot_and_normalizes_child_objectives() {
         let root = Uuid::new_v4();
-        let prepared = prepare_plan(output(), root, &scope(root), LIMITS)
+        let mut mixed = output();
+        mixed["steps"][0]["item_count"] = json!(5);
+        mixed["steps"][0]["item_work"] = json!("mechanical");
+        mixed["steps"][1]["organization"] = json!("tracked");
+        mixed["steps"][1]["effort"] = json!("high");
+        let prepared = prepare_plan(mixed, root, &scope(root), LIMITS)
             .ok()
             .expect("valid text plan");
         assert_eq!(prepared.plan["cursor"], 0);
@@ -244,6 +307,11 @@ mod tests {
             "<P>R&amp;D<br />Suite</P>"
         );
         assert_eq!(prepared.leaves[0].label, "Answer");
+        assert_eq!(prepared.leaves.len(), 2);
+        assert_eq!(prepared.leaves[0].item_count, Some(5));
+        assert_eq!(json!(prepared.leaves[0].effort), "standard");
+        assert_eq!(json!(prepared.leaves[1].effort), "high");
+        assert_eq!(json!(prepared.leaves[1].organization), "tracked");
         assert_eq!(prepared.leaves[0].objective, "<p>o1</p>");
         assert_eq!(prepared.leaves[1].objective, "<p>R&amp;D<br>Suite</p>");
         assert_eq!(prepared.plan["brief"]["objective"], "Answer and review.");
@@ -257,7 +325,7 @@ mod tests {
         for (field, value) in [
             (
                 "steps",
-                json!([{"label":"Nested","objective":"o3","requirement_ids":["answer"]}]),
+                json!([{"label":"Nested","objective":"o3","requirement_ids":["review"]}]),
             ),
             (
                 "collection",
@@ -268,8 +336,6 @@ mod tests {
             ("artifact_policy", json!("final")),
             ("delivery_policy", json!("required")),
             ("run_after_failure", json!(true)),
-            ("organization", json!("tracked")),
-            ("effort", json!("high")),
             ("item_count", json!(2)),
             (
                 "objective",
@@ -304,13 +370,15 @@ mod tests {
                 "{field}"
             );
         }
-        let mut batch = output();
-        batch["steps"][0]["item_work"] = json!("mechanical");
-        batch["steps"][0]["item_count"] = json!(2);
-        assert!(matches!(
-            prepare_plan(batch, root, &scope(root), LIMITS),
-            Err(PlanPublishError::Unsupported)
-        ));
+        for count in [json!(0), json!(6), Value::Null] {
+            let mut batch = output();
+            batch["steps"][0]["item_work"] = json!("mechanical");
+            batch["steps"][0]["item_count"] = count;
+            assert!(matches!(
+                prepare_plan(batch, root, &scope(root), LIMITS),
+                Err(PlanPublishError::Unsupported)
+            ));
+        }
         for (field, value) in [
             ("schema_version", json!("galaris.execution-scope/v2")),
             ("source_work_id", json!(Uuid::new_v4())),

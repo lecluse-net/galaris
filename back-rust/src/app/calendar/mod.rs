@@ -1,6 +1,8 @@
 use crate::{core::dbadmin::schema_projection::SchemaProjection, modules::Module};
 
 mod dbadmin;
+mod diagnostics;
+pub(crate) use diagnostics::test_saved_connection;
 mod dispatch;
 mod event_commands;
 mod event_read;
@@ -12,6 +14,7 @@ mod ical;
 mod ical_wire;
 mod journal;
 mod legacy_task_admissions;
+pub(crate) mod mcp;
 mod models;
 mod privileges;
 pub(crate) mod provider_codec;

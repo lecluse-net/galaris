@@ -1,0 +1,126 @@
+{
+  "$defs": {
+    "JsonValue": {},
+    "RequiredCall": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "minLength": 1,
+          "title": "Tool",
+          "type": "string"
+        },
+        "arguments": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Arguments",
+          "type": "object"
+        },
+        "argument_values": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Argument Values",
+          "type": "object"
+        },
+        "argument_any_values": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Argument Any Values",
+          "type": "object"
+        },
+        "argument_forbidden_values": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Argument Forbidden Values",
+          "type": "object"
+        },
+        "argument_json": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Argument Json",
+          "type": "object"
+        },
+        "successful": {
+          "default": true,
+          "title": "Successful",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "tool"
+      ],
+      "title": "RequiredCall",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "required_calls": {
+      "items": {
+        "$ref": "#/$defs/RequiredCall"
+      },
+      "maxItems": 30,
+      "title": "Required Calls",
+      "type": "array"
+    },
+    "ordered_calls": {
+      "default": true,
+      "title": "Ordered Calls",
+      "type": "boolean"
+    },
+    "forbidden_tools": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 100,
+      "title": "Forbidden Tools",
+      "type": "array"
+    },
+    "max_tool_calls": {
+      "anyOf": [
+        {
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Max Tool Calls"
+    },
+    "tool_call_limits": {
+      "additionalProperties": {
+        "maximum": 100,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "title": "Tool Call Limits",
+      "type": "object"
+    },
+    "response_values": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 30,
+      "title": "Response Values",
+      "type": "array"
+    }
+  },
+  "title": "OutcomeChecks",
+  "type": "object"
+}

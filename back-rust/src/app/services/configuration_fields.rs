@@ -78,6 +78,7 @@ pub(super) fn reserved_external_code(normalized: &str) -> bool {
             | "connection"
             | "conversation"
             | "goal"
+            | "project"
             | "process"
             | "round"
             | "task"

@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use axum::{
     Extension, Json, Router,
-    extract::{Path, Query, State, rejection::JsonRejection},
+    extract::{
+        Path, Query, State,
+        rejection::{JsonRejection, QueryRejection},
+    },
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
     routing::{get, post, put},
@@ -14,21 +17,22 @@ use sqlx::{FromRow, PgConnection, PgExecutor, PgPool, Postgres, Transaction};
 
 use super::invitations;
 use super::{
-    Actor, PROFILE_COLUMNS, Profile, UserAccessObserver, login::normalized_email,
-    notify_access_changed, password, sessions,
+    Actor, LocalizedAccount, PROFILE_COLUMNS, Profile, UserAccessObserver, account_language,
+    login::normalized_email, notify_access_changed, password, sessions,
 };
 use crate::core::{
     authorize::{
         self,
         privileges::{MANAGE_ASSIGNMENT, READ_ASSIGNMENT},
     },
-    http::{ApiError, AppState, localized},
+    http::{ApiError, AppState, localized, query_flag},
     params::{self, ALLOW_USER_REGISTRATION},
 };
 
 #[derive(Clone, Copy)]
 pub(crate) struct AccountHooks {
     pub project_access: fn(&mut PgConnection, i32, bool) -> BoxFuture<'_, Result<(), sqlx::Error>>,
+    pub notify_initial_teams: fn(&mut PgConnection) -> BoxFuture<'_, Result<(), sqlx::Error>>,
     pub settings: &'static [(&'static str, SettingsWriter)],
 }
 
@@ -69,13 +73,18 @@ const TEAM: &str = "TEAM_ACCESS";
 const TEAM_MEMBERS: &str = "TEAM_MEMBERS_EDIT";
 const TEAM_EDIT: &str = "TEAM_EDIT";
 
-pub(crate) fn routes(project: AccountHooks) -> Router<AppState> {
+pub(crate) fn directory_routes() -> Router<AppState> {
     Router::new()
+        .route("/api/auth/users", get(list))
+        .route("/api/auth/users/{id}", get(read))
+}
+
+pub(crate) fn routes(project: AccountHooks) -> Router<AppState> {
+    directory_routes()
         .route("/api/auth/register", post(register))
         .route("/api/auth/me", put(update_me).delete(delete_me))
-        .route("/api/auth/me/help-dismissals/{key}", put(dismiss_help))
-        .route("/api/auth/users", get(list).post(create))
-        .route("/api/auth/users/{id}", get(read).put(update).delete(remove))
+        .route("/api/auth/users", post(create))
+        .route("/api/auth/users/{id}", put(update).delete(remove))
         .merge(invitations::routes())
         .layer(Extension(project))
 }
@@ -92,6 +101,14 @@ pub(super) async fn public_signup(database: impl PgExecutor<'_>) -> Result<bool,
             "true" | "1" | "yes" | "on" | "y" | "t"
         )
     }))
+}
+
+/// Runtime tools can already hold Agent locks. Do not invert the normal
+/// sharing-before-agent ordering by waiting here for a membership writer.
+pub(crate) async fn try_lock_sharing(db: &mut PgConnection) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(1195656264,0)")
+        .fetch_one(db)
+        .await
 }
 
 pub(crate) async fn lock_sharing(db: &mut PgConnection) -> Result<(), sqlx::Error> {
@@ -141,7 +158,7 @@ impl Language {
         }
     }
 
-    fn code(&self) -> &'static str {
+    pub(super) fn code(&self) -> &'static str {
         match self {
             Self::En => "en",
             Self::Fr => "fr",
@@ -234,6 +251,7 @@ async fn register(
     body: Result<Json<NewAccount>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
     sessions::assert_same_origin(&headers)?;
+    let headers = account_language(&state, None).await?;
     let body = input(body)?;
     let email = email(&body.email)?;
     validate_name(body.display_name.as_deref())?;
@@ -356,11 +374,9 @@ async fn create(
     State(state): State<AppState>,
     Extension(project): Extension<AccountHooks>,
     observer: Option<Extension<UserAccessObserver>>,
-    actor: Actor,
-    headers: HeaderMap,
+    super::WebAccount(actor, headers): super::WebAccount,
     body: Result<Json<AdminCreate>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
-    actor.require_web_session(&headers)?;
     authorize::require_any(&state.pool, &actor, &headers, &[CREATE]).await?;
     let body = input(body)?;
     let email = email(&body.email)?;
@@ -453,7 +469,7 @@ async fn create(
         .execute(&mut *tx)
         .await?;
     }
-    for team in team_ids {
+    for &team in &team_ids {
         crate::core::team::set_membership(&mut tx, actor.user.id, team, account.id, true).await?;
         if managed.contains(&team) {
             crate::core::team::assign_manager(&mut tx, actor.user.id, team, account.id).await?;
@@ -461,6 +477,9 @@ async fn create(
     }
     if active {
         (project.project_access)(&mut tx, account.id, true).await?;
+    }
+    if !team_ids.is_empty() {
+        (project.notify_initial_teams)(&mut tx).await?;
     }
     project
         .write_settings(&mut tx, account.id, body.settings, &headers)
@@ -511,12 +530,23 @@ pub(crate) async fn profile(database: impl PgExecutor<'_>, id: i32) -> Result<Pr
 
 async fn read(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     Path(id): Path<i32>,
 ) -> Result<Json<Profile>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, &[READ, UPDATE, DELETE]).await?;
-    Ok(Json(profile(&state.pool, id).await?))
+    profile(&state.pool, id).await.map(Json).map_err(|error| {
+        if error.status() == StatusCode::NOT_FOUND {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                localized(
+                    &headers,
+                    ["User not found", "Utilisateur introuvable", "未找到用户"],
+                ),
+            )
+        } else {
+            error
+        }
+    })
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -539,13 +569,11 @@ struct List {
     search: Option<String>,
     #[serde(default)]
     sort_by: Sort,
-    #[serde(default)]
-    descending: bool,
-    #[serde(default)]
-    include_access: bool,
+    descending: Option<String>,
+    include_access: Option<String>,
     role_id: Option<i32>,
     team_id: Option<i32>,
-    is_active: Option<bool>,
+    is_active: Option<String>,
 }
 
 fn page_size() -> i64 {
@@ -581,17 +609,20 @@ struct ListEntry {
 
 async fn list(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
-    Query(query): Query<List>,
+    LocalizedAccount(actor, headers): LocalizedAccount,
+    query: Result<Query<List>, QueryRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, USERS).await?;
+    let Query(query) = query.map_err(|_| invalid("Invalid user search parameters"))?;
+    let descending = query_flag(query.descending.as_deref())?.unwrap_or_default();
+    let include_access = query_flag(query.include_access.as_deref())?.unwrap_or_default();
+    let is_active = query_flag(query.is_active.as_deref())?;
     if query.skip < 0
         || !(1..=500).contains(&query.limit)
         || query
             .search
             .as_ref()
-            .is_some_and(|s| s.chars().count() > 200)
+            .is_some_and(|s| s.contains('\0') || s.chars().count() > 200)
         || query.role_id.is_some_and(|id| id < 1)
         || query.team_id.is_some_and(|id| id < 1)
     {
@@ -605,9 +636,8 @@ async fn list(
         authorize::require_any(&state.pool, &actor, &headers, &[TEAM]).await?;
     }
     let show_roles =
-        query.include_access && authorize::check_any(&state.pool, &actor, &role_privileges).await?;
-    let show_teams =
-        query.include_access && authorize::check_any(&state.pool, &actor, &[TEAM]).await?;
+        include_access && authorize::check_any(&state.pool, &actor, &role_privileges).await?;
+    let show_teams = include_access && authorize::check_any(&state.pool, &actor, &[TEAM]).await?;
     let search = query
         .search
         .filter(|s| !s.is_empty())
@@ -624,7 +654,7 @@ async fn list(
         .bind(&search)
         .bind(query.role_id)
         .bind(query.team_id)
-        .bind(query.is_active)
+        .bind(is_active)
         .fetch_one(&mut *tx)
         .await?;
     let sort = match query.sort_by {
@@ -634,9 +664,9 @@ async fn list(
         Sort::IsActive => "is_active",
         Sort::CreatedAt => "created_at",
     };
-    let order = if query.descending { "DESC" } else { "ASC" };
+    let order = if descending { "DESC" } else { "ASC" };
     let users: Vec<Profile> = sqlx::query_as(&format!("SELECT {PROFILE_COLUMNS} {filter} ORDER BY users.{sort} {order},users.id LIMIT $5 OFFSET $6"))
-        .bind(&search).bind(query.role_id).bind(query.team_id).bind(query.is_active).bind(query.limit).bind(query.skip).fetch_all(&mut *tx).await?;
+        .bind(&search).bind(query.role_id).bind(query.team_id).bind(is_active).bind(query.limit).bind(query.skip).fetch_all(&mut *tx).await?;
     let ids: Vec<_> = users.iter().map(|user| user.id).collect();
     let mut roles = BTreeMap::<i32, Vec<UserRole>>::new();
     let mut teams = BTreeMap::<i32, Vec<UserTeam>>::new();
@@ -683,8 +713,7 @@ async fn update_me(
     State(state): State<AppState>,
     Extension(project): Extension<AccountHooks>,
     observer: Option<Extension<UserAccessObserver>>,
-    actor: Actor,
-    headers: HeaderMap,
+    super::WebAccount(actor, headers): super::WebAccount,
     body: Result<Json<Update>, JsonRejection>,
 ) -> Result<Json<Profile>, ApiError> {
     change(
@@ -703,8 +732,7 @@ async fn update(
     State(state): State<AppState>,
     Extension(project): Extension<AccountHooks>,
     observer: Option<Extension<UserAccessObserver>>,
-    actor: Actor,
-    headers: HeaderMap,
+    super::WebAccount(actor, headers): super::WebAccount,
     Path(id): Path<i32>,
     body: Result<Json<Update>, JsonRejection>,
 ) -> Result<Json<Profile>, ApiError> {
@@ -731,7 +759,6 @@ async fn change(
 ) -> Result<Json<Profile>, ApiError> {
     let admin = managed_account.is_some();
     let id = managed_account.unwrap_or(actor.user.id);
-    actor.require_web_session(&headers)?;
     if admin {
         authorize::require_any(&state.pool, &actor, &headers, &[UPDATE]).await?;
     }
@@ -819,8 +846,7 @@ mod tests;
 
 async fn delete_me(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    super::WebAccount(actor, headers): super::WebAccount,
 ) -> Result<StatusCode, ApiError> {
     let id = actor.user.id;
     delete(state, actor, headers, id, false).await
@@ -828,8 +854,7 @@ async fn delete_me(
 
 async fn remove(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    super::WebAccount(actor, headers): super::WebAccount,
     Path(id): Path<i32>,
 ) -> Result<StatusCode, ApiError> {
     delete(state, actor, headers, id, true).await
@@ -842,7 +867,6 @@ async fn delete(
     id: i32,
     admin: bool,
 ) -> Result<StatusCode, ApiError> {
-    actor.require_web_session(&headers)?;
     if admin {
         authorize::require_any(&state.pool, &actor, &headers, &[DELETE]).await?;
     }
@@ -889,20 +913,29 @@ fn delete_error(error: sqlx::Error, language: Language) -> ApiError {
     error.into()
 }
 
-async fn dismiss_help(
+pub(super) async fn dismiss_help(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    super::WebAccount(actor, headers): super::WebAccount,
     Path(key): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let alnum = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
-    if key.len() > 100
-        || !key.bytes().next().is_some_and(alnum)
+    if key.chars().count() > 100 {
+        return Err(ApiError::path_validation(
+            "help_key",
+            "string_too_long",
+            "String should have at most 100 characters",
+        ));
+    }
+    if !key.bytes().next().is_some_and(alnum)
         || !key
             .bytes()
             .all(|byte| alnum(byte) || b"._-".contains(&byte))
     {
-        return Err(invalid("Invalid help key"));
+        return Err(ApiError::path_validation(
+            "help_key",
+            "string_pattern_mismatch",
+            "String should match pattern '^[a-z0-9][a-z0-9._-]*$'",
+        ));
     }
     let mut tx = state.pool.begin().await?;
     actor.lock_web_session(&mut tx, &headers).await?;

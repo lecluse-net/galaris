@@ -145,7 +145,7 @@ async fn mistral_chat_vision_sends_image_data_only_to_vision_models() {
     let mut provider = mistral_provider().await;
     let text_only = driver(&provider, protocol(), "codestral-latest");
     let driver = driver(&provider, protocol(), PIXTRAL);
-    let image = || RigImage::new("image/png", STANDARD.decode(PNG).unwrap()).unwrap();
+    let image = || RigMedia::new("image/png", STANDARD.decode(PNG).unwrap()).unwrap();
     assert!(!text_only.supports_image_input());
     let call = text_only.physical_image_call_for(Uuid::new_v4(), image());
     assert!(matches!(

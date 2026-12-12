@@ -1,5 +1,5 @@
-//! The external text Responses protocol transports a native provider response.
-//! It does not interpret tool calls or attach caller-supplied runtime lineage.
+//! The external Responses protocol transports a native provider response.
+//! Client functions never execute here or grant runtime authority.
 
 use super::*;
 use crate::app::llm::{
@@ -7,6 +7,8 @@ use crate::app::llm::{
 };
 
 mod compact;
+mod replay;
+pub(in crate::app::llm) use replay::prepare;
 
 pub(in crate::app::llm) const PURPOSE: &str = "api.openai.responses";
 
@@ -25,7 +27,7 @@ pub(super) fn routes() -> Router<AppState> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ResponsesInput {
+pub(super) struct ResponsesInput {
     model: Option<String>,
     galaris_model_code: Option<String>,
     input: TextInput,
@@ -41,12 +43,35 @@ struct ResponsesInput {
     galaris_force_reasoning_effort: Option<Value>,
     stream: Option<bool>,
     store: Option<bool>,
+    text: Option<TextControls>,
+    include: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextControls {
+    format: Option<Value>,
+    verbosity: Option<String>,
+}
+
+fn output_format(value: Value) -> Result<format::ResponseFormat, ApiError> {
+    let value = if value["type"] == "json_schema" {
+        let Value::Object(mut object) = value else {
+            return Err(invalid("Expected a text format object"));
+        };
+        object.remove("type");
+        json!({"type":"json_schema","json_schema":object})
+    } else {
+        value
+    };
+    serde_json::from_value(value).map_err(|_| invalid("Unsupported Responses text format"))
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Reasoning {
     effort: Option<Value>,
+    summary: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -68,6 +93,10 @@ enum TextEntry {
 struct TextMessage {
     #[serde(rename = "type")]
     _kind: Option<MessageItem>,
+    #[serde(rename = "id")]
+    _provider_id: Option<String>,
+    #[serde(rename = "status")]
+    _status: Option<Completed>,
     role: ChatRole,
     content: TextMessageContent,
 }
@@ -76,6 +105,12 @@ struct TextMessage {
 #[serde(rename_all = "snake_case")]
 enum MessageItem {
     Message,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Completed {
+    Completed,
 }
 
 #[derive(Deserialize)]
@@ -88,8 +123,29 @@ enum TextMessageContent {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum MessagePart {
-    InputText { text: String },
-    OutputText { text: String },
+    InputText {
+        text: String,
+    },
+    OutputText {
+        text: String,
+        #[serde(rename = "annotations")]
+        _annotations: Option<Vec<Value>>,
+        #[serde(rename = "logprobs")]
+        _logprobs: Option<Vec<Value>>,
+    },
+}
+
+/// Replay the visible transcript only. A provider message ID or annotation
+/// carries no authority to look up a remote item.
+pub(super) fn portable_text_item(item: &Value) -> Option<Value> {
+    let entry: TextEntry = serde_json::from_value(item.clone()).ok()?;
+    let (role, content) = entry.into_turn();
+    let role = match role {
+        ChatRole::User => "user",
+        ChatRole::Assistant => "assistant",
+        _ => return None,
+    };
+    Some(json!({"role":role,"content":content}))
 }
 
 impl TextEntry {
@@ -102,9 +158,8 @@ impl TextEntry {
                     TextMessageContent::Parts(parts) => parts
                         .into_iter()
                         .map(|part| match part {
-                            MessagePart::InputText { text } | MessagePart::OutputText { text } => {
-                                text
-                            }
+                            MessagePart::InputText { text }
+                            | MessagePart::OutputText { text, .. } => text,
                         })
                         .collect(),
                 };
@@ -115,13 +170,13 @@ impl TextEntry {
 }
 
 impl ResponsesInput {
-    fn into_request(
+    pub(super) fn into_request(
         self,
         id: Uuid,
         model_id: i32,
         profile_effort: Option<&str>,
         reasoning_policy: RawReasoningPolicy,
-        timeout: f64,
+        timeout: impl Into<Option<f64>>,
         headers: &HeaderMap,
     ) -> Result<InferenceRequest, ApiError> {
         let mut instructions: Vec<_> = self.instructions.into_iter().collect();
@@ -184,6 +239,29 @@ impl ResponsesInput {
             profile_effort.or(configured).or(effort)
         };
         let mut additional = Map::new();
+        if let Some(fields) = self.include.filter(|items| !items.is_empty()) {
+            if fields
+                .iter()
+                .any(|field| field != "reasoning.encrypted_content")
+            {
+                return Err(invalid("Unsupported Responses include field"));
+            }
+            additional.insert("include".into(), json!(["reasoning.encrypted_content"]));
+        }
+        if let Some(summary) = self.reasoning.as_ref().and_then(|r| r.summary.as_deref()) {
+            additional.insert("reasoning_summary".into(), json!(summary));
+        }
+        if let Some(verbosity) = self.text.as_ref().and_then(|t| t.verbosity.as_deref()) {
+            additional.insert("verbosity".into(), json!(verbosity));
+        }
+        let format = self
+            .text
+            .and_then(|text| text.format)
+            .map(output_format)
+            .transpose()?;
+        if matches!(format, Some(format::ResponseFormat::JsonObject)) {
+            additional.insert("response_format".into(), json!({"type":"json_object"}));
+        }
         if let Some(effort) = effort {
             additional.insert("reasoning_effort".into(), json!(effort));
         }
@@ -207,9 +285,12 @@ impl ResponsesInput {
                 .min(),
                 additional,
             },
-            output: Output::Text,
+            output: format
+                .map(format::ResponseFormat::output)
+                .transpose()?
+                .unwrap_or(Output::Text),
             purpose: PURPOSE.into(),
-            deadline_seconds: Some(timeout),
+            deadline_seconds: timeout.into(),
         };
         InferenceFacade::validate(&request).map_err(admission_error)?;
         Ok(request)
@@ -218,26 +299,30 @@ impl ResponsesInput {
 
 async fn create(
     State(state): State<AppState>,
-    actor: Actor,
+    actor: Result<Actor, ApiError>,
     Extension(surface): Extension<ChatSurface>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    let (parts, body) = request.into_parts();
-    require_llm_api(&state, &actor, &parts.headers).await?;
-    let bytes = to_bytes(body, MAX_BODY_BYTES).await.map_err(|_| {
-        ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Responses request is too large",
-        )
-    })?;
-    let mut body: Map<String, Value> =
-        serde_json::from_slice(&bytes).map_err(|_| invalid("Expected a JSON Responses request"))?;
-    if has_runtime_claim(&parts.headers, &body) {
-        return Err(runtime_required(&parts.headers));
+    let (headers, mut raw, principal) =
+        authenticated_request(&state, actor, surface, request).await?;
+    let (mut authority, actor) = principal.authority();
+    let requester = authority
+        .requester_user_id
+        .ok_or_else(|| runtime_required(&headers))?;
+    let inline = image::take_responses(&mut raw).map_err(admission_error)?;
+    let prepared = prepare(&raw, inline.is_some()).map_err(admission_error)?;
+    let mut text = prepared.text;
+    if let Some(fields) = text.as_object_mut() {
+        fields.remove("tools");
+        fields.remove("tool_choice");
+        fields.remove("parallel_tool_calls");
+        if let Some(offset) = prepared.boundary
+            && let Some(items) = fields.get_mut("input").and_then(Value::as_array_mut)
+        {
+            items.truncate(offset);
+        }
     }
-    body.remove("api_token_label");
-    let raw = Value::Object(body);
-    let input: ResponsesInput = serde_json::from_value(raw.clone())
+    let input: ResponsesInput = serde_json::from_value(text)
         .map_err(|_| invalid("Unsupported Responses request; expected text input"))?;
     if input.store == Some(true) {
         return Err(invalid(
@@ -245,15 +330,15 @@ async fn create(
         ));
     }
     let streaming = input.stream == Some(true);
-    let named = header_text(&parts.headers, "x-galaris-model-code")?
-        .or(input.galaris_model_code.as_deref());
+    let named =
+        header_text(&headers, "x-galaris-model-code")?.or(input.galaris_model_code.as_deref());
     let (selection, selector) =
         select_gateway_model(&state, surface, named, input.model.as_deref()).await?;
     let model = match openai_responses_model(
         &state.pool,
         state.encryption.as_deref(),
         selection.id,
-        actor.user.id,
+        requester,
         false,
     )
     .await
@@ -262,6 +347,14 @@ async fn create(
         Err(InferenceError::BudgetExhausted) => return Ok(stream::budget_unavailable()),
         Err(error) => return Err(admission_error(error)),
     };
+    if prepared.opaque_input.is_some() && !model.driver.supports_opaque_input() {
+        return Err(invalid("Unsupported Responses replay for this provider"));
+    }
+    if authority.work_gateway.as_ref().is_some_and(|gateway| {
+        model.model_code != gateway.model || model.codex.is_some() || model.is_subscription
+    }) {
+        return Err(runtime_required(&headers));
+    }
     let id = Uuid::new_v4();
     let timeout = f64::from(worker::call_timeout_minutes(&state.pool).await?) * 60.0;
     let request = input.into_request(
@@ -270,7 +363,7 @@ async fn create(
         selection.reasoning_effort.as_deref(),
         model.driver.raw_reasoning_policy(),
         timeout,
-        &parts.headers,
+        &headers,
     )?;
     model
         .driver
@@ -284,13 +377,24 @@ async fn create(
         "schema_version": PROTOCOL_REQUEST, "protocol":"responses", "body":raw,
         "requested_model":selector, "request_limit":1, "allow_profile_fallback":false, "stream":streaming,
     });
-    let authority = InferenceAuthority {
-        requester_user_id: Some(actor.user.id),
-        api_token_label: actor.api_token_label,
-        authenticated_direct: true,
-        ..Default::default()
-    };
-    stream::respond_native_responses(state, id, stored, authority, streaming).await
+    let (sealed_proxy_image, document) = image::admit(
+        &state,
+        requester,
+        actor.as_ref(),
+        &headers,
+        &request,
+        &model.driver,
+        &mut stored,
+        inline,
+    )
+    .await?;
+    authority.sealed_proxy_image = sealed_proxy_image;
+    let response =
+        stream::respond_native_responses(state, id, stored, authority, streaming).await?;
+    Ok(match document {
+        Some(coverage) => coverage.annotate(response),
+        None => response,
+    })
 }
 
 async fn select_gateway_model(

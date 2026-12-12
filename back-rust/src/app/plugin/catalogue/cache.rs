@@ -38,6 +38,7 @@ impl std::error::Error for CacheError {}
 
 pub(in crate::app::plugin) struct CatalogueCache {
     path: PathBuf,
+    pub(super) origin: String,
     key: [u8; 32],
 }
 
@@ -48,6 +49,7 @@ impl CatalogueCache {
         identity.update(b"/");
         identity.update(key);
         Self {
+            origin: origin.trim_end_matches('/').to_owned(),
             path: directory.join(".remote").join(hex::encode(identity.finalize())),
             key,
         }

@@ -1,8 +1,9 @@
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::app::agent::policy::plan::{ArtifactPolicy, DeliveryPolicy, Plan, PlanBrief, PlanStep};
+use crate::app::dispatch::plan::{ArtifactPolicy, DeliveryPolicy, Plan, PlanBrief, PlanStep};
 
+use super::workflow::closing::Report;
 use super::{PlanPublishError, advance::TerminalLeaf};
 
 // back/app/agent/planner_service.py::_PLAN_STEP_CONTRACT is locale independent.
@@ -29,17 +30,44 @@ pub(super) struct LeafContext {
     pub results: String,
 }
 
-/// Render the exact flat leaf with the preceding, verified Work reports.
+/// Render the selected leaf, its ancestor objectives and preceding verified reports.
 pub(super) fn leaf_context(
     plan: &Value,
     cursor: usize,
     previous: &[TerminalLeaf],
+    closing: &[Report],
     language: &str,
     default_language: &str,
 ) -> Result<LeafContext, PlanPublishError> {
-    if plan["cursor"] != cursor || !plan["collection"].is_null() || previous.len() != cursor {
+    if plan["cursor"] != cursor || previous.len() + closing.len() != cursor {
         return Err(PlanPublishError::Unsupported);
     }
+    // The Work reconciler already reconstructed the admitted collection.
+    // Preserve only the current item in an executor's instructions.
+    let collection = plan.get("collection").is_some();
+    let early = collection
+        && !closing.is_empty()
+        && plan["steps"][cursor]["run_after_failure"] == true
+        && plan["early_reports_start"]
+            .as_u64()
+            .is_some_and(|start| start <= cursor as u64);
+    let followup = early
+        || collection
+            && plan["inventory"]["items"].as_array().is_some_and(|items| {
+                cursor.checked_sub(items.len() + 1).is_some_and(|i| {
+                    plan["collection_followups"].get(i) == plan["steps"].get(cursor)
+                        && plan["steps"].get(cursor).is_some()
+                })
+            });
+    if collection
+        && (plan["steps"][0]["tools"].as_array().is_none_or(|tools| {
+            !tools.iter().any(|name| name == "file_create")
+                || !tools.iter().any(|name| name == "file_read")
+        }) || cursor > 0 && !followup && !plan["steps"][cursor]["collection_key"].is_string())
+    {
+        return Err(PlanPublishError::Unsupported);
+    }
+    let groups = group_context(plan, cursor)?;
     let plan = Plan::deserialize(plan).map_err(|_| PlanPublishError::Unsupported)?;
     let Some(step) = plan.steps.get(cursor) else {
         return Err(PlanPublishError::Unsupported);
@@ -56,14 +84,46 @@ pub(super) fn leaf_context(
     }
 
     let mission = plan.brief.as_ref().map(render_mission).unwrap_or_default();
-    let position = render_position(&plan.steps, cursor);
+    let position = if collection {
+        String::new()
+    } else {
+        render_position(&plan.steps, cursor)
+    };
     let current = format!(
         "<current_step>\nNumber: {}\nLabel: {}\nObjective: {}\nArtifact policy: none\nDelivery policy: forbidden\n</current_step>",
         cursor + 1,
-        step.label.trim(),
+        if collection && cursor > 0 && !followup {
+            "Collection item"
+        } else {
+            step.label.trim()
+        },
         step.objective.trim(),
     );
-    let results = render_results(previous, language, default_language);
+    let results = if followup {
+        // The discovery report is an internal receipt. Only the ordered
+        // item results and prior reconciliation steps belong in the prompt.
+        render_results(
+            if early && previous.is_empty() {
+                &[]
+            } else {
+                previous.get(1..).ok_or(PlanPublishError::Conflict)?
+            },
+            closing,
+            language,
+            default_language,
+        )
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+    } else if collection {
+        String::new()
+    } else {
+        render_results(previous, closing, language, default_language)
+    };
+    let closing_rule = if closing.is_empty() {
+        ""
+    } else {
+        "A previous step failed. Report only observed results within this closing step. Never retry a failed or skipped step, assume its output, or claim overall success."
+    };
     let previous_section = if results.is_empty() {
         String::new()
     } else {
@@ -72,8 +132,10 @@ pub(super) fn leaf_context(
     let plan_context = [
         mission.as_str(),
         position.as_str(),
+        groups.as_str(),
         previous_section.as_str(),
         STEP_CONTRACT,
+        closing_rule,
         current.as_str(),
     ]
     .into_iter()
@@ -87,9 +149,42 @@ pub(super) fn leaf_context(
     })
 }
 
+fn group_context(plan: &Value, cursor: usize) -> Result<String, PlanPublishError> {
+    let Some(tree) = plan.get("step_tree") else {
+        return Ok(String::new());
+    };
+    let path = plan["leaf_paths"][cursor]
+        .as_array()
+        .ok_or(PlanPublishError::Conflict)?;
+    let mut steps = tree;
+    let mut groups = Vec::new();
+    for (depth, index) in path.iter().enumerate() {
+        let index = index
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or(PlanPublishError::Conflict)?;
+        let step = steps.get(index).ok_or(PlanPublishError::Conflict)?;
+        if depth + 1 == path.len() {
+            if step != &plan["steps"][cursor] {
+                return Err(PlanPublishError::Conflict);
+            }
+            return Ok(groups.join("\n"));
+        }
+        let label = step["label"].as_str().ok_or(PlanPublishError::Conflict)?;
+        let objective = step["objective"]
+            .as_str()
+            .ok_or(PlanPublishError::Conflict)?;
+        groups.push(format!(
+            "<step_group>\nLabel: {label}\nObjective: {objective}\n</step_group>"
+        ));
+        steps = &step["steps"];
+    }
+    Err(PlanPublishError::Conflict)
+}
+
 #[cfg(test)]
 fn first_leaf_context(plan: &Value) -> Result<LeafContext, PlanPublishError> {
-    leaf_context(plan, 0, &[], "en", "en")
+    leaf_context(plan, 0, &[], &[], "en", "en")
 }
 
 fn render_mission(brief: &PlanBrief) -> String {
@@ -146,7 +241,12 @@ fn render_position(steps: &[PlanStep], cursor: usize) -> String {
     format!("<plan>\n{}\n</plan>", lines.join("\n"))
 }
 
-fn render_results(previous: &[TerminalLeaf], language: &str, default_language: &str) -> String {
+fn render_results(
+    previous: &[TerminalLeaf],
+    closing: &[Report],
+    language: &str,
+    default_language: &str,
+) -> String {
     let body = previous
         .iter()
         .filter_map(|leaf| {
@@ -157,6 +257,10 @@ fn render_results(previous: &[TerminalLeaf], language: &str, default_language: &
                 .chain([leaf.result.as_str()])
                 .map(|report| report.trim_matches(python_whitespace))
                 .find(|report| !report.is_empty())?;
+            Some((leaf.label.as_str(), leaf.work_id, "SUCCESS", result))
+        })
+        .chain(closing.iter().map(Report::context))
+        .map(|(label, id, status, result)| {
             let result = match result.char_indices().nth(MAX_STEP_RESULT_CHARS) {
                 Some((cut, _)) => {
                     let kept = result[..cut].trim_end_matches(python_whitespace);
@@ -166,10 +270,7 @@ fn render_results(previous: &[TerminalLeaf], language: &str, default_language: &
                 }
                 None => result.to_owned(),
             };
-            Some(format!(
-                "### {} (galaris://work/{}; SUCCESS)\n{}",
-                leaf.label, leaf.work_id, result,
-            ))
+            format!("### {label} (galaris://work/{id}; {status})\n{result}")
         })
         .collect::<Vec<_>>()
         .join("\n\n");
@@ -278,7 +379,8 @@ mod tests {
             Some("  Résumé vérifié 🧪\n第二行  "),
             "Unused model result",
         )];
-        let context = leaf_context(&plan, 1, &previous, "fr", "en").expect("published second leaf");
+        let context =
+            leaf_context(&plan, 1, &previous, &[], "fr", "en").expect("published second leaf");
         assert_eq!(
             context.results,
             "### Answer (galaris://work/00000000-0000-4000-8000-000000000101; SUCCESS)\nRésumé vérifié 🧪\n第二行",
@@ -287,7 +389,7 @@ mod tests {
             hex::encode(Sha256::digest(context.plan_context.as_bytes())),
             "80682b63b366abd7f560a2fa7b9b963f11c9be3777ea079f83cde0b56be7e1ce",
         );
-        assert!(leaf_context(&plan, 1, &[], "fr", "en").is_err());
+        assert!(leaf_context(&plan, 1, &[], &[], "fr", "en").is_err());
     }
 
     #[test]
@@ -298,7 +400,7 @@ mod tests {
             report(2, "Second", None, &long),
             report(3, "Third", Some(&long), "Unused"),
         ];
-        let context = render_results(&previous, "zh", "fr");
+        let context = render_results(&previous, &[], "zh", "fr");
         assert_eq!(context.chars().count(), MAX_RESULTS_CHARS);
         assert!(!context.contains("### First"));
         assert!(context.contains("### Third"));

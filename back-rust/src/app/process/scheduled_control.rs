@@ -28,19 +28,20 @@ pub(super) const CONTROL: &[&str] = &["PROCESS_LAUNCH", "PROCESS_ADMIN"];
 
 // Only an unclaimed start or an already admitted local marking can be
 // stopped here. The native worker holds the run lock for each entire step.
-pub(super) const CAN_CANCEL: &str =
-    "(r.engine_metadata#>>'{native,lease_until}' IS NULL
+pub(super) const CAN_CANCEL: &str = "(r.engine_metadata#>>'{native,lease_until}' IS NULL
       OR (r.engine_metadata#>>'{native,lease_until}')::timestamptz <= now())
-     AND (r.status='running' OR (r.status='queued' AND EXISTS (
+     AND (r.status='running' OR (r.status='waiting' AND r.launch_snapshot ? 'native_dossier'
+         AND r.engine_metadata#>>'{input_preparation,status}' IN ('collecting','ready')
+         AND NOT EXISTS(SELECT FROM public.process_start_jobs j WHERE j.run_id=r.id)
+         AND NOT EXISTS(SELECT FROM public.process_node_runs n WHERE n.run_id=r.id))
+      OR (r.status='queued' AND EXISTS (
          SELECT FROM public.process_start_jobs j
          WHERE j.run_id=r.id AND j.status='pending' AND j.locked_at IS NULL)))";
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/processes/internal/runs/{id}/control", post(control))
-        .route("/api/processus/internal/runs/{id}/control", post(control))
         .route("/api/processes/internal/runs/{id}/cancel", post(cancel))
-        .route("/api/processus/internal/runs/{id}/cancel", post(cancel))
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -86,23 +87,12 @@ async fn locked_run(
 ) -> Result<Run, ApiError> {
     // Both the worker and debugger serialize on the same ProcessRun. Check
     // current grants after any wait for that lock.
-    let run: Run = sqlx::query_as(
-        "SELECT process_id,status,engine_metadata,
-                CASE WHEN $3::boolean THEN launch_snapshot#>'{definition,graph}' END AS graph
-         FROM public.process_runs
-         WHERE id=$1 AND deleted_at IS NULL AND engine_code='galaris'
-           AND launch_snapshot->>'calendar_dispatch_runtime'='rust'
-           AND engine_metadata#>>'{native,execution_profile}'=$2
-         FOR UPDATE",
-    )
-    .bind(id)
-    .bind(PROFILE)
-    .bind(include_graph)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Internal run not found"))?;
+    let run = load(tx, id, include_graph).await?;
     if !authorize::lock_any(tx, actor.user.id, actor.role_id, CONTROL).await? {
-        return Err(ApiError::new(StatusCode::FORBIDDEN, "Missing Process control privilege"));
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Missing Process control privilege",
+        ));
     }
     let global =
         authorize::lock_any(tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
@@ -122,6 +112,28 @@ async fn locked_run(
     }
     Ok(run)
 }
+async fn load(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    include_graph: bool,
+) -> Result<Run, ApiError> {
+    let run: Run = sqlx::query_as(
+        "SELECT process_id,status,engine_metadata,
+                CASE WHEN $3::boolean THEN launch_snapshot#>'{definition,graph}' END AS graph
+         FROM public.process_runs
+         WHERE id=$1 AND deleted_at IS NULL AND engine_code='galaris'
+           AND (launch_snapshot->>'calendar_dispatch_runtime'='rust' OR launch_snapshot->>'mcp_dispatch_runtime'='rust')
+           AND engine_metadata#>>'{native,execution_profile}'=$2
+         FOR UPDATE",
+    )
+    .bind(id)
+    .bind(PROFILE)
+    .bind(include_graph)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Internal run not found"))?;
+    Ok(run)
+}
 
 async fn control(
     State(state): State<AppState>,
@@ -138,7 +150,19 @@ async fn control(
         &actor,
         id,
         matches!(command.action, Action::Breakpoints | Action::Step),
-    ).await?;
+    )
+    .await?;
+    let receipt = execute_control(&mut tx, id, command, run).await?;
+    tx.commit().await?;
+    Ok(Json(receipt))
+}
+
+async fn execute_control(
+    mut tx: &mut PgConnection,
+    id: Uuid,
+    command: Command,
+    run: Run,
+) -> Result<Receipt, ApiError> {
     let kind = match command.action {
         Action::Pause => "debugger.pause",
         Action::Resume => "debugger.resume",
@@ -160,8 +184,8 @@ async fn control(
         }
         let receipt = serde_json::from_value(payload["receipt"].clone())
             .map_err(|_| ApiError::internal())?;
-        tx.commit().await?;
-        return Ok(Json(receipt));
+
+        return Ok(receipt);
     }
     let status = match run.status.as_str() {
         "queued" => Status::Queued,
@@ -172,7 +196,9 @@ async fn control(
         _ => return Err(invalid("This Process run cannot be controlled")),
     };
     let mut metadata = run.engine_metadata;
-    let native = metadata["native"].as_object_mut().ok_or_else(ApiError::internal)?;
+    let native = metadata["native"]
+        .as_object_mut()
+        .ok_or_else(ApiError::internal)?;
     if native.get("cancel_requested").and_then(Value::as_bool) == Some(true) {
         return Err(invalid("This Process run is stopping"));
     }
@@ -181,7 +207,10 @@ async fn control(
         .map(|value| value.as_u64().ok_or_else(ApiError::internal))
         .transpose()?
         .unwrap_or(0);
-    if command.expected_revision.is_some_and(|expected| expected != revision) {
+    if command
+        .expected_revision
+        .is_some_and(|expected| expected != revision)
+    {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "Debugger state changed; refresh before issuing another command",
@@ -195,8 +224,10 @@ async fn control(
                 if native.get("step_root").and_then(Value::as_str).is_some() {
                     return Err(invalid("The current step has not completed"));
                 }
-                run.graph.as_ref().and_then(Plan::from_frozen)
-                    .filter(Plan::is_local)
+                run.graph
+                    .as_ref()
+                    .and_then(Plan::from_frozen)
+                    .filter(Plan::is_scheduled)
                     .ok_or_else(|| invalid("The frozen Process execution plan is invalid"))?;
             } else {
                 native.remove("step_root");
@@ -204,15 +235,16 @@ async fn control(
             let paused = !matches!(command.action, Action::Resume);
             native.insert("paused".into(), json!(paused));
             native.insert("step_pending".into(), json!(stepping));
-            if !paused
-                && let Some(hit @ Value::String(_)) = native.get("breakpoint_hit").cloned()
-            {
+            if !paused && let Some(hit @ Value::String(_)) = native.get("breakpoint_hit").cloned() {
                 native.insert("breakpoint_skip".into(), hit);
             }
         }
         Action::Breakpoints => {
-            let plan = run.graph.as_ref().and_then(Plan::from_frozen)
-                .filter(Plan::is_local)
+            let plan = run
+                .graph
+                .as_ref()
+                .and_then(Plan::from_frozen)
+                .filter(Plan::is_scheduled)
                 .ok_or_else(|| invalid("The frozen Process execution plan is invalid"))?;
             if command.nodes.iter().any(|key| !plan.contains_node(key)) {
                 return Err(invalid("Unknown breakpoint node"));
@@ -236,7 +268,10 @@ async fn control(
         .unwrap_or_default();
     let receipt = Receipt {
         run_id: id,
-        paused: native.get("paused").and_then(Value::as_bool).unwrap_or(false),
+        paused: native
+            .get("paused")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         breakpoints,
         debugger_revision: next,
     };
@@ -263,8 +298,8 @@ async fn control(
         .await?;
     }
     realtime::updated(&mut tx, id, status).await?;
-    tx.commit().await?;
-    Ok(Json(receipt))
+
+    Ok(receipt)
 }
 
 async fn cancel(
@@ -276,72 +311,159 @@ async fn cancel(
     authorize::require_any(&state.pool, &actor, &headers, CONTROL).await?;
     let mut tx = state.pool.begin().await?;
     let run = locked_run(&mut tx, &actor, id, true).await?;
+    let receipt = execute_cancel(&mut tx, id, run).await?;
+    tx.commit().await?;
+    Ok(Json(receipt))
+}
+
+async fn execute_cancel(
+    transaction: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    run: Run,
+) -> Result<Value, ApiError> {
+    let tx = &mut **transaction;
+    let mut tx: &mut PgConnection = tx;
     let queued = match run.status.as_str() {
         "success" | "error" | "cancelled" => {
-            tx.commit().await?;
-            return Ok(Json(json!({"id": id, "status": run.status})));
+            return Ok(json!({"id": id, "status": run.status}));
         }
         "queued" => true,
-        "running" => false,
-        _ => return Err(invalid("This Process run cannot be stopped by the local worker")),
+        "running" | "waiting" => false,
+        _ => {
+            return Err(invalid(
+                "This Process run cannot be stopped by the local worker",
+            ));
+        }
     };
-    run.graph.as_ref().and_then(Plan::from_frozen)
-        .filter(Plan::is_local)
+    run.graph
+        .as_ref()
+        .and_then(Plan::from_frozen)
+        .filter(Plan::is_scheduled)
         .ok_or_else(|| invalid("The frozen Process execution plan is invalid"))?;
     let can_cancel: bool = sqlx::query_scalar(&format!(
         "SELECT {CAN_CANCEL} FROM public.process_runs r WHERE r.id=$1"
-    )).bind(id).fetch_one(&mut *tx).await?;
+    ))
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
     if !can_cancel {
-        return Err(ApiError::new(StatusCode::CONFLICT, "The local worker cannot confirm this stop"));
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "The local worker cannot confirm this stop",
+        ));
     }
 
-    // Admission and each local occurrence use the same run lock and cannot
-    // leave a side effect outside their transaction. A successful response
-    // therefore confirms the stop, it does not merely request it.
+    let activity:Option<(Uuid,Uuid,Uuid)>=sqlx::query_as("SELECT n.id,a.id,a.work_id FROM public.process_node_runs n
+       JOIN public.process_node_attempts a ON a.node_run_id=n.id WHERE n.run_id=$1 AND n.status='waiting' AND a.status='accepted'
+       AND a.work_id::text=n.context->>'native_work' FOR UPDATE OF n,a").bind(id).fetch_optional(&mut *tx).await?;
+    let stopping = if let Some((node, attempt, work)) = activity {
+        let stop = crate::app::work::scheduled_admission::stop_process(transaction, work, id, node)
+            .await
+            .map_err(|_| invalid("This Process activity is busy"))?;
+        sqlx::query("UPDATE public.process_node_attempts SET status='cancelled',finished_at=clock_timestamp() WHERE id=$1").bind(attempt).execute(&mut **transaction).await?;
+        stop
+    } else {
+        false
+    };
+    let mut tx = &mut **transaction;
+    // Admission and cancellation share the run lock. An already dispatched
+    // provider may still charge the call but cannot advance a successor.
+    let pending: Option<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+        "SELECT n.id,a.id,(n.context->>'llm_inference_id')::uuid
+        FROM public.process_node_runs n JOIN public.process_node_attempts a ON a.node_run_id=n.id
+        WHERE n.run_id=$1 AND n.status='ready' AND a.status='llm_waiting' FOR UPDATE OF n,a",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let remote = if let Some((node, attempt, inference)) = pending {
+        let running =
+            crate::app::llm::store::stop_process_decision(tx, id, node, attempt, inference)
+                .await
+                .map_err(|_| ApiError::internal())?;
+        sqlx::query("UPDATE public.process_node_attempts SET status='cancelled',finished_at=clock_timestamp() WHERE id=$1")
+            .bind(attempt).execute(&mut *tx).await?;
+        running
+    } else {
+        stopping
+    };
     if queued {
         let job = sqlx::query(
             "UPDATE public.process_start_jobs SET status='cancelled'
              WHERE run_id=$1 AND status='pending' AND locked_at IS NULL",
-        ).bind(id).execute(&mut *tx).await?;
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
         if job.rows_affected() != 1 {
-            return Err(ApiError::new(StatusCode::CONFLICT, "The Process start job is no longer pending"));
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "The Process start job is no longer pending",
+            ));
         }
     }
     let mut metadata = run.engine_metadata;
-    let native = metadata["native"].as_object_mut().ok_or_else(ApiError::internal)?;
-    for transient in ["lease", "lease_until", "breakpoint_hit", "breakpoint_skip", "step_root"] {
+    let native = metadata["native"]
+        .as_object_mut()
+        .ok_or_else(ApiError::internal)?;
+    for transient in [
+        "lease",
+        "lease_until",
+        "breakpoint_hit",
+        "breakpoint_skip",
+        "step_root",
+    ] {
         native.remove(transient);
     }
     native.insert("status".into(), json!("cancelled"));
     native.insert("paused".into(), json!(true));
     native.insert("cancel_requested".into(), json!(true));
     native.insert("step_pending".into(), json!(false));
-    metadata["remote_may_continue"] = json!(false);
+    metadata["remote_may_continue"] = json!(remote);
     sqlx::query(
         "UPDATE public.process_runs SET status='cancelled',finished_at=clock_timestamp(),
             updated_at=clock_timestamp(),engine_metadata=$2 WHERE id=$1",
-    ).bind(id).bind(metadata).execute(&mut *tx).await?;
+    )
+    .bind(id)
+    .bind(metadata)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "UPDATE public.process_node_runs n SET status='cancelled',finished_at=r.finished_at
-         FROM public.process_runs r WHERE r.id=$1 AND n.run_id=r.id AND n.status='ready'",
-    ).bind(id).execute(&mut *tx).await?;
+         FROM public.process_runs r WHERE r.id=$1 AND n.run_id=r.id AND (n.status='ready' OR (n.status='waiting' AND n.context ? 'native_work'))",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
 
-    let (from, kind) = if queued {
+    let (from, kind) = if run.status=="waiting"{
+        ("waiting","run.inputs.cancelled")
+    }else if queued {
         ("queued", "run.cancelled")
     } else {
         event(
-            &mut tx, id, "engine:cancel:requested", "galaris", "engine.cancel.requested",
+            &mut tx,
+            id,
+            "engine:cancel:requested",
+            "galaris",
+            "engine.cancel.requested",
             json!({"from":"running","to":"cancelling","accepted":true}),
-        ).await?;
+        )
+        .await?;
         ("cancelling", "engine.cancel.confirmed")
     };
     event(
-        &mut tx, id, "engine:cancel:confirmed", "galaris", kind,
-        json!({"from":from,"to":"cancelled","accepted":true,"remote_may_continue":false}),
-    ).await?;
+        &mut tx,
+        id,
+        "engine:cancel:confirmed",
+        "galaris",
+        kind,
+        json!({"from":from,"to":"cancelled","accepted":true,"remote_may_continue":remote}),
+    )
+    .await?;
     realtime::updated(&mut tx, id, Status::Cancelled).await?;
-    tx.commit().await?;
-    Ok(Json(json!({"id": id, "status": "cancelled"})))
+
+    Ok(json!({"id": id, "status": "cancelled"}))
 }
 
 async fn writable(
@@ -369,4 +491,30 @@ async fn writable(
 
 fn invalid(message: &'static str) -> ApiError {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message)
+}
+
+fn delegated_command(args: &Value) -> Result<Command, ApiError> {
+    let mut fields = args
+        .as_object()
+        .cloned()
+        .ok_or_else(|| invalid("Invalid command"))?;
+    fields.remove("run_id");
+    if fields.get("nodes").is_some_and(Value::is_null) {
+        fields.remove("nodes");
+    }
+    serde_json::from_value(Value::Object(fields)).map_err(|_| invalid("Invalid debugger command"))
+}
+
+pub(super) async fn delegated(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    command: Option<&Value>,
+) -> Result<Value, ApiError> {
+    let run = load(tx, id, true).await?;
+    if let Some(args) = command {
+        let receipt = execute_control(tx, id, delegated_command(args)?, run).await?;
+        serde_json::to_value(receipt).map_err(|_| ApiError::internal())
+    } else {
+        execute_cancel(tx, id, run).await
+    }
 }

@@ -74,6 +74,7 @@ struct AgentOption {
     agent_id: i32,
     label: String,
     has_avatar: bool,
+    #[serde(serialize_with = "crate::core::http::optional_timestamp")]
     updated_at: Option<DateTime<Utc>>,
     driver: Option<String>,
     teams: SqlJson<Vec<Team>>,
@@ -235,18 +236,30 @@ async fn avatar(
     if !teams && !lock_human_dialogue_for_role(&mut db, id, actor.user.id, actor.role_id).await? {
         return Err(missing_agent(&headers));
     }
-    let bytes = sqlx::query_scalar::<_, Option<Vec<u8>>>(
+    let (mime,bytes) = avatar_content(&mut db,id).await?
+        .filter(|(_,bytes)| !bytes.is_empty())
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, localized(&headers, [
+            "Avatar not found", "Avatar introuvable", "未找到头像",
+        ])))?;
+    db.commit().await?;
+    Ok(([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "private, no-cache")], bytes)
+        .into_response())
+}
+
+/// Read only after authorizing this Agent in the same snapshot. The caller
+/// owns the cache policy and may require a stricter role than Agent reads.
+pub(crate) async fn avatar_content(
+    db: &mut PgConnection,
+    id: i32,
+) -> Result<Option<(&'static str,Vec<u8>)>, sqlx::Error> {
+    let Some(bytes) = sqlx::query_scalar::<_, Option<Vec<u8>>>(
         "SELECT avatar FROM public.agents WHERE id = $1 AND deleted_at IS NULL",
     )
     .bind(id)
-    .fetch_optional(&mut *db)
+    .fetch_optional(db)
     .await?
     .flatten()
-    .filter(|bytes| !bytes.is_empty())
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, localized(&headers, [
-        "Avatar not found", "Avatar introuvable", "未找到头像",
-    ])))?;
-    db.commit().await?;
+    else { return Ok(None); };
     let mime = if bytes.starts_with(b"\x89PNG") {
         "image/png"
     } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
@@ -256,8 +269,7 @@ async fn avatar(
     } else {
         "image/jpeg"
     };
-    Ok(([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "private, no-cache")], bytes)
-        .into_response())
+    Ok(Some((mime,bytes)))
 }
 
 #[cfg(test)]

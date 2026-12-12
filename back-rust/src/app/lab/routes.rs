@@ -2,7 +2,7 @@ use axum::{
     Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
-    routing::get,
+    routing::{get, post},
 };
 use uuid::Uuid;
 
@@ -13,11 +13,60 @@ use crate::core::{
     user::Actor,
 };
 
-pub(crate) fn routes() -> Router<AppState> {
-    Router::new().route(
-        "/api/evaluation/{mechanism}/runs/{run_id}/judge-repeatability",
-        get(judge_repeatability),
+/// Only coexistence has a worker for Process campaigns.
+pub(crate) fn coexist_routes() -> Router<AppState> {
+    with_campaign_worker(shared_routes(true))
+}
+
+fn with_campaign_worker(app: Router<AppState>) -> Router<AppState> {
+    app.route(
+        "/api/evaluation/process-campaigns/{identity}/cancel",
+        post(super::process_campaign::cancel),
     )
+}
+
+pub(crate) fn routes(scheduler_active: bool) -> Router<AppState> {
+    shared_routes(scheduler_active)
+        .merge(super::from_execution::routes())
+        .route(
+            "/api/evaluation/process-campaigns/datasets",
+            post(super::process_campaign::create_dataset),
+        )
+        .route(
+            "/api/evaluation/process-campaigns/tests",
+            post(super::process_campaign::link_test),
+        )
+}
+
+fn shared_routes(scheduler_active: bool) -> Router<AppState> {
+    let app = if scheduler_active {
+        super::datasets::runs::scheduler_routes()
+    } else {
+        Router::new()
+    };
+    app
+        .merge(super::from_message::routes())
+        .merge(super::from_source::routes())
+        .route("/api/evaluation/config", get(config))
+        .route(
+            "/api/evaluation/process-campaigns/tests",
+            get(super::process_campaign::editor_tests),
+        )
+        .route(
+            "/api/evaluation/process-campaigns/{identity}",
+            get(super::process_campaign::read),
+        )
+        .route(
+            "/api/evaluation/process-campaigns/datasets/{identity}",
+            get(super::process_campaign::dataset),
+        )
+        .merge(super::work::routes())
+        .merge(super::sources::routes())
+        .merge(super::datasets::routes())
+        .route(
+            "/api/evaluation/{mechanism}/runs/{run_id}/judge-repeatability",
+            get(judge_repeatability),
+        )
 }
 
 async fn judge_repeatability(
@@ -31,7 +80,11 @@ async fn judge_repeatability(
             StatusCode::FORBIDDEN,
             localized(
                 &headers,
-                ["Unknown Lab mechanism", "Mécanisme de Lab inconnu", "未知实验室机制"],
+                [
+                    "Unknown Lab mechanism",
+                    "Mécanisme de Lab inconnu",
+                    "未知实验室机制",
+                ],
             ),
         )
     })?;
@@ -56,4 +109,26 @@ async fn judge_repeatability(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
+
+async fn config(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_any(
+        &state.pool,
+        &actor,
+        &headers,
+        super::privileges::DEFINITIONS,
+    )
+    .await?;
+    let mut db = state.pool.acquire().await?;
+    let profile = crate::app::llm::profile_selection::current_profile_id(&mut db).await?;
+    Ok(Json(
+        sqlx::query_scalar(include_str!("config.sql"))
+            .bind(profile)
+            .fetch_one(&mut *db)
+            .await?,
+    ))
+}

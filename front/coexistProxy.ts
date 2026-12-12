@@ -24,6 +24,13 @@ export function coexistProxy(): Plugin {
                     response.writeHead(404).end()
                     return
                 }
+                // Preserve the issuing worker's authority during coexistence.
+                const managed = request.headers['x-galaris-run-context'] || request.headers['x-galaris-deep-context']
+                if (managed && request.method === 'POST'
+                    && /^\/api\/(profile|llm)\/(openai\/(chat\/completions|responses(\/compact)?)|anthropic\/v1\/messages)([?].*)?$/.test(url)) {
+                    next()
+                    return
+                }
                 const rule = rules.find(({ pattern }) => pattern.test(`${request.method}:${url}`))
                 if (rule) request.url = prefix + (rule.upstreamPath ?? url)
                 next()
@@ -39,6 +46,8 @@ export const coexistProxyTarget: Record<string, ProxyOptions> = {
         rewrite: url => url.slice(prefix.length),
         configure(proxy) {
             proxy.on('proxyReq', (outgoing, incoming) => {
+                // The IDE launch token is scoped to its session. Never send the SPA bearer.
+                if (outgoing.path.startsWith('/api/code/gateway/')) outgoing.removeHeader('authorization')
                 outgoing.removeHeader('forwarded')
                 outgoing.removeHeader('x-forwarded-for')
                 if (incoming.socket.remoteAddress) {

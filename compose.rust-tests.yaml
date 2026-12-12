@@ -22,6 +22,7 @@ services:
                 galaris_exec_source: ./galaris-exec
                 code_executor: ./code-executor
                 skills_source: ./back/app/skill/system_skills
+                service_catalog_source: ./back/app/services/service_catalog
                 product_docs: ./docs
                 project_docs: ./project
             args:
@@ -53,6 +54,7 @@ services:
             context: ./back-rust
             additional_contexts:
                 skills_source: ./back/app/skill/system_skills
+                service_catalog_source: ./back/app/services/service_catalog
             target: tests
         environment:
             ENCRYPTION_MASTER_KEY: *isolated_rust_master_key
@@ -68,6 +70,7 @@ services:
             additional_contexts:
                 galaris_exec_source: ./galaris-exec
                 skills_source: ./back/app/skill/system_skills
+                service_catalog_source: ./back/app/services/service_catalog
             target: console-tests
         environment:
             GALARIS_FILE_ROOT: /run/galaris-file-fixtures

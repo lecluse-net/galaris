@@ -4,7 +4,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 
 use crate::core::http::ApiError;
 
-pub(super) fn random_token<const N: usize>() -> Result<String, ApiError> {
+pub(crate) fn random_token<const N: usize>() -> Result<String, ApiError> {
     let mut random = [0; N];
     getrandom::fill(&mut random).map_err(|_| ApiError::internal())?;
     Ok(URL_SAFE_NO_PAD.encode(random))

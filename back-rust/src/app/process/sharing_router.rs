@@ -9,7 +9,7 @@ use axum::{
 use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
 
-use super::run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
+use super::run_access::{NATIVE_ACL, NATIVE_WRITE_ACL, PRINCIPALS, SHARE_CONFIG};
 use crate::{
     app::{
         agent::share_directory::directory,
@@ -26,16 +26,28 @@ const READ: &[&str] = &["PROCESS_READ", "PROCESS_EDIT", "PROCESS_ADMIN"];
 const WRITE: &[&str] = &["PROCESS_EDIT", "PROCESS_ADMIN"];
 const RESOURCE: &str = "process";
 
+mod options;
+
+pub(super) fn options_routes() -> Router<AppState> {
+    let options = Router::new()
+        .route("/sharing-options", get(options::preview))
+        .route("/owner-options", get(options::owners));
+    Router::new()
+        .nest("/api/processes/internal", options)
+}
+
 pub(super) fn routes() -> Router<AppState> {
-    Router::new().route(
-        "/api/processes/internal/definitions/{code}/sharing",
-        get(read).put(update),
-    )
+    let sharing = get(read).put(update);
+    Router::new()
+        .route(
+            "/api/processes/internal/definitions/{code}/sharing",
+            sharing,
+        )
 }
 
 #[derive(FromRow)]
-struct Definition {
-    id: i32,
+pub(super) struct Definition {
+    pub(super) id: i32,
     share_id: Uuid,
     agent_id: Option<i32>,
     owner_user_id: Option<i32>,
@@ -54,7 +66,7 @@ impl Definition {
     async fn policy(&self, db: &mut PgConnection) -> Result<Policy, ApiError> {
         Policy::read(db, self.share_id, RESOURCE)
             .await?
-            .ok_or_else(not_found)
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Sharing configuration not found"))
     }
 }
 
@@ -63,13 +75,10 @@ fn not_found() -> ApiError {
 }
 
 fn permission_denied() -> ApiError {
-    ApiError::new(
-        StatusCode::FORBIDDEN,
-        "Only the Process owner can share its definition",
-    )
+    ApiError::new(StatusCode::FORBIDDEN, "Process edit access denied")
 }
 
-async fn scoped_definition(
+pub(super) async fn scoped_definition(
     db: &mut PgConnection,
     code: &str,
     actor: &Actor,
@@ -78,6 +87,15 @@ async fn scoped_definition(
     if !authorize::check_any_in(&mut *db, actor, privileges).await? {
         return Err(permission_denied());
     }
+    definition_access(db, code, actor, NATIVE_ACL).await
+}
+
+pub(super) async fn definition_access(
+    db: &mut PgConnection,
+    code: &str,
+    actor: &Actor,
+    acl: &'static str,
+) -> Result<Definition, ApiError> {
     let global = authorize::check_any_in(&mut *db, actor, &["AGENT_MANAGE_ALL"]).await?;
     let admin = authorize::check_any_in(&mut *db, actor, &["PROCESS_ADMIN"]).await?;
     // Sharing visibility follows the same live policy used by native run reads.
@@ -85,7 +103,7 @@ async fn scoped_definition(
     let definition: Definition = sqlx::query_as(&format!(
         "{PRINCIPALS}
          SELECT d.id,d.share_id,d.agent_id,d.owner_user_id,d.lock_version,
-                COALESCE({NATIVE_ACL},false) AS allowed,
+                COALESCE({acl},false) AS allowed,
                 COALESCE($5 OR d.owner_user_id=$2 OR d.agent_id IN (SELECT id FROM principals),false) AS can_manage
          FROM public.process_definitions d
          {SHARE_CONFIG}
@@ -138,6 +156,9 @@ async fn update(
 ) -> Result<Json<State>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, WRITE).await?;
     let Json(input) = input.map_err(|_| invalid("Invalid sharing request"))?;
+    if input.expected_lock_version < 1 || input.grants.iter().any(|grant| grant.id < 1) {
+        return Err(invalid("Invalid sharing request"));
+    }
     let mut tx = state.pool.begin().await?;
     // Serialize the owning definition before reading its version and policy.
     // READ COMMITTED deliberately refreshes ACL and role facts after this wait.
@@ -149,9 +170,15 @@ async fn update(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(not_found)?;
-    let definition = scoped_definition(&mut tx, &code, &actor, WRITE).await?;
+    actor.lock_grant(&mut tx, &headers, WRITE).await?;
+    let definition = definition_access(&mut tx, &code, &actor, NATIVE_WRITE_ACL).await?;
+    // Only writers may learn that the submitted version is stale. An up-to-date
+    // version still requires ownership or Process administration to replace grants.
+    if definition.lock_version != input.expected_lock_version {
+        return Err(update_error(UpdateError::Conflict));
+    }
     if !definition.can_manage {
-        return Err(permission_denied());
+        return Err(update_error(UpdateError::NotManager));
     }
     let policy = definition.policy(&mut tx).await?;
     let directory = directory(&mut tx).await?;
@@ -179,7 +206,9 @@ fn invalid(message: &'static str) -> ApiError {
 
 fn update_error(error: UpdateError) -> ApiError {
     match error {
-        UpdateError::NotManager => permission_denied(),
+        UpdateError::NotManager => {
+            ApiError::new(StatusCode::FORBIDDEN, "Sharing management is not allowed")
+        }
         UpdateError::Conflict => ApiError::new(
             StatusCode::CONFLICT,
             "Process sharing changed; reload before updating",
@@ -193,4 +222,4 @@ fn update_error(error: UpdateError) -> ApiError {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

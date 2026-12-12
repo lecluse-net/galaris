@@ -4,7 +4,7 @@ use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
 use crate::app::{
-    agent::contracts::{AIResult, InferenceError},
+    harness::contracts::{AIResult, InferenceError},
     llm::worker,
     work::native_text,
 };

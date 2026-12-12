@@ -44,12 +44,12 @@ WITH scope AS MATERIALIZED (
 )
 SELECT jsonb_build_object(
     'summary', jsonb_build_object('rooms',(SELECT count(*) FROM matched_rooms),
-      'tasks',(SELECT count(*) FROM work_ids),
+      'work_items',(SELECT count(*) FROM work_ids),
       'conversation_rounds',(SELECT count(*) FROM round_ids WHERE voice_session_id IS NULL),
       'voice_turns',(SELECT count(*) FROM round_ids WHERE voice_session_id IS NOT NULL)),
     'rooms', coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY page.label,page.external_id,page.id)
       FROM (SELECT * FROM matched_rooms ORDER BY label,external_id,id LIMIT $7) page),'[]'::jsonb),
-    'tasks', coalesce((SELECT jsonb_agg(jsonb_build_object('id',w.id,'label',w.label,'objective',w.objective,
+    'work_items', coalesce((SELECT jsonb_agg(jsonb_build_object('id',w.id,'label',w.label,'objective',w.objective,
             'status',w.status,'agent_id',w.agent_id,
             'agent_name',coalesce(nullif(btrim(concat_ws(' ',g.first_name,g.last_name)),''),g.code),
             'created_at',w.created_at) ORDER BY w.created_at DESC,w.id DESC)

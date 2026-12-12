@@ -2,11 +2,11 @@ use chrono::{DateTime, Utc};
 use sqlx::{Postgres, Transaction};
 
 use super::{
-    AdmissionError, ConfiguredModel, ModelAccess, TokenPricing, budget, check_provider_capacity,
+    AdmissionError, ConfiguredModel, ModelAccess, TokenPricing, direct::PendingDirect,
     provider_credential,
 };
 use crate::{
-    app::{agent::contracts::InferenceError, llm::embedding::EmbeddingDriver},
+    app::{harness::contracts::InferenceError, llm::embedding::EmbeddingDriver},
     bridge::perplexity,
     core::params::crypto::Encryption,
 };
@@ -14,6 +14,7 @@ use crate::{
 pub(in crate::app::llm) const PRIORITY: i32 = 2;
 
 pub(in crate::app::llm) struct AdmittedEmbedding {
+    pub ticket: super::super::worker::arbitration::Ticket,
     requester: i32,
     pub driver: EmbeddingDriver,
     pub started_at: DateTime<Utc>,
@@ -46,6 +47,7 @@ pub(in crate::app::llm) async fn admit_embedding_in(
     selector: &str,
     encryption: Option<&Encryption>,
     dimensions: Option<usize>,
+    pending: &mut Option<PendingDirect>,
 ) -> Result<AdmittedEmbedding, AdmissionError> {
     let profile = selector
         .strip_suffix("/embedding/default")
@@ -111,15 +113,18 @@ pub(in crate::app::llm) async fn admit_embedding_in(
         )
     }
     .map_err(AdmissionError::Inference)?;
-    check_provider_capacity(
+    let (ticket, started_at) = PendingDirect::admit(
+        pending,
         transaction,
-        model.provider_id,
+        requester,
+        &model,
+        serde_json::json!([selector, dimensions]),
         PRIORITY,
         selected.provider_limit,
     )
     .await?;
-    let started_at = budget::admit(transaction, Some(requester), None).await?;
     Ok(AdmittedEmbedding {
+        ticket,
         requester,
         driver,
         started_at,

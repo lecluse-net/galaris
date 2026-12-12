@@ -1,7 +1,7 @@
 //! Durable, single-use human approval for native team directory reads.
 //!
-//! The caller owns the transaction, the authenticated Deep context and lease,
-//! and the matching Conversation checkpoint. The human decision and the
+//! The caller owns the transaction, the authenticated agent context and lease,
+//! and the matching Work or Conversation checkpoint. The human decision and the
 //! subsequent consumption are independent transitions in that scope.
 
 use serde::{Deserialize, Serialize};
@@ -10,7 +10,7 @@ use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    app::agent::contracts::InferenceError,
+    app::harness::contracts::InferenceError,
     core::{authorize, params::crypto::Encryption},
 };
 
@@ -20,17 +20,23 @@ use super::{
     members::{self, TeamMembers},
 };
 
+mod action;
+pub(crate) mod dispatch;
+pub(crate) mod principal;
+pub(crate) use action::Action;
 mod answer;
 mod configuration;
+pub(crate) mod inspection;
+use crate::app::services::native_capabilities::Inspection;
 mod history;
 mod inactive;
 mod remember;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use answer::answer;
 #[cfg(test)]
 use answer::answer_once;
+pub(crate) use answer::{answer, lock_human_privilege};
 pub(crate) use history::{HumanDecision, matches_human_history};
 pub(crate) use inactive::{
     InactiveStatus, can_cancel, cancel_unconsumed, cancelled_history, inactive_status,
@@ -53,25 +59,113 @@ pub(crate) struct DeepContext {
     pub(crate) requester_user_id: i32,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ApprovalContext {
+    Deep(DeepContext),
+    Principal {
+        token_id: i32,
+        token_hash: [u8; 32],
+    },
+    Work {
+        work_id: Uuid,
+        run_id: Uuid,
+        turn_id: Uuid,
+        call_hash: [u8; 32],
+        requester_user_id: i32,
+    },
+}
+
+impl From<DeepContext> for ApprovalContext {
+    fn from(deep: DeepContext) -> Self {
+        Self::Deep(deep)
+    }
+}
+
+impl ApprovalContext {
+    fn identity(self) -> Result<String, InferenceError> {
+        match self {
+            Self::Principal { token_id, .. } if token_id > 0 => Ok(format!("principal:{token_id}")),
+            Self::Deep(c)
+                if c.requester_user_id > 0
+                    && ![c.session_id, c.submission_id, c.room_id]
+                        .iter()
+                        .any(Uuid::is_nil) =>
+            {
+                Ok(format!(
+                    "deep:{}:submission:{}",
+                    c.session_id, c.submission_id
+                ))
+            }
+            Self::Work {
+                work_id,
+                run_id,
+                turn_id,
+                requester_user_id,
+                ..
+            } if requester_user_id > 0 && ![work_id, run_id, turn_id].iter().any(Uuid::is_nil) => {
+                Ok(format!("work:{work_id}"))
+            }
+            _ => Err(InferenceError::Forbidden),
+        }
+    }
+
+    fn snapshot(self) -> Value {
+        match self {
+            Self::Principal {
+                token_id,
+                token_hash,
+            } => json!({"token_id":token_id,"token_hash":hex::encode(token_hash)}),
+            Self::Deep(context) => json!({
+                "room": context.room_id, "workspace": "", "requester": context.requester_user_id,
+                "submission": context.submission_id,
+            }),
+            Self::Work {
+                work_id,
+                run_id,
+                turn_id,
+                requester_user_id,
+                call_hash,
+            } => json!({
+                "work_id":work_id,"run_id":run_id,"turn_id":turn_id,"requester":requester_user_id,
+                "call_hash":hex::encode(call_hash)
+            }),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct DirectoryApprovalProposal {
     pub(crate) agent_id: i32,
     pub(crate) operation_id: Uuid,
-    pub(crate) context: DeepContext,
+    pub(crate) context: ApprovalContext,
     pub(crate) scope: PolicyScope,
     pub(crate) arguments: DirectoryApprovalInput,
 }
 
 #[derive(Clone)]
 pub(crate) enum DirectoryApprovalInput {
+    Mail(crate::bridge::mail::agent::Proposal),
     List(TeamList),
     Members(TeamMembers),
+    Agents(crate::app::agent::directory::AgentList),
+    CreateFile(Value),
+    Inspect(Inspection, Value),
+    Service(super::super::service_change::Request),
+    AgentAdmin(super::super::agent_admin_request::AgentAdminRequest),
 }
 
 impl DirectoryApprovalInput {
     fn value(&self) -> Result<Value, InferenceError> {
         match self {
+            Self::Mail(item)=>serde_json::to_value(item),
+            Self::Inspect(_, value) | Self::CreateFile(value) => return Ok(value.clone()),
+            Self::Service(change) => return Ok(change.args.clone()),
+            Self::AgentAdmin(change) => return Ok(change.arguments.clone()),
             Self::List(arguments) => {
+                arguments.validate()?;
+                serde_json::to_value(arguments)
+            }
+            Self::Agents(arguments) => {
                 arguments.validate()?;
                 serde_json::to_value(arguments)
             }
@@ -89,8 +183,14 @@ impl DirectoryApprovalInput {
         binding: Binding,
     ) -> Result<DirectoryReadOutcome, InferenceError> {
         match self {
+            Self::Mail(_) | Self::Inspect(..) | Self::Service(_) | Self::AgentAdmin(_) | Self::CreateFile(_) => {
+                Err(InferenceError::Forbidden)
+            }
             Self::List(arguments) => binding
                 .list(db, arguments.clone())
+                .await
+                .map(DirectoryReadOutcome::Page),
+            Self::Agents(arguments) => crate::app::agent::directory::list(db, arguments.clone())
                 .await
                 .map(DirectoryReadOutcome::Page),
             Self::Members(arguments) => members::list(db, arguments.clone()).await,
@@ -131,19 +231,43 @@ impl ApprovalProof {
         owner: &Owner,
         configuration_fingerprint: &str,
     ) -> Result<Self, InferenceError> {
-        let context = proposal.context;
-        let data = canonical(&json!({
+        let mut payload = json!({
             "request_id": request_id, "agent_id": proposal.agent_id, "operation_id": proposal.operation_id,
             "approver_user_id": owner.user_id, "policy_version": owner.authorization_version,
             "service_id": proposal.scope.service_id, "connection_id": proposal.scope.connection_id,
-            "session_id": context.session_id, "submission_id": context.submission_id,
-            "room_id": context.room_id, "requester_user_id": context.requester_user_id,
             "arguments": proposal.arguments.value()?, "configuration_fingerprint": configuration_fingerprint,
-        }))?;
+        });
+        match proposal.context {
+            ApprovalContext::Deep(context) => {
+                payload["session_id"] = json!(context.session_id);
+                payload["submission_id"] = json!(context.submission_id);
+                payload["room_id"] = json!(context.room_id);
+                payload["requester_user_id"] = json!(context.requester_user_id);
+            }
+            context @ ApprovalContext::Principal { .. } => {
+                payload["principal"] = context.snapshot()
+            }
+            context @ ApprovalContext::Work { .. } => payload["work"] = context.snapshot(),
+        }
+        let data = canonical(&payload)?;
         let domain: &[u8] = match proposal.read() {
-            DirectoryRead::List => b"galaris-team-list-approval-proof/v1:",
-            DirectoryRead::Members => b"galaris-team-members-approval-proof/v1:",
-            DirectoryRead::Agents => return Err(InferenceError::Forbidden),
+            Action::MailProcess=>b"galaris-mail-processing-proof/v1:",
+            Action::MailChange(op)=>op.tool().name.as_bytes(),
+            Action::List => b"galaris-team-list-approval-proof/v1:",
+            Action::Members => b"galaris-team-members-approval-proof/v1:",
+            Action::Agents => b"galaris-agent-list-approval-proof/v1:",
+            Action::Service(item) => item.tool().name.as_bytes(),
+            Action::Change(item) => item.proof(),
+            Action::Inspect(Inspection::Round) => b"galaris-chat-round-proof/v1:",
+            Action::Inspect(Inspection::Media) => b"galaris-media-lookup-proof/v1:",
+            Action::Inspect(Inspection::Voice) => b"galaris-voice-turn-proof/v1:",
+            Action::Inspect(Inspection::Incident) => b"galaris-incident-proof/v1:",
+            Action::Inspect(Inspection::Incidents) => b"galaris-incidents-proof/v1:",
+            Action::Inspect(Inspection::Call) => b"galaris-llm-call-proof/v1:",
+            Action::Inspect(Inspection::Calls) => b"galaris-llm-calls-proof/v1:",
+            Action::SetHarness => b"galaris-agent-harness-set-proof/v1:",
+            Action::CreateFile => b"galaris-file-create-proof/v1:",
+            Action::ResetHarness => b"galaris-agent-harness-reset-proof/v1:",
         };
         Ok(Self(encryption.authenticate(domain, data.as_bytes())))
     }
@@ -205,6 +329,8 @@ async fn lock_owner(db: &mut Tx<'_>, agent_id: i32) -> Result<Owner, InferenceEr
 }
 
 struct Snapshot {
+    inspection_content: Option<String>,
+    missing_reference: bool,
     owner: Owner,
     context_key: String,
     operation_key: String,
@@ -224,30 +350,40 @@ struct Identity {
 }
 
 impl DirectoryApprovalProposal {
-    pub(crate) fn read(&self) -> DirectoryRead {
-        match self.arguments {
-            DirectoryApprovalInput::List(_) => DirectoryRead::List,
-            DirectoryApprovalInput::Members(_) => DirectoryRead::Members,
+    pub(crate) fn read(&self) -> Action {
+        match &self.arguments {
+            DirectoryApprovalInput::Mail(item)=>match item.operation(){crate::app::services::native_capabilities::mail::Read::Change(op)=>Action::MailChange(op),_=>Action::MailProcess},
+            DirectoryApprovalInput::List(_) => Action::List,
+            DirectoryApprovalInput::Members(_) => Action::Members,
+            DirectoryApprovalInput::Agents(_) => Action::Agents,
+            DirectoryApprovalInput::Inspect(op, _) => Action::Inspect(*op),
+            DirectoryApprovalInput::CreateFile(_) => Action::CreateFile,
+            DirectoryApprovalInput::Service(change) => Action::Service(change.op),
+            DirectoryApprovalInput::AgentAdmin(change) => change.action,
         }
     }
 
     fn identity(&self, encryption: &Encryption) -> Result<Identity, InferenceError> {
         let context = self.context;
-        if self.agent_id <= 0
-            || context.requester_user_id <= 0
+        if (matches!(
+            self.read(),
+            Action::Inspect(_)
+                | Action::SetHarness
+                | Action::ResetHarness
+                | Action::Service(_)
+                | Action::Change(_)
+        ) && matches!(context, ApprovalContext::Deep(_)))
+            || (matches!(self.read(),Action::MailProcess|Action::MailChange(_)) && matches!(context,ApprovalContext::Deep(_)))
+            || (self.read() == Action::CreateFile
+                && !matches!(context, ApprovalContext::Work { .. }))
+            || self.agent_id <= 0
             || self.operation_id.is_nil()
             || self.scope.connection_id <= 0
             || self.scope.service_id <= 0
-            || [context.session_id, context.submission_id, context.room_id]
-                .iter()
-                .any(Uuid::is_nil)
         {
             return Err(InferenceError::Forbidden);
         }
-        let context_key = format!(
-            "deep:{}:submission:{}",
-            context.session_id, context.submission_id
-        );
+        let context_key = context.identity()?;
         let arguments = canonical(&self.arguments.value()?)?;
         let operation_key = fingerprint(
             encryption,
@@ -286,29 +422,67 @@ impl Snapshot {
             operation_key,
             arguments,
         } = identity;
-        let context_snapshot = json!({
-            "room": context.room_id, "workspace": "", "requester": context.requester_user_id,
-            "submission": context.submission_id,
-        });
+        let context_snapshot = context.snapshot();
         let reason = match proposal.read() {
-            DirectoryRead::List => {
+            Action::List => {
                 "Read the shared team directory without granting access or changing memberships"
             }
-            DirectoryRead::Members => {
+            Action::Members => {
                 "Read current team memberships without granting access or changing them"
             }
-            DirectoryRead::Agents => return Err(InferenceError::Forbidden),
+            Action::Agents => "Read a page of the public professional agent directory",
+            Action::MailProcess=>"Allow access to one INBOX message without permission to send",
+            Action::MailChange(op)=>op.tool().description,
+            Action::Service(item) => item.tool().description,
+            Action::Change(item) => item.tool().description,
+            Action::Inspect(item) => item.tool().description,
+            Action::SetHarness => "Select an existing Harness for one managed agent",
+            Action::CreateFile => "Create a private document for this Work",
+            Action::ResetHarness => "Restore an embedded Harness for one managed agent",
         };
         let snapshot = json!({
             "tool": configuration.tool, "params": configuration.params, "classification": "enabled",
             "reason": reason,
         });
         let mut reminder = snapshot.clone();
-        reminder["context"] = context_snapshot.clone();
+        // Work never supports remembered grants. Its second configuration
+        // fingerprint is used only for the 24-hour denial check. Keep the
+        // requester, Work and run stable across provider call IDs. The exact
+        // turn and call hash remain mandatory on every grant and receipt.
+        reminder["context"] = match context {
+            ApprovalContext::Work {
+                work_id,
+                run_id,
+                requester_user_id,
+                ..
+            } => json!({"work_id":work_id,"run_id":run_id,"requester":requester_user_id}),
+            ApprovalContext::Deep(_) | ApprovalContext::Principal { .. } => {
+                context_snapshot.clone()
+            }
+        };
         let mut configuration_snapshot = snapshot;
+        // A shared reference's pre-image must stay equal up to dispatch.
+        // Completed receipts validate the post-image instead. The extra
+        // fingerprint is never a remembered grant in Work or Principal.
+        let mut missing_reference = false;
+        if matches!(proposal.read(), Action::Change(_) | Action::Service(_)) {
+            let row = configuration_snapshot["tool"]["delegation"]
+                .as_object_mut()
+                .and_then(|d| d.remove("reference_before"))
+                .ok_or(InferenceError::Forbidden)?;
+            missing_reference = if let Action::Change(op) = proposal.read()
+                && !op.account()
+            {
+                !op.creation() && row.is_null()
+            } else {
+                row["eligible"] != true
+            };
+        }
         configuration_snapshot["context_snapshot"] = context_snapshot;
         configuration_snapshot["runtime_grant"] = Value::Null;
         Ok(Self {
+            inspection_content: None,
+            missing_reference,
             owner,
             context_key,
             operation_key,
@@ -361,14 +535,75 @@ async fn snapshot(
     proposal: &DirectoryApprovalProposal,
 ) -> Result<Snapshot, InferenceError> {
     let identity = proposal.identity(encryption)?;
-    let owner = lock_owner(db, proposal.agent_id).await?;
+    if let ApprovalContext::Principal {
+        token_id,
+        token_hash,
+    } = proposal.context
+    {
+        principal::lock_token(db, proposal.agent_id, token_id, Some(token_hash)).await?;
+    }
+    let mut owner = lock_owner(db, proposal.agent_id).await?;
     lock_internal_execute(db).await?;
-    let (scope, mode, source) = lock_policy_for(db, proposal.agent_id, proposal.read()).await?;
+    let (scope, mode, source) = super::proposal_policy(db,proposal).await?;
     if scope != proposal.scope {
         return Err(InferenceError::Forbidden);
     }
-    let configuration = configuration::load(db, scope).await?;
-    Snapshot::new(
+    let mut inspection_content = None;
+    let mut configuration = if let DirectoryApprovalInput::Mail(mail)=&proposal.arguments{
+        if let ApprovalContext::Work{requester_user_id,..}=proposal.context && requester_user_id!=owner.user_id{
+            return Err(InferenceError::Forbidden);
+        }
+        Box::pin(mail.validate(db,encryption,proposal.agent_id)).await?;
+        // Only a signed SMTP snapshot may designate another reviewer.
+        // The Work requester must still be the current agent owner above.
+        if let Some(reviewer) = mail.delegate {
+            // A and B can review each other's submissions. Never wait for
+            // the opposite lock while holding the manager's quota lock.
+            if !sqlx::query_scalar::<_,bool>(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended('galaris-service-approval-owner:' || $1::integer::text, 0))"
+            ).bind(reviewer).fetch_one(&mut **db).await.map_err(storage)? {
+                return Err(InferenceError::Unavailable("Mail approver is busy."));
+            }
+            owner.user_id = reviewer;
+        }
+        configuration::AgentConfiguration{
+            label:"Mail".to_owned(),tool:json!({"config":mail.configuration,"receipt":mail.receipt}),params:Default::default()
+        }
+    }else if let DirectoryApprovalInput::Service(change) = &proposal.arguments {
+        let mut cfg = if change.op.service_code() == "file_sharing" {
+            configuration::file_sharing(db, scope).await?
+        } else {
+            configuration::load_managed(db, scope, change.op.service_code()).await?
+        };
+        cfg.tool["delegation"] = change
+            .snapshot(db, proposal.agent_id, scope, encryption)
+            .await?;
+        cfg
+    } else if let DirectoryApprovalInput::Inspect(op, args) = &proposal.arguments {
+        let (config, content) = inspection::snapshot(db, encryption, proposal, *op, args).await?;
+        inspection_content = Some(content);
+        config
+    } else if let DirectoryApprovalInput::CreateFile(args) = &proposal.arguments {
+        crate::app::document::work_files::data::validate_creation(db, args.clone()).await?;
+        configuration::file_sharing(db, scope).await?
+    } else {
+        configuration::load(db, scope).await?
+    };
+    if let DirectoryApprovalInput::AgentAdmin(change) = &proposal.arguments {
+        let (_, authority) = change.validate(db, proposal.agent_id, scope).await?;
+        configuration.tool["delegation"] = authority;
+        if proposal.read() == dispatch::ACTION {
+            if !matches!(
+                proposal.context,
+                ApprovalContext::Principal { .. } | ApprovalContext::Work { .. }
+            ) {
+                return Err(InferenceError::Forbidden);
+            }
+            configuration.tool["portrait_model"] =
+                dispatch::binding(db, encryption, proposal.agent_id).await?;
+        }
+    }
+    let mut snapshot = Snapshot::new(
         encryption,
         proposal,
         identity,
@@ -376,7 +611,9 @@ async fn snapshot(
         mode,
         source,
         configuration,
-    )
+    )?;
+    snapshot.inspection_content = inspection_content;
+    Ok(snapshot)
 }
 
 #[derive(FromRow)]
@@ -402,6 +639,14 @@ impl ActionRow {
         proposal: &DirectoryApprovalProposal,
         snapshot: &Snapshot,
     ) -> Result<ApprovalRequest, InferenceError> {
+        if matches!(proposal.read(), Action::Change(_) | Action::Service(_))
+            && matches!(self.status.as_str(), "approved" | "pending")
+            && (snapshot.missing_reference
+                || self.remember_configuration_fingerprint.as_deref()
+                    != Some(&snapshot.remember_fingerprint))
+        {
+            return Err(InferenceError::Forbidden);
+        }
         if self.fingerprint != snapshot.fingerprint
             || self.configuration_fingerprint != snapshot.configuration_fingerprint
             || self.mode != snapshot.mode()
@@ -442,7 +687,7 @@ impl ActionRow {
             if encryption
                 .decrypt(ciphertext)
                 .map_err(|_| InferenceError::Forbidden)?
-                != snapshot.arguments
+                != principal::sealed_arguments(proposal, &snapshot.arguments)?
             {
                 return Err(InferenceError::Forbidden);
             }
@@ -477,8 +722,30 @@ async fn locked_row(
      .fetch_optional(&mut **db).await.map_err(storage)
 }
 
+/// The Work supervisor polls both pending and newly decided requests. Retire
+/// expired authority before unblocking the attempt, without rewriting a
+/// completed decision or any other context. Same transition as notifications.
+pub(crate) async fn expire_work_action(
+    db: &mut Tx<'_>,
+    request_id: Uuid,
+) -> Result<(), InferenceError> {
+    sqlx::query(
+        "UPDATE public.service_action_authorizations
+        SET status='expired',encrypted_arguments=NULL,notification_due_at=NULL,
+            wake_due_at=statement_timestamp(),finished_at=statement_timestamp()
+        WHERE id=$1 AND context_key LIKE 'work:%' AND source='mcp' AND runtime='internal'
+          AND capability_kind='tool' AND mode='ask' AND status IN ('pending','approved')
+          AND expires_at<=clock_timestamp()",
+    )
+    .bind(request_id)
+    .execute(&mut **db)
+    .await
+    .map_err(storage)?;
+    Ok(())
+}
+
 /// Insert one pending request and schedule the canonical notification outbox.
-/// The caller commits this alongside the matching suspended Deep checkpoint.
+/// The caller commits it alongside the matching suspended checkpoint.
 pub(crate) async fn reserve(
     db: &mut Tx<'_>,
     encryption: &Encryption,
@@ -488,14 +755,16 @@ pub(crate) async fn reserve(
     if let Some(row) = locked_row(db, proposal, &snapshot, None).await? {
         return row.request(encryption, proposal, &snapshot);
     }
-    if snapshot.mode != PolicyMode::Ask {
+    if snapshot.missing_reference || snapshot.mode != PolicyMode::Ask {
         return Err(InferenceError::Forbidden);
     }
     let refused = sqlx::query_scalar::<_, Uuid>(
         "SELECT id FROM public.service_action_authorizations
          WHERE agent_id = $1 AND context_key = $2 AND source = 'mcp' AND runtime = 'internal'
            AND capability_kind = 'tool' AND capability_name = $8 AND connection_id = $3
-           AND fingerprint = $4 AND configuration_fingerprint = $5 AND policy_version = $6
+           AND fingerprint = $4 AND policy_version = $6 AND approver_user_id=$10
+           AND (configuration_fingerprint=$5 OR
+                (context_key LIKE 'work:%' AND remember_configuration_fingerprint=$9))
            AND mode = 'ask' AND policy_source = $7 AND status = 'denied'
            AND created_at > clock_timestamp() - interval '24 hours'
          ORDER BY created_at DESC LIMIT 1",
@@ -508,6 +777,8 @@ pub(crate) async fn reserve(
     .bind(snapshot.owner.authorization_version)
     .bind(snapshot.policy_source)
     .bind(proposal.read().name())
+    .bind(&snapshot.remember_fingerprint)
+    .bind(snapshot.owner.user_id)
     .fetch_optional(&mut **db)
     .await
     .map_err(storage)?;
@@ -544,9 +815,20 @@ pub(crate) async fn reserve(
      .bind(proposal.scope.service_id).bind(proposal.scope.connection_id).bind(&snapshot.context_key)
      .bind(&snapshot.fingerprint).bind(&snapshot.configuration_fingerprint).bind(&snapshot.remember_fingerprint)
      .bind(snapshot.policy_source).bind(snapshot.owner.authorization_version).bind(preview)
-     .bind(encryption.encrypt(&snapshot.arguments)).bind(name).fetch_optional(&mut **db).await.map_err(storage)?;
+     .bind(encryption.encrypt(&principal::sealed_arguments(proposal,&snapshot.arguments)?)).bind(name).fetch_optional(&mut **db).await.map_err(storage)?;
     if inserted != Some(id) {
         return Err(InferenceError::Forbidden);
+    }
+    if let DirectoryApprovalInput::Mail(mail)=&proposal.arguments{
+        mail.attach(db,id).await?;
+    }
+    if let ApprovalContext::Work {work_id,requester_user_id,..}=proposal.context
+        && requester_user_id==snapshot.owner.user_id
+        && matches!(proposal.arguments,DirectoryApprovalInput::List(_)|DirectoryApprovalInput::Members(_)|DirectoryApprovalInput::Agents(_))
+        && snapshot.arguments.len()<=256
+        && snapshot.arguments.bytes().all(|c| c.is_ascii_alphanumeric() || b"{}[]\":,_ -".contains(&c)) {
+        let detail=format!("Work {work_id}\n{name} {}",snapshot.arguments);
+        Box::pin(crate::app::messenger::choices::notify(db,proposal.agent_id,requester_user_id,id,&detail)).await?;
     }
     snapshot.request(encryption, proposal, id, ApprovalStatus::Pending)
 }
@@ -616,6 +898,8 @@ struct DirectoryReceipt {
     content: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     members_v1: Option<MembersOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account_after: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -641,12 +925,24 @@ impl DirectoryReceipt {
             && self.configuration_fingerprint == configuration_fingerprint
     }
 
-    fn outcome(self, read: DirectoryRead) -> Result<ApprovalOutcome, InferenceError> {
+    fn outcome(self, read: Action) -> Result<ApprovalOutcome, InferenceError> {
         match (read, self.members_v1) {
-            (DirectoryRead::List, None) | (DirectoryRead::Members, Some(MembersOutcome::Page)) => {
+            (
+                Action::List
+                | Action::Agents
+                | Action::Service(_)
+                | Action::Change(_)
+                | Action::SetHarness
+                | Action::ResetHarness
+                | Action::Inspect(_)
+                | Action::MailProcess | Action::MailChange(_)
+                | Action::CreateFile,
+                None,
+            )
+            | (Action::Members, Some(MembersOutcome::Page)) => {
                 Ok(ApprovalOutcome::Completed(self.content))
             }
-            (DirectoryRead::Members, Some(MembersOutcome::TeamNotFound))
+            (Action::Members, Some(MembersOutcome::TeamNotFound))
                 if self.content == DirectoryReadOutcome::TeamNotFound.content() =>
             {
                 Ok(ApprovalOutcome::CompletedMissing)
@@ -656,10 +952,29 @@ impl DirectoryReceipt {
     }
 }
 
-/// Serialize on the exact approval row until the read and its durable receipt
-/// are ready. The read is local SQL. It never leaves an externally uncertain
-/// dispatch and the caller can commit the resulting Deep checkpoint atomically.
+/// A local assignment and its encrypted receipt must commit together, even
+/// when the authorization expires while waiting for the target lock.
 pub(crate) async fn complete(
+    db: &mut Tx<'_>,
+    encryption: &Encryption,
+    proposal: &DirectoryApprovalProposal,
+    request_id: Uuid,
+) -> Result<ApprovalOutcome, InferenceError> {
+    use sqlx::Acquire;
+    if !proposal.read().mutation() {
+        return complete_locked(db, encryption, proposal, request_id).await;
+    }
+    let mut effect = db.begin().await.map_err(storage)?;
+    let result = complete_locked(&mut effect, encryption, proposal, request_id).await;
+    if matches!(&result, Ok(ApprovalOutcome::Completed(_))) {
+        effect.commit().await.map_err(storage)?;
+    } else {
+        effect.rollback().await.map_err(storage)?;
+    }
+    result
+}
+
+async fn complete_locked(
     db: &mut Tx<'_>,
     encryption: &Encryption,
     proposal: &DirectoryApprovalProposal,
@@ -681,6 +996,9 @@ pub(crate) async fn complete(
     {
         return Err(InferenceError::Forbidden);
     }
+    if state == ApprovalStatus::Approved && proposal.read().dispatch() {
+        return Err(InferenceError::Forbidden);
+    }
     if state == ApprovalStatus::Completed {
         let ciphertext = row
             .encrypted_receipt
@@ -700,6 +1018,67 @@ pub(crate) async fn complete(
         ) {
             return Err(InferenceError::Forbidden);
         }
+        if let DirectoryApprovalInput::Service(change) = &proposal.arguments {
+            let current = change
+                .snapshot(db, proposal.agent_id, proposal.scope, encryption)
+                .await?;
+            #[cfg(target_os="linux")]
+            let current=if change.op==crate::app::services::native_capabilities::ServiceChange::GenerateImage{
+                Box::pin(crate::app::image::generation::delegated::after(db,proposal.agent_id,request_id,current)).await?
+            }else{current};
+            if receipt.account_after.as_deref() != Some(fingerprint(encryption, &current)?.as_str())
+            {
+                return Err(InferenceError::Forbidden);
+            }
+            #[cfg(target_os="linux")]
+            if change.op==crate::app::services::native_capabilities::ServiceChange::PdfPage{
+                Box::pin(crate::app::image::pdf::approval::verify(db,proposal.agent_id,change.work,&change.args,&receipt.content)).await?;
+            }
+        }
+        if let DirectoryApprovalInput::AgentAdmin(change) = &proposal.arguments {
+            let (permit, current) = change
+                .validate(db, proposal.agent_id, proposal.scope)
+                .await?;
+            let result =
+                serde_json::from_str(&receipt.content).map_err(|_| InferenceError::Forbidden)?;
+            if change.action == dispatch::ACTION
+                || matches!(change.action,Action::Change(op) if op.account())
+            {
+                if receipt.account_after.as_deref()
+                    != Some(fingerprint(encryption, &current)?.as_str())
+                {
+                    return Err(InferenceError::Forbidden);
+                }
+            } else if matches!(change.action, Action::Change(_)) {
+                permit
+                    .verify_reference(db, &change.arguments, &result)
+                    .await?;
+            } else {
+                permit
+                    .verify_change(
+                        db,
+                        change.target.ok_or(InferenceError::Forbidden)?,
+                        &result,
+                        true,
+                    )
+                    .await?;
+            }
+        }
+        if proposal.read() == Action::CreateFile {
+            let ApprovalContext::Work { work_id, .. } = proposal.context else {
+                return Err(InferenceError::Forbidden);
+            };
+            let content: Value =
+                serde_json::from_str(&receipt.content).map_err(|_| InferenceError::Forbidden)?;
+            crate::app::document::work_files::data::verify(
+                db,
+                proposal.agent_id,
+                work_id,
+                proposal.operation_id,
+                content["uri"].as_str().ok_or(InferenceError::Forbidden)?,
+            )
+            .await?;
+        }
         return receipt.outcome(proposal.read());
     }
 
@@ -708,16 +1087,92 @@ pub(crate) async fn complete(
         connection_id: proposal.scope.connection_id,
     };
     let read = proposal.read();
-    let outcome = proposal.arguments.execute(db, binding).await?;
-    let members_v1 = match (read, &outcome) {
-        (DirectoryRead::List, _) => None,
-        (DirectoryRead::Members, DirectoryReadOutcome::Page(_)) => Some(MembersOutcome::Page),
-        (DirectoryRead::Members, DirectoryReadOutcome::TeamNotFound) => {
-            Some(MembersOutcome::TeamNotFound)
+    let outcome = if let DirectoryApprovalInput::Mail(mail)=&proposal.arguments{
+        DirectoryReadOutcome::Page(mail.apply(db,Some(request_id),true).await?.to_string())
+    }else if let Some(content) = snapshot.inspection_content.as_ref() {
+        DirectoryReadOutcome::Page(content.clone())
+    } else if let DirectoryApprovalInput::CreateFile(args) = &proposal.arguments {
+        let ApprovalContext::Work { work_id, .. } = proposal.context else {
+            return Err(InferenceError::Forbidden);
+        };
+        let content = crate::app::work::inference::tool_effects::create_file(
+            db,
+            proposal.agent_id,
+            work_id,
+            proposal.operation_id,
+            args.clone(),
+        )
+        .await?;
+        DirectoryReadOutcome::Page(content)
+    } else if let DirectoryApprovalInput::Service(change) = &proposal.arguments {
+        let data = change
+            .apply(
+                db,
+                proposal.agent_id,
+                proposal.scope,
+                encryption,
+                match proposal.context {
+                    ApprovalContext::Work { work_id, .. } => Some(work_id),
+                    _ => None,
+                },
+            )
+            .await?;
+        if let ApprovalContext::Work{work_id,..}=proposal.context
+            && let crate::app::services::native_capabilities::ServiceChange::File(op)=change.op {
+            let uri=data["uri"].as_str().ok_or(InferenceError::Storage)?;
+            let (title,revision)=crate::app::document::file_change::artifact(db,proposal.agent_id,work_id,uri).await?;
+            crate::app::work::inference::tool_effects::record_file(db,work_id,proposal.operation_id,uri,&title,op.tool().name,revision).await?;
         }
-        (DirectoryRead::Agents, _) => return Err(InferenceError::Forbidden),
+        DirectoryReadOutcome::Page(data.to_string())
+    } else if let DirectoryApprovalInput::AgentAdmin(change) = &proposal.arguments {
+        let (permit, _) = change
+            .validate(db, proposal.agent_id, proposal.scope)
+            .await?;
+        let args = change
+            .arguments
+            .as_object()
+            .ok_or(InferenceError::Forbidden)?
+            .clone();
+        let value = permit.call(db, args, Some(encryption)).await?;
+        DirectoryReadOutcome::Page(value.to_string())
+    } else {
+        proposal.arguments.execute(db, binding).await?
+    };
+    let members_v1 = match (read, &outcome) {
+        (
+            Action::List
+            | Action::Agents
+            | Action::Service(_)
+            | Action::Change(_)
+            | Action::SetHarness
+            | Action::ResetHarness
+            | Action::Inspect(_)
+            | Action::MailProcess | Action::MailChange(_)
+            | Action::CreateFile,
+            _,
+        ) => None,
+        (Action::Members, DirectoryReadOutcome::Page(_)) => Some(MembersOutcome::Page),
+        (Action::Members, DirectoryReadOutcome::TeamNotFound) => Some(MembersOutcome::TeamNotFound),
+    };
+    // An Account receipt must remain tied to the same resolved account,
+    // settings and function states, even if the public view is identical.
+    let account_after = if let DirectoryApprovalInput::Service(change) = &proposal.arguments {
+        let current = change
+            .snapshot(db, proposal.agent_id, proposal.scope, encryption)
+            .await?;
+        Some(fingerprint(encryption, &current)?)
+    } else if let DirectoryApprovalInput::AgentAdmin(change) = &proposal.arguments
+        && matches!(change.action,Action::Change(op) if op.account())
+    {
+        let (_, after) = change
+            .validate(db, proposal.agent_id, proposal.scope)
+            .await?;
+        Some(fingerprint(encryption, &after)?)
+    } else {
+        None
     };
     let receipt = DirectoryReceipt {
+        account_after,
         request_id,
         operation_id: proposal.operation_id,
         operation_key: snapshot.operation_key,
@@ -762,4 +1217,35 @@ fn fingerprint_bytes(encryption: &Encryption, canonical: &str) -> String {
 
 fn storage(_: sqlx::Error) -> InferenceError {
     InferenceError::Storage
+}
+
+/// A receipt proves a past read. Recheck the authorized live page before
+/// releasing the protected result to a subsequent Work turn.
+pub(crate) async fn verify_completed(
+    db: &mut Tx<'_>,
+    encryption: &Encryption,
+    proposal: &DirectoryApprovalProposal,
+    request_id: Uuid,
+    result: &Value,
+) -> Result<(), InferenceError> {
+    if inspect(db, encryption, proposal, request_id).await?.status != ApprovalStatus::Completed {
+        return Err(InferenceError::Forbidden);
+    }
+    let receipt = match complete(db, encryption, proposal, request_id).await? {
+        ApprovalOutcome::Completed(content) => DirectoryReadOutcome::Page(content),
+        ApprovalOutcome::CompletedMissing => DirectoryReadOutcome::TeamNotFound,
+        _ => return Err(InferenceError::Forbidden),
+    };
+    let binding = Binding {
+        service_id: proposal.scope.service_id,
+        connection_id: proposal.scope.connection_id,
+    };
+    if result.as_str() != Some(receipt.content())
+        || (!proposal.read().mutation()
+            && !matches!(proposal.read(), Action::Inspect(_))
+            && proposal.arguments.execute(db, binding).await? != receipt)
+    {
+        return Err(InferenceError::Forbidden);
+    }
+    Ok(())
 }

@@ -5,11 +5,11 @@ WITH forgotten AS (
     WHERE s.item_id=ANY($1)
     UNION
     SELECT m.item_id,m.source_kind,m.source_ref FROM public.memory_contact_items m
-    WHERE m.contact_item_id=$4 AND m.item_id=ANY($1)
+    WHERE ($4::uuid IS NULL OR m.contact_item_id=$4) AND m.owner_agent_id=$3 AND m.item_id=ANY($1)
     UNION
     SELECT m.item_id,m.source_kind,m.source_ref FROM public.memory_topic_contact_items m
     JOIN public.memory_topic_contact_scopes s ON s.id=m.scope_id
-    WHERE s.contact_item_id=$4 AND m.item_id=ANY($1)
+    WHERE ($4::uuid IS NULL OR s.contact_item_id=$4) AND s.owner_agent_id=$3 AND m.item_id=ANY($1)
 )
 INSERT INTO public.memory_candidates
     (id,agent_id,action,target_item_id,title,content,source_kind,source_ref,

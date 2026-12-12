@@ -9,12 +9,12 @@ use uuid::Uuid;
 use super::{calendar, commands, cycles, windows};
 use crate::{
     app::{
-        agent::{
+        document::{GoalTrackingSnapshot, load_goal_tracking_for_judgement},
+        harness::{
             contracts::{InferenceError, InferenceOrigin, InferenceRequest, Output},
             decision::{DecisionQuestions, DecisionResult, DecisionSource},
             inference::InferenceFacade,
         },
-        document::{GoalTrackingSnapshot, load_goal_tracking_for_judgement},
         llm::{
             model_admission::decision::resolve_goal_tracking_decision_in,
             profile_selection::goal_decision_model_id,
@@ -571,6 +571,7 @@ pub(super) async fn poll(
         .execute(&mut **tx).await?;
     calendar::sync_plan(tx, source.goal, !stop).await?;
     cycles::enqueue_children(tx, source.goal, source.cycle).await?;
+    crate::app::memory::stage_goal_projections(tx, &[source.goal]).await?;
     Ok(Poll::Decided)
 }
 

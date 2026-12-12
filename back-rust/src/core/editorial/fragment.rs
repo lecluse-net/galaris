@@ -10,6 +10,11 @@ use std::{
 
 mod attributes;
 mod lexer;
+pub(crate) fn escape_text(text: &str) -> String {
+    let mut result = String::new();
+    lexer::escape(text, &mut result, true);
+    result
+}
 mod links;
 mod normalize;
 
@@ -66,6 +71,23 @@ enum Child {
 }
 
 impl Fragment {
+    /// One block per top-level element, preserving text outside elements as paragraphs.
+    pub(crate) fn blocks(&self) -> impl Iterator<Item = String> + '_ {
+        self.0.children.iter().filter_map(|child| {
+            let mut out = String::new();
+            match child {
+                Child::Element(node) => node.serialize(&mut out),
+                Child::Text(text) if !text.trim().is_empty() => {
+                    out.push_str("<p>");
+                    escape(text, &mut out, false);
+                    out.push_str("</p>");
+                }
+                _ => return None,
+            }
+            Some(out)
+        })
+    }
+
     /// Canonical lexical serialization, not the result of HTML5 sanitization.
     pub(crate) fn serialize_source(&self) -> String {
         let mut out = String::new();
@@ -90,6 +112,10 @@ impl Fragment {
 }
 
 impl<'a> Element<'a> {
+    pub(crate) fn visible_text(&self) -> Result<String, FragmentError> {
+        normalize::extract_visible_text(self.0)
+    }
+
     pub(crate) fn tag(&self) -> &'a str {
         &self.0.tag
     }

@@ -1,6 +1,6 @@
 use rig_core::message::{AssistantContent, Message, ToolResultContent};
 
-use crate::app::agent::contracts::{InferenceError, PromptMessage, PromptRole};
+use crate::app::harness::contracts::{InferenceError, PromptMessage, PromptRole};
 
 pub(super) fn encode(history: Vec<PromptMessage>) -> Result<Vec<Message>, InferenceError> {
     let mut messages = Vec::with_capacity(history.len());

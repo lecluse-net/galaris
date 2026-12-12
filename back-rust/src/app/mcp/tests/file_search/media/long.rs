@@ -1,0 +1,134 @@
+use super::*;
+use tokio::io::AsyncReadExt;
+
+pub(super) async fn exercise(
+    pool: &PgPool,
+    client: &Client,
+    url: &str,
+    token: &str,
+    agent: i32,
+    profile: i32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let segments = Arc::new(AtomicUsize::new(0));
+    let seen = segments.clone();
+    let router = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<Value>| {
+            let seen = seen.clone();
+            async move {
+                let payload = body["messages"].to_string();
+                let answer = match seen.fetch_add(1, Ordering::SeqCst) {
+                    0 => {
+                        assert!(
+                            payload.contains("Segment 1") && payload.contains("Recorded speech.")
+                        );
+                        "Private one"
+                    }
+                    1 => {
+                        assert!(
+                            payload.contains("Segment 2") && payload.contains("Recorded speech.")
+                        );
+                        "Private two"
+                    }
+                    2 => {
+                        assert!(
+                            payload.contains("Private one")
+                                && payload.contains("Private two")
+                                && !payload.contains("Recorded speech.")
+                        );
+                        "Private meeting synthesis"
+                    }
+                    _ => panic!("repeated synthesis"),
+                };
+                crate::app::llm::worker::tests::stream_answer("meeting", answer)
+            }
+        }),
+    );
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}/v1", socket.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
+    let data = Command::new("/usr/bin/ffmpeg")
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=8000:duration=601",
+            "-c:a",
+            "pcm_s16le",
+            "-f",
+            "wav",
+            "pipe:1",
+        ])
+        .output()
+        .await?;
+    assert!(data.status.success());
+    let root = crate::core::storage::configured_file_root().unwrap();
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO role_privileges(role_id,privilege_id) SELECT u.role_id,p.id FROM agents a
+        JOIN assignments u ON a.user_id=u.user_id AND u.is_default JOIN privileges p ON p.code='FILE_EDIT' WHERE a.id=$1 ON CONFLICT DO NOTHING")
+        .bind(agent).execute(&mut *tx).await?;
+    let provider:i32=sqlx::query_scalar("INSERT INTO llm_providers(name,provider_type,base_url,api_key,max_concurrent_calls,is_active)
+        VALUES($1,'openai_compatible',$2,'synthetic-key',1,true) RETURNING id")
+        .bind(format!("meeting-{}",Uuid::new_v4())).bind(endpoint).fetch_one(&mut *tx).await?;
+    sqlx::query("WITH text_model AS(INSERT INTO llms(llm_provider_id,code,llm_name,label,primary_capability,input_text,output_text,cost_per_input_token,cost_per_output_token)
+        VALUES($1,$2,'meeting','Meeting','chat',true,true,1,1) RETURNING id)
+        UPDATE llm_profiles SET text_standard_llm_id=(SELECT id FROM text_model) WHERE id=$3")
+        .bind(provider).bind(format!("meeting-{}",Uuid::new_v4())).bind(profile).execute(&mut *tx).await?;
+    let uri = managed::create(
+        &mut tx,
+        &root,
+        managed::Create {
+            id: Uuid::new_v4(),
+            agent_id: agent,
+            name: "meeting.wav",
+            media_type: "audio/wav",
+            content: data.stdout,
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await?;
+    let request = || {
+        legacy(client,url,token,"tools/call",json!({"name":"audio_transcribe","arguments":{"file":uri,"destination":"file://","language":"en"}}))
+        .timeout(std::time::Duration::from_secs(90))
+    };
+    let mut first = None;
+    for _ in 0..2 {
+        let result = response(request(), StatusCode::OK).await;
+        assert_eq!(result["result"]["isError"], false, "{result}");
+        let message = result["result"]["structuredContent"]["result"]
+            .as_str()
+            .unwrap();
+        assert!(!message.contains("Private") && !message.contains("Recorded speech."));
+        let ids = message
+            .split_whitespace()
+            .filter_map(managed::file_id)
+            .collect::<Vec<_>>();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(first.get_or_insert(ids.clone()), &ids);
+        let mut tx = pool.begin().await?;
+        for (index, id) in ids.into_iter().enumerate() {
+            let mut file = managed::open_owned(&mut tx, &root, agent, id)
+                .await
+                .unwrap();
+            let mut text = String::new();
+            file.file.read_to_string(&mut text).await?;
+            if index == 0 {
+                assert!(text.contains("Segment 2") && text.matches("Recorded speech.").count() == 2)
+            } else {
+                assert_eq!(text.trim(), "Private meeting synthesis")
+            }
+        }
+        tx.commit().await?;
+        assert_eq!(segments.load(Ordering::SeqCst), 3);
+    }
+    let paid:(i64,i64,bool)=sqlx::query_as("SELECT count(*),sum(input_tokens+output_tokens)::bigint,bool_and(cost>0)
+        FROM llm_calls WHERE agent_id=$1 AND purpose IN ('audio.segment_summary','audio.final_synthesis') AND status='completed'")
+        .bind(agent).fetch_one(pool).await?;
+    assert_eq!(paid, (3, 30, true));
+    server.abort();
+    Ok(())
+}

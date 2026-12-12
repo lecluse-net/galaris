@@ -41,3 +41,57 @@ pub(crate) async fn load_goal_tracking_for_judgement(
     .fetch_optional(db)
     .await
 }
+
+/// Transfer the protected tracking document before the Goal's first cycle.
+/// The caller holds the sharing lock, both agent locks and the Goal row.
+pub(crate) async fn transfer_goal_tracking(
+    db: &mut PgConnection,
+    goal: Uuid,
+    document: Uuid,
+    previous: i32,
+    next: i32,
+) -> Result<(), crate::core::http::ApiError> {
+    use super::manager_projection::{DocumentOwner, OwnerTransfer, transfer_documents};
+    use crate::core::http::ApiError;
+    let conflict = || {
+        ApiError::new(
+            axum::http::StatusCode::CONFLICT,
+            "Tracking document ownership changed.",
+        )
+    };
+    let checkpoint = load_goal_tracking_for_judgement(db, goal, previous, document)
+        .await?
+        .ok_or_else(conflict)?;
+    let (old_manager, new_manager): (Option<i32>, Option<i32>) = sqlx::query_as(
+        "SELECT a.user_id,b.user_id FROM public.agents a CROSS JOIN public.agents b
+         WHERE a.id=$1 AND b.id=$2 AND a.deleted_at IS NULL AND b.deleted_at IS NULL",
+    )
+    .bind(previous)
+    .bind(next)
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or_else(conflict)?;
+    transfer_documents(
+        db,
+        &[OwnerTransfer {
+            document,
+            previous_manager: old_manager,
+            owner: DocumentOwner::Agent {
+                id: next,
+                manager: new_manager,
+            },
+            editor: None,
+        }],
+    )
+    .await?;
+    sqlx::query(
+        "UPDATE public.documents SET lock_version=greatest(lock_version,$2+1),
+        updated_at=statement_timestamp() WHERE id=$1",
+    )
+    .bind(document)
+    .bind(checkpoint.lock_version)
+    .execute(&mut *db)
+    .await?;
+    crate::core::websocket::notify(db, "document.invalidate", None, serde_json::json!({})).await?;
+    Ok(())
+}

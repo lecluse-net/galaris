@@ -3,16 +3,17 @@ import { randomUUID } from 'node:crypto'
 
 const content = 'Réponse de démonstration Rust. Le fournisseur de ce pilote est simulé.'
 const model = 'pilote-texte-local'
+const vectors = 'pilote-vecteur-local'
 const usage = { prompt_tokens: 8, completion_tokens: 12, total_tokens: 20 }
 function send(response, status, value) {
   response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value))
 }
 createServer(async (request, response) => {
   if (request.method === 'GET' && request.url === '/v1/models') {
-    send(response, 200, { object: 'list', data: [{ id: model, object: 'model', owned_by: 'pilot' }] })
+    send(response, 200, { object: 'list', data: [model, vectors].map(id => ({ id, object: 'model', owned_by: 'pilot' })) })
     return
   }
-  if (request.method !== 'POST' || request.url !== '/v1/chat/completions') {
+  if (request.method !== 'POST' || !['/v1/chat/completions', '/v1/embeddings'].includes(request.url)) {
     send(response, 404, { error: { message: 'Route du fournisseur de démonstration inconnue.' } })
     return
   }
@@ -28,6 +29,18 @@ createServer(async (request, response) => {
       chunks.push(chunk)
     }
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    if (request.url === '/v1/embeddings') {
+      if (body.model !== vectors || !Array.isArray(body.input) || !body.input.every(text => typeof text === 'string')) {
+        send(response, 400, { error: { message: 'Requête vectorielle invalide.' } })
+        return
+      }
+      const data = body.input.map((text, index) => ({
+        object: 'embedding', index,
+        embedding: /\b(astres|celestial)\b/i.test(text) ? [1, 0, 0] : [0, 1, 0],
+      }))
+      send(response, 200, { object: 'list', model: vectors, data, usage: { prompt_tokens: 8, total_tokens: 8 } })
+      return
+    }
     if (body.model !== model || !Array.isArray(body.messages)) {
       send(response, 400, { error: { message: 'Modèle de démonstration inconnu.' } })
       return

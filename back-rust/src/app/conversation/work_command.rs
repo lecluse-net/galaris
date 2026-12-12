@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::contracts::InferenceError,
+        harness::contracts::InferenceError,
         llm::store::InferenceStore,
         messenger::{
             native_input::Target,
@@ -23,6 +23,7 @@ use crate::{
 pub(crate) mod admission;
 mod preparation;
 pub(crate) mod queue;
+pub(crate) mod submit;
 pub(crate) mod worker;
 pub(super) const PREPARATION_WORKER: &str = preparation::PREPARATION_WORKER;
 pub(super) const PREPARATION_PURPOSE: &str = preparation::PURPOSE;
@@ -30,8 +31,11 @@ pub(super) const PREPARATION_PURPOSE: &str = preparation::PURPOSE;
 pub(crate) fn parse_directive(
     source: &str,
     work_requested: bool,
-) -> Option<(Option<crate::app::agent::policy::Effort>, String)> {
-    preparation::parse_directive(source, work_requested)
+) -> Option<(Option<crate::app::dispatch::Effort>, String)> {
+    // The conversation dispatcher can request a future EXEC Work even
+    // without an explicit @work marker. The turn itself is never planned.
+    let requested = work_requested || crate::app::dispatch::requested_route(source).is_some();
+    preparation::parse_directive(source, requested)
 }
 
 #[cfg(test)]
@@ -128,6 +132,8 @@ async fn settle_locked(
         store,
         target,
         PreparedChatWork {
+            submission: None,
+            external_target: prepared.external_target.as_ref(),
             input_id: prepared.input_id,
             round_id: prepared.round_id,
             link_id,
@@ -172,13 +178,15 @@ async fn settle_locked(
     let receipt = format!("Work admission completed: created=True, work=galaris://work/{work_id}");
     let mut arguments = json!({"objective":prepared.objective_hint,"auto_approve":false});
     if let Some(effort) = prepared.effort {
-        arguments["forced_route"] = json!("EXEC");
         arguments["forced_effort"] = json!(effort);
+    }
+    if let Some(route) = crate::app::dispatch::requested_route(&prepared.source_text) {
+        arguments["forced_route"] = json!(route);
     }
     if let Some(reasoning) = &prepared.reasoning_effort_override {
         arguments["reasoning_effort_override"] = json!(reasoning);
     }
-    let outcome = json!({
+    let mut outcome = json!({
         "schema_version":"galaris.execution-result/v1","prompt":prepared.source_text,
         "system_prompt":"","execution_time":0,"result":text,"structured_output":null,
         "cost":0,"usage":{},"tools_used":["work_run"],"success":true,
@@ -189,6 +197,10 @@ async fn settle_locked(
         "metadata":{"run_id":prepared.round_id,"conversation_round_id":prepared.round_id,
                     "agent_id":target.agent_id,"driver_code":"internal","deterministic_control":true},
     });
+    if arguments.get("forced_route").is_some() {
+        outcome["metadata"]["dispatch_result"] =
+            super::routing::human_trace(&prepared.source_text, &prepared.language)?;
+    }
     sqlx::query(
         "INSERT INTO public.conversation_round_messages
              (round_id,message_id,role,response_sequence,sequence)

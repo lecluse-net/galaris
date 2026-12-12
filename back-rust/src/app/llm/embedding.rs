@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 use url::Url;
 
 use crate::{
-    app::agent::contracts::{InferenceError, Usage, UsageQuality},
+    app::harness::contracts::{InferenceError, Usage, UsageQuality},
     bridge::huggingface::{EmbeddingError, EmbeddingProtocol as HfProtocol, HuggingFaceEmbeddings},
 };
 

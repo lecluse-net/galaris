@@ -483,15 +483,7 @@ async def read_metrics() -> dict[str, list[dict[str, Any]]]:
     return metrics.snapshot()
 
 
-# `/processes` is the canonical API. Keep the former French path as a hidden,
-# deprecated alias so existing n8n callbacks and bookmarks continue to work.
 router = APIRouter()
 from .native_router import routes as native_routes
 routes.include_router(native_routes)
 router.include_router(routes, prefix="/processes")
-router.include_router(
-    routes,
-    prefix="/processus",
-    include_in_schema=False,
-    deprecated=True,
-)

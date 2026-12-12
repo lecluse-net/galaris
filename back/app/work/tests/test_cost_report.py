@@ -1,8 +1,9 @@
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
 
-from app.work.models import Work, WorkStatus
+from app.work.models import Work, WorkAttempt, WorkStatus
 from app.work.cost_report import cost_report
 from app.work.tests.test_resource_facade import _agents
 from app.llm.models import LLMCall
@@ -31,6 +32,15 @@ async def test_costs_follow_both_lineage_edges_once_and_exclude_foreign_agents(d
     assert report.restricted and report.work_items == 2
     assert report.by_purpose["agent.exec"].recorded_cost == .2
     assert report.verified_success is report.cost_per_success is None
+    assert report.missing_evidence and report.duration_seconds is None
+    start = datetime(2026, 2, 1, tzinfo=timezone.utc)
+    for identity, attempt, seconds in [(root.id, 1, 7), (child.id, 1, 3), (child.id, 2, 5), (foreign.id, 1, 800)]:
+        db.add(WorkAttempt(work_id=identity, attempt_number=attempt, lease_token=uuid4(), worker_id="synthetic",
+                           phase="DISPATCH", status="SUCCESS", started_at=start, finished_at=start+timedelta(seconds=seconds)))
+    await db.flush()
+    measured = await cost_report(root.id, frozenset({owner.id}))
+    assert measured.duration_seconds == 15 and not measured.missing_evidence
+    assert measured.summary.inference_cost == pytest.approx(.3)
     assert (await cost_report(root.id, None)).summary.recorded_cost == pytest.approx(400.3)
 
 

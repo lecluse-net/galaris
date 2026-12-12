@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Utc;
 use jsonwebtoken::{EncodingKey, Header, encode};
 use reqwest::Client;
@@ -101,6 +102,7 @@ async fn postgres_web_editor_discovers_mailboxes_for_exact_managed_account_only(
     .fetch_one(&pool)
     .await
     .unwrap();
+    crate::bridge::mail::diagnostic::verify(&pool, &encryption, agent).await;
     // The fixture expects exactly one TLS session, after all denials. Inactive
     // is intentional: editors discover folders before enabling their account.
     let (port, provider) = imap::fixture::serve(Security::StartTls).await;
@@ -144,12 +146,15 @@ async fn postgres_web_editor_discovers_mailboxes_for_exact_managed_account_only(
     let uri = format!("{endpoint}/{account}/mailboxes");
     let cancellation = CancellationToken::new();
     let stop = cancellation.clone();
-    let app = router(Transport::Fixture(imap::fixture::trust())).with_state(AppState {
-        pool: pool.clone(),
-        encryption: Some(encryption.clone()),
-        secure_cookies: false,
-        shutdown: cancellation.clone(),
-    });
+    let app = router(Transport::Fixture(imap::fixture::trust()))
+        .merge(super::super::journal::routes())
+        .merge(crate::app::file_share::coexist_routes())
+        .with_state(AppState {
+            pool: pool.clone(),
+            encryption: Some(encryption.clone()),
+            secure_cookies: false,
+            shutdown: cancellation.clone(),
+        });
     let server = tokio::spawn(async move {
         axum::serve(listener, app)
             .with_graceful_shutdown(stop.cancelled_owned())
@@ -221,6 +226,221 @@ async fn postgres_web_editor_discovers_mailboxes_for_exact_managed_account_only(
     );
     provider.await.unwrap();
 
+    let probe = format!("{endpoint}/{account}/test");
+    assert_eq!(
+        http.post(&probe)
+            .bearer_auth(&other_jwt)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let (port, provider) = imap::fixture::serve(Security::Tls).await;
+    let (smtp_port, smtp, _done) = imap::fixture::serve_smtp(true, true).await;
+    let mut config = protocol(port, "tls");
+    config["settings"]["smtp_port"] = json!(smtp_port.to_string());
+    config["settings"]["smtp_security"] = json!("starttls");
+    save_protocol(&pool, service, config).await;
+    let response = http
+        .post(&probe)
+        .bearer_auth(&owner_jwt)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    // The test honors folder restrictions, unlike the editor's discovery list.
+    assert_eq!(
+        response.json::<Value>().await.unwrap(),
+        json!({
+            "connection_id":account, "status":{
+                "connection_id":account, "email_address":"fixture@example.test",
+                "imap_ok":true,"smtp_ok":true,"mailboxes":0,
+                "sent_mailbox":null,"trash_mailbox":null,
+            }
+        })
+    );
+    provider.await.unwrap();
+    smtp.await.unwrap();
+
+    let message = format!(
+        "m1_{}",
+        URL_SAFE_NO_PAD.encode(br#"{"mailbox":"INBOX","uid_validity":701,"uid":23}"#)
+    );
+    let browser = format!(
+        "{}/browser/message?message_ref={message}&agent_id={agent}&connection_id={account}&body_limit=5",
+        endpoint.trim_end_matches("/connections")
+    );
+    let browse = |jwt: &str| http.get(&browser).bearer_auth(jwt).send();
+    assert_eq!(
+        browse(&owner_jwt).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    sqlx::query(
+        "INSERT INTO public.role_privileges (role_id,privilege_id)
+                 SELECT $1,id FROM public.privileges WHERE code='MAIL_ACCESS'",
+    )
+    .bind(role)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        browse(&other_jwt).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        browse(&owner_jwt).await.unwrap().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    sqlx::query("UPDATE public.connections SET active=true WHERE id=$1")
+        .bind(account)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        browse(&owner_jwt).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    sqlx::query(
+        "UPDATE public.connection_params SET param_value='inbox'
+                 WHERE connection_id=$1 AND param_name='folders'",
+    )
+    .bind(account)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (port, provider) = imap::fixture::serve_browser().await;
+    save_protocol(&pool, service, protocol(port, "tls")).await;
+    let response = browse(&owner_jwt).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let detail = response.json::<Value>().await.unwrap();
+    assert_eq!(detail["body"], "hello");
+    assert_eq!(detail["next_body_offset"], 5);
+    let prefix = format!("mail-editor-{mark}://account/{account}/attachment/{message}/");
+    assert!(
+        detail["attachments"][0]["uri"]
+            .as_str()
+            .unwrap()
+            .starts_with(&prefix)
+    );
+    provider.await.unwrap();
+
+    // Follow the opaque attachment URI through File Share, including both
+    // privilege checks and the exact account/part selection.
+    let attachment = detail["attachments"][0]["uri"].as_str().unwrap();
+    let files = |jwt: &str, operation: &str, resource: &str| {
+        let mut path = url::Url::parse(&format!(
+            "{}/file-share/browser/{operation}",
+            endpoint.trim_end_matches("/mail/connections")
+        ))
+        .unwrap();
+        path.query_pairs_mut()
+            .append_pair("agent_id", &agent.to_string())
+            .append_pair("uri", resource);
+        http.get(path).bearer_auth(jwt)
+    };
+    assert_eq!(
+        files(&owner_jwt, "content", attachment)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    sqlx::query(
+        "INSERT INTO public.role_privileges (role_id,privilege_id)
+        SELECT $1,id FROM public.privileges WHERE code='FILE_ACCESS'",
+    )
+    .bind(role)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        files(&other_jwt, "content", attachment)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let (port, provider) = imap::fixture::serve(Security::Tls).await;
+    save_protocol(&pool, service, protocol(port, "tls")).await;
+    let root = format!("mail-editor-{mark}://account/{account}/");
+    let page = files(&owner_jwt, "entries", &root).send().await.unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    let page = page.json::<Value>().await.unwrap();
+    let entries = page["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["metadata"]["mailbox"], "INBOX");
+    assert_eq!(entries[0]["metadata"]["mail_connection_id"], account);
+    provider.await.unwrap();
+    let (port, provider) = imap::fixture::serve_browser().await;
+    save_protocol(&pool, service, protocol(port, "tls")).await;
+    let response = files(&owner_jwt, "content", attachment)
+        .header("Range", "bytes=1-1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(response.headers()["content-range"], "bytes 1-1/2");
+    assert_eq!(response.bytes().await.unwrap().as_ref(), b"i");
+    provider.await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM public.mail_inbound_receipts WHERE agent_id=$1"
+        )
+        .bind(agent)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        0
+    );
+
+    // Historical approvals already contain the exact MIME. A lost final SMTP
+    // response must never let a repeated web request submit a second copy.
+    let delivery = Uuid::new_v4();
+    let raw = b"Subject: synthetic\r\n\r\naccus\xC3\xA9\r\n";
+    let (smtp_port, server_delivery, bytes) = imap::fixture::serve_delivery(true).await;
+    let mut config = protocol(port, "tls");
+    config["settings"]["smtp_port"] = json!(smtp_port.to_string());
+    config["settings"]["smtp_security"] = json!("starttls");
+    save_protocol(&pool, service, config).await;
+    sqlx::query(
+        "INSERT INTO public.role_privileges (role_id,privilege_id)
+        SELECT $1,id FROM public.privileges WHERE code IN ('MAIL_EDIT','PERMISSION_DECIDE')",
+    )
+    .bind(role)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO public.mail_outbound_deliveries
+        (id,agent_id,connection_id,sender_address,to_addresses,bcc_addresses,raw_message,idempotency_key,
+         payload_fingerprint,rfc_message_id,ai_disclosure_version,status,approver_user_id,
+         approval_required,accepted_recipients,rejected_recipients)
+        VALUES($1,$2,$3,'fixture@example.test',$4,$5,$6,$7,'fixture','synthetic@example.test','1',
+               'pending_approval',$8,true,0,0)")
+        .bind(delivery).bind(agent).bind(account).bind(json!(["owner@example.test"]))
+        .bind(json!(["blind@example.test"])).bind(raw.as_slice()).bind(delivery.to_string())
+        .bind(owner).execute(&pool).await.unwrap();
+    let approve = format!(
+        "{}/outbound/{delivery}/approve",
+        endpoint.trim_end_matches("/connections")
+    );
+    let submit = || http.post(&approve).bearer_auth(&owner_jwt).send();
+    let response = submit().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["status"],
+        "uncertain"
+    );
+    assert_eq!(bytes.await.unwrap().as_slice(), raw);
+    server_delivery.await.unwrap();
+    assert_eq!(submit().await.unwrap().status(), StatusCode::CONFLICT);
+    sqlx::query("DELETE FROM public.mail_outbound_deliveries WHERE id=$1")
+        .bind(delivery)
+        .execute(&pool)
+        .await
+        .unwrap();
     let (port, provider, on_list, resume) = imap::fixture::serve_paused().await;
     save_protocol(&pool, service, protocol(port, "tls")).await;
     let request = tokio::spawn(http.get(&uri).bearer_auth(&owner_jwt).send());

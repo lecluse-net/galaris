@@ -1,0 +1,24 @@
+, parents AS (
+ SELECT v.parent_id AS id,1 AS depth FROM visible v WHERE v.id=$4
+ UNION ALL
+ SELECT v.parent_id,p.depth+1 FROM parents p JOIN visible v ON v.id=p.id
+), branch AS (
+ SELECT id FROM visible WHERE id=$4
+ UNION ALL
+ SELECT v.id FROM branch b JOIN visible v ON v.parent_id=b.id
+ JOIN project_tasks t ON t.id=v.id AND t.archived_at IS NULL
+), times AS (
+ SELECT e.* FROM project_time_entries e JOIN branch b ON b.id=e.task_id WHERE e.deleted_at IS NULL
+)
+SELECT jsonb_build_object(
+ 'ancestors',coalesce((SELECT jsonb_agg(jsonb_build_object('id',p.id,'title',t.title) ORDER BY p.depth DESC)
+     FROM parents p JOIN project_tasks t ON t.id=p.id),'[]'),
+ 'minutes',coalesce((SELECT sum(duration_minutes) FROM times WHERE task_id=$4),0),
+ 'total_minutes',coalesce((SELECT sum(duration_minutes) FROM times),0),
+ 'time_entries',coalesce((SELECT jsonb_agg(t ORDER BY spent_on DESC) FROM times t WHERE task_id=$4),'[]'),
+ 'comments',coalesce((SELECT jsonb_agg(c ORDER BY created_at) FROM project_task_comments c WHERE task_id=$4 AND deleted_at IS NULL),'[]'),
+ 'attachments',coalesce((SELECT jsonb_agg(a ORDER BY created_at) FROM project_task_attachments a WHERE task_id=$4 AND deleted_at IS NULL),'[]'),
+ 'events',coalesce((SELECT jsonb_agg(to_jsonb(e) #- '{changes,_receipt}' ORDER BY occurred_at DESC) FROM project_task_events e WHERE task_id=$4),'[]'),
+ 'topics',coalesce((SELECT jsonb_agg(jsonb_build_object('id',o.id,'title',o.title) ORDER BY o.title)
+    FROM project_task_topics l JOIN topics o ON o.id=l.topic_id AND o.deleted_at IS NULL WHERE l.task_id=$4 AND $5::boolean),'[]')
+)

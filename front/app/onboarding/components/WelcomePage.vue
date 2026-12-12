@@ -94,6 +94,7 @@
         </q-banner>
 
         <FirstMission v-if="instanceReady" />
+        <slot />
 
         <section v-if="steps.length" :aria-label="t('onboarding.summary.title')">
           <q-stepper

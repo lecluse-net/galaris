@@ -3,7 +3,10 @@
 use axum::{
     Json, Router,
     body::to_bytes,
-    extract::{Path, Query, Request, State, rejection::QueryRejection},
+    extract::{
+        Path, Query, Request, State,
+        rejection::{PathRejection, QueryRejection},
+    },
     http::{HeaderMap, StatusCode},
     routing::{get, post, put},
 };
@@ -21,21 +24,39 @@ use crate::{
 };
 
 mod organization;
+#[cfg(target_os = "linux")]
+mod upload;
+mod usage;
+use data::sharing_changes::{self, Change};
 
-pub(crate) fn routes() -> Router<AppState> {
-    Router::new()
-        .merge(organization::routes())
+pub(crate) fn coexist_routes() -> Router<AppState> {
+    let files = get(attachments);
+    #[cfg(target_os = "linux")]
+    let files = files.post(upload::attach);
+    organization::routes()
         .route("/api/datasets", get(list).post(create))
-        .route("/api/datasets/{id}", get(read).patch(patch).delete(delete))
-        .route("/api/datasets/{id}/content", put(save))
-        .route("/api/datasets/{id}/sharing", get(sharing))
-        .route("/api/datasets/{id}/owner", get(owner_options))
+        .route("/api/datasets/{id}", get(read).patch(patch))
+        .route("/api/datasets/{id}/usages", get(usage::list))
+        .route("/api/datasets/{id}/attachments", files)
+        .route(
+            "/api/datasets/{id}/attachments/{attachment}",
+            axum::routing::patch(rename_attachment),
+        )
+        .route("/api/datasets/{id}/sharing", get(sharing).put(set_grant))
+        .route("/api/datasets/{id}/sharing-level", put(replace_sharing))
+        .route("/api/datasets/{id}/owner", get(owner_options).patch(transfer))
         .route("/api/datasets/{id}/revisions", get(history))
         .route("/api/datasets/{id}/revisions/{number}", get(revision))
+        .route("/api/datasets/{id}/content", put(save))
         .route(
             "/api/datasets/{id}/revisions/{number}/restore",
             post(restore),
         )
+}
+
+pub(crate) fn routes() -> Router<AppState> {
+    // Python still reconciles descendant grants and forgets resource memories on delete.
+    coexist_routes().route("/api/datasets/{id}", axum::routing::delete(delete))
 }
 
 #[derive(Deserialize)]
@@ -58,6 +79,7 @@ struct Save {
     expected_revision: i32,
     expected_lock_version: Option<i32>,
     title: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     keywords: Option<Vec<String>>,
     #[serde(default, deserialize_with = "present")]
     summary_content: Option<Option<String>>,
@@ -67,11 +89,18 @@ struct Save {
 #[serde(deny_unknown_fields)]
 struct Update {
     expected_lock_version: i32,
-    title: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    title: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
     keywords: Option<Vec<String>>,
     #[serde(default, deserialize_with = "present")]
     summary_content: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
     read_only: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    global_access: Option<i32>,
+    #[serde(default, deserialize_with = "present")]
+    group_access: Option<i32>,
 }
 
 fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -167,6 +196,32 @@ async fn read(
     Ok(Json(data::read(&state, &actor, &headers, id).await?))
 }
 
+async fn attachments(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Vec<Value>>, ApiError> {
+    Ok(Json(data::attachments(&state, &actor, &headers, id).await?))
+}
+
+#[derive(Deserialize)]
+struct Rename {
+    name: String,
+}
+
+async fn rename_attachment(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+    Path((id, attachment)): Path<(Uuid, Uuid)>,
+    body: Result<Json<Rename>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<()>, ApiError> {
+    let Json(input) = body.map_err(|_| data::invalid("Invalid file name"))?;
+    data::rename_attachment(&state, &actor, &headers, id, attachment, &input.name).await?;
+    Ok(Json(()))
+}
+
 async fn sharing(
     State(state): State<AppState>,
     actor: Actor,
@@ -176,6 +231,42 @@ async fn sharing(
     Ok(Json(
         data::sharing_reads::sharing(&state, &actor, &headers, id).await?,
     ))
+}
+
+async fn set_grant(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let update = payload(&state, &actor, &headers, request, false).await?;
+    sharing_changes::apply(&state, &actor, &headers, id, Change::Grant(update)).await?;
+    Ok(Json(sharing_changes::grants(&state, &actor, &headers, id).await?))
+}
+
+async fn replace_sharing(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    request: Request,
+) -> Result<Json<crate::app::share::State>, ApiError> {
+    let update = payload(&state, &actor, &headers, request, false).await?;
+    sharing_changes::apply(&state, &actor, &headers, id, Change::Replace(update)).await?;
+    Ok(Json(data::sharing_reads::sharing(&state, &actor, &headers, id).await?))
+}
+
+async fn transfer(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Dataset>, ApiError> {
+    let update = payload(&state, &actor, &headers, request, false).await?;
+    sharing_changes::apply(&state, &actor, &headers, id, Change::Transfer(update)).await?;
+    Ok(Json(data::read(&state, &actor, &headers, id).await?))
 }
 
 async fn owner_options(
@@ -220,7 +311,8 @@ async fn patch(
 ) -> Result<Json<Dataset>, ApiError> {
     let input: Update = payload(&state, &actor, &headers, request, false).await?;
     let metadata = Metadata {
-        title: input.title,
+        // Python metadata() applies str() to a supplied title, including null.
+        title: input.title.map(|title| title.unwrap_or_else(|| "None".into())),
         keywords: input.keywords,
         summary: input.summary_content,
         read_only: input.read_only,
@@ -233,6 +325,7 @@ async fn patch(
             id,
             input.expected_lock_version,
             metadata,
+            (input.global_access, input.group_access),
         )
         .await?,
     ))
@@ -253,9 +346,11 @@ async fn history(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-    Path(id): Path<Uuid>,
-    Query(page): Query<Page>,
+    path: Result<Path<Uuid>, PathRejection>,
+    query: Result<Query<Page>, QueryRejection>,
 ) -> Result<Json<Value>, ApiError> {
+    let Path(id) = path.map_err(|_| data::invalid("Invalid Dataset identity"))?;
+    let Query(page) = query.map_err(|_| data::invalid("Invalid Dataset pagination"))?;
     Ok(Json(
         data::history(&state, &actor, &headers, id, page.page, page.page_size).await?,
     ))
@@ -265,8 +360,9 @@ async fn revision(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-    Path((id, number)): Path<(Uuid, i32)>,
+    path: Result<Path<(Uuid, i32)>, PathRejection>,
 ) -> Result<Json<Value>, ApiError> {
+    let Path((id, number)) = path.map_err(|_| data::invalid("Invalid Dataset revision"))?;
     Ok(Json(
         data::revision(&state, &actor, &headers, id, number).await?,
     ))
@@ -276,9 +372,10 @@ async fn restore(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-    Path((id, number)): Path<(Uuid, i32)>,
+    path: Result<Path<(Uuid, i32)>, PathRejection>,
     request: Request,
 ) -> Result<Json<Dataset>, ApiError> {
+    let Path((id, number)) = path.map_err(|_| data::invalid("Invalid Dataset revision"))?;
     let input: ExpectedRevision = payload(&state, &actor, &headers, request, false).await?;
     Ok(Json(
         data::restore(

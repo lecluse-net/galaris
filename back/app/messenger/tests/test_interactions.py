@@ -2,7 +2,7 @@ from app.messenger.interactions import (
     ChoiceOption,
     ChoiceRequest,
     _option_from_answer,
-    _render_choice_text,
+    render_choice_text,
 )
 
 
@@ -47,7 +47,7 @@ def test_unambiguous_alias_can_prefix_a_natural_answer() -> None:
 
 
 def test_choice_text_is_numbered() -> None:
-    text = _render_choice_text(
+    text = render_choice_text(
         ChoiceRequest(
             kind="test",
             title="Approval required",
@@ -146,7 +146,7 @@ async def test_a_process_reply_is_interpreted_before_any_other_pending_approval(
 
 
 def test_choice_text_free_text_with_options_mentions_both() -> None:
-    text = _render_choice_text(
+    text = render_choice_text(
         ChoiceRequest(
             kind="test",
             title="Question",
@@ -161,7 +161,7 @@ def test_choice_text_free_text_with_options_mentions_both() -> None:
 
 
 def test_choice_text_pure_free_text_has_no_numbering() -> None:
-    text = _render_choice_text(
+    text = render_choice_text(
         ChoiceRequest(
             kind="test",
             title="Open question",

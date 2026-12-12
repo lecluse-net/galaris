@@ -198,3 +198,41 @@ fn ownership_restart_restores_or_commits_and_preserves_a_changed_destination() {
     assert!(library.inspect("new-notes", Some(8)).valid);
     assert!(!source.exists());
 }
+
+#[test]
+fn interrupted_python_release_restores_personal_package_without_a_receipt() {
+    // Synthetic state and tree digest from Python storage.prepare_ownership_release.
+    // The sibling "extra-2" sorts differently by pathname and by path components.
+    let fixture = Fixture::new();
+    let library = fixture.library();
+    let operation = "00000000-0000-0000-0000-000000000022";
+    let journal = fixture.path().join(".staging/releases").join(operation);
+    let original = journal.join("original");
+    let target = fixture.package("legacy-guide", None);
+    for tree in [&original, &target] {
+        fs::create_dir_all(tree.join("extra")).unwrap();
+        fs::write(
+            tree.join("SKILL.md"),
+            "---\nname: legacy-guide\ndescription: Synthetic\n---\n",
+        )
+        .unwrap();
+        fs::write(tree.join("extra/notes"), [0, 0xff]).unwrap();
+        fs::write(tree.join("extra-2"), "hello").unwrap();
+    }
+    let marker = serde_json::json!({
+        "operation":operation,"skill_id":17,"owner":12,"code":"legacy-guide",
+        "target_code":"legacy-guide","direction":"release","source_owner":12,
+        "digest":"28f1c49b3037e927e025593553c703bbd81980bf0c342ff517ff5058e273f875",
+    });
+    fs::write(journal.join("state.json"), marker.to_string()).unwrap();
+    let markers = library.pending_ownership().unwrap();
+    assert_eq!(markers.len(), 1);
+    library
+        .finalize_ownership(&markers[0], false, false)
+        .unwrap();
+    assert!(!target.exists());
+    assert!(!journal.exists());
+    assert!(library.inspect("legacy-guide", Some(12)).valid);
+    let package = library.package("legacy-guide", Some(12)).unwrap();
+    assert_eq!(package.read_limit("extra/notes", 2).unwrap(), [0, 0xff]);
+}

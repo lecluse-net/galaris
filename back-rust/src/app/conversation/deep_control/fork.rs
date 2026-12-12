@@ -24,6 +24,28 @@ use crate::app::conversation::{
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
+/// Python owns POST /fork during coexistence and can restore the full
+/// checkpoint. The standalone text replay checks below remain stricter.
+pub(crate) async fn coexist_forkable_replies(
+    db: &mut Tx<'_>,
+    room_id: Uuid,
+    requester: i32,
+    candidates: &[Uuid],
+) -> Result<HashSet<Uuid>, sqlx::Error> {
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT d.id FROM public.deep_submissions d
+         JOIN public.deep_sessions s ON s.id=d.session_id
+         WHERE s.room_id=$1 AND s.requester_user_id=$2 AND s.driver_code='claude_embedded'
+           AND d.id=ANY($3) AND d.state='completed' AND d.response_message_id IS NOT NULL",
+    )
+    .bind(room_id)
+    .bind(requester)
+    .bind(candidates)
+    .fetch_all(&mut **db)
+    .await
+    .map(|ids| ids.into_iter().collect())
+}
+
 const SOURCES: &str = "
     FROM public.deep_submissions d
     JOIN public.deep_sessions s ON s.id = d.session_id

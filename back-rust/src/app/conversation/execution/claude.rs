@@ -5,7 +5,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use tokio_util::sync::CancellationToken;
 
 use crate::app::{
-    agent::contracts::AgentEvent,
+    harness::contracts::AgentEvent,
     code::checkout,
     conversation::{approval_wait::open_resume, deep_checkout, deep_text_admission::pending_text},
     harness::{
@@ -175,6 +175,7 @@ async fn drive(
     }
     let receipt = SessionReceipt::default();
     let steering = SteeringSignal::default();
+    let executor = executor.for_attempt(claim.lease.attempt_id);
     let stream = match (continuation, image) {
         (None, Some(image)) => {
             executor
@@ -207,13 +208,18 @@ async fn drive(
                 .await
         }
     };
-    let mut events = match stream {
+    let events = match stream {
         Ok(events) => events,
         Err(error) => {
             result.fail(error);
             return (result, error == InferenceError::Cancelled);
         }
     };
+    let mut events = crate::app::harness::events::AgentAttempt {
+        call_id: request.run_id,
+        attempt_id: claim.lease.attempt_id,
+    }
+    .observe(&request, events);
     let replacement = OnceLock::new();
     let (mut preview, publisher) = deep_stream::channel();
     let publish = publisher.publish(pool, encryption, deep, &claim.authority);
@@ -288,7 +294,7 @@ async fn drive(
                     driver_cancellation.cancel();
                 }
                 _ = &mut publish, if publishing => publishing = false,
-                event = events.next() => match event {
+                event = events.next() => match event.map(|envelope| envelope.event) {
                     Some(AgentEvent::Message { message }) if publishing => preview.observe(&message),
                     Some(AgentEvent::Message { .. }) => {}
                     Some(AgentEvent::Result { result: terminal }) => {

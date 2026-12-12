@@ -20,6 +20,9 @@
 # =============================================================================
 
 services:
+    rust-backend:
+        volumes:
+            - ./plugins/sample:/app/plugins/sample:ro
     backend:
         build:
             target: builder

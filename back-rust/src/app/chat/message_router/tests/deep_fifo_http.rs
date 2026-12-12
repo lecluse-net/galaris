@@ -16,9 +16,9 @@ struct Submission {
     response_message_id: Option<Uuid>,
 }
 
-#[tokio::test]
-#[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
-async fn postgres_chat_deep_supersedes_unanswered_input_and_preserves_a_published_reply() {
+mod external;
+
+async fn test_pool() -> PgPool {
     let url = std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap();
     let pool = PgPoolOptions::new()
         .max_connections(8)
@@ -32,19 +32,25 @@ async fn postgres_chat_deep_supersedes_unanswered_input_and_preserves_a_publishe
             .unwrap(),
         "rust_test",
     );
-    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let upstream_url = format!("http://{}/v1", upstream.local_addr().unwrap());
-    let prompts = Arc::new(Mutex::new(Vec::new()));
-    let release_first = Arc::new(Notify::new());
-    let provider = Router::new()
-        .route("/v1/chat/completions", post(model))
-        .with_state((prompts.clone(), release_first.clone()));
-    let provider = tokio::spawn(async move { axum::serve(upstream, provider).await.unwrap() });
+    pool
+}
 
+struct Chat {
+    agent: i32,
+    role: i32,
+    encryption: Arc<Encryption>,
+    shutdown: CancellationToken,
+    bearer: String,
+    messages: String,
+    deep: String,
+    server: tokio::task::JoinHandle<()>,
+}
+
+async fn setup(pool: PgPool, upstream_url: &str) -> Chat {
     let room = Uuid::new_v4();
     let unique = room.simple();
     let (owner, email) = new_user(&pool, &format!("deep-replacement-{unique}")).await;
-    let (agent, _, _, _) = create_room(&pool, room, owner, &upstream_url).await;
+    let (agent, _, _, _) = create_room(&pool, room, owner, upstream_url).await;
     sqlx::query(
         "UPDATE public.llm_profiles p SET text_standard_llm_id=text_low_llm_id
                  FROM public.agents a WHERE a.id=$1 AND a.profile_id=p.id",
@@ -85,13 +91,51 @@ async fn postgres_chat_deep_supersedes_unanswered_input_and_preserves_a_publishe
     );
     let messages = format!("{room_url}/messages");
     let deep = format!("{room_url}/deep");
-    let server = routes().merge(deep_router::routes()).with_state(AppState {
-        pool: pool.clone(),
-        secure_cookies: false,
-        encryption: Some(encryption.clone()),
-        shutdown: shutdown.clone(),
-    });
+    let server = routes()
+        .merge(deep_router::routes())
+        .merge(crate::app::llm::inference_router::routes())
+        .merge(crate::app::llm::profile_admin::routes())
+        .with_state(AppState {
+            pool: pool.clone(),
+            secure_cookies: false,
+            encryption: Some(encryption.clone()),
+            shutdown: shutdown.clone(),
+        });
     let server = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+    Chat {
+        agent,
+        role,
+        encryption,
+        shutdown,
+        bearer,
+        messages,
+        deep,
+        server,
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
+async fn postgres_chat_deep_supersedes_unanswered_input_and_preserves_a_published_reply() {
+    let pool = test_pool().await;
+    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_url = format!("http://{}/v1", upstream.local_addr().unwrap());
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let release_first = Arc::new(Notify::new());
+    let provider = Router::new()
+        .route("/v1/chat/completions", post(model))
+        .with_state((prompts.clone(), release_first.clone()));
+    let provider = tokio::spawn(async move { axum::serve(upstream, provider).await.unwrap() });
+
+    let Chat {
+        encryption,
+        shutdown,
+        bearer,
+        messages,
+        deep,
+        server,
+        ..
+    } = setup(pool.clone(), &upstream_url).await;
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
     let store = InferenceStore::new(pool.clone());

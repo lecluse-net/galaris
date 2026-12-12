@@ -17,7 +17,7 @@ services:
         networks: [private]
 
     provider:
-        image: galaris-agent-e2e-203829-runner:latest
+        image: ${PILOT_PROVIDER_IMAGE:-galaris-agent-e2e-203829-runner:latest}
         pull_policy: never
         entrypoint: [node, /pilot/provider.mjs]
         read_only: true

@@ -100,7 +100,7 @@ pub(crate) async fn list(
 /// Read only the alias for each Mail connection already admitted to the page.
 /// Keep its protocol declarations and candidate values in one SQL snapshot so
 /// a concurrent change cannot classify a password as a public mailbox address.
-async fn mail_addresses(
+pub(crate) async fn mail_addresses(
     db: &mut PgConnection,
     ids: &[i32],
 ) -> Result<BTreeMap<i32, String>, sqlx::Error> {
@@ -165,4 +165,57 @@ fn valid_email(value: &str) -> bool {
             .chars()
             .any(|ch| ch.is_control() || ch.is_whitespace())
         && !is_sealed_connection_value(value)
+}
+
+/// Account lookup after AgentAdmin has locked the target's management scope.
+/// An inactive account still participates in disambiguation.
+pub(crate) async fn selected(
+    db: &mut PgConnection,
+    agent: i32,
+    service: i32,
+    email: Option<&str>,
+) -> Result<Option<(i32, bool, Option<String>)>, sqlx::Error> {
+    let accounts:Vec<(i32,bool)>=sqlx::query_as(
+        "SELECT id,active FROM public.connections WHERE service_id=$1 AND agent_id=$2 ORDER BY id FOR SHARE")
+        .bind(service).bind(agent).fetch_all(&mut *db).await?;
+    let ids: Vec<i32> = accounts.iter().map(|(id, _)| *id).collect();
+    let mut addresses = mail_addresses(db, &ids).await?;
+    let mut eligible = accounts.into_iter().filter_map(|(id, active)| {
+        let address = addresses.remove(&id);
+        email
+            .is_none_or(|email| {
+                address
+                    .as_deref()
+                    .is_some_and(|value| value.to_lowercase() == email.trim().to_lowercase())
+            })
+            .then_some((id, active, address))
+    });
+    let candidate = eligible.next();
+    Ok(if eligible.next().is_none() {
+        candidate
+    } else {
+        None
+    })
+}
+
+pub(crate) async fn masked_locals(
+    db: &mut PgConnection,
+    agent: i32,
+    service: i32,
+    id: i32,
+    active: bool,
+) -> Result<(BTreeMap<String, Option<String>>, Vec<String>), sqlx::Error> {
+    use super::management_read::{Metadata, local_parameters};
+    let row = Metadata {
+        id,
+        service_id: service,
+        agent_id: agent,
+        active,
+        managed: true,
+    };
+    let locals = local_parameters(db, &[row])
+        .await?
+        .remove(&id)
+        .unwrap_or_default();
+    Ok((locals.values, locals.configured))
 }

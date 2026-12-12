@@ -9,6 +9,7 @@ use super::*;
 mod plain;
 mod queue;
 mod stop;
+mod work_panel;
 
 use crate::{
     app::{
@@ -32,6 +33,7 @@ enum Stage {
     Preparation,
     PreparationCorrection,
     Execution,
+    External,
 }
 
 struct Provider {
@@ -76,6 +78,7 @@ async fn postgres_chat_http_explicit_work_accepts_literal_and_hidden_controls_on
     let upstream_url = format!("http://{}/v1", listener.local_addr().unwrap());
     let upstream = Router::new()
         .route("/v1/chat/completions", post(model))
+        .route("/v1/external/chat/completions", post(external))
         .with_state(provider.clone());
     let upstream = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
     let source = Source::seed(&pool, &upstream_url).await;
@@ -417,12 +420,136 @@ async fn postgres_chat_http_explicit_work_accepts_literal_and_hidden_controls_on
             Some("medium".to_owned()),
         ]
     );
+    // The operator changes the executor while the user's Chat remains open.
+    // Preparation still uses the configured local model, execution does not.
+    let catalogue = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.harnesses(id,name,provider_code,driver_code,enabled,model,base_url)
+        VALUES($1,$2,'openai_messages','openai_messages',true,'synthetic-external',$3)",
+    )
+    .bind(catalogue)
+    .bind(format!("Synthetic {catalogue}"))
+    .bind(format!("{upstream_url}/external"))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE public.agents SET agent_driver='openai_messages',work_harness_id=$2 WHERE id=$1",
+    )
+    .bind(source.agent)
+    .bind(catalogue)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO public.agent_harnesses(id,agent_id,harness_id,provider_code,lifecycle_status,capabilities)
+        VALUES($1,$2,$3,'openai_messages','ready','[\"execute\"]')")
+        .bind(Uuid::new_v4()).bind(source.agent).bind(catalogue).execute(&pool).await.unwrap();
+    let payload = json!({
+        "client_message_id":Uuid::new_v4(),"text":format!("@work {SOURCE_TEXT}"),
+        "text_format":"composer","expected_deep":false,"language":"en",
+    });
+    provider.release.add_permits(1);
+    let (status, accepted) = send(client, &endpoint, &sender, &payload).await;
+    assert_eq!(status, StatusCode::CREATED, "{accepted}");
+    let input = serde_json::from_value(accepted["id"].clone()).unwrap();
+    let panel_anchor = input;
+    let delivery = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Some(delivery) = delivered(&pool, input).await {
+                break delivery;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        send(client, &endpoint, &sender, &payload).await.1["id"],
+        json!(input)
+    );
+    let answer: String =
+        sqlx::query_scalar("SELECT execution_result->>'result' FROM public.work WHERE id=$1")
+            .bind(delivery.work)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(answer, ANSWER);
+    let journal = messages(&pool, source.room).await;
+    assert!(
+        journal
+            .iter()
+            .any(|message| message.id == delivery.notification && message.text == ANSWER)
+    );
+    assert_eq!(
+        &provider.calls.lock().unwrap()[5..],
+        &[Stage::Preparation, Stage::External]
+    );
+    let calls: i64 = sqlx::query_scalar("SELECT count(*) FROM public.llm_calls WHERE work_id=$1")
+        .bind(delivery.work)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(calls, 0);
+    // Drop the permit for the previous preparation. Block the next one until
+    // its original assignment has been replaced by an equivalent-looking row.
+    provider.started.try_acquire().unwrap().forget();
+    let replaced = json!({
+        "client_message_id":Uuid::new_v4(),"text":format!("@work @exec @standard {SOURCE_TEXT} Retargeted."),
+        "text_format":"composer","expected_deep":false,"language":"en",
+    });
+    let (status, accepted) = send(client, &endpoint, &sender, &replaced).await;
+    assert_eq!(status, StatusCode::CREATED, "{accepted}");
+    let input: Uuid = serde_json::from_value(accepted["id"].clone()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), provider.started.acquire())
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
+    sqlx::query("UPDATE public.agent_harnesses SET id=gen_random_uuid() WHERE agent_id=$1")
+        .bind(source.agent)
+        .execute(&pool)
+        .await
+        .unwrap();
+    provider.release.add_permits(1);
+    let closed=tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            let status:Option<(String,String,bool)>=sqlx::query_as(
+                "SELECT r.status,r.delivery_state,EXISTS(SELECT FROM public.work w WHERE w.messenger_message_id=$1)
+                 FROM public.conversation_round_messages i JOIN public.conversation_rounds r ON r.id=i.round_id
+                 WHERE i.message_id=$1 AND i.role='input' AND r.finished_at IS NOT NULL")
+                .bind(input).fetch_optional(&pool).await.unwrap();
+            if let Some(closed)=status {break closed;}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(
+        closed,
+        ("ERROR_RESOLVED".to_string(), "SKIPPED".to_string(), false)
+    );
+    assert_eq!(&provider.calls.lock().unwrap()[7..], &[Stage::Preparation]);
     shutdown.cancel();
     notifications.await.unwrap();
     inference.await.unwrap();
     worker_handle.await.unwrap();
+    work_panel::exercise(&pool,client,&endpoint,&source,&key,panel_anchor,delivery.work).await;
     server.abort();
     upstream.abort();
+}
+
+async fn external(
+    State(provider): State<Arc<Provider>>,
+    Json(request): Json<Value>,
+) -> Json<Value> {
+    assert_eq!(request["model"], "synthetic-external");
+    assert_eq!(request["stream"], false);
+    assert!(
+        request["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains(PREPARED_CONTEXT)
+    );
+    provider.calls.lock().unwrap().push(Stage::External);
+    Json(json!({"choices":[{"message":{"role":"assistant","content":ANSWER}}]}))
 }
 
 async fn delivered(pool: &PgPool, input: Uuid) -> Option<Delivery> {
@@ -439,7 +566,7 @@ async fn delivered(pool: &PgPool, input: Uuid) -> Option<Delivery> {
 fn token(user: i32, role: i32, prefix: &str, room: Uuid, key: &str) -> String {
     encode(&Header::default(), &json!({
         "user_id":user,"role_id":role,"sub":format!("{prefix}-{}@example.invalid",room.simple()),
-        "exp":chrono::Utc::now().timestamp()+120,
+        "exp":chrono::Utc::now().timestamp()+600,
     }), &EncodingKey::from_secret(key.as_bytes())).unwrap()
 }
 

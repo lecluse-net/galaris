@@ -1,6 +1,6 @@
 use crate::app::{
-    agent::contracts::AIResult,
     harness::claude::{ToolContinuation, ToolDecision},
+    harness::contracts::AIResult,
     services::team_directory::approval::{ApprovalOutcome, ApprovalStatus},
 };
 
@@ -216,7 +216,14 @@ async fn verify_receipt(
                     DirectoryRead::Members => {
                         member_receipt_visible(db, &pending.call.arguments, &receipt).await?
                     }
-                    DirectoryRead::Agents => return Err(InferenceError::Forbidden),
+                    DirectoryRead::Agents => {
+                        crate::app::agent::directory::receipt_visible(
+                            db,
+                            &pending.call.arguments,
+                            &receipt,
+                        )
+                        .await?
+                    }
                 }
                 .then_some(())
                 .ok_or(InferenceError::Forbidden),

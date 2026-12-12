@@ -278,11 +278,12 @@ async fn login(
     if let Some(response) = limit.check(&headers, peer, "login_rate_limit")? {
         return Ok(response);
     }
+    let language = super::account_language(&state, None).await?;
     let invalid = || {
         ApiError::new(
             StatusCode::UNAUTHORIZED,
             localized(
-                &headers,
+                &language,
                 [
                     "Incorrect email or password",
                     "Adresse e-mail ou mot de passe incorrect",
@@ -306,7 +307,7 @@ async fn login(
             StatusCode::LOCKED,
             "account_locked",
             localized(
-                &headers,
+                &language,
                 [
                     "Too many failed attempts. Try again later",
                     "Trop de tentatives ont échoué. Réessayez plus tard",
@@ -325,7 +326,7 @@ async fn login(
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             localized(
-                &headers,
+                &language,
                 [
                     "Your account has been disabled",
                     "Votre compte a été désactivé",
@@ -344,7 +345,7 @@ async fn login(
                 StatusCode::UNAUTHORIZED,
                 "mfa_required",
                 localized(
-                    &headers,
+                    &language,
                     [
                         "Enter your authentication code",
                         "Saisissez votre code d’authentification",
@@ -362,7 +363,7 @@ async fn login(
                 StatusCode::UNAUTHORIZED,
                 "invalid_mfa_code",
                 localized(
-                    &headers,
+                    &language,
                     [
                         "Invalid or already used authentication code",
                         "Code d’authentification invalide ou déjà utilisé",

@@ -10,7 +10,6 @@ use axum::{
 };
 use caseless::Caseless;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use sqlx::{Postgres, Transaction, types::Json as DbJson};
 use uuid::Uuid;
 
@@ -169,8 +168,11 @@ async fn replace_keywords(
     let Json(input) = body.map_err(|_| invalid("Invalid document keyword replacement"))?;
     let batch = Batch::try_from(input)?;
     let mut tx = scoped_transaction(&state, &actor, &headers, EDIT, true).await?;
-    replace_in(&mut tx, &actor, batch).await?;
+    let changed = replace_in(&mut tx, &actor, batch).await?;
     tx.commit().await?;
+    if !changed.is_empty() {
+        super::after_document_updates(&state.pool, &changed, actor.user.id).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -178,7 +180,7 @@ async fn replace_in(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
     batch: Batch,
-) -> Result<(), ApiError> {
+) -> Result<Vec<Uuid>, ApiError> {
     let global =
         authorize::lock_any(tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
     let process_admin =
@@ -230,29 +232,25 @@ async fn replace_in(
         }
     }
     if changes.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
     // Only keyword metadata changes. The canonical search vector follows
     // keywords automatically. Notify each changed identity after commit.
-    let notices: Vec<Value> = sqlx::query_scalar(
+    let mut ids: Vec<Uuid> = sqlx::query_scalar(
         "UPDATE public.documents AS d SET keywords=c.keywords,
                lock_version=d.lock_version+1,updated_at=clock_timestamp(),updated_by=$2
          FROM jsonb_to_recordset($1::jsonb) AS c(id uuid,keywords jsonb) WHERE c.id=d.id
-         RETURNING jsonb_build_object(
-            'id',d.id,'node_kind','document','owner_agent_id',d.owner_agent_id,
-            'owner_user_id',d.owner_user_id,'revision',d.revision,'lock_version',d.lock_version,
-            'media_type',d.media_type,
-            'content_profile',CASE WHEN d.deletion_protected THEN 'rich-text' ELSE 'document' END,
-            'content_profile_version',d.content_profile_version
-         )",
+         RETURNING d.id",
     )
     .bind(DbJson(changes))
     .bind(actor.user.id)
     .fetch_all(&mut **tx)
     .await?;
-    for notice in notices {
-        websocket::notify(tx, "document.update", None, notice).await?;
+    ids.sort_unstable();
+    for id in &ids {
+        websocket::notify(tx, "document.update", None,
+            serde_json::json!({"id":id,"node_kind":"document"})).await?;
     }
-    Ok(())
+    Ok(ids)
 }

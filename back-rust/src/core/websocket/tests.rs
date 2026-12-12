@@ -30,6 +30,7 @@ static WORK_FIXTURE: Registry = Registry {
         explicit_subscription: &[],
     }],
     other_subjects: &[],
+    notification_subjects: &[],
 };
 
 fn can_read_work<'a>(
@@ -123,9 +124,9 @@ async fn credential(pool: &PgPool) -> (i32, String) {
     (user, token)
 }
 
-type Wire = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub(crate) type Wire = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-async fn packet(socket: &mut Wire) -> String {
+pub(crate) async fn packet(socket: &mut Wire) -> String {
     timeout(Duration::from_secs(5), async {
         loop {
             let message = socket.next().await.unwrap().unwrap();
@@ -145,18 +146,19 @@ async fn packet(socket: &mut Wire) -> String {
     .unwrap()
 }
 
-async fn connect(base: &str, token: &str) -> Wire {
+pub(crate) async fn connect(base: &str, token: &str, event: &str) -> Wire {
     for _ in 0..15 {
         let (mut socket, _) = connect_async(base).await.unwrap();
         assert!(packet(&mut socket).await.starts_with('0'));
         socket
             .send(Message::Text(
-                format!("40{}", json!({"token":token,"events":[EVENT]})).into(),
+                format!("40{}", json!({"token":token,"events":[event]})).into(),
             ))
             .await
             .unwrap();
         let reply = packet(&mut socket).await;
         if reply.starts_with("40") {
+            assert!(packet(&mut socket).await.starts_with("42[\"welcome\""));
             return socket;
         }
         assert!(
@@ -271,8 +273,8 @@ async fn postgres_websocket_long_work_projection_uses_a_bounded_notice_and_live_
             .await
             .unwrap();
     });
-    let mut allowed = connect(&base, &owner_token).await;
-    let mut denied = connect(&base, &other_token).await;
+    let mut allowed = connect(&base, &owner_token, EVENT).await;
+    let mut denied = connect(&base, &other_token, EVENT).await;
     join_work(&mut allowed, &room, true).await;
     join_work(&mut denied, &room, false).await;
 

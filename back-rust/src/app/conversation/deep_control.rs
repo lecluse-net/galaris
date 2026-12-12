@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::contracts::InferenceError, services::authorization_read::deep_pending_for_viewer,
+        harness::contracts::InferenceError, services::authorization_read::deep_pending_for_viewer,
     },
     core::params::crypto::Encryption,
 };
@@ -19,7 +19,7 @@ use super::{
 };
 
 mod fork;
-pub(crate) use fork::{ForkError, fork_text, forkable_replies};
+pub(crate) use fork::{ForkError, coexist_forkable_replies, fork_text, forkable_replies};
 
 const HISTORY_LIMIT: i64 = 50;
 
@@ -308,7 +308,7 @@ pub(crate) async fn stop(
                 coalesce(d.lease_until > clock_timestamp(), false) AND d.lease_token IS NOT NULL AS current,
                 coalesce(
                     s.target#>'{metadata,rust_native_text}' = 'true'::jsonb
-                    AND s.driver_code IN ('internal', 'claude_embedded')
+                    AND (s.driver_code IN ('internal', 'claude_embedded') OR (s.driver_code='openai_messages' AND d.inference_admission ? 'native_external'))
                     AND NOT s.fork_pending
                     AND ((s.workspace_id IS NULL AND NOT s.workspace_bound)
                          OR (s.driver_code='claude_embedded' AND s.workspace_bound

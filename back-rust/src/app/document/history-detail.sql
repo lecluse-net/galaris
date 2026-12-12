@@ -1,7 +1,7 @@
 SELECT a.allowed,
        CASE WHEN r.id IS NOT NULL THEN jsonb_build_object(
            'revision',r.revision,'media_type',r.media_type,'content_profile_version',r.content_profile_version,
-           'document_format',a.document_format,'format_version',r.format_version,'task_id',r.work_id,
+           'document_format',a.document_format,'format_version',r.format_version,'work_id',r.work_id,
            'content_hash',r.content_hash,'author_agent_id',r.author_agent_id,'author_user_id',r.author_user_id,
            'created_at',r.created_at
        ) END AS metadata,

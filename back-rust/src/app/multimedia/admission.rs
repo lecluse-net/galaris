@@ -329,8 +329,7 @@ async fn read_in(
     })
 }
 
-/// A visible bearer can only use an explicitly enabled read. Its transport
-/// does not carry the human continuation required by the default `ask`.
+/// Direct bearer reads require Enabled. Ask uses the sealed inspection path.
 /// The transport must already have authenticated and locked the token in `tx`.
 pub(crate) async fn visible_lookup_available_in(
     tx: &mut Transaction<'_, Postgres>,
@@ -458,4 +457,23 @@ mod tests {
             hex::encode(Sha256::digest(previous.as_bytes()))
         );
     }
+}
+
+/// Only called with the actor of a live inspection grant. Do not expose
+/// dispatch credentials, raw provider checkpoints or the callback token.
+pub(crate) async fn inspect_generation(
+    tx: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    id: Uuid,
+) -> Result<String, crate::app::harness::contracts::InferenceError> {
+    use crate::app::harness::contracts::InferenceError as Error;
+    let view = read_in(tx, agent, id).await.map_err(|e| match e {
+        RunError::Unauthorized => Error::Forbidden,
+        _ => Error::Storage,
+    })?;
+    let result = serde_json::to_string(&view).map_err(|_| Error::Storage)?;
+    if result.len() > 1_000_000 {
+        return Err(Error::Forbidden);
+    }
+    Ok(result)
 }

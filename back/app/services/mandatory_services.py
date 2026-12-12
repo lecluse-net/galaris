@@ -79,6 +79,16 @@ class IntegratedServiceSpec:
 
 
 INTEGRATED_SERVICE_SPECS: tuple[IntegratedServiceSpec, ...] = (
+    IntegratedServiceSpec(
+        code="project", label="Project management", description=DESCRIPTIONS["project"],
+        mcp_tools=(
+            "project_list", "project_get", "project_catalog", "project_preview",
+            "project_create", "project_edit", "project_transition", "project_move",
+            "project_transfer", "project_share", "project_comment", "project_attach",
+            "project_time", "project_archive", "project_link", "project_unlink",
+            "project_topic", "project_untopic", "project_work", "project_configure",
+        ), default_active=True,
+    ),
     IntegratedServiceSpec(code="calendar", label="Agenda", description=DESCRIPTIONS["calendar"],
         mcp_tools=("calendar_list", "calendar_events", "calendar_is_available", "calendar_find_free_slots",
                    "calendar_create_event", "calendar_update_event", "calendar_delete_event",

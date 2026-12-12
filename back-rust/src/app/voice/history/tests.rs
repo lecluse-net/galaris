@@ -7,6 +7,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{AppState, routes};
+use crate::app::voice::{deletion::process, ownership::Ownership};
 
 mod dataset;
 
@@ -141,6 +142,27 @@ async fn postgres_voice_history_http_replays_filtered_transcripts_and_rechecks_s
     let list = |token: &str, query: &str| http.get(format!("{url}{query}")).bearer_auth(token);
     body(http.get(&url), StatusCode::UNAUTHORIZED).await;
     body(list(&denied, ""), StatusCode::FORBIDDEN).await;
+    let removed = Uuid::new_v4();
+    let deletion = format!("/turns/{removed}/deletion");
+    body(list(&owner_token, &deletion), StatusCode::NOT_FOUND).await;
+    sqlx::query(
+        "INSERT INTO voice_turn_deletions(id,session_id,agent_id,status,requested_at,completed_at)
+         VALUES($1,$2,$3,'COMPLETED',now(),now())",
+    )
+    .bind(removed)
+    .bind(finished)
+    .bind(agent)
+    .execute(&pool)
+    .await
+    .unwrap();
+    body(list(&denied, &deletion), StatusCode::FORBIDDEN).await;
+    body(list(&outsider, &deletion), StatusCode::NOT_FOUND).await;
+    for token in [&owner_token, &manager] {
+        assert_eq!(
+            body(list(token, &deletion), StatusCode::OK).await,
+            json!({"turn_id":removed,"agent_id":agent,"status":"COMPLETED","last_error":null})
+        );
+    }
     let scoped_out = body(
         list(&outsider, &format!("?agent_id={agent}&search=Synthetic")),
         StatusCode::OK,
@@ -367,6 +389,105 @@ async fn postgres_voice_history_http_replays_filtered_transcripts_and_rechecks_s
     assert_eq!(
         projected["turns"][1]["transcript"],
         "Synthetic first line\nSecond line"
+    );
+
+    // A worker still owns the live transport. The durable fence must survive
+    // duplicate DELETEs, a failed finalizer and a restarted consumer.
+    let active_turn = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO conversation_rounds(id,room_id,voice_session_id,sequence,status,
+             encrypted_checkpoint,lease_token,lease_owner,lease_expires_at)
+         VALUES($1,$2,$3,1,'RUNNING','synthetic',gen_random_uuid(),'fixture',now())",
+    )
+    .bind(active_turn)
+    .bind(room)
+    .bind(live)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let audit = Uuid::new_v4();
+    dataset::insert_call(&pool, audit, active_turn, Some(agent), None, "keep", false).await;
+    let mut transport = Ownership::acquire(&pool, live).await.unwrap().unwrap();
+    let target = format!("{url}/turns/{active_turn}");
+    let remove = |token: &str| http.delete(&target).bearer_auth(token);
+    body(http.delete(&target), StatusCode::UNAUTHORIZED).await;
+    body(remove(&manager), StatusCode::FORBIDDEN).await;
+    body(remove(&outsider), StatusCode::NOT_FOUND).await;
+    let (a, b) = tokio::join!(
+        body(remove(&owner_token), StatusCode::ACCEPTED),
+        body(remove(&owner_token), StatusCode::ACCEPTED),
+    );
+    for reply in [a, b] {
+        assert_eq!(reply["deletion"]["status"], "PENDING");
+        assert_eq!(reply["deletion"]["turn_id"], json!(active_turn));
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(2), transport.revoked())
+        .await
+        .unwrap();
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT status='CANCELLED' AND encrypted_checkpoint IS NULL AND lease_token IS NULL
+         AND lease_owner IS NULL AND lease_expires_at IS NULL
+         FROM conversation_rounds WHERE id=$1",
+        )
+        .bind(active_turn)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    );
+    sqlx::query("UPDATE voice_sessions SET teardown_error='synthetic failure' WHERE id=$1")
+        .bind(live)
+        .execute(&pool)
+        .await
+        .unwrap();
+    drop(transport);
+    process(&pool, active_turn).await.unwrap();
+    let status_path = format!("/turns/{active_turn}/deletion");
+    let retry = body(list(&owner_token, &status_path), StatusCode::OK).await;
+    assert_eq!(retry["status"], "PENDING");
+    sqlx::query("UPDATE voice_sessions SET teardown_error=NULL WHERE id=$1")
+        .bind(live)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let shutdown = CancellationToken::new();
+    let worker = tokio::spawn(crate::app::voice::resume_deletions(
+        pool.clone(),
+        shutdown.clone(),
+    ));
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let status = body(list(&owner_token, &status_path), StatusCode::OK).await;
+            if status["status"] == "COMPLETED" {
+                assert!(status["last_error"].is_null());
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    shutdown.cancel();
+    worker.await.unwrap();
+    body(
+        http.get(&target).bearer_auth(&owner_token),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    body(remove(&outsider), StatusCode::NOT_FOUND).await;
+    assert_eq!(
+        remove(&owner_token).send().await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT conversation_round_id IS NULL AND status='completed' AND response_text='keep'
+         FROM llm_calls WHERE id=$1",
+        )
+        .bind(audit)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
     );
 
     sqlx::query("DELETE FROM role_privileges WHERE role_id=$1")

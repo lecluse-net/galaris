@@ -185,6 +185,9 @@ async fn postgres_chat_read_markers_are_visible_scoped_and_monotone() {
     );
     assert_eq!(unread(client, &rooms, &reader, room).await, 0);
 
+    let mut notices = sqlx::postgres::PgListener::connect_with(&pool).await.unwrap();
+    notices.listen("galaris_realtime").await.unwrap();
+    notices.listen("marker_barrier").await.unwrap();
     let delivered = message(&pool, room, false, false).await;
     message(&pool, room, true, false).await;
     assert_eq!(
@@ -197,6 +200,68 @@ async fn postgres_chat_read_markers_are_visible_scoped_and_monotone() {
     );
     assert_eq!(cursor(&pool, other_room, member).await, (None, None));
 
+    let external = Uuid::new_v4();
+    let remote = external_member(&pool, agent, owner, external).await;
+    let remote_url = format!("{rooms}/{external}/read?agent_id=oops");
+    let first = message(&pool, external, false, false).await;
+    let latest = message(&pool, external, false, false).await;
+    sqlx::query("UPDATE messenger_messages SET platform='matrix' WHERE messenger_room_id=$1")
+        .bind(external)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        mark(client, &remote_url, &reader, json!({})).await.0,
+        StatusCode::FORBIDDEN
+    );
+    sqlx::query("UPDATE messenger_users SET galaris_user_id=$1 WHERE id=$2")
+        .bind(owner)
+        .bind(remote)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        mark(client, &remote_url, &reader, json!({"message_id":delivered.0})).await.0,
+        StatusCode::NOT_FOUND
+    );
+    for body in [json!({}), json!({"message_id":latest.0}), json!({"message_id":first.0})] {
+        assert_eq!(
+            mark(client, &remote_url, &reader, body).await,
+            (StatusCode::OK, json!({"ok":true}))
+        );
+    }
+    assert_eq!(cursor(&pool, external, remote).await, (Some(latest.0), Some(latest.1)));
+
+    // Drain through a committed barrier to catch duplicate notices without a sleep.
+    sqlx::query("SELECT pg_notify('marker_barrier',$1)")
+        .bind(room.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let events = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        let mut events = Vec::new();
+        loop {
+            let notice = notices.recv().await.unwrap();
+            if notice.channel() == "marker_barrier" {
+                if notice.payload() == room.to_string() {
+                    break events;
+                }
+                continue;
+            }
+            let event: Value = serde_json::from_str(notice.payload()).unwrap();
+            if event["data"]["user_id"] == owner {
+                events.push(event);
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let scope = json!({"name":"chat.scope_changed","room":null,"data":{"user_id":owner}});
+    let relay = json!({"name":"chat.read_marker","room":null,"data":{
+        "user_id":owner,"role_id":access,"room_id":external,"message_id":latest.0
+    }});
+    assert_eq!(events, vec![scope.clone(), scope, relay]);
+
     sqlx::query("DELETE FROM public.messenger_room_users WHERE room_id=$1 AND user_id=$2")
         .bind(room)
         .bind(member)
@@ -208,6 +273,33 @@ async fn postgres_chat_read_markers_are_visible_scoped_and_monotone() {
         StatusCode::FORBIDDEN
     );
     server.abort();
+}
+
+async fn external_member(pool: &PgPool, agent: i32, viewer: i32, room: Uuid) -> Uuid {
+    sqlx::query_scalar(
+        "WITH service AS (
+            INSERT INTO public.services(code,label,description,connection_schema,messenger_config)
+            VALUES($1,'Synthetic bridge','','{}','{\"service\":\"matrix\"}') RETURNING id
+         ), account AS (
+            INSERT INTO public.connections(agent_id,service_id,active)
+            SELECT $2,id,true FROM service RETURNING id
+         ), room AS (
+            INSERT INTO public.messenger_rooms(id,connection_id,external_id,label,kind,conversation_type)
+            SELECT $3,id,'remote-room','Remote room','group','text' FROM account RETURNING id
+         ), identity_row AS (
+            INSERT INTO public.messenger_users(id,service_id,external_id,display_name)
+            SELECT gen_random_uuid(),id,$4,'Provider name' FROM service RETURNING id
+         )
+         INSERT INTO public.messenger_room_users(room_id,user_id)
+         SELECT room.id,identity_row.id FROM room CROSS JOIN identity_row RETURNING user_id",
+    )
+    .bind(format!("read-{}", &room.to_string()[..12]))
+    .bind(agent)
+    .bind(room)
+    .bind(format!("user:{viewer}"))
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 async fn role(pool: &PgPool, name: &str, privilege: &str) -> i32 {

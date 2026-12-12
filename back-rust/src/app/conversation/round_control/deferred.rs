@@ -6,11 +6,11 @@ use sqlx::{Acquire, FromRow};
 
 use super::{Action, Tx, execution, storage};
 use crate::app::{
-    agent::contracts::{InferenceError, InferenceRequest},
     conversation::{
         inference::RoundClaim,
         text_admission::{continuation_prompt, recent_prompt_count},
     },
+    harness::contracts::{InferenceError, InferenceRequest},
     llm::store::InferenceStore,
 };
 use crate::core::authorize;

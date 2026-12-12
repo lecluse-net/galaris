@@ -7,6 +7,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     Float,
@@ -21,6 +22,21 @@ from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
 from core.database import Base
+
+
+class DreamMonitoring(Base):
+    """Single scheduler observation shared with the monitoring API."""
+
+    __tablename__ = "dream_monitoring"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_dream_monitoring_singleton"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    publisher: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True))
+    runtime: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    pending_requested: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    pending: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB(none_as_null=True))
+    pending_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class DreamReceipt(Base):
@@ -94,4 +110,4 @@ class DreamReceipt(Base):
     )
 
 
-__all__ = ["DreamReceipt"]
+__all__ = ["DreamMonitoring", "DreamReceipt"]

@@ -27,7 +27,10 @@ SELECT jsonb_build_object(
     'first_name', a.first_name, 'last_name', a.last_name,
     'personality', a.personality, 'job_description', a.job_description, 'job_title', a.job_title,
     'content_profile', 'rich-text', 'content_profile_version', 1,
-    'has_avatar', a.has_avatar, 'updated_at', a.updated_at, 'is_owner', a.is_owner,
+    'has_avatar', a.has_avatar, 'updated_at',
+    to_char(a.updated_at AT TIME ZONE 'UTC', CASE WHEN date_trunc('second', a.updated_at) = a.updated_at
+        THEN 'YYYY-MM-DD"T"HH24:MI:SS"Z"' ELSE 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"' END),
+    'is_owner', a.is_owner,
     'team_ids', ARRAY(
         SELECT member.team_id FROM public.agent_teams member
         JOIN public.agent_groups team ON team.id = member.team_id AND team.deleted_at IS NULL
@@ -38,7 +41,7 @@ SELECT jsonb_build_object(
     'user', jsonb_build_object('id', manager.id, 'email', manager.email,
                                'display_name', manager.display_name, 'is_current_user', false,
                                'agent_id', NULL),
-    'agent_driver', a.agent_driver, 'task_harness_id', a.work_harness_id,
+    'agent_driver', a.agent_driver, 'work_harness_id', a.work_harness_id,
     'memory_item_id', a.memory_item_id, 'profile_id', a.profile_id,
     'fallback_profile_id', a.fallback_profile_id, 'voice', NULLIF(a.voice, ''),
     'profile', CASE WHEN profile.id IS NOT NULL THEN jsonb_build_object('id', profile.id, 'label', profile.label) END,

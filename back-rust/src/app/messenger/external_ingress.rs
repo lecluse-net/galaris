@@ -13,6 +13,7 @@ use uuid::Uuid;
 use crate::app::connection::messenger_account::matches_protocol;
 
 pub(crate) mod input;
+pub(crate) mod push;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
@@ -262,7 +263,7 @@ pub(crate) async fn record(
     }
     let (message, inserted) = match input {
         Some(message) => {
-            let (id, inserted) = append(&mut write, scope, message).await?;
+            let (id, inserted) = append(&mut write, scope, message, false).await?;
             (Some(id), inserted)
         }
         None => (None, false),
@@ -332,13 +333,14 @@ async fn append(
     db: &mut Tx<'_>,
     scope: Scope,
     message: ObservedText<'_>,
+    has_media: bool,
 ) -> Result<(Uuid, bool), IngressError> {
     if [message.remote_id, message.room_id, message.sender_id, message.recipient_id]
         .into_iter()
         .any(|value| !valid_key(value))
         || message.reply_to.is_some_and(|value| !valid_key(value))
         || message.sender_id == message.recipient_id
-        || message.text.trim().is_empty()
+        || (!has_media && message.text.trim().is_empty())
         || message.text.contains('\0')
         || message.text.chars().count() > 100_000
     {

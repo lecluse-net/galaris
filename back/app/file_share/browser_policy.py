@@ -104,6 +104,7 @@ def resource_privileges(uri: str, *, write: bool = False) -> tuple[str, ...]:
             "voice": (Privileges.VOICE_HISTORY_ACCESS, Privileges.VOICE_HISTORY_CONTROL),
             "goal": (Privileges.GOAL_ACCESS, Privileges.GOAL_EDIT),
             "goal_cycle": (Privileges.GOAL_ACCESS, Privileges.GOAL_EDIT),
+            "project_task": (Privileges.PROJECT_ACCESS, Privileges.PROJECT_EDIT),
             "skill": (Privileges.SKILL_ACCESS, Privileges.SKILL_EDIT),
         }
         if write:

@@ -217,13 +217,14 @@ from .galaris_provider import (
     register_code_resource_provider,
     register_contact_resource_provider,
     register_topic_resource_provider,
+    register_project_resource_provider,
 )
 __all__ += ["prepared_resource"]
 __all__ += ["purge_prepared_files"]
 __all__ += ["document_rag_cache"]
 __all__ += ["register_document_retriever"]
 __all__ += ["register_code_resource_provider", "register_contact_resource_provider",
-            "register_calendar_resource_provider", "register_topic_resource_provider"]
+            "register_calendar_resource_provider", "register_topic_resource_provider", "register_project_resource_provider"]
 from core.preview import register_web_image_provider
 
 register_web_image_provider(document_web_image)

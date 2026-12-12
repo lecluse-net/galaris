@@ -1,7 +1,5 @@
-//! Bounded, read-only IMAP discovery for the connection editor.
-//!
-//! This transport does not select a mailbox or fetch a message. Credentials
-//! are sent only after the configured server has been authenticated by TLS.
+//! Bounded, read-only IMAP discovery and live indexed message checks.
+//! Credentials are sent only after server authentication with TLS.
 
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -27,6 +25,7 @@ static TRUST: OnceCell<Arc<ClientConfig>> = OnceCell::const_new();
 
 #[cfg(test)]
 pub(super) mod fixture;
+pub(super) mod search;
 #[cfg(test)]
 mod tests;
 
@@ -66,24 +65,27 @@ impl From<io::Error> for Failure {
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(super) struct Folder {
-    name: String,
-    delimiter: Option<String>,
+    pub(super) name: String,
+    pub(super) delimiter: Option<String>,
     attributes: Vec<String>,
-    role: Option<&'static str>,
-    selectable: bool,
+    pub(super) role: Option<&'static str>,
+    pub(super) selectable: bool,
     label: String,
 }
 
 pub(super) async fn discover(settings: Settings) -> Result<Vec<Folder>, Failure> {
-    let trust = TRUST
+    discover_with_trust(settings, system_client().await?).await
+}
+
+pub(super) async fn system_client() -> Result<Arc<ClientConfig>, Failure> {
+    Ok(TRUST
         .get_or_try_init(|| async {
             tokio::task::spawn_blocking(system_trust)
                 .await
                 .map_err(|_| Failure::Unavailable)?
         })
         .await?
-        .clone();
-    discover_with_trust(settings, trust).await
+        .clone())
 }
 
 fn system_trust() -> Result<Arc<ClientConfig>, Failure> {
@@ -107,9 +109,122 @@ pub(super) async fn discover_with_trust(
     settings: Settings,
     trust: Arc<ClientConfig>,
 ) -> Result<Vec<Folder>, Failure> {
-    let server = ServerName::try_from(settings.host.clone()).map_err(|_| Failure::Configuration)?;
+    session(settings, trust, |wire, budget| {
+        let mut folders = Vec::new();
+        command(wire, budget, "A3", "LIST \"\" *", |line, literal| {
+            if let Some(folder) = folder(line, literal) {
+                if folders.len() == MAX_FOLDERS {
+                    return Err(Failure::Unavailable);
+                }
+                folders.push(folder);
+            }
+            Ok(())
+        })?;
+        Ok(folders)
+    })
+    .await
+}
+
+/// Check the same INBOX generation and UID without marking anything read
+/// or transferring arbitrary MIME data. A stale UID must never be reused.
+pub(super) async fn indexed_present(
+    settings: Settings,
+    validity: u32,
+    uid: u32,
+) -> Result<bool, Failure> {
+    #[cfg(test)]
+    let trust = fixture::trust();
+    #[cfg(not(test))]
+    let trust = system_client().await?;
+    session(settings, trust, move |wire, budget| {
+        let mut current = None;
+        command(wire, budget, "A3", "EXAMINE INBOX", |line, _| {
+            if let Some(value) = line.strip_prefix(b"* OK [UIDVALIDITY ") {
+                let digits = value
+                    .split(|b| *b == b']')
+                    .next()
+                    .ok_or(Failure::Unavailable)?;
+                if current.is_some() || digits.len() == value.len() {
+                    return Err(Failure::Unavailable);
+                }
+                current = Some(
+                    std::str::from_utf8(digits)
+                        .ok()
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .ok_or(Failure::Unavailable)?,
+                );
+            }
+            Ok(())
+        })?;
+        if current != Some(validity) {
+            return Ok(false);
+        }
+        let mut present = false;
+        let expected = format!("* SEARCH {uid}");
+        command(
+            wire,
+            budget,
+            "A5",
+            &format!("UID SEARCH UID {uid}"),
+            |line, _| {
+                present |= line.eq_ignore_ascii_case(expected.as_bytes());
+                Ok(())
+            },
+        )?;
+        Ok(present)
+    })
+    .await
+}
+
+type Wire = BufReader<StreamOwned<ClientConnection, DeadlineIo>>;
+async fn session<T: Send + 'static>(
+    settings: Settings,
+    trust: Arc<ClientConfig>,
+    read: impl FnOnce(&mut Wire, &mut usize) -> Result<T, Failure> + Send + 'static,
+) -> Result<T, Failure> {
     let username = quoted(&settings.username)?;
     let password = quoted(&settings.password)?;
+    let security = settings.security;
+    bounded(settings, trust, move |socket, tls| {
+        let mut budget = MAX_RESPONSE;
+        let socket = if security == Security::StartTls {
+            let mut plain = BufReader::new(socket);
+            greeting(&mut plain, &mut budget)?;
+            command(&mut plain, &mut budget, "A0", "STARTTLS", |_, _| Ok(()))?;
+            if !plain.buffer().is_empty() {
+                return Err(Failure::Unavailable);
+            }
+            plain.into_inner()
+        } else {
+            socket
+        };
+        let mut wire = BufReader::new(StreamOwned::new(tls, socket));
+        if security == Security::Tls {
+            greeting(&mut wire, &mut budget)?;
+        }
+        command(
+            &mut wire,
+            &mut budget,
+            "A1",
+            &format!("LOGIN {username} {password}"),
+            |_, _| Ok(()),
+        )?;
+        command(&mut wire, &mut budget, "A2", "NOOP", |_, _| Ok(()))?;
+        let result = read(&mut wire, &mut budget);
+        let _ = write_command(&mut wire, "A4", "LOGOUT");
+        result
+    })
+    .await
+}
+
+/// One shared deadline and connection limit for Mail protocols, including
+/// the unauthenticated negotiation phase before a TLS upgrade.
+pub(super) async fn bounded<T: Send + 'static>(
+    settings: Settings,
+    trust: Arc<ClientConfig>,
+    exchange: impl FnOnce(DeadlineIo, ClientConnection) -> Result<T, Failure> + Send + 'static,
+) -> Result<T, Failure> {
+    let server = ServerName::try_from(settings.host.clone()).map_err(|_| Failure::Configuration)?;
     let deadline = Instant::now() + TOTAL_TIMEOUT;
     let permit = timeout(TOTAL_TIMEOUT, ADMISSION.acquire())
         .await
@@ -130,52 +245,8 @@ pub(super) async fn discover_with_trust(
         let _permit = permit;
         socket.set_nonblocking(false)?;
         let socket = DeadlineIo { socket, deadline };
-        let mut budget = MAX_RESPONSE;
-        let socket = if settings.security == Security::StartTls {
-            let mut plain = BufReader::new(socket);
-            greeting(&mut plain, &mut budget)?;
-            command(&mut plain, &mut budget, "A0", "STARTTLS", |_, _| Ok(()))?;
-            // Buffered octets after STARTTLS are not trusted TLS traffic.
-            if !plain.buffer().is_empty() {
-                return Err(Failure::Unavailable);
-            }
-            plain.into_inner()
-        } else {
-            socket
-        };
         let tls = ClientConnection::new(trust, server).map_err(|_| Failure::Unavailable)?;
-        let mut wire = BufReader::new(StreamOwned::new(tls, socket));
-        if settings.security == Security::Tls {
-            greeting(&mut wire, &mut budget)?;
-        }
-        command(
-            &mut wire,
-            &mut budget,
-            "A1",
-            &format!("LOGIN {username} {password}"),
-            |_, _| Ok(()),
-        )?;
-        command(&mut wire, &mut budget, "A2", "NOOP", |_, _| Ok(()))?;
-        let mut folders = Vec::new();
-        command(
-            &mut wire,
-            &mut budget,
-            "A3",
-            "LIST \"\" *",
-            |line, literal| {
-                if let Some(folder) = folder(line, literal) {
-                    if folders.len() == MAX_FOLDERS {
-                        return Err(Failure::Unavailable);
-                    }
-                    folders.push(folder);
-                }
-                Ok(())
-            },
-        )?;
-        // Closing the transport ends the authenticated session even if the
-        // provider does not reply to LOGOUT.
-        let _ = write_command(&mut wire, "A4", "LOGOUT");
-        Ok(folders)
+        exchange(socket, tls)
     });
     timeout(deadline.saturating_duration_since(Instant::now()), worker)
         .await
@@ -183,7 +254,7 @@ pub(super) async fn discover_with_trust(
         .map_err(|_| Failure::Unavailable)?
 }
 
-struct DeadlineIo {
+pub(super) struct DeadlineIo {
     socket: TcpStream,
     deadline: Instant,
 }
@@ -226,7 +297,7 @@ fn quoted(value: &str) -> Result<String, Failure> {
     ))
 }
 
-fn read_line(wire: &mut impl BufRead, budget: &mut usize) -> Result<Vec<u8>, Failure> {
+pub(super) fn read_line(wire: &mut impl BufRead, budget: &mut usize) -> Result<Vec<u8>, Failure> {
     let mut line = Vec::new();
     loop {
         let pending = wire.fill_buf()?;
@@ -429,7 +500,7 @@ fn folder(line: &[u8], literal: Option<&[u8]>) -> Option<Folder> {
     })
 }
 
-fn display_name(name: &str) -> String {
+pub(super) fn display_name(name: &str) -> String {
     let mut output = String::new();
     let mut rest = name;
     while let Some((prefix, escaped)) = rest.split_once('&') {

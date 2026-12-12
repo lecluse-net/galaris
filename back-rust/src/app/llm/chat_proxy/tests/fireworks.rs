@@ -2,8 +2,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 
 use super::*;
 use crate::app::{
-    agent::contracts::{DriverEvent, InferenceDriver},
-    llm::{model_admission::prepare_metered_model, rig::RigImage},
+    harness::contracts::{DriverEvent, InferenceDriver},
+    llm::{model_admission::prepare_metered_model, rig::RigMedia},
 };
 
 const MODEL: &str = "accounts/fireworks/models/synthetic-catalog-vision";
@@ -199,7 +199,7 @@ async fn postgres_fireworks_admits_chat_controls_and_only_catalogue_approved_vis
                 .unwrap();
             assert_eq!(model.driver.supports_image_input(), allowed);
             let id = Uuid::new_v4();
-            let image = RigImage::new("image/png", STANDARD.decode(PNG).unwrap()).unwrap();
+            let image = RigMedia::new("image/png", STANDARD.decode(PNG).unwrap()).unwrap();
             let call = model.driver.physical_image_call_for(id, image);
             let inference = serde_json::from_value::<ChatInput>(proxy_request(false, json!("low")))
                 .unwrap()

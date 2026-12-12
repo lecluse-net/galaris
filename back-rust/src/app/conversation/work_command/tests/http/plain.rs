@@ -1,8 +1,11 @@
 use super::*;
 
+mod clarification;
+mod delegation;
+
 const LOW_MODEL: &str = "fixture-chat-work-dispatcher";
 const PLANNER_MODEL: &str = "fixture-chat-work-planner";
-const HIGH_DEMAND: &str = "Write a detailed synthetic comparison of two fictional museum exhibits.";
+const HIGH_DEMAND: &str = "Write a detailed synthetic comparison of two fictional museum exhibits for curator@example.org.";
 const PLAN_DEMAND: &str =
     "Prepare two independent synthetic summaries, each with a separate result.";
 const PLANNED_DEMAND: &str = "Coordinate the synthetic lighthouse facts into one reviewed summary.";
@@ -10,9 +13,22 @@ const LEAF_DEMAND: &str = "Write the synthetic lighthouse review in plain text."
 const LEAF_LABEL: &str = "Review the synthetic lighthouse facts";
 const LEAF_RESULT: &str = "The synthetic lighthouse facts were reviewed in one text step.";
 const SYNTHESIS: &str = "The coordinated synthetic lighthouse summary is ready.";
+const SUBMIT_DEMAND: &str = "Start a background Work to describe the synthetic shell.";
+const EXTRA: &str = "Include the synthetic specimen number.";
+const REPLACE_DEMAND: &str = "Replace the latest synthetic shell Work with a second survey.";
+const REPLAY_DEMAND: &str = "Repeat the prior replacement for ";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Phase {
+    Submit,
+    Inspect,
+    Amend,
+    InspectLatest,
+    Replace,
+    Delegate,
+    Directory,
+    Peer,
+    Confirm,
     Prepare,
     Dispatch,
     Execute,
@@ -22,6 +38,7 @@ enum Phase {
 }
 
 struct DispatcherFixture {
+    peer: Mutex<Option<(i32, Uuid, bool)>>,
     started: Semaphore,
     release: Semaphore,
     calls: Mutex<Vec<Phase>>,
@@ -58,6 +75,39 @@ struct Leaf {
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_chat_http_plain_work_uses_the_durable_dispatcher() {
+    serve_journey(Journey::Direct).await
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_chat_http_plain_work_run_queues_and_amends_once() {
+    serve_journey(Journey::Submit).await
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_chat_http_plain_work_run_replaces_before_dispatch() {
+    serve_journey(Journey::QueuedReplacement).await
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_chat_http_plain_work_run_blocks_changed_predecessor() {
+    serve_journey(Journey::ChangedPredecessor).await
+}
+
+enum Journey {
+    Direct,
+    Submit,
+    QueuedReplacement,
+    ChangedPredecessor,
+    Delegation,
+    RevokedPeer,
+    RevokedSummary,
+    PeerMessage { revoke: bool },
+}
+
+async fn serve_journey(journey: Journey) {
     let pool = PgPoolOptions::new()
         .max_connections(12)
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
@@ -72,6 +122,7 @@ async fn postgres_chat_http_plain_work_uses_the_durable_dispatcher() {
         "rust_test"
     );
     let fixture = Arc::new(DispatcherFixture {
+        peer: Mutex::new(None),
         started: Semaphore::new(0),
         release: Semaphore::new(0),
         calls: Mutex::new(Vec::new()),
@@ -129,7 +180,9 @@ async fn postgres_chat_http_plain_work_uses_the_durable_dispatcher() {
         listener.local_addr().unwrap(),
         source.room
     );
-    let app = message_router::routes().with_state(state);
+    let app = message_router::routes()
+        .merge(crate::app::work::native_router::routes())
+        .with_state(state);
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let worker_handle = tokio::spawn(native_text::serve(
         pool.clone(),
@@ -144,6 +197,66 @@ async fn postgres_chat_http_plain_work_uses_the_durable_dispatcher() {
     let notifications = tokio::spawn(work_notifications::serve(pool.clone(), shutdown.clone()));
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
+    if !matches!(journey, Journey::Direct) {
+        submit_work(pool, source, client, endpoint, sender, fixture, journey).await;
+    } else {
+        direct_work(
+            pool, source, client, endpoint, sender, outsider, fixture, low, high, &key,
+        )
+        .await;
+    }
+    shutdown.cancel();
+    notifications.await.unwrap();
+    inference.await.unwrap();
+    worker_handle.await.unwrap();
+    server.abort();
+    upstream.abort();
+}
+
+async fn direct_work(
+    pool: PgPool,
+    source: Source,
+    client: &reqwest::Client,
+    endpoint: String,
+    sender: String,
+    outsider: String,
+    fixture: Arc<DispatcherFixture>,
+    low: i32,
+    high: i32,
+    key: &str,
+) {
+    // The local composer only speaks for an authenticated human. A peer
+    // cannot use that transport to turn a directive into a background Work.
+    let identity = "UPDATE public.messenger_users u SET is_ai=$3
+        FROM public.messenger_room_users m
+        WHERE m.room_id=$1 AND m.user_id=u.id AND u.galaris_user_id=$2";
+    let changed = sqlx::query(identity)
+        .bind(source.room)
+        .bind(source.requester)
+        .bind(true)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    let unauthorized = json!({"client_message_id":Uuid::new_v4(),"text":"@plan Attempt a peer instruction.",
+        "text_format":"composer","expected_deep":false,"language":"en"});
+    let (status, _) = send(client, &endpoint, &sender, &unauthorized).await;
+    sqlx::query(identity)
+        .bind(source.room)
+        .bind(source.requester)
+        .bind(false)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(fixture.calls.lock().unwrap().is_empty());
+    assert!(
+        !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM public.work WHERE agent_id=$1)")
+            .bind(source.agent)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    );
 
     let mut previous = Vec::new();
     for (number, (demand, hidden, route, effort, planned)) in [
@@ -223,6 +336,22 @@ async fn postgres_chat_http_plain_work_uses_the_durable_dispatcher() {
         assert_eq!(outcome.attempt_count, outcome.notified_attempt);
         assert_eq!(outcome.dispatch["decision"]["route"], route);
         assert_eq!(outcome.dispatch["decision"]["effort"], effort);
+        let contacts = &outcome.dispatch["contact_infos"];
+        if demand == HIGH_DEMAND {
+            assert_eq!(contacts[0]["value"], "curator@example.org");
+            let queued: Vec<Value> = sqlx::query_scalar(
+                "SELECT coordinate FROM public.contact_discovery_jobs
+                 WHERE agent_id=$1 AND source_kind='work' AND source_ref=$2",
+            )
+            .bind(source.agent)
+            .bind(outcome.work.to_string())
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(queued, [contacts[0].clone()]);
+        } else {
+            assert_eq!(contacts, &json!([]));
+        }
         assert!(close_cost(
             outcome.dispatch["cost"].as_f64().unwrap(),
             0.013
@@ -285,6 +414,8 @@ async fn postgres_chat_http_plain_work_uses_the_durable_dispatcher() {
             assert_eq!(outcome.attempt_count, 3);
             assert!(close_cost(outcome.cost, 0.063));
             let plan = outcome.plan.unwrap();
+            assert_eq!(plan["steps"][0]["organization"], "tracked");
+            assert_eq!(plan["steps"][0]["effort"], "high");
             assert_eq!(plan["cursor"], 1);
             assert!(close_cost(
                 plan["accounted_child_cost"].as_f64().unwrap(),
@@ -297,7 +428,7 @@ async fn postgres_chat_http_plain_work_uses_the_durable_dispatcher() {
             assert_eq!(notice.text, SYNTHESIS);
             expected.extend([
                 ("agent.planning", Some(outcome.work), high, 0.013),
-                ("agent.exec", Some(leaf.id), source.model, 0.013),
+                ("agent.exec", Some(leaf.id), high, 0.013),
                 ("agent.synthesis", Some(outcome.work), high, 0.011),
             ]);
         } else if route == "EXEC" {
@@ -370,12 +501,388 @@ async fn postgres_chat_http_plain_work_uses_the_durable_dispatcher() {
             Phase::Synthesize
         ]
     );
-    shutdown.cancel();
-    notifications.await.unwrap();
-    inference.await.unwrap();
-    worker_handle.await.unwrap();
-    server.abort();
-    upstream.abort();
+    // Both models are valid, but the high-effort target was replaced while
+    // the provider was deciding. Neither target can consume that answer.
+    let before = fixture.calls.lock().unwrap().len();
+    let request = json!({"client_message_id":Uuid::new_v4(),"text":format!("@work {HIGH_DEMAND}"),
+        "text_format":"composer","expected_deep":false,"language":"en"});
+    let (status, receipt) = send(client, &endpoint, &sender, &request).await;
+    assert_eq!(status, StatusCode::CREATED, "{receipt}");
+    let input = serde_json::from_value(receipt["id"].clone()).unwrap();
+    tokio::time::timeout(Duration::from_secs(20), fixture.started.acquire())
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
+    let replace = "UPDATE public.llm_profiles p SET text_high_llm_id=$2 FROM public.agents a WHERE a.id=$1 AND a.profile_id=p.id";
+    sqlx::query(replace)
+        .bind(source.agent)
+        .bind(source.model)
+        .execute(&pool)
+        .await
+        .unwrap();
+    fixture.release.add_permits(1);
+    let result = tokio::time::timeout(Duration::from_secs(22), async {
+        loop {
+            if let Some(result) = completed(&pool, input).await {
+                break result;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("changed profile should close the dispatch");
+    sqlx::query(replace)
+        .bind(source.agent)
+        .bind(high)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        &fixture.calls.lock().unwrap()[before..],
+        &[Phase::Prepare, Phase::Dispatch]
+    );
+    assert_eq!(result.status, "ERROR");
+    assert_eq!(result.attempt_count, 1);
+    assert!(close_cost(result.cost, 0.026));
+    clarification::exercise(
+        &pool, &source, client, &endpoint, &sender, &outsider, &fixture, key,
+    )
+    .await;
+    sqlx::query("UPDATE public.llm_profiles p SET text_low_llm_id=NULL FROM public.agents a WHERE a.id=$1 AND a.profile_id=p.id")
+        .bind(source.agent).execute(&pool).await.unwrap();
+    for (directive, route, effort) in [
+        ("@work", None, None),
+        ("@work @standard", None, Some("standard")),
+        ("@exec", Some("EXEC"), None),
+    ] {
+        let before = fixture.calls.lock().unwrap().len();
+        let request = json!({"client_message_id":Uuid::new_v4(),"text":format!("{directive} Describe a fictional shell for reader@example.org."),
+        "text_format":"composer","expected_deep":false,"language":"en"});
+        let (status, receipt) = send(client, &endpoint, &sender, &request).await;
+        assert_eq!(status, StatusCode::CREATED, "{receipt}");
+        let input = serde_json::from_value(receipt["id"].clone()).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(22), async {
+            loop {
+                if let Some(result) = completed(&pool, input).await {
+                    break result;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("text answer without a configured dispatcher");
+        if let Some(route) = route {
+            assert_human_route(&pool, input, route).await;
+        }
+        assert_eq!(
+            &fixture.calls.lock().unwrap()[before..],
+            &[Phase::Prepare, Phase::Execute]
+        );
+        assert_eq!(result.status, "SUCCESS");
+        assert_eq!(
+            (
+                result.forced_route.as_deref(),
+                result.forced_effort.as_deref()
+            ),
+            (route, effort)
+        );
+        assert_eq!(result.dispatch["decision_inference"], Value::Null);
+        assert_eq!(
+            result.dispatch["contact_infos"][0]["value"],
+            "reader@example.org"
+        );
+        assert_eq!(result.dispatch["decision"]["effort"], "standard");
+        assert_eq!(result.execution.unwrap()["result"], ANSWER);
+        assert!(close_cost(result.cost, 0.026));
+    }
+    // A forced PLAN has its own durable CREATE receipt. It only needs the
+    // planner profile, even when dispatch inference is not configured.
+    let before = fixture.calls.lock().unwrap().len();
+    let request = json!({"client_message_id":Uuid::new_v4(),"text":format!("@plan {PLANNED_DEMAND}"),
+        "text_format":"composer","expected_deep":false,"language":"en"});
+    let (status, receipt) = send(client, &endpoint, &sender, &request).await;
+    assert_eq!(status, StatusCode::CREATED, "{receipt}");
+    let input = serde_json::from_value(receipt["id"].clone()).unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Some(result) = completed(&pool, input).await {
+                break result;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("forced plan completed and notified");
+    assert_human_route(&pool, input, "PLAN").await;
+    assert_eq!(
+        &fixture.calls.lock().unwrap()[before..],
+        &[Phase::Prepare, Phase::Plan, Phase::Leaf, Phase::Synthesize]
+    );
+    assert_eq!(result.status, "SUCCESS");
+    assert_eq!(result.forced_route.as_deref(), Some("PLAN"));
+    assert_eq!(result.forced_effort.as_deref(), Some("high"));
+    assert_eq!(result.dispatch["decision_inference"], Value::Null);
+    assert_eq!(result.dispatch["decision"]["effort"], "high");
+    assert_eq!(result.execution.unwrap()["result"], SYNTHESIS);
+    assert!(close_cost(result.cost, 0.050));
+}
+
+async fn assert_human_route(pool: &PgPool, input: Uuid, future: &str) {
+    let trace: Value = sqlx::query_scalar(
+        "SELECT r.execution_result#>'{metadata,dispatch_result}' FROM public.conversation_rounds r
+         JOIN public.conversation_round_messages i ON i.round_id=r.id AND i.role='input'
+         WHERE i.message_id=$1 AND r.status='SUCCEEDED'",
+    )
+    .bind(input)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(trace["decision"]["route"], "EXEC");
+    assert_eq!(trace["decision"]["effort"], "standard");
+    assert_eq!(trace["pipeline_policy"]["use_planner"], false);
+    assert_eq!(trace["decision_inference"], Value::Null);
+    assert_eq!(trace["conversation_route_directive"], future);
+}
+
+async fn submit_work(
+    pool: PgPool,
+    source: Source,
+    client: &reqwest::Client,
+    endpoint: String,
+    sender: String,
+    fixture: Arc<DispatcherFixture>,
+    journey: Journey,
+) {
+    let queued = matches!(
+        journey,
+        Journey::QueuedReplacement | Journey::ChangedPredecessor
+    );
+    // A genuine Chat turn, without @work, publishes a single Work even if
+    // the provider repeats the same tool action with a new call ID.
+    sqlx::query("UPDATE public.agents SET user_id=$2 WHERE id=$1")
+        .bind(source.agent)
+        .bind(source.requester)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO services(code,label,description,connection_schema) VALUES('work','Work','','{}') ON CONFLICT(code) DO NOTHING")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO connections(service_id,agent_id,active) SELECT id,$1,true FROM services WHERE code='work'")
+        .bind(source.agent).execute(&pool).await.unwrap();
+    if matches!(
+        journey,
+        Journey::Delegation
+            | Journey::RevokedPeer
+            | Journey::RevokedSummary
+            | Journey::PeerMessage { .. }
+    ) {
+        return delegation::exercise(
+            &pool, &source, client, &endpoint, &sender, &fixture, journey,
+        )
+        .await;
+    }
+    let before = fixture.calls.lock().unwrap().len();
+    let mut slot = pool.begin().await.unwrap();
+    if queued {
+        native_text::occupy_agent_slot(&mut slot, source.agent).await;
+    }
+    fixture.release.add_permits(1);
+    let request = json!({"client_message_id":Uuid::new_v4(),"text":SUBMIT_DEMAND,"text_format":"composer","expected_deep":false,"language":"en"});
+    let (status, receipt) = send(client, &endpoint, &sender, &request).await;
+    assert_eq!(status, StatusCode::CREATED, "{receipt}");
+    let input = serde_json::from_value(receipt["id"].clone()).unwrap();
+    let original = if queued {
+        acknowledged(&pool, input).await
+    } else {
+        let result = tokio::time::timeout(Duration::from_secs(22), async {
+            loop {
+                if let Some(result) = completed(&pool, input).await {
+                    break result;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "missing Chat Work receipt, phases {:?}",
+                &fixture.calls.lock().unwrap()[before..]
+            )
+        });
+        assert_eq!(result.status, "SUCCESS");
+        assert_eq!(result.forced_route.as_deref(), Some("EXEC"));
+        assert_eq!(result.forced_effort, None);
+        assert_eq!(result.execution.unwrap()["result"], ANSWER);
+        assert!(close_cost(result.cost, 0.026));
+        assert_eq!(
+            &fixture.calls.lock().unwrap()[before..],
+            &[
+                Phase::Submit,
+                Phase::Submit,
+                Phase::Inspect,
+                Phase::Amend,
+                Phase::Amend,
+                Phase::Amend,
+                Phase::Confirm,
+                Phase::Dispatch,
+                Phase::Execute
+            ]
+        );
+        result.work
+    };
+    let persisted: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM work WHERE messenger_message_id=$1")
+            .bind(input)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(persisted, 1);
+    let rows: Vec<(String,String,bool)>=sqlx::query_as("SELECT instruction,disposition,applied_at IS NOT NULL FROM public.work_amendments WHERE work_id=$1")
+        .bind(original).fetch_all(&pool).await.unwrap();
+    assert_eq!(
+        rows,
+        vec![(EXTRA.to_owned(), "AMEND_QUEUED".to_owned(), true)]
+    );
+    let before = fixture.calls.lock().unwrap().len();
+    fixture.release.add_permits(1);
+    let request = json!({"client_message_id":Uuid::new_v4(),"text":REPLACE_DEMAND,"text_format":"composer","expected_deep":false,"language":"en"});
+    let (status, receipt) = send(client, &endpoint, &sender, &request).await;
+    assert_eq!(status, StatusCode::CREATED, "{receipt}");
+    let input = serde_json::from_value(receipt["id"].clone()).unwrap();
+    if queued {
+        let replacement = acknowledged(&pool, input).await;
+        let retired:bool=sqlx::query_scalar(
+            "SELECT w.status='ERROR' AND w.attempt_count=0 AND l.notification_state='SKIPPED'
+                AND w.data->'_replacement_successor'=to_jsonb($2::uuid)
+             FROM public.work w JOIN public.conversation_work_links l ON l.work_id=w.id WHERE w.id=$1"
+        ).bind(original).bind(replacement).fetch_one(&pool).await.unwrap();
+        assert!(retired);
+        if matches!(journey, Journey::ChangedPredecessor) {
+            // The replacement only acknowledged the previous run. A new
+            // identity on that source voids the stop proof before release.
+            let changed=sqlx::query("UPDATE public.work
+                SET data=data||jsonb_build_object('_agent_run_identity',jsonb_build_object('request_run_id',$2::uuid))
+                WHERE id=$1 AND status='ERROR'")
+                .bind(original).bind(Uuid::new_v4()).execute(&pool).await.unwrap();
+            assert_eq!(changed.rows_affected(), 1);
+            slot.rollback().await.unwrap();
+            tokio::time::timeout(Duration::from_secs(22),async {
+                loop {
+                    let stopped:bool=sqlx::query_scalar("SELECT w.status='ERROR' AND w.lease_token IS NULL
+                       AND w.attempt_count=0 AND l.notification_state='SKIPPED' AND w.last_error IS NOT NULL
+                       AND NOT EXISTS(SELECT FROM public.work_attempts a WHERE a.work_id=w.id)
+                       FROM public.work w JOIN public.conversation_work_links l ON l.work_id=w.id
+                       WHERE w.id=$1").bind(replacement).fetch_one(&pool).await.unwrap();
+                    if stopped{break}
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }).await.expect("unverified replacement closed before dispatch");
+            assert_eq!(
+                &fixture.calls.lock().unwrap()[before..],
+                &[
+                    Phase::InspectLatest,
+                    Phase::Replace,
+                    Phase::Replace,
+                    Phase::Replace,
+                    Phase::Confirm
+                ]
+            );
+            return;
+        }
+    }
+    slot.rollback().await.unwrap();
+    let successor = tokio::time::timeout(Duration::from_secs(22), async {
+        loop {
+            if let Some(item) = completed(&pool, input).await {
+                break item;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "missing successor, phases {:?}",
+            &fixture.calls.lock().unwrap()[before..]
+        )
+    });
+    assert_eq!(successor.status, "SUCCESS");
+    assert_ne!(successor.work, original);
+    assert_eq!(
+        &fixture.calls.lock().unwrap()[before..],
+        &[
+            Phase::InspectLatest,
+            Phase::Replace,
+            Phase::Replace,
+            Phase::Replace,
+            Phase::Confirm,
+            Phase::Dispatch,
+            Phase::Execute
+        ]
+    );
+    let linked:i64=sqlx::query_scalar("SELECT count(*) FROM public.work w JOIN public.work old ON w.source_work_id=old.id
+        WHERE old.id=$1 AND old.status::text=$3 AND old.data->'_replacement_successor'=to_jsonb(w.id)
+        AND w.data#>>'{_replacement,state}'='confirmed' AND w.messenger_message_id=$2")
+        .bind(original).bind(input).bind(if queued {"ERROR"}else{"SUCCESS"}).fetch_one(&pool).await.unwrap();
+    assert_eq!(linked, 1);
+    if queued {
+        return;
+    }
+    let before = fixture.calls.lock().unwrap().len();
+    let request = json!({"client_message_id":Uuid::new_v4(),
+        "text":format!("{REPLAY_DEMAND}{original}"),
+        "text_format":"composer","expected_deep":false,"language":"en"});
+    let (status, receipt) = send(client, &endpoint, &sender, &request).await;
+    assert_eq!(status, StatusCode::CREATED, "{receipt}");
+    let input: Uuid = serde_json::from_value(receipt["id"].clone()).unwrap();
+    let delivered=tokio::time::timeout(Duration::from_secs(22),async {
+        loop {
+            let finished:Option<(String,i64)>=sqlx::query_as(
+                "SELECT r.status,(SELECT count(*) FROM public.conversation_work_links l WHERE l.round_id=r.id)
+                 FROM public.conversation_rounds r JOIN public.conversation_round_messages i ON i.round_id=r.id
+                 WHERE i.message_id=$1 AND i.role='input' AND r.delivery_state='DELIVERED'"
+            ).bind(input).fetch_optional(&pool).await.unwrap();
+            if let Some(result)=finished{break result}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.expect("cross-turn replay delivered");
+    assert_eq!(delivered, ("SUCCEEDED".to_owned(), 0));
+    assert_eq!(
+        &fixture.calls.lock().unwrap()[before..],
+        &[Phase::Inspect, Phase::Replace, Phase::Confirm]
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM public.work WHERE source_work_id=$1")
+        .bind(original)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+async fn acknowledged(pool: &PgPool, input: Uuid) -> Uuid {
+    tokio::time::timeout(Duration::from_secs(22), async {
+        loop {
+            let work = sqlx::query_scalar::<_, Uuid>(
+                "SELECT w.id FROM public.work w
+                JOIN public.conversation_work_links l ON l.work_id=w.id
+                JOIN public.conversation_rounds r ON r.id=l.round_id
+                WHERE w.messenger_message_id=$1 AND w.status='CREATE' AND w.attempt_count=0
+                AND w.lease_token IS NULL AND r.status='SUCCEEDED' AND r.delivery_state='DELIVERED'
+                AND l.notification_state='IDLE'",
+            )
+            .bind(input)
+            .fetch_optional(pool)
+            .await
+            .unwrap();
+            if let Some(id) = work {
+                break id;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("Work queued before dispatch")
 }
 
 async fn completed(pool: &PgPool, input: Uuid) -> Option<CompletedWork> {
@@ -400,7 +907,131 @@ async fn model(
         .as_str()
         .unwrap();
     let tool = &request["tools"][0]["function"];
-    let (phase, fields) = if model == LOW_MODEL {
+    let peer = *fixture.peer.lock().unwrap();
+    let (phase, fields) = if model == LOW_MODEL
+        && request["tools"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|t| t["function"]["name"] == "work_run"))
+    {
+        let last = request["messages"].as_array().unwrap().last().unwrap();
+        let last_id = last["tool_call_id"].as_str().unwrap_or_default();
+        if last_id.is_empty() && prompt.contains(REPLAY_DEMAND) {
+            let id = prompt.split_once(REPLAY_DEMAND).unwrap().1;
+            let old = Uuid::parse_str(&id[..36]).unwrap();
+            (
+                Phase::Inspect,
+                Some(json!({"work_id":format!("galaris://work/{old}")})),
+            )
+        } else if last_id == "previous" {
+            let old: Value = serde_json::from_str(prompt).expect(prompt);
+            (
+                Phase::Replace,
+                Some(
+                    json!({"disposition":"REPLACE","target_work_id":old["resource_uri"],
+                "expected_revision":old["revision"],"label":"Second survey",
+                "objective":format!("<p>Second survey. {PREPARED_CONTEXT}"),"mode":"exec"}),
+                ),
+            )
+        } else if last_id == "replay" {
+            let result: Value = serde_json::from_str(prompt).expect(prompt);
+            assert_eq!(result["action"], "REPLACE");
+            assert_eq!(result["created"], false);
+            assert_eq!(result["queued"], false);
+            assert_eq!(result["status"], "SUCCESS");
+            (Phase::Confirm, None)
+        } else if last_id.is_empty() && prompt.contains(REPLACE_DEMAND) {
+            (Phase::InspectLatest, Some(json!({"limit":1})))
+        } else if matches!(
+            last_id,
+            "latest" | "stale_replace" | "successor" | "same_successor"
+        ) {
+            let result: Value = serde_json::from_str(prompt).expect(prompt);
+            if last_id == "stale_replace" {
+                assert_eq!(result["conflict"], "replacement_unavailable");
+            }
+            if matches!(last_id, "successor" | "same_successor") {
+                assert_eq!(result["action"], "REPLACE");
+                assert_eq!(result["created"], last_id == "successor");
+            }
+            if last_id == "same_successor" {
+                (Phase::Confirm, None)
+            } else {
+                let observed = request["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|r| r["tool_call_id"] == "latest")
+                    .unwrap();
+                let rows: Value =
+                    serde_json::from_str(observed["content"].as_str().unwrap()).unwrap();
+                let old = &rows[0];
+                assert!(matches!(old["status"].as_str(), Some("SUCCESS" | "CREATE")));
+                (
+                    Phase::Replace,
+                    Some(
+                        json!({"disposition":"REPLACE","target_work_id":old["resource_uri"],
+                    "expected_revision":old["revision"].as_i64().unwrap()+i64::from(last_id=="latest"),"label":"Second survey",
+                    "objective":format!("<p>Second survey. {PREPARED_CONTEXT}"),"mode":"exec"}),
+                    ),
+                )
+            }
+        } else if last_id.is_empty() || last_id == "submit_once" {
+            if last_id.is_empty() {
+                assert!(prompt.contains(SUBMIT_DEMAND));
+            } else {
+                let result: Value = serde_json::from_str(prompt).expect(prompt);
+                assert_eq!(result["created"], true);
+                assert_eq!(result["queued"], true);
+            }
+            (
+                Phase::Submit,
+                Some(
+                    json!({"label":"Synthetic shell","objective":format!("<p>{PREPARED_CONTEXT}"),"mode":"exec"}),
+                ),
+            )
+        } else if last_id == "submit_again" {
+            let result: Value = serde_json::from_str(prompt).expect(prompt);
+            assert_eq!(result["created"], false);
+            (
+                Phase::Inspect,
+                Some(json!({"work_id":result["resource_uri"]})),
+            )
+        } else {
+            let result: Value = serde_json::from_str(prompt).expect(prompt);
+            let read = request["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["tool_call_id"] == "inspect_work")
+                .unwrap();
+            let initial: Value = serde_json::from_str(read["content"].as_str().unwrap()).unwrap();
+            assert_eq!(initial["amendable"], true);
+            if last_id == "stale" {
+                assert_eq!(result["conflict"], "amendment_revision_changed");
+            }
+            if last_id == "amend" || last_id == "repeat" {
+                assert_eq!(result["amended"], last_id == "amend");
+                assert_eq!(result["action"], "AMEND_QUEUED");
+                assert_eq!(
+                    result["revision"].as_i64().unwrap(),
+                    initial["revision"].as_i64().unwrap() + 1
+                );
+            }
+            if last_id == "repeat" {
+                (Phase::Confirm, None)
+            } else {
+                (
+                    Phase::Amend,
+                    Some(
+                        json!({"disposition":"AMEND_CURRENT","objective":EXTRA,"target_work_id":initial["resource_uri"],
+             "expected_revision":initial["revision"].as_i64().unwrap()+i64::from(last_id=="inspect_work")}),
+                    ),
+                )
+            }
+        }
+    } else if model == MODEL && peer.is_some() {
+        delegation::answer(&request, prompt, peer.unwrap())
+    } else if model == LOW_MODEL {
         assert_eq!(tool["name"], "final_result");
         assert!(
             tool["parameters"]["required"]
@@ -408,27 +1039,57 @@ async fn model(
                 .unwrap()
                 .contains(&json!("route"))
         );
-        let (route, effort) = if prompt.contains(PLAN_DEMAND) || prompt.contains(PLANNED_DEMAND) {
+        let (route, effort) = if prompt.contains(clarification::DEMAND) {
+            ("EXEC", "standard")
+        } else if prompt.contains(PLAN_DEMAND) || prompt.contains(PLANNED_DEMAND) {
             ("PLAN", "high")
         } else if prompt.contains(HIGH_DEMAND) {
             ("EXEC", "high")
         } else {
-            assert!(prompt.contains(SOURCE_TEXT), "{prompt}");
+            assert!(
+                prompt.contains(SOURCE_TEXT)
+                    || prompt.contains(SUBMIT_DEMAND)
+                    || prompt.contains(REPLACE_DEMAND),
+                "{prompt}"
+            );
             ("EXEC", "standard")
         };
-        (
-            Phase::Dispatch,
-            Some(json!({"route":route,"effort":effort,"organization":"direct","language":"en"})),
-        )
+        let mut decision =
+            json!({"route":route,"effort":effort,"organization":"direct","language":"en"});
+        if prompt.contains(clarification::DETAIL) {
+            decision["organization"] = json!("tracked");
+        }
+        if prompt.contains(clarification::DEMAND) && !prompt.contains(clarification::FINAL_ANSWER) {
+            decision["organization"] = json!(" Clarify ");
+            decision["route"] = json!(" exec ");
+            decision["clarification_questions"] = json!("Which exhibit should I summarize?");
+        } else if prompt.contains(clarification::DEMAND) {
+            decision["organization"] = json!("tracked");
+        }
+        (Phase::Dispatch, Some(decision))
     } else if model == PLANNER_MODEL && tool["name"] == "final_result" {
         assert!(prompt.contains(PLANNED_DEMAND), "{prompt}");
-        let plan = json!({
-            "brief":{"objective":format!("<p>{PLANNED_DEMAND}</p>")},
-            "steps":[{"label":LEAF_LABEL,"objective":format!("<p>{LEAF_DEMAND}</p>"),
-                      "requirement_ids":["demand"],"effort":"standard","tools":[],"steps":[],
+        let mut plan = json!({
+            "brief":{"objective":format!("<p>{PLANNED_DEMAND}")},
+            "steps":[{"label":LEAF_LABEL,"objective":format!("<p><em>{LEAF_DEMAND}"),
+                      "requirement_ids":["demand"],"effort":"high","organization":"tracked","tools":[],"steps":[],
                       "item_count":1,"item_work":"substantial","collection":null}],
         });
+        if prompt.contains(clarification::DETAIL) {
+            if prompt.contains(clarification::PLAN_ANSWER) {
+                assert!(prompt.contains("amendment-2"));
+                plan["steps"][0]["requirement_ids"] = json!(["demand", "amendment-2"]);
+            } else if !prompt.contains("answer\":null") {
+                plan = json!({"clarification_questions":["Which coastline?"],"steps":[]});
+            }
+        }
         (Phase::Plan, Some(plan))
+    } else if model == PLANNER_MODEL
+        && prompt.contains(LEAF_DEMAND)
+        && !prompt.contains(LEAF_RESULT)
+    {
+        assert!(request["messages"].to_string().contains("work_update"));
+        (Phase::Leaf, None)
     } else if model == PLANNER_MODEL {
         assert_eq!(request["temperature"], 0.2);
         assert!(request["tools"].is_null() || request["tools"] == json!([]));
@@ -442,25 +1103,83 @@ async fn model(
         (
             Phase::Prepare,
             Some(
-                json!({"label":PREPARED_LABEL,"objective":format!("<p>{PREPARED_CONTEXT}</p>"),"write_targets":[]}),
+                json!({"label":PREPARED_LABEL,"objective":format!("<p><strong>{PREPARED_CONTEXT}"),"write_targets":[]}),
             ),
         )
     } else {
         assert_eq!(model, MODEL);
-        assert!(request["tools"].is_null() || request["tools"] == json!([]));
+        if prompt.contains(REPLACE_DEMAND) {
+            assert!(!prompt.contains(EXTRA));
+        } else if !prompt.contains(SUBMIT_DEMAND) {
+            assert!(request["tools"].is_null() || request["tools"] == json!([]));
+        } else {
+            assert_eq!(prompt.matches(EXTRA).count(), 1);
+        }
         if prompt.contains(LEAF_DEMAND) {
             (Phase::Leaf, None)
         } else {
             assert!(prompt.contains(PREPARED_CONTEXT), "{prompt}");
+            if prompt.contains(clarification::DEMAND) {
+                assert!(prompt.contains(clarification::FIRST_ANSWER));
+                assert!(prompt.contains(clarification::FINAL_ANSWER));
+            }
             (Phase::Execute, None)
         }
     };
     fixture.calls.lock().unwrap().push(phase);
-    if phase == Phase::Dispatch {
+    if phase == Phase::Dispatch
+        || phase == Phase::Peer
+        || (phase == Phase::Execute && peer.is_some())
+    {
         fixture.started.add_permits(1);
         fixture.release.acquire().await.unwrap().forget();
     }
-    let (delta, reason) = if let Some(fields) = fields {
+    let (delta, reason) = if matches!(
+        phase,
+        Phase::Submit
+            | Phase::Inspect
+            | Phase::Amend
+            | Phase::InspectLatest
+            | Phase::Replace
+            | Phase::Delegate
+            | Phase::Directory
+    ) {
+        let id = match request["messages"].as_array().unwrap().last().unwrap()["tool_call_id"]
+            .as_str()
+        {
+            None if phase == Phase::InspectLatest => "latest",
+            None if phase == Phase::Directory => "peers",
+            Some("peers") if phase == Phase::Delegate => "child",
+            None if phase == Phase::Inspect => "previous",
+            Some("previous") => "replay",
+            Some("latest") => "stale_replace",
+            Some("stale_replace") => "successor",
+            Some("successor") => "same_successor",
+            None => "submit_once",
+            Some("submit_once") => "submit_again",
+            Some("submit_again") => "inspect_work",
+            Some("inspect_work") => "stale",
+            Some("stale") => "amend",
+            Some("amend") => "repeat",
+            other => panic!("unexpected call {other:?}"),
+        };
+        let name = if phase == Phase::Directory {
+            "agent_list"
+        } else if phase == Phase::Delegate && peer.is_some_and(|(_, _, dialogue)| dialogue) {
+            "messenger_send_message_to_user"
+        } else if phase == Phase::InspectLatest {
+            "work_list"
+        } else if phase == Phase::Inspect {
+            "work_get"
+        } else {
+            "work_run"
+        };
+        (
+            json!({"role":"assistant","tool_calls":[{"index":0,"id":id,"type":"function",
+        "function":{"name":name,"arguments":fields.unwrap().to_string()}}]}),
+            "tool_calls",
+        )
+    } else if let Some(fields) = fields {
         (
             json!({"role":"assistant","tool_calls":[{"index":0,"id":"plain_work_fixture","type":"function",
                    "function":{"name":"final_result","arguments":fields.to_string()}}]}),
@@ -468,6 +1187,8 @@ async fn model(
         )
     } else {
         let text = match phase {
+            Phase::Confirm => "The synthetic Work has been queued.",
+            Phase::Peer => delegation::CONTRIBUTION,
             Phase::Leaf => LEAF_RESULT,
             Phase::Synthesize => SYNTHESIS,
             _ => ANSWER,

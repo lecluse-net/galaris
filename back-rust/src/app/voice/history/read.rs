@@ -108,6 +108,33 @@ pub(super) struct Page {
     summary: Overview,
 }
 
+#[derive(Serialize, FromRow)]
+pub(super) struct Deletion {
+    turn_id: Uuid,
+    agent_id: i32,
+    pub(super) status: String,
+    last_error: Option<String>,
+}
+
+pub(super) async fn deletion(
+    db: &mut PgConnection,
+    owner: Option<i32>,
+    id: Uuid,
+) -> Result<Option<Deletion>, sqlx::Error> {
+    // The request survives physical removal of the round. Its recorded agent
+    // determines access, even if the connection has since been reassigned.
+    sqlx::query_as(
+        "SELECT d.id AS turn_id, d.agent_id, d.status, d.last_error
+         FROM public.voice_turn_deletions d
+         JOIN public.agents a ON a.id=d.agent_id
+         WHERE d.id=$1 AND ($2::integer IS NULL OR (a.deleted_at IS NULL AND a.user_id=$2))",
+    )
+    .bind(id)
+    .bind(owner)
+    .fetch_optional(db)
+    .await
+}
+
 fn visible<'a>(owner: Option<i32>) -> QueryBuilder<'a, Postgres> {
     let mut query = QueryBuilder::new(
         "WITH visible AS (

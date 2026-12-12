@@ -5,6 +5,7 @@ from .operation_memos import (conversion_key as conversion_key, converted_resour
     remember_conversion as remember_conversion, conversion_origins as conversion_origins)
 
 from .resource_contracts import ResourceContext
+from .galaris_provider import project_conversation_access as project_conversation_access
 
 
 async def can_inspect_source(ctx: ResourceContext, uri: str) -> bool:

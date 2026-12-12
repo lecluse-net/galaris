@@ -133,7 +133,27 @@ api_id=$(auth_id <<<"$api")
 api_bearer=(-H "Authorization: Bearer $api_token")
 test "$(auth_status "${api_bearer[@]}" "$auth_origin/auth/me")" = 200
 test "$(auth_status "${api_bearer[@]}" "$auth_origin/auth/me/tokens")" = 403
+test "$(auth_status -X POST "${api_bearer[@]}" "$auth_origin/auth/keep-alive")" = 403
+test "$(auth_status "${api_bearer[@]}" "${json[@]}" -d "{\"role_id\":$admin_role}" "$auth_origin/authorize/switch-role")" = 403
 test "$(auth_status "${api_bearer[@]}" "$auth_origin/auth/mfa/status")" = 403
+test "$(auth_status "${api_bearer[@]}" "$auth_origin/llm-budget/me")" = 403
+(
+    mcp_url="$auth_origin/agents/$assistant_id/mcp-tokens"
+    test "$(auth_status "${api_bearer[@]}" "$mcp_url")" = 403
+    test "$(auth_status "${other_bearer[@]}" "$mcp_url")" = 403
+    created=$(auth_http --fail "${admin[@]}" "${json[@]}" -d '{"label":"Synthetic integration"}' "$mcp_url")
+    value=$(auth_value token <<<"$created")
+    identity=$(auth_id <<<"$created")
+    [[ "$value" == mcp_* && ${#value} == 68 && -n "$identity" ]]
+    listed=$(auth_http --fail "${admin[@]}" "$mcp_url")
+    [[ "$listed" != *"$value"* && "$listed" == *"${value:0:8}...${value: -8}"* ]]
+    test "$(auth_status -X DELETE -H "Authorization: Bearer $value" "$mcp_url/$identity")" = 401
+    test "$(auth_status -X PUT "${api_bearer[@]}" "${json[@]}" -d '{"enabled":false}' "$mcp_url/$identity")" = 403
+    disabled=$(auth_http --fail -X PUT "${admin[@]}" "${json[@]}" -d '{"enabled":false}' "$mcp_url/$identity")
+    [[ "$disabled" != *"$value"* && "$disabled" == *'"enabled":false'* ]]
+    test "$(auth_status -X DELETE "${admin[@]}" "$mcp_url/$identity")" = 204
+    test "$(auth_status -X DELETE "${admin[@]}" "$mcp_url/$identity")" = 404
+)
 test "$(auth_status -X DELETE "${admin[@]}" "$auth_origin/auth/me/tokens/$api_id")" = 404
 [[ "$(auth_http --fail "${other_bearer[@]}" "$auth_origin/auth/me/tokens")" != *"$api_token"* ]]
 test "$(auth_status -X PUT "${other_bearer[@]}" "${json[@]}" -d '{"enabled":false}' "$auth_origin/auth/me/tokens/$api_id")" = 200
@@ -174,7 +194,14 @@ test "$(auth_status -X POST -H 'Origin: https://unrelated.example.com' -b "galar
 rotated=$(auth_http --fail -i -X POST -b "galaris_refresh=$admin_cookie" "$auth_origin/auth/refresh")
 rotated_cookie=$(auth_cookie <<<"$rotated")
 [[ -n "$rotated_cookie" && "$rotated_cookie" != "$admin_cookie" ]]
+# Retrying with the previous cookie must return the same live replacement.
+retry=$(auth_http --fail -i -X POST -b "galaris_refresh=$admin_cookie" "$auth_origin/auth/refresh")
+[[ "$(auth_cookie <<<"$retry")" == "$rotated_cookie" ]]
+renewed=$(auth_http --fail -X POST "${admin[@]}" "$auth_origin/auth/keep-alive" | auth_value access_token)
+[[ -n "$renewed" ]]
+test "$(auth_status -H "Authorization: Bearer $renewed" "$auth_origin/auth/me")" = 200
 test "$(auth_status -X POST -b "galaris_refresh=$rotated_cookie" "$auth_origin/auth/logout")" = 200
 test "$(auth_status "${admin[@]}" "$auth_origin/auth/me")" = 401
+test "$(auth_status -H "Authorization: Bearer $renewed" "$auth_origin/auth/me")" = 401
 test "$(auth_db -c "SELECT value FROM params WHERE name='galaris.agent_id'")" = "$assistant_id"
 echo 'Rust HTTP authentication, account controls, MFA and API tokens passed on PostgreSQL.'

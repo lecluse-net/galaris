@@ -1,0 +1,288 @@
+//! Native Document history and sharing reads under both actors’ live rights.
+use crate::app::{
+    harness::contracts::InferenceError,
+    services::native_capabilities::{self, DocumentRead},
+};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
+pub(super) type Tx<'a> = Transaction<'a, Postgres>;
+pub(super) const DENIED: InferenceError = InferenceError::Forbidden;
+const INVALID: InferenceError =
+    InferenceError::InvalidRequest("Invalid document revision request.");
+pub(super) fn storage(_: sqlx::Error) -> InferenceError {
+    InferenceError::Storage
+}
+
+pub(crate) fn schema(op: DocumentRead) -> Value {
+    let mut schema = json!({"type":"object","additionalProperties":false,"required":["document_id"],
+        "properties":{"document_id":{"type":"string","pattern":"^document://[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"}}});
+    match op {
+        DocumentRead::Schemes => {
+            return json!({"type":"object","properties":{},"additionalProperties":false});
+        }
+        DocumentRead::Search => return super::file_search::schema(),
+        DocumentRead::Query => return super::data_query::schema(),
+        DocumentRead::Chart => return super::chart::schema(),
+        DocumentRead::Sharing => {
+            schema["properties"] = json!({"document_id":{"type":"string"},"kind":{"enum":["agent","user","team",null]},
+                "search":{"type":"string","default":""},"limit":{"type":"integer","minimum":1,"maximum":500,"default":50},
+                "offset":{"type":"integer","minimum":0,"default":0}});
+        }
+        DocumentRead::List => {
+            schema["properties"]["offset"] = json!({"type":"integer","minimum":0,"default":0});
+            schema["properties"]["limit"] =
+                json!({"type":"integer","minimum":1,"maximum":50,"default":20});
+        }
+        DocumentRead::Compare => {
+            schema["required"] = json!(["document_id", "before_revision", "after_revision"]);
+            for key in ["before_revision", "after_revision"] {
+                schema["properties"][key] = json!({"type":"integer","minimum":1});
+            }
+            schema["properties"]["region"] = json!({"type":"null"});
+        }
+    }
+    schema
+}
+
+pub(crate) struct Permit {
+    pub(crate) service: i32,
+    pub(crate) connection: i32,
+    pub(super) agent: i32,
+    pub(super) user: i32,
+    pub(super) work: Option<Uuid>,
+    scope: String,
+    op: DocumentRead,
+}
+pub(crate) async fn authorize(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    user: Option<i32>,
+    work: Option<Uuid>,
+    op: DocumentRead,
+) -> Result<Permit, InferenceError> {
+    let (service, connection, scope) =
+        native_capabilities::document_access(tx, agent, op.tool()).await?;
+    let user = match user {
+        Some(id) => id,
+        None => sqlx::query_scalar(
+            "SELECT user_id FROM agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
+        )
+        .bind(agent)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage)?,
+    };
+    if op != DocumentRead::Chart
+        && !crate::core::authorize::lock_any(
+            tx,
+            user,
+            None,
+            &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"],
+        )
+        .await
+        .map_err(storage)?
+    {
+        return Err(DENIED);
+    }
+    Ok(Permit {
+        service,
+        connection,
+        scope,
+        work,
+        agent,
+        user,
+        op,
+    })
+}
+
+impl Permit {
+    pub(crate) fn signature(&self) -> [u8; 32] {
+        Sha256::digest(json!([self.user, self.agent, self.scope, self.op.tool().name]).to_string())
+            .into()
+    }
+    pub(crate) async fn read(
+        &self,
+        tx: &mut Tx<'_>,
+        args: &Map<String, Value>,
+    ) -> Result<String, InferenceError> {
+        let input = Value::Object(args.clone());
+        if !jsonschema::validator_for(&schema(self.op))
+            .map_err(|_| InferenceError::Storage)?
+            .is_valid(&input)
+        {
+            return Err(INVALID);
+        }
+        if self.op == DocumentRead::Schemes {
+            return super::file_search::schemes(tx, self).await;
+        }
+        if self.op == DocumentRead::Search {
+            return super::file_search::search(tx, self, &input).await;
+        }
+        if self.op == DocumentRead::Query {
+            return super::data_query::read(tx, self, &input).await;
+        }
+        if self.op == DocumentRead::Chart {
+            return super::chart::render(&input);
+        }
+        let id = Uuid::parse_str(
+            input["document_id"]
+                .as_str()
+                .map(str::trim)
+                .map(|v| v.strip_prefix("document://").unwrap_or(v))
+                .ok_or(INVALID)?,
+        )
+        .map_err(|_| INVALID)?;
+        let uri = format!("document://{id}");
+        let access = access_query();
+        let value = match self.op {
+            DocumentRead::Chart
+            | DocumentRead::Query
+            | DocumentRead::Search
+            | DocumentRead::Schemes => return Err(INVALID),
+            DocumentRead::Sharing => {
+                use caseless::Caseless;
+                let sharing = sharing(tx, id, self.user, self.agent, &self.scope).await?;
+                let mut state = json!(sharing.state);
+                let fold = |s: &str| s.chars().default_case_fold().collect::<String>();
+                let search = fold(input["search"].as_str().unwrap_or("").trim());
+                let options = state["options"]
+                    .as_array_mut()
+                    .ok_or(InferenceError::Storage)?;
+                options.retain(|entry| {
+                    (input["kind"].is_null() || entry["kind"] == input["kind"])
+                        && fold(entry["label"].as_str().unwrap_or("")).contains(&search)
+                });
+                let total = options.len();
+                let offset = input["offset"].as_u64().unwrap_or(0) as usize;
+                let limit = input["limit"].as_u64().unwrap_or(50) as usize;
+                options.drain(..offset.min(total));
+                options.truncate(limit);
+                state["total"] = json!(total);
+                state["has_more"] = json!(offset.saturating_add(limit) < total);
+                state
+            }
+            DocumentRead::List => {
+                let offset = input["offset"].as_i64().unwrap_or(0);
+                let limit = input["limit"].as_i64().unwrap_or(20);
+                let query = format!(
+                    "{access} {}",
+                    include_str!("history.sql")
+                        .replace("$7", "$5")
+                        .replace("$8", "$6")
+                );
+                let (allowed, total, mut items): (bool, i64, Value) = sqlx::query_as(&query)
+                    .bind(id)
+                    .bind(self.user)
+                    .bind(self.agent)
+                    .bind(&self.scope)
+                    .bind(limit)
+                    .bind(offset)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(storage)?
+                    .ok_or(DENIED)?;
+                if !allowed {
+                    return Err(DENIED);
+                }
+                for item in items.as_array_mut().ok_or(InferenceError::Storage)? {
+                    let fields = item.as_object_mut().ok_or(InferenceError::Storage)?;
+                    for name in ["author_user_id", "author_agent_id", "work_id"] {
+                        fields.remove(name);
+                    }
+                }
+                json!({"uri":uri,"items":items,"total":total,"offset":offset,"limit":limit,"has_more":offset.saturating_add(limit)<total})
+            }
+            DocumentRead::Compare => {
+                let query=format!("{access}, sealed AS ({})
+                    SELECT metadata->>'content_hash' FROM sealed WHERE allowed AND file_id IS NULL
+                    AND provider_code='native' AND content_type='text' AND octet_length(content)<=8000000
+                    AND encode(sha256(convert_to(content,'UTF8')),'hex')=metadata->>'content_hash'",
+                    include_str!("history-detail.sql").replace("$7","$5"));
+                let mut hashes = Vec::new();
+                for name in ["before_revision", "after_revision"] {
+                    let revision: i32 =
+                        serde_json::from_value(input[name].clone()).map_err(|_| INVALID)?;
+                    hashes.push(
+                        sqlx::query_scalar::<_, String>(&query)
+                            .bind(id)
+                            .bind(self.user)
+                            .bind(self.agent)
+                            .bind(&self.scope)
+                            .bind(revision)
+                            .fetch_optional(&mut **tx)
+                            .await
+                            .map_err(storage)?
+                            .ok_or(DENIED)?,
+                    );
+                }
+                json!({"uri":uri,"document_format":"text","before_revision":input["before_revision"],
+                    "after_revision":input["after_revision"],"content_changed":hashes[0]!=hashes[1],"comparison":"content_hash"})
+            }
+        };
+        Ok(value.to_string())
+    }
+}
+
+fn access_query() -> String {
+    format!("WITH access AS (
+            SELECT candidate.id,candidate.document_format,acl.allowed,acl.agent_write,candidate.share_id,
+                candidate.owner_agent_id,candidate.lock_version,candidate.read_only FROM (
+                SELECT d.*,s.global_access,s.group_access,false AS orphan_process FROM documents d
+                JOIN share_configs s ON s.id=d.share_id AND s.deleted_at IS NULL AND s.resource_kind='document'
+                WHERE d.id=$1 AND d.deleted_at IS NULL AND d.document_format='text'
+                    AND d.provider_code='native' AND d.storage_kind='text'
+                    AND (d.owner_agent_id IS NULL OR d.owner_agent_id=$3 OR $4='all'
+                      OR ($4='team' AND EXISTS (SELECT FROM agent_teams mine JOIN agent_groups g ON g.id=mine.team_id
+                      JOIN agent_teams peer ON peer.team_id=g.id WHERE mine.agent_id=$3 AND g.deleted_at IS NULL AND peer.agent_id=d.owner_agent_id)))
+                FOR SHARE OF d,s
+            ) candidate CROSS JOIN LATERAL ({}) acl
+        )",super::live_acl::work_sharing_subquery())
+}
+pub(super) struct Sharing {
+    pub state: crate::app::share::State,
+    pub version: i32,
+    pub owner: i32,
+    pub locked: bool,
+    pub share: Uuid,
+}
+pub(super) async fn sharing(
+    tx: &mut Tx<'_>,
+    id: Uuid,
+    user: i32,
+    agent: i32,
+    scope: &str,
+) -> Result<Sharing, InferenceError> {
+    let access = access_query();
+    use crate::app::{
+        agent::share_directory,
+        share::{Kind, Policy},
+    };
+
+    let query=format!("{access} SELECT share_id,owner_agent_id,lock_version,read_only FROM access
+                    WHERE allowed AND owner_agent_id IS NOT NULL AND (owner_agent_id=$3 OR (NOT read_only AND agent_write))");
+    let (share, owner, version, locked): (Uuid, i32, i32, bool) = sqlx::query_as(&query)
+        .bind(id)
+        .bind(user)
+        .bind(agent)
+        .bind(scope)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(storage)?
+        .ok_or(DENIED)?;
+    let policy = Policy::read(tx, share, "document")
+        .await
+        .map_err(storage)?
+        .ok_or(DENIED)?;
+    let directory = share_directory::directory(tx).await.map_err(storage)?;
+    let state = policy.state(&directory, Some((Kind::Agent, owner)), !locked, version);
+
+    Ok(Sharing {
+        state,
+        version,
+        owner,
+        locked,
+        share,
+    })
+}

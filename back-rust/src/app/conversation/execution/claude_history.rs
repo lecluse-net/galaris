@@ -205,6 +205,20 @@ struct PromotionContext {
     tool_turns: Vec<Uuid>,
 }
 
+/// Read only the exchanges available to this SDK continuation. The caller
+/// holds the live Deep admission locks and has validated the saved history.
+pub(in super::super) async fn prior_list_reads(
+    transaction: &mut Transaction<'_, Postgres>,
+    claim: &DeepClaim,
+    encryption: &Encryption,
+) -> Result<Vec<ToolExchange>, InferenceError> {
+    Ok(prepare(transaction, claim, encryption)
+        .await?
+        .and_then(|capture| capture.promotion)
+        .map(|context| context.previous_tools)
+        .unwrap_or_default())
+}
+
 pub(super) async fn prepare(
     transaction: &mut Transaction<'_, Postgres>,
     claim: &DeepClaim,

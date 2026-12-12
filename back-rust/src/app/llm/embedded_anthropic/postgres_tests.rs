@@ -23,10 +23,10 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::contracts::{
+        harness::claude::{ClaudeConfig, ClaudeDriver, ClaudeGrant},
+        harness::contracts::{
             DriverEvent, InferenceDriver, InferenceRequest, ModelParameters, Output,
         },
-        harness::claude::{ClaudeConfig, ClaudeDriver, ClaudeGrant},
         work::inference::{WorkClaim, WorkDriver},
     },
     core::{database, http::AppState, params::crypto::Encryption, settings::Settings},
@@ -210,14 +210,16 @@ async fn postgres_embedded_claude_loopback_checks_authority_and_settles_physical
         EmbeddedOrigin::from_work_lease(&claim, Some(WIRE_MODEL.into()), Uuid::new_v4());
     assert!(matches!(
         missed_lease.mint(&mut transaction, &encryption).await,
-        Err(crate::app::agent::contracts::InferenceError::Forbidden)
+        Err(crate::app::harness::contracts::InferenceError::Forbidden)
     ));
-    let origin = EmbeddedOrigin::from_work_lease(&claim, Some(WIRE_MODEL.into()), lease);
+    let inference_attempt = Uuid::new_v4();
+    let origin = EmbeddedOrigin::from_work_lease(&claim, Some(WIRE_MODEL.into()), lease)
+        .for_inference_attempt(inference_attempt);
     assert!(matches!(
         origin
             .mint_with_team_directory(&mut transaction, &encryption)
             .await,
-        Err(crate::app::agent::contracts::InferenceError::Forbidden)
+        Err(crate::app::harness::contracts::InferenceError::Forbidden)
     ));
     let credential = origin.mint(&mut transaction, &encryption).await.unwrap();
     transaction.commit().await.unwrap();
@@ -281,6 +283,48 @@ async fn postgres_embedded_claude_loopback_checks_authority_and_settles_physical
     assert_eq!(generation_requests.load(Ordering::SeqCst), 0);
     assert_eq!(count_requests.load(Ordering::SeqCst), 0);
 
+    // A worker can persist an unresolved effect after the SDK obtained its
+    // gateway credential. Neither an estimate nor a generation may then start.
+    let unresolved = json!({
+        "driver_code":"claude_embedded", "request_run_id":run_id, "runtime_run_id":run_id,
+        "status":"running", "data":{"format":"galaris.claude-effects/v1","effects":[{
+            "operation_id":Uuid::new_v4(), "tool_call_id":"synthetic-call",
+            "tool_name":"synthetic_write", "arguments":{}, "effect_policy":"non_idempotent",
+            "status":"outcome_unknown"
+        }]}
+    });
+    for (update, id) in [
+        (
+            "UPDATE work SET data=data||jsonb_build_object('_agent_run_checkpoint',$2::jsonb) WHERE id=$1",
+            work_id,
+        ),
+        (
+            "UPDATE work_attempts SET data=data||jsonb_build_object('agent_checkpoint',$2::jsonb) WHERE id=$1",
+            attempt_id,
+        ),
+    ] {
+        sqlx::query(update)
+            .bind(id)
+            .bind(&unresolved)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for endpoint in ["messages/count_tokens", "messages"] {
+            assert_eq!(
+                send(endpoint, &body).send().await.unwrap().status(),
+                StatusCode::FORBIDDEN,
+            );
+        }
+        assert_eq!(generation_requests.load(Ordering::SeqCst), 0);
+        assert_eq!(count_requests.load(Ordering::SeqCst), 0);
+        sqlx::query(update)
+            .bind(id)
+            .bind(Value::Null)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
     for (kind, mime) in [("image", "image/png"), ("document", "application/pdf")] {
         let mut media = body.clone();
         media["messages"][0]["content"] = json!([
@@ -333,6 +377,23 @@ async fn postgres_embedded_claude_loopback_checks_authority_and_settles_physical
          WHERE id=$1 AND work_id=$2 AND work_attempt_id=$3 AND agent_run_id=$4 AND requester_user_id=$5",
     ).bind(call_id).bind(work_id).bind(attempt_id).bind(run_id).bind(requester)
         .fetch_one(&pool).await.unwrap();
+    let producers: Vec<Value> = sqlx::query_scalar(
+        "SELECT payload->'producer' FROM llm_call_events WHERE call_id=$1 ORDER BY sequence",
+    )
+    .bind(call_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(producers.len() >= 2);
+    for producer in producers {
+        assert_eq!(
+            producer,
+            json!({
+                "level":"llm_call","call_id":call_id,
+                "parent":{"call_id":run_id,"attempt_id":inference_attempt}
+            })
+        );
+    }
     assert_eq!(stored.0, "completed");
     assert_eq!((stored.1, stored.2), (100, 30));
     assert!((stored.3 - 0.00029).abs() < 1e-10);

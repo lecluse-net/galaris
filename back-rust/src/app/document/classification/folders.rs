@@ -164,6 +164,7 @@ async fn write(
         };
         (tag, sharing_changed)
     };
+    stage_placements(&mut tx, user, &[], true).await?;
     publish_change(&mut tx, user, vec![], vec![], true, false, sharing_changed).await?;
     tx.commit().await?;
     Ok(Json(tag))
@@ -171,8 +172,7 @@ async fn write(
 
 #[derive(Deserialize)]
 struct Confirmation {
-    #[serde(default)]
-    confirmed: bool,
+    confirmed: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -216,7 +216,8 @@ async fn remove(
         tag_count: branch.len(),
         document_count: documents.len(),
     };
-    if input.confirmed || (branch.len() == 1 && documents.is_empty()) {
+    if crate::core::http::query_flag(input.confirmed.as_deref())?.unwrap_or_default()
+        || (branch.len() == 1 && documents.is_empty()) {
         let previous = PlacementSnapshot::load(&mut tx, user).await?;
         sqlx::query(
             "DELETE FROM public.document_tag_assignments a USING public.document_tags t
@@ -240,6 +241,7 @@ async fn remove(
         .bind(&branch)
         .execute(&mut *tx)
         .await?;
+        stage_placements(&mut tx, user, &documents, true).await?;
         let list_changed = !documents.is_empty();
         publish_change(
             &mut tx,
@@ -304,6 +306,7 @@ async fn assign(
         assign_folder(&mut tx, user, document, tag).await?;
     }
     let changed = previous.reconcile(&mut tx, user, document).await?;
+    stage_placements(&mut tx, user, &[document], false).await?;
     publish_change(
         &mut tx,
         user,

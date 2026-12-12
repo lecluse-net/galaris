@@ -116,7 +116,8 @@
 
 <script setup lang="ts">
 import { showConfirmationDialog } from '@/core/util'
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { sessionGeneration } from '@/core/api'
 import { useI18n } from 'vue-i18n'
 import { formatDollars } from '@/core/util/facade'
 import { useQuasar, type QTableColumn, type QTableProps } from 'quasar'
@@ -130,6 +131,7 @@ import { llmCallService } from '../services/llmCallService'
 import { assignWorkColors, callWorkKey, type LlmWorkColor } from '../workColors'
 import type { LLMCall, LLMCallPage, LLMCallSummary } from '../types'
 import { useLlmCallProgress } from '../useLlmCallProgress'
+import { useLlmInvalidation } from '../useLlmInvalidation'
 
 const { t, locale } = useI18n()
 const $q = useQuasar()
@@ -153,6 +155,10 @@ const summary = ref<LLMCallSummary>({
   total_inference_cost: 0,
 })
 const canPurge = computed(() => privilegeStore.hasPrivilege(privileges.LLM_CALL_PURGE))
+const canRead = computed(() => privilegeStore.hasAnyPrivilege([privileges.LLM_CALL_ACCESS, privileges.LLM_CALL_CONTROL]))
+let liveRequest = 0
+let historyRequest = 0
+let requestedPage: HistoryRequest['pagination'] | undefined
 let stopPolling: (() => void) | undefined
 let historyRefreshTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -174,21 +180,28 @@ const metrics = computed(() => [
 ])
 
 async function load(): Promise<void> {
+  if (!canRead.value) return
+  const session = sessionGeneration()
+  const request = ++liveRequest
   const filter = deepRoom.value
+  const current = () => canRead.value && request === liveRequest && session === sessionGeneration() && filter === deepRoom.value
   loading.value = true
   error.value = ''
   try {
     const [runningCalls] = await Promise.all([
       llmCallService.getRunning(50, undefined, undefined, undefined, filter),
-      loadHistoryPage(),
+      loadHistoryPage(requestedPage?.page, requestedPage?.rowsPerPage),
     ])
-    if (filter !== deepRoom.value) return
+    if (!current()) return
     liveCalls.value = runningCalls
       .sort(sortCalls)
   } catch (reason) {
+    if (!current()) return
+    liveCalls.value = []
+    recentCalls.value = []
     error.value = reason instanceof Error ? reason.message : t('llmCalls.loadError')
   } finally {
-    loading.value = false
+    if (current()) loading.value = false
   }
 }
 
@@ -196,7 +209,11 @@ async function loadHistoryPage(
   page: number = historyPagination.value.page,
   rowsPerPage: number = historyPagination.value.rowsPerPage,
 ): Promise<void> {
+  if (!canRead.value) return
+  const request = ++historyRequest
+  const session = sessionGeneration()
   const filter = deepRoom.value
+  const current = () => canRead.value && request === historyRequest && session === sessionGeneration() && filter === deepRoom.value
   let response = await llmCallService.getHistory(
     page,
     rowsPerPage,
@@ -205,6 +222,7 @@ async function loadHistoryPage(
     dateTo.value,
     filter,
   )
+  if (!current()) return
   const lastPage = Math.max(1, Math.ceil(response.total / response.page_size))
   if (response.page > lastPage) {
     response = await llmCallService.getHistory(
@@ -216,12 +234,13 @@ async function loadHistoryPage(
       filter,
     )
   }
-  if (filter === deepRoom.value) applyHistoryPage(response)
+  if (current()) applyHistoryPage(response)
 }
 
 function filterDeep(room: string | null): void {
   if (deepRoom.value === room) return
   deepRoom.value = room
+  requestedPage = undefined
   historyPagination.value.page = 1
   liveCalls.value = []
   recentCalls.value = []
@@ -239,6 +258,7 @@ function applyHistoryPage(response: LLMCallPage): void {
 }
 
 async function onHistoryRequest(request: HistoryRequest): Promise<void> {
+  requestedPage = request.pagination
   loading.value = true
   error.value = ''
   try {
@@ -246,7 +266,10 @@ async function onHistoryRequest(request: HistoryRequest): Promise<void> {
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : t('llmCalls.loadError')
   } finally {
-    loading.value = false
+    if (requestedPage === request.pagination) {
+      requestedPage = undefined
+      loading.value = false
+    }
   }
 }
 
@@ -264,6 +287,7 @@ function scheduleHistoryRefresh(): void {
 }
 
 function toggleErrorsOnly(): void {
+  requestedPage = undefined
   errorsOnly.value = !errorsOnly.value
   historyPagination.value.page = 1
   loading.value = true
@@ -278,6 +302,7 @@ function toggleErrorsOnly(): void {
 }
 
 function dateRangeChanged(): void {
+  requestedPage = undefined
   historyPagination.value.page = 1
   loading.value = true
   void loadHistoryPage(1, historyPagination.value.rowsPerPage)
@@ -325,6 +350,19 @@ const onDelete = (response: { data: { id: string } }) => {
   refreshHistory()
 }
 
+useLlmInvalidation(() => canRead.value ? deepRoom.value ?? 'all' : null, load)
+watch(canRead, allowed => {
+  if (allowed) { void load(); return }
+  liveRequest++
+  historyRequest++
+  requestedPage = undefined
+  loading.value = false
+  liveCalls.value = []
+  recentCalls.value = []
+  summary.value = { running: 0, completed: 0, errors: 0, total_cost: 0, total_inference_cost: 0 }
+  historyPagination.value = { page: 1, rowsPerPage: 50, rowsNumber: 0 }
+})
+
 onMounted(() => {
   void load()
   void loadAgents()
@@ -337,6 +375,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  liveRequest++
+  historyRequest++
   websocket.offEvent('llm_call', 'create', onCreate)
   websocket.offEvent('llm_call', 'update', onUpdate)
   websocket.offEvent('llm_call', 'cleanup', onCleanup)

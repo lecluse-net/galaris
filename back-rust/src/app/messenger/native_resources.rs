@@ -4,26 +4,23 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    app::agent::{contracts::InferenceError, dialogue::lock_human_dialogue_for_role},
+    app::agent::dialogue::lock_human_dialogue_for_role, app::harness::contracts::InferenceError,
     core::authorize,
 };
 
 use super::{native_history::VISIBLE_MESSAGES, native_input};
 
-/// Hold the authorizing rows through the caller's transaction and return the
-/// managed storage identity. The caller supplies the room, receiving agent,
-/// requester and selected role from the admitted Chat turn.
-pub(crate) async fn resolve_chat_image(
+#[cfg(target_os = "linux")]
+pub(crate) mod files;
+
+/// Bind the requesting role and recipient to the current direct Chat.
+pub(crate) async fn lock_chat_target(
     db: &mut Transaction<'_, Postgres>,
     room_id: Uuid,
     agent_id: i32,
     requester: i32,
     selected_role: i32,
-    uri: &str,
-) -> Result<Option<Uuid>, InferenceError> {
-    let Some((locator, attachment_id)) = attachment_reference(uri) else {
-        return Ok(None);
-    };
+) -> Result<Option<native_input::Target>, InferenceError> {
     if selected_role <= 0 {
         return Ok(None);
     }
@@ -35,14 +32,6 @@ pub(crate) async fn resolve_chat_image(
         || !authorize::lock_any(db, requester, Some(selected_role), &["CHAT_SEND"])
             .await
             .map_err(storage)?
-        || !authorize::lock_any(
-            db,
-            requester,
-            Some(selected_role),
-            &["FILE_ACCESS", "FILE_EDIT"],
-        )
-        .await
-        .map_err(storage)?
     {
         return Ok(None);
     }
@@ -79,6 +68,37 @@ pub(crate) async fn resolve_chat_image(
         return Ok(None);
     }
 
+    Ok(Some(target))
+}
+
+pub(crate) async fn resolve_chat_image(
+    db: &mut Transaction<'_, Postgres>,
+    room_id: Uuid,
+    agent_id: i32,
+    requester: i32,
+    selected_role: i32,
+    uri: &str,
+) -> Result<Option<Uuid>, InferenceError> {
+    let Some((locator, attachment_id)) = attachment_reference(uri) else {
+        return Ok(None);
+    };
+    let Some(target) =
+        lock_chat_target(db, room_id, agent_id, requester, selected_role).await?
+    else {
+        return Ok(None);
+    };
+    if !authorize::lock_any(
+        db,
+        requester,
+        Some(selected_role),
+        &["FILE_ACCESS", "FILE_EDIT"],
+    )
+    .await
+    .map_err(storage)?
+    {
+        return Ok(None);
+    }
+
     // Chat registers the local Messenger attachment UUID under the exact
     // room URI. The alias alone does not establish a published attachment.
     sqlx::query_scalar(&format!(
@@ -107,6 +127,56 @@ pub(crate) async fn resolve_chat_image(
     .fetch_optional(&mut **db)
     .await
     .map_err(storage)
+}
+
+/// A tool running on behalf of the managed agent has no interactive role
+/// switch. Require its owner's active default role and a published message.
+#[cfg(target_os = "linux")]
+pub(crate) async fn published_pdf(
+    db: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    requester: i32,
+    uri: &str,
+) -> Result<Option<(Uuid, String)>, InferenceError> {
+    let Some((locator, file)) = attachment_reference(uri) else {
+        return Ok(None);
+    };
+    let Some((room, role)) = sqlx::query_as::<_, (Uuid, i32)>(
+        "SELECT r.id,a.role_id FROM public.messenger_rooms r
+         JOIN public.connections c ON c.id=r.connection_id AND c.active AND c.agent_id=$1
+         JOIN public.agents g ON g.id=c.agent_id AND g.user_id=$2 AND g.deleted_at IS NULL
+         JOIN public.assignments a ON a.user_id=g.user_id AND a.is_default AND a.deleted_at IS NULL
+         WHERE r.external_id=$3 AND r.kind='direct' AND r.deleted_at IS NULL
+         FOR SHARE OF r,c,g,a",
+    )
+    .bind(agent)
+    .bind(requester)
+    .bind(locator)
+    .fetch_optional(&mut **db)
+    .await
+    .map_err(storage)?
+    else {
+        return Ok(None);
+    };
+    if lock_chat_target(db, room, agent, requester, role)
+        .await?
+        .is_none()
+        || !authorize::lock_any(db, requester, Some(role), &["FILE_ACCESS", "FILE_EDIT"])
+            .await
+            .map_err(storage)?
+    {
+        return Ok(None);
+    }
+    let Some(item) = files::attachment(db, room, file, None)
+        .await
+        .map_err(storage)?
+    else {
+        return Ok(None);
+    };
+    if item.mime_type != "application/pdf" || !(1..=64_000_000).contains(&item.size) {
+        return Ok(None);
+    }
+    Ok(Some((file, item.sha256)))
 }
 
 fn attachment_reference(uri: &str) -> Option<(&str, Uuid)> {
@@ -138,3 +208,31 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) mod image_fixture;
+
+/// Only the exact image explicitly attached to a live, visible inbound message
+/// is previewable. A URI in human text grants no access to the named resource.
+pub(crate) async fn published_image(
+    db: &mut Transaction<'_, Postgres>,
+    target: &native_input::Target,
+    message: Uuid,
+) -> Result<Option<Option<native_input::ConversationImage>>, sqlx::Error> {
+    let row = sqlx::query_as::<_,(Option<serde_json::Value>,Option<serde_json::Value>)>(&format!(
+        "SELECT CASE WHEN NOT (message.metadata ? 'rust_chat_file') THEN message.metadata->'resource_uris' END,
+                CASE WHEN message.direction='inbound' AND message.requester_user_id=$5
+                      AND message.sender_messenger_user_id=$6 THEN message.metadata->'rust_native_image' END
+         FROM public.messenger_messages message WHERE {VISIBLE_MESSAGES}
+           AND message.id=$4 FOR SHARE OF message"
+    )).bind(target.room_id).bind(target.connection_id).bind(target.service_id).bind(message).bind(target.requester).bind(target.sender_id)
+        .fetch_optional(&mut **db).await?;
+    Ok(row.map(|(resources, binding)| {
+        let resources = resources?;
+        let [uri] = resources.as_array()?.as_slice() else {
+            return None;
+        };
+        Some(native_input::ConversationImage {
+            message_id: message,
+            uri: uri.as_str()?.to_owned(),
+            binding: serde_json::from_value(binding?).ok()?,
+        })
+    }))
+}

@@ -145,10 +145,7 @@ async fn create(
     let driver = data.driver(&headers)?;
     let mut db = state.pool.begin().await?;
     lock_account_sharing(&mut db).await?;
-    if actor.web_session {
-        actor.lock_web_session(&mut db, &headers).await?;
-    }
-    require_locked(&mut db, &actor, &headers, EDIT).await?;
+    actor.lock_grant(&mut db, &headers, EDIT).await?;
     let global = authorize::lock_any(&mut db, actor.user.id, actor.role_id, MANAGE_ALL).await?;
     let manager = data.user_id.unwrap_or(actor.user.id);
     if manager != actor.user.id && !global {
@@ -169,8 +166,53 @@ async fn create(
             require_locked(&mut db, &actor, &headers, &[privilege]).await?;
         }
     }
-    let voice = preferences::validate(&mut db, manager, &data, &headers).await?;
-    reserve_code(&mut db, &data.code, &headers).await?;
+    let id = insert_agent(
+        &mut db,
+        actor.user.id,
+        manager,
+        data,
+        driver,
+        &headers,
+        initializers.agent_team,
+    )
+    .await?;
+    (initializers.skills)(&mut db, id)
+        .await
+        .map_err(|error| provisioning_failed("skill assignments", error))?;
+    (initializers.retrospective)(&mut db, &actor, id, &headers).await?;
+    (initializers.document)(&mut db, id).await?;
+    (initializers.services)(&mut db, id)
+        .await
+        .map_err(|error| provisioning_failed("mandatory service connections", error))?;
+    crate::app::memory::stage_agent_profiles(&mut db, &[id]).await?;
+    let console = crate::app::connection::reserve_initial_console(&mut db, id).await?;
+    let profile = profile_in(&mut db, actor.user.id, global, id)
+        .await?
+        .ok_or_else(ApiError::internal)?;
+    db.commit().await?;
+    // The executor must only see committed agents. A failed self-test leaves
+    // the reserved account inactive for an explicit retry by its manager.
+    if let Some(initial) = console
+        && crate::app::console::initialize_console(&state, initial)
+            .await
+            .is_err()
+    {
+        tracing::warn!(agent_id = id, "Initial Console provisioning failed");
+    }
+    Ok((StatusCode::CREATED, Json(profile)))
+}
+
+async fn insert_agent(
+    db: &mut Transaction<'_, Postgres>,
+    operator: i32,
+    manager: i32,
+    data: AgentCreate,
+    driver: &str,
+    headers: &HeaderMap,
+    project: team_membership::Project,
+) -> Result<i32, ApiError> {
+    let voice = preferences::validate(db, manager, &data, headers).await?;
+    reserve_code(db, &data.code, headers).await?;
     let id: i32 = sqlx::query_scalar(
         "INSERT INTO public.agents
            (user_id,title_id,code,first_name,last_name,personality,job_description,job_title,
@@ -189,40 +231,62 @@ async fn create(
     .bind(data.profile_id)
     .bind(data.fallback_profile_id)
     .bind(voice)
-    .bind(actor.user.id)
-    .fetch_one(&mut *db)
+    .bind(operator)
+    .fetch_one(&mut **db)
     .await
     .map_err(|error| {
         if code_conflict(&error) {
-            unavailable_code(&headers)
+            unavailable_code(headers)
         } else {
             error.into()
         }
     })?;
     for team in data.team_ids {
-        team_membership::set_membership(
-            &mut db,
-            initializers.agent_team,
-            actor.user.id,
-            team,
-            id,
-            true,
-        )
-        .await?;
+        team_membership::set_membership(db, project, operator, team, id, true).await?;
     }
-    (initializers.skills)(&mut db, id)
-        .await
-        .map_err(|error| provisioning_failed("skill assignments", error))?;
-    (initializers.retrospective)(&mut db, &actor, id, &headers).await?;
-    (initializers.document)(&mut db, id).await?;
-    (initializers.services)(&mut db, id)
+    Ok(id)
+}
+
+/// Delegated AgentAdmin creation leaves both the durable receipt and the
+/// complete agent to the same caller-owned commit.
+pub(super) async fn delegated_create(
+    db: &mut Transaction<'_, Postgres>,
+    operator: i32,
+    global: bool,
+    input: Value,
+) -> Result<Value, ApiError> {
+    use crate::app::{document, goal, services, skill};
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-editorial-profile-version",
+        axum::http::HeaderValue::from_static("1"),
+    );
+    let data = AgentCreate::decode(input, &headers)?;
+    let driver = data.driver(&headers)?;
+    let manager = data.user_id.ok_or_else(|| invalid_body(&headers))?;
+    if manager != operator && !global {
+        return Err(invalid_body(&headers));
+    }
+    let id = insert_agent(
+        db,
+        operator,
+        manager,
+        data,
+        driver,
+        &headers,
+        document::project_agent_team_access,
+    )
+    .await?;
+    skill::initialize_agent_assignments(db, id).await?;
+    goal::initialize_retrospective(db, operator, id, &headers).await?;
+    document::initialize_agent_document_access(db, id).await?;
+    services::initialize_agent_connections(db, id)
         .await
         .map_err(|error| provisioning_failed("mandatory service connections", error))?;
-    let profile = profile_in(&mut db, actor.user.id, global, id)
+    crate::app::memory::stage_agent_profiles(db, &[id]).await?;
+    profile_in(db, operator, global, id)
         .await?
-        .ok_or_else(ApiError::internal)?;
-    db.commit().await?;
-    Ok((StatusCode::CREATED, Json(profile)))
+        .ok_or_else(ApiError::internal)
 }
 
 pub(super) async fn require_locked(

@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
 from pydantic import StrictInt
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.agent import (
@@ -415,11 +415,19 @@ async def _create_conversation_work(
     replace_target: tuple[UUID, int] | None = None,
     prepared_fields: PreparedWorkFields | None = None,
     admission_timing: WorkAdmissionTiming | None = None,
+    project_task_uri: str | None = None,
 ) -> dict[str, Any]:
     """Create an idempotent root work item that the scheduler may safely keep queued."""
 
+    if project_task_uri is not None:
+        # A concurrent replay must see the committed conversation link before
+        # attempting its own admission, including on the voice path.
+        await get_db().execute(select(func.pg_advisory_xact_lock(185211, 1)))
     existing = await _existing_admitted_work(turn, action_key)
     if existing is not None:
+        if project_task_uri is not None:
+            from app.work.facade import admit_project_work
+            await admit_project_work(existing, project_task_uri, agent_id=turn.agent_id, replay=True)
         return await _creation_result(
             existing,
             created=False,
@@ -484,6 +492,9 @@ async def _create_conversation_work(
         )
     )
     work.topic_id = topic_id
+    if project_task_uri is not None:
+        from app.work.facade import admit_project_work
+        await admit_project_work(work, project_task_uri, agent_id=turn.agent_id)
     work.contact_memory_item_id = contact_memory_item_id
     round_ = await get_db().get(ConversationRound, turn.round_id)
     work.requester_user_id = round_.requester_user_id if round_ is not None else None
@@ -550,6 +561,14 @@ def _ignored_work_run_arguments(ctx: McpToolContext, arguments: dict[str, Any]) 
 
 def _validate_work_run_arguments(ctx: McpToolContext, arguments: dict[str, Any]) -> None:
     agent_id = arguments["agent_id"]
+    if arguments.get("project_task_uri") is not None:
+        if not ctx.conversation_only or arguments["disposition"] != "CREATE_NEW":
+            raise ToolArgumentsRejectedError("Only a new conversation Work accepts project_task_uri. Delegation inherits it.")
+        from app.work.facade import project_task_number
+        try:
+            project_task_number(arguments["project_task_uri"])
+        except ValueError as exc:
+            raise ToolArgumentsRejectedError(str(exc)) from exc
     if not ctx.conversation_only and arguments["disposition"] in {"AMEND_CURRENT", "AMEND_QUEUED"}:
         target = arguments["target_work_id"]
         revision = arguments["expected_revision"]
@@ -595,7 +614,8 @@ def _validate_work_run_arguments(ctx: McpToolContext, arguments: dict[str, Any])
         "for confirmed stop. Ask if the relationship is ambiguous. Supply a self-contained objective with "
         "the relevant context and known resource references. The original conversation request is preserved. "
         "The dispatcher selects effort. Use mode=plan only on explicit request. Return immediately and "
-        "share the work item URI only when asked. "
+        "share the work item URI only when asked. For CREATE_NEW in conversation, optionally pass "
+        "project_task_uri=galaris://project_task/<number> to link an editable project task. "
         "During Work execution, specify another agent_id and a label to delegate a child work item. Write "
         "objective as a rich-text HTML instruction. The parent resumes with the child result. Effort "
         "and document_access apply to delegation. Share referenced documents with the required access first. "
@@ -616,11 +636,13 @@ async def work_run(
     target_work_id: str | None = None,
     expected_revision: int | None = None,
     reason: str | None = None,
+    project_task_uri: str | None = None,
 ) -> dict[str, Any] | str:
     _validate_work_run_arguments(ctx, {
         "agent_id": agent_id, "effort": effort, "document_access": document_access, "mode": mode,
         "objective": objective, "disposition": disposition, "target_work_id": target_work_id,
         "expected_revision": expected_revision, "reason": reason, "label": label,
+        "project_task_uri": project_task_uri,
     })
     if not ctx.conversation_only and disposition in {"AMEND_CURRENT", "AMEND_QUEUED"}:
         assert target_work_id is not None and expected_revision is not None
@@ -634,6 +656,7 @@ async def work_run(
             ctx, objective=objective, label=label, mode=cast(Literal["auto", "exec", "plan"], mode or "auto"),
             disposition=disposition,
             target_work_id=target_work_id, expected_revision=expected_revision, reason=reason,
+            project_task_uri=project_task_uri,
         )
     try:
         return await delegate_agent_work(
@@ -653,6 +676,7 @@ async def work_submit(
     target_work_id: str | None = None,
     expected_revision: int | None = None,
     reason: str | None = None,
+    project_task_uri: str | None = None,
 ) -> dict[str, Any]:
     turn = await _fresh(ctx, before_effect=False)
     if turn.agent_id != ctx.agent_id:
@@ -827,8 +851,11 @@ async def work_submit(
         if mode == "auto"
         else _action_key("submit", identity_label, submitted_objective, mode, "auto")
     )
+    if project_task_uri is not None:
+        action_key = _action_key("project", action_key, project_task_uri)
     return await _create_conversation_work(
         turn,
+        project_task_uri=project_task_uri,
         clean_label=clean_label,
         clean_objective=clean_objective,
         normalized_effort=normalized_effort,

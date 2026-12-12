@@ -18,6 +18,7 @@ pub(crate) use definitions::{
     WORK_ROOT_MAX_TOKENS, WORK_ROOT_RESERVE_COST, WORK_ROOT_RESERVE_TOKENS,
 };
 pub use routes::routes;
+pub(crate) use routes::read_routes;
 
 pub const AUTH_SECRET_KEY: &str = "AUTH_SECRET_KEY";
 pub const ALLOW_USER_REGISTRATION: &str = "ALLOW_USER_REGISTRATION";
@@ -242,4 +243,9 @@ async fn merge_catalogue(
         .await?;
     }
     Ok(())
+}
+
+/// Resolve a configured prompt without exposing unrelated settings.
+pub(crate) fn prompt_default(name: &str) -> Option<&'static str> {
+    definitions::find_parameter(name)?.prompt_default()
 }

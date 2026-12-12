@@ -169,6 +169,8 @@
               :room-id="roomId"
               :message-id="entry.message.id"
               :conversation-agent-id="agentId"
+              :resource-uris="entry.message.resource_uris"
+              :message-text="entry.message.text"
               :viewer-agent-id="viewerAgentId"
               :can-read-documents="canReadDocuments"
               :can-edit-documents="canEditDocuments"

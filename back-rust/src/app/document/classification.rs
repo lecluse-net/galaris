@@ -31,17 +31,30 @@ mod sort_order;
 
 const ACCESS: &[&str] = &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"];
 
-pub(super) fn routes() -> Router<AppState> {
-    Router::new()
+pub(super) fn coexist_routes() -> Router<AppState> {
+    icons::routes().route("/api/documents/tags", get(catalogue))
         .merge(batch_order::routes())
         .merge(order::routes())
         .merge(sort_order::routes())
-        .merge(folder_sharing::routes())
         .merge(folders::routes())
-        .merge(icons::routes())
         .merge(nesting::routes())
-        .route("/api/documents/tags", get(catalogue))
         .route("/api/documents/{document_id}/tags", put(move_document))
+}
+
+pub(super) fn routes() -> Router<AppState> {
+    folder_sharing::routes()
+}
+
+async fn stage_placements(
+    db: &mut PgConnection, user: i32, documents: &[Uuid], tree_changed: bool,
+) -> Result<(), sqlx::Error> {
+    let folders = if tree_changed {
+        sqlx::query_scalar("SELECT id FROM public.document_tags WHERE user_id=$1 AND deleted_at IS NULL")
+            .bind(user).fetch_all(&mut *db).await?
+    } else {
+        Vec::new()
+    };
+    crate::app::memory::stage_document_structure(db, documents, &folders).await
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -95,7 +108,7 @@ struct Placement {
     at_root: bool,
 }
 
-fn denied(headers: &HeaderMap) -> ApiError {
+pub(super) fn denied(headers: &HeaderMap) -> ApiError {
     ApiError::new(
         StatusCode::FORBIDDEN,
         localized(
@@ -309,6 +322,7 @@ async fn replace_placement(
     }
     set_root(db, user, id, placement.at_root).await?;
     let sharing_changed = previous.reconcile(db, user, id).await?;
+    stage_placements(db, user, &[id], false).await?;
     publish_change(
         db,
         user,

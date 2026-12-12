@@ -1,12 +1,12 @@
 <template>
     <HomePublic v-if="!authStore.isAuthenticated" />
-    <HomeUser v-else-if="!isAdministrator" :key="authStore.user?.id" />
+    <HomeUser v-else-if="!isAdministrator" :key="authStore.user?.id"><MyProjectTasks /></HomeUser>
     <q-page v-else-if="privilegeStore.loading || (canConfigureSetup && (onboardingStore.loading || (!helpStore.ready && !helpStore.loadError)))" class="home-loading">
       <q-spinner-orbit color="primary" size="56px" />
       <div class="text-subtitle1">{{ t('onboarding.loading') }}</div>
     </q-page>
-    <WelcomePage v-else-if="canConfigureSetup && (hasMissingSetup || !helpStore.dismissed.includes(WELCOME_DISMISSAL_KEY))" />
-    <HomeActionCenter v-else />
+    <WelcomePage v-else-if="canConfigureSetup && (hasMissingSetup || !helpStore.dismissed.includes(WELCOME_DISMISSAL_KEY))"><MyProjectTasks /></WelcomePage>
+    <HomeActionCenter v-else><MyProjectTasks /></HomeActionCenter>
 </template>
 
 <script setup lang="ts">
@@ -15,6 +15,7 @@ import { useI18n } from 'vue-i18n'
 import { useAuthorizeStore, usePrivilegeStore } from '@/core/authorize'
 import { useAuthStore, useHelpStore } from '@/core/user'
 import { useOnboardingStore, useSetupAccess, WelcomePage, WELCOME_DISMISSAL_KEY } from '@/app/onboarding'
+import { MyProjectTasks } from '@/app/project/interface'
 import HomeActionCenter from '../components/HomeActionCenter.vue'
 import HomePublic from '../components/HomePublic.vue'
 import HomeUser from '../components/HomeUser.vue'

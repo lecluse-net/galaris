@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool};
 
-use super::{inference_router::require_llm_api, profile_selection, provider_admin};
+use super::{profile_selection, provider_admin};
 use crate::core::{
     authorize,
     dbadmin::DbAdminError,
@@ -19,6 +19,7 @@ use crate::core::{
     user::Actor,
 };
 
+pub(super) mod catalogue;
 use profile_selection::CURRENT_PROFILE_PARAM as CURRENT;
 const READ: &[&str] = &["LLM_PROFILE_ACCESS", "LLM_PROFILE_EDIT"];
 const EDIT: &[&str] = &["LLM_PROFILE_EDIT"];
@@ -29,8 +30,23 @@ const TIER_COLUMNS: &[&str] = &[
     "text_high_reasoning_effort",
 ];
 
+/// Installed only by the pilot while a separate consumer owns the index.
+#[derive(Clone, Copy)]
+pub(crate) struct OnVectorChange(
+    pub  for<'a> fn(
+        &'a mut PgConnection,
+    ) -> futures_util::future::BoxFuture<'a, Result<(), sqlx::Error>>,
+);
+
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/api/profile/models", get(selectors))
+        .route("/api/profile/openai/models", get(openai_selectors))
+        .route("/api/llm/openai/models", get(openai_models))
+        .route(
+            "/api/profile/anthropic/v1/models",
+            get(super::chat_proxy::anthropic::profile_models),
+        )
         .route("/api/llm-profiles", get(list).post(create))
         .route("/api/llm-profiles/default-fallback", put(set_fallback))
         .route(
@@ -38,16 +54,20 @@ pub(crate) fn routes() -> Router<AppState> {
             get(read).put(update).delete(remove),
         )
         .route("/api/llm-profiles/{id}/use", post(activate))
-        .route("/api/profile/models", get(selectors))
-        .route("/api/profile/openai/models", get(openai_selectors))
-        .route("/api/profile/anthropic/v1/models", get(anthropic_selectors))
-        .route("/api/llm/openai/models", get(openai_models))
 }
 
-fn missing(id: i32) -> ApiError {
+fn missing(id: i32, headers: &HeaderMap) -> ApiError {
     ApiError::new(
         StatusCode::NOT_FOUND,
-        format!("Model profile {id} not found"),
+        crate::core::http::localized(
+            headers,
+            [
+                &format!("Profile {id} not found"),
+                &format!("Profil {id} introuvable"),
+                &format!("Profile {id} not found"),
+            ],
+        )
+        .to_owned(),
     )
 }
 
@@ -70,9 +90,12 @@ async fn list(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     require(&state, &actor, &headers, READ).await?;
-    let profiles: Vec<(bool, Value)> = sqlx::query_as(
+    let mut profiles: Vec<(bool, Value)> = sqlx::query_as(
         "SELECT is_default_fallback,to_jsonb(p)-'is_default_fallback' FROM public.llm_profiles p ORDER BY id",
     ).fetch_all(&state.pool).await?;
+    for (_, row) in &mut profiles {
+        super::configured_models::normalize_dates(row)?;
+    }
     let fallback = profiles
         .iter()
         .find(|(is_fallback, _)| *is_fallback)
@@ -93,17 +116,19 @@ async fn read(
     Path(id): Path<i32>,
 ) -> Result<Json<Value>, ApiError> {
     require(&state, &actor, &headers, READ).await?;
-    Ok(Json(profile(&state.pool, id).await?))
+    Ok(Json(profile(&state.pool, id, &headers).await?))
 }
 
-async fn profile(pool: &PgPool, id: i32) -> Result<Value, ApiError> {
-    sqlx::query_scalar(
+async fn profile(pool: &PgPool, id: i32, headers: &HeaderMap) -> Result<Value, ApiError> {
+    let mut row = sqlx::query_scalar(
         "SELECT to_jsonb(p)-'is_default_fallback' FROM public.llm_profiles p WHERE id=$1",
     )
     .bind(id)
     .fetch_optional(pool)
     .await?
-    .ok_or_else(|| missing(id))
+    .ok_or_else(|| missing(id, headers))?;
+    super::configured_models::normalize_dates(&mut row)?;
+    Ok(row)
 }
 
 fn clean_label(label: &str) -> Result<&str, ApiError> {
@@ -203,6 +228,7 @@ async fn create(
     let label = clean_label(&input.label)?;
     let mut tx = state.pool.begin().await?;
     lock_changes(&mut tx).await?;
+    actor.lock_grant(&mut tx, &headers, EDIT).await?;
     label_available(&mut tx, label, None).await?;
     let used: BTreeSet<String> = sqlx::query_scalar("SELECT code FROM public.llm_profiles")
         .fetch_all(&mut *tx)
@@ -210,7 +236,7 @@ async fn create(
         .into_iter()
         .collect();
     let code = next_code(&mut tx, label, &used).await?;
-    let p = sqlx::query_scalar(
+    let mut p = sqlx::query_scalar(
         "INSERT INTO public.llm_profiles AS p(label,code,created_at,updated_at)
         VALUES($1,$2,now(),now()) RETURNING to_jsonb(p)-'is_default_fallback'",
     )
@@ -218,6 +244,7 @@ async fn create(
     .bind(code)
     .fetch_one(&mut *tx)
     .await?;
+    super::configured_models::normalize_dates(&mut p)?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(p)))
 }
@@ -241,11 +268,13 @@ async fn update(
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<i32>,
+    listener: Option<axum::Extension<OnVectorChange>>,
     Json(raw): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, ApiError> {
     require(&state, &actor, &headers, EDIT).await?;
     let mut tx = state.pool.begin().await?;
     lock_changes(&mut tx).await?;
+    actor.lock_grant(&mut tx, &headers, EDIT).await?;
     let label = match raw.get("label") {
         None | Some(Value::Null) => None,
         Some(value) => {
@@ -321,18 +350,46 @@ async fn update(
     }
     if updates.is_empty() {
         tx.commit().await?;
-        return Ok(Json(profile(&state.pool, id).await?));
+        return Ok(Json(profile(&state.pool, id, &headers).await?));
     }
+    let notify = if let (Some(listener), Some(model)) = (
+        listener,
+        updates.get("vector_llm_id").and_then(Value::as_i64),
+    ) {
+        let before: Option<i32> = sqlx::query_scalar(
+            "SELECT vector_llm_id FROM public.llm_profiles WHERE id=$1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| missing(id, &headers))?;
+        let current: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT value FROM public.params WHERE name=$1 FOR SHARE",
+        )
+        .bind(CURRENT)
+        .fetch_optional(&mut *tx)
+        .await?
+        .flatten();
+        (before.map(i64::from) != Some(model)
+            && current.is_some_and(|value| value.trim().parse::<i32>().ok() == Some(id)))
+        .then_some(listener.0)
+    } else {
+        None
+    };
     // Only keys copied from the typed profile contract become SQL identifiers.
     let assignments = updates
         .keys()
         .map(|key| format!("{key}=v.{key}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let p:Value=sqlx::query_scalar(&format!("UPDATE public.llm_profiles AS p
+    let mut p:Value=sqlx::query_scalar(&format!("UPDATE public.llm_profiles AS p
         SET {assignments},updated_at=now() FROM jsonb_populate_record(NULL::public.llm_profiles,$2) v
         WHERE p.id=$1 RETURNING to_jsonb(p)-'is_default_fallback'"))
-        .bind(id).bind(Value::Object(updates)).fetch_optional(&mut *tx).await?.ok_or_else(||missing(id))?;
+        .bind(id).bind(Value::Object(updates)).fetch_optional(&mut *tx).await?.ok_or_else(||missing(id,&headers))?;
+    super::configured_models::normalize_dates(&mut p)?;
+    if let Some(callback) = notify {
+        (callback.0)(&mut tx).await?;
+    }
     tx.commit().await?;
     Ok(Json(p))
 }
@@ -363,11 +420,12 @@ async fn set_fallback(
     };
     let mut tx = state.pool.begin().await?;
     lock_changes(&mut tx).await?;
+    actor.lock_grant(&mut tx, &headers, EDIT).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext('app.llm.default-fallback-profile'))")
         .execute(&mut *tx)
         .await?;
     if let Some(id) = selected {
-        lock_profile(&mut tx, id).await?;
+        let _ = lock_profile(&mut tx, id, &headers).await?;
     }
     sqlx::query(
         "UPDATE public.llm_profiles SET is_default_fallback=false,updated_at=now()
@@ -389,13 +447,18 @@ async fn set_fallback(
     Ok(Json(json!({"default_fallback_profile_id":selected})))
 }
 
-async fn lock_profile(conn: &mut PgConnection, id: i32) -> Result<(), ApiError> {
-    sqlx::query_scalar::<_, i32>("SELECT id FROM public.llm_profiles WHERE id=$1 FOR UPDATE")
-        .bind(id)
-        .fetch_optional(conn)
-        .await?
-        .ok_or_else(|| missing(id))?;
-    Ok(())
+async fn lock_profile(
+    conn: &mut PgConnection,
+    id: i32,
+    headers: &HeaderMap,
+) -> Result<Option<i32>, ApiError> {
+    sqlx::query_scalar::<_, Option<i32>>(
+        "SELECT vector_llm_id FROM public.llm_profiles WHERE id=$1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(conn)
+    .await?
+    .ok_or_else(|| missing(id, headers))
 }
 
 async fn select_current(conn: &mut PgConnection, id: i32) -> Result<(), sqlx::Error> {
@@ -415,12 +478,17 @@ async fn activate(
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<i32>,
+    listener: Option<axum::Extension<OnVectorChange>>,
 ) -> Result<Json<Value>, ApiError> {
     require(&state, &actor, &headers, EDIT).await?;
     let mut tx = state.pool.begin().await?;
     lock_changes(&mut tx).await?;
-    lock_profile(&mut tx, id).await?;
+    actor.lock_grant(&mut tx, &headers, EDIT).await?;
+    let vector = lock_profile(&mut tx, id, &headers).await?;
     select_current(&mut tx, id).await?;
+    if let (Some(_), Some(axum::Extension(callback))) = (vector, listener) {
+        (callback.0)(&mut tx).await?;
+    }
     tx.commit().await?;
     Ok(Json(json!({"profile_id":id,"current_profile_id":id})))
 }
@@ -430,18 +498,24 @@ async fn remove(
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<i32>,
+    listener: Option<axum::Extension<OnVectorChange>>,
 ) -> Result<StatusCode, ApiError> {
     require(&state, &actor, &headers, EDIT).await?;
     let mut tx = state.pool.begin().await?;
     lock_changes(&mut tx).await?;
-    lock_profile(&mut tx, id).await?;
-    let replacement: Option<i32> =
-        sqlx::query_scalar("SELECT id FROM public.llm_profiles WHERE id<>$1 ORDER BY id LIMIT 1")
+    actor.lock_grant(&mut tx, &headers, EDIT).await?;
+    let _ = lock_profile(&mut tx, id, &headers).await?;
+    let replacement: Option<(i32, Option<i32>)> =
+        sqlx::query_as("SELECT id,vector_llm_id FROM public.llm_profiles WHERE id<>$1 ORDER BY id LIMIT 1 FOR UPDATE")
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?;
-    let replacement = replacement
-        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "The last profile cannot be deleted"))?;
+    let (replacement, vector) = replacement
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT,crate::core::http::localized(&headers,[
+            "Cannot delete the last profile: at least one profile must always exist",
+            "Impossible de supprimer le dernier profil : au moins un profil doit toujours exister",
+            "至少需要保留一个配置。",
+        ])))?;
     let current: Option<String> = sqlx::query_scalar::<_, Option<String>>(
         "SELECT value FROM public.params WHERE name=$1 FOR UPDATE",
     )
@@ -451,6 +525,9 @@ async fn remove(
     .flatten();
     if current.is_some_and(|value| value.trim().parse().ok() == Some(id)) {
         select_current(&mut tx, replacement).await?;
+        if let (Some(_), Some(axum::Extension(callback))) = (vector, listener) {
+            (callback.0)(&mut tx).await?;
+        }
     }
     sqlx::query("DELETE FROM public.llm_profiles WHERE id=$1")
         .bind(id)
@@ -462,33 +539,26 @@ async fn remove(
 
 async fn selectors(
     State(state): State<AppState>,
-    actor: Actor,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    require_llm_api(&state, &actor, &headers).await?;
-    Ok(openai_payload(
-        selector_rows(&state.pool, &["chat", "embedding", "decision"]).await?,
-    ))
+    let mut tx = catalogue::scope(&state, &headers, None).await?;
+    let rows = selector_rows(&mut *tx, &["chat", "embedding", "decision"]).await?;
+    tx.commit().await?;
+    Ok(openai_payload(rows))
 }
 
 async fn openai_selectors(
     State(state): State<AppState>,
-    actor: Actor,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    require_llm_api(&state, &actor, &headers).await?;
-    Ok(openai_payload(
-        selector_rows(&state.pool, &["chat", "embedding"]).await?,
-    ))
+    let mut tx = catalogue::scope(&state, &headers, None).await?;
+    let rows = selector_rows(&mut *tx, &["chat", "embedding"]).await?;
+    tx.commit().await?;
+    Ok(openai_payload(rows))
 }
 
-async fn anthropic_selectors(
-    State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
-    require_llm_api(&state, &actor, &headers).await?;
-    let rows = selector_rows(&state.pool, &["chat"]).await?;
+pub(super) async fn anthropic_selectors(tx: &mut PgConnection) -> Result<Json<Value>, ApiError> {
+    let rows = selector_rows(tx, &["chat"]).await?;
     let first = rows.first().map(|(id, _)| id);
     let last = rows.last().map(|(id, _)| id);
     let data: Vec<_> = rows
@@ -518,20 +588,14 @@ fn openai_payload(rows: Vec<(String, Option<i32>)>) -> Json<Value> {
 
 async fn openai_models(
     State(state): State<AppState>,
-    actor: Actor,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    require_llm_api(&state, &actor, &headers).await?;
-    let rows: Vec<(String, Option<i32>, String)> = sqlx::query_as(
-        "SELECT l.code,l.context_length,p.name FROM public.llms l JOIN public.llm_providers p
-        ON p.id=l.llm_provider_id AND p.deleted_at IS NULL
-        WHERE l.deleted_at IS NULL AND l.service_capabilities ? 'chat' ORDER BY l.label,l.id",
-    )
-    .fetch_all(&state.pool)
-    .await?;
+    let mut tx = catalogue::scope(&state, &headers, None).await?;
+    let rows = catalogue::models(&mut tx).await?;
+    tx.commit().await?;
     let data: Vec<_> = rows
         .into_iter()
-        .map(|(id, context, provider)| {
+        .map(|(id, _, context, provider)| {
             json!({
                 "id":id,"object":"model","created":0,"owned_by":provider,"context_length":context,
             })
@@ -540,8 +604,8 @@ async fn openai_models(
     Ok(Json(json!({"object":"list","data":data})))
 }
 
-async fn selector_rows(
-    pool: &PgPool,
+async fn selector_rows<'e>(
+    pool: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
     capabilities: &[&str],
 ) -> Result<Vec<(String, Option<i32>)>, sqlx::Error> {
     let rows: Vec<(String,Option<i32>)> = sqlx::query_as(
@@ -552,7 +616,8 @@ async fn selector_rows(
             (6,'embedding/default','embedding',p.vector_llm_id),(7,'decision/default','decision',p.decision_llm_id))
         AS x(position,usage,capability,model_id)
         JOIN public.llms l ON l.id=x.model_id AND l.deleted_at IS NULL
-        JOIN public.llm_providers c ON c.id=l.llm_provider_id AND c.deleted_at IS NULL AND c.is_active
+        JOIN public.llm_providers c ON c.id=l.llm_provider_id AND c.deleted_at IS NULL
+            AND (c.is_active OR (x.capability='chat' AND c.catalog_code='openai-codex'))
         WHERE x.capability=ANY($1) AND (l.primary_capability=x.capability OR l.service_capabilities ? x.capability)
         ORDER BY p.code,x.position"
     ).bind(capabilities).fetch_all(pool).await?;

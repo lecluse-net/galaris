@@ -7,7 +7,7 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::{
-    app::llm::call_router::{ACCESS, visible_notice},
+    app::llm::call_router::{ACCESS, archived_notice, visible_notice},
     core::{
         authorize,
         user::Actor,
@@ -44,7 +44,7 @@ fn event<'a>(
     data: &'a Value,
 ) -> BoxFuture<'a, Result<Option<Value>, sqlx::Error>> {
     Box::pin(async move {
-        if action != ACTION || room.is_some() {
+        if !matches!(action, ACTION | "delete") || room.is_some() {
             return Ok(None);
         }
         let Ok(Invalidation { id }) = Invalidation::deserialize(data) else {
@@ -59,7 +59,13 @@ fn event<'a>(
             return Ok(None);
         }
         let global = authorize::check_any_in(&mut *tx, actor, &["AGENT_MANAGE_ALL"]).await?;
-        let visible = visible_notice(&mut tx, (!global).then_some(actor.user.id), id).await?;
+        let owner = (!global).then_some(actor.user.id);
+        if action == "delete" {
+            let removed = archived_notice(&mut tx, owner, id).await?;
+            tx.commit().await?;
+            return Ok(removed.then(|| json!({"id":id})));
+        }
+        let visible = visible_notice(&mut tx, owner, id).await?;
         tx.commit().await?;
         Ok(visible.then(|| json!({})))
     })

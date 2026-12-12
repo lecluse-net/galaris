@@ -20,8 +20,18 @@ async fn postgres_inference_http_management_visibility_does_not_transfer_executi
     );
 
     let (owner_id, owner) = token(&pool, "owner", false).await;
-    let (_, manager) = token(&pool, "manager", true).await;
+    let (manager_id, manager) = token(&pool, "manager", true).await;
     let marker = Uuid::new_v4();
+    let agent: i32 = sqlx::query_scalar(
+        "WITH title AS (INSERT INTO titles(label,gender) VALUES('Fixture','N') RETURNING id)
+         INSERT INTO agents(user_id,title_id,first_name,last_name,code)
+         SELECT $1,id,'Synthetic','Assistant',$2 FROM title RETURNING id",
+    )
+    .bind(owner_id)
+    .bind(format!("scope-{marker}"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let provider: i32 = sqlx::query_scalar(
         "INSERT INTO public.llm_providers(name,base_url) VALUES($1,'http://127.0.0.1:1/v1') RETURNING id",
     )
@@ -64,6 +74,7 @@ async fn postgres_inference_http_management_visibility_does_not_transfer_executi
         .body(
             json!({
                 "llm_id": model,
+                "agent_id":agent,
                 "prompt": "Synthetic prompt",
                 "purpose": "test.inference_ownership",
             })
@@ -157,10 +168,38 @@ async fn postgres_inference_http_management_visibility_does_not_transfer_executi
         send(&owner, "start").await.unwrap().status(),
         StatusCode::OK
     );
+    let (observer_id, observer) = token(&pool, "temporary", true).await;
+    let events = format!("{read}/events");
+    let stream = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.get(&events).bearer_auth(&observer).send(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(stream.status(), StatusCode::OK);
+    sqlx::query("UPDATE public.user_tokens SET enabled=false WHERE user_id=$1")
+        .bind(observer_id)
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(
         send(&owner, "pause").await.unwrap().status(),
         StatusCode::OK
     );
+    let withheld = tokio::time::timeout(Duration::from_secs(5), stream.bytes())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(withheld.is_empty());
+    let published = client
+        .get(&events)
+        .bearer_auth(&owner)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(published.status(), StatusCode::OK);
+    assert!(published.text().await.unwrap().contains("event: result"));
     for action in ["resume", "replay"] {
         assert_eq!(
             send(&manager, action).await.unwrap().status(),
@@ -177,6 +216,25 @@ async fn postgres_inference_http_management_visibility_does_not_transfer_executi
             .await
             .unwrap();
     assert_eq!(replays, 0);
+    sqlx::query("UPDATE agents SET user_id=$2 WHERE id=$1")
+        .bind(agent)
+        .bind(manager_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for action in ["resume", "replay"] {
+        assert_eq!(
+            send(&owner, action).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(store.read(id).await.unwrap().attempts.len(), 1);
+    sqlx::query("UPDATE agents SET user_id=$2 WHERE id=$1")
+        .bind(agent)
+        .bind(owner_id)
+        .execute(&pool)
+        .await
+        .unwrap();
     assert_eq!(
         send(&owner, "resume").await.unwrap().status(),
         StatusCode::OK

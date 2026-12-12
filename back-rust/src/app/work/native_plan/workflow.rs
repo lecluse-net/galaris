@@ -8,10 +8,8 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::{
-            contracts::{AIResult, InferenceError, InferenceRequest},
-            policy::plan::PlanStep,
-        },
+        dispatch::plan::PlanStep,
+        harness::contracts::{AIResult, InferenceError, InferenceRequest},
         llm::store::{InferenceState, InferenceStore},
         work::{
             execution,
@@ -32,6 +30,9 @@ use super::{
     publish_in, settled_plan, synthesis,
     synthesis_input::{SynthesisLeaf, ordered_leaf_text},
 };
+
+pub(super) mod closing;
+pub(in crate::app::work) mod recovery;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
@@ -127,13 +128,13 @@ pub(in crate::app::work) async fn reconcile_native_plans(
                              SELECT FROM public.work child WHERE child.parent_id=t.id
                                AND child.data->'plan_step'=t.plan->'cursor'
                                AND child.deleted_at IS NULL
-                               AND ((child.status='DISPATCH' AND child.attempt_count=0)
+                               AND ((child.status='DISPATCH' AND child.paused AND child.lease_token IS NULL)
                                  OR (child.status IN ('SUCCESS','ERROR') AND child.lease_token IS NULL)))))
                 OR (t.status='ERROR' AND t.plan IS NOT NULL AND t.lease_token IS NULL
                     AND EXISTS (
                         SELECT FROM public.work child WHERE child.parent_id=t.id
                           AND child.lease_owner=$1 AND child.deleted_at IS NULL
-                          AND child.status='DISPATCH' AND child.paused AND child.attempt_count=0)))
+                          AND child.status='DISPATCH' AND child.paused AND child.lease_token IS NULL)))
          ORDER BY t.lease_expires_at NULLS LAST,t.id",
     )
     .bind(WORKER)
@@ -148,7 +149,10 @@ pub(in crate::app::work) async fn reconcile_native_plans(
                     tracing::debug!(work_id=%root, "Native plan source no longer permits reconciliation");
                 }
                 PlanPublishError::Conflict
-                | PlanPublishError::Launch(super::LaunchError::Conflict | super::LaunchError::Inference(InferenceError::BudgetExhausted)) => {
+                | PlanPublishError::Launch(
+                    super::LaunchError::Conflict
+                    | super::LaunchError::Inference(InferenceError::BudgetExhausted),
+                ) => {
                     tracing::debug!(work_id=%root, "Native plan transition is not ready");
                 }
                 _ => tracing::warn!(work_id=%root, "Could not reconcile a native plan"),
@@ -173,6 +177,8 @@ async fn reconcile_one(
     if root.lease_token.is_some() {
         if root.plan.is_none() {
             reconcile_planning(&mut tx, store, &root, &original, evidence).await?;
+        } else if root.data["_agent_run_identity"]["work_step"] == "planning_recovery" {
+            recovery::reconcile(&mut tx, store, &root, &original, evidence).await?;
         } else {
             let stage = synthesis_stage(&original, evidence)?;
             reconcile_synthesis(&mut tx, store, &root, stage).await?;
@@ -194,7 +200,11 @@ async fn lock_root(tx: &mut Tx<'_>, root: Uuid) -> Result<Option<Root>, PlanPubl
                 t.plan,t.data
          FROM public.work t WHERE t.id=$1 AND t.lease_owner=$2 AND t.data IS NOT NULL
            AND t.requester_user_id IS NOT NULL AND t.deleted_at IS NULL
-           AND t.parent_id IS NULL AND t.source_work_id IS NULL AND t.goal_id IS NULL
+           AND t.parent_id IS NULL AND t.goal_id IS NULL
+           AND (t.source_work_id IS NULL OR (t.data->'_replacement'->>'state'='confirmed'
+             AND EXISTS (SELECT FROM public.conversation_work_links replacement
+               WHERE replacement.work_id=t.id AND starts_with(replacement.action_key,'replace:')
+               AND t.data->'_replacement'->>'action_key'=replacement.action_key)))
            AND (t.status='PLAN' OR (t.status='ERROR' AND
                 (t.cancel_requested AND t.lease_token IS NOT NULL OR t.plan IS NOT NULL AND t.lease_token IS NULL)))
          FOR UPDATE SKIP LOCKED",
@@ -210,6 +220,7 @@ async fn lock_original(tx: &mut Tx<'_>, root: Uuid) -> Result<Attempt, PlanPubli
         "SELECT id,lease_token,attempt_number AS number,status,finished_at,data
          FROM public.work_attempts WHERE work_id=$1 AND worker_id=$2 AND phase='PLAN'
            AND data->$3='true'::jsonb AND data#>>'{agent_run,work_step}'='planning'
+           AND NOT (data ? 'native_planner_question')
          ORDER BY attempt_number LIMIT 2 FOR UPDATE",
     )
     .bind(root)
@@ -350,6 +361,33 @@ async fn reconcile_planning(
         return fail_active(tx, root, attempt, cost, error).await;
     }
     let source = lock_source(tx, evidence).await?;
+    if let Some(output) = result.structured_output.as_ref()
+        && output["clarification_questions"]
+            .as_array()
+            .is_some_and(|q| !q.is_empty())
+        && source.attempt_data.get("native_chat_work_link").is_some()
+        && source.data.get("clarifications").is_none()
+        && valid_cost(root.cost + result.cost)
+    {
+        let mut savepoint = sqlx::Acquire::begin(&mut *tx).await?;
+        match crate::app::work::native_text::ask_plan_question(
+            &mut savepoint,
+            root.id,
+            attempt.id,
+            attempt.lease_token,
+            output,
+            result.cost,
+        )
+        .await
+        {
+            Ok(()) => {
+                savepoint.commit().await?;
+                return Ok(());
+            }
+            Err(InferenceError::Storage) => return Err(InferenceError::Storage.into()),
+            Err(_) => savepoint.rollback().await?,
+        }
+    }
     match settled_plan(store, tx, evidence, &source, Some(expiry)).await {
         Ok(_) => {
             publish_in(store, tx, evidence).await?;
@@ -362,7 +400,7 @@ async fn reconcile_planning(
                 root,
                 attempt,
                 cost,
-                "Native Work planning requires direct, standard text leaves within its admitted limit.",
+                "Native Work planning requires text leaves within its admitted limit.",
             )
             .await
         }
@@ -410,10 +448,20 @@ async fn reconcile_parked(
     }
     let parked = progress::verified_parked_in(store, tx, evidence).await?;
     let count = parked.publication.children.len();
+    let discovery = super::collection::publish(store, tx, &parked).await?;
+    if matches!(discovery, super::collection::Discovery::Published) {
+        return Ok(());
+    }
+    let invalid_inventory = matches!(discovery, super::collection::Discovery::Rejected);
     if parked.cursor == count {
         advance::reserve_synthesis_in(store, tx, evidence).await?;
-    } else if !finish_failed_leaf(tx, store, root, &parked).await? {
-        let advanced = if count == 1 {
+    } else if !(parked.plan.plan.get("collection").is_none()
+        && recovery::maybe_start(tx, store, root, &parked, encryption).await?)
+        && !closing::reconcile(tx, store, root, &parked, invalid_inventory).await?
+    {
+        let advanced = if !parked.closing.is_empty() {
+            false
+        } else if count == 1 {
             advance::reserve_synthesis_in(store, tx, evidence)
                 .await?
                 .is_some()
@@ -428,172 +476,6 @@ async fn reconcile_parked(
     Ok(())
 }
 
-async fn finish_failed_leaf(
-    tx: &mut Tx<'_>,
-    store: &InferenceStore,
-    root: &Root,
-    parked: &VerifiedParked,
-) -> Result<bool, PlanPublishError> {
-    let VerifiedParked {
-        source,
-        publication,
-        plan,
-        cursor,
-        completed,
-    } = parked;
-    let leaf_id = *publication
-        .children
-        .get(*cursor)
-        .ok_or(PlanPublishError::Conflict)?;
-    let expected_leaf = plan.leaves.get(*cursor).ok_or(PlanPublishError::Conflict)?;
-    let terminal: Option<(String, Option<String>)> = sqlx::query_as(
-        "SELECT status::text,execution_result->>'result' FROM public.work WHERE id=$1
-           AND status IN ('SUCCESS','ERROR') AND lease_token IS NULL
-           AND deleted_at IS NULL",
-    )
-    .bind(leaf_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let outcome = match terminal
-        .as_ref()
-        .map(|(status, result)| (status.as_str(), result.as_deref()))
-    {
-        Some(("ERROR", _)) => LeafOutcome::Failed,
-        Some(("SUCCESS", Some(result))) if advance::reported_blocker(result) => {
-            LeafOutcome::Succeeded
-        }
-        _ => return Ok(false),
-    };
-    let failed = matches!(outcome, LeafOutcome::Failed);
-    let (leaf_id, label, feedback, result, leaf_cost) = match advance::terminal_leaf_in(
-        store,
-        tx,
-        source,
-        publication,
-        expected_leaf,
-        *cursor,
-        outcome,
-    )
-    .await?
-    {
-        Some(leaf) => (
-            leaf.work_id,
-            leaf.label,
-            leaf.feedback,
-            Some(leaf.result),
-            leaf.cost,
-        ),
-        None if failed => {
-            let Some((id, reason, cost)) =
-                closed_leaf_without_result(tx, source, publication, expected_leaf, *cursor).await?
-            else {
-                return Ok(false);
-            };
-            (id, expected_leaf.label.clone(), Some(reason), None, cost)
-        }
-        None => return Ok(false),
-    };
-    let language = source.data["language"]
-        .as_str()
-        .ok_or(PlanPublishError::Unsupported)?;
-    let default_language = sqlx::query_scalar::<_, String>(
-        "SELECT value FROM public.params WHERE name='DEFAULT_LANGUAGE' AND value IS NOT NULL",
-    )
-    .fetch_optional(&mut **tx)
-    .await?
-    .unwrap_or_else(|| "en".into());
-    let current = SynthesisLeaf {
-        id: leaf_id,
-        label: &label,
-        failed,
-        feedback: feedback.as_deref(),
-        execution_result: result.as_deref(),
-    };
-    let previous = completed.iter().map(|leaf| SynthesisLeaf {
-        id: leaf.work_id,
-        label: &leaf.label,
-        failed: false,
-        feedback: leaf.feedback.as_deref(),
-        execution_result: Some(&leaf.result),
-    });
-    let aggregate = if failed {
-        ordered_leaf_text(
-            [current].into_iter().chain(previous),
-            language,
-            &default_language,
-        )
-    } else {
-        ordered_leaf_text(previous.chain([current]), language, &default_language)
-    };
-    let child_cost = completed.iter().map(|leaf| leaf.cost).sum::<f64>() + leaf_cost;
-    let total = root.cost + child_cost;
-    if !valid_cost(root.cost) || !valid_cost(child_cost) || !valid_cost(total) {
-        return Err(PlanPublishError::Forbidden);
-    }
-    let diagnostic = skipped_after_failure(language, &default_language, &label);
-    for (ordinal, id) in publication
-        .children
-        .iter()
-        .copied()
-        .enumerate()
-        .skip(cursor + 1)
-    {
-        let expected = &plan.leaves[ordinal];
-        if !close_held_leaf(
-            tx,
-            root,
-            id,
-            ordinal,
-            &diagnostic,
-            Some(leaf_id),
-            Some(expected),
-        )
-        .await?
-        {
-            return Err(PlanPublishError::Conflict);
-        }
-    }
-    let feedback = aggregate.chars().take(4000).collect::<String>();
-    let error = if failed {
-        &feedback
-    } else {
-        BLOCKED_UNSUPPORTED
-    };
-    let execution_result = failure(
-        &root.objective,
-        &aggregate,
-        child_cost,
-        json!({"child_work_ids":publication.children}),
-    );
-    let updated = sqlx::query(
-        "UPDATE public.work SET status='ERROR',cost=$4,feedback=$5,last_error=$6,
-             execution_result=$7,paused=false,next_attempt_at=NULL,
-             data=data-'_agent_run_identity'-'pause_reasons'-'objective_blocker',
-             plan=plan||jsonb_build_object('failure_work_id',$8::text,'accounted_child_cost',$9::double precision),
-             updated_at=clock_timestamp(),revision=revision+1
-         WHERE id=$1 AND revision=$2 AND lease_owner=$3 AND status='PLAN' AND paused
-           AND NOT cancel_requested AND deleted_at IS NULL AND execution_result IS NULL
-           AND lease_token IS NULL AND lease_expires_at IS NULL
-           AND plan->'cursor'=$10::jsonb AND plan->'accounted_child_cost' IS NULL",
-    )
-    .bind(root.id)
-    .bind(root.revision)
-    .bind(WORKER)
-    .bind(total)
-    .bind(&feedback)
-    .bind(error)
-    .bind(execution_result)
-    .bind(leaf_id.to_string())
-    .bind(child_cost)
-    .bind(json!(cursor))
-    .execute(&mut **tx)
-    .await?;
-    if updated.rows_affected() != 1 {
-        return Err(PlanPublishError::Conflict);
-    }
-    Ok(true)
-}
-
 fn skipped_after_failure(language: &str, default_language: &str, label: &str) -> String {
     match (language, default_language) {
         ("fr", _) | ("zh", "fr") => format!(
@@ -606,8 +488,8 @@ fn skipped_after_failure(language: &str, default_language: &str, label: &str) ->
     }
 }
 
-/// A stopped parent has no authority to activate children. Close only pristine
-/// held members of its own sealed publication. An already claimed leaf is
+/// A stopped parent has no authority to activate children. Close only
+/// held members of its own sealed publication, including a queued retry. An already claimed leaf is
 /// fenced by its parent proof and closes through its existing attempt.
 async fn close_cancelled_suffix(
     tx: &mut Tx<'_>,
@@ -624,7 +506,7 @@ async fn close_cancelled_suffix(
         || original.finished_at.is_none()
         || publication.evidence != evidence
         || publication.schema_version != super::RECEIPT_VERSION
-        || !(1..=limits.max_leaves).contains(&publication.children.len())
+        || !publication.bounded(limits)
         || !progress::matches_current(
             &original.data["native_plan_progress"],
             evidence,
@@ -665,14 +547,25 @@ async fn close_held_leaf(
         "SELECT objective FROM public.work t WHERE t.id=$1 AND t.parent_id=$2
            AND t.requester_user_id=$3 AND t.agent_id=$4 AND t.lease_owner=$5
            AND t.data->'plan_step'=$6 AND t.data->'execution_scope'=$7 AND t.data->'language'=$8
-           AND t.data @> '{\"plan_depth\":1,\"organization\":\"direct\",\"artifact_policy\":\"none\",
+           AND t.data @> '{\"plan_depth\":1,\"artifact_policy\":\"none\",
                          \"delivery_policy\":\"forbidden\",\"pause_reasons\":[\"plan\"]}'::jsonb
-           AND t.data->>'_original_demand'=t.objective AND t.effort='standard'
-           AND ($9::text IS NULL OR (t.label=$9 AND t.objective=$10))
+           AND t.data->>'_original_demand'=t.objective AND t.effort IN ('standard','high') AND t.data->>'organization' IN ('direct','tracked')
+           AND ($9::text IS NULL OR (t.label=$9 AND t.objective=$10 AND t.data->'organization'=$11 AND t.effort=$12))
            AND t.status='DISPATCH' AND t.paused AND NOT t.cancel_requested AND t.deleted_at IS NULL
-           AND t.lease_token IS NULL AND t.lease_expires_at IS NULL AND t.attempt_count=0
-           AND t.next_attempt_at IS NULL AND t.execution_result IS NULL AND t.cost=0
-           AND NOT EXISTS (SELECT FROM public.work_attempts a WHERE a.work_id=t.id)
+           AND t.lease_token IS NULL AND t.lease_expires_at IS NULL
+           AND t.next_attempt_at IS NULL AND t.execution_result IS NULL
+           AND ((t.attempt_count=0 AND t.cost=0
+                AND NOT EXISTS (SELECT FROM public.work_attempts a WHERE a.work_id=t.id))
+             OR ($9::text IS NULL AND t.attempt_count>0 AND EXISTS (
+               SELECT FROM public.work_attempts p JOIN public.work_attempts a ON a.work_id=t.id
+               CROSS JOIN LATERAL jsonb_array_elements(p.data->'native_plan_retries') AS retries(event)
+               WHERE p.work_id=$2 AND p.worker_id=$5 AND p.phase='PLAN' AND p.status='SUCCESS'
+                 AND event->'attempt_id'=to_jsonb(a.id) AND event->'work_id'=to_jsonb(t.id)
+                 AND event->'ordinal'=$6 AND event->'cost'=to_jsonb(t.cost)
+                 AND a.attempt_number=t.attempt_count AND a.worker_id=$5
+                 AND a.status IN ('SUCCESS','ERROR') AND a.finished_at IS NOT NULL)
+               AND NOT EXISTS (SELECT FROM public.work_attempts a WHERE a.work_id=t.id
+                   AND (a.attempt_number>t.attempt_count OR a.finished_at IS NULL))))
            AND NOT EXISTS (SELECT FROM public.work_amendments m WHERE m.work_id=t.id)
          FOR UPDATE",
     )
@@ -686,6 +579,8 @@ async fn close_held_leaf(
     .bind(&root.data["language"])
     .bind(expected.map(|step| step.label.as_str()))
     .bind(expected.map(|step| step.objective.as_str()))
+    .bind(expected.map(|step|json!(step.organization)))
+    .bind(expected.map(|step|crate::app::work::native_text::effort_code(step.effort)))
     .fetch_optional(&mut **tx)
     .await?;
     let Some(objective) = objective else {
@@ -724,19 +619,19 @@ async fn closed_leaf_without_result(
         .ok_or(PlanPublishError::Conflict)?;
     let mut parent_proof = json!(publication.evidence);
     parent_proof["plan_step"] = json!(cursor);
-    parent_proof["parent_revision"] =
-        json!(progress::revision(publication.parent_revision, cursor)?);
+    let admission = super::retry::admission(source, publication, cursor)?;
+    parent_proof["parent_revision"] = json!(admission.revision);
     Ok(sqlx::query_as(
-        "SELECT t.id,COALESCE(t.last_error,a.error),t.cost
+        "SELECT a.id,COALESCE(t.last_error,a.error),t.cost
          FROM public.work t JOIN public.work_attempts a ON a.work_id=t.id
          WHERE t.id=$1 AND t.parent_id=$2 AND t.requester_user_id=$3 AND t.agent_id=$4
            AND t.data->'execution_scope'=$5 AND t.data->'language'=$6
            AND t.data->'plan_step'=$11::jsonb AND t.data->>'_original_demand'=$7
            AND t.objective=$7 AND t.label=$8 AND t.lease_owner=$9
-           AND t.status='ERROR' AND t.execution_result IS NULL AND t.cost=a.cost
+           AND t.status='ERROR' AND t.execution_result IS NULL AND t.cost=a.cost+$13::double precision
            AND t.lease_token IS NULL AND t.lease_expires_at IS NULL AND t.next_attempt_at IS NULL
            AND NOT t.cancel_requested AND t.deleted_at IS NULL
-           AND t.attempt_count=1 AND a.attempt_number=t.attempt_count AND a.phase='DISPATCH'
+           AND t.attempt_count=$12 AND a.attempt_number=t.attempt_count AND a.phase='DISPATCH'
            AND a.worker_id=$9 AND a.status IN ('ERROR','CANCELLED') AND a.finished_at IS NOT NULL
            AND a.retryable IS FALSE AND a.data->'native_plan_parent'=$10
            AND a.data#>>'{native_text,claim,attempt_id}'=a.id::text
@@ -758,6 +653,8 @@ async fn closed_leaf_without_result(
     .bind(WORKER)
     .bind(parent_proof)
     .bind(json!(cursor))
+    .bind(admission.number)
+    .bind(admission.base)
     .fetch_optional(&mut **tx)
     .await?)
 }
@@ -932,7 +829,12 @@ fn valid_cost(cost: f64) -> bool {
     cost.is_finite() && cost >= 0.0
 }
 
-fn failure(objective: &str, result: &str, cost: f64, metadata: Value) -> Value {
+pub(in crate::app::work) fn failure(
+    objective: &str,
+    result: &str,
+    cost: f64,
+    metadata: Value,
+) -> Value {
     json!({
         "schema_version":"galaris.execution-result/v1",
         "prompt":objective,

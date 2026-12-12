@@ -16,7 +16,8 @@ pub(super) async fn park(
            lease_token=NULL,lease_expires_at=NULL,next_attempt_at=clock_timestamp()+interval '5 seconds',
            last_error=$5,data=(data-'_agent_run_identity') || jsonb_build_object('native_dispatch_wait',$6::uuid),
            updated_at=clock_timestamp(),revision=revision+CASE WHEN $7 THEN 0 ELSE 1 END
-        WHERE id=$1 AND NOT paused AND NOT cancel_requested AND deleted_at IS NULL AND attempt_count=1
+        WHERE id=$1 AND NOT paused AND NOT cancel_requested AND deleted_at IS NULL
+          AND to_jsonb(attempt_count)=COALESCE(data->'native_dispatch_number','1'::jsonb)
           AND lease_owner=$8
           AND ((status='CREATE' AND lease_token=$2 AND lease_expires_at>clock_timestamp()) OR
               (status='DISPATCH' AND lease_token IS NULL AND data->'native_dispatch_wait'=to_jsonb($6::uuid)))",
@@ -38,7 +39,7 @@ pub(super) async fn reserve(
     dispatch: Option<&Value>,
     frozen: &NativeDispatch,
     encryption: Option<&Encryption>,
-) -> Result<(), LaunchError> {
+) -> Result<Option<catalog::Target>, LaunchError> {
     let requester = work.requester_user_id.ok_or(LaunchError::Forbidden)?;
     let (owner, reasoning_override): (i32, Option<String>) = sqlx::query_as(
         "SELECT a.user_id,w.reasoning_effort_override FROM public.work w
@@ -61,9 +62,7 @@ pub(super) async fn reserve(
         work.agent_id,
         requester,
         effort,
-        reasoning_override
-            .as_deref()
-            .filter(|_| effort == Effort::Standard),
+        reasoning_override.as_deref(),
         encryption,
     )
     .await?;
@@ -95,14 +94,13 @@ pub(super) async fn reserve(
             return Err(LaunchError::Unsupported);
         }
     }
-    check_capacity(
-        tx,
-        work.work_id,
-        work.agent_id,
-        owner,
-        target.parallel_work_items,
-    )
-    .await
+    if work.deferred {
+        check_capacity(tx, work.work_id, work.agent_id, owner, target.parallel_work_items).await?;
+    } else {
+        // The current phase still owns its concurrency slot.
+        native_budget::admit(tx, work.work_id).await?;
+    }
+    Ok((effort == Effort::High).then_some(target))
 }
 
 pub(super) async fn deny(
@@ -113,7 +111,7 @@ pub(super) async fn deny(
     attempt_cost: f64,
     total_cost: f64,
 ) -> Result<(), InferenceError> {
-    let message = "The deferred Work phase can no longer be admitted.";
+    let message = "The next Work phase can no longer be admitted.";
     let mut failure = result.clone();
     failure.success = false;
     failure.result.clear();
@@ -173,15 +171,21 @@ async fn process(
             CASE WHEN pg_input_is_valid(a.data->>'native_chat_work_link','uuid')
                  THEN (a.data->>'native_chat_work_link')::uuid END AS chat_link,
             a.data->'native_chat_work_role_id' AS chat_role,NULL::boolean AS model_fallback_used,
+            NULL::jsonb AS work_plan,
+            NULL::integer AS pause_requested_by,NULL::uuid AS waiting_for_tool,
+            NULL::jsonb AS tool_receipts,NULL::jsonb AS tool_context,false AS has_mutations,
+            false AS resumed_execution,
+            false AS synthesis,
             t.last_error AS error,a.data->'native_text' AS native_run,false AS matching_binding,
             a.data#>ARRAY[$3::text,a.data#>>'{native_text,inference_id}'] AS acknowledged,true AS deferred
-         FROM public.work t JOIN public.work_attempts a ON a.work_id=t.id AND a.attempt_number=1
-         WHERE t.id=$1 AND t.lease_owner=$2 AND t.status='DISPATCH' AND t.attempt_count=1
+         FROM public.work t JOIN public.work_attempts a ON a.work_id=t.id AND a.attempt_number=t.attempt_count
+         WHERE t.id=$1 AND t.lease_owner=$2 AND t.status='DISPATCH'
+           AND to_jsonb(t.attempt_count)=COALESCE(t.data->'native_dispatch_number','1'::jsonb)
            AND t.data->'native_dispatch_wait'=to_jsonb(a.id) AND t.lease_token IS NULL AND t.lease_expires_at IS NULL
            AND NOT t.paused AND NOT t.cancel_requested AND t.deleted_at IS NULL
            AND t.next_attempt_at<=clock_timestamp() AND t.execution_result IS NULL AND t.dispatch_result IS NOT NULL
            AND a.worker_id=$2 AND a.phase='CREATE' AND a.status='SUCCESS' AND a.finished_at IS NOT NULL
-           AND NOT EXISTS (SELECT FROM public.work_attempts p WHERE p.work_id=t.id AND p.attempt_number>1)
+           AND NOT EXISTS (SELECT FROM public.work_attempts p WHERE p.work_id=t.id AND p.attempt_number>t.attempt_count)
            AND jsonb_typeof(a.data#>'{native_text,dispatch}')='object'
          FOR NO KEY UPDATE OF t SKIP LOCKED",
     ).bind(id).bind(NATIVE_OWNER).bind(execution::RECEIPT_KEY).fetch_optional(&mut *tx).await.map_err(storage)?;

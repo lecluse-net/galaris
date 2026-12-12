@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::{
-    app::agent::{
+    app::harness::{
         contracts::{
             AIResult, Completion, DriverEvent, DriverStream, InferenceDriver, InferenceError,
             InferenceOrigin, InferenceRequest, ModelParameters, Output, Usage, UsageQuality,
@@ -33,21 +33,51 @@ use super::{
     model_admission::{
         AdmissionError,
         decision::{
-            AdmittedDecisionModel, DecisionPermit, DecisionProfileBinding, admit_decision_primary,
-            admit_decision_text,
+            AdmittedDecisionModel, DecisionPermit, DecisionProfileBinding, admit_decision_text,
+            admit_specialized,
         },
     },
     store::{
         CallAdmission, Claim, DecisionTrace, DecisionUnavailableReason, ExecutionControl,
-        InferenceStore, StoreError,
+        InferenceAuthority, InferenceStore, StoreError,
     },
-    worker::account_physical,
+    worker::{account_physical, arbitration::Ticket},
 };
 
 pub(super) const PURPOSE: &str = "profile.decision";
-pub(super) const PROFILE_BINDING: &str = "decision_profile_binding";
+pub(crate) const PROFILE_BINDING: &str = "decision_profile_binding";
 pub(super) const DECISION_DEADLINE: Duration = Duration::from_secs(120);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
+
+pub(super) fn owns_lab_decision(
+    id: Uuid,
+    request: &InferenceRequest,
+    authority: &InferenceAuthority,
+    binding: &DecisionProfileBinding,
+    stored: &Value,
+) -> bool {
+    let Some(run) = binding.lab_run() else {
+        return false;
+    };
+    let Some(proof) = authority.origin_claim.as_ref() else {
+        return false;
+    };
+    let Some(correlation) = proof["correlation_ref"].as_str().filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    request.run_id == id
+        && matches!(request.origin, InferenceOrigin::Standalone)
+        && matches!(request.output, Output::Decision { .. })
+        && request.llm_id == binding.primary_llm_id()
+        && authority.source_kind.as_deref() == Some("lab_run")
+        && authority.source_id.as_ref() == Some(&run.to_string())
+        && !authority.authenticated_direct
+        && !authority.manual_driver
+        && !authority.messenger_origin
+        && stored["agent_id"].is_null()
+        && stored["correlation_ref"] == correlation
+        && crate::app::lab::worker::inference::owns_inference(id, request, authority)
+}
 
 pub(super) async fn execute(
     store: &InferenceStore,
@@ -72,6 +102,61 @@ pub(super) async fn execute(
                 && request.run_id == claim.lease.inference_id
                 && request.purpose == PURPOSE =>
         {
+            None
+        }
+        InferenceOrigin::Standalone if binding.lab_run().is_some() => {
+            if !owns_lab_decision(
+                claim.lease.inference_id,
+                request,
+                &claim.authority,
+                &binding,
+                &claim.request,
+            ) {
+                return finish_error(store, claim, request, InferenceError::Forbidden, false).await;
+            }
+            None
+        }
+        InferenceOrigin::Standalone if binding.process_agent().is_some() => {
+            if !super::process::owns_gate(
+                claim.lease.inference_id,
+                request,
+                &claim.authority,
+                &binding,
+            ) {
+                return finish_error(store, claim, request, InferenceError::Forbidden, false).await;
+            }
+            None
+        }
+        InferenceOrigin::Standalone if binding.dream_agent().is_some() => {
+            if !crate::app::dream::live::owns(
+                claim.lease.inference_id,
+                request,
+                &claim.authority,
+                &binding,
+            ) {
+                return finish_error(store, claim, request, InferenceError::Forbidden, false).await;
+            }
+            None
+        }
+        InferenceOrigin::Standalone if binding.contact_agent().is_some() => {
+            if !super::contact::owns_decision(
+                claim.lease.inference_id,
+                request,
+                &claim.authority,
+                &binding,
+            ) {
+                return finish_error(store, claim, request, InferenceError::Forbidden, false).await;
+            }
+            None
+        }
+        InferenceOrigin::Standalone if binding.memory_scope().is_some() => {
+            if !crate::app::memory::deduplication::owns(
+                claim.lease.inference_id,
+                request,
+                &claim.authority,
+            ) {
+                return finish_error(store, claim, request, InferenceError::Forbidden, false).await;
+            }
             None
         }
         InferenceOrigin::Standalone if binding.goal_agent_id().is_some() => {
@@ -143,95 +228,124 @@ impl DecisionExecution<'_> {
         request: &InferenceRequest,
         questions: &DecisionQuestions,
     ) -> Result<(), StoreError> {
-        let model =
-            match admit_decision_primary(self.pool, self.encryption, &self.binding, self.requester)
-                .await
+        let mut alternate: Option<(Uuid, String)> = None;
+        loop {
+            let model = match admit_specialized(
+                self.pool,
+                self.encryption,
+                &self.binding,
+                self.requester,
+                alternate.is_some(),
+            )
+            .await
             {
                 Ok(model) => Arc::new(model),
                 Err(error) => {
                     return finish_error(self.store, self.claim, request, error, false).await;
                 }
             };
-        let Some(call_id) = self
-            .reserve(&model.proof, &model.provider_name, Some("openrouter"), None)
-            .await?
-        else {
-            return Ok(());
-        };
-        let driver = NativeDecisionDriver::new(model.clone());
-        let (mut result, interrupted) = self.collect(call_id, &driver, request.clone()).await?;
-        let evidence = driver.evidence();
-        if let Some(usage) = evidence.usage {
-            result.usage = usage;
-        }
-        if let Some(decision) = &result.structured_output {
-            result.metadata.insert("decision".into(), decision.clone());
-        }
-        let mut fallback = None;
-        if !result.success
-            && !interrupted
-            && let Some(error) = &evidence.error
-        {
-            if self.binding.goal_agent_id().is_some()
-                && result
-                    .metadata
-                    .get("goal_decision_source_invalid")
-                    .and_then(Value::as_bool)
-                    != Some(true)
+            let Some((call_id, turn)) = self
+                .reserve(
+                    &model.proof,
+                    &model.provider_name,
+                    Some("openrouter"),
+                    alternate.as_ref().map(|a| a.0),
+                )
+                .await?
+            else {
+                return Ok(());
+            };
+            let driver = NativeDecisionDriver::new(model.clone());
+            let mut physical = request.clone();
+            physical.llm_id = model.proof.llm_id();
+            let (mut result, interrupted) = self.collect(call_id, &driver, physical).await?;
+            if let Some((_, reason)) = &alternate
+                && let Some(decision) = &mut result.structured_output
             {
-                result
-                    .metadata
-                    .insert("goal_decision_provider_failed".into(), json!(true));
+                decision["fallback_reason"] = json!(reason);
+                result.result = decision.to_string();
             }
-            match error {
-                DecisionError::AccessDenied(status) => {
+            let evidence = driver.evidence();
+            if let Some(usage) = evidence.usage {
+                result.usage = usage;
+            }
+            if let Some(decision) = &result.structured_output {
+                result.metadata.insert("decision".into(), decision.clone());
+            }
+            let mut fallback = None;
+            if !result.success
+                && !interrupted
+                && let Some(error) = &evidence.error
+            {
+                if self.binding.goal_agent_id().is_some()
+                    && result
+                        .metadata
+                        .get("goal_decision_source_invalid")
+                        .and_then(Value::as_bool)
+                        != Some(true)
+                {
                     result
                         .metadata
-                        .insert("decision_upstream_status".into(), json!(status.as_u16()));
+                        .insert("goal_decision_provider_failed".into(), json!(true));
                 }
-                DecisionError::Unavailable(failure) => fallback = Some(unavailable_reason(failure)),
-                _ => {}
+                match error {
+                    DecisionError::AccessDenied(status) => {
+                        result
+                            .metadata
+                            .insert("decision_upstream_status".into(), json!(status.as_u16()));
+                    }
+                    DecisionError::Unavailable(failure) => {
+                        fallback = Some(unavailable_reason(failure))
+                    }
+                    _ => {}
+                }
+                result
+                    .metadata
+                    .insert("error".into(), json!(error.to_string()));
             }
-            result
-                .metadata
-                .insert("error".into(), json!(error.to_string()));
-        }
-        let accounting = account_physical(&mut result, model.pricing, false);
-        let trace =
-            (evidence.model.is_some() || evidence.upstream_request_id.is_some()).then(|| {
-                DecisionTrace {
-                    effective_model: evidence.model.as_deref().unwrap_or(&model.model_name),
-                    upstream_request_id: evidence.upstream_request_id.as_deref(),
+            let accounting = account_physical(&mut result, model.pricing, false);
+            let trace =
+                (evidence.model.is_some() || evidence.upstream_request_id.is_some()).then(|| {
+                    DecisionTrace {
+                        effective_model: evidence.model.as_deref().unwrap_or(&model.model_name),
+                        upstream_request_id: evidence.upstream_request_id.as_deref(),
+                    }
+                });
+            if alternate.is_none()
+                && self.binding.has_alternate()
+                && let Some(reason) = fallback
+                && let Some(summary) = reason.summary()
+                && self
+                    .store
+                    .settle_decision_unavailable(
+                        &self.claim.lease,
+                        call_id,
+                        &result,
+                        accounting.clone(),
+                        reason,
+                        trace,
+                    )
+                    .await?
+            {
+                drop(turn);
+                if self.binding.decision_alternate().is_some() {
+                    alternate = Some((call_id, summary));
+                    continue;
                 }
-            });
-        if self.binding.has_text_fallback()
-            && let Some(reason) = fallback
-            && let Some(summary) = reason.summary()
-            && self
-                .store
-                .settle_decision_unavailable(
+                return self.run_text(call_id, request, questions, summary).await;
+            }
+            self.store
+                .settle_decision_call(
                     &self.claim.lease,
                     call_id,
                     &result,
-                    accounting.clone(),
-                    reason,
+                    accounting,
                     trace,
+                    interrupted,
                 )
-                .await?
-        {
-            return self.run_text(call_id, request, questions, summary).await;
+                .await?;
+            return Ok(());
         }
-        self.store
-            .settle_decision_call(
-                &self.claim.lease,
-                call_id,
-                &result,
-                accounting,
-                trace,
-                interrupted,
-            )
-            .await?;
-        Ok(())
     }
 
     async fn run_text(
@@ -259,7 +373,7 @@ impl DecisionExecution<'_> {
         if let Err(error) = model.driver.validate_request(&request) {
             return finish_error(self.store, self.claim, original, error, false).await;
         }
-        let Some(call_id) = self
+        let Some((call_id, _turn)) = self
             .reserve(
                 &proof,
                 &model.provider_name,
@@ -316,7 +430,7 @@ impl DecisionExecution<'_> {
         provider_name: &str,
         provider_code: Option<&str>,
         predecessor: Option<Uuid>,
-    ) -> Result<Option<Uuid>, StoreError> {
+    ) -> Result<Option<(Uuid, Ticket)>, StoreError> {
         let admission = CallAdmission {
             llm_id: permit.llm_id(),
             provider_id: permit.provider_id(),
@@ -330,10 +444,24 @@ impl DecisionExecution<'_> {
             conversation_round_id: None,
             deep_session_id: None,
             deep_submission_id: None,
-            agent_id: self.subject.map(|scope| scope.2),
+            agent_id: self
+                .subject
+                .map(|scope| scope.2)
+                .or_else(|| self.binding.process_agent())
+                .or_else(|| self.binding.dream_agent())
+                .or_else(|| self.binding.memory_scope().map(|scope| scope.0))
+                .or_else(|| self.binding.contact_agent()),
             purpose: &self.original.purpose,
             codex: None,
         };
+        let ticket = Ticket::enqueue(
+            self.pool,
+            self.claim,
+            self.original,
+            permit.provider_id(),
+            provider_code,
+        )
+        .await?;
         loop {
             let control = self.store.heartbeat(&self.claim.lease).await?;
             if let Some(error) = stopped(control, self.shutdown.is_cancelled()) {
@@ -346,6 +474,13 @@ impl DecisionExecution<'_> {
                 )
                 .await?;
                 return Ok(None);
+            }
+            if !ticket.try_turn() {
+                tokio::select! {
+                    _ = self.shutdown.cancelled() => {}
+                    _ = ticket.wake() => {}
+                }
+                continue;
             }
             let mut tx = self.pool.begin().await?;
             match self
@@ -362,15 +497,17 @@ impl DecisionExecution<'_> {
             {
                 Ok(call) => {
                     tx.commit().await?;
-                    return Ok(Some(call));
+                    ticket.admitted();
+                    return Ok(Some((call, ticket)));
                 }
                 Err(StoreError::Admission(
-                    AdmissionError::ProviderCapacity | AdmissionError::BudgetBusy,
+                    failure @ (AdmissionError::ProviderCapacity | AdmissionError::BudgetBusy),
                 )) => {
                     tx.rollback().await?;
+                    ticket.defer(matches!(failure, AdmissionError::ProviderCapacity));
                     tokio::select! {
                         _ = self.shutdown.cancelled() => {}
-                        _ = time::sleep(HEARTBEAT_INTERVAL) => {}
+                        _ = ticket.wake() => {}
                     }
                 }
                 Err(StoreError::Admission(admission)) => {
@@ -461,6 +598,23 @@ impl DecisionExecution<'_> {
     }
 
     async fn source_error(&self) -> Option<InferenceError> {
+        if self.binding.lab_run().is_some() {
+            let Ok(mut tx) = self.pool.begin().await else {
+                return Some(InferenceError::Storage);
+            };
+            let authorized = crate::app::lab::worker::inference::authorize_inference(
+                &mut tx,
+                self.claim.lease.inference_id,
+                self.original,
+                &self.claim.authority,
+            )
+            .await;
+            return match authorized {
+                Ok(true) => None,
+                Ok(false) => Some(InferenceError::Forbidden),
+                Err(_) => Some(InferenceError::Storage),
+            };
+        }
         if self.binding.goal_agent_id().is_some() {
             return goal::authorize_tracking_call(
                 self.pool,

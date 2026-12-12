@@ -22,7 +22,7 @@ use self::privileges::*;
 use crate::core::{
     dbadmin::DbAdminError,
     http::{ApiError, AppState, localized},
-    user::Actor,
+    user::{AccountActor, Actor, LocalizedAccount},
 };
 
 pub async fn seed_privileges(
@@ -96,7 +96,7 @@ pub async fn require_any(
     Err(missing_privileges(headers, codes))
 }
 
-fn missing_privileges(headers: &HeaderMap, codes: &[&str]) -> ApiError {
+pub(crate) fn missing_privileges(headers: &HeaderMap, codes: &[&str]) -> ApiError {
     let prefix = localized(
         headers,
         ["Missing privilege: ", "Privilège manquant : ", "缺少权限："],
@@ -187,20 +187,29 @@ struct RoleWithPrivileges {
     privileges: Vec<Privilege>,
 }
 
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/api/authorize/my-privileges", get(my_privileges))
+pub(crate) fn session_routes() -> Router<AppState> {
+    Router::new().route("/api/authorize/my-privileges", get(my_privileges))
+}
+
+pub(crate) fn read_routes() -> Router<AppState> {
+    session_routes()
         .route("/api/authorize/privileges", get(list_privileges))
         .route("/api/authorize/role-options", get(role_options))
         .route("/api/authorize/roles", get(list_roles))
         .route("/api/authorize/roles/{id}", get(get_role))
+        .merge(account_assignments::read_routes())
+        .merge(catalogue_admin::read_routes())
+}
+
+pub fn routes() -> Router<AppState> {
+    read_routes()
         .merge(account_assignments::routes())
         .merge(catalogue_admin::routes())
 }
 
 async fn my_privileges(
     State(state): State<AppState>,
-    actor: Actor,
+    AccountActor(actor): AccountActor,
 ) -> Result<Json<Vec<String>>, ApiError> {
     let Some(role) = actor.role_id else {
         return Ok(Json(Vec::new()));
@@ -212,8 +221,7 @@ async fn my_privileges(
 
 async fn list_privileges(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
 ) -> Result<Json<Vec<Privilege>>, ApiError> {
     require_any(
         &state.pool,
@@ -231,8 +239,7 @@ async fn list_privileges(
 
 async fn role_options(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
 ) -> Result<Json<Vec<Role>>, ApiError> {
     require_any(
         &state.pool,
@@ -250,8 +257,7 @@ async fn role_options(
 
 async fn list_roles(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    LocalizedAccount(actor, headers): LocalizedAccount,
 ) -> Result<Json<Vec<RoleWithPrivileges>>, ApiError> {
     require_any(&state.pool, &actor, &headers, &[READ_ROLE, MANAGE_ROLE]).await?;
     let roles: Vec<Role> = sqlx::query_as("SELECT id, code, display_name FROM roles")
@@ -280,9 +286,8 @@ async fn list_roles(
 
 async fn get_role(
     State(state): State<AppState>,
-    actor: Actor,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     Path(id): Path<i32>,
-    headers: HeaderMap,
 ) -> Result<Json<RoleWithPrivileges>, ApiError> {
     require_any(&state.pool, &actor, &headers, &[READ_ROLE, MANAGE_ROLE]).await?;
     Ok(Json(role_with_privileges(&state.pool, id, &headers).await?))

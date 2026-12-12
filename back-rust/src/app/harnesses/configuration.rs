@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::ExecutionHost;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgConnection, Postgres, Transaction, types::Json};
@@ -9,19 +10,28 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::{
-            DEFAULT_CREATION_DRIVER,
-            policy::{DriverPolicy, Effort},
-            preparation::DriverInfo,
-        },
+        agent::{DEFAULT_CREATION_DRIVER, preparation::DriverInfo},
+        dispatch::{DriverPolicy, Effort},
         harness::claude_execution::runtime_unavailability,
     },
     core::http::AppState,
 };
 
 const CONFIGURABLE: &[&str] = &[
-    "execute", "streaming", "cancellation", "taskless_runs", "resume", "voice_calling",
-    "file_tools", "console_execution", "status", "start", "stop", "restart", "update", "logs",
+    "execute",
+    "streaming",
+    "cancellation",
+    "taskless_runs",
+    "resume",
+    "voice_calling",
+    "file_tools",
+    "console_execution",
+    "status",
+    "start",
+    "stop",
+    "restart",
+    "update",
+    "logs",
     "refresh",
 ];
 
@@ -56,14 +66,23 @@ impl Default for ExecutionPolicy {
 impl ExecutionPolicy {
     fn validate(&self) -> Result<(), Error> {
         let duration = |seconds: f64, maximum: f64| seconds > 0.0 && seconds <= maximum;
-        if self.max_parallel_work_items.is_some_and(|limit| !(1..=100).contains(&limit))
+        if self
+            .max_parallel_work_items
+            .is_some_and(|limit| !(1..=100).contains(&limit))
             || !duration(self.stream_close_timeout_seconds, 120.0)
-            || self.execution_timeout_seconds.is_some_and(|seconds| !duration(seconds, 86400.0))
-            || self.idle_timeout_seconds.is_some_and(|seconds| !duration(seconds, 3600.0))
+            || self
+                .execution_timeout_seconds
+                .is_some_and(|seconds| !duration(seconds, 86400.0))
+            || self
+                .idle_timeout_seconds
+                .is_some_and(|seconds| !duration(seconds, 3600.0))
             || !(1024..=4_000_000).contains(&self.max_message_bytes)
             || !(1024..=64_000_000).contains(&self.max_result_bytes)
             || !(1024..=256_000_000).contains(&self.max_stream_bytes)
-            || self.disabled_capabilities.iter().any(|name| !CONFIGURABLE.contains(&name.as_str()))
+            || self
+                .disabled_capabilities
+                .iter()
+                .any(|name| !CONFIGURABLE.contains(&name.as_str()))
         {
             return Err(Error::InvalidPolicy);
         }
@@ -120,12 +139,16 @@ async fn stored_policies(
     .bind(codes)
     .fetch_all(db)
     .await?;
-    Ok(rows.into_iter().map(|(code, revision, policy)| (code, (revision, policy))).collect())
+    Ok(rows
+        .into_iter()
+        .map(|(code, revision, policy)| (code, (revision, policy)))
+        .collect())
 }
 
 fn stored_policy(row: Option<&(i32, Value)>) -> Result<ExecutionPolicy, Error> {
     row.map(|(_, policy)| ExecutionPolicy::from_storage(policy.clone()))
-        .transpose().map(Option::unwrap_or_default)
+        .transpose()
+        .map(Option::unwrap_or_default)
 }
 
 fn effective_policy(code: &str, rows: &StoredPolicies) -> Result<(i32, ExecutionPolicy), Error> {
@@ -142,14 +165,56 @@ fn effective_policy(code: &str, rows: &StoredPolicies) -> Result<(i32, Execution
     Ok((limits.map_or(0, |(revision, _)| *revision), policy))
 }
 
+/// Describe the capabilities of the target's native driver. Stored legacy
+/// controls can restrict the provider, never enable unsupported tools.
+pub(crate) async fn native_capabilities(
+    tx: &mut Transaction<'_, Postgres>,
+    driver: &str,
+) -> Result<BTreeSet<&'static str>, ReadError> {
+    effective_capabilities(tx, driver, ExecutionHost::Native).await
+}
+
+/// Administrative projection while the Python worker owns execution. These
+/// capabilities must never be used to admit a native Rust operation.
+pub(crate) async fn python_capabilities(
+    tx: &mut Transaction<'_, Postgres>,
+    driver: &str,
+) -> Result<BTreeSet<&'static str>, ReadError> {
+    effective_capabilities(tx, driver, ExecutionHost::Python).await
+}
+
+async fn effective_capabilities(
+    tx: &mut Transaction<'_, Postgres>,
+    driver: &str,
+    host: ExecutionHost,
+) -> Result<BTreeSet<&'static str>, ReadError> {
+    let Some(provider) = PROVIDERS.iter().find(|p| p.driver == driver) else {
+        return Ok(BTreeSet::new());
+    };
+    let policy = load_for_execution(tx, provider.code).await?;
+    let mut enabled = provider.implemented(host);
+    enabled.retain(|name| !policy.disabled_capabilities.contains(*name));
+    if !enabled.contains("execute") {
+        enabled.clear();
+    }
+    Ok(enabled)
+}
+
 pub(crate) async fn load_for_execution(
     tx: &mut Transaction<'_, Postgres>,
     provider_code: &str,
 ) -> Result<ExecutionPolicy, ReadError> {
     let own = [provider_code];
-    let codes = if EMBEDDED.contains(&provider_code) { EMBEDDED } else { &own };
-    let rows = stored_policies(tx, codes, "FOR SHARE").await.map_err(ReadError::Database)?;
-    effective_policy(provider_code, &rows).map(|(_, policy)| policy)
+    let codes = if EMBEDDED.contains(&provider_code) {
+        EMBEDDED
+    } else {
+        &own
+    };
+    let rows = stored_policies(tx, codes, "FOR SHARE")
+        .await
+        .map_err(ReadError::Database)?;
+    effective_policy(provider_code, &rows)
+        .map(|(_, policy)| policy)
         .map_err(|_| ReadError::InvalidStoredPolicy)
 }
 
@@ -180,7 +245,7 @@ struct DriverDeclaration {
 enum DriverRuntime {
     Native,
     ClaudeEmbedded,
-    Unported,
+    External,
 }
 
 #[derive(Clone, Copy)]
@@ -195,8 +260,16 @@ const NETWORK_CONTROLS: &[&str] = &["execute", "streaming", "cancellation", "res
 // Preserving a stored control does not claim that Rust already implements it.
 pub(super) const PROVIDERS: &[Provider] = &[
     Provider {
-        code: "internal", label: "agent.harnessInternal", driver: "internal",
-        capabilities: &["execute", "streaming", "cancellation", "local_interrupt", "taskless_runs"],
+        code: "internal",
+        label: "agent.harnessInternal",
+        driver: "internal",
+        capabilities: &[
+            "execute",
+            "streaming",
+            "cancellation",
+            "local_interrupt",
+            "taskless_runs",
+        ],
         stored_controls: &["resume", "voice_calling", "file_tools", "console_execution"],
         max_parallel_tasks: None,
         declared_driver: Some(DriverDeclaration {
@@ -206,8 +279,17 @@ pub(super) const PROVIDERS: &[Provider] = &[
         }),
     },
     Provider {
-        code: "claude_embedded", label: "agent.harnessClaudeEmbedded", driver: "claude_embedded",
-        capabilities: &["execute", "streaming", "cancellation", "local_interrupt", "checkpoints", "resume"],
+        code: "claude_embedded",
+        label: "agent.harnessClaudeEmbedded",
+        driver: "claude_embedded",
+        capabilities: &[
+            "execute",
+            "streaming",
+            "cancellation",
+            "local_interrupt",
+            "checkpoints",
+            "resume",
+        ],
         stored_controls: &["console_execution"],
         max_parallel_tasks: Some(1),
         declared_driver: Some(DriverDeclaration {
@@ -217,13 +299,16 @@ pub(super) const PROVIDERS: &[Provider] = &[
         }),
     },
     Provider {
-        code: "openai_messages", label: "OpenAI Messages", driver: "openai_messages", capabilities: &[],
+        code: "openai_messages",
+        label: "OpenAI Messages",
+        driver: "openai_messages",
+        capabilities: &["execute","streaming"],
         stored_controls: NETWORK_CONTROLS,
         max_parallel_tasks: Some(1),
         declared_driver: Some(DriverDeclaration {
             label_key: "agent.driverOpenAIMessages",
             manages_runtime: false,
-            runtime: DriverRuntime::Unported,
+            runtime: DriverRuntime::External,
         }),
     },
 ];
@@ -236,12 +321,32 @@ struct PipelinePolicy {
 }
 
 impl Provider {
+    pub(super) fn implemented(&self, host: ExecutionHost) -> BTreeSet<&'static str> {
+        let mut supported: BTreeSet<_> = self.capabilities.iter().copied().collect();
+        if host == ExecutionHost::Python {
+            // These declarations describe the worker in charge of the shared
+            // policy during coexistence, independently of native readiness.
+            supported.extend(self.stored_controls.iter().copied());
+            supported.extend([
+                "local_interrupt",
+                "checkpoints",
+                "semantic_events",
+                "normalized_usage",
+            ]);
+            if EMBEDDED.contains(&self.code) {
+                supported.insert("structured_tool_events");
+            }
+        }
+        supported
+    }
+
     fn allows_restricting(&self, name: &str) -> bool {
         self.capabilities.contains(&name) || self.stored_controls.contains(&name)
     }
 
     fn pipeline(&self) -> PipelinePolicy {
-        let policy = DriverPolicy::for_driver(Some(self.driver)).expect("declared Harness driver policy");
+        let policy =
+            DriverPolicy::for_driver(Some(self.driver)).expect("declared Harness driver policy");
         let mut execution_efforts = vec![Effort::Standard];
         if policy.supports_high_effort {
             execution_efforts.push(Effort::High);
@@ -255,45 +360,68 @@ impl Provider {
 }
 
 fn describe_drivers(claude: Readiness) -> Vec<DriverInfo> {
-    PROVIDERS.iter().filter_map(|provider| {
-        let declaration = provider.declared_driver.as_ref()?;
-        let (transport, readiness) = match declaration.runtime {
-            DriverRuntime::Native => ("embedded", Readiness { configured: true, reason: None }),
-            DriverRuntime::ClaudeEmbedded => ("embedded", claude),
-            DriverRuntime::Unported => ("", Readiness {
-                configured: false,
-                reason: Some("This execution driver is not available in the Rust backend."),
-            }),
-        };
-        let ready = readiness.configured && readiness.reason.is_none();
-        let pipeline = provider.pipeline();
-        let mut execution_efforts = pipeline.execution_efforts.into_iter().map(|effort| match effort {
-            Effort::Standard => "standard",
-            Effort::High => "high",
-        }).collect::<Vec<_>>();
-        execution_efforts.sort_unstable();
-        Some(DriverInfo {
-            name: provider.driver,
-            label_key: declaration.label_key,
-            available: ready,
-            manages_runtime: declaration.manages_runtime,
-            transport,
-            default_for_creation: provider.driver == DEFAULT_CREATION_DRIVER,
-            enabled: true,
-            configured: readiness.configured,
-            ready,
-            reason: readiness.reason,
-            supports_streaming: provider.capabilities.contains(&"streaming"),
-            supports_cancellation: provider.capabilities.contains(&"cancellation"),
-            use_planner: pipeline.use_planner,
-            execution_efforts,
-            uses_llm_calls: pipeline.uses_llm_calls,
+    PROVIDERS
+        .iter()
+        .filter_map(|provider| {
+            let declaration = provider.declared_driver.as_ref()?;
+            let (transport, readiness) = match declaration.runtime {
+                DriverRuntime::Native => (
+                    "embedded",
+                    Readiness {
+                        configured: true,
+                        reason: None,
+                    },
+                ),
+                DriverRuntime::ClaudeEmbedded => ("embedded", claude),
+                DriverRuntime::External => (
+                    "",
+                    Readiness {
+                        configured: true,
+                        reason: None,
+                    },
+                ),
+            };
+            let ready = readiness.configured && readiness.reason.is_none();
+            let pipeline = provider.pipeline();
+            let mut execution_efforts = pipeline
+                .execution_efforts
+                .into_iter()
+                .map(|effort| match effort {
+                    Effort::Standard => "standard",
+                    Effort::High => "high",
+                })
+                .collect::<Vec<_>>();
+            execution_efforts.sort_unstable();
+            Some(DriverInfo {
+                name: provider.driver,
+                label_key: declaration.label_key,
+                available: ready,
+                manages_runtime: declaration.manages_runtime,
+                transport,
+                default_for_creation: provider.driver == DEFAULT_CREATION_DRIVER,
+                enabled: true,
+                configured: readiness.configured,
+                ready,
+                reason: readiness.reason,
+                // The catalogue describes driver interfaces. A particular remote
+                // assignment still needs its own effective capability for each.
+                supports_streaming: matches!(declaration.runtime, DriverRuntime::External)
+                    || provider.capabilities.contains(&"streaming"),
+                supports_cancellation: matches!(declaration.runtime, DriverRuntime::External)
+                    || provider.capabilities.contains(&"cancellation"),
+                use_planner: pipeline.use_planner,
+                execution_efforts,
+                uses_llm_calls: pipeline.uses_llm_calls,
+            })
         })
-    }).collect()
+        .collect()
 }
 
 pub(crate) fn driver_catalogue(state: &AppState) -> Vec<DriverInfo> {
-    let configured = state.encryption.is_some();
+    execution_drivers(state.encryption.is_some())
+}
+
+pub(super) fn execution_drivers(configured: bool) -> Vec<DriverInfo> {
     describe_drivers(Readiness {
         configured,
         reason: runtime_unavailability(configured),
@@ -308,9 +436,14 @@ pub(super) struct PipelineOption {
 }
 
 pub(super) fn pipeline_options() -> Vec<PipelineOption> {
-    PROVIDERS.iter().map(|provider| PipelineOption {
-        provider_code: provider.code, label: provider.label, pipeline_policy: provider.pipeline(),
-    }).collect()
+    PROVIDERS
+        .iter()
+        .map(|provider| PipelineOption {
+            provider_code: provider.code,
+            label: provider.label,
+            pipeline_policy: provider.pipeline(),
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -335,28 +468,63 @@ pub(super) struct Configuration {
     pipeline_policy: PipelinePolicy,
 }
 
-fn describe(provider: &Provider, policy: ExecutionPolicy, revision: i32) -> Configuration {
-    let implemented = provider.capabilities.iter().copied().collect::<BTreeSet<_>>();
-    let configurable = implemented.iter().copied().filter(|name| CONFIGURABLE.contains(name)).collect();
-    let configured = implemented.iter().copied().filter(|name| !policy.disabled_capabilities.contains(*name)).collect::<BTreeSet<_>>();
-    let unavailable = implemented.difference(&configured).copied().map(|name| (name, "disabled_by_configuration")).collect();
+fn describe(
+    provider: &Provider,
+    policy: ExecutionPolicy,
+    revision: i32,
+    host: ExecutionHost,
+) -> Configuration {
+    let implemented = provider.implemented(host);
+    let configurable = implemented
+        .iter()
+        .copied()
+        .filter(|name| CONFIGURABLE.contains(name))
+        .collect();
+    let configured = implemented
+        .iter()
+        .copied()
+        .filter(|name| !policy.disabled_capabilities.contains(*name))
+        .collect::<BTreeSet<_>>();
+    let unavailable = implemented
+        .difference(&configured)
+        .copied()
+        .map(|name| (name, "disabled_by_configuration"))
+        .collect();
     Configuration {
-        provider_code: provider.code, label: provider.label, revision,
+        provider_code: provider.code,
+        label: provider.label,
+        revision,
         descriptor: Descriptor {
-            schema_version: "galaris.harness-capabilities/v1", configurable, unavailable, policy, revision,
-            verified: implemented.clone(), implemented, effective: configured.clone(), configured,
+            schema_version: "galaris.harness-capabilities/v1",
+            configurable,
+            unavailable,
+            policy,
+            revision,
+            verified: implemented.clone(),
+            implemented,
+            effective: configured.clone(),
+            configured,
         },
         pipeline_policy: provider.pipeline(),
     }
 }
 
-pub(super) async fn list(db: &mut PgConnection) -> Result<Vec<Configuration>, Error> {
-    let codes = PROVIDERS.iter().map(|provider| provider.code).collect::<Vec<_>>();
+pub(super) async fn list(
+    db: &mut PgConnection,
+    host: ExecutionHost,
+) -> Result<Vec<Configuration>, Error> {
+    let codes = PROVIDERS
+        .iter()
+        .map(|provider| provider.code)
+        .collect::<Vec<_>>();
     let rows = stored_policies(db, &codes, "").await?;
-    PROVIDERS.iter().map(|provider| {
-        let (revision, policy) = effective_policy(provider.code, &rows)?;
-        Ok(describe(provider, policy, revision))
-    }).collect()
+    PROVIDERS
+        .iter()
+        .map(|provider| {
+            let (revision, policy) = effective_policy(provider.code, &rows)?;
+            Ok(describe(provider, policy, revision, host))
+        })
+        .collect()
 }
 
 pub(super) async fn save(
@@ -364,23 +532,38 @@ pub(super) async fn save(
     provider_code: &str,
     update: Update,
     actor_id: i32,
+    host: ExecutionHost,
 ) -> Result<Configuration, Error> {
-    let provider = PROVIDERS.iter().find(|provider| provider.code == provider_code)
+    let provider = PROVIDERS
+        .iter()
+        .find(|provider| provider.code == provider_code)
         .ok_or(Error::UnknownProvider)?;
     update.policy.validate()?;
-    if update.expected_revision < 0 || update.policy.disabled_capabilities.iter().any(|name| {
-        !provider.allows_restricting(name)
-    }) {
+    if update.expected_revision < 0
+        || update
+            .policy
+            .disabled_capabilities
+            .iter()
+            .any(|name| !provider.allows_restricting(name))
+    {
         return Err(Error::InvalidPolicy);
     }
     let own = [provider_code];
-    let codes = if EMBEDDED.contains(&provider_code) { EMBEDDED } else { &own };
+    let codes = if EMBEDDED.contains(&provider_code) {
+        EMBEDDED
+    } else {
+        &own
+    };
     let rows = stored_policies(&mut *db, codes, "FOR UPDATE").await?;
     let (revision, _) = effective_policy(provider_code, &rows)?;
     if update.expected_revision != revision {
         return Err(Error::Conflict);
     }
-    let storage_code = if provider_code == CLAUDE { INTERNAL } else { provider_code };
+    let storage_code = if provider_code == CLAUDE {
+        INTERNAL
+    } else {
+        provider_code
+    };
     let mut shared = update.policy.clone();
     if provider_code == CLAUDE {
         shared.disabled_capabilities = stored_policy(rows.get(INTERNAL))?.disabled_capabilities;
@@ -416,7 +599,7 @@ pub(super) async fn save(
             return Err(Error::Conflict);
         }
     }
-    Ok(describe(provider, update.policy, revision))
+    Ok(describe(provider, update.policy, revision, host))
 }
 
 #[cfg(test)]
@@ -429,7 +612,10 @@ mod tests {
         for (stored, expected) in [
             (json!({"max_parallel_tasks": 3}), Some(3)),
             (json!({"max_parallel_tasks": null}), None),
-            (json!({"max_parallel_tasks": 3, "max_parallel_work_items": null}), None),
+            (
+                json!({"max_parallel_tasks": 3, "max_parallel_work_items": null}),
+                None,
+            ),
             (json!({"max_parallel_work_items": 5}), Some(5)),
         ] {
             let policy = ExecutionPolicy::from_storage(stored).unwrap();
@@ -438,26 +624,49 @@ mod tests {
             assert_eq!(serialized["max_parallel_work_items"], json!(expected));
             assert!(serialized.get("max_parallel_tasks").is_none());
         }
-        assert!(serde_json::from_value::<ExecutionPolicy>(json!({"max_parallel_tasks": 3})).is_err());
-        assert!(matches!(ExecutionPolicy::from_storage(json!({"max_parallel_tasks": 0})), Err(Error::InvalidStoredPolicy)));
-        assert!(matches!(ExecutionPolicy::from_storage(json!({"disabled_capabilities": ["checkpoints"]})), Err(Error::InvalidStoredPolicy)));
+        assert!(
+            serde_json::from_value::<ExecutionPolicy>(json!({"max_parallel_tasks": 3})).is_err()
+        );
+        assert!(matches!(
+            ExecutionPolicy::from_storage(json!({"max_parallel_tasks": 0})),
+            Err(Error::InvalidStoredPolicy)
+        ));
+        assert!(matches!(
+            ExecutionPolicy::from_storage(json!({"disabled_capabilities": ["checkpoints"]})),
+            Err(Error::InvalidStoredPolicy)
+        ));
     }
 
     #[test]
-    fn a_stored_control_does_not_make_an_unported_runtime_available() {
-        let provider = PROVIDERS.iter().find(|provider| provider.code == "openai_messages").unwrap();
-        let stored = ExecutionPolicy::from_storage(json!({"disabled_capabilities": ["resume"]})).unwrap();
+    fn streaming_support_does_not_enable_remote_resume() {
+        let provider = PROVIDERS
+            .iter()
+            .find(|provider| provider.code == "openai_messages")
+            .unwrap();
+        let stored =
+            ExecutionPolicy::from_storage(json!({"disabled_capabilities": ["resume"]})).unwrap();
         assert!(provider.allows_restricting("resume"));
         assert!(!provider.allows_restricting("voice_calling"));
-        let read = describe(provider, stored, 7);
-        assert!(read.descriptor.policy.disabled_capabilities.contains("resume"));
-        assert!(read.descriptor.effective.is_empty());
-        assert_eq!(read.pipeline_policy.execution_efforts, vec![Effort::Standard]);
+        let read = describe(provider, stored, 7, ExecutionHost::Native);
+        assert!(
+            read.descriptor
+                .policy
+                .disabled_capabilities
+                .contains("resume")
+        );
+        assert_eq!(read.descriptor.effective, BTreeSet::from(["execute","streaming"]));
+        assert_eq!(
+            read.pipeline_policy.execution_efforts,
+            vec![Effort::Standard]
+        );
     }
 
     #[test]
     fn driver_catalogue_keeps_executor_order_without_provider_aliases() {
-        let drivers = describe_drivers(Readiness { configured: true, reason: None });
+        let drivers = describe_drivers(Readiness {
+            configured: true,
+            reason: None,
+        });
         assert_eq!(
             drivers.iter().map(|driver| driver.name).collect::<Vec<_>>(),
             ["internal", "claude_embedded", "openai_messages"],
@@ -470,7 +679,8 @@ mod tests {
         assert!(native.default_for_creation);
         let claude = &drivers[1];
         assert!(!claude.default_for_creation && claude.available);
-        assert!(drivers[2..].iter().all(|driver| !driver.available && !driver.ready));
+        assert!(drivers[2].available && drivers[2].ready);
+        assert!(drivers[2].supports_streaming && drivers[2].supports_cancellation);
         assert!(drivers.iter().all(|driver| !driver.manages_runtime));
     }
 

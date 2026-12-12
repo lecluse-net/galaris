@@ -1,6 +1,8 @@
-//! Durable Process execution for the deterministic, local BPMN profile.
+//! Durable Process execution for the local and model-backed BPMN profile.
 //! Each transition commits the marking and its journal together.
 
+mod activities;
+use crate::core::params::crypto::Encryption;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -35,12 +37,20 @@ struct Node {
     started: bool,
 }
 
+#[cfg(test)]
 pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
+    serve_with_key(pool, shutdown, None).await
+}
+pub(crate) async fn serve_with_key(
+    pool: PgPool,
+    shutdown: CancellationToken,
+    key: Option<std::sync::Arc<Encryption>>,
+) {
     loop {
         if shutdown.is_cancelled() {
             break;
         }
-        let delay = match step(&pool).await {
+        let delay = match step_with_key(&pool, key.as_deref()).await {
             Ok(true) => {
                 tokio::task::yield_now().await;
                 continue;
@@ -59,23 +69,30 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
 }
 
 pub(super) async fn step(pool: &PgPool) -> Result<bool, sqlx::Error> {
+    step_with_key(pool, None).await
+}
+pub(super) async fn step_with_key(
+    pool: &PgPool,
+    key: Option<&Encryption>,
+) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let run: Option<Run> = sqlx::query_as(
         "SELECT r.id,r.process_id,r.launcher_agent_id,r.status,r.launch_snapshot,r.engine_metadata,r.input,r.data
          FROM public.process_runs r WHERE r.status IN ('queued','running') AND r.deleted_at IS NULL
-           AND r.engine_code='galaris' AND r.launch_snapshot->>'calendar_dispatch_runtime'='rust'
+           AND r.engine_code='galaris' AND (r.launch_snapshot->>'calendar_dispatch_runtime'='rust' OR r.launch_snapshot->>'mcp_dispatch_runtime'='rust')
            AND r.engine_metadata#>>'{native,execution_profile}'=$1
            AND (r.engine_metadata#>'{native,cancel_requested}') IS DISTINCT FROM 'true'::jsonb
            AND ((r.engine_metadata#>'{native,paused}') IS DISTINCT FROM 'true'::jsonb
                OR (r.engine_metadata#>'{native,step_pending}') IS NOT DISTINCT FROM 'true'::jsonb)
            AND (r.engine_metadata#>>'{native,lease_until}' IS NULL
                 OR (r.engine_metadata#>>'{native,lease_until}')::timestamptz <= now())
+           AND COALESCE((r.engine_metadata#>>'{native,decision_poll_after}')::timestamptz<=now(),true)
            AND (r.status='running' OR EXISTS(
                SELECT FROM public.process_start_jobs j WHERE j.run_id=r.id AND j.status='pending' AND j.available_at<=now()))
          ORDER BY r.updated_at NULLS FIRST,r.created_at,r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED",
     ).bind(PROFILE).fetch_optional(&mut *tx).await?;
     if let Some(run) = run {
-        advance(&mut tx, run).await?;
+        advance(&mut tx, pool, run, key).await?;
         tx.commit().await?;
         Ok(true)
     } else {
@@ -83,12 +100,18 @@ pub(super) async fn step(pool: &PgPool) -> Result<bool, sqlx::Error> {
     }
 }
 
-async fn advance(db: &mut PgConnection, mut run: Run) -> Result<(), sqlx::Error> {
+async fn advance(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    pool: &PgPool,
+    mut run: Run,
+    key: Option<&Encryption>,
+) -> Result<(), sqlx::Error> {
+    let db = &mut **tx;
     let Some(plan) = run
         .launch_snapshot
         .pointer("/definition/graph")
         .and_then(Plan::from_frozen)
-        .filter(Plan::is_local)
+        .filter(Plan::is_scheduled)
     else {
         return fail(db, run.id, "invalid_launch_snapshot").await;
     };
@@ -98,7 +121,7 @@ async fn advance(db: &mut PgConnection, mut run: Run) -> Result<(), sqlx::Error>
     let frontier: Vec<Node> = sqlx::query_as(
         "SELECT id,node_key,admission_order,context,started_at IS NOT NULL AS started
          FROM public.process_node_runs
-         WHERE run_id=$1 AND status='ready' ORDER BY admission_order,id LIMIT 2 FOR UPDATE",
+         WHERE run_id=$1 AND (status='ready' OR (status='waiting' AND context ? 'native_work')) ORDER BY admission_order,id LIMIT 2 FOR UPDATE",
     )
     .bind(run.id)
     .fetch_all(&mut *db)
@@ -122,7 +145,8 @@ async fn advance(db: &mut PgConnection, mut run: Run) -> Result<(), sqlx::Error>
     } else if !stepping
         && !node.started
         && native["breakpoints"].as_array().is_some_and(|keys| {
-            keys.iter().any(|key| key.as_str() == Some(node.node_key.as_str()))
+            keys.iter()
+                .any(|key| key.as_str() == Some(node.node_key.as_str()))
         })
     {
         // Keep the occurrence ready. The pause and its exact identity are
@@ -133,9 +157,93 @@ async fn advance(db: &mut PgConnection, mut run: Run) -> Result<(), sqlx::Error>
             .bind(run.id).bind(run.engine_metadata).execute(&mut *db).await?;
         return realtime::updated(db, run.id, Status::Running).await;
     }
+    let mut node_output = None;
+    let mut transition = plan.transition(&node.node_key, &run.data);
+    if let Some(spec) = plan.agent_task(&node.node_key, &run.data) {
+        let Some(requester) = run.launch_snapshot["native_work_requester"]
+            .as_i64()
+            .and_then(|id| i32::try_from(id).ok())
+        else {
+            return fail(db, run.id, "activity_owner_unavailable").await;
+        };
+        match Box::pin(activities::advance(
+            tx,
+            pool,
+            key,
+            run.id,
+            run.launcher_agent_id,
+            requester,
+            &node,
+            spec,
+        ))
+        .await?
+        {
+            activities::Outcome::Waiting => return Ok(()),
+            activities::Outcome::Failed => return fail(tx, run.id, "activity_work_failed").await,
+            activities::Outcome::Result(value) => {
+                let Some(patch) = plan.model_outputs(&node.node_key, &value, &run.data) else {
+                    return fail(tx, run.id, "activity_work_failed").await;
+                };
+                if json!(patch) != node.context["activity_result"]["output"] {
+                    return fail(tx, run.id, "activity_work_failed").await;
+                }
+                super::decisions::apply(tx, run.id, node.id, &run.data, &patch).await?;
+                sqlx::query("UPDATE public.process_node_attempts SET status='completed',finished_at=clock_timestamp(),receipt=$2 WHERE node_run_id=$1 AND status='accepted'").bind(node.id).bind(json!(patch)).execute(&mut **tx).await?;
+                node_output = Some(Value::Object(patch));
+                transition = plan.task_continuation(&node.node_key);
+            }
+        }
+    } else if matches!(transition, Some(Transition::ModelDecision)) {
+        let Some(spec) = plan.model_prompt(&node.node_key, &run.data) else {
+            return fail(db, run.id, "invalid_native_model_inputs").await;
+        };
+        let answer = super::decisions::advance(
+            tx,
+            pool,
+            run.id,
+            node.id,
+            run.launcher_agent_id,
+            &spec,
+            &context,
+            node.started,
+        )
+        .await?;
+        match answer {
+            super::decisions::Outcome::Waiting => return Ok(()),
+            super::decisions::Outcome::Failed => {
+                return fail(
+                    tx,
+                    run.id,
+                    if spec.task {
+                        "llm_work_failed"
+                    } else {
+                        "llm_if_failed"
+                    },
+                )
+                .await;
+            }
+            super::decisions::Outcome::Decided(value) => {
+                if spec.task {
+                    let Some(patch) = plan.model_outputs(&node.node_key, &value, &run.data) else {
+                        return fail(tx, run.id, "llm_work_failed").await;
+                    };
+                    super::decisions::apply(tx, run.id, node.id, &run.data, &patch).await?;
+                    node_output = Some(Value::Object(patch));
+                    transition = plan.task_continuation(&node.node_key);
+                } else if let Some(decision) = value.as_bool() {
+                    node_output = Some(json!({"decision":{"type":"bool","value":decision}}));
+                    transition = plan.model_continuation(&node.node_key, decision);
+                } else {
+                    return fail(tx, run.id, "llm_if_failed").await;
+                }
+                sqlx::query("UPDATE public.process_node_attempts SET status='success',finished_at=clock_timestamp(),receipt=$2 WHERE node_run_id=$1 AND status='llm_waiting'")
+                    .bind(node.id).bind(json!({"output":node_output,"llm_inference_id":context["llm_inference_id"]})).execute(&mut **tx).await?;
+            }
+        }
+    }
+    let db = &mut **tx;
     if stepping {
-        // This profile has no child execution or effect outside the run
-        // transaction. Consume the command with the occurrence's completion
+        // Consume the command with the occurrence's completion
         // and leave any next occurrence ready, but do not admit it.
         native["step_pending"] = json!(false);
         native["paused"] = json!(true);
@@ -145,7 +253,7 @@ async fn advance(db: &mut PgConnection, mut run: Run) -> Result<(), sqlx::Error>
             native.remove("breakpoint_hit");
         }
     }
-    let output = match plan.transition(&node.node_key, &run.data) {
+    let output = match transition {
         Some(Transition::Follow {
             target,
             flow,
@@ -177,17 +285,22 @@ async fn advance(db: &mut PgConnection, mut run: Run) -> Result<(), sqlx::Error>
         }
         _ => return fail(db, run.id, "invalid_native_transition").await,
     };
-    let status = if output.is_some() { Status::Success } else { Status::Running };
+    let status = if output.is_some() {
+        Status::Success
+    } else {
+        Status::Running
+    };
     let sequence = native["sequence"].as_i64().unwrap_or_default();
     native["sequence"] = json!(sequence + 1);
     if let Some(native) = native.as_object_mut() {
         native.remove("lease");
         native.remove("lease_until");
+        native.remove("decision_poll_after");
     }
     sqlx::query(
         "UPDATE public.process_node_runs SET status='success',started_at=COALESCE(started_at,clock_timestamp()),
              finished_at=clock_timestamp(),output=$2,context=$3 WHERE id=$1",
-    ).bind(node.id).bind(&output).bind(context).execute(&mut *db).await?;
+    ).bind(node.id).bind(node_output.as_ref().or(output.as_ref())).bind(context).execute(&mut *db).await?;
     event(
         db,
         run.id,
@@ -299,6 +412,9 @@ async fn enqueue(
 }
 
 async fn fail(db: &mut PgConnection, run: Uuid, code: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE public.process_node_attempts a SET status='error',finished_at=clock_timestamp(),error=$2
+        FROM public.process_node_runs n WHERE n.run_id=$1 AND n.id=a.node_run_id AND (a.status='llm_waiting' OR (a.status='accepted' AND n.context ? 'native_work'))")
+        .bind(run).bind(code).execute(&mut *db).await?;
     sqlx::query(
         "UPDATE public.process_runs SET status='error',output=NULL,finished_at=clock_timestamp(),
          updated_at=clock_timestamp(),error_code=$2,
@@ -310,7 +426,7 @@ async fn fail(db: &mut PgConnection, run: Uuid, code: &str) -> Result<(), sqlx::
     ).bind(run).bind(code).execute(&mut *db).await?;
     sqlx::query("UPDATE public.process_start_jobs SET status='failed',locked_at=NULL WHERE run_id=$1 AND status='pending'")
         .bind(run).execute(&mut *db).await?;
-    sqlx::query("UPDATE public.process_node_runs SET status='error',finished_at=clock_timestamp() WHERE run_id=$1 AND status='ready'")
+    sqlx::query("UPDATE public.process_node_runs SET status='error',finished_at=clock_timestamp() WHERE run_id=$1 AND (status='ready' OR (status='waiting' AND context ? 'native_work'))")
         .bind(run).execute(&mut *db).await?;
     event(
         db,

@@ -106,11 +106,16 @@ async def test_work_run_refuses_cross_context_arguments(monkeypatch) -> None:
     with pytest.raises(ToolArgumentsRejectedError, match="omit agent_id"):
         await conversation_mcp.work_run(work, objective="Amend", label="Synthetic",
                                         agent_id=8, disposition="AMEND_CURRENT")
+    with pytest.raises(ToolArgumentsRejectedError, match="inherits"):
+        await conversation_mcp.work_run(work, objective="Delegate", label="Synthetic", agent_id=8,
+                                         project_task_uri="galaris://project_task/12")
+    with pytest.raises(ToolArgumentsRejectedError, match="project_task"):
+        await conversation_mcp.work_run(chat, objective="Submit", project_task_uri="galaris://project_task/01")
     submit.assert_not_awaited()
     delegate.assert_not_awaited()
     await conversation_mcp.work_run(chat, objective="Submit", effort="high")
     submit.assert_awaited_once_with(chat, objective="Submit", label="", mode="auto", disposition="CREATE_NEW",
-                                   target_work_id=None, expected_revision=None, reason=None)
+                                   target_work_id=None, expected_revision=None, reason=None, project_task_uri=None)
     delegate.assert_not_awaited()
 
 

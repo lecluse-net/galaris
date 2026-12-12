@@ -5,10 +5,14 @@ use unicode_normalization::UnicodeNormalization;
 
 pub(in crate::app::file_share) fn path(uri: &str) -> Option<String> {
     let (scheme, locator) = uri.trim().split_once("://")?;
-    if !scheme.eq_ignore_ascii_case("console")
-        || locator.len() > 4096
-        || locator.contains(['?', '#'])
-    {
+    if !scheme.eq_ignore_ascii_case("console") {
+        return None;
+    }
+    relative_path(locator)
+}
+
+pub(in crate::app::file_share) fn relative_path(locator: &str) -> Option<String> {
+    if locator.len() > 4096 || locator.contains(['?', '#']) {
         return None;
     }
     let raw = locator.trim().replace('\\', "/");

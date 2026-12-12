@@ -3,10 +3,18 @@ use serde_json::json;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
+mod archived_accounts;
+mod download;
+pub(crate) use download::download_archive;
+pub(crate) mod service_deleted;
+pub(crate) mod clarification;
+pub(crate) use archived_accounts::{archived_accounts, remote_archives, verify_archive, VerifiedArchive, with_archive_accounts};
 pub(crate) mod external_delivery;
 pub(crate) mod external_ingress;
 pub(crate) mod inbound_work;
 mod models;
+pub(crate) mod process_choices;
+pub(crate) mod choices;
 pub(crate) mod native_events;
 pub(crate) mod native_fork;
 pub(crate) mod native_history;
@@ -18,7 +26,12 @@ pub(crate) mod native_reply;
 pub(crate) mod native_resources;
 pub(crate) mod native_room;
 pub(crate) mod native_room_list;
+pub(crate) mod unread;
 mod privileges;
+pub(crate) mod requests;
+pub(crate) mod remote;
+mod router;
+pub(crate) use router::{bridge_protocols, bridge_definition, routes, test_saved_connection, active_messenger_route, search_agent_users, DirectoryUser};
 pub(crate) mod setup_status;
 
 /// Project the live Messenger evidence for a stored part in a lateral query.
@@ -28,10 +41,24 @@ pub(crate) fn conversation_evidence_part_sql() -> &'static str {
     include_str!("conversation_evidence.sql")
 }
 
+/// Check the archived Messenger descriptor for an already matched conversation
+/// part. No row means the Service needs a different provider resolver.
+pub(crate) fn agent_archived_attachment_sql() -> &'static str {
+    include_str!("agent_archived_attachment.sql")
+}
+
+/// Recheck the journal URI of one selected File Share catalogue binding.
+pub(crate) fn catalogue_attachment_sql() -> String {
+    include_str!("catalogue_attachment.sql")
+        .replace("/* archive part */", conversation_evidence_part_sql())
+        .replace("/* archive account */", agent_archived_attachment_sql())
+        .replace("/* Chat account */", agent_chat_attachment_sql())
+}
+
 /// Resolve one selected Agent's live Chat attachment from `source.uri`. The
 /// caller binds the Agent as `$1`. A confirmed row carries its registered file
-/// identity and size (decision 1). A legacy history locator in a live room has
-/// no stable file proof (decision 2). No row denies the source.
+/// identity and size. Legacy filenames are resolved only within
+/// recent room history. No row denies the source.
 pub(crate) fn agent_chat_attachment_sql() -> &'static str {
     include_str!("agent_chat_attachment.sql")
 }
@@ -45,6 +72,15 @@ pub(crate) async fn notify_message(
     if is_new {
         native_events::publish(db, native_events::NewMessage { room, message }).await?;
     }
+    notify_chat_message(db, room, &message.to_string(), is_new).await
+}
+
+async fn notify_chat_message(
+    db: &mut Transaction<'_, Postgres>,
+    room: Uuid,
+    message: &str,
+    is_new: bool,
+) -> Result<(), sqlx::Error> {
     let room_name = format!("ChatRoom:{room}");
     let data = json!({"room_id":room, "message_id":message, "is_new":is_new});
     for event in ["chat.personal_message", "chat.message"] {

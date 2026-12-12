@@ -1,7 +1,11 @@
 use crate::{
     app::{
-        agent::contracts::{AIMessage, AgentEvent, ModelParameters, Output},
+        harness::checkpoint::{
+            RigCheckpoint, RigProgress,
+            effects::{EffectCall, EffectPolicy},
+        },
         harness::claude_execution::ClaudeExecution,
+        harness::contracts::{AIMessage, AgentEvent, ModelParameters, Output},
         llm::store::InferenceState,
     },
     core::{database, params::crypto::Encryption, settings::Settings},
@@ -11,6 +15,8 @@ use std::{path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
+
+mod native_tools;
 
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
@@ -66,6 +72,84 @@ async fn postgres_agent_work_inference_stays_with_its_lease()
     assert_eq!(scope.work_attempt_id, work.attempt_id);
     assert_eq!(scope.agent_id, work.agent_id);
     assert_eq!(scope.lease_token, lease_token);
+    // A checkpoint can be written after reservation. A fresh worker must
+    // inspect the live run as well as the current attempt before model I/O.
+    let mut checkpoint = RigCheckpoint::new(work.run_id, Vec::new())?;
+    let safe = checkpoint.snapshot()?.into_value();
+    let call = EffectCall {
+        operation_id: Uuid::new_v4(),
+        turn_id: Uuid::new_v4(),
+        tool_call_id: "synthetic-call".into(),
+        tool_name: "synthetic_write".into(),
+        arguments: Default::default(),
+        policy: EffectPolicy::NonIdempotent,
+    };
+    checkpoint.journal.prepare(call.clone())?;
+    let approval = Uuid::new_v4();
+    checkpoint.journal.defer_authorization(&call, approval)?;
+    checkpoint.progress = RigProgress::WaitingForAuthorization;
+    let waiting = checkpoint.snapshot()?.into_value();
+    checkpoint.journal.approve(&call, approval)?;
+    checkpoint.journal.start(&call)?;
+    checkpoint.journal.record_uncertain(&call)?;
+    checkpoint.progress = RigProgress::Interrupted;
+    let uncertain = checkpoint.snapshot()?.into_value();
+    let legacy = json!({
+        "driver_code":"internal","runtime_run_id":work.run_id,"status":"interrupted",
+        "data":{"version":5,"resume_safe":true,"effects":[],"message_history":[
+            {"kind":"request","parts":[{"part_kind":"user-prompt","content":request.prompt}]}
+        ]}
+    });
+    let mut unrelated = legacy.clone();
+    unrelated["data"]["message_history"][0]["parts"][0]["content"] = json!("Another task");
+    for payload in [waiting, uncertain, unrelated] {
+        for (sql, id) in [
+            (
+                "UPDATE public.work SET data=data||jsonb_build_object('_agent_run_checkpoint',$2::jsonb) WHERE id=$1",
+                work.work_id,
+            ),
+            (
+                "UPDATE public.work_attempts SET data=data||jsonb_build_object('agent_checkpoint',$2::jsonb) WHERE id=$1",
+                work.attempt_id,
+            ),
+        ] {
+            let mut blocked = sqlx::Acquire::begin(&mut tx).await?;
+            sqlx::query(sql)
+                .bind(id)
+                .bind(&safe)
+                .execute(&mut *blocked)
+                .await?;
+            authorize_call(&mut blocked, inference, &request, &authority).await?;
+            sqlx::query(sql)
+                .bind(id)
+                .bind(&legacy)
+                .execute(&mut *blocked)
+                .await?;
+            authorize_call(&mut blocked, inference, &request, &authority).await?;
+            sqlx::query(sql)
+                .bind(id)
+                .bind(&payload)
+                .execute(&mut *blocked)
+                .await?;
+            assert!(matches!(
+                authorize_call(&mut blocked, inference, &request, &authority).await,
+                Err(InferenceError::Forbidden)
+            ));
+            assert!(matches!(
+                submit_in(
+                    &store,
+                    &mut blocked,
+                    Uuid::new_v4(),
+                    &request,
+                    &work,
+                    lease_token
+                )
+                .await,
+                Err(InferenceError::Forbidden)
+            ));
+            blocked.rollback().await?;
+        }
+    }
     assert!(matches!(
         authorize_call(&mut tx, Uuid::new_v4(), &request, &authority).await,
         Err(InferenceError::Forbidden)
@@ -82,6 +166,25 @@ async fn postgres_agent_work_inference_stays_with_its_lease()
     outcome.result = "The synthetic draft is ready for review".into();
     outcome.messages = vec![AIMessage::text(outcome.result.clone(), "synthetic")];
     seed_terminal(&mut tx, inference, &outcome).await?;
+    // A settled provider outcome remains readable even when its effect
+    // journal prevents dispatching a fresh inference.
+    let mut readback = sqlx::Acquire::begin(&mut tx).await?;
+    sqlx::query(
+        "UPDATE public.work SET data=data||jsonb_build_object('_agent_run_checkpoint',$2::jsonb)
+         WHERE id=$1",
+    )
+    .bind(work.work_id)
+    .bind(checkpoint.snapshot()?.into_value())
+    .execute(&mut *readback)
+    .await?;
+    assert_eq!(
+        record_outcome(&store, &mut readback, inference, lease_token)
+            .await?
+            .expect("settled result despite uncertain tool effect")
+            .result,
+        outcome.result
+    );
+    readback.rollback().await?;
     for _ in 0..2 {
         let accepted = record_outcome(&store, &mut tx, inference, lease_token)
             .await?
@@ -205,6 +308,16 @@ async fn postgres_agent_work_claude_reads_the_settled_turn_without_starting_a_ne
     let first = store.claim(inference).await?.expect("new manual inference");
     store.finish(&first.lease, &outcome, false).await?;
 
+    // A newly persisted checkpoint blocks further SDK work but must not
+    // prevent reading the already settled inference for this lease.
+    sqlx::query("UPDATE public.work SET data=data||jsonb_build_object('_agent_run_checkpoint',$2::jsonb) WHERE id=$1")
+        .bind(work.work_id)
+        .bind(json!({
+            "driver_code":"claude_embedded","runtime_run_id":work.run_id,"status":"completed",
+            "result":outcome,"data":{"format":"galaris.claude-effects/v1","effects":[]}
+        }))
+        .execute(&pool)
+        .await?;
     let execution = ClaudeExecution::new(
         pool.clone(),
         Arc::new(Encryption::from_master_key(
@@ -233,6 +346,10 @@ async fn postgres_agent_work_claude_reads_the_settled_turn_without_starting_a_ne
         assert_eq!(result.result, outcome.result);
     }
 
+    sqlx::query("UPDATE public.work SET data=data-'_agent_run_checkpoint' WHERE id=$1")
+        .bind(work.work_id)
+        .execute(&pool)
+        .await?;
     let recovered = Uuid::new_v4();
     let mut tx = pool.begin().await?;
     reserve_operation(&store, &mut tx, recovered, &request, &work, lease_token).await?;

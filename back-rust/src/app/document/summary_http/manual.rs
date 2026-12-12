@@ -1,6 +1,9 @@
 //! Save a human-authored summary as independent rich text.
 
-use axum::{body::to_bytes, extract::Request};
+use axum::{
+    body::to_bytes,
+    extract::{Request, rejection::QueryRejection},
+};
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use serde::{Deserializer, Serialize};
 
@@ -12,7 +15,7 @@ use crate::core::{
 use super::*;
 use crate::app::document::data_lifecycle::{
     native_edit::{Payload, normalize_keywords},
-    request_limit,
+    refresh_pending, request_limit,
 };
 
 #[derive(Deserialize)]
@@ -85,10 +88,11 @@ pub(super) async fn edit(
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-    Query(query): Query<EditQuery>,
+    query: Result<Query<EditQuery>, QueryRejection>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, EDIT).await?;
+    let Query(query) = query.map_err(|_| invalid("Invalid agent identity"))?;
     let limit = request_limit(&state.pool).await?;
     let bytes = to_bytes(request.into_body(), limit)
         .await
@@ -118,6 +122,8 @@ pub(super) async fn edit(
     let input: Edit =
         serde_json::from_value(raw).map_err(|_| invalid("Invalid document summary edit"))?;
     if input.expected_revision.is_some_and(|version| version < 1)
+        || input.media_type.as_ref().is_some_and(|value| value.chars().count() > 255)
+        || input.content_type.as_ref().is_some_and(|value| value.chars().count() > 50)
         || input
             .expected_lock_version
             .is_some_and(|version| version < 1)
@@ -159,17 +165,23 @@ pub(super) async fn edit(
         .map(|value| value.map(|value| sqlx::types::Json(json!(value))));
     let agent = query.actor_agent_id;
     let mut tx = lock_summary_write(&state, &actor, &headers, id).await?;
-    let mut current = load(&mut tx, &actor, id, agent, html.is_some()).await?;
-    require_write_version(
-        &current,
-        input.expected_lock_version.unwrap_or(current.lock_version),
-    )?;
+    let mut current = load(&mut tx, &actor, id, agent, true).await?;
+    if !current.can_write {
+        return Err(denied());
+    }
     if input
         .expected_revision
         .is_some_and(|revision| revision != current.revision)
     {
-        return Err(conflict());
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "Document summary changed; reload and retry",
+        ));
     }
+    require_write_version(
+        &current,
+        input.expected_lock_version.unwrap_or(current.lock_version),
+    )?;
 
     let summary = if let Some(html) = html {
         let (baseline, mut search) = project_source(&mut tx, &mut current).await?;
@@ -202,7 +214,7 @@ pub(super) async fn edit(
            valid_from=CASE WHEN $9 THEN $10 ELSE valid_from END,
            valid_until=CASE WHEN $11 THEN $12 ELSE valid_until END,
            temporal=CASE WHEN $13 THEN $14 ELSE temporal END,
-           lock_version=lock_version+1,updated_at=clock_timestamp()
+           lock_version=lock_version+1,updated_at=clock_timestamp(),updated_by=$15
          WHERE id=$1 AND (
            ($2 IS NOT NULL AND (summary_content IS DISTINCT FROM $2 OR summary_generated
              OR summary_content_hash IS DISTINCT FROM $3 OR summary_media_type<>'text/html'
@@ -227,9 +239,39 @@ pub(super) async fn edit(
     .bind(input.valid_until.flatten())
     .bind(temporal.is_some())
     .bind(temporal.flatten())
+    .bind(actor.user.id)
     .fetch_optional(&mut *tx)
     .await?;
-    finish_summary_write(tx, &actor, id, agent, changed).await
+    // Reassess generated summaries against the current source and thresholds
+    // without replacing the baseline when only metadata changed.
+    if changed.is_some() && summary.is_none() {
+        let (baseline, mut search) = project_source(&mut tx, &mut current).await?;
+        if !current.summary_resource_id.is_empty() {
+            let content = current
+                .summary_content
+                .as_deref()
+                .ok_or_else(ApiError::internal)?;
+            let visible = editorial_text(content).map_err(invalid)?;
+            search.push('\n');
+            search.push_str(&visible);
+        }
+        let pending = refresh_pending(
+            &mut tx,
+            id,
+            current.summary_content.as_deref(),
+            &current.summary_media_type,
+            baseline,
+        ).await?;
+        sqlx::query(
+            "UPDATE public.documents SET search_text=$2,summary_pending=$3 WHERE id=$1",
+        )
+        .bind(id)
+        .bind(search)
+        .bind(pending)
+        .execute(&mut *tx)
+        .await?;
+    }
+    finish_summary_write(&state, tx, &actor, id, agent, changed).await
 }
 
 async fn configured_limit<'e>(

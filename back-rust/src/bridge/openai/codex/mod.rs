@@ -4,7 +4,7 @@ mod oauth;
 
 pub(crate) use oauth::{
     CodexCredentialBinding, CodexSession, current_credential_revision, is_pinned_endpoint,
-    load_session, refresh_after_rejection,
+    load_session, refresh_after_rejection, same_account,
 };
 
 

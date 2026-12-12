@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use crate::app::agent::contracts::Output;
+use crate::app::harness::contracts::Output;
 
 /// OpenAI strict mode forces every property to be required and closes all
 /// objects. Keep stable output contracts with optional fields or open maps

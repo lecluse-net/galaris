@@ -21,7 +21,7 @@ static REJECTED_ID: AtomicI32 = AtomicI32::new(0);
 
 fn services_or_failure(db: &mut PgConnection, id: i32) -> BoxFuture<'_, Result<(), DbAdminError>> {
     Box::pin(async move {
-        services::ensure_mandatory_connections(db, id).await?;
+        services::initialize_agent_connections(db, id).await?;
         let fail: bool =
             sqlx::query_scalar("SELECT first_name='Synthetic failure' FROM agents WHERE id=$1")
                 .bind(id)
@@ -285,12 +285,17 @@ async fn postgres_agent_creation_http_is_scoped_and_atomic()
 
     let created = expect(add(&editor, body.clone()), StatusCode::CREATED).await;
     let id = created["id"].as_i64().unwrap() as i32;
+    let jobs: i64 = sqlx::query_scalar("SELECT count(*) FROM memory_automation_jobs
+        WHERE kind='source_projection' AND payload->>'source_kind'='agent'
+          AND payload->>'source_id'=$1 AND payload->>'action'='upsert'")
+        .bind(id.to_string()).fetch_one(&pool).await?;
+    assert_eq!(jobs, 1);
     assert_eq!(created["code"], code);
     assert_eq!(created["user_id"], owner);
     assert_eq!(created["is_owner"], true);
     assert_eq!(created["last_name"], "");
     assert_eq!(created["agent_driver"], "internal");
-    assert_eq!(created["task_harness_id"], Value::Null);
+    assert_eq!(created.get("work_harness_id"), Some(&Value::Null));
     assert_eq!(created["profile_id"], Value::Null);
     assert_eq!(
         expect(
@@ -326,16 +331,32 @@ async fn postgres_agent_creation_http_is_scoped_and_atomic()
     assert_eq!(
         services,
         [
+            "agent",
+            "browser",
             "calendar",
             "chat",
             "contact",
             "document",
             "file_sharing",
             "galaris",
+            "goal",
             "memory",
+            "multimedia",
+            "process",
+            "project",
+            "service",
+            "skills",
             "work"
         ]
     );
+    let inactive: Vec<String> = sqlx::query_scalar(
+        "SELECT s.code FROM services s JOIN connections c ON c.service_id=s.id
+         WHERE c.agent_id=$1 AND NOT c.active ORDER BY s.code",
+    )
+    .bind(id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(inactive, ["console", "lab"]);
     let goal: (bool, bool, bool) = sqlx::query_as("SELECT g.status='ACTIVE', d.owner_agent_id=g.agent_id,
         p.next_at>now() AND p.valid_until IS NULL FROM goals g JOIN documents d ON d.id=g.tracking_document_id
         JOIN goal_calendar_plans p ON p.goal_id=g.id WHERE g.agent_id=$1 AND g.is_weekly_retrospective AND g.deleted_at IS NULL")

@@ -6,7 +6,7 @@ use axum::{
 };
 use uuid::Uuid;
 
-use super::{Actor, Profile, profile};
+use super::{Profile, WebAccount, profile};
 use crate::core::http::{ApiError, AppState, localized};
 
 const MAX_BYTES: usize = 5_000_000;
@@ -37,9 +37,9 @@ fn too_large(headers: &HeaderMap) -> ApiError {
         localized(
             headers,
             [
-                "The avatar must be no larger than 5 MB",
+                "The avatar must not exceed 5 MB",
                 "L’avatar ne doit pas dépasser 5 Mo",
-                "头像不能超过 5 MB",
+                "头像大小不得超过 5 MB",
             ],
         ),
     )
@@ -47,12 +47,10 @@ fn too_large(headers: &HeaderMap) -> ApiError {
 
 async fn upload(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    WebAccount(actor, headers): WebAccount,
     body: Result<Multipart, MultipartRejection>,
 ) -> Result<Json<Profile>, ApiError> {
-    actor.require_web_session(&headers)?;
-    let malformed = || ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Expected an avatar file");
+    let malformed = || ApiError::body_validation("file", "missing", "Field required");
     let parse_error = |error: axum::extract::multipart::MultipartError| {
         if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
             too_large(&headers)
@@ -66,24 +64,8 @@ async fn upload(
         if part.name() != Some("file") {
             continue;
         }
-        let declared = match part.content_type() {
-            Some(value @ ("image/png" | "image/jpeg" | "image/gif" | "image/webp")) => {
-                value.to_owned()
-            }
-            _ => {
-                return Err(ApiError::new(
-                    StatusCode::BAD_REQUEST,
-                    localized(
-                        &headers,
-                        [
-                            "Select a PNG, JPEG, GIF, or WebP avatar",
-                            "Choisissez un avatar PNG, JPEG, GIF ou WebP",
-                            "请选择 PNG、JPEG、GIF 或 WebP 头像",
-                        ],
-                    ),
-                ));
-            }
-        };
+        // FormData selects the last value when the same field occurs twice.
+        let declared = part.content_type().map(str::to_owned);
         let mut bytes = Vec::new();
         while let Some(chunk) = part.chunk().await.map_err(parse_error)? {
             if chunk.len() > MAX_BYTES - bytes.len() {
@@ -91,23 +73,35 @@ async fn upload(
             }
             bytes.extend_from_slice(&chunk);
         }
-        if detect(&bytes) != Some(&declared) {
-            return Err(ApiError::new(
-                StatusCode::BAD_REQUEST,
-                localized(
-                    &headers,
-                    [
-                        "The avatar does not match the declared format",
-                        "L’avatar ne correspond pas au format annoncé",
-                        "头像与声明的格式不符",
-                    ],
-                ),
-            ));
-        }
         upload = Some((bytes, declared));
-        break;
     }
-    let (bytes, media) = upload.ok_or_else(malformed)?;
+    let (bytes, declared) = upload.ok_or_else(malformed)?;
+    let Some(media @ ("image/png" | "image/jpeg" | "image/gif" | "image/webp")) = declared.as_deref() else {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            localized(
+                &headers,
+                [
+                    "Unsupported avatar type. Allowed types: image/gif, image/jpeg, image/png, image/webp",
+                    "Type d’avatar non pris en charge. Types autorisés : image/gif, image/jpeg, image/png, image/webp",
+                    "不支持此头像类型。允许的类型：image/gif, image/jpeg, image/png, image/webp",
+                ],
+            ),
+        ));
+    };
+    if detect(&bytes) != Some(media) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            localized(
+                &headers,
+                [
+                    "The selected file is not a valid supported image",
+                    "Le fichier sélectionné n’est pas une image valide prise en charge",
+                    "所选文件不是有效的受支持图片",
+                ],
+            ),
+        ));
+    }
     let mut tx = state.pool.begin().await?;
     actor.lock_web_session(&mut tx, &headers).await?;
     sqlx::query("UPDATE users SET avatar=$2, avatar_mime_type=$3, avatar_key=$4 WHERE id=$1")
@@ -124,8 +118,7 @@ async fn upload(
 
 async fn remove(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    WebAccount(actor, headers): WebAccount,
 ) -> Result<Json<Profile>, ApiError> {
     let mut tx = state.pool.begin().await?;
     actor.lock_web_session(&mut tx, &headers).await?;

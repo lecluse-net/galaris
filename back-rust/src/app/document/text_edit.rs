@@ -26,7 +26,7 @@ use super::data_lifecycle::{
     revisions,
 };
 
-mod applications;
+pub(super) mod applications;
 mod attachments;
 #[cfg(test)]
 mod tests;
@@ -162,6 +162,19 @@ pub(super) async fn prepare(
     }))
 }
 
+/// Work has no existing attachment manifest to authorize embedded images.
+pub(super) async fn prepare_creation(
+    db: &mut PgConnection,
+    source: String,
+) -> Result<(String, String), ApiError> {
+    let quota = source_limit(stored_value_in(db, "MEMORY_RESOURCE_MAX_BYTES").await?);
+    let parsed = prepare_content(source, quota, Profile::Document, false)?;
+    if !parsed.images.is_empty() {
+        return Err(invalid("Create the Document before attaching images."));
+    }
+    Ok((parsed.html, parsed.search_text))
+}
+
 fn prepare_content(
     source: String,
     quota: usize,
@@ -215,7 +228,132 @@ pub(super) async fn publish(
     document: Uuid,
     edit: Edit,
     prepared: Prepared,
+) -> Result<bool, ApiError> {
+    if actor.user.id != editor.user {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "Document write access denied.",
+        ));
+    }
+    publish_editor(db, editor, document, edit, prepared, Publication::Http).await
+}
+
+/// Goal supplies the locked, authorized owner. Match the exact tracking
+/// document and Goal before permitting a managed title change.
+pub(crate) async fn update_goal_tracking_as(
+    db: &mut PgConnection,
+    manager: i32,
+    global: bool,
+    agent: i32,
+    goal: Uuid,
+    document: Uuid,
+    title: Option<&str>,
+    source: Option<&str>,
 ) -> Result<(), ApiError> {
+    let tracking = super::load_goal_tracking_for_judgement(db, goal, agent, document)
+        .await?
+        .ok_or_else(|| error(StatusCode::CONFLICT, CONFLICT))?;
+    let content = if let Some(source) = source {
+        let quota = source_limit(stored_value_in(&mut *db, "MEMORY_RESOURCE_MAX_BYTES").await?);
+        Some(prepare_content(
+            source.to_owned(),
+            quota,
+            Profile::RichText,
+            true,
+        )?)
+    } else {
+        None
+    };
+    let edit = Edit {
+        expected_revision: Some(tracking.revision),
+        expected_lock_version: Some(tracking.lock_version),
+        title: title.map(|s| format!("{s} — Suivi")),
+        keywords: None,
+        payload: None,
+        content_type: None,
+        media_type: None,
+    };
+    let editor = Editor {
+        user: manager,
+        selected: Some(agent),
+        global,
+    };
+    publish_editor(
+        db,
+        &editor,
+        document,
+        edit,
+        Prepared {
+            protected: true,
+            goal_managed: true,
+            content,
+        },
+        Publication::Goal,
+    )
+    .await?;
+    Ok(())
+}
+
+enum Publication {
+    Http,
+    Goal,
+    Tool {
+        agent: i32,
+        work: Option<Uuid>,
+        append: bool,
+    },
+}
+
+/// Reuse the editorial validator and manifest reconciliation under the
+/// same document lock as the single-action authorization.
+pub(super) async fn publish_tool(
+    db: &mut PgConnection,
+    editor: &Editor,
+    document: Uuid,
+    edit: Edit,
+    source: Option<String>,
+    work: Option<Uuid>,
+    append: bool,
+) -> Result<(), ApiError> {
+    let agent = editor.selected.ok_or_else(|| invalid("Missing agent"))?;
+    let content = if let Some(source) = source {
+        let quota = source_limit(stored_value_in(&mut *db, "MEMORY_RESOURCE_MAX_BYTES").await?);
+        Some(prepare_content(source, quota, Profile::Document, false)?)
+    } else {
+        None
+    };
+    let prepared = Prepared {
+        protected: false,
+        goal_managed: false,
+        content,
+    };
+    if publish_editor(
+        db,
+        editor,
+        document,
+        edit,
+        prepared,
+        Publication::Tool {
+            agent,
+            work,
+            append,
+        },
+    )
+    .await?
+    {
+        crate::app::memory::stage_document_structure(db, &[document], &[]).await?;
+    }
+    Ok(())
+}
+
+async fn publish_editor(
+    db: &mut PgConnection,
+    editor: &Editor,
+    document: Uuid,
+    edit: Edit,
+    prepared: Prepared,
+    publication: Publication,
+) -> Result<bool, ApiError> {
     let head = sqlx::query_as::<_, Head>(
         "SELECT d.owner_agent_id,d.owner_user_id,d.title,d.keywords,d.metadata,d.content_hash,
             d.summary_content,d.summary_source_text,d.summary_generated,d.summary_media_type
@@ -234,7 +372,10 @@ pub(super) async fn publish(
         return Err(error(StatusCode::CONFLICT, CONFLICT));
     }
     let title = edit.title.as_deref().map(title).transpose()?;
-    if snapshot.goal_managed && title.is_some_and(|title| title != head.title) {
+    if !matches!(publication, Publication::Goal)
+        && snapshot.goal_managed
+        && title.is_some_and(|title| title != head.title)
+    {
         return Err(error(StatusCode::FORBIDDEN, GOAL_TITLE));
     }
     let keywords = edit
@@ -275,7 +416,7 @@ pub(super) async fn publish(
         || manifest_changed
         || content.is_some();
     if !changed {
-        return Ok(());
+        return Ok(false);
     }
     if let Some(manifest) = &manifest
         && (manifest_changed || content.is_some())
@@ -301,12 +442,22 @@ pub(super) async fn publish(
     ).bind(document).bind(title).bind(keywords).bind(manifest.as_ref().map(|manifest| &manifest.metadata))
         .bind(content.map(|content| &content.html)).bind(content.map(|content| &content.digest)).bind(pointer)
         .bind(content.map(|content| content.html.len() as i64)).bind(search.as_ref().map(|(search,_)| search))
-        .bind(search.as_ref().map(|(_,pending)| pending)).bind(actor.user.id)
+        .bind(search.as_ref().map(|(_,pending)| pending)).bind((!matches!(publication,Publication::Tool{..})).then_some(editor.user))
         .fetch_one(&mut *db).await?;
     if content.is_some() {
         // The reference falls back to the authenticated user for HTTP edits,
         // including a manager acting through a selected Agent.
-        revisions::stage(db, document, revision, Some(actor.user.id)).await?;
+        if let Publication::Tool {
+            agent,
+            work,
+            append,
+        } = publication
+        {
+            revisions::stage_attributed(db, document, revision, None, Some(agent), work, append)
+                .await?;
+        } else {
+            revisions::stage(db, document, revision, Some(editor.user)).await?;
+        }
     }
     websocket::notify(db, "document.update", None, json!({
         "id":document,"node_kind":"document","owner_agent_id":head.owner_agent_id,
@@ -314,7 +465,7 @@ pub(super) async fn publish(
         "media_type":"text/html","content_profile":if snapshot.deletion_protected { "rich-text" } else { "document" },
         "content_profile_version":1,
     })).await?;
-    Ok(())
+    Ok(true)
 }
 
 async fn snapshot(

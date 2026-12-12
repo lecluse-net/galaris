@@ -10,9 +10,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::{
-    app::memory::{
-        CleanupRoots, ContactForgetError, LegacyCleanup, ManagedCleanup, process_managed_cleanup,
-    },
+    app::memory::{CleanupRoots, ContactForgetError},
     core::{
         http::{ApiError, AppState},
         user::Actor,
@@ -65,29 +63,15 @@ async fn forget(
     let mut result = forget_in(&mut tx, &actor, id).await.map_err(failure)?;
     tx.commit().await?;
 
-    let mut removed = result.resources_deleted;
-    // The logical retirement and the intents are already durable. Count only
-    // files this request actually removed, not archives, retries or absences.
-    for job in result.legacy_cleanup_jobs {
-        if state.shutdown.is_cancelled() {
-            break;
-        }
-        match roots.process_legacy(&state.pool, Some(job)).await {
-            Ok(LegacyCleanup::Removed) => removed += 1,
-            Err(_) => tracing::warn!(%job, "Contact legacy cleanup left for replay"),
-            _ => {}
-        }
-    }
-    for job in result.managed_cleanup_jobs {
-        if state.shutdown.is_cancelled() {
-            break;
-        }
-        match process_managed_cleanup(&state.pool, &roots.managed, Some(job)).await {
-            Ok(ManagedCleanup::Removed) => removed += 1,
-            Err(_) => tracing::warn!(%job, "Contact managed cleanup left for replay"),
-            _ => {}
-        }
-    }
+    let removed = result.resources_deleted
+        + roots
+            .process_committed(
+                &state.pool,
+                &state.shutdown,
+                result.legacy_cleanup_jobs,
+                result.managed_cleanup_jobs,
+            )
+            .await;
     if let Some(count) = result.cleared.remove("tasks") {
         result.cleared.insert("work_items", count);
     }

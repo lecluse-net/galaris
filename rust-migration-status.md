@@ -1,11 +1,186 @@
 # Suivi de la migration Rust
 
-- HEAD : `4f40d48e`. Empreinte des entrées locales : `f6374b9445915b0b07bd1b4c8eccec0d06beb73fce4f5d77eebcfa72f62caffb`.
-- Portes du relevé : `inference` **non exécutée**, `dbadmin` **non exécutée**, `work` **non exécutée**, `document` **non exécutée**, `calendar` **non exécutée**, `auth` **non exécutée**, `console-admin` **non exécutée**.
-- **12 modules reçus à 100 %** dans le [registre de réception](project/plans/migration-progressive-rust.md). Ces preuves restent liées à leurs instantanés documentés.
+- HEAD : `23290f6f`. Empreinte des entrées locales : `a2ae331bbbb61256c7fab3a04df42ab0644d6303de4365124d4ce9c77a1b50db`.
+- Portes du relevé : `inference` **non exécutée**, `dbadmin` **non exécutée**, `work` **non exécutée**, `memory` **non exécutée**, `document` **non exécutée**, `calendar` **non exécutée**, `auth` **non exécutée**, `console-admin` **non exécutée**.
+- **24 modules reçus à 100 %** dans le [registre de réception](project/plans/migration-progressive-rust.md). Ces preuves restent liées à leurs instantanés documentés.
 
-**75 modules déclarés côté Python**. 49 lignes disposent d’un périmètre fonctionnel recensé.
-**852 fichiers Rust / 1591 Python** hors tests, soit **34.9%** des fichiers de code dans ce périmètre.
+Le registre couvre **76 modules déclarés côté Python**, dont **23 reçus à 100 %** et **53 à qualifier**. Réceptions hors liste d’activation **1**.
+
+### Modules reçus, du plus récent au plus ancien dans le registre
+
+`app.agent`, `app.harnesses`, `core.team`, `bridge.sunoapi`, `bridge.elevenlabs`, `bridge.calendar`, `bridge.azure_speech`, `bridge.xai`, `bridge.nvidia`, `bridge.ollama`, `bridge.deepseek`, `bridge.byteplus`, `bridge.fireworks`, `core.websocket` (hors liste), `bridge.together`, `bridge.cohere`, `bridge.mistral`, `bridge.perplexity`, `bridge.groq`, `bridge.models_dev`, `app.onboarding`, `app.webhook`, `bridge.cerebras`, `app.dashboard`.
+
+Le relevé couvre 58 périmètres fonctionnels.
+**1105 fichiers Rust / 1599 Python** hors tests, soit **40.9%** des fichiers de code dans ce périmètre.
+
+Le serveur Rust autonome expose **192 contrats**. Le registre en classe 46 comme partiels et 3 comme absents.
+
+## Routage de l’application
+
+Le [relais commun à Nginx et Vite](front/coexist-routes.conf) contient **154 règles** vers Rust. Une règle peut couvrir plusieurs méthodes et chemins. Les autres appels API restent sur Python.
+Ce relevé décrit la configuration du dépôt. Il ne vérifie ni le déploiement ni les réponses HTTP.
+
+<details>
+<summary>Afficher les règles de routage</summary>
+
+```nginx
+~^GET:/api/auth/(me|registration-status)([?].*)?$ rust-backend:8000;
+~^GET:/api/auth/users(/[0-9]+)?([?].*)?$ rust-backend:8000;
+~^POST:/api/auth/(users|register)([?].*)?$ rust-backend:8000;
+~^(PUT|DELETE):/api/auth/(users/[0-9]+|me)([?].*)?$ rust-backend:8000;
+~^POST:/api/auth/(login|login-json)([?].*)?$ rust-backend:8000;
+~^GET:/api/auth/mfa/status([?].*)?$ rust-backend:8000;
+~^POST:/api/auth/mfa/(setup|confirm|disable|recovery-codes)([?].*)?$ rust-backend:8000;
+~^(GET|POST):/api/auth/me/tokens([?].*)?$ rust-backend:8000;
+~^(PUT|DELETE):/api/auth/me/tokens/[0-9]+([?].*)?$ rust-backend:8000;
+~^POST:/api/(auth/(refresh|logout|keep-alive)|authorize/switch-role)([?].*)?$ rust-backend:8000;
+~^(POST|DELETE):/api/auth/me/avatar([?].*)?$ rust-backend:8000;
+"~^GET:/api/auth/avatars/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})([?].*)?$" rust-backend:8000;
+~^GET:/api/auth/me/help-dismissals([?].*)?$ rust-backend:8000;
+"~^PUT:/api/auth/me/help-dismissals/[^/?]+([?].*)?$" rust-backend:8000;
+~^POST:/api/auth/(users/[0-9]+/invitation|invitations/accept|platform-smtp/test)([?].*)?$ rust-backend:8000;
+~^GET:/api/authorize/my-privileges([?].*)?$ rust-backend:8000;
+~^GET:/api/authorize/(privileges|privilege-lists|role-options|roles(/[0-9]+)?|users/[0-9]+/assignments|assignments|assignment-user-options)([?].*)?$ rust-backend:8000;
+~^POST:/api/authorize/(assignments|roles|privileges|privilege-lists|(roles|privilege-lists)/[0-9]+/privileges)([?].*)?$ rust-backend:8000;
+~^PUT:/api/authorize/((roles|privilege-lists)/[0-9]+|assignments/[0-9]+/default)([?].*)?$ rust-backend:8000;
+~^DELETE:/api/authorize/((roles|privilege-lists)/[0-9]+(/privileges)?|(privileges|assignments)/[0-9]+)([?].*)?$ rust-backend:8000;
+~^GET:/api/harnesses/(pipeline-options|agents/[0-9]+/work-blockers)([?].*)?$ rust-backend:8000;
+~^GET:/api/harnesses/(providers|catalog|execution-configurations|agents/[0-9]+)([?].*)?$ rust-backend:8000;
+"~^GET:/api/harnesses/catalog/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})([?].*)?$" rust-backend:8000;
+~^PUT:/api/harnesses/execution-configurations/(internal|claude_embedded|openai_messages)([?].*)?$ rust-backend:8000;
+~^(PUT|DELETE):/api/harnesses/agents/[0-9]+([?].*)?$ rust-backend:8000;
+"~^DELETE:/api/harnesses/catalog/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})([?].*)?$" rust-backend:8000;
+~^POST:/api/harnesses/catalog(/probe)?([?].*)?$ rust-backend:8000;
+"~^PUT:/api/harnesses/catalog/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})([?].*)?$" rust-backend:8000;
+"~^GET:/api/documents/folder-collections(/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}))?([?].*)?$" rust-backend:8000;
+"~^(GET|PUT):/api/documents/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/dataset-attachments([?].*)?$" rust-backend:8000;
+"~^DELETE:/api/documents/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/dataset-attachments/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})([?].*)?$" rust-backend:8000;
+"~^(GET|PUT):/api/documents/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/process-attachments([?].*)?$" rust-backend:8000;
+"~^GET:/api/documents/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/content-revisions/[0-9]+/diff([?].*)?$" rust-backend:8000;
+"~^(PUT|DELETE):/api/documents/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/grants/[0-9]+([?].*)?$" rust-backend:8000;
+"~^PATCH:/api/documents/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/attachments/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})([?].*)?$" rust-backend:8000;
+~^POST:/api/documents/(library(/keywords)?|icons/resolve)([?].*)?$ rust-backend:8000;
+"~^POST:/api/documents/tags([?].*)?$" rust-backend:8000;
+"~^PUT:/api/documents/order(/sort)?([?].*)?$" rust-backend:8000;
+"~^POST:/api/documents/order/batch([?].*)?$" rust-backend:8000;
+"~^(PUT|DELETE):/api/documents/tags/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})([?].*)?$" rust-backend:8000;
+"~^PUT:/api/documents/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/(tags|parent)([?].*)?$" rust-backend:8000;
+"~^(PUT|DELETE):/api/documents/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/tags/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})([?].*)?$" rust-backend:8000;
+~^POST:/api/documents/tag-icons([?].*)?$ rust-backend:8000;
+"~^PUT:/api/documents/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/icon([?].*)?$" rust-backend:8000;
+"~^GET:/api/documents/(keywords|folders|owner-options|tags|tag-icons|library/agents)([?].*)?$" rust-backend:8000;
+"~^GET:/api/documents/tags/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/sharing([?].*)?$" rust-backend:8000;
+"~^GET:/api/documents/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})(/(sharing|source|attachments|summary|content-revisions(/[0-9]+)?|attachments/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/info))?([?].*)?$" rust-backend:8000;
+"~^POST:/api/documents/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/export-bundle([?].*)?$" rust-backend:8000;
+"~^GET:/api/documents/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/app-permissions([?].*)?$" rust-backend:8000;
+"~^PUT:/api/documents/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/app-permissions/[a-z][a-z0-9_-]{0,39}/[a-z][a-z0-9_-]{0,39}([?].*)?$" rust-backend:8000;
+"~^POST:/api/documents/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/apps/[a-z][a-z0-9_-]{0,39}/datasets/[a-z][a-z0-9_-]{0,39}([?].*)?$" rust-backend:8000;
+~^GET:/api/topics(/(refs|keywords|conversation|document-library))?([?].*)?$ rust-backend:8000;
+~^POST:/api/topics([?].*)?$ rust-backend:8000;
+"~^(PUT|DELETE):/api/topics/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})([?].*)?$" rust-backend:8000;
+"~^POST:/api/topics/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/(split|merge)([?].*)?$" rust-backend:8000;
+"~^GET:/api/topics/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})(/(content|memories))?([?].*)?$" rust-backend:8000;
+"~^PUT:/api/topics/resources/(document|dataset)/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})([?].*)?$" rust-backend:8000;
+"~^PUT:/api/topics/documents/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/classification([?].*)?$" rust-backend:8000;
+~^POST:/api/topics/documents/classification-batch([?].*)?$ rust-backend:8000;
+~^GET:/api/contacts(/(defaults|discovery))?([?].*)?$ rust-backend:8000;
+~^POST:/api/contacts([?].*)?$ rust-backend:8000;
+"~^(GET|PATCH|DELETE):/api/contacts/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})([?].*)?$" rust-backend:8000;
+"~^POST:/api/contacts/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/merge([?].*)?$" rust-backend:8000;
+~^GET:/api/(dashboard|onboarding/overview|n8n/settings)([?].*)?$ rust-backend:8000;
+~^GET:/api/health(/live)?([?].*)?$ rust-backend:8000;
+~^GET:/api/health/ready([?].*)?$ rust-backend:8000/internal/health/coexist/ready;
+~^GET:/api/memory/(filter-options|findings|temporal/defaults)([?].*)?$ rust-backend:8000;
+~^GET:/api/incidents(/(recent|patterns))?([?].*)?$ rust-backend:8000;
+"~^GET:/api/incidents/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})([?].*)?$" rust-backend:8000;
+"~^(PATCH|DELETE):/api/incidents/patterns/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})([?].*)?$" rust-backend:8000;
+~^DELETE:/api/incidents/cleanup([?].*)?$ rust-backend:8000;
+~^POST:/api/n8n/test([?].*)?$ rust-backend:8000;
+~^GET:/api/teams(/(humans|human-selection|[0-9]+/humans))?([?].*)?$ rust-backend:8000;
+~^POST:/api/teams([?].*)?$ rust-backend:8000;
+~^PUT:/api/teams/[0-9]+(/(manager|position|humans/[0-9]+))?([?].*)?$ rust-backend:8000;
+~^DELETE:/api/teams/[0-9]+([?].*)?$ rust-backend:8000;
+~^PUT:/api/llm-providers/catalog/openai-codex/concurrency([?].*)?$ rust-backend:8000;
+~^GET:/api/llm-providers(/[0-9]+)?([?].*)?$ rust-backend:8000;
+~^POST:/api/llm-providers([?].*)?$ rust-backend:8000;
+~^(PUT|DELETE):/api/llm-providers/[0-9]+([?].*)?$ rust-backend:8000;
+~^PUT:/api/llm-providers/catalog/[^/?]+([?].*)?$ rust-backend:8000;
+~^GET:/api/llm-providers/catalog/[^/?]+/resources([?].*)?$ rust-backend:8000;
+~^POST:/api/llm-providers/fetch-pricing([?].*)?$ rust-backend:8000;
+~^GET:/api/(profile|llm)/anthropic/v1/models([?].*)?$ rust-backend:8000;
+~^POST:/api/(profile|llm)/anthropic/v1/messages/count_tokens([?].*)?$ rust-backend:8000;
+~^GET:/api/llm-providers/[0-9]+/quota([?].*)?$ rust-backend:8000;
+"~^GET:/api/llm/openai/inferences/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})(/events)?([?].*)?$" rust-backend:8000;
+~^POST:/api/llm/openai/inferences([?].*)?$ rust-backend:8000;
+"~^POST:/api/llm/openai/inferences/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/commands([?].*)?$" rust-backend:8000;
+~^POST:/api/llm-providers/test([?].*)?$ rust-backend:8000;
+~^POST:/api/llm-providers/[0-9]+/models/(pull|delete)([?].*)?$ rust-backend:8000;
+~^GET:/api/llm-providers/[0-9]+/(models|resources|transcription-models)([?].*)?$ rust-backend:8000;
+~^GET:/api/llm-providers/catalog([?].*)?$ rust-backend:8000;
+~^GET:/api/(profile|profile/openai|llm/openai)/models([?].*)?$ rust-backend:8000;
+~^POST:/api/profile/decisions([?].*)?$ rust-backend:8000;
+~^POST:/api/(profile|llm)/openai/(chat/completions|responses(/compact)?)([?].*)?$ rust-backend:8000;
+~^POST:/api/(profile|llm)/anthropic/v1/messages([?].*)?$ rust-backend:8000;
+~^GET:/api/llm-providers/llms(/[0-9]+)?([?].*)?$ rust-backend:8000;
+~^POST:/api/llm-providers/llms([?].*)?$ rust-backend:8000;
+~^(PUT|DELETE):/api/llm-providers/llms/[0-9]+([?].*)?$ rust-backend:8000;
+~^GET:/api/llm-profiles(/[0-9]+)?([?].*)?$ rust-backend:8000;
+~^POST:/api/llm-profiles([?].*)?$ rust-backend:8000;
+~^POST:/api/llm-profiles/[0-9]+/use([?].*)?$ rust-backend:8000;
+~^DELETE:/api/llm-profiles/[0-9]+([?].*)?$ rust-backend:8000;
+~^DELETE:/api/llm-providers/[0-9]+/oauth([?].*)?$ rust-backend:8000;
+~^POST:/api/llm-providers/[0-9]+/oauth/device(/poll)?([?].*)?$ rust-backend:8000;
+~^PUT:/api/llm-profiles/([0-9]+|default-fallback)([?].*)?$ rust-backend:8000;
+~^(GET|PUT):/api/llm/me/chatgpt([?].*)?$ rust-backend:8000;
+~^(GET|PUT):/api/llm/(me|users/[0-9]+)/preferences([?].*)?$ rust-backend:8000;
+~^GET:/api/llm/me/(options|native-voices)([?].*)?$ rust-backend:8000;
+~^POST:/api/llm/me/(speech|transcription)([?].*)?$ rust-backend:8000;
+~^POST:/api/profile/openai/embeddings([?].*)?$ rust-backend:8000;
+~^GET:/api/llm-calls(/(running|history|retention/preview))?([?].*)?$ rust-backend:8000;
+"~^(GET|DELETE):/api/llm-calls/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})([?].*)?$" rust-backend:8000;
+"~^POST:/api/llm-calls/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/stop([?].*)?$" rust-backend:8000;
+~^DELETE:/api/llm-calls/cleanup([?].*)?$ rust-backend:8000;
+~^GET:/api/llm-budget/(me|managed)([?].*)?$ rust-backend:8000;
+~^PUT:/api/llm-budget/policies/[0-9]+([?].*)?$ rust-backend:8000;
+~^POST:/api/llm-budget/(requests|grants/[0-9]+)([?].*)?$ rust-backend:8000;
+"~^POST:/api/llm-budget/requests/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/review([?].*)?$" rust-backend:8000;
+~^GET:/api/evaluation/(config|candidates|work)([?].*)?$ rust-backend:8000;
+~^POST:/api/evaluation/work([?].*)?$ rust-backend:8000;
+"~^DELETE:/api/evaluation/work/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})([?].*)?$" rust-backend:8000;
+"~^GET:/api/evaluation/work/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/diagnoses([?].*)?$" rust-backend:8000;
+"~^GET:/api/llm/openai/runs/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/usage([?].*)?$" rust-backend:8000;
+~^GET:/api/evaluation/(planner|memory_extraction)/prompt-default([?].*)?$ rust-backend:8000;
+~^GET:/api/chat/(identities|viewer-agents|emojis/frequent|agents/[0-9]+/(avatar|profile))([?].*)?$ rust-backend:8000;
+~^POST:/api/chat/emojis/usage([?].*)?$ rust-backend:8000;
+~^GET:/api/params([?].*)?$ rust-backend:8000;
+~^GET:/api/evaluation/(mechanisms|executor-prompts/defaults)([?].*)?$ rust-backend:8000;
+~^(GET|POST):/api/evaluation/(dispatcher|work_analysis|planner|topic_classification|memory_extraction|outcome_reflection|goal_tracking|work_executor|conversation_executor|voice_executor)/datasets([?].*)?$ rust-backend:8000;
+"~^(PATCH|DELETE):/api/evaluation/(dispatcher|work_analysis|planner|topic_classification|memory_extraction|outcome_reflection|goal_tracking|work_executor|conversation_executor|voice_executor)/datasets/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})([?].*)?$" rust-backend:8000;
+"~^PATCH:/api/evaluation/(planner|memory_extraction|topic-classification)/datasets/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/configuration([?].*)?$" rust-backend:8000;
+"~^(GET|POST):/api/evaluation/(dispatcher|work_analysis|planner|topic_classification|memory_extraction|outcome_reflection|goal_tracking|work_executor|conversation_executor|voice_executor)/datasets/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/cases([?].*)?$" rust-backend:8000;
+"~^POST:/api/evaluation/(dispatcher|work_analysis|planner|topic_classification|memory_extraction|outcome_reflection|goal_tracking|work_executor|conversation_executor|voice_executor)/cases/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/duplicate([?].*)?$" rust-backend:8000;
+"~^DELETE:/api/evaluation/(dispatcher|work_analysis|planner|topic_classification|memory_extraction|outcome_reflection|goal_tracking|work_executor|conversation_executor|voice_executor)/cases/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})([?].*)?$" rust-backend:8000;
+"~^GET:/api/evaluation/(dispatcher|work_analysis|planner|topic_classification|memory_extraction|outcome_reflection|goal_tracking|work_executor|conversation_executor|voice_executor)/datasets/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/runs([?].*)?$" rust-backend:8000;
+"~^(GET|DELETE):/api/evaluation/(dispatcher|work_analysis|planner|topic_classification|memory_extraction|outcome_reflection|goal_tracking|work_executor|conversation_executor|voice_executor)/runs/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})([?].*)?$" rust-backend:8000;
+"~^GET:/api/evaluation/(dispatcher|work_analysis|planner|topic_classification|memory_extraction|outcome_reflection|goal_tracking|work_executor|conversation_executor|voice_executor)/runs/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/(judge-repeatability|human-review)([?].*)?$" rust-backend:8000;
+"~^POST:/api/evaluation/(dispatcher|work_analysis|planner|topic_classification|memory_extraction|outcome_reflection|goal_tracking|work_executor|conversation_executor|voice_executor)/runs/([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})/(human-review|cancel)([?].*)?$" rust-backend:8000;
+~^GET:/api/(agent|janus)/openai/models([?].*)?$ rust-backend:8000;
+~^GET:/api/agents([?].*)?$ rust-backend:8000;
+~^GET:/api/agents/(drivers|selection|teams/agents|avatar-generation|[0-9]+(/avatar)?)([?].*)?$ rust-backend:8000;
+~^PUT:/api/agents/teams/[0-9]+/members/[0-9]+([?].*)?$ rust-backend:8000;
+~^(POST|DELETE):/api/agents/[0-9]+/avatar([?].*)?$ rust-backend:8000;
+~^POST:/api/agents/[0-9]+/avatar/generate([?].*)?$ rust-backend:8000;
+~^GET:/api/agents/(managers|titles|groups)([?].*)?$ rust-backend:8000;
+~^POST:/api/agents([?].*)?$ rust-backend:8000;
+~^(PUT|DELETE):/api/agents/[0-9]+([?].*)?$ rust-backend:8000;
+~^POST:/api/agents/(titles|groups)([?].*)?$ rust-backend:8000;
+~^(GET|PUT|DELETE):/api/agents/(titles|groups)/[0-9]+([?].*)?$ rust-backend:8000;
+~^(GET|POST):/api/agents/[0-9]+/mcp-tokens([?].*)?$ rust-backend:8000;
+~^(PUT|DELETE):/api/agents/[0-9]+/mcp-tokens/[0-9]+([?].*)?$ rust-backend:8000;
+~^POST:/api/project/[a-z_]+([?].*)?$ rust-backend:8000;
+```
+
+</details>
 
 ## Inventaire par module
 
@@ -16,85 +191,90 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 
 | Module | Déclaré Python | Fichiers Rust/Py | Part Rust | Décl. Rust | Tests Rust/Py | SQL Rust | Branché | Vérifié au relevé | Réception consignée |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `app.agent` | oui | 27/75 | 26.5% | 4 | 13/45 | 2 | 7/9 (77.8%) | 0/9 (0.0%) | — |
+| `app.agent` | oui | 31/75 | 29.2% | 3 | 11/45 | 2 | 10/10 (100.0%) | 0/10 (0.0%) | 100 % |
 | `app.audio` | oui | 4/10 | 28.6% | 2 | 1/3 | 0 | 0/1 (0.0%) | 0/1 (0.0%) | — |
 | `app.browser` | oui | 2/11 | 15.4% | 2 | 0/5 | 0 | N/D | N/D | — |
-| `app.calendar` | oui | 18/25 | 41.9% | 3 | 1/13 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
-| `app.chat` | oui | 22/20 | 52.4% | 3 | 22/14 | 5 | 4/6 (66.7%) | 0/6 (0.0%) | — |
+| `app.calendar` | oui | 19/25 | 43.2% | 3 | 1/13 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
+| `app.chat` | oui | 33/20 | 62.3% | 3 | 31/14 | 5 | 6/8 (75.0%) | 0/8 (0.0%) | — |
 | `app.code` | oui | 6/11 | 35.3% | 3 | 1/1 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
-| `app.connection` | oui | 14/23 | 37.8% | 3 | 3/9 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
+| `app.connection` | oui | 17/23 | 42.5% | 3 | 3/9 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
 | `app.console` | oui | 17/21 | 44.7% | 3 | 6/8 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
-| `app.contact` | oui | 17/17 | 50.0% | 3 | 6/9 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
-| `app.conversation` | oui | 40/42 | 48.8% | 3 | 28/23 | 0 | 2/4 (50.0%) | 0/4 (0.0%) | — |
+| `app.contact` | oui | 27/17 | 61.4% | 3 | 7/9 | 1 | 3/4 (75.0%) | 0/4 (0.0%) | — |
+| `app.conversation` | oui | 45/42 | 51.7% | 3 | 32/23 | 1 | 2/4 (50.0%) | 0/4 (0.0%) | — |
 | `app.dashboard` | oui | 5/5 | 50.0% | 2 | 1/2 | 1 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
 | `app.dataset` | oui | 7/30 | 18.9% | 2 | 0/10 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
-| `app.document` | oui | 54/128 | 29.7% | 3 | 26/40 | 23 | 25/27 (92.6%) | 0/27 (0.0%) | — |
+| `app.dispatch` | — | 3/0 | 100.0% | 0 | 1/0 | 0 | N/D | N/D | — |
+| `app.document` | oui | 68/128 | 34.7% | 3 | 26/40 | 26 | 25/27 (92.6%) | 0/27 (0.0%) | — |
 | `app.documentation` | oui | 8/8 | 50.0% | 2 | 3/1 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
 | `app.dream` | oui | 4/45 | 8.2% | 3 | 0/16 | 1 | N/D | N/D | — |
-| `app.file_share` | oui | 17/57 | 23.0% | 3 | 2/26 | 5 | 2/3 (66.7%) | 0/3 (0.0%) | — |
-| `app.goal` | oui | 18/29 | 38.3% | 3 | 8/17 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
-| `app.harness` | oui | 12/30 | 28.6% | 1 | 6/24 | 0 | 1/3 (33.3%) | 0/3 (0.0%) | — |
-| `app.harnesses` | oui | 7/17 | 29.2% | 3 | 1/10 | 1 | 1/2 (50.0%) | 0/2 (0.0%) | — |
-| `app.image` | oui | 6/9 | 40.0% | 1 | 3/3 | 0 | 0/1 (0.0%) | 0/1 (0.0%) | — |
-| `app.incident` | oui | 10/11 | 47.6% | 3 | 4/5 | 0 | 2/3 (66.7%) | 0/3 (0.0%) | — |
-| `app.lab` | oui | 5/60 | 7.7% | 3 | 2/19 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
-| `app.llm` | oui | 79/115 | 40.7% | 3 | 35/30 | 5 | 8/9 (88.9%) | 0/9 (0.0%) | — |
-| `app.mcp` | oui | 7/10 | 41.2% | 3 | 6/2 | 0 | 4/5 (80.0%) | 0/5 (0.0%) | — |
-| `app.memory` | oui | 22/80 | 21.6% | 3 | 15/59 | 15 | 11/14 (78.6%) | 0/14 (0.0%) | — |
-| `app.messenger` | oui | 22/44 | 33.3% | 3 | 4/25 | 2 | 1/3 (33.3%) | 0/3 (0.0%) | — |
+| `app.file_share` | oui | 20/57 | 26.0% | 3 | 2/26 | 7 | 2/3 (66.7%) | 0/3 (0.0%) | — |
+| `app.goal` | oui | 20/29 | 40.8% | 3 | 8/17 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
+| `app.harness` | oui | 11/30 | 26.8% | 2 | 2/24 | 0 | 4/5 (80.0%) | 0/5 (0.0%) | — |
+| `app.harnesses` | oui | 12/17 | 41.4% | 3 | 1/10 | 1 | 3/3 (100.0%) | 0/3 (0.0%) | 100 % |
+| `app.image` | oui | 7/9 | 43.8% | 1 | 3/3 | 0 | 0/1 (0.0%) | 0/1 (0.0%) | — |
+| `app.incident` | oui | 11/11 | 50.0% | 3 | 4/5 | 0 | 2/3 (66.7%) | 0/3 (0.0%) | — |
+| `app.lab` | oui | 20/60 | 25.0% | 3 | 2/19 | 3 | 5/6 (83.3%) | 0/6 (0.0%) | — |
+| `app.llm` | oui | 111/115 | 49.1% | 3 | 43/30 | 12 | 13/14 (92.9%) | 0/14 (0.0%) | — |
+| `app.mcp` | oui | 24/10 | 70.6% | 3 | 21/2 | 0 | 5/6 (83.3%) | 0/6 (0.0%) | — |
+| `app.memory` | oui | 36/81 | 30.8% | 3 | 27/60 | 30 | 16/19 (84.2%) | 0/19 (0.0%) | — |
+| `app.messenger` | oui | 26/44 | 37.1% | 3 | 4/25 | 4 | 1/3 (33.3%) | 0/3 (0.0%) | — |
 | `app.multimedia` | oui | 13/15 | 46.4% | 3 | 1/4 | 0 | 1/3 (33.3%) | 0/3 (0.0%) | — |
 | `app.onboarding` | oui | 3/5 | 37.5% | 1 | 1/2 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
 | `app.plugin` | oui | 10/12 | 45.5% | 3 | 2/2 | 0 | 1/3 (33.3%) | 0/3 (0.0%) | — |
-| `app.process` | oui | 26/84 | 23.6% | 3 | 5/72 | 0 | 9/11 (81.8%) | 0/11 (0.0%) | — |
+| `app.process` | oui | 39/84 | 31.7% | 3 | 5/72 | 2 | 9/11 (81.8%) | 0/11 (0.0%) | — |
+| `app.project` | oui | 11/6 | 64.7% | 3 | 1/1 | 5 | N/D | N/D | — |
 | `app.realtime` | — | 2/0 | 100.0% | 0 | 0/0 | 0 | N/D | N/D | — |
-| `app.services` | oui | 43/81 | 34.7% | 3 | 16/38 | 7 | 3/4 (75.0%) | 0/4 (0.0%) | — |
+| `app.services` | oui | 67/81 | 45.3% | 3 | 16/38 | 8 | 3/4 (75.0%) | 0/4 (0.0%) | — |
 | `app.share` | oui | 3/8 | 27.3% | 2 | 0/5 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
-| `app.skill` | oui | 19/22 | 46.3% | 3 | 2/12 | 0 | 2/3 (66.7%) | 0/3 (0.0%) | — |
+| `app.skill` | oui | 22/22 | 50.0% | 3 | 2/12 | 0 | 2/3 (66.7%) | 0/3 (0.0%) | — |
 | `app.topic` | oui | 10/17 | 37.0% | 3 | 2/8 | 3 | 4/6 (66.7%) | 0/6 (0.0%) | — |
 | `app.util` | — | 0/2 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
 | `app.voice` | oui | 13/28 | 31.7% | 3 | 6/12 | 5 | 2/3 (66.7%) | 0/3 (0.0%) | — |
 | `app.webhook` | oui | 1/7 | 12.5% | 1 | 0/2 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
-| `app.work` | oui | 41/49 | 45.6% | 3 | 18/31 | 1 | 7/9 (77.8%) | 0/9 (0.0%) | — |
+| `app.work` | oui | 72/50 | 59.0% | 3 | 25/32 | 5 | 7/9 (77.8%) | 0/9 (0.0%) | — |
 | `bootstrap` | — | 3/7 | 30.0% | 0 | 3/0 | 0 | N/D | N/D | — |
-| `bridge.affine` | — | 0/2 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
+| `bridge.affine` | — | 1/2 | 33.3% | 0 | 0/0 | 0 | N/D | N/D | — |
 | `bridge.anthropic` | oui | 1/3 | 25.0% | 1 | 0/0 | 0 | N/D | N/D | — |
-| `bridge.azure_speech` | oui | 1/3 | 25.0% | 1 | 0/0 | 0 | N/D | N/D | — |
-| `bridge.byteplus` | oui | 2/2 | 50.0% | 1 | 0/0 | 0 | N/D | N/D | — |
-| `bridge.calendar` | oui | 4/6 | 40.0% | 1 | 0/0 | 0 | N/D | N/D | — |
+| `bridge.azure_speech` | oui | 1/3 | 25.0% | 1 | 0/0 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
+| `bridge.byteplus` | oui | 2/2 | 50.0% | 1 | 0/0 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
+| `bridge.calendar` | oui | 8/6 | 57.1% | 1 | 0/0 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
 | `bridge.cerebras` | oui | 1/1 | 50.0% | 1 | 1/0 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
+| `bridge.claude_agent` | — | 7/0 | 100.0% | 1 | 5/0 | 0 | N/D | N/D | — |
 | `bridge.code_server` | oui | 1/4 | 20.0% | 1 | 0/0 | 0 | N/D | N/D | — |
 | `bridge.cohere` | oui | 1/1 | 50.0% | 1 | 0/0 | 0 | N/D | N/D | 100 % |
-| `bridge.deepseek` | oui | 1/3 | 25.0% | 1 | 0/0 | 0 | N/D | N/D | — |
-| `bridge.elevenlabs` | oui | 2/6 | 25.0% | 1 | 0/0 | 0 | N/D | N/D | — |
+| `bridge.deepseek` | oui | 1/3 | 25.0% | 1 | 0/0 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
+| `bridge.elevenlabs` | oui | 4/6 | 40.0% | 1 | 1/0 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
+| `bridge.file_locator` | — | 1/0 | 100.0% | 0 | 0/0 | 0 | N/D | N/D | — |
 | `bridge.fireworks` | oui | 2/2 | 50.0% | 1 | 0/0 | 0 | N/D | N/D | 100 % |
 | `bridge.google` | oui | 2/5 | 28.6% | 1 | 0/0 | 0 | N/D | N/D | — |
 | `bridge.groq` | oui | 1/2 | 33.3% | 1 | 0/0 | 0 | 2/2 (100.0%) | 0/2 (0.0%) | 100 % |
 | `bridge.huggingface` | oui | 4/3 | 57.1% | 1 | 0/1 | 0 | N/D | N/D | — |
-| `bridge.mail` | oui | 8/23 | 25.8% | 3 | 3/15 | 0 | 2/3 (66.7%) | 0/3 (0.0%) | — |
+| `bridge.mail` | oui | 9/23 | 28.1% | 3 | 3/15 | 0 | 2/3 (66.7%) | 0/3 (0.0%) | — |
 | `bridge.mammouth` | oui | 1/6 | 14.3% | 1 | 0/0 | 0 | N/D | N/D | — |
 | `bridge.matrix` | oui | 1/9 | 10.0% | 1 | 0/4 | 0 | N/D | N/D | — |
 | `bridge.mistral` | oui | 1/1 | 50.0% | 1 | 0/0 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
 | `bridge.models_dev` | oui | 2/2 | 50.0% | 1 | 0/0 | 0 | 2/2 (100.0%) | 0/2 (0.0%) | 100 % |
 | `bridge.n8n` | oui | 4/8 | 33.3% | 1 | 1/3 | 0 | 2/3 (66.7%) | 0/3 (0.0%) | — |
-| `bridge.nextcloud` | oui | 1/10 | 9.1% | 1 | 0/8 | 0 | N/D | N/D | — |
-| `bridge.nvidia` | oui | 1/1 | 50.0% | 1 | 0/0 | 0 | N/D | N/D | — |
-| `bridge.ollama` | oui | 1/2 | 33.3% | 1 | 0/0 | 0 | N/D | N/D | — |
+| `bridge.nextcloud` | oui | 2/10 | 16.7% | 1 | 0/8 | 0 | N/D | N/D | — |
+| `bridge.nvidia` | oui | 1/1 | 50.0% | 1 | 0/0 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
+| `bridge.ollama` | oui | 1/2 | 33.3% | 1 | 0/0 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
 | `bridge.one_bot` | oui | 1/4 | 20.0% | 1 | 0/5 | 0 | N/D | N/D | — |
-| `bridge.openai` | oui | 6/14 | 30.0% | 2 | 1/7 | 0 | N/D | N/D | — |
+| `bridge.openai_messages` | — | 4/0 | 100.0% | 1 | 0/0 | 0 | N/D | N/D | — |
+| `bridge.openai` | oui | 7/14 | 33.3% | 2 | 1/7 | 0 | N/D | N/D | — |
 | `bridge.openrouter` | oui | 4/8 | 33.3% | 1 | 1/0 | 0 | N/D | N/D | — |
 | `bridge.perplexity` | oui | 1/1 | 50.0% | 1 | 0/0 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
 | `bridge.samba` | oui | 1/4 | 20.0% | 1 | 0/2 | 0 | N/D | N/D | — |
-| `bridge.sunoapi` | oui | 2/3 | 40.0% | 1 | 0/0 | 0 | N/D | N/D | — |
-| `bridge.telegram` | oui | 6/6 | 50.0% | 1 | 2/2 | 0 | N/D | N/D | — |
+| `bridge.sunoapi` | oui | 2/3 | 40.0% | 1 | 0/0 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
+| `bridge.telegram` | oui | 7/6 | 53.8% | 1 | 2/2 | 0 | N/D | N/D | — |
 | `bridge.together` | oui | 1/1 | 50.0% | 1 | 0/0 | 0 | N/D | N/D | 100 % |
-| `bridge.whatsapp` | oui | 1/6 | 14.3% | 1 | 0/4 | 0 | N/D | N/D | — |
-| `bridge.xai` | oui | 1/3 | 25.0% | 1 | 0/0 | 0 | N/D | N/D | — |
+| `bridge.whatsapp` | oui | 2/6 | 25.0% | 1 | 0/4 | 0 | N/D | N/D | — |
+| `bridge.xai` | oui | 1/3 | 25.0% | 1 | 0/0 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
 | `bridge.youtube` | — | 0/2 | 0.0% | 0 | 0/2 | 0 | N/D | N/D | — |
 | `core.api` | — | 0/1 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
-| `core.authorize` | oui | 7/27 | 20.6% | 3 | 2/19 | 0 | 2/3 (66.7%) | 0/3 (0.0%) | — |
+| `core.authorize` | oui | 7/27 | 20.6% | 3 | 2/19 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
 | `core.backup` | — | 0/1 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
 | `core.database` | — | 1/9 | 10.0% | 0 | 0/0 | 0 | N/D | N/D | — |
-| `core.dbadmin` | oui | 91/7 | 92.9% | 5 | 90/4 | 27 | 7/9 (77.8%) | 0/9 (0.0%) | — |
+| `core.dbadmin` | oui | 91/7 | 92.9% | 5 | 91/4 | 27 | 7/9 (77.8%) | 0/9 (0.0%) | — |
 | `core.document` | — | 0/13 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
 | `core.editorial` | — | 8/0 | 100.0% | 1 | 1/0 | 0 | N/D | N/D | — |
 | `core.failure_journal` | — | 0/1 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
@@ -112,11 +292,11 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `core.secrets` | — | 0/1 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
 | `core.server_mode` | — | 0/1 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
 | `core.settings` | — | 1/1 | 50.0% | 0 | 0/0 | 0 | N/D | N/D | — |
-| `core.storage` | oui | 6/13 | 31.6% | 2 | 3/5 | 0 | N/D | N/D | — |
-| `core.team` | oui | 5/6 | 45.5% | 3 | 1/1 | 0 | 2/3 (66.7%) | 0/3 (0.0%) | — |
+| `core.storage` | oui | 8/13 | 38.1% | 2 | 3/5 | 0 | N/D | N/D | — |
+| `core.team` | oui | 5/6 | 45.5% | 3 | 1/1 | 0 | 3/3 (100.0%) | 0/3 (0.0%) | 100 % |
 | `core.tests` | — | 0/0 | — | 0 | 0/19 | 0 | N/D | N/D | — |
 | `core.update_diagnostics` | — | 0/1 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
-| `core.user` | oui | 14/23 | 37.8% | 3 | 9/13 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
+| `core.user` | oui | 15/23 | 39.5% | 3 | 11/13 | 0 | 8/9 (88.9%) | 0/9 (0.0%) | — |
 | `core.util` | — | 0/25 | 0.0% | 0 | 0/9 | 0 | N/D | N/D | — |
 | `core.websocket` | — | 1/1 | 50.0% | 0 | 2/0 | 0 | 2/2 (100.0%) | 0/2 (0.0%) | 100 % |
 
@@ -124,15 +304,16 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 
 | Périmètre | Contrat observable | État | Indice dans le candidat | Porte |
 |---|---|---|---|---|
-| `app.agent/administration` | Retrouver toutes les mutations d’agents, profils et droits de la référence | partiel/non branché | `back-rust/src/app/agent/team_membership.rs` | — |
-| `app.agent/atomic-creation` | Créer l’agent et ses dépendances propriétaires dans une seule transaction après contrôle des droits | branché | `back-rust/src/app/agent/creation.rs` | — |
+| `app.agent/administration` | Administrer les profils et consulter les pilotes selon les droits et les capacités déclarées | branché | `back-rust/src/app/agent/preparation.rs` | auth (non exécutée) |
+| `app.agent/atomic-creation` | Créer l’agent et ses dépendances propriétaires dans une seule transaction après contrôle des droits | branché | `back-rust/src/app/agent/creation.rs` | auth (non exécutée) |
 | `app.agent/directory-tools` | Lire l’annuaire natif depuis les outils branchés du candidat | branché | `back-rust/src/app/agent/directory.rs` | — |
-| `app.agent/dispatch-and-plan` | Relier la façade Agent aux drivers, au planning et à la reprise de tous les travaux pris en charge | partiel/non branché | `back-rust/src/app/agent/policy.rs` | — |
-| `app.agent/editing-and-archive` | Modifier et archiver un agent avec droits actuels, protections de code et projections atomiques Document/Skills | branché | `back-rust/src/app/agent/edit.rs` | — |
-| `app.agent/inference-contract` | Exposer le contrat d’appel, de streaming et de résultat aux consommateurs natifs | branché | `back-rust/src/app/agent/inference.rs` | — |
-| `app.agent/management-reads` | Lister et consulter les agents et leurs avatars depuis les routes d’administration natives | branché | `back-rust/src/app/agent/management_read.rs` | — |
-| `app.agent/manual-avatar` | Déposer, relire et retirer l’avatar d’un agent avec droits revérifiés et conservation de sa révision | branché | `back-rust/src/app/agent/avatar.rs` | — |
-| `app.agent/team-memberships` | Lister les agents et gérer leur appartenance aux équipes avec droits courants, audit et projection Document | branché | `back-rust/src/app/agent/team_membership.rs` | — |
+| `app.agent/dispatch-and-plan` | Qualifier les décisions de routage et les plans sur tous les parcours de la référence Python | branché | `back-rust/src/app/dispatch.rs` | — |
+| `app.agent/editing-and-archive` | Modifier et archiver un agent avec droits actuels, protections de code et projections atomiques Document/Skills | branché | `back-rust/src/app/agent/edit.rs` | auth (non exécutée) |
+| `app.agent/generated-avatar` | Générer le portrait sous autorisation, journaliser le coût et préserver les modifications concurrentes | branché | `back-rust/src/app/agent/avatar/generation.rs` | auth (non exécutée) |
+| `app.agent/management-reads` | Lister et consulter les agents et leurs avatars depuis les routes d’administration natives | branché | `back-rust/src/app/agent/management_read.rs` | auth (non exécutée) |
+| `app.agent/manual-avatar` | Déposer, relire et retirer l’avatar d’un agent avec droits revérifiés et conservation de sa révision | branché | `back-rust/src/app/agent/avatar.rs` | auth (non exécutée) |
+| `app.agent/shared-catalogues` | Modifier fonctions et groupes sous droits globaux, conserver audit et profils des anciens membres | branché | `back-rust/src/app/agent/preparation/catalogue.rs` | auth (non exécutée) |
+| `app.agent/team-memberships` | Lister les agents et gérer leur appartenance aux équipes avec droits courants, audit et projection Document | branché | `back-rust/src/app/agent/team_membership.rs` | auth (non exécutée) |
 | `app.audio/file-transcription` | Matérialiser une ressource autorisée, la normaliser, transcrire et livrer verbatim et synthèse via MCP | partiel/non branché | `back-rust/src/app/audio/transcription.rs` | — |
 | `app.calendar/agent-and-provider-parity` | Retrouver MCP, projections Memory, délégations et intégrations distantes de référence | partiel/non branché | `back-rust/src/app/calendar/provider_codec.rs` | — |
 | `app.calendar/events-and-feeds` | Lire et modifier les événements et calendriers depuis les routes natives | branché | `back-rust/src/app/calendar/router.rs` | — |
@@ -140,7 +321,9 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.calendar/sync-concurrency` | Synchroniser sans écraser les révisions en attente et refuser les baux périmés | branché | `back-rust/src/app/calendar/sync.rs` | calendar (non exécutée) |
 | `app.chat/deep-controls` | Accéder au mode @deep et à ses commandes natives dans une salle | branché | `back-rust/src/app/chat/deep_router.rs` | — |
 | `app.chat/drafts-and-other-media` | Conserver brouillons, autres médias, voix et pièces jointes au-delà du pilote | partiel/non branché | `back-rust/src/app/chat/message_router.rs` | — |
+| `app.chat/external-deep` | Attendre la fin du flux externe et recontrôler le salon avant de remettre une seule réponse | branché | `back-rust/src/app/chat/message_router.rs` | — |
 | `app.chat/images` | Envoyer un PNG/JPEG publié et vérifier contenu, usage et refus d’accès du corpus | branché | `back-rust/src/app/chat/message_router.rs` | inference (non exécutée) |
+| `app.chat/profile-and-emojis` | Consulter les agents et leurs profils autorisés, les identités liées et les émojis fréquents du compte | branché | `back-rust/src/app/chat/recipients_router.rs` | — |
 | `app.chat/rooms-and-history` | Ouvrir les salles natives et relire leur historique sous autorisation | branché | `back-rust/src/app/chat/history_router.rs` | — |
 | `app.chat/streamed-reply` | Envoyer un message privé et observer une réponse streamée persistée, y compris le repli 429 du corpus | branché | `back-rust/src/app/chat/message_router.rs` | inference (non exécutée) |
 | `app.chat/web-push-delivery` | Préserver les abonnements et remettre les avis Web Push après commit avec droits actuels et déduplication | partiel/non branché | `back-rust/src/app/chat/push_delivery.rs` | — |
@@ -152,6 +335,8 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.connection/other-oauth-and-mcp` | Ouvrir des connexions OAuth hors Agenda et les diagnostiquer depuis MCP | absent | — | — |
 | `app.console/admin-transport` | Administrer et vérifier une connexion Console dans le scénario OpenSSH jetable | branché | `back-rust/src/app/console/router.rs` | console-admin (non exécutée) |
 | `app.console/terminal-and-lifecycle-parity` | Rejouer le cycle de vie, les droits et tous les parcours de console de référence | partiel/non branché | `back-rust/src/app/console/manager.rs` | — |
+| `app.contact/directory-reads` | Lire la liste, une fiche, les valeurs par défaut et la découverte du carnet privé par le relais commun à Nginx et Vite | branché | `back-rust/src/app/contact/router.rs` | — |
+| `app.contact/managed-contacts` | Créer, consulter et fusionner des contacts privés puis retirer les données gérées et les fichiers associés | branché | `back-rust/src/app/contact/router.rs` | — |
 | `app.contact/native-forget-with-storage-recovery` | Oublier un contact sous droits actifs dans le serveur natif équipé des deux volumes, reprendre les nettoyages et actualiser les vues Mémoire autorisées | branché | `back-rust/src/app/contact/forget_http.rs` | — |
 | `app.contact/private-address-book` | Créer, lire, mettre à jour, scinder, fusionner et oublier dans le carnet privé avec références vivantes | partiel/non branché | `back-rust/src/app/contact/router.rs` | — |
 | `app.conversation/all-entry-points` | Préserver les origines, types de session, droits et contrôles métier de dev | partiel/non branché | `back-rust/src/app/conversation/deep_control.rs` | — |
@@ -201,26 +386,39 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.goal/creation-and-manual-intent` | Créer l’objectif et son suivi privé, puis enregistrer une demande explicite sans fabriquer un cycle tant que Work n’est pas admis | branché | `back-rust/src/app/goal/router.rs` | — |
 | `app.goal/goal-runner-and-mcp` | Relier l’admission durable à la planification, l’exécution, la reprise des cycles et les outils Goal | partiel/non branché | `back-rust/src/app/work/scheduled_admission.rs` | — |
 | `app.goal/recurring-agenda-admission` | Projeter la cadence Goal et matérialiser son passage Agenda et son Work sans doublon sous droits actuels | branché | `back-rust/src/app/goal/calendar.rs` | — |
-| `app.harness/durable-resume` | Relancer les tours en cours avec checkpoints compatibles, reçus et autorisations préservés | partiel/non branché | `back-rust/src/app/harness/checkpoint.rs` | — |
-| `app.harness/embedded-claude` | Exécuter un tour natif borné avec le CLI Claude embarqué | branché | `back-rust/src/app/harness/claude_execution.rs` | — |
-| `app.harness/tool-and-approval-parity` | Exécuter tous les outils montés avec accord, annulation et refus sans effet double | partiel/non branché | `back-rust/src/app/harness/claude.rs` | — |
-| `app.harnesses/configuration-parity` | Retrouver les parcours de sélection des harnais externes et de réglage d’exécution | partiel/non branché | `back-rust/src/app/harnesses/configuration.rs` | — |
+| `app.harness/durable-resume` | Relancer les tours en cours avec checkpoints compatibles, reçus et autorisations préservés | branché | `back-rust/src/app/harness/checkpoint.rs` | — |
+| `app.harness/embedded-claude` | Exécuter un tour natif borné avec le CLI Claude embarqué | branché | `back-rust/src/bridge/claude_agent/execution.rs` | — |
+| `app.harness/external-text` | Recevoir la réponse externe de Work et de Chat Deep via le flux commun, sans facturation locale fictive | branché | `back-rust/src/bridge/openai_messages/mod.rs` | work (non exécutée) |
+| `app.harness/inference-contract` | Exposer le contrat d’appel, de streaming et de résultat aux consommateurs natifs | branché | `back-rust/src/app/harness/inference.rs` | inference (non exécutée) |
+| `app.harness/tool-and-approval-parity` | Exécuter tous les outils montés avec accord, annulation et refus sans effet double | partiel/non branché | `back-rust/src/bridge/claude_agent/mod.rs` | — |
+| `app.harnesses/configuration-parity` | Retrouver les parcours de sélection des harnais externes et de réglage d’exécution | branché | `back-rust/src/app/harnesses/configuration.rs` | — |
 | `app.harnesses/execution-configuration` | Lire les options et enregistrer les configurations d’exécution natives | branché | `back-rust/src/app/harnesses/router.rs` | — |
+| `app.harnesses/external-endpoints` | Découvrir les modèles, enregistrer une cible externe et contrôler les changements d’affectation des agents | branché | `back-rust/src/app/harnesses/router/endpoints.rs` | — |
 | `app.image/pdf-page-managed-conversion` | Convertir une page PDF autorisée en PNG durable avec reçu, cote et reprise, puis rendre accessible via le service d’agent | partiel/non branché | `back-rust/src/app/image/pdf.rs` | — |
 | `app.incident/automatic-capture` | Capturer et classer les erreurs sous quotas sans modifier le résultat métier | partiel/non branché | `back-rust/src/app/incident/mod.rs` | — |
 | `app.incident/deep-terminal-capture` | Journaliser un échec Deep terminal une seule fois sans exposer de secrets ni changer le résultat | branché | `back-rust/src/app/conversation/execution.rs` | — |
 | `app.incident/journal-and-review` | Lire, annoter et purger le journal en séparant les droits de consultation et d’effacement | branché | `back-rust/src/app/incident/router.rs` | — |
+| `app.lab/evaluation-datasets` | Consulter les configurations et les cas, dupliquer un cas, archiver sans perdre les exécutions et limiter chaque opération au mécanisme autorisé | branché | `back-rust/src/app/lab/datasets.rs` | auth (non exécutée) |
 | `app.lab/experiment-lifecycle` | Retrouver configuration, exécution, comparaison et révision des expériences | partiel/non branché | `back-rust/src/app/lab/repeatability.rs` | — |
+| `app.lab/human-review` | Enregistrer la note humaine avant révélation du juge et calculer la calibration sur les seuls avis du lecteur | branché | `back-rust/src/app/lab/datasets/reviews.rs` | auth (non exécutée) |
 | `app.lab/repeatability-read` | Lire les preuves historiques de répétabilité avec autorisation courante | branché | `back-rust/src/app/lab/routes.rs` | — |
+| `app.lab/run-history` | Consulter les résultats et les campagnes, demander une annulation sans modifier les états terminaux et archiver les exécutions terminées | branché | `back-rust/src/app/lab/datasets/runs.rs` | — |
+| `app.lab/work-selection` | Inscrire une référence au travail et consulter ses diagnostics sous les droits actuels sans copier son contenu | branché | `back-rust/src/app/lab/work.rs` | auth (non exécutée) |
+| `app.llm/account-budgets` | Consulter les dépenses, configurer les plafonds et accorder les crédits une seule fois sous contrôle du responsable actuel | branché | `back-rust/src/app/llm/budget_router.rs` | auth (non exécutée) |
+| `app.llm/call-supervision` | Consulter les traces autorisées et les coûts, demander l’arrêt et archiver les traces terminées en mode natif | branché | `back-rust/src/app/llm/call_router/control.rs` | auth (non exécutée) |
+| `app.llm/chatgpt-capacity` | Préserver les connexions personnelles et appliquer un plafond global aux appels ChatGPT | branché | `back-rust/src/app/llm/provider_capacity.rs` | auth (non exécutée) |
 | `app.llm/decision-profile` | Appeler un profil décisionnel, contrôler le journal et vérifier le repli du corpus | branché | `back-rust/src/app/llm/decision_router.rs` | inference (non exécutée) |
 | `app.llm/durable-control` | Exercer commandes, événements et annulation via le journal et le worker natifs | branché | `back-rust/src/app/llm/worker.rs` | — |
 | `app.llm/embedding-profile` | Appeler les profils d’embedding OpenAI-compatible et Ollama du corpus | branché | `back-rust/src/app/llm/embedding_router.rs` | inference (non exécutée) |
 | `app.llm/external-chat-provider-selection` | Emprunter le transport Chat des comptes à clé du proxy historique et conserver le routage Codex dédié | branché | `back-rust/src/app/llm/chat_proxy.rs` | — |
 | `app.llm/external-chat-text` | Servir le texte OpenAI-compatible et son usage, y compris le budget et la terminaison par limite de tokens | branché | `back-rust/src/app/llm/chat_proxy.rs` | — |
+| `app.llm/personal-options` | Choisir le profil et les voix depuis le compte ou sous privilège de gestion | branché | `back-rust/src/app/llm/personal_preferences.rs` | — |
 | `app.llm/provider-full-surface` | Couvrir tout le catalogue dev, notamment permissions, budgets, coûts et usages des consommateurs hors pilote | partiel/non branché | `back-rust/src/app/llm/profile_selection.rs` | — |
+| `app.llm/run-usage` | Contrôler le périmètre du jeton sur tous les appels d’une exécution, y compris les archives | branché | `back-rust/src/app/llm/run_usage.rs` | auth (non exécutée) |
 | `app.llm/running-call-journal` | Lire les appels en cours du journal pour l’activité en direct sous droits et périmètre actuels | branché | `back-rust/src/app/llm/call_router.rs` | — |
 | `app.llm/structured-stream` | Valider, corriger ou rejeter une sortie structurée en respectant le plafond d’appels du corpus | branché | `back-rust/src/app/llm/inference_router.rs` | inference (non exécutée) |
 | `app.llm/text-stream` | Streamer une inférence texte jusqu’au résultat avec les fournisseurs synthétiques du corpus | branché | `back-rust/src/app/llm/rig.rs` | inference (non exécutée) |
+| `app.mcp/browser-credentials` | Créer, masquer et révoquer les jetons des agents administrés depuis une session web en excluant les jetons internes | branché | `back-rust/src/app/mcp/tokens.rs` | auth (non exécutée) |
 | `app.mcp/documentation-file-read` | Lire la source d’un résultat documentaire par son URI sous les permis vivants de Catalogue et File Share | branché | `back-rust/src/app/mcp/transport.rs` | — |
 | `app.mcp/local-documentation-lexical` | Découvrir et lire le catalogue et les résultats lexicaux du corpus local avec les politiques du même compte actif | branché | `back-rust/src/app/mcp/transport.rs` | — |
 | `app.mcp/native-scoped-team-read` | Découvrir et appeler team_list avec un jeton de l’agent et les droits courants du service | branché | `back-rust/src/app/mcp/transport.rs` | — |
@@ -229,17 +427,22 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.memory/exact-owned-reference` | Lire une référence locale exacte par l’API native, sous les droits actuels de l’agent | branché | `back-rust/src/app/memory/router.rs` | — |
 | `app.memory/index-and-projections` | Maintenir index, classement, projections et données existantes | partiel/non branché | `back-rust/src/app/memory/models.rs` | — |
 | `app.memory/library-and-tools` | Servir la bibliothèque, le graphe, l’agenda et les outils MCP de Memory | absent | — | — |
-| `app.memory/library-calendar-window` | Sélectionner la première occurrence locale dans une plage avant le comptage et la pagination de la bibliothèque | branché | `back-rust/src/app/memory/browse/calendar_match.rs` | — |
-| `app.memory/library-chat-document-evidence` | Vérifier la délégation Document, la version de l’analyse LLM et la pièce jointe au message Chat d’origine | branché | `back-rust/src/app/dream/source_admission.sql` | — |
-| `app.memory/library-chat-media-sources` | Vérifier la pièce jointe Chat publiée et la liaison des alias de fichiers sous les droits actuels de l’agent | branché | `back-rust/src/app/messenger/agent_chat_attachment.sql` | — |
-| `app.memory/library-console-catalogue` | Vérifier la liaison Console et les métadonnées des fichiers indexés avant de restituer les résultats de la bibliothèque | branché | `back-rust/src/app/file_share/catalogue_probe.rs` | — |
-| `app.memory/library-conversation-evidence` | Admettre les preuves écrites et transcrites avec le message, la pièce jointe et les droits actuels de l’agent | branché | `back-rust/src/app/dream/source_admission.rs` | — |
-| `app.memory/library-filter-options` | Lister les filtres Sujet et Contact avec les droits documentaires vivants de l’agent sélectionné | branché | `back-rust/src/app/memory/library_state/filter_options.sql` | — |
-| `app.memory/library-findings-and-defaults` | Lire les constats et les paramètres calendaires sous les droits actuels | branché | `back-rust/src/app/memory/library_state.rs` | — |
-| `app.memory/library-media-analysis-sources` | Vérifier les sources natives couvertes et les empreintes Console avant de restituer une analyse média | branché | `back-rust/src/app/file_share/media_admission.rs` | — |
-| `app.memory/library-point-browse` | Paginer la bibliothèque sans texte avec l’union calendaire ponctuelle et les droits des sources natives | branché | `back-rust/src/app/memory/browse.rs` | — |
+| `app.memory/library-calendar-window` | Sélectionner la première occurrence locale dans une plage avant le comptage et la pagination de la bibliothèque | branché | `back-rust/src/app/memory/browse/calendar_match.rs` | memory (non exécutée) |
+| `app.memory/library-chat-document-evidence` | Vérifier la délégation Document, la version de l’analyse LLM et la pièce jointe au message Chat d’origine | branché | `back-rust/src/app/dream/source_admission.sql` | memory (non exécutée) |
+| `app.memory/library-chat-media-sources` | Vérifier la pièce jointe Chat publiée et la liaison des alias de fichiers sous les droits actuels de l’agent | branché | `back-rust/src/app/messenger/agent_chat_attachment.sql` | memory (non exécutée) |
+| `app.memory/library-chronology` | Retrouver les souvenirs datés dans une période explicite ou relative en contrôlant les sources avant pagination | branché | `back-rust/src/app/memory/browse/chronology.rs` | memory (non exécutée) |
+| `app.memory/library-console-catalogue` | Vérifier la liaison Console et les métadonnées des fichiers indexés avant de restituer les résultats de la bibliothèque | branché | `back-rust/src/app/file_share/catalogue_probe.rs` | memory (non exécutée) |
+| `app.memory/library-conversation-evidence` | Admettre les preuves écrites et transcrites avec le message, la pièce jointe et les droits actuels de l’agent | branché | `back-rust/src/app/dream/source_admission.rs` | memory (non exécutée) |
+| `app.memory/library-filter-options` | Lister les filtres Sujet et Contact avec les droits documentaires vivants de l’agent sélectionné | branché | `back-rust/src/app/memory/library_state/filter_options.sql` | memory (non exécutée) |
+| `app.memory/library-findings-and-defaults` | Lire les constats et les paramètres calendaires sous les droits actuels | branché | `back-rust/src/app/memory/library_state.rs` | memory (non exécutée) |
+| `app.memory/library-hybrid` | Classer les souvenirs personnels par recherche hybride globale, revérifier les droits après le calcul vectoriel et signaler le repli lexical | branché | `back-rust/src/app/memory/browse/hybrid.rs` | memory (non exécutée) |
+| `app.memory/library-lexical` | Retrouver des souvenirs par mots, identifiant ou référence sous les droits courants et restituer un extrait centré sur les termes | branché | `back-rust/src/app/memory/browse/lexical.rs` | memory (non exécutée) |
+| `app.memory/library-media-analysis-sources` | Vérifier les sources natives couvertes et les empreintes Console avant de restituer une analyse média | branché | `back-rust/src/app/file_share/media_admission.rs` | memory (non exécutée) |
+| `app.memory/library-point-browse` | Paginer la bibliothèque sans texte avec l’union calendaire ponctuelle et les droits des sources natives | branché | `back-rust/src/app/memory/browse.rs` | memory (non exécutée) |
 | `app.memory/mutations-and-revisions` | Créer, modifier et relire les souvenirs et leurs révisions persistées sous les droits courants | branché | `back-rust/src/app/memory/item_router.rs` | — |
+| `app.memory/note-deduplication` | Décider du rattachement à une note personnelle existante avec revalidation avant appel et avant écriture | branché | `back-rust/src/app/memory/deduplication.rs` | memory (non exécutée) |
 | `app.memory/owned-recall` | Exercer le rappel classé général avec isolation par agent et droits vivants sur les sources | partiel/non branché | `back-rust/src/app/memory/recall.rs` | — |
+| `app.memory/semantic-indexing` | Indexer dans le serveur autonome les notes personnelles et les projections admises de Sujets, Contacts et Documents avec contrôle des versions | branché | `back-rust/src/app/memory/indexing.rs` | memory (non exécutée) |
 | `app.messenger/canonical-inbound-and-dispatch` | Recevoir, dédupliquer et router le journal entrant du modèle canonique pour les bridges | partiel/non branché | `back-rust/src/app/messenger/external_ingress.rs` | — |
 | `app.messenger/chat-native-persistence` | Conserver les messages et réponses natifs du parcours Chat | branché | `back-rust/src/app/messenger/native_reply.rs` | — |
 | `app.messenger/deferred-media-and-policy` | Conserver ressources, autorité et effets différés pour tous les canaux | partiel/non branché | `back-rust/src/app/messenger/native_resources.rs` | — |
@@ -289,7 +492,12 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.work/plan-execution` | Exécuter un plan natif borné et restituer ses feuilles et sa synthèse | branché | `back-rust/src/app/work/native_plan.rs` | work (non exécutée) |
 | `app.work/retry-settled-native-text` | Réserver une relance d’un Work texte natif avec reçu terminal exact sans écraser historique ni lancer deux tentatives | branché | `back-rust/src/app/work/native_text/retry.rs` | — |
 | `app.work/work-db` | Migrer le scénario historique Task → Work en préservant identités, tentatives, droits et rejeu | branché | `back-rust/src/app/work/dbadmin.rs` | dbadmin (non exécutée) |
+| `bridge.azure_speech/regional-and-public-speech` | Découvrir les voix régionales et publiques et produire le flux audio avec les réglages SSML de la voix personnelle | branché | `back-rust/src/bridge/azure_speech/mod.rs` | — |
+| `bridge.byteplus/seedance-video` | Lister les modèles vidéo, contrôler les images et interroger la génération authentifiée avec son identifiant opaque | branché | `back-rust/src/bridge/byteplus/generation.rs` | — |
+| `bridge.calendar/remote-events` | Synchroniser les événements iCalendar, CalDAV, Google et Microsoft et contrôler les révisions après écriture | branché | `back-rust/src/bridge/calendar/mod.rs` | calendar (non exécutée) |
 | `bridge.cerebras/native-chat-policy` | Résoudre le profil Cerebras et conserver ses règles de requête et de streaming sur Rig Core | branché | `back-rust/src/bridge/cerebras/mod.rs` | — |
+| `bridge.deepseek/chat-responses-and-balance` | Découvrir les modèles, lire les soldes et respecter les règles de raisonnement et d’outils sur les deux protocoles | branché | `back-rust/src/bridge/deepseek/mod.rs` | — |
+| `bridge.elevenlabs/audio-and-realtime` | Découvrir les voix et transporter transcription, synthèse, composition et flux audio | branché | `back-rust/src/bridge/elevenlabs/mod.rs` | — |
 | `bridge.groq/irrelevant-reasoning-option` | Ignorer le réglage de raisonnement inapplicable comme Python, sans admettre un effort invalide sur un modèle qui le prend en charge | branché | `back-rust/src/bridge/groq/mod.rs` | — |
 | `bridge.groq/native-chat-responses-and-audio` | Préserver les règles de requête Groq, la vision, la reprise d’outil et le transport Whisper natif | branché | `back-rust/src/bridge/groq/mod.rs` | — |
 | `bridge.mail/canonical-inbound-and-send` | Recevoir et traiter les messages avec journal, reçus, droits renouvelés et reprise sans doublon | partiel/non branché | `back-rust/src/bridge/mail/mod.rs` | — |
@@ -301,8 +509,13 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `bridge.n8n/external-catalogue` | Découvrir les workflows depuis l’administration Process sans créer de définition ou de run | branché | `back-rust/src/bridge/n8n/configuration.rs` | — |
 | `bridge.n8n/setup-read-only` | Consulter les réglages publics et diagnostiquer la connexion autorisée sans exposer de secrets | branché | `back-rust/src/bridge/n8n/configuration.rs` | — |
 | `bridge.n8n/webhook-start-poll-stop` | Relier l’adaptateur externe à l’autorisation, au traitement durable et aux callbacks du propriétaire Process | partiel/non branché | `back-rust/src/bridge/n8n/engine.rs` | — |
+| `bridge.nvidia/chat-and-responses` | Appliquer les options de raisonnement, de génération et de reprise d’outil aux deux protocoles | branché | `back-rust/src/bridge/nvidia/mod.rs` | — |
+| `bridge.ollama/local-models-and-inference` | Administrer les modèles et servir Chat et les embeddings avec une clé facultative | branché | `back-rust/src/bridge/ollama/mod.rs` | — |
 | `bridge.perplexity/provider-discovery-and-protocol-policy` | Préserver le profil, le chemin, les options Chat et Responses et les conditions du repli journalisé | branché | `back-rust/src/bridge/perplexity/mod.rs` | — |
+| `bridge.sunoapi/music-sounds-and-credits` | Lister les modèles, consulter les crédits et suivre la génération sans renouveler la soumission | branché | `back-rust/src/bridge/sunoapi/generation.rs` | — |
+| `bridge.xai/chat-responses-and-compaction` | Adapter les paramètres à la famille Grok et préserver le raisonnement chiffré pendant la reprise et le compactage | branché | `back-rust/src/bridge/xai/mod.rs` | — |
 | `core.authorize/all-authority-boundaries` | Rejouer les refus, révocations et garanties RBAC de tous les consommateurs de référence | partiel/non branché | `back-rust/src/core/authorize/catalogue_admin.rs` | — |
+| `core.authorize/current-grants` | Restituer les privilèges du rôle actif tant que son affectation reste valide | branché | `back-rust/src/core/authorize/mod.rs` | auth (non exécutée) |
 | `core.authorize/manage-roles` | Administrer les rôles et les affectations depuis les routes natives | branché | `back-rust/src/core/authorize/account_assignments.rs` | — |
 | `core.authorize/read-roles` | Lire les privilèges et les rôles depuis l’API native | branché | `back-rust/src/core/authorize/mod.rs` | — |
 | `core.dbadmin/cutover-and-restore` | Qualifier la bascule assemblée et la restauration avec fichiers, proxy et données historiques représentatives | partiel/non branché | `back-rust/src/core/dbadmin/mod.rs` | — |
@@ -318,11 +531,16 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `core.params/read-write` | Lire et modifier les paramètres depuis l’API native | branché | `back-rust/src/core/params/routes.rs` | — |
 | `core.runtime/readiness-observed-components` | Distinguer vie du serveur, panne PostgreSQL et dégradation des workers observés | branché | `back-rust/src/core/health.rs` | — |
 | `core.runtime/supervision-restarts` | Retrouver la supervision des workers de référence, leurs reprises et les preuves de disponibilité | partiel/non branché | `back-rust/src/core/health.rs` | — |
-| `core.team/all-team-management` | Retrouver les parcours complets d’administration et de délégation d’équipe | partiel/non branché | `back-rust/src/core/team/user_memberships.rs` | — |
-| `core.team/human-team-administration` | Créer, modifier et ordonner les équipes et leurs responsables humains, avec projection des droits Document | branché | `back-rust/src/core/team/user_memberships.rs` | — |
-| `core.team/user-memberships` | Lire et modifier les appartenances depuis les routes natives de compte | branché | `back-rust/src/core/team/user_memberships.rs` | — |
+| `core.team/all-team-management` | Retrouver les parcours complets d’administration et de délégation d’équipe | branché | `back-rust/src/core/team/user_memberships.rs` | auth (non exécutée) |
+| `core.team/human-team-administration` | Créer, modifier et ordonner les équipes et leurs responsables humains, avec projection des droits Document | branché | `back-rust/src/core/team/user_memberships.rs` | auth (non exécutée) |
+| `core.team/user-memberships` | Lire et modifier les appartenances depuis les routes natives de compte | branché | `back-rust/src/core/team/user_memberships.rs` | auth (non exécutée) |
 | `core.user/account-recovery-and-mfa` | Rejouer toutes les variantes de récupération, invitation et MFA de Python | partiel/non branché | `back-rust/src/core/user/mfa.rs` | — |
 | `core.user/admin-and-tokens` | Administrer les comptes et les tokens depuis les routes natives | branché | `back-rust/src/core/user/accounts.rs` | — |
+| `core.user/directory` | Filtrer et paginer les comptes, limiter les affectations et les équipes aux lecteurs habilités | branché | `back-rust/src/core/user/accounts.rs` | auth (non exécutée) |
+| `core.user/help-dismissals` | Mémoriser les aides masquées par compte, sans doublons, uniquement depuis une session web | branché | `back-rust/src/core/user/accounts.rs` | auth (non exécutée) |
+| `core.user/mfa-lifecycle` | Activer et désactiver la double authentification, renouveler les codes de secours et révoquer les sessions concurrentes | branché | `back-rust/src/core/user/mfa.rs` | auth (non exécutée) |
+| `core.user/personal-api-tokens` | Créer, masquer et révoquer ses jetons API depuis une session web avec vérification du propriétaire | branché | `back-rust/src/core/user/tokens.rs` | auth (non exécutée) |
+| `core.user/profile-avatar` | Remplacer et supprimer son avatar en session web et invalider les anciennes URL publiques | branché | `back-rust/src/core/user/avatars.rs` | auth (non exécutée) |
 | `core.user/session-reads` | Lire l’utilisateur courant et le statut d’inscription depuis l’API native | branché | `back-rust/src/core/user/mod.rs` | auth (non exécutée) |
 | `core.user/web-session` | Ouvrir, renouveler et révoquer une session Web dans le parcours Auth synthétique | branché | `back-rust/src/core/user/login.rs` | auth (non exécutée) |
 | `core.websocket/active-llm-invalidation` | Rafraîchir l’activité LLM après commit sous droits courants et sans transmettre son contenu | branché | `back-rust/src/app/realtime/llm_call.rs` | — |

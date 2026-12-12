@@ -157,19 +157,51 @@ async fn postgres_goal_create_resume_and_queue_with_live_referrer_and_private_tr
     .fetch_one(&pool)
     .await
     .unwrap();
-    let app = routes().with_state(AppState {
+    let state = AppState {
         pool: pool.clone(),
         secure_cookies: false,
         encryption: None,
         shutdown: CancellationToken::new(),
-    });
+    };
+    use crate::core::websocket::{
+        self,
+        tests::{connect, packet},
+    };
+    let (app, io) = websocket::attach(
+        routes().with_state(state.clone()),
+        state.clone(),
+        "https://example.invalid",
+        &crate::app::realtime::POLICIES,
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let uri = format!("http://{}/api/goals", listener.local_addr().unwrap());
+    let socket = format!(
+        "ws://{}/socket.io/?EIO=4&transport=websocket",
+        listener.local_addr().unwrap()
+    );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = Client::builder().no_proxy().build().unwrap();
     let lookup = format!("{uri}/referrers/messenger?agent_id={agent}&q=user%3A{owner}");
+    let (status, absent) = call(&client, Method::GET, &lookup, Some(&editor), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        absent,
+        json!([]),
+        "A live account alone cannot receive a Goal notification"
+    );
+    let mut tx = pool.begin().await.unwrap();
+    let endpoint = crate::app::messenger::native_room::lock_connection(&mut tx, agent)
+        .await
+        .unwrap()
+        .expect("active Chat connection");
+    endpoint
+        .create(&mut tx, owner, None, None, true)
+        .await
+        .unwrap()
+        .expect("direct room");
+    tx.commit().await.unwrap();
     let (status, options) = call(&client, Method::GET, &lookup, Some(&editor), None).await;
     assert_eq!(status, StatusCode::OK, "{options}");
     let found = options
@@ -205,6 +237,18 @@ async fn postgres_goal_create_resume_and_queue_with_live_referrer_and_private_tr
     assert_eq!(initial["requester_user_id"], owner);
     assert!(initial["next_cycle_at"].is_null());
     let goal = Uuid::parse_str(initial["id"].as_str().unwrap()).unwrap();
+    let projections = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM public.memory_automation_jobs
+             WHERE kind='source_projection' AND payload->>'source_kind'='goal'
+             AND payload->>'source_id'=$1 AND payload->>'action'='upsert'",
+        )
+        .bind(goal.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(projections().await, 1);
     let doc = Uuid::parse_str(initial["tracking_document_id"].as_str().unwrap()).unwrap();
     let authorized: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM documents d JOIN document_revisions r ON r.document_id=d.id
@@ -216,6 +260,50 @@ async fn postgres_goal_create_resume_and_queue_with_live_referrer_and_private_tr
     assert!(authorized);
 
     let detail = format!("{uri}/{goal}");
+    let listing = format!("{uri}?agent_id={agent}&q=synthetic%20inventory&sort_by=agent&limit=500");
+    let (status, page) = call(&client, Method::GET, &listing, Some(&editor), None).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["summary"]["paused"], 1);
+    assert_eq!(page["items"][0]["id"], json!(goal));
+    assert_eq!(page["items"][0]["tracking_document_id"], json!(doc));
+    let (status, page) = call(&client, Method::GET, &listing, Some(&outsider), None).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["total"], 0);
+    let (status, page) = call(
+        &client,
+        Method::GET,
+        &format!("{listing}&skip=1"),
+        Some(&editor),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["items"], json!([]));
+    assert_eq!(page["total"], 1);
+    let notice = json!({"id":goal, "title":"obsolete", "category_id":123});
+    let mut allowed = connect(&socket, &editor, "goal.update").await;
+    let mut denied = connect(&socket, &outsider, "goal.update").await;
+    let mut db = pool.acquire().await.unwrap();
+    websocket::notify(&mut db, "goal.update", None, notice)
+        .await
+        .unwrap();
+    drop(db);
+    let received = packet(&mut allowed).await;
+    let event: Value = serde_json::from_str(received.strip_prefix("42").unwrap()).unwrap();
+    assert_eq!(event[0], "goal.update");
+    let row = &event[1]["data"];
+    assert_eq!(row["title"], initial["title"]);
+    assert_eq!(row["id"], json!(goal));
+    assert!(row.get("category_id").is_none());
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(300), packet(&mut denied))
+            .await
+            .is_err()
+    );
+    drop((allowed, denied));
+    state.shutdown.cancel();
+    io.close().await;
     let resume = format!("{detail}/resume");
     let launch = format!("{detail}/run-now");
     assert_eq!(
@@ -234,6 +322,7 @@ async fn postgres_goal_create_resume_and_queue_with_live_referrer_and_private_tr
     .await;
     assert_eq!(status, StatusCode::OK, "{active}");
     assert_eq!(active["status"], "ACTIVE");
+    assert_eq!(projections().await, 2);
     assert!(active["next_cycle_at"].is_string());
     assert!(active["manual_run_requested_at"].is_null());
 
@@ -304,6 +393,45 @@ async fn postgres_goal_create_resume_and_queue_with_live_referrer_and_private_tr
         counts,
         (0, 0),
         "queueing is not a claimed or completed execution"
+    );
+    let (status, paused) = call(
+        &client,
+        Method::POST,
+        &format!("{detail}/pause"),
+        Some(&editor),
+        Some(json!({"expected_revision":queued["revision"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{paused}");
+    assert_eq!(paused["status"], "PAUSED");
+    assert!(paused["manual_run_requested_at"].is_null());
+    let (status, completed) = call(
+        &client,
+        Method::POST,
+        &format!("{detail}/complete"),
+        Some(&editor),
+        Some(json!({"expected_revision":paused["revision"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{completed}");
+    assert_eq!(completed["status"], "COMPLETED");
+    assert_eq!(
+        call(&client, Method::DELETE, &detail, Some(&outsider), None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(&client, Method::DELETE, &detail, Some(&editor), None)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        call(&client, Method::GET, &detail, Some(&editor), None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
     );
     server.abort();
 }
@@ -444,6 +572,85 @@ async fn postgres_goal_categories_and_cycle_history_enforce_scope_and_preserve_r
     .execute(&pool)
     .await
     .unwrap();
+    let tree_uri = format!("{prefix}/tree");
+    assert_eq!(
+        call(&client, Method::GET, &tree_uri, Some(&out_of_scope), None).await,
+        (StatusCode::OK, json!({"total":0,"items":[]}))
+    );
+    let (status, tree) = call(&client, Method::GET, &tree_uri, Some(&editor), None).await;
+    assert_eq!(status, StatusCode::OK, "{tree}");
+    assert_eq!(tree["total"], 1);
+    assert_eq!(tree["items"][0]["id"], json!(goal));
+    assert_eq!(tree["items"][0]["agent_name"], "Synthetic Goal");
+    assert!(tree["items"][0].get("description").is_none());
+    let settings = format!("{prefix}/settings");
+    let (_, local_admin) = user(&pool, &["GOAL_CONFIG_EDIT"]).await;
+    assert_eq!(
+        call(
+            &client,
+            Method::PATCH,
+            &settings,
+            Some(&local_admin),
+            Some(json!({"globally_paused":true}))
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let mut tx = pool.begin().await.unwrap();
+    windows::update(&mut tx, json!({"globally_paused":true}))
+        .await
+        .unwrap();
+    windows::update(&mut tx, json!({"goals_paused":false}))
+        .await
+        .unwrap();
+    let current = windows::settings(&mut tx).await.unwrap().status(
+        true,
+        chrono::Utc::now(),
+        chrono_tz::Tz::UTC,
+    );
+    assert_eq!(current["globally_paused"], false);
+    assert_eq!(current["self_learning_paused"], true);
+    assert!(
+        windows::update(&mut tx, json!({"schedule_enabled":true,"schedule":[]}))
+            .await
+            .is_err()
+    );
+    tx.rollback().await.unwrap();
+    let options = format!("{prefix}/process-options?agent_id={agent}");
+    assert_eq!(
+        call(&client, Method::GET, &options, Some(&editor), None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(
+            &client,
+            Method::DELETE,
+            &format!("{prefix}/{goal}"),
+            Some(&editor),
+            None
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        call(&client, Method::GET, &settings, Some(&editor), None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let (_, config) = user(&pool, &["GOAL_CONFIG_ACCESS"]).await;
+    let (status, data) = call(&client, Method::GET, &settings, Some(&config), None).await;
+    assert_eq!(status, StatusCode::OK, "{data}");
+    assert!(data["schedule"].is_array());
+    let runtime = format!("{prefix}/runtime-status");
+    let (status, data) = call(&client, Method::GET, &runtime, Some(&editor), None).await;
+    assert_eq!(status, StatusCode::OK, "{data}");
+    assert!(data["is_active"].is_boolean());
+    assert!(data.get("schedule").is_none());
     let cycles_uri = format!("{prefix}/{goal}/cycles?page=1&page_size=1");
     assert_eq!(
         call(&client, Method::GET, &cycles_uri, Some(&out_of_scope), None)
@@ -495,5 +702,149 @@ async fn postgres_goal_categories_and_cycle_history_enforce_scope_and_preserve_r
         call(&client, Method::GET, &categories, Some(&editor), None).await,
         (StatusCode::OK, json!([]))
     );
+    server.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
+async fn postgres_coexist_goal_preserves_tracking_and_leaves_admission_to_python() {
+    let pool = PgPoolOptions::new()
+        .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    let database: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(database, "rust_test");
+    let (owner, editor) = user(&pool, &["GOAL_EDIT"]).await;
+    let (_, outsider) = user(&pool, &["GOAL_EDIT"]).await;
+    let title: i32 = sqlx::query_scalar(
+        "INSERT INTO titles (label,gender) VALUES ('Synthetic','N') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut agents = Vec::new();
+    for _ in 0..2 {
+        let agent: i32 = sqlx::query_scalar(
+            "INSERT INTO agents(user_id,title_id,first_name,last_name,code)
+             VALUES($1,$2,'Test','Native',$3) RETURNING id",
+        )
+        .bind(owner)
+        .bind(title)
+        .bind(format!("goal-{}", Uuid::new_v4().simple()))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        agents.push(agent);
+    }
+    sqlx::query(
+        "INSERT INTO services(code,label,description,connection_schema,can_disable,messenger_config)
+         VALUES('chat','Chat','Synthetic','{}',false,'{\"service\":\"internal\"}')
+         ON CONFLICT(code) DO UPDATE SET messenger_config=coalesce(services.messenger_config,excluded.messenger_config)"
+    ).execute(&pool).await.unwrap();
+    for agent in &agents {
+        sqlx::query(
+            "INSERT INTO connections(service_id,agent_id,active)
+             SELECT id,$1,true FROM services WHERE code='chat'",
+        )
+        .bind(agent)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let app = coexist_routes().with_state(AppState {
+        pool: pool.clone(),
+        secure_cookies: false,
+        encryption: None,
+        shutdown: CancellationToken::new(),
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let uri = format!("http://{}/api/goals", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = Client::builder().no_proxy().build().unwrap();
+    let mut refs = Vec::new();
+    for agent in &agents {
+        let url = format!("{uri}/referrers/messenger?agent_id={agent}&q=user%3A{owner}");
+        let (status, options) = call(&client, Method::GET, &url, Some(&editor), None).await;
+        assert_eq!(status, StatusCode::OK, "{options}");
+        assert_eq!(options[0]["is_current_user"], true, "{options}");
+        refs.push(
+            json!({"type":"MESSENGER","connection_id":options[0]["connection_id"],
+            "user_id":options[0]["user_id"],"display_name":options[0]["display_name"]}),
+        );
+    }
+    let input = json!({"title":"Owned goal","description":"<p>Verify scope</p>",
+        "agent_id":agents[0],"referrer":refs[0],"active":false});
+    let (status, initial) = call(&client, Method::POST, &uri, Some(&editor), Some(input)).await;
+    assert_eq!(status, StatusCode::CREATED, "{initial}");
+    let goal: Uuid = serde_json::from_value(initial["id"].clone()).unwrap();
+    let detail = format!("{uri}/{goal}");
+    let edit = json!({"agent_id":agents[1],"referrer":refs[1],"expected_revision":initial["revision"],
+        "tracking_content":"<p>First checkpoint</p>","title":"Transferred"});
+    assert_eq!(
+        call(
+            &client,
+            Method::PUT,
+            &detail,
+            Some(&outsider),
+            Some(edit.clone())
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    let (status, changed) = call(
+        &client,
+        Method::PUT,
+        &detail,
+        Some(&editor),
+        Some(edit.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    assert_eq!(
+        changed["tracking_document_id"],
+        initial["tracking_document_id"]
+    );
+    assert_eq!(changed["tracking_content"], "<p>First checkpoint</p>");
+    assert_eq!(changed["agent_id"], agents[1]);
+    assert_eq!(
+        call(&client, Method::PUT, &detail, Some(&editor), Some(edit))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    let grants: Vec<i32> = sqlx::query_scalar(
+        "SELECT e.agent_id FROM share_effective_access e JOIN documents d ON d.share_id=e.share_id
+         JOIN goals g ON g.tracking_document_id=d.id WHERE g.id=$1 AND e.agent_id=ANY($2) AND e.can_write"
+    ).bind(goal).bind(&agents).fetch_all(&pool).await.unwrap();
+    assert_eq!(grants, vec![agents[1]]);
+    let mut revision = changed["revision"].clone();
+    for command in ["resume", "run-now"] {
+        let (status, goal) = call(
+            &client,
+            Method::POST,
+            &format!("{detail}/{command}"),
+            Some(&editor),
+            Some(json!({"expected_revision":revision})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{goal}");
+        assert_eq!(goal["status"], "ACTIVE");
+        revision = goal["revision"].clone();
+    }
+    let pending: bool = sqlx::query_scalar(
+        "SELECT manual_run_requested_at IS NOT NULL AND NOT EXISTS(
+            SELECT FROM goal_manual_runs WHERE goal_id=$1) FROM goals WHERE id=$1",
+    )
+    .bind(goal)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(pending);
     server.abort();
 }

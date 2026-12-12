@@ -275,5 +275,250 @@ async fn postgres_work_force_terminate_revokes_a_lease_despite_a_stale_view() {
             .await
             .unwrap();
     assert_eq!(preserved, "SUCCESS");
+    // The parent must retain every contribution until both the last delegate
+    // and the manual hold are gone. Replaying a stop must never fold twice.
+    let parent = Uuid::new_v4();
+    let first = Uuid::new_v4();
+    let last = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.work (id,agent_id,label,status,ai,cost,paused,data)
+         VALUES ($1,$2,'Waiting parent','DISPATCH',true,0,true,$3)",
+    )
+    .bind(parent)
+    .bind(agent)
+    .bind(json!({"language":"en","pause_reasons":["child","user"],"collab_context":"prior"}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO public.work (id,agent_id,label,status,ai,cost,parent_id,data)
+         VALUES ($1,$3,'First delegate','DISPATCH',true,0,$4,$5),
+                ($2,$3,'Last delegate','DISPATCH',true,0,$4,$5)",
+    )
+    .bind(first)
+    .bind(last)
+    .bind(agent)
+    .bind(parent)
+    .bind(json!({"delegated":true}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let end = |id: Uuid| {
+        client
+            .post(endpoint.replace(&work_id.to_string(), &id.to_string()))
+            .bearer_auth(&owner_token)
+            .header(CONTENT_TYPE, "application/json")
+            .body(json!({"expected_revision":1}).to_string())
+            .send()
+    };
+    let snapshot = || {
+        sqlx::query_as::<_, (bool, Value)>("SELECT paused,data FROM work WHERE id=$1")
+            .bind(parent)
+            .fetch_one(&pool)
+    };
+    assert_eq!(end(first).await.unwrap().status(), StatusCode::OK);
+    let (held, before) = snapshot().await.unwrap();
+    assert!(held);
+    assert_eq!(before["collab_context"], "prior");
+    assert_eq!(end(last).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(snapshot().await.unwrap(), (true, before));
+    sqlx::query("UPDATE work SET data=jsonb_set(data,'{pause_reasons}',$2) WHERE id=$1")
+        .bind(parent)
+        .bind(json!(["child"]))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (a, b) = tokio::join!(end(first), end(last));
+    assert_eq!(a.unwrap().status(), StatusCode::OK);
+    assert_eq!(b.unwrap().status(), StatusCode::OK);
+    let (held, after) = snapshot().await.unwrap();
+    assert!(!held);
+    assert_eq!(after["collab_rounds"], 1);
+    let context = after["collab_context"].as_str().unwrap();
+    assert!(context.starts_with("prior"));
+    for id in [first, last] {
+        assert_eq!(context.matches(&id.to_string()).count(), 1);
+    }
+    assert_eq!(end(last).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(snapshot().await.unwrap(), (false, after));
+    // A reply is authoritative only for its journalled recipient in this room.
+    let requester: i32 = sqlx::query_scalar(
+        "INSERT INTO public.agents(code,user_id,title_id,first_name,last_name)
+         VALUES($1,$2,$3,'Synthetic','Requester') RETURNING id",
+    )
+    .bind(format!("asking-{fixture}"))
+    .bind(other)
+    .bind(title)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let (connection, service): (i32, i32) = sqlx::query_as(
+        "INSERT INTO connections(service_id,agent_id,active)
+         SELECT id,$1,true FROM services WHERE code='chat' RETURNING id,service_id",
+    )
+    .bind(agent)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let room = Uuid::new_v4();
+    let sender = Uuid::new_v4();
+    let recipient = Uuid::new_v4();
+    let message = Uuid::new_v4();
+    let awaiting = Uuid::new_v4();
+    let peer = Uuid::new_v4();
+    let root = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO messenger_rooms(id,connection_id,external_id,label,kind,conversation_type)
+         VALUES($1,$2,$1::uuid::text,'Synthetic','direct','text')",
+    )
+    .bind(room)
+    .bind(connection)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO messenger_users(id,service_id,external_id,agent_id,is_ai)
+         VALUES($1,$3,$1::uuid::text,$4,true),($2,$3,$2::uuid::text,$5,true)",
+    )
+    .bind(sender)
+    .bind(recipient)
+    .bind(service)
+    .bind(requester)
+    .bind(agent)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO messenger_messages(id,connection_id,service_id,platform,remote_message_id,
+            direction,messenger_room_id,sender_messenger_user_id,status,metadata)
+         VALUES($1,$2,$3,'chat',$1::uuid::text,'inbound',$4,$5,'admitted',$6)",
+    )
+    .bind(message)
+    .bind(connection)
+    .bind(service)
+    .bind(room)
+    .bind(sender)
+    .bind(json!({"recipient_id":recipient}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO work(id,agent_id,label,status,ai,cost,paused,data)
+         VALUES($1,$2,'Waiting for reply','DISPATCH',true,0,true,$3)",
+    )
+    .bind(root)
+    .bind(requester)
+    .bind(json!({"pause_reasons":["await"]}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO work(id,agent_id,label,status,ai,cost,paused,parent_id,messenger_connection_id,
+            message_group_id,message_platform,data)
+         VALUES($1,$2,'Question','DISPATCH',true,0,true,$3,$4,$5,'chat',$6)")
+        .bind(awaiting).bind(requester).bind(root).bind(connection).bind(room.to_string())
+        .bind(json!({"language":"fr","pause_reasons":["await"],"awaiting_reply":{"peer_user_id":sender,"room_id":room}}))
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO work(id,agent_id,label,status,ai,cost,parent_id,source_work_id,messenger_message_id,data)
+         VALUES($1,$2,'Reply','DISPATCH',true,0,$3,$3,$4,$5)")
+        .bind(peer).bind(agent).bind(awaiting).bind(message).bind(json!({"resolves_await":awaiting}))
+        .execute(&pool).await.unwrap();
+    let answer = || {
+        sqlx::query_as::<_, (String, bool, Value, Option<String>)>(
+            "SELECT status::text,paused,data,feedback FROM work WHERE id=$1",
+        )
+        .bind(awaiting)
+        .fetch_one(&pool)
+    };
+    assert_eq!(end(peer).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(answer().await.unwrap().0, "DISPATCH");
+    sqlx::query(
+        "UPDATE work SET data=jsonb_set(data,'{awaiting_reply,peer_user_id}',$2) WHERE id=$1",
+    )
+    .bind(awaiting)
+    .bind(json!(recipient))
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(end(peer).await.unwrap().status(), StatusCode::OK);
+    let (status, paused, evidence, feedback) = answer().await.unwrap();
+    assert_eq!(status, "ERROR");
+    assert!(!paused);
+    assert_eq!(evidence["resolved_by_work_id"], json!(peer));
+    assert_eq!(evidence["fanned_in"], true);
+    assert!(feedback.unwrap().contains("collègue"));
+    assert_eq!(end(peer).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(answer().await.unwrap().2, evidence);
+    // The Work worker can repair a missed callback after restart, but an
+    // unsettled error or an active lease must leave the question open.
+    let pending = Uuid::new_v4();
+    let reply = Uuid::new_v4();
+    let inbound = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO messenger_messages(id,connection_id,service_id,platform,remote_message_id,
+            direction,messenger_room_id,sender_messenger_user_id,status,metadata)
+         VALUES($1,$2,$3,'chat',$1::uuid::text,'inbound',$4,$5,'admitted',$6)",
+    )
+    .bind(inbound)
+    .bind(connection)
+    .bind(service)
+    .bind(room)
+    .bind(sender)
+    .bind(json!({"recipient_id":recipient}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE work SET paused=true,data=data||$2 WHERE id=$1")
+        .bind(root)
+        .bind(json!({"pause_reasons":["await"]}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO work(id,agent_id,label,status,ai,cost,paused,parent_id,messenger_connection_id,
+            message_group_id,message_platform,data)
+         VALUES($1,$2,'Next question','DISPATCH',false,0,true,$3,$4,$5,'chat',$6)")
+        .bind(pending).bind(requester).bind(root).bind(connection).bind(room.to_string())
+        .bind(json!({"pause_reasons":["await"],"awaiting_reply":{"peer_user_id":recipient,"room_id":room}}))
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO work(id,agent_id,label,status,ai,cost,parent_id,source_work_id,
+        messenger_message_id,data,lease_token) VALUES($1,$2,'Pending reply','ERROR',true,0,$3,$3,$4,$5,gen_random_uuid())")
+        .bind(reply).bind(agent).bind(pending).bind(inbound).bind(json!({"resolves_await":pending}))
+        .execute(&pool).await.unwrap();
+    let shutdown = CancellationToken::new();
+    let worker = tokio::spawn(native_text::serve(pool.clone(), None, shutdown.clone()));
+    let projection = || {
+        sqlx::query_as::<_, (bool, Value)>("SELECT paused,data FROM work WHERE id=$1")
+            .bind(root)
+            .fetch_one(&pool)
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(projection().await.unwrap().0);
+    sqlx::query(
+        "UPDATE work SET status='SUCCESS',lease_token=NULL,feedback='Recovered reply',
+        data=data||$2 WHERE id=$1",
+    )
+    .bind(reply)
+    .bind(json!({"objective_blocker":"Missing input"}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let recovered = tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            let (paused, data) = projection().await.unwrap();
+            if !paused {
+                break data;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("a missed peer reply should reach its parent");
+    shutdown.cancel();
+    worker.await.unwrap();
+    assert_eq!(recovered["collab_rounds"], 2);
+    let history = recovered["collab_context"].as_str().unwrap();
+    assert_eq!(history.matches("Recovered reply").count(), 1);
+    assert_eq!(history.matches("Missing input").count(), 1);
+    assert!(history.contains("BLOCKED"));
+    assert_eq!(history.matches(&awaiting.to_string()).count(), 1);
     server.abort();
 }

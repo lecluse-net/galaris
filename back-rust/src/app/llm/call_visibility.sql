@@ -3,11 +3,12 @@
 WITH owned_agents AS MATERIALIZED (
     SELECT id FROM public.agents
     WHERE user_id = $1 AND deleted_at IS NULL
-), supervisable_calls AS NOT MATERIALIZED (
-    SELECT c.id, c.started_at, c.status, c.deep_session_id
+), scoped_calls AS NOT MATERIALIZED (
+    SELECT c.id, c.started_at, c.status, c.deep_session_id, c.deleted_at, c.cost, c.inference_cost,
+           c.work_id, c.work_attempt_id, c.agent_run_id, c.conversation_round_id,
+           c.process_run_id, c.correlation_ref, c.purpose
     FROM public.llm_calls c
-    WHERE c.deleted_at IS NULL
-      AND ($1::integer IS NULL OR c.agent_id IN (SELECT id FROM owned_agents)
+    WHERE ($1::integer IS NULL OR c.agent_id IN (SELECT id FROM owned_agents)
           OR EXISTS (
               SELECT FROM public.work w
               WHERE w.id = c.work_id AND w.deleted_at IS NULL
@@ -32,4 +33,6 @@ WITH owned_agents AS MATERIALIZED (
                 (inference.request -> ($2::text) = 'true'::jsonb
                  OR inference.authority->>'source_kind' = 'goal_tracking')
       )
+), supervisable_calls AS NOT MATERIALIZED (
+    SELECT * FROM scoped_calls WHERE deleted_at IS NULL
 )

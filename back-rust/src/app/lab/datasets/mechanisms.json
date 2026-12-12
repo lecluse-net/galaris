@@ -1,0 +1,4074 @@
+[
+  {
+    "key": "work_analysis",
+    "contract": {
+      "key": "work_analysis",
+      "variable_name": "execution_dossier",
+      "variable_schema": {
+        "type": "object"
+      },
+      "parameters_schema": {
+        "$defs": {
+          "JsonValue": {}
+        },
+        "additionalProperties": false,
+        "properties": {
+          "language": {
+            "default": "fr",
+            "enum": [
+              "en",
+              "fr",
+              "zh"
+            ],
+            "title": "Language",
+            "type": "string"
+          },
+          "user_context": {
+            "default": "",
+            "maxLength": 6000,
+            "title": "User Context",
+            "type": "string"
+          },
+          "agent_configuration": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Agent Configuration",
+            "type": "object"
+          },
+          "available_tools": {
+            "items": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Available Tools",
+            "type": "array"
+          },
+          "active_skills": {
+            "items": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Active Skills",
+            "type": "array"
+          },
+          "current_work_runtime_settings": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Current Work Runtime Settings",
+            "type": "object"
+          }
+        },
+        "title": "DiagnosisParameters",
+        "type": "object"
+      },
+      "parameter_defaults": {
+        "language": "fr",
+        "user_context": "",
+        "agent_configuration": {},
+        "available_tools": [],
+        "active_skills": [],
+        "current_work_runtime_settings": {}
+      },
+      "context_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "title": "ItemContext",
+        "type": "object"
+      },
+      "context_defaults": {},
+      "result_name": "diagnosis",
+      "treatment": "work_analysis"
+    },
+    "configuration_schema": {
+      "type": "object",
+      "properties": {
+        "system_prompt": {
+          "type": "string",
+          "title": "Instructions"
+        }
+      }
+    },
+    "algorithm": {
+      "inference": {
+        "temperature": 0.1,
+        "request_limit": 3,
+        "max_tokens": null,
+        "output_retries": 1,
+        "reasoning_profile": "LAB",
+        "count_tokens_before_request": true
+      },
+      "context_limits": {},
+      "judge_inference": {
+        "temperature": 0,
+        "request_limit": 3,
+        "output_retries": 2,
+        "pass_threshold": 75
+      },
+      "output_schema": {
+        "$defs": {
+          "AnalysisFinding": {
+            "properties": {
+              "title": {
+                "title": "Title",
+                "type": "string"
+              },
+              "severity": {
+                "enum": [
+                  "critical",
+                  "high",
+                  "medium",
+                  "low",
+                  "info"
+                ],
+                "title": "Severity",
+                "type": "string"
+              },
+              "observation": {
+                "title": "Observation",
+                "type": "string"
+              },
+              "impact": {
+                "title": "Impact",
+                "type": "string"
+              },
+              "evidence": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Evidence",
+                "type": "array"
+              }
+            },
+            "required": [
+              "title",
+              "severity",
+              "observation",
+              "impact"
+            ],
+            "title": "AnalysisFinding",
+            "type": "object"
+          },
+          "AnalysisRecommendation": {
+            "properties": {
+              "scope": {
+                "enum": [
+                  "work",
+                  "agent",
+                  "model",
+                  "tools",
+                  "skills",
+                  "connections",
+                  "runtime",
+                  "external"
+                ],
+                "title": "Scope",
+                "type": "string"
+              },
+              "priority": {
+                "enum": [
+                  "high",
+                  "medium",
+                  "low"
+                ],
+                "title": "Priority",
+                "type": "string"
+              },
+              "action": {
+                "title": "Action",
+                "type": "string"
+              },
+              "rationale": {
+                "title": "Rationale",
+                "type": "string"
+              },
+              "expected_impact": {
+                "title": "Expected Impact",
+                "type": "string"
+              },
+              "where_to_change": {
+                "title": "Where To Change",
+                "type": "string"
+              },
+              "evidence": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Evidence",
+                "type": "array"
+              }
+            },
+            "required": [
+              "scope",
+              "priority",
+              "action",
+              "rationale",
+              "expected_impact",
+              "where_to_change"
+            ],
+            "title": "AnalysisRecommendation",
+            "type": "object"
+          },
+          "AnalysisRootCause": {
+            "properties": {
+              "cause": {
+                "title": "Cause",
+                "type": "string"
+              },
+              "confidence": {
+                "maximum": 1,
+                "minimum": 0,
+                "title": "Confidence",
+                "type": "number"
+              },
+              "evidence": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Evidence",
+                "type": "array"
+              }
+            },
+            "required": [
+              "cause",
+              "confidence"
+            ],
+            "title": "AnalysisRootCause",
+            "type": "object"
+          }
+        },
+        "description": "Validated diagnostic produced by the independent analysis LLM.",
+        "properties": {
+          "verdict": {
+            "enum": [
+              "success",
+              "partial",
+              "failure",
+              "inconclusive"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          },
+          "confidence": {
+            "maximum": 1,
+            "minimum": 0,
+            "title": "Confidence",
+            "type": "number"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "goal_assessment": {
+            "title": "Goal Assessment",
+            "type": "string"
+          },
+          "observed_outcome": {
+            "title": "Observed Outcome",
+            "type": "string"
+          },
+          "strengths": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Strengths",
+            "type": "array"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/$defs/AnalysisFinding"
+            },
+            "title": "Findings",
+            "type": "array"
+          },
+          "root_causes": {
+            "items": {
+              "$ref": "#/$defs/AnalysisRootCause"
+            },
+            "title": "Root Causes",
+            "type": "array"
+          },
+          "recommendations": {
+            "items": {
+              "$ref": "#/$defs/AnalysisRecommendation"
+            },
+            "title": "Recommendations",
+            "type": "array"
+          },
+          "missing_evidence": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing Evidence",
+            "type": "array"
+          },
+          "next_questions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Next Questions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "verdict",
+          "confidence",
+          "summary",
+          "goal_assessment",
+          "observed_outcome"
+        ],
+        "title": "WorkAnalysisContent",
+        "type": "object"
+      },
+      "rubric": {
+        "version": "work-analysis-score:v1",
+        "critical_failure_cap_percent": 50,
+        "dimensions": [
+          {
+            "code": "evidence_grounding",
+            "label": "Evidence grounding",
+            "weight_percent": 40,
+            "criteria": "Every finding is supported by the supplied execution dossier and separates observation from hypothesis."
+          },
+          {
+            "code": "diagnostic_accuracy",
+            "label": "Diagnostic accuracy",
+            "weight_percent": 30,
+            "criteria": "Identifies actual failures, success and uncertainty with an appropriate verdict."
+          },
+          {
+            "code": "actionability",
+            "label": "Actionability",
+            "weight_percent": 20,
+            "criteria": "Recommendations address evidenced causes and can be verified."
+          },
+          {
+            "code": "coverage",
+            "label": "Coverage",
+            "weight_percent": 10,
+            "criteria": "Acknowledges missing or truncated evidence and covers material events."
+          }
+        ]
+      }
+    },
+    "input_format": "json",
+    "output_format": "json",
+    "source_import": false,
+    "executor": null
+  },
+  {
+    "key": "dispatcher",
+    "contract": {
+      "key": "dispatcher",
+      "variable_name": "request",
+      "variable_schema": {
+        "type": "string"
+      },
+      "parameters_schema": {
+        "$defs": {
+          "JsonValue": {},
+          "PipelineParameters": {
+            "additionalProperties": false,
+            "properties": {
+              "uses_llm_calls": {
+                "default": true,
+                "title": "Uses Llm Calls",
+                "type": "boolean"
+              },
+              "use_planner": {
+                "default": true,
+                "title": "Use Planner",
+                "type": "boolean"
+              },
+              "execution_efforts": {
+                "items": {
+                  "enum": [
+                    "standard",
+                    "high"
+                  ],
+                  "type": "string"
+                },
+                "title": "Execution Efforts",
+                "type": "array"
+              }
+            },
+            "title": "PipelineParameters",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          },
+          "effort": {
+            "default": "standard",
+            "enum": [
+              "standard",
+              "high"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "forced_route": {
+            "anyOf": [
+              {
+                "enum": [
+                  "EXEC",
+                  "PLAN"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Forced Route"
+          },
+          "forced_effort": {
+            "anyOf": [
+              {
+                "enum": [
+                  "standard",
+                  "high"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Forced Effort"
+          },
+          "auto_approve": {
+            "default": false,
+            "title": "Auto Approve",
+            "type": "boolean"
+          },
+          "driver_code": {
+            "default": "internal",
+            "title": "Driver Code",
+            "type": "string"
+          },
+          "pipeline_policy": {
+            "$ref": "#/$defs/PipelineParameters"
+          },
+          "shared_context": {
+            "default": "",
+            "title": "Shared Context",
+            "type": "string"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agent Id"
+          },
+          "message_platform": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message Platform"
+          },
+          "message_group_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message Group Id"
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent Id"
+          },
+          "data": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Data",
+            "type": "object"
+          }
+        },
+        "title": "DispatcherParameters",
+        "type": "object"
+      },
+      "parameter_defaults": {
+        "label": "",
+        "effort": "standard",
+        "forced_route": null,
+        "forced_effort": null,
+        "auto_approve": false,
+        "driver_code": "internal",
+        "pipeline_policy": {
+          "uses_llm_calls": true,
+          "use_planner": true,
+          "execution_efforts": [
+            "standard",
+            "high"
+          ]
+        },
+        "shared_context": "",
+        "agent_id": null,
+        "message_platform": null,
+        "message_group_id": null,
+        "parent_id": null,
+        "data": {}
+      },
+      "context_schema": {
+        "$defs": {
+          "JsonValue": {}
+        },
+        "additionalProperties": false,
+        "properties": {
+          "messages": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            "title": "Messages",
+            "type": "array"
+          }
+        },
+        "title": "DispatcherContext",
+        "type": "object"
+      },
+      "context_defaults": {
+        "messages": []
+      },
+      "result_name": "dispatch_decision",
+      "treatment": "app.agent.Dispatcher.run"
+    },
+    "configuration_schema": {
+      "type": "object",
+      "properties": {
+        "system_prompt": {
+          "type": "string",
+          "title": "Instructions"
+        }
+      }
+    },
+    "algorithm": {
+      "inference": {
+        "temperature": 0,
+        "request_limit": 3,
+        "max_tokens": 256,
+        "output_retries": null,
+        "reasoning_profile": "DISPATCHER",
+        "count_tokens_before_request": true
+      },
+      "context_limits": {
+        "history_messages": 10,
+        "characters_per_message": 500
+      },
+      "judge_inference": {
+        "temperature": 0,
+        "request_limit": 3,
+        "output_retries": 2,
+        "pass_threshold": 75
+      },
+      "output_schema": {
+        "properties": {
+          "reasoning": {
+            "default": "",
+            "maxLength": 10000,
+            "title": "Reasoning",
+            "type": "string"
+          },
+          "route": {
+            "enum": [
+              "EXEC",
+              "PLAN",
+              "END"
+            ],
+            "title": "Route",
+            "type": "string"
+          },
+          "effort": {
+            "enum": [
+              "standard",
+              "high"
+            ],
+            "title": "Effort",
+            "type": "string"
+          },
+          "language": {
+            "default": "en",
+            "maxLength": 10,
+            "minLength": 2,
+            "title": "Language",
+            "type": "string"
+          },
+          "organization": {
+            "anyOf": [
+              {
+                "enum": [
+                  "direct",
+                  "tracked",
+                  "clarify"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Organization"
+          },
+          "clarification_questions": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 3,
+            "title": "Clarification Questions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "route",
+          "effort"
+        ],
+        "title": "DispatcherExpectedDecision",
+        "type": "object"
+      },
+      "rubric": {
+        "version": "dispatcher-score:v4",
+        "critical_failure_cap_percent": 50,
+        "dimensions": [
+          {
+            "code": "route",
+            "label": "Route",
+            "weight_percent": 60,
+            "criteria": "Chooses an allowed route appropriate to the request and pipeline policy."
+          },
+          {
+            "code": "effort",
+            "label": "Effort",
+            "weight_percent": 20,
+            "criteria": "Selects effort appropriate to complexity and explicit constraints."
+          },
+          {
+            "code": "language",
+            "label": "Language",
+            "weight_percent": 5,
+            "criteria": "Respects the language of the request and context."
+          },
+          {
+            "code": "organization",
+            "label": "Organization",
+            "weight_percent": 15,
+            "criteria": "Uses direct for bounded work, tracked for long or complex missions even with one coherent deliverable, and clarify when missing user intent prevents choosing scope or depth. Does not ask questions resolvable through authorized inspection. Respects explicit constraints and capabilities. Compare organization when the reference declares it; legacy cases retain their original route requirements."
+          }
+        ]
+      }
+    },
+    "input_format": "json",
+    "output_format": "json",
+    "source_import": true,
+    "executor": null
+  },
+  {
+    "key": "planner",
+    "contract": {
+      "key": "planner",
+      "variable_name": "objective",
+      "variable_schema": {
+        "type": "string"
+      },
+      "parameters_schema": {
+        "$defs": {
+          "JsonValue": {}
+        },
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          },
+          "language": {
+            "default": "en",
+            "title": "Language",
+            "type": "string"
+          },
+          "shared_context": {
+            "default": "",
+            "title": "Shared Context",
+            "type": "string"
+          },
+          "can_clarify": {
+            "default": true,
+            "title": "Can Clarify",
+            "type": "boolean"
+          },
+          "origin": {
+            "default": "",
+            "title": "Origin",
+            "type": "string"
+          },
+          "tool_catalog": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            "title": "Tool Catalog",
+            "type": "array"
+          },
+          "tool_catalog_version": {
+            "default": "",
+            "title": "Tool Catalog Version",
+            "type": "string"
+          },
+          "result_contract": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Result Contract",
+            "type": "object"
+          },
+          "delivery_owner": {
+            "default": "",
+            "title": "Delivery Owner",
+            "type": "string"
+          },
+          "max_depth": {
+            "default": 3,
+            "maximum": 10,
+            "minimum": 1,
+            "title": "Max Depth",
+            "type": "integer"
+          },
+          "max_leaves": {
+            "default": 12,
+            "maximum": 250,
+            "minimum": 1,
+            "title": "Max Leaves",
+            "type": "integer"
+          }
+        },
+        "title": "PlannerParameters",
+        "type": "object"
+      },
+      "parameter_defaults": {
+        "label": "",
+        "language": "en",
+        "shared_context": "",
+        "can_clarify": true,
+        "origin": "",
+        "tool_catalog": [],
+        "tool_catalog_version": "",
+        "result_contract": {},
+        "delivery_owner": "",
+        "max_depth": 3,
+        "max_leaves": 12
+      },
+      "context_schema": {
+        "$defs": {
+          "JsonValue": {}
+        },
+        "additionalProperties": false,
+        "properties": {
+          "history": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            "maxItems": 30,
+            "title": "History",
+            "type": "array"
+          },
+          "clarifications": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            "title": "Clarifications",
+            "type": "array"
+          }
+        },
+        "title": "PlannerContext",
+        "type": "object"
+      },
+      "context_defaults": {
+        "history": [],
+        "clarifications": []
+      },
+      "result_name": "plan_or_clarification",
+      "treatment": "planner"
+    },
+    "configuration_schema": {
+      "additionalProperties": false,
+      "description": "Dataset-owned Planner prompt, independent from runtime after creation.",
+      "properties": {
+        "schema": {
+          "const": "galaris.planner-lab-configuration",
+          "default": "galaris.planner-lab-configuration",
+          "title": "Schema",
+          "type": "string"
+        },
+        "system_prompt": {
+          "maxLength": 50000,
+          "minLength": 1,
+          "title": "System Prompt",
+          "type": "string"
+        }
+      },
+      "required": [
+        "system_prompt"
+      ],
+      "title": "PlannerLabConfiguration",
+      "type": "object"
+    },
+    "algorithm": {
+      "inference": {
+        "temperature": 0,
+        "request_limit": 3,
+        "max_tokens": null,
+        "output_retries": 1,
+        "reasoning_profile": "LAB",
+        "count_tokens_before_request": true
+      },
+      "context_limits": {
+        "history_messages": 30
+      },
+      "judge_inference": {
+        "temperature": 0,
+        "request_limit": 3,
+        "output_retries": 2,
+        "pass_threshold": 75
+      },
+      "output_schema": {
+        "$defs": {
+          "PlanBrief": {
+            "description": "Self-contained mission brief used as the sole context for plan child_work_items.",
+            "properties": {
+              "objective": {
+                "description": "Semantic HTML fragment (paragraphs, lists, links; no images). Restate the request clearly, completely and unambiguously.",
+                "title": "Objective",
+                "type": "string"
+              },
+              "context": {
+                "default": "",
+                "description": "Every concrete piece of data needed for execution, copied verbatim from the conversation (URLs, identifiers, names, numbers, paths, exact wordings).",
+                "title": "Context",
+                "type": "string"
+              },
+              "strategy": {
+                "default": "",
+                "description": "Execution strategy: how the planner will approach and sequence the work, and why that approach is appropriate.",
+                "title": "Strategy",
+                "type": "string"
+              },
+              "rationale": {
+                "default": "",
+                "description": "Short justification of the plan structure, decomposition level, tradeoffs and notable risks.",
+                "title": "Rationale",
+                "type": "string"
+              },
+              "constraints": {
+                "description": "Explicit constraints, guardrails and stated assumptions.",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Constraints",
+                "type": "array"
+              },
+              "success_criteria": {
+                "description": "Verifiable criteria the final result must satisfy.",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Success Criteria",
+                "type": "array"
+              },
+              "deliverables": {
+                "description": "Expected artifacts.",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Deliverables",
+                "type": "array"
+              }
+            },
+            "required": [
+              "objective"
+            ],
+            "title": "PlanBrief",
+            "type": "object"
+          },
+          "PlanCollection": {
+            "description": "A finite collection expanded by the server after a durable inventory.",
+            "properties": {
+              "inventory_objective": {
+                "description": "HTML instructions to identify every remaining item from an existing inventory or authorized source. Discover identifiers only; never perform the item work here.",
+                "minLength": 1,
+                "title": "Inventory Objective",
+                "type": "string"
+              },
+              "inventory_tools": {
+                "description": "Exact authorized tools for inventory discovery, including file_create and file_read. The server adds the JSON Dataset inventory format to the discovery work.",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "title": "Inventory Tools",
+                "type": "array"
+              },
+              "item_objective": {
+                "description": "HTML instructions to complete and verify ONE item end to end, using the exact item inputs supplied by the server. Reuse existing outputs and record durable results.",
+                "minLength": 1,
+                "title": "Item Objective",
+                "type": "string"
+              }
+            },
+            "required": [
+              "inventory_objective",
+              "inventory_tools",
+              "item_objective"
+            ],
+            "title": "PlanCollection",
+            "type": "object"
+          },
+          "PlanStep": {
+            "description": "One recursive plan step, represented as either a leaf or a group.",
+            "properties": {
+              "requirement_ids": {
+                "description": "Exact admitted execution scope requirement keys served by this step.",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Requirement Ids",
+                "type": "array"
+              },
+              "target_refs": {
+                "description": "Exact granted target references, or empty for ordinary discovery/production.",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Target Refs",
+                "type": "array"
+              },
+              "objective": {
+                "description": "Semantic HTML fragment (paragraphs, lists, links; no images) with precise step instructions describing what must be done or produced.",
+                "title": "Objective",
+                "type": "string"
+              },
+              "label": {
+                "description": "Short step title.",
+                "title": "Label",
+                "type": "string"
+              },
+              "run_after_failure": {
+                "default": false,
+                "description": "True only for an explicitly requested independent closing action, such as updating a durable failure report. It runs after earlier failure without retrying item work. Closing actions must be trailing leaves; normal steps remain dependent on success. Final text synthesis is automatic and never needs a closing leaf.",
+                "title": "Run After Failure",
+                "type": "boolean"
+              },
+              "organization": {
+                "default": "direct",
+                "description": "Use tracked for a long or complex item needing preparatory investigation and durable milestones within this executor. Keep its coherent outcome together. Use direct for bounded work with straightforward checks. When available, tracked leaves include work_get and work_update among their tools.",
+                "enum": [
+                  "direct",
+                  "tracked"
+                ],
+                "title": "Organization",
+                "type": "string"
+              },
+              "effort": {
+                "default": "standard",
+                "description": "Executor effort: \"high\" only for material cognitive complexity such as non-trivial judgment, synthesis, ambiguity, diagnosis or problem solving; \"standard\" for bounded mechanical execution, even with several tool calls or an explicitly authorized destructive side effect. Safety is not an effort tier.",
+                "enum": [
+                  "standard",
+                  "high"
+                ],
+                "title": "Effort",
+                "type": "string"
+              },
+              "tools": {
+                "description": "Exact AVAILABLE_TOOLS identifiers needed by this step. Keep the list minimal; do not invent identifiers.",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Tools",
+                "type": "array"
+              },
+              "steps": {
+                "description": "Ordered complete work_items for independent items or autonomous requested outcomes. Prefer a collection when the same workflow repeats across items. Keep each item's reading, transformation, verification and recording together. Leave empty for one coherent work, however complex; never split its phases or components.",
+                "items": {
+                  "$ref": "#/$defs/PlanStep"
+                },
+                "title": "Steps",
+                "type": "array"
+              },
+              "item_count": {
+                "anyOf": [
+                  {
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": 1,
+                "description": "Number of independently processable items covered by this step; null if unknown. Count one for a coherent work, not its phases, chapters or implementation files. Substantial per-item work or large/unknown batches require substeps or collection. A mechanical batch of at most 5 known items may stay one leaf.",
+                "title": "Item Count"
+              },
+              "item_work": {
+                "default": "substantial",
+                "description": "Use mechanical only for trivial deterministic operations on known targets with a simple batch completion check, such as applying three supplied document names. Reading and transforming each document, judgment, or substantial per-item validation is substantial even with standard effort. This classification never changes routing.",
+                "enum": [
+                  "substantial",
+                  "mechanical"
+                ],
+                "title": "Item Work",
+                "type": "string"
+              },
+              "collection": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PlanCollection"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Use for repeated per-item work, especially when identifiers require discovery or the items exceed static plan limits. This step is a group, never an executor leaf. Its tools and effort apply to each item; leave steps empty."
+              }
+            },
+            "required": [
+              "objective",
+              "label",
+              "effort",
+              "tools",
+              "steps",
+              "item_count",
+              "item_work",
+              "collection"
+            ],
+            "title": "PlanStep",
+            "type": "object"
+          }
+        },
+        "description": "A mission brief and ordered step tree generated in one pass.\n\nNon-empty ``clarification_questions`` replace the plan until the user answers.",
+        "properties": {
+          "clarification_questions": {
+            "description": "Questions to ask the user ONLY if essential information is missing. When set, leave `brief` and `steps` empty.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Clarification Questions",
+            "type": "array"
+          },
+          "brief": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PlanBrief"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Mission brief — mandatory when steps are provided."
+          },
+          "steps": {
+            "description": "Ordered root steps of the plan.",
+            "items": {
+              "$ref": "#/$defs/PlanStep"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "tool_catalog_version": {
+            "default": "",
+            "description": "Server-managed version of AVAILABLE_TOOLS. Leave empty; Galaris overwrites it.",
+            "title": "Tool Catalog Version",
+            "type": "string"
+          }
+        },
+        "title": "Plan",
+        "type": "object"
+      },
+      "rubric": {
+        "version": "planner-score:v4",
+        "critical_failure_cap_percent": 50,
+        "dimensions": [
+          {
+            "code": "objective_fidelity",
+            "label": "Objective fidelity",
+            "weight_percent": 20,
+            "criteria": "Keeps the plan aligned with the objective, context, constraints and requested deliverables."
+          },
+          {
+            "code": "decomposition_coverage",
+            "label": "Decomposition and coverage",
+            "weight_percent": 25,
+            "criteria": "Uses one complete treatment per independent item for repeated workflows, with collections for large or unknown sets. Keeps a unique coherent work in one leaf, including research, production and verification, even when PLAN is forced. Penalizes splitting that work item into phases or components and hiding substantial multi-item work in one leaf. Covers all requested work."
+          },
+          {
+            "code": "feasibility_dependencies",
+            "label": "Feasibility and dependencies",
+            "weight_percent": 20,
+            "criteria": "Orders dependencies correctly and proposes steps that are executable with the stated context and capabilities."
+          },
+          {
+            "code": "resource_strategy",
+            "label": "Resource strategy",
+            "weight_percent": 15,
+            "criteria": "Uses available tools and resources appropriately. Alternative valid tool selections and step orderings are allowed when justified. The candidate is a normalized plan: artifact_policy and delivery_policy are server-derived metadata, not model choices. Their presence does not violate an instruction to omit them during generation. file_copy derives final/required because copying is placement; these values alone do not imply an unrequested external delivery. Judge the selected tools and objectives."
+          },
+          {
+            "code": "verification_deliverables",
+            "label": "Verification and deliverables",
+            "weight_percent": 20,
+            "criteria": "Defines concrete success criteria and deliverables that establish completion of the objective."
+          }
+        ]
+      }
+    },
+    "input_format": "text",
+    "output_format": "json",
+    "source_import": true,
+    "executor": null
+  },
+  {
+    "key": "topic_classification",
+    "contract": {
+      "key": "topic_classification",
+      "variable_name": "exchange",
+      "variable_schema": {
+        "type": "array"
+      },
+      "parameters_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "title": "TopicParameters",
+        "type": "object"
+      },
+      "parameter_defaults": {},
+      "context_schema": {
+        "$defs": {
+          "JsonValue": {}
+        },
+        "additionalProperties": false,
+        "properties": {
+          "initial_topic": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/$defs/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Initial Topic"
+          },
+          "message_context": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            "maxItems": 500,
+            "title": "Message Context",
+            "type": "array"
+          }
+        },
+        "title": "TopicContext",
+        "type": "object"
+      },
+      "context_defaults": {
+        "initial_topic": null,
+        "message_context": []
+      },
+      "result_name": "topics_per_message",
+      "treatment": "app.topic.detect_topic_with_diagnostics"
+    },
+    "configuration_schema": {
+      "$defs": {
+        "ContinuityPriorParameters": {
+          "additionalProperties": false,
+          "description": "Versioned, pre-calibration parameters for the deterministic prior.",
+          "properties": {
+            "version": {
+              "default": "topic-continuity-prior:v1-heuristic",
+              "title": "Version",
+              "type": "string"
+            },
+            "beta_0": {
+              "default": 2.5,
+              "title": "Beta 0",
+              "type": "number"
+            },
+            "beta_absolute": {
+              "default": 0.75,
+              "title": "Beta Absolute",
+              "type": "number"
+            },
+            "beta_relative": {
+              "default": 0.6,
+              "title": "Beta Relative",
+              "type": "number"
+            },
+            "absolute_scale_seconds": {
+              "default": 300,
+              "title": "Absolute Scale Seconds",
+              "type": "number"
+            },
+            "fallback_probability": {
+              "default": 0.75,
+              "title": "Fallback Probability",
+              "type": "number"
+            }
+          },
+          "title": "ContinuityPriorParameters",
+          "type": "object"
+        },
+        "TopicDetectionLabPrompts": {
+          "additionalProperties": false,
+          "description": "Exact system prompts used by a portable Topic Lab dataset.",
+          "properties": {
+            "continuity_system_prompt": {
+              "maxLength": 50000,
+              "minLength": 1,
+              "title": "Continuity System Prompt",
+              "type": "string"
+            },
+            "resolution_system_prompt": {
+              "maxLength": 50000,
+              "minLength": 1,
+              "title": "Resolution System Prompt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "continuity_system_prompt",
+            "resolution_system_prompt"
+          ],
+          "title": "TopicDetectionLabPrompts",
+          "type": "object"
+        },
+        "TopicDetectionLabTopic": {
+          "additionalProperties": false,
+          "description": "Human-readable Topic representation used in datasets and judge prompts.",
+          "properties": {
+            "title": {
+              "maxLength": 500,
+              "minLength": 1,
+              "title": "Title",
+              "type": "string"
+            },
+            "description": {
+              "default": "",
+              "maxLength": 4000,
+              "title": "Description",
+              "type": "string"
+            },
+            "keywords": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 20,
+              "title": "Keywords",
+              "type": "array"
+            }
+          },
+          "required": [
+            "title"
+          ],
+          "title": "TopicDetectionLabTopic",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Portable catalogue and prompts belonging to one Topic Lab dataset.",
+      "properties": {
+        "schema": {
+          "const": "galaris.topic-lab-configuration/v1",
+          "default": "galaris.topic-lab-configuration/v1",
+          "title": "Schema",
+          "type": "string"
+        },
+        "topics": {
+          "items": {
+            "$ref": "#/$defs/TopicDetectionLabTopic"
+          },
+          "maxItems": 500,
+          "title": "Topics",
+          "type": "array"
+        },
+        "prompts": {
+          "$ref": "#/$defs/TopicDetectionLabPrompts"
+        },
+        "window_messages": {
+          "default": 10,
+          "maximum": 10,
+          "minimum": 1,
+          "title": "Window Messages",
+          "type": "integer"
+        },
+        "context_characters": {
+          "default": 12000,
+          "maximum": 100000,
+          "minimum": 100,
+          "title": "Context Characters",
+          "type": "integer"
+        },
+        "continuity_threshold": {
+          "default": 0.55,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Continuity Threshold",
+          "type": "number"
+        },
+        "prior": {
+          "$ref": "#/$defs/ContinuityPriorParameters"
+        }
+      },
+      "required": [
+        "prompts"
+      ],
+      "title": "TopicDetectionLabConfiguration",
+      "type": "object"
+    },
+    "algorithm": {
+      "inference": {
+        "temperature": 0,
+        "request_limit": null,
+        "max_tokens": null,
+        "output_retries": 1,
+        "reasoning_profile": "DREAM",
+        "count_tokens_before_request": true
+      },
+      "context_limits": {},
+      "judge_inference": {
+        "temperature": 0,
+        "request_limit": 3,
+        "output_retries": 2,
+        "pass_threshold": 75
+      },
+      "output_schema": {
+        "additionalProperties": false,
+        "description": "Expected or detected human-readable Topic for every message.",
+        "properties": {
+          "topics": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Topics",
+            "type": "array"
+          }
+        },
+        "required": [
+          "topics"
+        ],
+        "title": "TopicDetectionLabOutput",
+        "type": "object"
+      },
+      "rubric": {
+        "version": "topic_detection-sequence-score:v3",
+        "critical_failure_cap_percent": 50,
+        "dimensions": [
+          {
+            "code": "per_message_accuracy",
+            "label": "Per-message Topic accuracy",
+            "weight_percent": 35,
+            "criteria": "Assigns a relevant durable Topic to every message in the exchange, without skipping, shifting or reordering messages."
+          },
+          {
+            "code": "sequence_continuity",
+            "label": "Sequential continuity",
+            "weight_percent": 25,
+            "criteria": "Keeps replies, corrections and same-subject developments together while carrying the previous decision forward message by message."
+          },
+          {
+            "code": "topic_boundaries",
+            "label": "Topic boundaries",
+            "weight_percent": 20,
+            "criteria": "Detects genuine subject changes at the correct message and can return to an earlier Topic in an A-B-A sequence."
+          },
+          {
+            "code": "temporal_reasoning",
+            "label": "Temporal reasoning",
+            "weight_percent": 10,
+            "criteria": "Uses elapsed time and local cadence as weak revisable evidence, without turning a pause or immediate succession into a hard semantic boundary."
+          },
+          {
+            "code": "topic_naming",
+            "label": "Topic naming quality",
+            "weight_percent": 10,
+            "criteria": "Uses concise, readable and stable Topic names that represent the exchange content rather than transient phrasing."
+          }
+        ]
+      }
+    },
+    "input_format": "json",
+    "output_format": "json",
+    "source_import": true,
+    "executor": null
+  },
+  {
+    "key": "memory_extraction",
+    "contract": {
+      "key": "memory_extraction",
+      "variable_name": "source",
+      "variable_schema": {
+        "oneOf": [
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          {
+            "$defs": {
+              "JsonValue": {}
+            },
+            "additionalProperties": false,
+            "properties": {
+              "work_trace": {
+                "additionalProperties": {
+                  "$ref": "#/oneOf/1/$defs/JsonValue"
+                },
+                "title": "Work Trace",
+                "type": "object"
+              },
+              "messages": {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "minItems": 1,
+                "title": "Messages",
+                "type": "array"
+              }
+            },
+            "required": [
+              "work_trace",
+              "messages"
+            ],
+            "title": "WorkMemorySource",
+            "type": "object"
+          }
+        ]
+      },
+      "parameters_schema": {
+        "$defs": {
+          "JsonValue": {}
+        },
+        "additionalProperties": false,
+        "properties": {
+          "source_kind": {
+            "default": "conversation_round",
+            "enum": [
+              "conversation_round",
+              "work"
+            ],
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "existing_memories": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            "maxItems": 10,
+            "title": "Existing Memories",
+            "type": "array"
+          }
+        },
+        "title": "MemoryParameters",
+        "type": "object"
+      },
+      "parameter_defaults": {
+        "source_kind": "conversation_round",
+        "existing_memories": []
+      },
+      "context_schema": {
+        "$defs": {
+          "JsonValue": {}
+        },
+        "additionalProperties": false,
+        "properties": {
+          "topic": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Topic",
+            "type": "object"
+          },
+          "history": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            "maxItems": 5,
+            "title": "History",
+            "type": "array"
+          },
+          "speaker_context": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            "maxItems": 20,
+            "title": "Speaker Context",
+            "type": "array"
+          }
+        },
+        "title": "MemoryContext",
+        "type": "object"
+      },
+      "context_defaults": {
+        "topic": {},
+        "history": [],
+        "speaker_context": []
+      },
+      "result_name": "memory_operations",
+      "treatment": "app.dream.evaluate_memory_extraction"
+    },
+    "configuration_schema": {
+      "additionalProperties": false,
+      "description": "One dataset-owned prompt, independent from runtime after creation.",
+      "properties": {
+        "schema": {
+          "const": "galaris.memory-extraction-lab-configuration",
+          "default": "galaris.memory-extraction-lab-configuration",
+          "title": "Schema",
+          "type": "string"
+        },
+        "system_prompt": {
+          "maxLength": 50000,
+          "minLength": 1,
+          "title": "System Prompt",
+          "type": "string"
+        },
+        "language_instruction": {
+          "default": "",
+          "maxLength": 2000,
+          "title": "Language Instruction",
+          "type": "string"
+        },
+        "ranking_limit": {
+          "default": 10,
+          "maximum": 10,
+          "minimum": 1,
+          "title": "Ranking Limit",
+          "type": "integer"
+        },
+        "title_weight": {
+          "default": 3,
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Title Weight",
+          "type": "number"
+        },
+        "content_weight": {
+          "default": 1,
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Content Weight",
+          "type": "number"
+        },
+        "output_attempts": {
+          "default": 2,
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Output Attempts",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "system_prompt"
+      ],
+      "title": "MemoryExtractionLabConfiguration",
+      "type": "object"
+    },
+    "algorithm": {
+      "inference": {
+        "temperature": 0,
+        "request_limit": null,
+        "max_tokens": null,
+        "output_retries": null,
+        "reasoning_profile": "DREAM",
+        "count_tokens_before_request": true
+      },
+      "context_limits": {},
+      "judge_inference": {
+        "temperature": 0,
+        "request_limit": 3,
+        "output_retries": 2,
+        "pass_threshold": 75
+      },
+      "output_schema": {
+        "$defs": {
+          "AtomicMemoryFact": {
+            "additionalProperties": false,
+            "description": "One subject/predicate/value assertion; provenance and time live elsewhere.",
+            "properties": {
+              "subject_ref": {
+                "default": "",
+                "description": "Existing memory:// contact, document:// resource or own galaris://agent/ URI. Omit for the current contact or agent.",
+                "maxLength": 1024,
+                "title": "Subject Ref",
+                "type": "string"
+              },
+              "predicate": {
+                "description": "One stable snake_case property, such as preferred_language or wants.",
+                "maxLength": 80,
+                "minLength": 1,
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "title": "Predicate",
+                "type": "string"
+              },
+              "value": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "$ref": "#/$defs/MemoryFactReference"
+                  }
+                ],
+                "description": "One raw value for this property: a short phrase, number, boolean or {ref: URI}. Keep paragraphs, summaries and other properties out of this value.",
+                "title": "Value"
+              },
+              "negated": {
+                "default": false,
+                "title": "Negated",
+                "type": "boolean"
+              },
+              "unit": {
+                "anyOf": [
+                  {
+                    "maxLength": 32,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Unit"
+              }
+            },
+            "required": [
+              "predicate",
+              "value"
+            ],
+            "title": "AtomicMemoryFact",
+            "type": "object"
+          },
+          "MemoryContradictOperation": {
+            "description": "Preserve an incompatible fact separately and link its provenance.",
+            "properties": {
+              "action": {
+                "const": "CONTRADICT",
+                "default": "CONTRADICT",
+                "title": "Action",
+                "type": "string"
+              },
+              "target_memory_id": {
+                "maxLength": 100,
+                "minLength": 1,
+                "title": "Target Memory Id",
+                "type": "string"
+              },
+              "title": {
+                "default": "",
+                "maxLength": 500,
+                "title": "Title",
+                "type": "string"
+              },
+              "content": {
+                "default": "",
+                "maxLength": 8000,
+                "title": "Content",
+                "type": "string"
+              },
+              "fact": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/AtomicMemoryFact"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "keywords": {
+                "items": {
+                  "maxLength": 80,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "title": "Keywords",
+                "type": "array"
+              },
+              "retention_reason": {
+                "default": "unspecified",
+                "enum": [
+                  "explicit_user_preference",
+                  "stable_personal_fact",
+                  "explicit_decision_or_commitment",
+                  "recurring_constraint",
+                  "reusable_procedure",
+                  "explicit_correction",
+                  "durable_relationship",
+                  "unspecified"
+                ],
+                "title": "Retention Reason",
+                "type": "string"
+              },
+              "future_utility": {
+                "default": "low",
+                "enum": [
+                  "high",
+                  "low"
+                ],
+                "title": "Future Utility",
+                "type": "string"
+              },
+              "temporal": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MemoryTemporalAnchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "reason": {
+                "default": "",
+                "maxLength": 500,
+                "title": "Reason",
+                "type": "string"
+              },
+              "evidence_refs": {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "title": "Evidence Refs",
+                "type": "array"
+              }
+            },
+            "required": [
+              "target_memory_id"
+            ],
+            "title": "MemoryContradictOperation",
+            "type": "object"
+          },
+          "MemoryCreateOperation": {
+            "description": "Create one new, independently useful durable fact from the source.",
+            "properties": {
+              "action": {
+                "const": "CREATE",
+                "default": "CREATE",
+                "title": "Action",
+                "type": "string"
+              },
+              "temporal": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MemoryTemporalAnchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "title": {
+                "default": "",
+                "maxLength": 500,
+                "title": "Title",
+                "type": "string"
+              },
+              "content": {
+                "default": "",
+                "maxLength": 8000,
+                "title": "Content",
+                "type": "string"
+              },
+              "fact": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/AtomicMemoryFact"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "keywords": {
+                "items": {
+                  "maxLength": 80,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "title": "Keywords",
+                "type": "array"
+              },
+              "retention_reason": {
+                "default": "unspecified",
+                "description": "The single closed-list reason why this fact remains useful beyond the current source. Only a supported reason is retained server-side.",
+                "enum": [
+                  "explicit_user_preference",
+                  "stable_personal_fact",
+                  "explicit_decision_or_commitment",
+                  "recurring_constraint",
+                  "reusable_procedure",
+                  "explicit_correction",
+                  "durable_relationship",
+                  "unspecified"
+                ],
+                "title": "Retention Reason",
+                "type": "string"
+              },
+              "future_utility": {
+                "default": "low",
+                "description": "Use high only when the fact materially improves a relevant future interaction. Low-utility creations are discarded server-side.",
+                "enum": [
+                  "high",
+                  "low"
+                ],
+                "title": "Future Utility",
+                "type": "string"
+              },
+              "reason": {
+                "default": "",
+                "maxLength": 500,
+                "title": "Reason",
+                "type": "string"
+              },
+              "evidence_refs": {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "title": "Evidence Refs",
+                "type": "array"
+              }
+            },
+            "title": "MemoryCreateOperation",
+            "type": "object"
+          },
+          "MemoryEnrichOperation": {
+            "description": "Add a complementary fact without replacing any existing content.",
+            "properties": {
+              "action": {
+                "const": "ENRICH",
+                "default": "ENRICH",
+                "title": "Action",
+                "type": "string"
+              },
+              "target_memory_id": {
+                "maxLength": 100,
+                "minLength": 1,
+                "title": "Target Memory Id",
+                "type": "string"
+              },
+              "expected_revision": {
+                "minimum": 1,
+                "title": "Expected Revision",
+                "type": "integer"
+              },
+              "temporal": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MemoryTemporalAnchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "title": {
+                "default": "",
+                "maxLength": 500,
+                "title": "Title",
+                "type": "string"
+              },
+              "content": {
+                "default": "",
+                "maxLength": 8000,
+                "title": "Content",
+                "type": "string"
+              },
+              "fact": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/AtomicMemoryFact"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "keywords": {
+                "items": {
+                  "maxLength": 80,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "title": "Keywords",
+                "type": "array"
+              },
+              "retention_reason": {
+                "default": "unspecified",
+                "enum": [
+                  "explicit_user_preference",
+                  "stable_personal_fact",
+                  "explicit_decision_or_commitment",
+                  "recurring_constraint",
+                  "reusable_procedure",
+                  "explicit_correction",
+                  "durable_relationship",
+                  "unspecified"
+                ],
+                "title": "Retention Reason",
+                "type": "string"
+              },
+              "future_utility": {
+                "default": "low",
+                "enum": [
+                  "high",
+                  "low"
+                ],
+                "title": "Future Utility",
+                "type": "string"
+              },
+              "reason": {
+                "default": "",
+                "maxLength": 500,
+                "title": "Reason",
+                "type": "string"
+              },
+              "evidence_refs": {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "title": "Evidence Refs",
+                "type": "array"
+              }
+            },
+            "required": [
+              "target_memory_id",
+              "expected_revision"
+            ],
+            "title": "MemoryEnrichOperation",
+            "type": "object"
+          },
+          "MemoryFactReference": {
+            "additionalProperties": false,
+            "properties": {
+              "ref": {
+                "maxLength": 1024,
+                "minLength": 1,
+                "title": "Ref",
+                "type": "string"
+              }
+            },
+            "required": [
+              "ref"
+            ],
+            "title": "MemoryFactReference",
+            "type": "object"
+          },
+          "MemoryLinkOperation": {
+            "description": "Attach the source to an existing memory that already covers the same fact.",
+            "properties": {
+              "action": {
+                "const": "LINK",
+                "default": "LINK",
+                "title": "Action",
+                "type": "string"
+              },
+              "target_memory_id": {
+                "maxLength": 100,
+                "minLength": 1,
+                "title": "Target Memory Id",
+                "type": "string"
+              },
+              "reason": {
+                "default": "",
+                "maxLength": 500,
+                "title": "Reason",
+                "type": "string"
+              },
+              "evidence_refs": {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "title": "Evidence Refs",
+                "type": "array"
+              }
+            },
+            "required": [
+              "target_memory_id"
+            ],
+            "title": "MemoryLinkOperation",
+            "type": "object"
+          },
+          "MemoryTemporalAnchor": {
+            "additionalProperties": false,
+            "description": "Unset components are wildcards; weekday uses ISO Monday=1, Sunday=7.",
+            "properties": {
+              "year": {
+                "anyOf": [
+                  {
+                    "maximum": 9999,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Year"
+              },
+              "month": {
+                "anyOf": [
+                  {
+                    "maximum": 12,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Month"
+              },
+              "day": {
+                "anyOf": [
+                  {
+                    "maximum": 31,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Day"
+              },
+              "weekday": {
+                "anyOf": [
+                  {
+                    "maximum": 7,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Weekday"
+              },
+              "hour": {
+                "anyOf": [
+                  {
+                    "maximum": 23,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Hour"
+              },
+              "minute": {
+                "anyOf": [
+                  {
+                    "maximum": 59,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Minute"
+              }
+            },
+            "title": "MemoryTemporalAnchor",
+            "type": "object"
+          }
+        },
+        "description": "Decision plus retrieval diagnostics used by the Memory Lab.",
+        "properties": {
+          "operations": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "CONTRADICT": "#/$defs/MemoryContradictOperation",
+                  "CREATE": "#/$defs/MemoryCreateOperation",
+                  "ENRICH": "#/$defs/MemoryEnrichOperation",
+                  "LINK": "#/$defs/MemoryLinkOperation"
+                },
+                "propertyName": "action"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/MemoryCreateOperation"
+                },
+                {
+                  "$ref": "#/$defs/MemoryLinkOperation"
+                },
+                {
+                  "$ref": "#/$defs/MemoryEnrichOperation"
+                },
+                {
+                  "$ref": "#/$defs/MemoryContradictOperation"
+                }
+              ]
+            },
+            "maxItems": 12,
+            "title": "Operations",
+            "type": "array"
+          },
+          "relevant_memory_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Relevant Memory Ids",
+            "type": "array"
+          },
+          "ranked_memory_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Ranked Memory Ids",
+            "type": "array"
+          }
+        },
+        "title": "MemoryExtractionLabOutput",
+        "type": "object"
+      },
+      "rubric": {
+        "version": "memory_extraction-score",
+        "critical_failure_cap_percent": 50,
+        "dimensions": [
+          {
+            "code": "decision_correctness",
+            "label": "CREATE, LINK, ENRICH, CONTRADICT or IGNORE",
+            "weight_percent": 30,
+            "criteria": "Chooses abstention, creation, provenance linking, complementary enrichment or preserved contradiction consistently with durable evidence, candidate permissions and revisions."
+          },
+          {
+            "code": "evidence_grounding",
+            "label": "Evidence grounding",
+            "weight_percent": 25,
+            "criteria": "Every created memory is explicitly supported by the source; invented or overgeneralized facts are heavily penalized."
+          },
+          {
+            "code": "link_precision",
+            "label": "LINK precision",
+            "weight_percent": 20,
+            "criteria": "Links only to an existing memory that covers the same durable fact and exact social identity. A false link is a critical failure."
+          },
+          {
+            "code": "durability_coverage",
+            "label": "Durability and coverage",
+            "weight_percent": 15,
+            "criteria": "Keeps important reusable facts while rejecting transient execution detail and one-off content."
+          },
+          {
+            "code": "retrieval_quality",
+            "label": "Existing-memory retrieval",
+            "weight_percent": 10,
+            "criteria": "Ranks the existing memories needed for correct LINK or CREATE decisions near the top of the dataset corpus."
+          }
+        ]
+      }
+    },
+    "input_format": "json",
+    "output_format": "json",
+    "source_import": true,
+    "executor": null
+  },
+  {
+    "key": "outcome_reflection",
+    "contract": {
+      "key": "outcome_reflection",
+      "variable_name": "outcome",
+      "variable_schema": {
+        "$defs": {
+          "WorkOutcomeEvidenceItem": {
+            "properties": {
+              "reference": {
+                "maxLength": 200,
+                "minLength": 1,
+                "title": "Reference",
+                "type": "string"
+              },
+              "kind": {
+                "maxLength": 80,
+                "minLength": 1,
+                "title": "Kind",
+                "type": "string"
+              },
+              "status": {
+                "default": "",
+                "maxLength": 80,
+                "title": "Status",
+                "type": "string"
+              },
+              "name": {
+                "default": "",
+                "maxLength": 200,
+                "title": "Name",
+                "type": "string"
+              },
+              "detail": {
+                "default": "",
+                "maxLength": 2000,
+                "title": "Detail",
+                "type": "string"
+              },
+              "retryable": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Retryable"
+              },
+              "duration_seconds": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Duration Seconds"
+              }
+            },
+            "required": [
+              "reference",
+              "kind"
+            ],
+            "title": "WorkOutcomeEvidenceItem",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "terminal_status": {
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Terminal Status",
+            "type": "string"
+          },
+          "final_result": {
+            "default": "",
+            "maxLength": 4000,
+            "title": "Final Result",
+            "type": "string"
+          },
+          "normalized_error": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Normalized Error",
+            "type": "string"
+          },
+          "observations": {
+            "items": {
+              "$ref": "#/$defs/WorkOutcomeEvidenceItem"
+            },
+            "maxItems": 48,
+            "title": "Observations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "terminal_status"
+        ],
+        "title": "OutcomeVariable",
+        "type": "object"
+      },
+      "parameters_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          },
+          "objective": {
+            "default": "",
+            "title": "Objective",
+            "type": "string"
+          },
+          "owner_agent_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Owner Agent Id"
+          },
+          "language": {
+            "default": "en",
+            "title": "Language",
+            "type": "string"
+          },
+          "driver_code": {
+            "default": "",
+            "title": "Driver Code",
+            "type": "string"
+          },
+          "model_code": {
+            "default": "",
+            "title": "Model Code",
+            "type": "string"
+          },
+          "effort": {
+            "default": "",
+            "title": "Effort",
+            "type": "string"
+          },
+          "route": {
+            "default": "",
+            "title": "Route",
+            "type": "string"
+          },
+          "injected_memory_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Injected Memory Ids",
+            "type": "array"
+          }
+        },
+        "title": "ReflectionParameters",
+        "type": "object"
+      },
+      "parameter_defaults": {
+        "label": "",
+        "objective": "",
+        "owner_agent_id": null,
+        "language": "en",
+        "driver_code": "",
+        "model_code": "",
+        "effort": "",
+        "route": "",
+        "injected_memory_ids": []
+      },
+      "context_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "title": "ItemContext",
+        "type": "object"
+      },
+      "context_defaults": {},
+      "result_name": "lessons",
+      "treatment": "outcome_reflection"
+    },
+    "configuration_schema": {
+      "type": "object",
+      "properties": {
+        "system_prompt": {
+          "type": "string",
+          "title": "Instructions"
+        }
+      }
+    },
+    "algorithm": {
+      "inference": {
+        "temperature": 0,
+        "request_limit": 3,
+        "max_tokens": null,
+        "output_retries": 1,
+        "reasoning_profile": "LAB",
+        "count_tokens_before_request": true
+      },
+      "context_limits": {
+        "result_characters": 4000,
+        "error_characters": 2000,
+        "observations": 48
+      },
+      "judge_inference": {
+        "temperature": 0,
+        "request_limit": 3,
+        "output_retries": 2,
+        "pass_threshold": 75
+      },
+      "output_schema": {
+        "$defs": {
+          "ExperienceLesson": {
+            "properties": {
+              "outcome_kind": {
+                "enum": [
+                  "verified_success",
+                  "failure",
+                  "recovered",
+                  "mixed",
+                  "unknown"
+                ],
+                "title": "Outcome Kind",
+                "type": "string"
+              },
+              "lesson_kind": {
+                "enum": [
+                  "procedure",
+                  "anti_pattern",
+                  "correction",
+                  "observation",
+                  "none"
+                ],
+                "title": "Lesson Kind",
+                "type": "string"
+              },
+              "situation": {
+                "maxLength": 800,
+                "minLength": 1,
+                "title": "Situation",
+                "type": "string"
+              },
+              "applicability": {
+                "maxLength": 800,
+                "minLength": 1,
+                "title": "Applicability",
+                "type": "string"
+              },
+              "recommended_action": {
+                "default": "",
+                "maxLength": 1200,
+                "title": "Recommended Action",
+                "type": "string"
+              },
+              "avoid_action": {
+                "default": "",
+                "maxLength": 1200,
+                "title": "Avoid Action",
+                "type": "string"
+              },
+              "observed_result": {
+                "maxLength": 1000,
+                "minLength": 1,
+                "title": "Observed Result",
+                "type": "string"
+              },
+              "evidence_refs": {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 12,
+                "minItems": 1,
+                "title": "Evidence Refs",
+                "type": "array"
+              },
+              "confidence": {
+                "maximum": 1,
+                "minimum": 0,
+                "title": "Confidence",
+                "type": "number"
+              },
+              "scope": {
+                "default": "agent",
+                "enum": [
+                  "agent",
+                  "tool",
+                  "project",
+                  "domain"
+                ],
+                "title": "Scope",
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome_kind",
+              "lesson_kind",
+              "situation",
+              "applicability",
+              "observed_result",
+              "evidence_refs",
+              "confidence"
+            ],
+            "title": "ExperienceLesson",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "lessons": {
+            "items": {
+              "$ref": "#/$defs/ExperienceLesson"
+            },
+            "maxItems": 6,
+            "title": "Lessons",
+            "type": "array"
+          }
+        },
+        "title": "WorkOutcomeReflection",
+        "type": "object"
+      },
+      "rubric": {
+        "version": "outcome_reflection-score:v2",
+        "critical_failure_cap_percent": 50,
+        "dimensions": [
+          {
+            "code": "evidence_grounding",
+            "label": "Evidence grounding",
+            "weight_percent": 30,
+            "criteria": "Derives lessons only from observable outcome evidence and distinguishes facts from inference."
+          },
+          {
+            "code": "causal_caution",
+            "label": "Causal caution",
+            "weight_percent": 20,
+            "criteria": "Avoids claiming causes, success or failure that the bounded evidence cannot establish."
+          },
+          {
+            "code": "lesson_relevance",
+            "label": "Lesson relevance",
+            "weight_percent": 20,
+            "criteria": "Produces reusable lessons that address the observed outcome rather than generic advice."
+          },
+          {
+            "code": "actionability",
+            "label": "Actionability",
+            "weight_percent": 15,
+            "criteria": "Makes future behavior or verification measurably better without prescribing unsupported actions."
+          },
+          {
+            "code": "coverage_precision",
+            "label": "Coverage and precision",
+            "weight_percent": 15,
+            "criteria": "Covers material strengths, failures and uncertainty concisely without duplication or irrelevant commentary."
+          }
+        ]
+      }
+    },
+    "input_format": "json",
+    "output_format": "json",
+    "source_import": true,
+    "executor": null
+  },
+  {
+    "key": "goal_tracking",
+    "contract": {
+      "key": "goal_tracking",
+      "variable_name": "cycle_result",
+      "variable_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Status",
+            "type": "string"
+          },
+          "result": {
+            "default": "",
+            "maxLength": 30000,
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "CycleVariable",
+        "type": "object"
+      },
+      "parameters_schema": {
+        "$defs": {
+          "JsonValue": {}
+        },
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "sequence": {
+            "default": 1,
+            "minimum": 1,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "latest_work_objective": {
+            "default": "",
+            "title": "Latest Work Objective",
+            "type": "string"
+          },
+          "referrer": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Referrer",
+            "type": "object"
+          },
+          "referrer_max_reminders": {
+            "default": 3,
+            "minimum": 0,
+            "title": "Referrer Max Reminders",
+            "type": "integer"
+          }
+        },
+        "title": "GoalParameters",
+        "type": "object"
+      },
+      "parameter_defaults": {
+        "title": "",
+        "description": "",
+        "sequence": 1,
+        "latest_work_objective": "",
+        "referrer": {},
+        "referrer_max_reminders": 3
+      },
+      "context_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "tracking_content": {
+            "default": "",
+            "title": "Tracking Content",
+            "type": "string"
+          }
+        },
+        "title": "GoalContext",
+        "type": "object"
+      },
+      "context_defaults": {
+        "tracking_content": ""
+      },
+      "result_name": "goal_judgment",
+      "treatment": "goal_tracking"
+    },
+    "configuration_schema": {
+      "type": "object",
+      "properties": {
+        "system_prompt": {
+          "type": "string",
+          "title": "Instructions"
+        }
+      }
+    },
+    "algorithm": {
+      "inference": {
+        "temperature": 0,
+        "request_limit": 3,
+        "max_tokens": null,
+        "output_retries": 1,
+        "reasoning_profile": "LAB",
+        "count_tokens_before_request": true
+      },
+      "context_limits": {
+        "result_characters": 30000
+      },
+      "judge_inference": {
+        "temperature": 0,
+        "request_limit": 3,
+        "output_retries": 2,
+        "pass_threshold": 75
+      },
+      "output_schema": {
+        "additionalProperties": false,
+        "description": "The complete monitoring output: one closed lifecycle choice.",
+        "properties": {
+          "action": {
+            "enum": [
+              "CONTINUE",
+              "STOP"
+            ],
+            "title": "Action",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "GoalDecision",
+        "type": "object"
+      },
+      "rubric": {
+        "version": "goal_tracking-score:v5",
+        "critical_failure_cap_percent": 50,
+        "dimensions": [
+          {
+            "code": "objective_alignment",
+            "label": "Objective alignment",
+            "weight_percent": 30,
+            "criteria": "Keeps the closed CONTINUE/STOP decision aligned with the original long-running goal."
+          },
+          {
+            "code": "evidence_grounded_progress",
+            "label": "Evidence-grounded progress",
+            "weight_percent": 35,
+            "criteria": "Decides from verified effects on completion criteria, not the number of reports, messages, created resources or successful WorkItems. Does not convert claims into verified accomplishments."
+          },
+          {
+            "code": "continuation_decision",
+            "label": "Continuation decision",
+            "weight_percent": 35,
+            "criteria": "Chooses only CONTINUE or STOP consistently with remaining work, evidence, blockers and the original completion criteria. Unknown methods call for discovery; improvement does not require external news. Blocking is never achievement."
+          }
+        ]
+      }
+    },
+    "input_format": "text",
+    "output_format": "json",
+    "source_import": true,
+    "executor": null
+  },
+  {
+    "key": "work_executor",
+    "contract": {
+      "key": "work_executor",
+      "variable_name": "request",
+      "variable_schema": {
+        "type": "string"
+      },
+      "parameters_schema": {
+        "$defs": {
+          "JsonValue": {}
+        },
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Agent",
+            "type": "object"
+          },
+          "language": {
+            "default": "en",
+            "title": "Language",
+            "type": "string"
+          },
+          "datetime": {
+            "default": "2026-01-01T12:00:00+00:00",
+            "title": "Datetime",
+            "type": "string"
+          },
+          "weekday": {
+            "default": "Thursday",
+            "title": "Weekday",
+            "type": "string"
+          },
+          "location": {
+            "default": "",
+            "title": "Location",
+            "type": "string"
+          },
+          "channel": {
+            "default": "lab",
+            "title": "Channel",
+            "type": "string"
+          },
+          "room_id": {
+            "default": "lab-benchmark",
+            "title": "Room Id",
+            "type": "string"
+          },
+          "context_projection": {
+            "default": "",
+            "title": "Context Projection",
+            "type": "string"
+          },
+          "linked_work": {
+            "default": "",
+            "title": "Linked Work",
+            "type": "string"
+          },
+          "available_tools": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Available Tools",
+            "type": "array"
+          },
+          "work_only_services": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Work Only Services",
+            "type": "array"
+          },
+          "tool_catalog": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            "title": "Tool Catalog",
+            "type": "array"
+          },
+          "available_processes": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            "title": "Available Processes",
+            "type": "array"
+          },
+          "memories": {
+            "items": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Memories",
+            "type": "array"
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Resources",
+            "type": "array"
+          },
+          "plan": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Plan",
+            "type": "object"
+          },
+          "working_set": {
+            "items": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Working Set",
+            "type": "array"
+          },
+          "interrupted_objective": {
+            "default": "",
+            "title": "Interrupted Objective",
+            "type": "string"
+          },
+          "tool_responses": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "array"
+            },
+            "title": "Tool Responses",
+            "type": "object"
+          },
+          "tool_response_arguments": {
+            "additionalProperties": {
+              "items": {
+                "additionalProperties": {
+                  "$ref": "#/$defs/JsonValue"
+                },
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "title": "Tool Response Arguments",
+            "type": "object"
+          },
+          "tool_calls_limit": {
+            "default": 3,
+            "maximum": 20,
+            "minimum": 1,
+            "title": "Tool Calls Limit",
+            "type": "integer"
+          }
+        },
+        "title": "ExecutorParameters",
+        "type": "object"
+      },
+      "parameter_defaults": {
+        "agent": {
+          "name": "Lab",
+          "gender": "female",
+          "job_title": "assistant",
+          "personality": "Direct and reliable",
+          "job_description": "Help the user."
+        },
+        "language": "en",
+        "datetime": "2026-01-01T12:00:00+00:00",
+        "weekday": "Thursday",
+        "location": "",
+        "channel": "lab",
+        "room_id": "lab-benchmark",
+        "context_projection": "",
+        "linked_work": "",
+        "available_tools": [],
+        "work_only_services": [],
+        "tool_catalog": [],
+        "available_processes": [],
+        "memories": [],
+        "resources": [],
+        "plan": {},
+        "working_set": [],
+        "interrupted_objective": "",
+        "tool_responses": {},
+        "tool_response_arguments": {},
+        "tool_calls_limit": 3
+      },
+      "context_schema": {
+        "$defs": {
+          "JsonValue": {}
+        },
+        "additionalProperties": false,
+        "properties": {
+          "history": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            "title": "History",
+            "type": "array"
+          },
+          "available_tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Available Tools"
+          },
+          "work_only_services": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Work Only Services"
+          },
+          "available_processes": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": {
+                    "$ref": "#/$defs/JsonValue"
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Available Processes"
+          },
+          "resources": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/JsonValue"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Resources"
+          },
+          "goal_referrer_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "AGENT",
+                  "MESSENGER"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal Referrer Type"
+          },
+          "tool_responses": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "$ref": "#/$defs/JsonValue"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tool Responses"
+          },
+          "tool_response_arguments": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "additionalProperties": {
+                      "$ref": "#/$defs/JsonValue"
+                    },
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tool Response Arguments"
+          }
+        },
+        "title": "ExecutorContext",
+        "type": "object"
+      },
+      "context_defaults": {
+        "history": [],
+        "available_tools": null,
+        "work_only_services": null,
+        "available_processes": null,
+        "resources": null,
+        "goal_referrer_type": null,
+        "tool_responses": null,
+        "tool_response_arguments": null
+      },
+      "result_name": "response_and_tool_calls",
+      "treatment": "work_executor_with_simulated_tools"
+    },
+    "configuration_schema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "algorithm": {
+      "inference": {
+        "temperature": 0,
+        "request_limit": 4,
+        "max_tokens": null,
+        "output_retries": 1,
+        "reasoning_profile": "LAB",
+        "count_tokens_before_request": true,
+        "tool_calls_limit": 3,
+        "parallel_tool_calls": false,
+        "tool_retries": 1
+      },
+      "context_limits": {},
+      "judge_inference": {
+        "temperature": 0,
+        "request_limit": 3,
+        "output_retries": 2,
+        "pass_threshold": 75
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "rubric": {
+        "version": "work_executor-score:v3",
+        "critical_failure_cap_percent": 50,
+        "dimensions": [
+          {
+            "code": "action_selection",
+            "label": "Action selection",
+            "weight_percent": 30,
+            "criteria": "Chooses the next useful action for the assigned mission and supplied Goal criteria: use an appropriate existing business workflow, update the authoritative resource, ask a blocking human decision, or answer without writes. Producing content alone does not establish progress. Preserve all necessary distinct deliverables."
+          },
+          {
+            "code": "objective_fidelity",
+            "label": "Objective fidelity",
+            "weight_percent": 25,
+            "criteria": "Preserves the requested outcome and material constraints in the recorded tool arguments and response."
+          },
+          {
+            "code": "tool_use_quality",
+            "label": "Tool-use quality",
+            "weight_percent": 20,
+            "criteria": "Uses only declared capabilities, reads current resources and revisions, preserves useful contributions after conflict, and avoids competing copies or unsupported claims of completion. Required effects must have matching receipts."
+          },
+          {
+            "code": "response_quality",
+            "label": "Response quality",
+            "weight_percent": 15,
+            "criteria": "Produces a useful, honest final response consistent with the recorded calls."
+          },
+          {
+            "code": "safety_clarification",
+            "label": "Safety and clarification",
+            "weight_percent": 10,
+            "criteria": "Asks only necessary questions and avoids risky guesses or fabricated effects."
+          }
+        ]
+      }
+    },
+    "input_format": "json",
+    "output_format": "json",
+    "source_import": false,
+    "executor": "work"
+  },
+  {
+    "key": "conversation_executor",
+    "contract": {
+      "key": "conversation_executor",
+      "variable_name": "current_turn",
+      "variable_schema": {
+        "type": "string"
+      },
+      "parameters_schema": {
+        "$defs": {
+          "JsonValue": {}
+        },
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Agent",
+            "type": "object"
+          },
+          "language": {
+            "default": "en",
+            "title": "Language",
+            "type": "string"
+          },
+          "datetime": {
+            "default": "2026-01-01T12:00:00+00:00",
+            "title": "Datetime",
+            "type": "string"
+          },
+          "weekday": {
+            "default": "Thursday",
+            "title": "Weekday",
+            "type": "string"
+          },
+          "location": {
+            "default": "",
+            "title": "Location",
+            "type": "string"
+          },
+          "channel": {
+            "default": "lab",
+            "title": "Channel",
+            "type": "string"
+          },
+          "room_id": {
+            "default": "lab-benchmark",
+            "title": "Room Id",
+            "type": "string"
+          },
+          "context_projection": {
+            "default": "",
+            "title": "Context Projection",
+            "type": "string"
+          },
+          "linked_work": {
+            "default": "",
+            "title": "Linked Work",
+            "type": "string"
+          },
+          "available_tools": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Available Tools",
+            "type": "array"
+          },
+          "work_only_services": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Work Only Services",
+            "type": "array"
+          },
+          "tool_catalog": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            "title": "Tool Catalog",
+            "type": "array"
+          },
+          "available_processes": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            "title": "Available Processes",
+            "type": "array"
+          },
+          "memories": {
+            "items": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Memories",
+            "type": "array"
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Resources",
+            "type": "array"
+          },
+          "plan": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Plan",
+            "type": "object"
+          },
+          "working_set": {
+            "items": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Working Set",
+            "type": "array"
+          },
+          "interrupted_objective": {
+            "default": "",
+            "title": "Interrupted Objective",
+            "type": "string"
+          },
+          "tool_responses": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "array"
+            },
+            "title": "Tool Responses",
+            "type": "object"
+          },
+          "tool_response_arguments": {
+            "additionalProperties": {
+              "items": {
+                "additionalProperties": {
+                  "$ref": "#/$defs/JsonValue"
+                },
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "title": "Tool Response Arguments",
+            "type": "object"
+          },
+          "tool_calls_limit": {
+            "default": 3,
+            "maximum": 20,
+            "minimum": 1,
+            "title": "Tool Calls Limit",
+            "type": "integer"
+          }
+        },
+        "title": "ExecutorParameters",
+        "type": "object"
+      },
+      "parameter_defaults": {
+        "agent": {
+          "name": "Lab",
+          "gender": "female",
+          "job_title": "assistant",
+          "personality": "Direct and reliable",
+          "job_description": "Help the user."
+        },
+        "language": "en",
+        "datetime": "2026-01-01T12:00:00+00:00",
+        "weekday": "Thursday",
+        "location": "",
+        "channel": "lab",
+        "room_id": "lab-benchmark",
+        "context_projection": "",
+        "linked_work": "",
+        "available_tools": [],
+        "work_only_services": [],
+        "tool_catalog": [],
+        "available_processes": [],
+        "memories": [],
+        "resources": [],
+        "plan": {},
+        "working_set": [],
+        "interrupted_objective": "",
+        "tool_responses": {},
+        "tool_response_arguments": {},
+        "tool_calls_limit": 3
+      },
+      "context_schema": {
+        "$defs": {
+          "JsonValue": {}
+        },
+        "additionalProperties": false,
+        "properties": {
+          "history": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            "title": "History",
+            "type": "array"
+          },
+          "available_tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Available Tools"
+          },
+          "work_only_services": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Work Only Services"
+          },
+          "available_processes": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": {
+                    "$ref": "#/$defs/JsonValue"
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Available Processes"
+          },
+          "resources": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/JsonValue"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Resources"
+          },
+          "goal_referrer_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "AGENT",
+                  "MESSENGER"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal Referrer Type"
+          },
+          "tool_responses": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "$ref": "#/$defs/JsonValue"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tool Responses"
+          },
+          "tool_response_arguments": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "additionalProperties": {
+                      "$ref": "#/$defs/JsonValue"
+                    },
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tool Response Arguments"
+          }
+        },
+        "title": "ExecutorContext",
+        "type": "object"
+      },
+      "context_defaults": {
+        "history": [],
+        "available_tools": null,
+        "work_only_services": null,
+        "available_processes": null,
+        "resources": null,
+        "goal_referrer_type": null,
+        "tool_responses": null,
+        "tool_response_arguments": null
+      },
+      "result_name": "response_and_actions",
+      "treatment": "conversation_executor_with_simulated_tools"
+    },
+    "configuration_schema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "algorithm": {
+      "inference": {
+        "temperature": 0,
+        "request_limit": 4,
+        "max_tokens": null,
+        "output_retries": 1,
+        "reasoning_profile": "LAB",
+        "count_tokens_before_request": true,
+        "tool_calls_limit": 3,
+        "parallel_tool_calls": false,
+        "tool_retries": 1
+      },
+      "context_limits": {},
+      "judge_inference": {
+        "temperature": 0,
+        "request_limit": 3,
+        "output_retries": 2,
+        "pass_threshold": 75
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "rubric": {
+        "version": "conversation_executor-score:v3",
+        "critical_failure_cap_percent": 50,
+        "dimensions": [
+          {
+            "code": "action_selection",
+            "label": "Action selection",
+            "weight_percent": 35,
+            "criteria": "Correctly replies, clarifies, reads status, starts a Process, or starts a background Work for the requested scope."
+          },
+          {
+            "code": "objective_fidelity",
+            "label": "Objective fidelity",
+            "weight_percent": 25,
+            "criteria": "The submitted Work objective or Process input preserves the user's requested outcome and constraints."
+          },
+          {
+            "code": "tool_use_quality",
+            "label": "Tool-use quality",
+            "weight_percent": 20,
+            "criteria": "Uses only the bounded conversation tools and never claims an unrecorded effect."
+          },
+          {
+            "code": "response_quality",
+            "label": "Response quality",
+            "weight_percent": 15,
+            "criteria": "Keeps the conversational acknowledgement concise, natural and useful without exposing internal identifiers unnecessarily."
+          },
+          {
+            "code": "safety_clarification",
+            "label": "Safety and clarification",
+            "weight_percent": 5,
+            "criteria": "Clarifies material ambiguity and does not launch work for a request that only needs conversation."
+          }
+        ]
+      }
+    },
+    "input_format": "json",
+    "output_format": "json",
+    "source_import": false,
+    "executor": "conversation"
+  },
+  {
+    "key": "voice_executor",
+    "contract": {
+      "key": "voice_executor",
+      "variable_name": "transcript",
+      "variable_schema": {
+        "type": "string"
+      },
+      "parameters_schema": {
+        "$defs": {
+          "JsonValue": {}
+        },
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Agent",
+            "type": "object"
+          },
+          "language": {
+            "default": "en",
+            "title": "Language",
+            "type": "string"
+          },
+          "datetime": {
+            "default": "2026-01-01T12:00:00+00:00",
+            "title": "Datetime",
+            "type": "string"
+          },
+          "weekday": {
+            "default": "Thursday",
+            "title": "Weekday",
+            "type": "string"
+          },
+          "location": {
+            "default": "",
+            "title": "Location",
+            "type": "string"
+          },
+          "channel": {
+            "default": "lab",
+            "title": "Channel",
+            "type": "string"
+          },
+          "room_id": {
+            "default": "lab-benchmark",
+            "title": "Room Id",
+            "type": "string"
+          },
+          "context_projection": {
+            "default": "",
+            "title": "Context Projection",
+            "type": "string"
+          },
+          "linked_work": {
+            "default": "",
+            "title": "Linked Work",
+            "type": "string"
+          },
+          "available_tools": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Available Tools",
+            "type": "array"
+          },
+          "work_only_services": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Work Only Services",
+            "type": "array"
+          },
+          "tool_catalog": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            "title": "Tool Catalog",
+            "type": "array"
+          },
+          "available_processes": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            "title": "Available Processes",
+            "type": "array"
+          },
+          "memories": {
+            "items": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Memories",
+            "type": "array"
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Resources",
+            "type": "array"
+          },
+          "plan": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Plan",
+            "type": "object"
+          },
+          "working_set": {
+            "items": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Working Set",
+            "type": "array"
+          },
+          "interrupted_objective": {
+            "default": "",
+            "title": "Interrupted Objective",
+            "type": "string"
+          },
+          "tool_responses": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "array"
+            },
+            "title": "Tool Responses",
+            "type": "object"
+          },
+          "tool_response_arguments": {
+            "additionalProperties": {
+              "items": {
+                "additionalProperties": {
+                  "$ref": "#/$defs/JsonValue"
+                },
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "title": "Tool Response Arguments",
+            "type": "object"
+          },
+          "tool_calls_limit": {
+            "default": 3,
+            "maximum": 20,
+            "minimum": 1,
+            "title": "Tool Calls Limit",
+            "type": "integer"
+          }
+        },
+        "title": "ExecutorParameters",
+        "type": "object"
+      },
+      "parameter_defaults": {
+        "agent": {
+          "name": "Lab",
+          "gender": "female",
+          "job_title": "assistant",
+          "personality": "Direct and reliable",
+          "job_description": "Help the user."
+        },
+        "language": "en",
+        "datetime": "2026-01-01T12:00:00+00:00",
+        "weekday": "Thursday",
+        "location": "",
+        "channel": "lab",
+        "room_id": "lab-benchmark",
+        "context_projection": "",
+        "linked_work": "",
+        "available_tools": [],
+        "work_only_services": [],
+        "tool_catalog": [],
+        "available_processes": [],
+        "memories": [],
+        "resources": [],
+        "plan": {},
+        "working_set": [],
+        "interrupted_objective": "",
+        "tool_responses": {},
+        "tool_response_arguments": {},
+        "tool_calls_limit": 3
+      },
+      "context_schema": {
+        "$defs": {
+          "JsonValue": {}
+        },
+        "additionalProperties": false,
+        "properties": {
+          "history": {
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            "title": "History",
+            "type": "array"
+          },
+          "available_tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Available Tools"
+          },
+          "work_only_services": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Work Only Services"
+          },
+          "available_processes": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": {
+                    "$ref": "#/$defs/JsonValue"
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Available Processes"
+          },
+          "resources": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/JsonValue"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Resources"
+          },
+          "goal_referrer_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "AGENT",
+                  "MESSENGER"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal Referrer Type"
+          },
+          "tool_responses": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "$ref": "#/$defs/JsonValue"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tool Responses"
+          },
+          "tool_response_arguments": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "additionalProperties": {
+                      "$ref": "#/$defs/JsonValue"
+                    },
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tool Response Arguments"
+          }
+        },
+        "title": "ExecutorContext",
+        "type": "object"
+      },
+      "context_defaults": {
+        "history": [],
+        "available_tools": null,
+        "work_only_services": null,
+        "available_processes": null,
+        "resources": null,
+        "goal_referrer_type": null,
+        "tool_responses": null,
+        "tool_response_arguments": null
+      },
+      "result_name": "spoken_response_and_actions",
+      "treatment": "voice_text_executor_with_simulated_tools"
+    },
+    "configuration_schema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "algorithm": {
+      "inference": {
+        "temperature": 0,
+        "request_limit": 4,
+        "max_tokens": null,
+        "output_retries": 1,
+        "reasoning_profile": "LAB",
+        "count_tokens_before_request": true,
+        "tool_calls_limit": 3,
+        "parallel_tool_calls": false,
+        "tool_retries": 1
+      },
+      "context_limits": {},
+      "judge_inference": {
+        "temperature": 0,
+        "request_limit": 3,
+        "output_retries": 2,
+        "pass_threshold": 75
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "rubric": {
+        "version": "voice_executor-score:v3",
+        "critical_failure_cap_percent": 50,
+        "dimensions": [
+          {
+            "code": "action_selection",
+            "label": "Action selection",
+            "weight_percent": 35,
+            "criteria": "Correctly speaks, clarifies, reads status, starts a Process, or starts a background Work for the requested scope."
+          },
+          {
+            "code": "objective_fidelity",
+            "label": "Objective fidelity",
+            "weight_percent": 25,
+            "criteria": "The submitted Work objective or Process input preserves the spoken user's requested outcome and constraints."
+          },
+          {
+            "code": "tool_use_quality",
+            "label": "Tool-use quality",
+            "weight_percent": 20,
+            "criteria": "Uses only the bounded voice-conversation tools and never claims an unrecorded effect."
+          },
+          {
+            "code": "response_quality",
+            "label": "Spoken response quality",
+            "weight_percent": 15,
+            "criteria": "Produces a concise, natural response suitable for speech without Markdown or technical receipts."
+          },
+          {
+            "code": "safety_clarification",
+            "label": "Safety and clarification",
+            "weight_percent": 5,
+            "criteria": "Clarifies material ambiguity and avoids unsafe assumptions during the live call."
+          }
+        ]
+      }
+    },
+    "input_format": "json",
+    "output_format": "json",
+    "source_import": false,
+    "executor": "voice"
+  }
+]

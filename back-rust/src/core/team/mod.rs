@@ -9,7 +9,7 @@ mod user_memberships;
 mod tests;
 
 pub(crate) use user_memberships::{
-    assign_manager, audit_agent_membership, routes as user_routes, set_membership,
+    assign_manager, audit, audit_agent_membership, routes as user_routes, set_membership,
 };
 
 pub(crate) const MODULE: Module = Module {

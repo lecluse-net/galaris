@@ -223,7 +223,7 @@ pub(super) async fn verify(
     assert!(last.ends_with("tail"));
 }
 
-async fn insert_call(
+pub(super) async fn insert_call(
     pool: &PgPool,
     id: Uuid,
     turn: Uuid,

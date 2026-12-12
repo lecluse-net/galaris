@@ -3,11 +3,11 @@
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::app::agent::contracts::{AIResult, PromptMessage};
+use crate::app::harness::contracts::{AIResult, PromptMessage};
 
 use super::{
     Checkpoint, CheckpointError,
-    effects::{EffectError, EffectJournal},
+    effects::{EffectCall, EffectError, EffectJournal, Recovery},
 };
 
 pub(super) const PREFIX: &str = "galaris.rig-checkpoint/";
@@ -75,6 +75,25 @@ impl RigCheckpoint {
             },
         });
         Checkpoint::read(payload, "internal", &run.to_string())
+    }
+
+    /// A valid envelope alone cannot authorize an arbitrary deferred call.
+    pub(crate) fn waiting_journal(
+        self,
+        history: &[PromptMessage],
+        call: &EffectCall,
+        request: Uuid,
+    ) -> Result<EffectJournal, CheckpointError> {
+        if self.history != history
+            || !matches!(self.progress, RigProgress::WaitingForAuthorization)
+            || self.journal.recovery(call)
+                != Ok(Recovery::WaitForAuthorization {
+                    request_id: request,
+                })
+        {
+            return Err(CheckpointError::InvalidJournal);
+        }
+        Ok(self.journal)
     }
 
     pub(crate) fn recovery(&self) -> RigRecovery<'_> {

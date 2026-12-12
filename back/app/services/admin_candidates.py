@@ -73,3 +73,52 @@ def resolve_candidate(reference: str, agent_id: int) -> CandidateRequest:
     if item is None or item.agent_id != agent_id or item.expires <= time.monotonic():
         raise AdministrationError("not_found", "Candidate reference is absent, expired or belongs to another agent.")
     return CandidateRequest.model_validate(json.loads(get_encryption_service().decrypt(item.encrypted)))
+
+
+async def resolve_prepared_candidate(reference: str, agent_id: int) -> CandidateRequest:
+    """Resolve local references and those issued by the Rust coexistence backend."""
+    from urllib.parse import urlsplit
+
+    import httpx
+    from cryptography.fernet import InvalidToken
+    from pydantic import BaseModel
+
+    from core import settings
+
+    if reference in _candidates:
+        return resolve_candidate(reference, agent_id)
+
+    unavailable = AdministrationError("not_found", "Candidate reference is absent, expired or belongs to another agent.")
+    authority = urlsplit(settings.APP_HOST).netloc
+    if not authority or "@" in authority or len(reference) != 43 or agent_id <= 0:
+        raise unavailable
+
+    class Reply(BaseModel):
+        purpose: str
+        nonce: str
+        candidate: CandidateRequest
+
+    nonce = secrets.token_urlsafe(32)
+    encryption = get_encryption_service()
+    proof = encryption.encrypt(json.dumps({
+        "purpose": "resolve-mcp-candidate-v1", "issued": int(time.time()),
+        "agent": agent_id, "reference": reference, "nonce": nonce,
+    }))
+    try:
+        async with httpx.AsyncClient(
+            base_url="http://rust-backend:8000", timeout=5, trust_env=False, follow_redirects=False,
+        ) as client:
+            response = await client.post(
+                "/internal/services/mcp-candidates/resolve", json=proof, headers={"Host": authority},
+            )
+            response.raise_for_status()
+        token: object = response.json()
+        if not isinstance(token, str):
+            raise unavailable
+        reply = Reply.model_validate_json(encryption.decrypt(token))
+        if (reply.purpose != "resolved-mcp-candidate-v1" or not secrets.compare_digest(reply.nonce, nonce)
+                or reply.candidate.agent_id != agent_id):
+            raise unavailable
+    except (httpx.HTTPError, InvalidToken, ValueError, TypeError):
+        raise unavailable from None
+    return reply.candidate

@@ -6,7 +6,7 @@ use url::Url;
 
 use super::{provider_catalog, provider_resources};
 use crate::{
-    app::agent::contracts::{InferenceError, Usage, UsageQuality},
+    app::harness::contracts::{InferenceError, Usage, UsageQuality},
     bridge,
 };
 
@@ -194,6 +194,11 @@ impl TranscriptionDriver {
                 let mut form = reqwest::multipart::Form::new()
                     .text(if eleven { "model_id" } else { "model" }, model.clone())
                     .part("file", file);
+                let language = if eleven {
+                    bridge::elevenlabs::speech::language(&language)
+                } else {
+                    language
+                };
                 if !language.is_empty() {
                     form = form.text(if eleven { "language_code" } else { "language" }, language);
                 }
@@ -218,7 +223,12 @@ impl TranscriptionDriver {
                 "The transcription provider rejected the request.",
             ));
         }
-        let request_id = ["x-request-id", "request-id"].into_iter().find_map(|key| {
+        let receipt_headers = if matches!(wire, Wire::ElevenLabs) {
+            ["request-id", "x-request-id"]
+        } else {
+            ["x-request-id", "request-id"]
+        };
+        let request_id = receipt_headers.into_iter().find_map(|key| {
             response
                 .headers()
                 .get(key)?
@@ -301,6 +311,61 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+
+    #[tokio::test]
+    async fn elevenlabs_transcribes_batch_audio_with_locale_and_native_receipt() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let router = Router::new().route(
+            "/v1/speech-to-text",
+            post(|headers: HeaderMap, mut parts: Multipart| async move {
+                assert_eq!(headers["xi-api-key"], "synthetic-only");
+                assert!(headers.get("authorization").is_none());
+                let mut fields = std::collections::BTreeMap::new();
+                while let Some(part) = parts.next_field().await.unwrap() {
+                    let name = part.name().unwrap().to_owned();
+                    if name == "file" {
+                        assert_eq!(part.content_type(), Some("audio/wav"));
+                    }
+                    assert!(fields.insert(name, part.bytes().await.unwrap()).is_none());
+                }
+                assert_eq!(fields.len(), 3);
+                assert_eq!(fields["model_id"].as_ref(), b"scribe_v2");
+                assert_eq!(fields["language_code"].as_ref(), b"fr");
+                let text = if fields["file"].as_ref() == b"speech" {
+                    " hello "
+                } else {
+                    " "
+                };
+                (
+                    [("request-id", "receipt"), ("x-request-id", "legacy")],
+                    Json(json!({"text":text})),
+                )
+            }),
+        );
+        let service = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let transcribe = |data: &str| {
+            TranscriptionDriver::new(
+                &base,
+                "elevenlabs",
+                Some("elevenlabs"),
+                "scribe_v2_realtime",
+                "synthetic-only".into(),
+            )
+            .unwrap()
+            .run(Dictation {
+                bytes: data.as_bytes().to_vec(),
+                format: AudioFormat::Wav,
+                language: " FR-fr ".into(),
+            })
+        };
+        let result = transcribe("speech").await.unwrap();
+        assert_eq!(result.effective_model, "scribe_v2");
+        assert_eq!(result.request_id.as_deref(), Some("receipt"));
+        assert_eq!(result.text, "hello");
+        assert!(transcribe("silent").await.is_err());
+        service.abort();
+    }
 
     #[tokio::test]
     async fn groq_compatible_transcription_sends_multipart_and_reads_the_receipt() {

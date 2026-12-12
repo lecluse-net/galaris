@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Path, Query, State, rejection::JsonRejection},
+    extract::{Path, RawQuery, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
     routing::post,
 };
@@ -14,7 +14,7 @@ use crate::{
     core::{
         authorize,
         http::{ApiError, AppState, localized},
-        user::Actor,
+        user::LocalizedAccount,
     },
 };
 
@@ -22,11 +22,6 @@ const ACCESS: &str = "CHAT_ACCESS";
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new().route("/api/chat/rooms/{room_id}/read", post(mark_read))
-}
-
-#[derive(Deserialize)]
-struct ReadQuery {
-    agent_id: Option<i32>,
 }
 
 #[derive(Deserialize)]
@@ -41,16 +36,12 @@ struct MutationResult {
 
 async fn mark_read(
     State(state): State<AppState>,
-    actor: Actor,
+    LocalizedAccount(actor, headers): LocalizedAccount,
     Path(room): Path<Uuid>,
-    Query(query): Query<ReadQuery>,
-    headers: HeaderMap,
+    RawQuery(query): RawQuery,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Result<Json<MutationResult>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, &[ACCESS]).await?;
-    if query.agent_id.is_some() {
-        return Err(forbidden(&headers));
-    }
     let input = body
         .ok()
         .filter(|Json(value)| value.is_object())
@@ -75,13 +66,21 @@ async fn mark_read(
     if lock_chat_grant(&mut db, &actor, ACCESS).await?.is_none() {
         return Err(forbidden(&headers));
     }
-    match native_read_marker::mark_read(&mut db, actor.user.id, room, input.message_id).await? {
+    let agent_view = super::preference_router::authorize_viewer_query(
+        &mut db, &actor, &headers, room, query.as_deref(),
+    )
+    .await?;
+    let marker = native_read_marker::mark_read(
+        &mut db, actor.user.id, actor.role_id, room, input.message_id,
+    )
+    .await?;
+    match marker {
         ReadMarker::Acknowledged => {
             db.commit().await?;
             Ok(Json(MutationResult { ok: true }))
         }
-        ReadMarker::RoomDenied => Err(forbidden(&headers)),
-        ReadMarker::MessageNotFound => Err(ApiError::new(
+        ReadMarker::RoomDenied if !agent_view => Err(forbidden(&headers)),
+        ReadMarker::MessageNotFound | ReadMarker::RoomDenied => Err(ApiError::new(
             StatusCode::NOT_FOUND,
             localized(
                 &headers,

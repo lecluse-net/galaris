@@ -1,11 +1,16 @@
+#[path = "postgres_tests/pending.rs"]
+mod pending;
+#[path = "postgres_tests/sources.rs"]
+pub(in crate::app::conversation) mod sources;
+
 use super::{
     DeepClaim, DeepDriver, RoundClaim, authorize_deep, authorize_native_round_subscription,
     authorize_round,
 };
 use crate::{
     app::{
-        agent::contracts::{InferenceError, InferenceRequest, ModelParameters, Output},
         conversation::execution::{NATIVE_TEXT_WORKER, OriginClaim},
+        harness::contracts::{InferenceError, InferenceRequest, ModelParameters, Output},
         llm::{
             embedded_limit::{LimitError, enforce},
             store::InferenceAuthority,
@@ -139,6 +144,7 @@ async fn postgres_agent_origin_permissions_and_leases() -> Result<(), Box<dyn st
     let authority = authorize_round(&mut transaction, &round).await?;
     assert_eq!(authority.requester_user_id, Some(requester));
     assert_eq!(authority.room_id, room);
+    assert_directory_boundaries(&mut transaction, &round, requester, room, service).await?;
     assert_eq!(authority.request_limit, round.request_limit);
     assert_eq!(
         authority.correlation_ref,
@@ -583,5 +589,525 @@ async fn postgres_agent_origin_permissions_and_leases() -> Result<(), Box<dyn st
         Err(InferenceError::Forbidden)
     ));
     transaction.rollback().await?;
+    Ok(())
+}
+
+/// Even a principal with broader Work privileges cannot reuse them in Chat.
+/// The room, live round, requester and account must all still match on reuse.
+async fn assert_directory_boundaries(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    round: &RoundClaim,
+    requester: i32,
+    room: Uuid,
+    service: i32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::app::{
+        harness::checkpoint::effects::{EffectCall, EffectPolicy},
+        mcp::native::{self, Context, Outcome},
+    };
+    use crate::core::params::crypto::Encryption;
+    use sqlx::Acquire;
+    let mut probe = tx.begin().await?;
+    let ctx = Context::Conversation {
+        claim: round.clone(),
+        requester,
+    };
+    let encryption =
+        Encryption::from_master_key(Some("synthetic round test encryption key"), false)?;
+    let mut account = None;
+    for code in ["agent", "contact", "service", "work", "skills"] {
+        sqlx::query("INSERT INTO public.services(code,label,description,connection_schema) VALUES($1,$1,'','{}') ON CONFLICT(code) DO NOTHING")
+            .bind(code).execute(&mut *probe).await?;
+        let id: i32 = sqlx::query_scalar(
+            "INSERT INTO public.connections(service_id,agent_id,active)
+            SELECT id,$1,true FROM public.services WHERE code=$2 RETURNING id",
+        )
+        .bind(round.agent_id)
+        .bind(code)
+        .fetch_one(&mut *probe)
+        .await?;
+        if code == "agent" {
+            account = Some(id)
+        }
+    }
+    let entries = native::catalogue_with_approval(&mut probe, &ctx).await?;
+    let mut names: Vec<_> = entries
+        .iter()
+        .filter(|d| {
+            !(d.name.starts_with("skill_")
+                && d.name.ends_with("_read_file")
+                && d.policy == EffectPolicy::Read)
+        })
+        .map(|d| d.name.as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "agent_get",
+            "agent_list",
+            "contact_get",
+            "contact_list",
+            "services_list",
+            "skill_read",
+            "skills_list",
+            "team_list",
+            "team_members",
+            "work_get",
+            "work_list"
+        ]
+    );
+    let permit = &entries
+        .iter()
+        .find(|d| d.name == "team_list")
+        .unwrap()
+        .binding;
+    let call = EffectCall {
+        turn_id: Uuid::new_v4(),
+        operation_id: Uuid::new_v4(),
+        tool_call_id: "round-directory".into(),
+        tool_name: "team_list".into(),
+        arguments: Default::default(),
+        policy: EffectPolicy::Read,
+    };
+    let Outcome::Completed(value) =
+        native::invoke_with_approval(&mut probe, &ctx, permit, &call, &encryption).await?
+    else {
+        panic!()
+    };
+    native::verify_receipt(&mut probe, &ctx, permit, &call, &value).await?;
+    Box::pin(pending::check(&mut probe,&ctx,&call,round.agent_id,requester,room)).await?;
+    sources::check(&mut probe, &ctx, &call, round.agent_id, requester).await?;
+    crate::app::calendar::mcp::tests::check(&mut probe, &ctx, round.agent_id, &encryption).await?;
+    // Agent discovery needs no management grant. Team membership for
+    // another managed agent needs both delegation and the manager's rights.
+    {
+        let mut reads = probe.begin().await?;
+        let target: i32 = sqlx::query_scalar(
+            "INSERT INTO public.agents(code,user_id,title_id,first_name,last_name)
+             SELECT $1,user_id,title_id,'Another','Agent' FROM public.agents WHERE id=$2 RETURNING id",
+        )
+        .bind(format!("related-{}", Uuid::new_v4()))
+        .bind(round.agent_id)
+        .fetch_one(&mut *reads)
+        .await?;
+        let mut lookup = call.clone();
+        lookup.tool_name = "agent_get".into();
+        lookup.arguments.insert("agent_id".into(), json!(target));
+        let profile = &entries
+            .iter()
+            .find(|d| d.name == "agent_get")
+            .unwrap()
+            .binding;
+        let Outcome::Completed(value) = native::invoke(&mut reads, &ctx, profile, &lookup).await?
+        else {
+            panic!("missing profile")
+        };
+        assert!(
+            value
+                .as_str()
+                .unwrap()
+                .contains(&format!("galaris://agent/{target}"))
+        );
+        native::verify_receipt(&mut reads, &ctx, profile, &lookup, &value).await?;
+        let role: i32 =
+            sqlx::query_scalar("INSERT INTO public.roles(code) VALUES($1) RETURNING id")
+                .bind(format!("discovery-{}", Uuid::new_v4()))
+                .fetch_one(&mut *reads)
+                .await?;
+        sqlx::query(
+            "INSERT INTO public.role_privileges(role_id,privilege_id)
+            SELECT $1,id FROM public.privileges WHERE code IN ('AGENT_EDIT','TEAM_ACCESS')",
+        )
+        .bind(role)
+        .execute(&mut *reads)
+        .await?;
+        sqlx::query(
+            "INSERT INTO public.assignments(user_id,role_id,is_default) VALUES($1,$2,true)",
+        )
+        .bind(requester)
+        .bind(role)
+        .execute(&mut *reads)
+        .await?;
+        sqlx::query(
+            "INSERT INTO public.connection_params(connection_id,param_name,param_value)
+                     VALUES($1,'services.management_scope','all')",
+        )
+        .bind(account.unwrap())
+        .execute(&mut *reads)
+        .await?;
+        let defs = native::catalogue(&mut reads, &ctx).await?;
+        let team = &defs
+            .iter()
+            .find(|d| d.name == "agent_team_list")
+            .expect("delegation")
+            .binding;
+        lookup.tool_name = "agent_team_list".into();
+        let Outcome::Completed(value) = native::invoke(&mut reads, &ctx, team, &lookup).await?
+        else {
+            panic!("missing memberships")
+        };
+        assert_eq!(value["agent_id"], target);
+        native::verify_receipt(&mut reads, &ctx, team, &lookup, &value).await?;
+        sqlx::query("DELETE FROM public.role_privileges WHERE role_id=$1")
+            .bind(role)
+            .execute(&mut *reads)
+            .await?;
+        assert!(
+            native::verify_receipt(&mut reads, &ctx, team, &lookup, &value)
+                .await
+                .is_err()
+        );
+        reads.rollback().await?;
+    }
+    // The conversation can inspect its own tool set without having an
+    // administrative delegation. Listing accounts requires a separate grant.
+    {
+        let mut reads = probe.begin().await?;
+        let account: i32 = sqlx::query_scalar(
+            "SELECT c.id FROM public.connections c JOIN public.services s ON s.id=c.service_id
+             WHERE c.agent_id=$1 AND s.code='service' AND c.active",
+        )
+        .bind(round.agent_id)
+        .fetch_one(&mut *reads)
+        .await?;
+        sqlx::query(
+            "INSERT INTO public.connection_params(connection_id,param_name,param_value)
+                     VALUES($1,'services.management_scope','personal')",
+        )
+        .bind(account)
+        .execute(&mut *reads)
+        .await?;
+        let defs = native::catalogue(&mut reads, &ctx).await?;
+        for name in ["services_list", "service_connection_list"] {
+            let binding = &defs
+                .iter()
+                .find(|def| def.name == name)
+                .expect("Chat discovery")
+                .binding;
+            let mut list = call.clone();
+            list.tool_name = name.into();
+            let Outcome::Completed(value) =
+                native::invoke(&mut reads, &ctx, binding, &list).await?
+            else {
+                panic!("expected {name}")
+            };
+            native::verify_receipt(&mut reads, &ctx, binding, &list, &value).await?;
+            let text = value.as_str().unwrap();
+            if name == "services_list" {
+                assert!(text.contains("contact_get") && text.contains("service_connection_list"));
+                assert!(!text.contains("contact_create") && !text.contains("service_get"));
+            } else {
+                assert!(text.contains("contact") && !text.contains("services.management_scope"));
+                let mut other = list.clone();
+                other.arguments.insert("agent_id".into(), json!(i32::MAX));
+                assert!(matches!(
+                    native::invoke(&mut reads, &ctx, binding, &other).await?,
+                    Outcome::Rejected(_)
+                ));
+                sqlx::query(
+                    "UPDATE public.connection_params SET param_value='all'
+                          WHERE connection_id=$1 AND param_name='services.management_scope'",
+                )
+                .bind(account)
+                .execute(&mut *reads)
+                .await?;
+                assert!(
+                    native::verify_receipt(&mut reads, &ctx, binding, &list, &value)
+                        .await
+                        .is_err()
+                );
+            }
+        }
+        reads.rollback().await?;
+    }
+    // Assigned guidance must remain visible for the entire direct round.
+    let root = std::env::temp_dir().join(format!("chat-skill-{}", Uuid::new_v4()));
+    let package = root.join("round-guidance");
+    std::fs::create_dir_all(&package)?;
+    std::fs::write(
+        package.join("SKILL.md"),
+        "---\nname: round-guidance\ndescription: Check the Polaris guide\n---\n# Polaris\nSynthetic instructions\n",
+    )?;
+    let result=crate::app::skill::runtime::with_fixture(root.clone(),async{
+        let skill:i32=sqlx::query_scalar("INSERT INTO public.skills(code,label) VALUES('round-guidance','Round guide') RETURNING id").fetch_one(&mut *probe).await?;
+        sqlx::query("INSERT INTO public.agent_skills(agent_id,skill_id,active) VALUES($1,$2,true)").bind(round.agent_id).bind(skill).execute(&mut *probe).await?;
+        let definitions=native::catalogue_with_approval(&mut probe,&ctx).await?;
+        let guide=definitions.iter().find(|d|d.name=="skill_round_guidance_read_file").expect("assigned direct guide");
+        assert!(guide.description.contains("Check the Polaris guide"));
+        let mut read=call.clone();
+        read.tool_name=guide.name.clone();
+        read.arguments=serde_json::from_value(json!({"path":"SKILL.md"}))?;
+        let Outcome::Completed(content)=native::invoke(&mut probe,&ctx,&guide.binding,&read).await? else{panic!("guide unavailable")};
+        assert!(content.as_str().unwrap().contains("Synthetic instructions"));
+        let sensitive=native::sensitive_context(&definitions);
+        assert!(!sensitive.is_empty());
+        native::verify_sensitive_context(&mut probe,&ctx,&sensitive).await?;
+        let mut packages = vec![];
+        for (name,args,expected) in [
+            ("skills_list",json!({}),"round-guidance"),
+            ("skill_read",json!({"skill_id":skill}),"Synthetic instructions"),
+        ] {
+            let tool=definitions.iter().find(|d| d.name==name).expect(name);
+            let mut query=call.clone();
+            query.tool_name=name.into();
+            query.arguments=serde_json::from_value(args)?;
+            let Outcome::Completed(value)=native::invoke(&mut probe,&ctx,&tool.binding,&query).await? else{panic!("missing {name}")};
+            assert!(value.as_str().unwrap().contains(expected));
+            native::verify_receipt(&mut probe,&ctx,&tool.binding,&query,&value).await?;
+            let mut administrative=query.clone();
+            administrative.arguments.insert("administration".into(),json!(true));
+            assert!(!matches!(native::invoke(&mut probe,&ctx,&tool.binding,&administrative).await,Ok(Outcome::Completed(_))));
+            packages.push((&tool.binding,query,value));
+        }
+        sqlx::query("UPDATE public.agent_skills SET active=false WHERE skill_id=$1").bind(skill).execute(&mut *probe).await?;
+        for (binding,query,value) in packages {
+            assert!(native::verify_receipt(&mut probe,&ctx,binding,&query,&value).await.is_err());
+        }
+        assert!(native::verify_sensitive_context(&mut probe,&ctx,&sensitive).await.is_err());
+        assert!(native::verify_receipt(&mut probe,&ctx,&guide.binding,&read,&content).await.is_err());
+        Ok::<(),Box<dyn std::error::Error>>(())
+    }).await;
+    std::fs::remove_dir_all(root)?;
+    result?;
+    {
+        let mut reads = probe.begin().await?;
+        let role: i32 =
+            sqlx::query_scalar("INSERT INTO public.roles(code) VALUES($1) RETURNING id")
+                .bind(format!("tasks-{}", Uuid::new_v4()))
+                .fetch_one(&mut *reads)
+                .await?;
+        sqlx::query(
+            "INSERT INTO public.role_privileges(role_id,privilege_id)
+            SELECT $1,id FROM public.privileges WHERE code IN ('PROJECT_ACCESS','PROJECT_EDIT')",
+        )
+        .bind(role)
+        .execute(&mut *reads)
+        .await?;
+        sqlx::query(
+            "INSERT INTO public.assignments(user_id,role_id,is_default) VALUES($1,$2,true)",
+        )
+        .bind(requester)
+        .bind(role)
+        .execute(&mut *reads)
+        .await?;
+        sqlx::query(
+            "INSERT INTO public.services(code,label,description,connection_schema)
+            VALUES('project','Project','','{}') ON CONFLICT(code) DO NOTHING",
+        )
+        .execute(&mut *reads)
+        .await?;
+        let account: i32 = sqlx::query_scalar(
+            "INSERT INTO public.connections(service_id,agent_id,active)
+            SELECT id,$1,true FROM public.services WHERE code='project' RETURNING id",
+        )
+        .bind(round.agent_id)
+        .fetch_one(&mut *reads)
+        .await?;
+        let defs = native::catalogue(&mut reads, &ctx).await?;
+        let mut projects: Vec<_> = defs
+            .iter()
+            .filter(|d| d.name.starts_with("project_"))
+            .map(|d| d.name.as_str())
+            .collect();
+        projects.sort_unstable();
+        assert_eq!(
+            projects,
+            [
+                "project_catalog",
+                "project_get",
+                "project_list",
+                "project_preview"
+            ]
+        );
+        let list = defs.iter().find(|d| d.name == "project_list").unwrap();
+        let sensitive = native::sensitive_context(&defs);
+        native::verify_sensitive_context(&mut reads, &ctx, &sensitive).await?;
+        let mut tasks = call.clone();
+        tasks.tool_name = "project_list".into();
+        let Outcome::Completed(value) =
+            native::invoke(&mut reads, &ctx, &list.binding, &tasks).await?
+        else {
+            panic!("project list")
+        };
+        native::verify_receipt(&mut reads, &ctx, &list.binding, &tasks, &value).await?;
+        sqlx::query("UPDATE public.connections SET active=false WHERE id=$1")
+            .bind(account)
+            .execute(&mut *reads)
+            .await?;
+        assert!(
+            native::verify_sensitive_context(&mut reads, &ctx, &sensitive)
+                .await
+                .is_err()
+        );
+        assert!(
+            native::verify_receipt(&mut reads, &ctx, &list.binding, &tasks, &value)
+                .await
+                .is_err()
+        );
+        reads.rollback().await?;
+    }
+    for (name, policy) in [
+        ("contact_create", EffectPolicy::NonIdempotent),
+        ("contact_list", EffectPolicy::Read),
+        ("agent_get", EffectPolicy::Read),
+        ("work_update", EffectPolicy::Idempotent),
+    ] {
+        let mut forged = call.clone();
+        forged.tool_name = name.into();
+        forged.policy = policy;
+        assert!(
+            native::invoke_with_approval(&mut probe, &ctx, permit, &forged, &encryption)
+                .await
+                .is_err()
+        );
+    }
+    // A caller cannot turn a matching tool name into an unobserved command,
+    // or act on a revision that changed while the model was responding.
+    {
+        let mut controls = probe.begin().await?;
+        let role: i32 =
+            sqlx::query_scalar("INSERT INTO public.roles(code) VALUES($1) RETURNING id")
+                .bind(format!("control-{}", Uuid::new_v4()))
+                .fetch_one(&mut *controls)
+                .await?;
+        sqlx::query("INSERT INTO public.role_privileges(role_id,privilege_id) SELECT $1,id FROM public.privileges WHERE code='WORK_EDIT'")
+            .bind(role).execute(&mut *controls).await?;
+        sqlx::query(
+            "INSERT INTO public.assignments(user_id,role_id,is_default) VALUES($1,$2,true)",
+        )
+        .bind(requester)
+        .bind(role)
+        .execute(&mut *controls)
+        .await?;
+        let defs = native::catalogue(&mut controls, &ctx).await?;
+        let binding = |name: &str| {
+            &defs
+                .iter()
+                .find(|def| def.name == name)
+                .expect("live Work capability")
+                .binding
+        };
+        let item = Uuid::new_v4();
+        sqlx::query("INSERT INTO public.work(id,agent_id,requester_user_id,label,ai,status,revision,cost,data,lease_owner)
+            VALUES($1,$2,$3,'Synthetic control',false,'CREATE',1,0,'{}','rust-task-text')")
+            .bind(item).bind(round.agent_id).bind(requester).execute(&mut *controls).await?;
+        let action = |name: &str, policy| EffectCall {
+            tool_name: name.into(),
+            policy,
+            tool_call_id: name.into(),
+            turn_id: Uuid::new_v4(),
+            operation_id: Uuid::new_v4(),
+            arguments: json!({"work_id":format!("galaris://work/{item}")})
+                .as_object()
+                .unwrap()
+                .clone(),
+        };
+        let pause = action("work_pause", EffectPolicy::NonIdempotent);
+        let control = binding("work_pause");
+        assert!(matches!(
+            native::invoke_conversation_control(&mut controls, &ctx, control, &pause, &[]).await?,
+            Outcome::Rejected(_)
+        ));
+        let query = action("work_get", EffectPolicy::Read);
+        let read = binding("work_get");
+        let Outcome::Completed(content) = native::invoke(&mut controls, &ctx, read, &query).await?
+        else {
+            panic!("missing observation")
+        };
+        let receipt = native::ToolReceipt {
+            call: query,
+            content,
+            binding: read.clone(),
+            rejected: false,
+            approval: None,
+        };
+        let mut stale = controls.begin().await?;
+        sqlx::query("UPDATE public.work SET revision=2 WHERE id=$1")
+            .bind(item)
+            .execute(&mut *stale)
+            .await?;
+        assert!(matches!(
+            native::invoke_conversation_control(
+                &mut stale,
+                &ctx,
+                control,
+                &pause,
+                std::slice::from_ref(&receipt)
+            )
+            .await?,
+            Outcome::Rejected(_)
+        ));
+        stale.rollback().await?;
+        let Outcome::Completed(held) =
+            native::invoke_conversation_control(&mut controls, &ctx, control, &pause, &[receipt])
+                .await?
+        else {
+            panic!("missing pause")
+        };
+        native::verify_conversation_control(&mut controls, &ctx, control, &pause, &held).await?;
+        sqlx::query("DELETE FROM public.role_privileges WHERE role_id=$1")
+            .bind(role)
+            .execute(&mut *controls)
+            .await?;
+        assert!(
+            native::verify_conversation_control(&mut controls, &ctx, control, &pause, &held)
+                .await
+                .is_err()
+        );
+        controls.rollback().await?;
+    }
+    let wrong = Context::Conversation {
+        claim: round.clone(),
+        requester: requester + 1,
+    };
+    assert!(
+        native::verify_receipt(&mut probe, &wrong, permit, &call, &value)
+            .await
+            .is_err()
+    );
+    let mut changed = probe.begin().await?;
+    sqlx::query("INSERT INTO public.connection_function_state(connection_id,function_name,enabled,state) VALUES($1,'team_list',true,'ask')")
+        .bind(account.unwrap()).execute(&mut *changed).await?;
+    assert!(
+        !native::catalogue_with_approval(&mut changed, &ctx)
+            .await?
+            .iter()
+            .any(|d| d.name == "team_list")
+    );
+    assert!(
+        native::invoke_with_approval(&mut changed, &ctx, permit, &call, &encryption)
+            .await
+            .is_err()
+    );
+    assert!(
+        native::verify_receipt(&mut changed, &ctx, permit, &call, &value)
+            .await
+            .is_err()
+    );
+    changed.rollback().await?;
+    sqlx::query("WITH outsider AS(
+        INSERT INTO public.messenger_users(id,service_id,external_id) VALUES(gen_random_uuid(),$1,$2) RETURNING id
+    ) INSERT INTO public.messenger_room_users(room_id,user_id) SELECT $3,id FROM outsider")
+        .bind(service).bind(format!("guest:{}",Uuid::new_v4())).bind(room).execute(&mut *probe).await?;
+    assert!(
+        native::verify_receipt(&mut probe, &ctx, permit, &call, &value)
+            .await
+            .is_err()
+    );
+    assert!(
+        native::invoke_with_approval(&mut probe, &ctx, permit, &call, &encryption)
+            .await
+            .is_err()
+    );
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM public.service_action_authorizations WHERE agent_id=$1)"
+        )
+        .bind(round.agent_id)
+        .fetch_one(&mut *probe)
+        .await?
+    );
+    probe.rollback().await?;
     Ok(())
 }

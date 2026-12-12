@@ -72,7 +72,7 @@ async fn postgres_agent_management_http_separates_owner_dialogue_and_live_role_s
             avatar,personality,job_description,job_title,voice,updated_at,deleted_at
         ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,decode('89504e470d0a1a0a','hex'),
             '<p>Synthetic personality</p>','<p>Synthetic duties</p>','Synthetic operator',
-            'tts:15',now(),CASE WHEN $9 THEN now() END) RETURNING id")
+            'tts:15','2025-01-02T03:04:05.120000+01:00',CASE WHEN $9 THEN now() END) RETURNING id")
             .bind(manager).bind(title).bind(format!("agent-{marker}-{index}"))
             .bind(first).bind(last).bind(runtime).bind(profiles[0]).bind(profiles[1]).bind(archived)
             .fetch_one(&mut *db).await?;
@@ -131,11 +131,14 @@ async fn postgres_agent_management_http_separates_owner_dialogue_and_live_role_s
     }
     let owned = payload(read(&format!("/{own}"), &owner_token)).await?;
     assert_eq!(owned["is_owner"], true);
+    assert_eq!(owned["updated_at"], "2025-01-02T02:04:05.120000Z");
     assert_eq!(owned["user"]["email"], owner_email);
     assert_eq!(owned["profile"], json!({"id":profiles[0],"label":"Synthetic profile"}));
     assert_eq!(owned["fallback_profile"], json!({"id":profiles[1],"label":"Synthetic alternate"}));
     assert_eq!(owned["resource_uri"], format!("galaris://agent/{own}"));
     assert_eq!(owned["agent_driver"], "internal");
+    assert_eq!(owned.get("work_harness_id"), Some(&Value::Null));
+    assert!(owned.get("task_harness_id").is_none());
     assert_eq!(owned["voice"], "tts:15");
     assert_eq!(read(&format!("/{hidden}"), &owner_token).send().await?.status(), StatusCode::NOT_FOUND);
     assert_eq!(read(&format!("/{archived}"), &global_token).send().await?.status(), StatusCode::NOT_FOUND);
@@ -152,7 +155,7 @@ async fn postgres_agent_management_http_separates_owner_dialogue_and_live_role_s
     assert_eq!(catalogue[0].as_object().unwrap().len(), 7);
     assert_eq!(catalogue[0]["agent_id"], peer);
     assert_eq!(catalogue[0]["driver"], Value::Null);
-    assert!(catalogue[0]["updated_at"].is_string());
+    assert_eq!(catalogue[0]["updated_at"], "2025-01-02T02:04:05.120000Z");
     assert_eq!(catalogue[0]["teams"], json!([
         {"id":teams[1],"name":"Earlier team","order":10},
         {"id":teams[0],"name":"Shared team","order":20},

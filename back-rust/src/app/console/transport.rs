@@ -40,7 +40,11 @@ impl ConsoleStatus {
     }
 
     pub(super) fn healthy(&self) -> bool {
-        self.authenticated && self.host_key_verified && self.home_writable && self.sftp_available
+        self.connected() && self.home_writable
+    }
+
+    pub(super) fn connected(&self) -> bool {
+        self.reachable && self.authenticated && self.host_key_verified && self.sftp_available
     }
 }
 

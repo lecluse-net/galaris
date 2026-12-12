@@ -603,6 +603,14 @@ async def test_scheduler_progresses_analysis_without_polling_and_enforces_owners
     await db.refresh(run)
     assert not run.checkpoint.get('pending_inference')
     run.lease_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    original_dispatch = run.dispatch
+    run.dispatch = {"owner": "rust"}
+    await db.commit()
+    await analysis_tick()
+    await db.refresh(run)
+    assert not run.checkpoint.get("pending_inference")
+    assert run.status == "running"
+    run.dispatch = original_dispatch
     await db.commit()
     for _ in range(8):
         await analysis_tick()

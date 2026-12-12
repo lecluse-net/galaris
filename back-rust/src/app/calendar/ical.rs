@@ -171,11 +171,20 @@ impl Component {
 
     pub(super) fn encode(&self) -> String {
         fn line(output: &mut String, input: &str) {
+            // Python's icalendar includes folding in the digest checked by
+            // the outbox. Reserve a byte for continuation whitespace, and
+            // keep an escape prefix with the character that follows it.
             let mut used = 0;
             for ch in input.chars() {
-                if used + ch.len_utf8() > 75 {
+                if used + ch.len_utf8() >= 75 {
+                    let escape = if output.ends_with(['\\', '^']) {
+                        output.pop()
+                    } else {
+                        None
+                    };
                     output.push_str("\r\n ");
-                    used = 1;
+                    output.extend(escape);
+                    used = usize::from(escape.is_some());
                 }
                 output.push(ch);
                 used += ch.len_utf8();

@@ -2026,16 +2026,58 @@ async def mark_chat_room_read(
         return False
     if tool.code == CHAT_TOOL_CODE or provider_message_id is None:
         return True
+    await _send_read_marker(connection.id, room.id, provider_message_id)
+    return True
+
+
+async def relay_chat_read_marker(
+    user_id: int, role_id: int | None, room_id: UUID, message_id: UUID,
+) -> None:
+    """Deliver only the latest committed personal cursor to its external service."""
+    from core.authorize import check_privilege
+
+    async with get_db_session() as db:
+        user = await db.get(User, user_id)
+        if not await check_privilege(user, "CHAT_ACCESS", db, role_id=role_id):
+            return
+        # A notice never supplies an account or provider identifier. A different
+        # identity, disconnected channel or newer marker supersedes this work.
+        current = (await db.execute(
+            select(Connection.id, Message.remote_message_id)
+            .select_from(Room)
+            .join(Connection, Connection.id == Room.connection_id)
+            .join(Agent, Agent.id == Connection.agent_id)
+            .join(Service, Service.id == Connection.service_id)
+            .join(RoomUser, RoomUser.room_id == Room.id)
+            .join(MessengerUser, MessengerUser.id == RoomUser.user_id)
+            .join(Message, Message.id == RoomUser.last_read_message_id)
+            .where(
+                Room.id == room_id, Room.conversation_type == "text", Room.deleted_at.is_(None),
+                Connection.active.is_(True), Service.code != CHAT_TOOL_CODE, Agent.deleted_at.is_(None),
+                MessengerUser.galaris_user_id == user_id, MessengerUser.service_id == Service.id,
+                MessengerUser.deleted_at.is_(None), MessengerUser.is_ai.is_(False),
+                Message.id == message_id, Message.deleted_at.is_(None),
+                Message.messenger_room_id == room_id, Message.connection_id == Connection.id,
+                or_(Message.service_id.is_(None), Message.service_id == Service.id),
+                Message.metadata_[CONVERSATION_OUTPUT_PENDING_METADATA_KEY].astext.is_distinct_from("true"),
+                Message.journal_position == RoomUser.read_through_position,
+            )
+        )).one_or_none()
+        if current is not None:
+            await _send_read_marker(current[0], room_id, current[1])
+
+
+async def _send_read_marker(connection_id: int, room_id: UUID, provider_message_id: str) -> None:
     messenger = None
     try:
-        messenger = await get_messenger(connection.id)
+        messenger = await get_messenger(connection_id)
         if messenger.supports(Capability.UNREAD):
-            await messenger.mark_read(room.id, provider_message_id)
+            await messenger.mark_read(room_id, provider_message_id)
     except Exception as exc:
         logger.warning(
             "Provider read marker failed: room={} connection={} error_type={}",
             room_id,
-            connection.id,
+            connection_id,
             type(exc).__name__,
         )
     finally:
@@ -2045,10 +2087,9 @@ async def mark_chat_room_read(
             except Exception as exc:
                 logger.warning(
                     "Provider read marker client close failed: connection={} error_type={}",
-                    connection.id,
+                    connection_id,
                     type(exc).__name__,
                 )
-    return True
 
 
 async def mark_internal_room_read(
@@ -2175,6 +2216,7 @@ async def publish_internal_message(
     document_focus: DocumentFocus | None = None,
     process_editor_context: ProcessEditorContext | None = None,
     editor_tool_surface: EditorToolSurface | None = None,
+    project_task_id: int | None = None,
     language: str | None = None,
     desktop_screen_session: UUID | None = None,
     release_request_transaction: bool = False,
@@ -2277,7 +2319,10 @@ async def publish_internal_message(
             metadata["document_focus"] = document_focus.model_dump(mode="json")
     if process_editor_context is not None:
         metadata[PROCESS_EDITOR_CONTEXT_KEY] = process_editor_context.model_dump(mode="json")
-    if (editor_tool_surface == "document" and displayed_document_id is not None
+    if project_task_id is not None:
+        metadata["project_task_id"] = project_task_id
+    if (editor_tool_surface == "project" and project_task_id is not None
+            or editor_tool_surface == "document" and displayed_document_id is not None
             or editor_tool_surface == "process" and process_editor_context is not None):
         metadata[EDITOR_TOOL_SURFACE_KEY] = editor_tool_surface
     if direct_work_requested:
@@ -2593,6 +2638,7 @@ __all__ = [
     "list_internal_messages",
     "list_internal_rooms",
     "mark_chat_room_read",
+    "relay_chat_read_marker",
     "mark_internal_room_read",
     "set_internal_room_muted",
     "set_chat_room_archived",

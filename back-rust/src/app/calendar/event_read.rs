@@ -282,11 +282,24 @@ pub(super) async fn detail(
     let feed = store::feed(&mut tx, id, actor.user.id, global, false).await?;
     let row = store::by_id(&mut tx, id, event, false).await?;
     let key = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
-    let root = store::document(&mut tx, &row, key).await?;
+    let result = detail_value(&mut tx, &feed, &row, filter.recurrence_key.as_deref(), key).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
+pub(super) async fn detail_value(
+    db: &mut PgConnection,
+    feed: &Feed,
+    row: &store::Event,
+    recurrence_key: Option<&str>,
+    key: &Encryption,
+) -> Result<Value, ApiError> {
+    let id = feed.id;
+    let root = store::document(db, row, key).await?;
     let zone = feed.zone()?;
     let index = ical::master(&root).map_err(invalid)?;
     let master = &root.children[index];
-    let selected = if let Some(key) = &filter.recurrence_key {
+    let selected = if let Some(key) = recurrence_key {
         ical::find_occurrence(&root, zone, key)
             .map_err(invalid)?
             .ok_or_else(|| missing("Calendar occurrence not found"))?
@@ -295,7 +308,7 @@ pub(super) async fn detail(
     };
     let item = ical::occurrence(&selected, zone).map_err(invalid)?;
     let process = if let Some(process) = row.process_definition_id {
-        scheduled_definition::options(&mut tx, feed.agent_id, Some(process))
+        scheduled_definition::options(db, feed.agent_id, Some(process))
             .await?
             .pop()
     } else {
@@ -311,8 +324,7 @@ pub(super) async fn detail(
         "rrule":master.get("RRULE").map(|rule| &rule.value),
         "rdates":ical::recurrence_dates(master,"RDATE",zone).map_err(invalid)?,
         "exdates":ical::recurrence_dates(master,"EXDATE",zone).map_err(invalid)?,
-        "alarms":item.alarms,"ical":root.encode(),"sync_state":store::sync_state(&feed,&row)
+        "alarms":item.alarms,"ical":root.encode(),"sync_state":store::sync_state(feed,row)
     });
-    tx.commit().await?;
-    Ok(Json(result))
+    Ok(result)
 }

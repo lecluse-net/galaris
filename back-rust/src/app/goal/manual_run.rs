@@ -24,11 +24,27 @@ use crate::{
 pub(super) const EDIT: &[&str] = &["GOAL_EDIT"];
 pub(super) const MANAGE_ALL: &[&str] = &["AGENT_MANAGE_ALL"];
 
+#[derive(Clone, Copy)]
+pub(super) struct Operator {
+    pub(super) user: i32,
+    pub(super) role: Option<i32>,
+    pub(super) auth_version: Option<i32>,
+}
+impl From<&Actor> for Operator {
+    fn from(actor: &Actor) -> Self {
+        Self {
+            user: actor.user.id,
+            role: actor.role_id,
+            auth_version: actor.web_session.then_some(actor.auth_version),
+        }
+    }
+}
+
 pub(super) async fn record(
     tx: &mut Transaction<'_, Postgres>,
     goal: Uuid,
     target: &LockedGoal,
-    actor: &Actor,
+    actor: Operator,
     requested_at: DateTime<Utc>,
     revision: i32,
 ) -> Result<(), ApiError> {
@@ -55,11 +71,11 @@ pub(super) async fn record(
     .bind(goal)
     .bind(revision)
     .bind(requested_at)
-    .bind(actor.user.id)
-    .bind(actor.role_id)
-    .bind(actor.web_session.then_some(actor.auth_version))
+    .bind(actor.user)
+    .bind(actor.role)
+    .bind(actor.auth_version)
     .bind(target.manager_user_id)
-    .bind(target.manager_user_id != actor.user.id)
+    .bind(target.manager_user_id != actor.user)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -238,6 +254,11 @@ pub(super) async fn stage_cycle(
         return Ok(None);
     }
     let label = format!("{} — cycle {sequence}", goal.title);
+    let objective = if goal.review_mode() {
+        super::retrospective::INSTRUCTIONS
+    } else {
+        &goal.description
+    };
     let work = match admit_goal(
         pool,
         tx,
@@ -248,8 +269,8 @@ pub(super) async fn stage_cycle(
             agent: goal.agent_id,
             requester: Some(requester),
             label: &label,
-            objective: &goal.description,
-            original_demand: &goal.description,
+            objective,
+            original_demand: objective,
         },
     )
     .await
@@ -307,6 +328,7 @@ pub(super) async fn stage_cycle(
     .bind(operator)
     .execute(&mut **tx)
     .await?;
+    crate::app::memory::stage_goal_projections(tx, &[goal_id]).await?;
     Ok(Some(work))
 }
 
@@ -362,6 +384,9 @@ pub(crate) async fn serve_manual_runs(
                     tracing::warn!(sqlstate = code.as_deref().unwrap_or("unavailable"), "Goal terminal reconciliation awaits retry");
                 }
             }
+        }
+        if !matches!(tokio::time::timeout(Duration::from_secs(5),super::mcp::question::advance(&pool)).await, Ok(Ok(()))) {
+            tracing::warn!("Goal referrer reminders await retry");
         }
         let Ok(candidates) = candidates(&pool).await else {
             continue;

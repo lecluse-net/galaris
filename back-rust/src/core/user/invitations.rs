@@ -13,7 +13,7 @@ use sqlx::PgConnection;
 use url::Url;
 
 use super::{
-    Actor,
+    WebAccount,
     accounts::{self, AccountHooks, Language},
     login::LoginLimit,
     normalized_email, password, sessions,
@@ -121,11 +121,9 @@ pub(super) async fn issue(db: &mut PgConnection, id: i32) -> Result<Invitation, 
 
 async fn resend(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    WebAccount(actor, headers): WebAccount,
     Path(id): Path<i32>,
 ) -> Result<StatusCode, ApiError> {
-    actor.require_web_session(&headers)?;
     authorize::require_any(&state.pool, &actor, &headers, &["UPDATE_USER"]).await?;
     let delivery = Delivery::load(&state).await?.ok_or_else(|| {
         ApiError::new(
@@ -244,11 +242,9 @@ struct TestMail {
 
 async fn smtp_test(
     State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
+    WebAccount(actor, headers): WebAccount,
     body: Result<Json<TestMail>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
-    actor.require_web_session(&headers)?;
     authorize::require_any(&state.pool, &actor, &headers, &["PARAMS_EDIT"]).await?;
     let body = accounts::input(body)?;
     let recipient = normalized_email(&body.recipient).ok_or_else(|| {

@@ -109,6 +109,20 @@ async fn check_codex(
                 assert_eq!(body["service_tier"], "priority");
                 assert_eq!(body["stream"], true);
                 assert_eq!(body["store"], false);
+                if body["input"].to_string().contains("proposal") {
+                    assert_eq!(body["tools"][0]["name"], "team_list");
+                    assert_eq!(body["tools"][0]["type"], "function");
+                }
+                if body["input"].to_string().contains("complete") {
+                    assert_eq!(body["reasoning"]["summary"], "auto");
+                    assert!(
+                        body["include"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|entry| entry == "reasoning.encrypted_content")
+                    );
+                }
                 for unsupported in ["max_output_tokens", "temperature", "top_p"] {
                     assert!(
                         body.get(unsupported).is_none(),
@@ -143,6 +157,7 @@ async fn check_codex(
     let request = |token: &str| {
         client.post(&root).bearer_auth(token).json(&json!({
         "model":code,"input":"complete","max_output_tokens":64,"temperature":0.7,"top_p":0.9,"stream":true,
+        "reasoning":{"summary":"auto"},"include":["reasoning.encrypted_content"],
     })).send()
     };
 
@@ -196,6 +211,112 @@ async fn check_codex(
             6
         )
     );
+    // The subscription supplies the transport, while execution of client
+    // functions remains entirely outside the service.
+    for (actor, case) in [
+        (outsider, "proposal"),
+        (owner, "proposal"),
+        (owner, "unoffered"),
+    ] {
+        let mut response = client
+            .post(&root)
+            .bearer_auth(actor)
+            .json(&json!({
+                "model":code,"input":case,"stream":true,
+                "tools":[{"type":"function","name":"team_list","strict":true,
+                    "parameters":{"type":"object","properties":{},"additionalProperties":false}}]
+            }))
+            .send()
+            .await
+            .unwrap();
+        if actor == outsider {
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(state.count.load(Ordering::SeqCst), 1);
+            continue;
+        }
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut buffer = vec![];
+        let mut terminal = None;
+        while let Some((kind, value)) = event(&mut response, &mut buffer).await {
+            assert!(!value.to_string().contains("contact_create"));
+            if kind == "response.completed" || kind == "error" {
+                assert!(terminal.replace((kind, value)).is_none());
+            }
+        }
+        let (kind, frame) = terminal.unwrap();
+        if case == "proposal" {
+            assert_eq!(kind, "response.completed");
+            let proposal = &frame["response"]["output"][0];
+            assert_eq!(proposal["type"], "function_call");
+            assert_eq!(proposal["name"], "team_list");
+            assert_eq!(proposal["call_id"], "call_synthetic");
+        } else {
+            assert_eq!(kind, "error");
+        }
+    }
+    let response = client
+        .post(root.replace("/responses", "/chat/completions"))
+        .bearer_auth(owner)
+        .json(&json!({
+            "model":code,"messages":[{"role":"user","content":"proposal"}],
+            "tools":[{"type":"function","function":{"name":"team_list","strict":true,
+                "parameters":{"type":"object","properties":{},"additionalProperties":false}}}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["choices"][0]["finish_reason"], "tool_calls");
+    let proposal = &body["choices"][0]["message"]["tool_calls"][0];
+    assert_eq!(proposal["function"]["name"], "team_list");
+    assert_eq!(proposal["id"], "call_synthetic");
+    // The catalogue model outlives its original provider card. Reassigning it
+    // to a retired template must still select the requester's own connection.
+    let template: i32 = sqlx::query_scalar(
+        "INSERT INTO public.llm_providers(name,catalog_code,provider_type,base_url,is_active)
+         VALUES($1,'openai-codex','openai_codex',$2,false) RETURNING id",
+    )
+    .bind(format!("Synthetic retired template {code}"))
+    .bind(crate::bridge::openai::CODEX_PROFILE.base_url)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE llms SET llm_provider_id=$1 WHERE code=$2")
+        .bind(template)
+        .bind(code)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        request(outsider).await.unwrap().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    state.release.add_permits(1);
+    let reassigned = request(owner).await.unwrap();
+    assert_eq!(reassigned.status(), StatusCode::OK);
+    let call = Uuid::parse_str(
+        reassigned.headers()["x-galaris-llm-call-id"]
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        reassigned
+            .text()
+            .await
+            .unwrap()
+            .contains("response.completed")
+    );
+    let own: bool = sqlx::query_scalar(
+        "SELECT c.provider_name=p.name FROM llm_calls c, llm_providers p WHERE c.id=$1 AND p.id=$2",
+    )
+    .bind(call)
+    .bind(provider)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(own);
     sqlx::query("UPDATE public.llm_providers SET subscription_acknowledged=false WHERE id=$1")
         .bind(provider)
         .execute(pool)
@@ -205,7 +326,7 @@ async fn check_codex(
         request(owner).await.unwrap().status(),
         StatusCode::UNPROCESSABLE_ENTITY
     );
-    assert_eq!(state.count.load(Ordering::SeqCst), 1);
+    assert_eq!(state.count.load(Ordering::SeqCst), 5);
     shutdown.cancel();
     worker.await.unwrap();
     server.abort();

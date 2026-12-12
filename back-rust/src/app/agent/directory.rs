@@ -1,10 +1,13 @@
 //! Bounded projection of the shared agent directory.
 
+pub(crate) mod management;
+pub(crate) mod profile;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 
-use super::contracts::InferenceError;
+use crate::app::harness::contracts::InferenceError;
 
 const MAX_PAGE_CHARS: usize = 4000;
 // Match Python's str.strip(), including the four additional separators it treats as whitespace.

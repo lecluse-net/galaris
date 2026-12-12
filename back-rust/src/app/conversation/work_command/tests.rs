@@ -20,10 +20,10 @@ use super::{
     settle_prepared_in,
 };
 use crate::app::{
-    agent::{
+    harness::{
         contracts::{AIResult, InferenceError, InferenceRequest, ModelParameters, Output, Usage},
-        policy::Effort,
     },
+    dispatch::Effort,
     conversation::{inference::RoundClaim, work_notifications::publish_terminal_work_in},
     llm::{
         store::{
@@ -125,6 +125,7 @@ impl Source {
              VALUES($1,$2,$3,'Synthetic','Lighthouse agent','internal',$4) RETURNING id",
         ).bind(format!("chat-work-agent-{key}")).bind(manager).bind(title).bind(profile)
             .fetch_one(&mut *tx).await.unwrap();
+        crate::app::skill::disable_shared_for_test(&mut *tx, agent).await.unwrap();
         let team: i32 = sqlx::query_scalar(
             "INSERT INTO public.agent_groups(name,manager_user_id) VALUES($1,$2) RETURNING id",
         )
@@ -640,6 +641,7 @@ async fn reserve_preparation(
         source_id: Some(format!("round:{round}:attempt:{inference}")),
         origin_claim: Some(
             serde_json::to_value(WorkObjectiveSeal {
+                external_target: None,
                 kind: "work_objective".into(),
                 round: round_claim,
                 input_id: message,

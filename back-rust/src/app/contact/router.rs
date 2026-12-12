@@ -3,9 +3,9 @@
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State, rejection::QueryRejection},
+    extract::{Path, Query, State, rejection::{JsonRejection, QueryRejection}},
     http::{HeaderMap, StatusCode},
-    routing::get,
+    routing::{get, patch, post},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,16 +23,35 @@ const READ: &[&str] = &["CONTACT_ACCESS", "CONTACT_EDIT"];
 const EDIT: &[&str] = &["CONTACT_EDIT"];
 const GLOBAL: &[&str] = &["AGENT_MANAGE_ALL"];
 
+/// Shared with the pilot. Forgetting is composed separately with its storage roots.
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/contacts", get(list).post(create))
+        .route("/api/contacts", get(list))
         .route("/api/contacts/defaults", get(defaults))
         .route("/api/contacts/discovery", get(discovery))
-        .route("/api/contacts/{id}", get(detail).patch(update))
-        .route(
-            "/api/contacts/{id}/merge",
-            axum::routing::post(merge_contacts),
-        )
+        .route("/api/contacts/{id}", get(detail))
+        .route("/api/contacts", post(create))
+        .route("/api/contacts/{id}", patch(update))
+        .route("/api/contacts/{id}/merge", post(merge_contacts))
+}
+
+/// Isolated pilots may have no storage. Enforce both rights before reporting
+/// the unavailable operation and never begin a partial retirement.
+pub(crate) fn unconfigured_forget() -> Router<AppState> {
+    Router::new().route("/api/contacts/{id}", axum::routing::delete(no_storage))
+}
+
+async fn no_storage(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+    Path(raw): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    parse_id(&raw)?;
+    for privilege in [EDIT, &["MEMORY_EDIT"][..]] {
+        authorize::require_any(&state.pool, &actor, &headers, privilege).await?;
+    }
+    Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "Contact storage is unavailable."))
 }
 
 async fn authorized(
@@ -103,8 +122,6 @@ impl PageQuery {
         if query.agent_id <= 0
             || !(1..=500).contains(&query.limit)
             || query.offset < 0
-            || query.q.chars().count() > 500
-            || query.q.contains('\0')
         {
             return Err(invalid_query());
         }
@@ -131,6 +148,9 @@ async fn list(
 ) -> Result<Json<directory::ContactPage>, ApiError> {
     let mut db = authorized(&state, &actor, &headers, false).await?;
     let query = PageQuery::parse(query)?;
+    if query.q.chars().count() > 500 || query.q.contains('\0') {
+        return Err(invalid_query());
+    }
     require_agent(&mut db, &actor, query.agent_id).await?;
     let page =
         directory::list(&mut db, query.agent_id, &query.q, query.limit, query.offset).await?;
@@ -154,10 +174,21 @@ async fn discovery(
 
 pub(super) fn parse_id(raw: &str) -> Result<Uuid, ApiError> {
     Uuid::parse_str(raw).map_err(|_| {
-        ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid contact identifier.",
-        )
+        ApiError::path_validation("contact_item_id", "uuid_parsing", "Input should be a valid UUID")
+    })
+}
+
+/// Keep validation errors structured without echoing parser diagnostics or
+/// private contact fields. Transport and request size failures stay distinct.
+fn input<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+    body.map(|Json(input)| input).map_err(|error| match error {
+        JsonRejection::JsonSyntaxError(_) => ApiError::invalid_body("json_invalid", "JSON decode error"),
+        JsonRejection::MissingJsonContentType(_) => ApiError::invalid_body(
+            "model_attributes_type",
+            "Input should be a valid dictionary or object to extract fields from",
+        ),
+        JsonRejection::JsonDataError(_) => ApiError::invalid_body("value_error", "Invalid contact data"),
+        other => ApiError::new(other.status(), "Unable to read contact request."),
     })
 }
 
@@ -184,14 +215,15 @@ async fn create(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-    Json(input): Json<edits::Create>,
+    body: Result<Json<edits::Create>, JsonRejection>,
 ) -> Result<(StatusCode, Json<directory::Contact>), ApiError> {
     let mut db = authorized(&state, &actor, &headers, true).await?;
+    let input = input(body)?;
     if input.agent_id <= 0 {
-        return Err(invalid_query());
+        return Err(ApiError::body_validation("agent_id", "greater_than", "Input should be greater than 0"));
     }
     require_agent(&mut db, &actor, input.agent_id).await?;
-    let contact = edits::create(&mut db, input).await?;
+    let contact = edits::create(&mut db, Some(actor.user.id), input).await?;
     db.commit().await?;
     Ok((StatusCode::CREATED, Json(contact)))
 }
@@ -201,15 +233,16 @@ async fn update(
     actor: Actor,
     headers: HeaderMap,
     Path(raw): Path<String>,
-    Json(input): Json<edits::Update>,
+    body: Result<Json<edits::Update>, JsonRejection>,
 ) -> Result<Json<directory::Contact>, ApiError> {
     let mut db = authorized(&state, &actor, &headers, true).await?;
+    let input = input(body)?;
     let id = parse_id(&raw)?;
     let agent = directory::owner(&mut db, id)
         .await?
         .ok_or_else(edits::missing)?;
     require_agent(&mut db, &actor, agent).await?;
-    let contact = edits::update(&mut db, agent, id, input).await?;
+    let contact = edits::update(&mut db, Some(actor.user.id), agent, id, input).await?;
     db.commit().await?;
     Ok(Json(contact))
 }
@@ -222,15 +255,18 @@ async fn merge_contacts(
     actor: Actor,
     headers: HeaderMap,
     Path(raw): Path<String>,
-    Json(input): Json<merge::Merge>,
+    body: Result<Json<merge::Merge>, JsonRejection>,
 ) -> Result<Json<merge::MergeResult>, ApiError> {
     let mut db = authorized(&state, &actor, &headers, true).await?;
-    let id = parse_id(&raw)?;
+    let input = input(body)?;
+    let id = Uuid::parse_str(&raw).map_err(|_| {
+        ApiError::path_validation("source_contact_item_id", "uuid_parsing", "Input should be a valid UUID")
+    })?;
     let agent = directory::owner(&mut db, id)
         .await?
-        .ok_or_else(edits::missing)?;
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Source contact not found."))?;
     require_agent(&mut db, &actor, agent).await?;
-    let result = edits::merge(&mut db, agent, id, input.target_contact_item_id).await?;
+    let result = edits::merge(&mut db, Some(actor.user.id), agent, id, input.target_contact_item_id).await?;
     db.commit().await?;
     Ok(Json(result))
 }
