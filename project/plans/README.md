@@ -86,6 +86,7 @@ se vérifie lors d’autres séances.
 |---|---|---|
 | [deux-harnais-internes.md](deux-harnais-internes.md) | `in-progress` | Pydantic AI gère les conversations standard. Le choix du harnais détermine l’exécution des travaux et les sessions directes `@deep`. Filiation des appels LLM, parité et benchmark des travaux embarquées. |
 | [fluidite-droits-et-montee-en-charge.md](fluidite-droits-et-montee-en-charge.md) | `in-progress` | Montage MCP, streaming et contrôle des droits de dialogue. Admission Chat testée avec une seule connexion SQL, charge mixte à 30 et 50 comptes avec mesure dans Chromium. Restauration des ressources et endurance à qualifier. |
+| [gestion-de-projet.md](gestion-de-projet.md) | `design` | Tâches arborescentes, partage, accueil, vues Liste, Kanban et Gantt et rattachement des travaux agentiques. |
 | [travaux-et-fusion-des-objectifs.md](travaux-et-fusion-des-objectifs.md) | `design` | Pilotage des Travaux, orientation des entrées, reprise des attentes, articulation avec Process, coûts et fusion des Objectifs. |
 | [declencheurs-evenementiels-et-dream.md](declencheurs-evenementiels-et-dream.md) | `design` | Dream comme gestionnaire d’événements, catalogue, graphe de branchement, tableau de bord et historique. Pilote Mail et Fichier avant l’automatisation des Travaux. |
 | [conversations-deep.md](conversations-deep.md) | `partial` | Basculement, reprise du flux, rattachement LLM et redirection Codex implémentés. Intégration du terminal natif sur le checkout Code et attachement à un terminal existant à compléter. |
