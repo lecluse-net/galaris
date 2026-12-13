@@ -1,4 +1,4 @@
-//! Incoming Matrix VoIP v1 over the existing authenticated Messenger sync.
+//! Matrix VoIP v1 over the existing authenticated Messenger sync.
 use crate::{
     app::{
         chat::incoming::{self, Peer},
@@ -58,7 +58,13 @@ fn valid(event: &Value, local: &str, now: i64) -> bool {
         && age.max(now.saturating_sub(origin)) <= lifetime
 }
 
-struct Invite {
+mod outgoing;
+#[cfg(test)]
+pub(crate) use outgoing::LOCAL_PEER;
+pub(crate) use outgoing::dial;
+
+struct Invite<'a> {
+    outgoing: Option<&'a crate::app::voice::listeners::outgoing::Dial>,
     room: String,
     id: String,
     local: String,
@@ -71,7 +77,20 @@ struct Invite {
     state: AppState,
 }
 
-impl Invite {
+impl Invite<'_> {
+    async fn authorized(&self) -> bool {
+        if let Some(dial) = self.outgoing {
+            self.live_identity() && dial.current(&self.state, &self.account).await
+        } else {
+            current(&self.state, self.scope, &self.account).await
+        }
+    }
+
+    fn live_identity(&self) -> bool {
+        matches!(super::active_identity(self.scope.connection_id,&self.account),
+            Some((local,token)) if local == self.local && token == self.token)
+    }
+
     fn endpoint(&self, path: &[&str]) -> Option<Url> {
         let mut url = Url::parse(&self.account.base).ok()?;
         url.path_segments_mut()
@@ -82,10 +101,14 @@ impl Invite {
         Some(url)
     }
 
-    async fn emit(&self, kind: &str, mut content: Value) -> Option<()> {
-        if !current(&self.state, self.scope, &self.account).await {
+    async fn emit(&self, kind: &str, content: Value) -> Option<()> {
+        if !self.authorized().await {
             return None;
         }
+        self.send(kind, content).await
+    }
+
+    async fn send(&self, kind: &str, mut content: Value) -> Option<()> {
         let url = self.endpoint(&["send", kind, &Uuid::new_v4().simple().to_string()])?;
         content["party_id"] = json!(self.party);
         content["version"] = json!("1");
@@ -103,7 +126,7 @@ impl Invite {
     }
 
     async fn direct(&self) -> Option<bool> {
-        if !current(&self.state, self.scope, &self.account).await {
+        if !self.authorized().await {
             return None;
         }
         direct_room(
@@ -137,28 +160,7 @@ impl Invite {
                 }
                 Some("m.call.hangup" | "m.call.reject" | "m.call.negotiate") => return,
                 Some("m.call.candidates") => {
-                    for raw in content["candidates"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .take(128)
-                    {
-                        let Some(value) = raw["candidate"]
-                            .as_str()
-                            .filter(|v| !v.is_empty() && v.len() <= 4096)
-                        else {
-                            continue;
-                        };
-                        let _ = peer
-                            .candidate(
-                                Some(value),
-                                raw["sdpMid"].as_str().map(str::to_owned),
-                                raw["sdpMLineIndex"]
-                                    .as_u64()
-                                    .and_then(|n| n.try_into().ok()),
-                            )
-                            .await;
-                    }
+                    apply_candidates(peer, content).await;
                 }
                 _ => {}
             }
@@ -168,14 +170,12 @@ impl Invite {
     async fn revoked(&self) {
         loop {
             tokio::time::sleep(Duration::from_secs(10)).await;
-            if !matches!(
-                super::active_identity(self.scope.connection_id,&self.account),
-                Some((local,token)) if local == self.local && token == self.token
-            ) || timeout(Duration::from_secs(5), self.direct())
-                .await
-                .ok()
-                .flatten()
-                != Some(true)
+            if !self.live_identity()
+                || timeout(Duration::from_secs(5), self.direct())
+                    .await
+                    .ok()
+                    .flatten()
+                    != Some(true)
             {
                 return;
             }
@@ -295,6 +295,31 @@ pub(super) async fn direct_room(
     Some(members.len() == 2 && members.contains_key(local) && members.contains_key(remote))
 }
 
+async fn apply_candidates(peer: &Peer, content: &Value) {
+    for raw in content["candidates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(128)
+    {
+        let Some(value) = raw["candidate"]
+            .as_str()
+            .filter(|v| !v.is_empty() && v.len() <= 4096)
+        else {
+            continue;
+        };
+        let _ = peer
+            .candidate(
+                Some(value),
+                raw["sdpMid"].as_str().map(str::to_owned),
+                raw["sdpMLineIndex"]
+                    .as_u64()
+                    .and_then(|n| n.try_into().ok()),
+            )
+            .await;
+    }
+}
+
 fn candidates(sdp: &str) -> Vec<Value> {
     let mut list = Vec::new();
     let mut index = -1i32;
@@ -352,6 +377,7 @@ pub(crate) async fn listen(
         }
         let content = &event["content"];
         let invite = Invite {
+            outgoing: None,
             room: room.clone(),
             id: content["call_id"].as_str().unwrap().into(),
             local,
@@ -394,6 +420,7 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn matrix_voice_listener_only_answers_verified_unencrypted_direct_rooms() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
         use axum::{Json, Router, extract::Path, http::StatusCode, routing::get};
         let app = Router::new()
             .route(

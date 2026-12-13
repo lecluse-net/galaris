@@ -54,11 +54,17 @@ async fn target(
            AND r.deleted_at IS NULL AND s.messenger_config->>'service' IS NOT NULL
          FOR NO KEY UPDATE OF r FOR SHARE OF s,a,p")
         .bind(source).bind(agent).bind(user).fetch_optional(&mut **tx).await.map_err(|_|STORAGE)?.ok_or(DENIED)?;
-    if !matches_protocol(&configured, "nextcloud_talk")
-        || !talk::valid_room(&room)
-        || !authorize::lock_any(tx, user, None, &["CHAT_CALL"])
-            .await
-            .map_err(|_| STORAGE)?
+    let protocol =
+        if matches_protocol(&configured, "matrix") && room.starts_with('!') && room.len() <= 512 {
+            "matrix"
+        } else if matches_protocol(&configured, "nextcloud_talk") && talk::valid_room(&room) {
+            "nextcloud_talk"
+        } else {
+            return Err(DENIED);
+        };
+    if !authorize::lock_any(tx, user, None, &["CHAT_CALL"])
+        .await
+        .map_err(|_| STORAGE)?
         || !caps::voice_tools_enabled(tx).await?
         || !profile::available(tx, agent, Some(key))
             .await
@@ -71,19 +77,27 @@ async fn target(
         connection_id,
         service_id,
         agent_id: agent,
-        protocol: "nextcloud_talk",
+        protocol,
     };
     let (values, base) = remote::binding(tx, scope).await.ok_or(DENIED)?;
     let login = values
-        .value("login", Some(key))
+        .value(
+            if protocol == "matrix" {
+                "user_id"
+            } else {
+                "login"
+            },
+            Some(key),
+        )
         .map_err(|_| DENIED)?
         .filter(|s| !s.trim().is_empty())
         .ok_or(DENIED)?;
     if account_email.is_some_and(|email| !email.eq_ignore_ascii_case(&login))
-        || values
-            .value("password", Some(key))
-            .map_err(|_| DENIED)?
-            .is_none_or(|v| v.is_empty())
+        || protocol == "nextcloud_talk"
+            && values
+                .value("password", Some(key))
+                .map_err(|_| DENIED)?
+                .is_none_or(|v| v.is_empty())
     {
         return Err(DENIED);
     }
@@ -103,6 +117,9 @@ async fn target(
     if *owner != agent || remote == local || remote.trim().is_empty() || local.trim().is_empty() {
         return Err(DENIED);
     }
+    if protocol == "matrix" {
+        crate::bridge::matrix::admitted_binding(tx, scope, key, &room, remote, local).await?;
+    }
     let proof = serde_json::to_vec(&(
         id,
         user,
@@ -115,7 +132,7 @@ async fn target(
     ))
     .map_err(|_| STORAGE)?;
     let signature = format!(
-        "nextcloud_talk:call:out:{source}:{}",
+        "{protocol}:call:out:{source}:{}",
         hex::encode(key.authenticate(b"voice.outbound.v1", &proof))
     );
     Ok(Target {
@@ -139,6 +156,11 @@ pub(crate) async fn reserve(
     french: bool,
 ) -> Result<String, InferenceError> {
     let room = request.room_id.trim();
+    if request.account_email.is_some() && request.service_code.is_none() {
+        return Err(InferenceError::InvalidRequest(
+            "Account selection requires service_code.",
+        ));
+    }
     if room.is_empty()
         || room.contains('\0')
         || request
@@ -189,7 +211,7 @@ pub(crate) async fn reserve(
          AND v.deleted_at IS NULL ORDER BY v.started_at LIMIT 1",
     )
     .bind(t.scope.connection_id)
-    .bind(format!("nextcloud_talk:call:out:{}:", t.source))
+    .bind(format!("{}:call:out:{}:", t.scope.protocol, t.source))
     .fetch_optional(&mut **tx)
     .await
     .map_err(|_| STORAGE)?;
@@ -213,6 +235,11 @@ pub(crate) async fn reserve(
             return Ok(format!("{msg} call_id=voice-{active}, room_id={room}."));
         }
     }
+    let label = if t.scope.protocol == "matrix" {
+        "Matrix"
+    } else {
+        "Nextcloud Talk"
+    };
     let audio = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO messenger_rooms(id,connection_id,external_id,label,kind,conversation_type)
@@ -221,7 +248,7 @@ pub(crate) async fn reserve(
     .bind(audio)
     .bind(t.scope.connection_id)
     .bind(&t.signature)
-    .bind(format!("Nextcloud Talk audio — {room}"))
+    .bind(format!("{label} audio — {room}"))
     .execute(&mut **tx)
     .await
     .map_err(|_| STORAGE)?;
@@ -258,14 +285,14 @@ pub(crate) async fn reserve(
     Ok(format!("{msg} call_id=voice-{id}, room_id={room}."))
 }
 
-pub(super) struct Dial {
+pub(crate) struct Dial {
     target: Target,
     user: i32,
     id: Uuid,
 }
 
 impl Dial {
-    pub(super) async fn current(&self, state: &AppState, account: &Account) -> bool {
+    pub(crate) async fn current(&self, state: &AppState, account: &Account) -> bool {
         let Some(key) = state.encryption.as_deref() else {
             return false;
         };
@@ -311,6 +338,7 @@ async fn claim(state: &AppState, id: Uuid) -> Result<Option<(Dial, Call)>, sqlx:
     };
     let source = signature
         .strip_prefix("nextcloud_talk:call:out:")
+        .or_else(|| signature.strip_prefix("matrix:call:out:"))
         .and_then(|s| s.split_once(':'))
         .and_then(|(id, _)| id.parse().ok());
     let dial = match (source, user, state.encryption.as_deref(), fresh) {
@@ -352,19 +380,37 @@ async fn run(state: AppState, id: Uuid) {
     let Some(account) = Account::load(&state, scope).await else {
         return;
     };
+    let account = std::sync::Arc::new(account);
     let stop = state.shutdown.child_token();
     let failed = {
-        let transport = talk::dial(
-            &state,
-            scope,
-            &account,
-            &stop,
-            &dial.target.room,
-            &dial.target.local,
-            &dial.target.remote,
-            &dial,
-            &mut call,
-        );
+        let transport = async {
+            if scope.protocol == "matrix" {
+                return crate::bridge::matrix::voice::dial(
+                    &state,
+                    scope,
+                    account.clone(),
+                    &stop,
+                    &dial.target.room,
+                    &dial.target.local,
+                    &dial.target.remote,
+                    &dial,
+                    &mut call,
+                )
+                .await;
+            }
+            talk::dial(
+                &state,
+                scope,
+                &account,
+                &stop,
+                &dial.target.room,
+                &dial.target.local,
+                &dial.target.remote,
+                &dial,
+                &mut call,
+            )
+            .await
+        };
         tokio::pin!(transport);
         let watch = async {
             loop {
@@ -421,7 +467,7 @@ pub(crate) async fn available(
         .bind(agent).bind(pinned).fetch_all(&mut **tx).await.map_err(|_|STORAGE)?;
     Ok(protocols
         .iter()
-        .any(|p| matches_protocol(p, "nextcloud_talk")))
+        .any(|p| matches_protocol(p, "nextcloud_talk") || matches_protocol(p, "matrix")))
 }
 
 #[cfg(test)]

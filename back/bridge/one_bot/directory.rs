@@ -1,5 +1,4 @@
-//! OneBot account checks and directory semantics. Only the reverse socket
-//! transport is still owned by the coexisting Python listener.
+//! OneBot directory and private messages use the same authenticated reverse socket.
 use std::{collections::BTreeMap, time::Duration};
 
 use caseless::Caseless;
@@ -15,14 +14,21 @@ use crate::{
     core::http::AppState,
 };
 
+mod messages;
 mod transport;
+use crate::core::params::crypto::Encryption;
+pub(crate) use messages::{admitted_binding, proof, reply, reply_to_admitted};
+use sqlx::{Postgres, Transaction};
+pub(crate) use transport::routes;
+type Tx<'a> = Transaction<'a, Postgres>;
 use transport::Transport;
 
+#[derive(Clone)]
 struct Binding {
     scope: Scope,
     platform: String,
     user: String,
-    token_digest: String,
+    token_digest: [u8; 32],
     fingerprint: [u8; 32],
 }
 
@@ -31,28 +37,46 @@ async fn binding(state: &AppState, scope: Scope) -> Option<Binding> {
         return None;
     }
     let key = state.encryption.as_deref()?;
-    let mut db = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await.ok()?;
-    external_ingress::lock_scope(&mut db, scope).await.ok()?;
+    let mut db = state
+        .pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
+        .await
+        .ok()?;
+    let account = load(&mut db, key, scope).await?;
+    db.commit().await.ok()?;
+    Some(account)
+}
+
+async fn load(db: &mut Tx<'_>, key: &Encryption, scope: Scope) -> Option<Binding> {
+    external_ingress::lock_scope(db, scope).await.ok()?;
     let platform: String = sqlx::query_scalar(
         "SELECT messenger_config #>> '{settings,platform}' FROM public.services
          WHERE id=$1 AND coalesce(messenger_config #>> '{param_map,user_id}','')<>''",
     )
     .bind(scope.service_id)
-    .fetch_one(&mut *db)
-    .await.ok()?;
+    .fetch_one(&mut **db)
+    .await
+    .ok()?;
     let values = messenger_values_in(
-        &mut db, scope.connection_id, scope.service_id, scope.agent_id,
-        scope.protocol, &["user_id", "token"],
-    ).await.ok()??;
+        db,
+        scope.connection_id,
+        scope.service_id,
+        scope.agent_id,
+        scope.protocol,
+        &["user_id", "token"],
+    )
+    .await
+    .ok()??;
     let user = values.value("user_id", Some(key)).ok()??;
     let token = values.value("token", Some(key)).ok()??;
     if platform.is_empty() || user.is_empty() || token.is_empty() {
         return None;
     }
-    db.commit().await.ok()?;
     Some(Binding {
-        scope, platform, user,
-        token_digest: hex::encode(Sha256::digest(token.as_bytes())),
+        scope,
+        platform,
+        user,
+        token_digest: Sha256::digest(token.as_bytes()).into(),
         fingerprint: values.fingerprint(key).ok()?,
     })
 }
@@ -69,7 +93,9 @@ pub(crate) async fn directory(
         if identifier(&login["user_id"])? != account.user {
             return None;
         }
-        let Some(query) = query else { return Some(Vec::new()) };
+        let Some(query) = query else {
+            return Some(Vec::new());
+        };
         let mut users = Users::new(&account.user, query);
         users.extend(transport.call("get_friend_list", None).await?)?;
         let groups = transport.call("get_group_list", None).await?;
@@ -79,9 +105,12 @@ pub(crate) async fn directory(
             }
         }
         Some(users.sorted())
-    }).await.ok()??;
+    })
+    .await
+    .ok()??;
     let now = binding(state, scope).await?;
-    if account.platform != now.platform || !bool::from(account.fingerprint.ct_eq(&now.fingerprint)) {
+    if account.platform != now.platform || !bool::from(account.fingerprint.ct_eq(&now.fingerprint))
+    {
         return None;
     }
     Some((account.user.clone(), account.user, users))
@@ -107,16 +136,27 @@ struct Users<'a> {
 
 impl<'a> Users<'a> {
     fn new(bot: &'a str, query: &str) -> Self {
-        Self { bot, needle: fold(query.trim()), names: BTreeMap::new() }
+        Self {
+            bot,
+            needle: fold(query.trim()),
+            names: BTreeMap::new(),
+        }
     }
 
     fn extend(&mut self, data: Value) -> Option<()> {
         for row in data.as_array()? {
-            let Some(id) = identifier(&row["user_id"]).filter(|id| id != self.bot) else { continue };
-            let name = ["card", "remark", "nickname"].into_iter()
+            let Some(id) = identifier(&row["user_id"]).filter(|id| id != self.bot) else {
+                continue;
+            };
+            let name = ["card", "remark", "nickname"]
+                .into_iter()
                 .find_map(|field| row[field].as_str().filter(|v| !v.is_empty()))
-                .unwrap_or(&id).trim();
-            if self.needle.is_empty() || fold(&id).contains(&self.needle) || fold(name).contains(&self.needle) {
+                .unwrap_or(&id)
+                .trim();
+            if self.needle.is_empty()
+                || fold(&id).contains(&self.needle)
+                || fold(name).contains(&self.needle)
+            {
                 let name = name.to_owned();
                 self.names.insert(id, name);
             }
@@ -126,7 +166,9 @@ impl<'a> Users<'a> {
 
     fn sorted(self) -> Vec<(String, String)> {
         let mut rows: Vec<_> = self.names.into_iter().collect();
-        rows.sort_by_cached_key(|(id, name)| (fold(if name.is_empty() { id } else { name }), id.clone()));
+        rows.sort_by_cached_key(|(id, name)| {
+            (fold(if name.is_empty() { id } else { name }), id.clone())
+        });
         rows
     }
 }

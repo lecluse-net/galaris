@@ -145,7 +145,7 @@ async fn persist(
     Ok(ids)
 }
 
-async fn attachment(
+pub(in crate::app::messenger) async fn attachment(
     tx: &mut Tx<'_>,
     connection: i32,
     token: &str,

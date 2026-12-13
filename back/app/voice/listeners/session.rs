@@ -79,12 +79,12 @@ impl Call {
             .bind(scope.connection_id).bind(external)
             .bind(format!("{} audio — {room}",scope.protocol))
             .fetch_optional(&mut *tx).await.ok()??;
-        if scope.protocol=="nextcloud_talk" && sqlx::query_scalar::<_,bool>(
+        if sqlx::query_scalar::<_,bool>(
             "SELECT EXISTS(SELECT FROM messenger_rooms source JOIN messenger_rooms audio
-             ON audio.connection_id=source.connection_id AND audio.external_id LIKE 'nextcloud_talk:call:out:'||source.id::text||':%'
+             ON audio.connection_id=source.connection_id AND starts_with(audio.external_id,$3||':call:out:'||source.id::text||':')
              JOIN voice_sessions v ON v.messenger_room_id=audio.id AND v.status IN ('DIALING','ACTIVE') AND v.deleted_at IS NULL
              WHERE source.connection_id=$1 AND source.external_id=$2)")
-            .bind(scope.connection_id).bind(room).fetch_one(&mut *tx).await.ok()? {return None;}
+            .bind(scope.connection_id).bind(room).bind(scope.protocol).fetch_one(&mut *tx).await.ok()? {return None;}
         let mut users = [
             (local, name.as_str(), Some(scope.agent_id)),
             (remote, remote, None),

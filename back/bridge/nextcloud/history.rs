@@ -7,9 +7,9 @@ use serde_json::Value;
 pub(crate) struct Message {
     pub id: String,
     pub sender: String,
-    label: String,
-    text: String,
-    timestamp: i64,
+    pub(super) label: String,
+    pub(super) text: String,
+    pub(super) timestamp: i64,
     pub files: Vec<File>,
 }
 
@@ -60,7 +60,7 @@ fn kind(mime: &str) -> &'static str {
     }
 }
 
-fn message(raw: &Value) -> Option<Message> {
+pub(super) fn message(raw: &Value) -> Option<Message> {
     let id = field(&raw["id"]);
     let sender = field(&raw["actorId"]);
     let mut text = field(&raw["message"]);
@@ -70,7 +70,6 @@ fn message(raw: &Value) -> Option<Message> {
         || raw["messageType"] == "system"
         || !field(&raw["systemMessage"]).is_empty()
         || raw["systemMessage"] == true
-        || text.is_empty()
         || text.trim_start().starts_with("## ")
     {
         return None;
@@ -114,6 +113,9 @@ fn message(raw: &Value) -> Option<Message> {
                 });
             }
         }
+    }
+    if text.is_empty() && files.is_empty() {
+        return None;
     }
     Some(Message {
         id,

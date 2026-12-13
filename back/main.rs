@@ -422,6 +422,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             .merge(app::dream::routes())
             .merge(app::messenger::routes())
             .merge(bridge::whatsapp::routes())
+            .merge(bridge::one_bot::routes())
             .merge(app::plugin::routes())
             .merge(app::skill::routes())
             .merge(app::topic::routes(!memory_cleanup.is_empty()))

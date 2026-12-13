@@ -1,29 +1,11 @@
 //! Static print, model and SVG rendering run in the isolated browser service.
 //! Web shortcuts use the browser's regular owner-scoped network controls.
-use super::{ApiError, Duration, Value, failed, file_share, json, setting, storage};
+use super::{ApiError, Duration, Value, failed, file_share, json, storage};
 use crate::app::browser::render_browser as browser;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use sqlx::PgConnection;
 use tokio::time::timeout;
 
-pub(crate) async fn settings(db: &mut PgConnection) -> Result<Value, ApiError> {
-    let mut settings = json!({});
-    for key in [
-        "session_ttl_seconds",
-        "max_sessions",
-        "content_max_chars",
-        "html_max_bytes",
-        "screenshot_tile_height",
-        "screenshot_max_tiles",
-        "screenshot_max_total_bytes",
-        "viewport_width",
-        "viewport_height",
-    ] {
-        let name = format!("BROWSER_{}", key.to_ascii_uppercase());
-        settings[key] = json!(setting(db, &name).await? as u64);
-    }
-    Ok(settings)
-}
+pub(crate) use crate::app::browser::settings;
 
 async fn image(data: Vec<u8>, name: &str, media: &str) -> Result<Vec<u8>, ApiError> {
     let size = data.len() as u64;

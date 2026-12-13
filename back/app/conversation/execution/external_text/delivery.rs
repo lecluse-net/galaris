@@ -11,18 +11,15 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        conversation::activity,
-        harness::contracts::InferenceError,
-        messenger::{external_delivery::resolve_anchor, external_ingress::Scope},
+        conversation::activity, harness::contracts::InferenceError,
+        messenger::external_ingress::Scope,
     },
-    bridge::{matrix, telegram::live::reply_to_admitted},
+    bridge::{matrix, nextcloud::talk, one_bot, telegram::live::reply_to_admitted, whatsapp},
     core::http::AppState,
 };
 
-use super::{MATRIX_WORKER, WORKER, verify_inputs};
+use super::{CHANNELS, binding, workers};
 
-const OWNER: &str = "rust-telegram-delivery";
-const MATRIX_OWNER: &str = "rust-matrix-delivery";
 type Tx<'a> = Transaction<'a, Postgres>;
 
 #[derive(sqlx::FromRow)]
@@ -30,7 +27,8 @@ struct Draft {
     id: Uuid,
     room_id: Uuid,
     expired: bool,
-    matrix: bool,
+    platform: String,
+    owner: String,
     admission: Value,
     answer: Option<String>,
 }
@@ -45,7 +43,7 @@ struct Binding {
 
 impl Draft {
     fn target(&self) -> Option<(Scope, Uuid, &str)> {
-        let protocol = if self.matrix { "matrix" } else { "telegram" };
+        let protocol = super::Channel::from_platform(&self.platform).ok()?.protocol;
         let binding: Binding = serde_json::from_value(self.admission[protocol].clone()).ok()?;
         let source = *binding.inputs.last()?;
         let answer = self.answer.as_deref().filter(|s| !s.trim().is_empty())?;
@@ -93,25 +91,27 @@ async fn one(state: &AppState, only: Option<Uuid>) -> Result<bool, sqlx::Error> 
     let mut tx = state.pool.begin().await?;
     let Some(draft) = sqlx::query_as::<_,Draft>(
         "SELECT r.id,r.room_id,r.delivery_state='SENDING' AS expired,
-                a.inference_admission AS admission,a.worker_id=$4 AS matrix,
+                a.inference_admission AS admission,channel.platform,channel.owner,
                 CASE WHEN r.execution_result->'success'='true'::jsonb
                      AND jsonb_typeof(r.execution_result->'result')='string'
                      THEN r.execution_result->>'result' END AS answer
          FROM public.conversation_rounds r
          JOIN public.conversation_round_attempts a ON a.round_id=r.id AND a.attempt_number=r.attempt_count
+         JOIN unnest($2::text[], $3::text[], $4::text[]) channel(worker,platform,owner)
+           ON channel.worker=a.worker_id AND a.inference_admission ? channel.platform
          WHERE ($1::uuid IS NULL OR r.id=$1) AND r.status='SUCCEEDED' AND r.attempt_count=1
            AND a.status='SUCCESS'
-           AND ((a.worker_id=$2 AND a.inference_admission ? 'telegram' AND NOT (a.inference_admission ? 'matrix'))
-             OR (a.worker_id=$4 AND a.inference_admission ? 'matrix' AND NOT (a.inference_admission ? 'telegram')))
+           AND NOT (a.inference_admission ?| array_remove($3::text[], channel.platform))
            AND ((r.delivery_state='PENDING' AND NOT r.effect_started AND r.lease_token IS NULL
                  AND r.lease_owner IS NULL AND r.lease_expires_at IS NULL
                  AND r.control_action IS NULL AND NOT r.contact_authorization_pending
                  AND NOT EXISTS (SELECT FROM public.conversation_round_messages l
                                  WHERE l.round_id=r.id AND l.role='output'))
-             OR (r.delivery_state='SENDING' AND r.lease_owner=CASE WHEN a.worker_id=$4 THEN $5 ELSE $3 END
+             OR (r.delivery_state='SENDING' AND r.lease_owner=channel.owner
                 AND r.lease_expires_at<=clock_timestamp()))
          ORDER BY r.finished_at,r.id LIMIT 1 FOR NO KEY UPDATE OF r SKIP LOCKED")
-        .bind(only).bind(WORKER).bind(OWNER).bind(MATRIX_WORKER).bind(MATRIX_OWNER).fetch_optional(&mut *tx).await?
+        .bind(only).bind(workers().as_slice()).bind(CHANNELS.map(|c|c.protocol).as_slice())
+        .bind(CHANNELS.map(|c|c.owner).as_slice()).fetch_optional(&mut *tx).await?
         else { return Ok(false); };
     if draft.expired {
         finish(&mut tx, &draft, None).await?;
@@ -119,16 +119,21 @@ async fn one(state: &AppState, only: Option<Uuid>) -> Result<bool, sqlx::Error> 
         return Ok(true);
     }
 
-    let verified = match verify_inputs(&mut tx, key, draft.id, &draft.admission).await {
-        Ok(()) => true,
+    let verified = match binding::capture(&mut tx, key, draft.id).await {
+        Ok(inputs)
+            if inputs.channel.protocol == draft.platform
+                && draft.admission[inputs.channel.protocol] == inputs.proof =>
+        {
+            Some(inputs.account)
+        }
         Err(InferenceError::Storage) => {
             return Err(sqlx::Error::Protocol(
                 "External input verification failed".into(),
             ));
         }
-        Err(_) => false,
+        _ => None,
     };
-    let Some((scope, source, answer)) = draft.target().filter(|_| verified) else {
+    let Some(((scope, source, answer), expected)) = draft.target().zip(verified) else {
         finish(&mut tx, &draft, Some(&[])).await?;
         tx.commit().await?;
         return Ok(true);
@@ -137,26 +142,7 @@ async fn one(state: &AppState, only: Option<Uuid>) -> Result<bool, sqlx::Error> 
         tx.commit().await?;
         return Ok(true);
     }
-    let owner = if draft.matrix { MATRIX_OWNER } else { OWNER };
-    let proof = if draft.matrix {
-        let anchor = resolve_anchor(&mut tx, scope, source)
-            .await
-            .map_err(|_| sqlx::Error::Protocol("Matrix anchor verification failed".into()))?;
-        Some(
-            matrix::admitted_binding(
-                &mut tx,
-                scope,
-                key,
-                anchor.room_id(),
-                anchor.sender_id(),
-                anchor.bot_id(),
-            )
-            .await
-            .map_err(|_| sqlx::Error::Protocol("Matrix account verification failed".into()))?,
-        )
-    } else {
-        None
-    };
+    let owner = &draft.owner;
     let lease = Uuid::new_v4();
     sqlx::query(
         "UPDATE public.conversation_rounds SET delivery_state='SENDING',
@@ -175,14 +161,33 @@ async fn one(state: &AppState, only: Option<Uuid>) -> Result<bool, sqlx::Error> 
         format!("galaris:conversation:{}:reply/v1", scope.protocol).as_bytes(),
     );
     let receipts = tokio::time::timeout(Duration::from_secs(110), async {
-        if let Some(expected) = proof {
-            matrix::reply_to_admitted(state, scope, source, delivery_id, answer, expected)
-                .await
-                .ok()
-        } else {
-            reply_to_admitted(state, scope, source, delivery_id, answer)
-                .await
-                .ok()
+        match scope.protocol {
+            "matrix" => {
+                matrix::reply_to_admitted(state, scope, source, delivery_id, answer, expected)
+                    .await
+                    .ok()
+            }
+            "whatsapp" => {
+                whatsapp::reply_to_admitted(state, scope, source, delivery_id, answer, expected)
+                    .await
+                    .ok()
+            }
+            "nextcloud_talk" => {
+                talk::reply_to_admitted(state, scope, source, delivery_id, answer, expected)
+                    .await
+                    .ok()
+            }
+            "one_bot" => {
+                one_bot::reply_to_admitted(state, scope, source, delivery_id, answer, expected)
+                    .await
+                    .ok()
+            }
+            "telegram" => {
+                reply_to_admitted(state, scope, source, delivery_id, answer, Some(expected))
+                    .await
+                    .ok()
+            }
+            _ => None,
         }
     })
     .await
@@ -272,10 +277,12 @@ async fn finish(
     )
     .bind(draft.id)
     .bind(status)
-    .bind(if draft.matrix {
-        "Matrix delivery unconfirmed"
-    } else {
-        "Telegram delivery unconfirmed"
+    .bind(match draft.platform.as_str() {
+        "matrix" => "Matrix delivery unconfirmed",
+        "telegram" => "Telegram delivery unconfirmed",
+        "whatsapp" => "WhatsApp delivery unconfirmed",
+        "nextcloud_talk" => "Talk delivery unconfirmed",
+        _ => "OneBot delivery unconfirmed",
     })
     .execute(&mut **tx)
     .await?;

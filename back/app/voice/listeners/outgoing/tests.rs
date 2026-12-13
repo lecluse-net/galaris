@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::json;
 use sqlx::PgPool;
+mod matrix;
 
 pub(crate) async fn seed(
     pool: &PgPool,
@@ -63,6 +64,7 @@ pub(crate) async fn seed(
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL after DbAdmin"]
 async fn postgres_voice_outbound_claim_is_single_use_and_rechecks_account() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

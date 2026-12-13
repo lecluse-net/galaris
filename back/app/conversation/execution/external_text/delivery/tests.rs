@@ -90,7 +90,7 @@ async fn postgres_telegram_delivery_rechecks_authority_and_never_resends_unknown
         .await?;
     sqlx::query("UPDATE public.conversation_rounds SET effect_started=true,lease_owner=$2,lease_token=gen_random_uuid(),
         delivery_state='SENDING',lease_expires_at=clock_timestamp()-interval '1 minute' WHERE id=$1")
-        .bind(expired).bind(OWNER).execute(&mut *db).await?;
+        .bind(expired).bind(super::super::Channel::from_platform("telegram").unwrap().owner).execute(&mut *db).await?;
     sqlx::query("UPDATE public.conversation_rounds SET execution_result=jsonb_build_object(
         'success',true,'result','Uncertain synthetic receipt','text','Uncertain synthetic receipt') WHERE id=$1")
         .bind(uncertain).execute(&mut *db).await?;

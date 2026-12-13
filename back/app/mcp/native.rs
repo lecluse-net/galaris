@@ -30,6 +30,7 @@ use crate::app::{
 };
 
 mod approval;
+pub(crate) mod browser;
 pub(crate) mod conversation_approval;
 mod control;
 use crate::app::services::team_directory::approval::inspection;
@@ -280,6 +281,7 @@ enum Tool {
     Calendar(caps::calendar::Operation),
     Mail(caps::mail::Read),
     ConsoleStatus,
+    Browser(&'static caps::Tool),
     SearchWeb,
     Process(caps::ProcessRead),
     Topic(crate::app::topic::tools::Operation),
@@ -342,6 +344,7 @@ enum Permit {
     Calendar(crate::app::calendar::mcp::Permit),
     Mail(caps::mail::Read,[u8;32]),
     ConsoleStatus([u8;32]),
+    Browser,
     SearchWeb,
     DocumentShow(Uuid, String),
     Screenshot,
@@ -396,6 +399,7 @@ impl Tool {
             .chain(caps::calendar::Operation::ALL.map(Self::Calendar))
             .chain(caps::mail::Read::ALL.map(Self::Mail))
             .chain([Self::ConsoleStatus, Self::SearchWeb])
+            .chain(caps::browser::TOOLS.iter().map(Self::Browser))
             .chain([
                 Self::Upcoming,
                 Self::Forget,
@@ -492,6 +496,7 @@ impl Tool {
             Self::Calendar(op) => op.tool().name,
             Self::Mail(op) => op.tool().name,
             Self::ConsoleStatus => caps::console::STATUS.name,
+            Self::Browser(tool) => tool.name,
             Self::SearchWeb => caps::search::SEARCH_WEB.name,
             Self::Upcoming => caps::MEMORY_UPCOMING.name,
             Self::Forget => caps::MEMORY_FORGET.name,
@@ -563,7 +568,8 @@ impl Tool {
             Self::AudioMessage|Self::SendFile(_)|Self::Pdf|Self::Media(_)=>EffectPolicy::NonIdempotent,
             Self::AgentReference(caps::AgentReference::ResetHarness) => EffectPolicy::Idempotent,
             Self::Topic(crate::app::topic::tools::Operation::Create) => EffectPolicy::NonIdempotent,
-            Self::Forget
+            Self::Browser(_)
+            | Self::Forget
             | Self::Remember
             | Self::Summarize
             | Self::RoomMessage
@@ -1018,6 +1024,13 @@ impl Tool {
                     None,
                     Permit::Upcoming(contact),
                 )
+            }
+            Self::Browser(tool) => {
+                let (claim, _) = context.work()?;
+                let requester = authorize_work(tx,claim).await?.requester_user_id;
+                service_reads::require_owner(tx,agent,requester).await?;
+                let (service, connection) = caps::browser::account(tx, agent, tool).await?;
+                (service, connection, tool.description, caps::browser::schema(tool.name), None, Permit::Browser)
             }
             Self::SearchWeb => {
                 let (claim, _) = context.work()?;
@@ -2134,7 +2147,7 @@ pub(crate) async fn verify_receipt_with_key(
     }
     let (claim, _) = context.work()?;
     crate::app::work::inference::tool_effects::verify(tx, claim, call, binding, result).await?;
-    if matches!(permit, Permit::VoiceStart(..) | Permit::VoiceStop(..)) { return Ok(()); }
+    if matches!(permit, Permit::Browser | Permit::VoiceStart(..) | Permit::VoiceStop(..)) { return Ok(()); }
     if matches!(permit,Permit::Mail(caps::mail::Read::Change(_),_)){
         let current=Box::pin(mail_plan(tx,context,binding,call,encryption.ok_or(InferenceError::Forbidden)?)).await?;
         return if !current.pending(){Ok(())}else{Err(InferenceError::Forbidden)};
@@ -2558,7 +2571,7 @@ async fn dispatch(
             Outcome::Completed(plan.process(tx).await?)
         }
         Permit::Mail(..)=>return Err(InferenceError::Forbidden),
-        Permit::ConsoleStatus(_) | Permit::SearchWeb => return Err(InferenceError::Forbidden),
+        Permit::Browser | Permit::ConsoleStatus(_) | Permit::SearchWeb => return Err(InferenceError::Forbidden),
         Permit::Calendar(permit) => match permit
             .call(
                 tx,

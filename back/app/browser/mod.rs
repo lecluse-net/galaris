@@ -13,7 +13,8 @@ use crate::{
 
 mod network;
 mod render;
-pub(crate) use render::render_browser;
+pub(crate) use render::{render_browser,settings};
+pub(crate) mod session;
 mod privileges;
 #[cfg(test)]
 mod tests;

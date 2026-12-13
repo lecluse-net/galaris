@@ -64,12 +64,15 @@ fn kind(mime: &str) -> &'static str {
     }
 }
 
+pub(super) fn allowed(sender: &str, list: &str) -> bool {
+    !sender.is_empty() && sender.bytes().all(|b| b.is_ascii_digit())
+        && (list.trim().is_empty() || list.split([',', ';', '\n']).any(|s| phone(s) == sender))
+}
+
 pub(super) fn parse<'a>(raw: &'a Value, allowed: &str) -> Option<Observation<'a>> {
     let id = raw["id"].as_str().filter(|v| !v.is_empty())?;
     let sender = phone(raw["from"].as_str()?);
-    if sender.is_empty() || (!allowed.trim().is_empty()
-        && !allowed.split([',', ';', '\n']).any(|s| phone(s) == sender))
-    {
+    if !self::allowed(&sender, allowed) {
         return None;
     }
     let ty = raw["type"].as_str()?;

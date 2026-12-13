@@ -9,6 +9,7 @@ pub(super) struct Inputs {
     pub requester: Option<i32>,
     pub language: String,
     pub proof: Value,
+    pub account: [u8; 32],
     pub prompt: String,
 }
 
@@ -58,6 +59,7 @@ pub(super) async fn capture(
     let mut digest = Sha256::new();
     digest.update(round.as_bytes());
     let mut prompts = Vec::new();
+    let mut account = None;
     let mut participants = None;
     for source in &ids {
         let row = input::lock_input(tx, scope, *source)
@@ -66,7 +68,7 @@ pub(super) async fn capture(
         if !row.is_direct()
             || row.status() != InputStatus::Admitted
             || !row.belongs_to(round)
-            || channel.protocol == "matrix"
+            || matches!(channel.protocol, "matrix" | "whatsapp")
                 && external_ingress::push::has_media(tx, scope, *source)
                     .await
                     .map_err(storage)?
@@ -90,31 +92,39 @@ pub(super) async fn capture(
             }
         } else {
             participants = Some((row.sender_id().to_owned(), row.recipient_id().to_owned()));
-            let binding = if channel.protocol == "matrix" {
-                crate::bridge::matrix::admitted_binding(
-                    tx,
-                    scope,
-                    key,
-                    row.room_id(),
-                    row.sender_id(),
-                    row.recipient_id(),
-                )
-                .await?
-            } else {
-                admitted_binding(
-                    tx,
-                    scope,
-                    key,
-                    row.room_id(),
-                    row.sender_id(),
-                    row.recipient_id(),
-                )
-                .await
-                .map_err(|error| match error {
-                    crate::bridge::telegram::polling::Error::Journal => InferenceError::Storage,
-                    _ => DENIED,
-                })?
+            let room = row.room_id();
+            let sender = row.sender_id();
+            let bot = row.recipient_id();
+            use crate::{
+                app::messenger::external_delivery::DeliveryError,
+                bridge::{matrix, one_bot, whatsapp},
             };
+            let delivery_error = |error| match error {
+                DeliveryError::Storage(_) => InferenceError::Storage,
+                _ => DENIED,
+            };
+            let binding = match channel.protocol {
+                "matrix" => matrix::admitted_binding(tx, scope, key, room, sender, bot).await?,
+                "whatsapp" => whatsapp::admitted_binding(tx, scope, key, room, sender, bot)
+                    .await
+                    .map_err(delivery_error)?,
+                "nextcloud_talk" => {
+                    crate::bridge::nextcloud::talk::admitted_binding(tx, scope, key, *source)
+                        .await
+                        .map_err(delivery_error)?
+                }
+                "one_bot" => one_bot::admitted_binding(tx, scope, key, room, sender, bot)
+                    .await
+                    .map_err(delivery_error)?,
+                "telegram" => admitted_binding(tx, scope, key, room, sender, bot)
+                    .await
+                    .map_err(|error| match error {
+                        crate::bridge::telegram::polling::Error::Journal => InferenceError::Storage,
+                        _ => DENIED,
+                    })?,
+                _ => return Err(DENIED),
+            };
+            account = Some(binding);
             digest.update(binding);
         }
         digest.update(
@@ -139,6 +149,7 @@ pub(super) async fn capture(
     }
     Ok(Inputs {
         channel,
+        account: account.ok_or(DENIED)?,
         room,
         requester,
         language,
@@ -146,19 +157,6 @@ pub(super) async fn capture(
         proof: json!({"connection":connection,"service":service,
         "agent":agent,"inputs":ids,"digest":hex::encode(digest.finalize())}),
     })
-}
-
-pub(crate) async fn verify_inputs(
-    tx: &mut Tx<'_>,
-    key: &Encryption,
-    round: Uuid,
-    admission: &Value,
-) -> Result<(), InferenceError> {
-    let inputs = capture(tx, key, round).await?;
-    if admission[inputs.channel.protocol] != inputs.proof {
-        return Err(DENIED);
-    }
-    Ok(())
 }
 
 pub(in crate::app::conversation::execution) async fn authorize(

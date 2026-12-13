@@ -12,21 +12,67 @@ comparer les comportements historiques. Pour le détail courant, lancer
 `make rust-migration-status` et consulter les contrats de
 [`tooling/rust-migration/contracts.txt`](../../tooling/rust-migration/contracts.txt).
 
-Le relevé du 13 décembre distingue 212 contrats branchés, 44 partiels et
-5 absents. Vingt parcours ont été ajoutés au registre, dont neuf écarts
+Le relevé du 13 décembre distingue 215 contrats branchés, 44 partiels et
+2 absents. Vingt parcours ont été ajoutés au registre, dont neuf écarts
 qui n’étaient pas comptés séparément. Ces chiffres décrivent le branchement
 du code et ne constituent pas une recette de tous les modules.
 
 - **Objectifs et travail.** Le test PostgreSQL
   `postgres_goal_referrer_waits_reminds_and_resumes_once` exerce le Chat,
-  la réponse à une relance par un membre de l’équipe et une question Matrix
-  en salon direct avec serveur simulé. Le rejeu du message Matrix ne crée
-  ni second tour de conversation ni seconde reprise. Le compte doit être lié
-  et avoir déjà échangé avec l’agent. Les autres canaux restent à porter.
+  Matrix, Telegram, WhatsApp, Talk et OneBot avec des serveurs simulés. Le référent externe doit
+  disposer d’un compte lié et avoir déjà échangé en privé avec l’agent.
+  Le test vérifie la reprise unique malgré le rejeu de la réponse. Sur
+  Telegram, il répond à la relance puis à la question initiale après la
+  clôture. Cette dernière réponse doit rester hors de la file de conversation.
+  Le parcours Telegram vérifie aussi le refus d’un autre salon et le retrait
+  du compte. Une réponse Matrix à la question livrée annule la relance
+  différée sans attendre sa prochaine tentative. Sur WhatsApp, le test
+  reçoit une question libre puis une relance par modèle après 24 heures.
+  Il rejoue deux fois la même requête signée sur le webhook Rust avec les
+  accusés de lecture et de livraison. Sur Nextcloud Talk, le test part
+  d’un échange privé importé. Le serveur vérifie les participants et lit
+  les réponses à la question ou à ses relances sans marquer le salon comme lu.
+  Une réponse d’un tiers et un message destiné à un autre échange sont ignorés.
+  La réouverture de l’historique conserve le destinataire et la réponse admise.
+  Sur OneBot, le WebSocket Rust reçoit une réponse privée avant l’accusé
+  de la relance et la traite une seule fois malgré un doublon. Le test
+  vérifie le refus d’un mauvais secret et ignore les réponses mal corrélées.
+  Le test du déchiffrement des notifications PostgreSQL du relais Python
+  a été retiré avec ce relais. Le parcours WebSocket et les deux tests
+  d’annuaire couvrent le transport natif et la sélection des résultats.
+- **Conversations privées.** Le même scénario commence par un message texte
+  ordinaire reçu deux fois par webhook WhatsApp signé ou par WebSocket OneBot.
+  Les deux parcours aboutissent à une seule tentative et une réponse livrée
+  au bon contact, puis la réponse à la relance reste réservée à l’objectif.
+  Le premier essai WhatsApp échouait lors de la revérification des droits.
+  Le moteur ajoutait le délai réseau à la requête admise avant de la comparer
+  à l’original. Seul l’appel réseau reçoit désormais ce délai. Les tests de
+  livraison Telegram et Matrix passent aussi sur cette version. Les tests
+  qui préparaient directement un résultat ne traversaient pas ce contrôle.
+  Sur Nextcloud Talk, le test interrompt l’écoute après la découverte du
+  salon puis la relance. Le curseur persistant écarte l’ancien message.
+  L’écho du compte et le message d’un tiers sont ignorés. Deux exemplaires
+  du même texte produisent une seule réponse. Le lecteur OCS interroge
+  les salons privés toutes les cinq secondes sans marquer les messages lus.
+  Il enregistre la progression et les nouveaux messages dans la même
+  transaction. Un envoi sans légende de deux fichiers, rejoué deux fois,
+  conserve deux liens et une observation par URI du service de réception.
+  Les pièces jointes restent hors du traitement automatique du texte.
+  Les groupes, la signalisation HPB des messages, le traitement différé des
+  médias et les changements de compte pendant le traitement restent ouverts.
 - **Outils agentiques.** Les commandes de travail, la recherche en mémoire
   privée, les compétences, les captures d’écran avec consentement et les
-  appels sortants Nextcloud Talk ont des parcours natifs. Restent à exposer
-  les sessions navigateur, l’exécution et le contrôle de commandes Console.
+  appels sortants Talk et Matrix ont des parcours natifs. Restent à exposer
+  l’exécution et le contrôle de commandes Console.
+- **Navigateur.** Le test `postgres_work_http_browser_session_is_private_and_released`
+  pilote Chromium via un travail HTTP, un modèle simulé et une page locale.
+  Les dix outils utilisent la session du travail et renvoient les captures
+  sous forme de fichiers privés. Avec les politiques par défaut, le travail
+  attend un accord ponctuel avant chaque ouverture, navigation, saisie,
+  pression de touche ou clic. L’exécuteur compare la révision, l’URL et la
+  cible éventuelle avant d’agir. Le parcours vérifie aussi le rejet d’une
+  révision périmée, une capture en plusieurs fichiers et la libération des
+  sessions à la fin du travail. La reprise après interruption reste à qualifier.
 - **Messages vocaux.** `messenger_send_audio_message` utilise la voix de
   l’agent pour envoyer un MP3 au demandeur du travail dans son Chat privé.
   La politique par défaut demande une approbation. La sélection du dernier
@@ -47,8 +93,13 @@ du code et ne constituent pas une recette de tous les modules.
   `postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope`
   vérifie la sélection par service et par agents, le refus hors périmètre,
   l’approbation humaine et le rejeu sans nouvelle indexation.
-- **Parcours à terminer.** Les appels Matrix sortants restent absents.
-  Les processus externes, les reprises de travaux historiques et les effets
+- **Appels Matrix.** Le test PostgreSQL
+  `postgres_voice_outbound_matrix_negotiates_once_and_handles_rejection`
+  couvre la réservation unique, la sélection de l’appareil, le refus et
+  le blocage des salons chiffrés. Deux pairs WebRTC locaux échangent un
+  signal audio via un fournisseur simulé. La vérification en conditions
+  réelles avec relais TURN et client Matrix reste ouverte.
+- **Parcours à terminer.** Les processus externes, les reprises de travaux historiques et les effets
   différés des fournisseurs restent à qualifier sur les parcours concernés.
   Les rubriques historiques plus bas conservent leurs résultats d’origine.
 

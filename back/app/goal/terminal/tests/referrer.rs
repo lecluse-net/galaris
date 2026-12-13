@@ -1,11 +1,14 @@
 use super::*;
 use crate::app::goal::mcp::question;
-mod matrix;
+mod external;
 
 async fn provider(
     State(calls): State<Arc<AtomicUsize>>,
     Json(request): Json<Value>,
 ) -> ([(axum::http::HeaderName, &'static str); 1], String) {
+    if request["messages"].to_string().contains("Start review") && request["tools"].as_array().is_none_or(Vec::is_empty) && matches!(calls.load(Ordering::SeqCst),0|3) {
+        return review::stream(json!({"role":"assistant","content":"Ready to review"}),"stop");
+    }
     if calls.load(Ordering::SeqCst) == 0 {
         return model(State(calls), Json(request)).await;
     }
@@ -34,15 +37,15 @@ async fn provider(
 #[ignore = "requires synchronized disposable PostgreSQL rust_test and local HTTP"]
 async fn postgres_goal_referrer_waits_reminds_and_resumes_once()
 -> Result<(), Box<dyn std::error::Error>> {
-    for (delegated, external) in [(false, false), (true, false), (true, true)] {
-        exercise_referrer(delegated, external).await?;
+    for (delegated, platform) in [(false, "internal"), (true, "internal"), (true, "matrix"), (true, "telegram"), (true, "whatsapp"), (true, "nextcloud_talk"), (true, "one_bot")] {
+        exercise_referrer(delegated, platform).await?;
     }
     Ok(())
 }
 
 async fn exercise_referrer(
     delegated: bool,
-    external: bool,
+    platform: &'static str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let pool = PgPoolOptions::new()
@@ -84,7 +87,8 @@ async fn exercise_referrer(
     }
     let homeserver = format!("http://{}", listener.local_addr()?);
     let upstream = Router::new()
-        .fallback(matrix::upstream)
+        .fallback(external::upstream)
+        .layer(axum::Extension(Arc::new(AtomicUsize::new(0))))
         .route("/v1/chat/completions", post(provider))
         .with_state(calls.clone());
     let model = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
@@ -94,6 +98,8 @@ async fn exercise_referrer(
     let stop = CancellationToken::new();
     let app = routes()
         .merge(crate::app::chat::message_router::routes())
+        .merge(crate::bridge::whatsapp::routes())
+        .merge(crate::bridge::one_bot::routes())
         .with_state(AppState {
             pool: pool.clone(),
             secure_cookies: false,
@@ -108,13 +114,39 @@ async fn exercise_referrer(
     let account:i32=sqlx::query_scalar("INSERT INTO connections(service_id,agent_id,active) SELECT id,$1,true FROM services WHERE code='goal' RETURNING id").bind(agent).fetch_one(&pool).await?;
     let chat:i32=sqlx::query_scalar("INSERT INTO connections(service_id,agent_id,active) SELECT id,$1,true FROM services WHERE code='chat' RETURNING id").bind(agent).fetch_one(&pool).await?;
     let previous = crate::core::params::stored_value(&pool, "MESSENGER_ENABLED_CHANNELS").await?;
+    let graph = crate::core::params::stored_value(&pool, "MESSENGER_WHATSAPP_GRAPH_URL").await?;
+    let external = platform != "internal";
     let channel = if external {
-        Some(matrix::setup(&pool, &key, agent, reviewer, &homeserver).await?)
+        Some(external::setup(&pool, &key, agent, reviewer, &homeserver, platform,&base).await?)
     } else {
         None
     };
+    let adapter = if let Some(scope)=channel.filter(|s|s.protocol=="one_bot"){
+        Some(external::adapter(&pool,&key,scope,&base).await?)
+    }else{None};
+    if let Some(scope)=channel.filter(|s|matches!(s.protocol,"whatsapp"|"one_bot")){
+        let shutdown=CancellationToken::new();
+        let state=AppState{pool:pool.clone(),encryption:Some(key.clone()),secure_cookies:false,shutdown:shutdown.clone()};
+        let dispatch=tokio::spawn(crate::app::conversation::execution::serve_external_text(state,shutdown.clone()));
+        let inference=tokio::spawn(worker::serve(pool.clone(),Some(key.clone()),shutdown.clone()));
+        let delivery=tokio::time::timeout(Duration::from_secs(16),async{
+            loop {
+                let records:Vec<(String,String)>=sqlx::query_as("SELECT r.delivery_state,m.text FROM conversation_rounds r
+                    JOIN messenger_rooms room ON room.id=r.room_id
+                    JOIN conversation_round_messages l ON l.round_id=r.id AND l.role='output'
+                    JOIN messenger_messages m ON m.id=l.message_id AND m.direction='outbound' AND m.status='sent'
+                    WHERE room.connection_id=$1").bind(scope.connection_id).fetch_all(&pool).await.unwrap();
+                if !records.is_empty(){break records}
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }).await;
+        shutdown.cancel();
+        dispatch.await?;
+        inference.await?;
+        assert_eq!(delivery.expect("missing ordinary private reply"),vec![("DELIVERED".to_owned(),"Ready to review".to_owned())]);
+    }
     let (connection, peer) = channel.map_or((chat, format!("user:{reviewer}")), |c| {
-        (c.connection_id, "@human:test".to_owned())
+        (c.connection_id, external::peer(platform).to_owned())
     });
     let (status,result)=call(&client,Method::POST,&format!("{base}/goals"),Some(&token),Some(json!({"title":"Confirm option","agent_id":agent,"description":"<p>Verify the selected option.</p>","referrer_max_reminders":1,
     "referrer":{"type":"MESSENGER","connection_id":connection,"user_id":peer,"display_name":"Reviewer"}}))).await;
@@ -129,7 +161,9 @@ async fn exercise_referrer(
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{result}");
-    let ticker = tokio::spawn(serve_manual_runs(pool.clone(), key.clone(), stop.clone()));
+    let ticker = tokio::spawn(crate::bridge::telegram::live::POLLING_PEER.scope(
+        homeserver, serve_manual_runs(pool.clone(), key.clone(), stop.clone()),
+    ));
     let scheduler = tokio::spawn(native_text::serve(
         pool.clone(),
         Some(key.clone()),
@@ -146,7 +180,7 @@ async fn exercise_referrer(
  }).await;
     let (work, child, room) = pending.expect("missing private Goal question");
     if let Some(channel) = channel {
-        matrix::reply(&pool, channel, &room).await?;
+        external::reply(&pool, channel, &room, child, &base).await?;
     } else {
         for _ in 0..2 {
             sqlx::query("UPDATE public.work SET data=jsonb_set(data,'{awaiting_reply,next_action_at}',to_jsonb(clock_timestamp()-interval '1 minute')) WHERE id=$1").bind(child).execute(&pool).await?;
@@ -236,12 +270,73 @@ async fn exercise_referrer(
         }
     })
     .await?;
+    if let Some(scope) = channel.filter(|s| s.protocol == "telegram") {
+        external::late_reply(&pool, scope).await?;
+    }
+    if let Some(scope) = channel.filter(|s| s.protocol == "nextcloud_talk") {
+        external::reopen(&pool, &key, scope, &room).await?;
+        let channel_state=AppState{pool:pool.clone(),encryption:Some(key.clone()),secure_cookies:false,shutdown:stop.clone()};
+        // Restart between discovery and the first new message.
+        let seed=CancellationToken::new();
+        let listener=tokio::spawn(crate::bridge::nextcloud::talk::serve(channel_state.clone(),seed.clone()));
+        tokio::time::timeout(Duration::from_secs(5),async{
+            while !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM messenger_listener_state
+                WHERE connection_id=$1 AND protocol_cursors#>>'{talk_live,rooms,review}'='15')")
+                .bind(scope.connection_id).fetch_one(&pool).await.unwrap(){
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }).await?;
+        seed.cancel();
+        listener.await?;
+        let shutdown=CancellationToken::new();
+        let dispatch=tokio::spawn(crate::app::conversation::execution::serve_external_text(channel_state,shutdown.clone()));
+        let delivered=tokio::time::timeout(Duration::from_secs(15),async{
+            loop {
+                let found=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM messenger_messages m
+                    JOIN conversation_round_messages l ON m.id=l.message_id AND l.role='output'
+                    JOIN conversation_rounds r ON r.id=l.round_id AND r.delivery_state='DELIVERED'
+                    WHERE m.connection_id=$1 AND m.remote_message_id='21' AND m.text='Ready to review')")
+                    .bind(scope.connection_id).fetch_one(&pool).await.unwrap();
+                if found {break}
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }).await;
+        shutdown.cancel();
+        dispatch.await?;
+        delivered.expect("missing live Talk reply after restart");
+        let ids:Vec<String>=sqlx::query_scalar("SELECT remote_message_id FROM messenger_messages WHERE connection_id=$1 ORDER BY remote_message_id")
+            .bind(scope.connection_id).fetch_all(&pool).await?;
+        assert_eq!(ids,["10","11","12","15","18","20","21"]);
+        let files: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT f.external_identifier,f.name,(SELECT count(*) FROM file_observation_repairs o
+                JOIN services s ON s.id=m.service_id WHERE o.connection_id=m.connection_id
+                AND o.payload#>>'{result,uri}'=s.code||'://review/'||f.id::text)
+             FROM messenger_messages m JOIN messenger_message_files l ON l.message_id=m.id
+             JOIN messenger_files f ON f.id=l.file_id AND f.connection_id=m.connection_id
+             WHERE m.connection_id=$1 AND m.remote_message_id='20' AND m.status='received'
+               AND jsonb_array_length(m.attachments)=2
+               AND NOT EXISTS(SELECT FROM conversation_round_messages r WHERE r.message_id=m.id)
+             ORDER BY f.external_identifier")
+            .bind(scope.connection_id).fetch_all(&pool).await?;
+        assert_eq!(files,vec![("51".into(),"Agenda.txt".into(),1),("52".into(),"Map.png".into(),1)]);
+    }
+    if let Some(adapter)=adapter {
+        adapter.abort();
+        let scope=channel.unwrap();
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM messenger_messages WHERE connection_id=$1 AND direction='outbound' AND status='sent' AND metadata ? 'native_goal_question'")
+            .bind(scope.connection_id).fetch_one(&pool).await?;
+        assert_eq!(count,2);
+    }
     stop.cancel();
     ticker.await?;
     scheduler.await?;
     worker.await?;
     model.abort();
     server.abort();
+    if platform == "whatsapp" {
+        sqlx::query("UPDATE params SET value=$1 WHERE name='MESSENGER_WHATSAPP_GRAPH_URL'")
+            .bind(graph).execute(&pool).await?;
+    }
     if external {
         sqlx::query("UPDATE params SET value=$1 WHERE name='MESSENGER_ENABLED_CHANNELS'")
             .bind(previous)

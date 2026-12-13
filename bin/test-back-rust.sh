@@ -125,7 +125,15 @@ if [[ "$scope" == "--upgrade" ]]; then
 fi
 
 agent_database_tests() {
-    "${compose[@]}" run --rm --no-deps \
+    local browser_test=app::work::native_router::tests::explicit_exec::browser::postgres_work_http_browser_session_is_private_and_released
+    local options=()
+    if [[ -z "$scope" || "$scope" == --work || "$scope" == --agentic ||
+          ( "$scope" == --filter && "$browser_test" == *"$filter"* ) ]]; then
+        compose+=(-f compose.rust-browser-tests.yaml)
+        "${compose[@]}" up --build --detach --wait --wait-timeout 60 browser-executor
+        options+=(--use-aliases)
+    fi
+    "${compose[@]}" run --rm --no-deps "${options[@]}" \
         -e APP_ENV=test -e POSTGRES_HOST=postgres -e POSTGRES_DB=rust_test -e POSTGRES_USER=rust_test \
         -e 'POSTGRES_PASSWORD=synthetic@rust:test/only' \
         -e 'GALARIS_INFERENCE_TEST_DATABASE_URL=postgres://rust_test:synthetic%40rust%3Atest%2Fonly@postgres:5432/rust_test' \

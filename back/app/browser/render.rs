@@ -1,7 +1,32 @@
 //! Bounded rendering transport for authorized local content and owner-scoped captures.
 use crate::core::http::ApiError;
+use crate::core::params;
 use axum::http::StatusCode;
-use serde_json::Value;
+use serde_json::{Value, json};
+use sqlx::PgConnection;
+pub(crate) async fn settings(db: &mut PgConnection) -> Result<Value, ApiError> {
+    let mut settings = json!({});
+    for key in [
+        "session_ttl_seconds",
+        "max_sessions",
+        "content_max_chars",
+        "html_max_bytes",
+        "screenshot_tile_height",
+        "screenshot_max_tiles",
+        "screenshot_max_total_bytes",
+        "viewport_width",
+        "viewport_height",
+    ] {
+        let name = format!("BROWSER_{}", key.to_ascii_uppercase());
+        let stored = params::stored_value_in(&mut *db, &name).await?;
+        let value = params::normalized_runtime_value(&name, stored.as_deref())
+            .and_then(|v| v.parse::<u64>().ok())
+            .ok_or_else(ApiError::internal)?;
+        settings[key] = json!(value);
+    }
+    Ok(settings)
+}
+
 use std::time::Duration;
 
 fn failed() -> ApiError {
@@ -20,6 +45,8 @@ pub(crate) async fn render_browser(
             | "render-svg-thumbnail"
             | "render-html"
             | "open"
+            | "action"
+            | "close-owner"
             | "close"
     ) {
         return Err(failed());

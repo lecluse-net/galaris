@@ -19,6 +19,8 @@ pub(super) const REFUSED: &str =
 pub(super) fn invalid_message(binding: &Binding) -> &'static str {
     if binding.name == search::SEARCH_WEB.name {
         "Provide a nonempty search query."
+    } else if binding.name.starts_with("browser_") {
+        "Invalid browser arguments."
     } else if binding.name == caps::FILE_CREATE.name && binding.context_hash.is_some() {
         "Supply a complete UTF-8 SKILL.md with valid YAML frontmatter for the requested Service."
     } else if binding.name == caps::FILE_CREATE.name {
@@ -30,6 +32,8 @@ pub(super) fn invalid_message(binding: &Binding) -> &'static str {
 pub(super) fn refused(binding: &Binding) -> &'static str {
     if binding.name == search::SEARCH_WEB.name {
         "Web search declined or approval expired. Do not retry this request."
+    } else if binding.name.starts_with("browser_") {
+        "Browser action declined or approval expired. Do not retry this request."
     } else if binding.mail.is_some(){
         "Mail processing declined or approval expired. Do not retry this request."
     }else if binding.name == caps::FILE_CREATE.name {
@@ -108,6 +112,33 @@ pub(crate) async fn catalogue_with_key(
             }
         }
         return Ok(list);
+    }
+    if key.is_some() {
+        for tool in caps::browser::approvals() {
+            if list.iter().any(|d| d.name == tool.name) || !access.allows(Tool::Browser(tool)) {
+                continue;
+            }
+            let account = async {
+                service_reads::require_owner(tx, agent, requester).await?;
+                caps::browser::ask(tx, agent, tool).await
+            }.await;
+            match account {
+                Ok((service, connection)) => list.push(Definition {
+                    name: tool.name.into(),
+                    description: tool.description.into(),
+                    schema: caps::browser::schema(tool.name),
+                    policy: EffectPolicy::NonIdempotent,
+                    binding: Binding {
+                        agent, run, service: Some(service), connection: Some(connection),
+                        name: tool.name.into(), ask: true,
+                        mail: None, requester: None, skill: None, context_hash: None,
+                        contacts: None, management: None, documentation: None,
+                    },
+                }),
+                Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => (),
+                Err(error) => return Err(error),
+            }
+        }
     }
     for op in super::work_changes() {
         if matches!(op, caps::ServiceChange::Calendar(_)) && list.iter().any(|d| d.name == op.tool().name) { continue; }
@@ -312,7 +343,7 @@ pub(crate) fn work_proposal(
         || binding.skill.is_some()
         || binding.requester.is_some()
         || binding.context_hash.is_some()
-            != (skill_path.is_some() || read.administration().is_some()
+            != (browser::needs_observation(binding) || skill_path.is_some() || read.administration().is_some()
                 || matches!(
                     read,
                     approval::Action::Inspect(_) | approval::Action::Service(_) | approval::Action::MailProcess | approval::Action::MailChange(_)
@@ -327,7 +358,7 @@ pub(crate) fn work_proposal(
                 .map(|q| Tool::AgentReference(q).policy())
                 .unwrap_or(if read == approval::Action::Service(caps::ServiceChange::AnalysisCancel) || read==approval::Action::MailProcess {
                     EffectPolicy::Idempotent
-                } else if matches!(read, approval::Action::Service(_) | approval::Action::MailChange(_)) {
+                } else if matches!(read, approval::Action::Browser(_) | approval::Action::Service(_) | approval::Action::MailChange(_)) {
                     EffectPolicy::NonIdempotent
                 } else if let approval::Action::Inspect(op) = read {
                     Tool::Inspect(op).policy()
@@ -361,6 +392,11 @@ pub(crate) fn work_proposal(
         )?.for_work(claim.work_id))
     } else if let approval::Action::Inspect(op) = read {
         DirectoryApprovalInput::Inspect(op, input)
+    } else if let approval::Action::Browser(tool) = read {
+        if binding.mail.is_some() {
+            return Err(InferenceError::Forbidden);
+        }
+        DirectoryApprovalInput::Browser(tool, input, binding.context_hash)
     } else if read == approval::Action::SearchWeb {
         if binding.mail.is_some() {
             return Err(InferenceError::Forbidden);
@@ -462,6 +498,13 @@ pub(super) async fn proposal(
         {
             return Err(InferenceError::Forbidden);
         }
+    } else if let DirectoryApprovalInput::Browser(tool, _, _) = &proposal.arguments {
+        service_reads::require_owner(tx, claim.agent_id, active.requester_user_id).await?;
+        if caps::browser::ask(tx, claim.agent_id, tool).await?
+            != (proposal.scope.service_id, proposal.scope.connection_id)
+        {
+            return Err(InferenceError::Forbidden);
+        }
     } else if let DirectoryApprovalInput::SearchWeb(input) = &proposal.arguments {
         service_reads::require_owner(tx, claim.agent_id, active.requester_user_id).await?;
         if search::account(tx, claim.agent_id, State::Ask).await?
@@ -550,6 +593,13 @@ pub(crate) async fn pending(tx: &mut Tx<'_>, request_id: Uuid) -> Result<bool, I
             Ok(grant) => {
                 Ok(grant.scope.service_id == service && grant.scope.connection_id == connection)
             }
+            Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => Ok(false),
+            Err(error) => Err(error),
+        };
+    }
+    if let Some(approval::Action::Browser(tool)) = approval::Action::from_name(&name) {
+        return match caps::browser::ask(tx, agent, tool).await {
+            Ok(pair) => Ok(pair == (service, connection)),
             Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => Ok(false),
             Err(error) => Err(error),
         };

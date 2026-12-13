@@ -28,8 +28,17 @@ WITH events AS (
         sender_messenger_user_id=excluded.sender_messenger_user_id, user_id=excluded.user_id
     WHERE m.messenger_room_id=excluded.messenger_room_id AND m.service_id=excluded.service_id
       AND m.platform=excluded.platform AND m.deleted_at IS NULL
+      AND NOT (m.metadata ?| ARRAY['rust_external_delivery/v1','native_goal_reply','rust_external_observation'])
     RETURNING id,remote_message_id,direction
+), visible AS (
+    SELECT * FROM recorded
+    UNION ALL
+    -- Reopening history must retain the recipient and the original delivery evidence.
+    SELECT m.id,m.remote_message_id,m.direction FROM public.messenger_messages m
+    JOIN latest ON latest.remote=m.remote_message_id AND latest.direction=m.direction
+    WHERE m.connection_id=$3 AND m.service_id=$4 AND m.messenger_room_id=$5 AND m.platform='nextcloud_talk'
+      AND m.deleted_at IS NULL AND m.metadata ?| ARRAY['rust_external_delivery/v1','native_goal_reply','rust_external_observation']
 )
-SELECT recorded.id FROM events JOIN recorded
+SELECT recorded.id FROM events JOIN visible recorded
   ON recorded.remote_message_id=events.remote AND recorded.direction=events.direction
 ORDER BY events.n

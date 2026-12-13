@@ -6,6 +6,7 @@ use crate::app::services::native_capabilities::{
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Action {
+    Browser(&'static crate::app::services::native_capabilities::Tool),
     SearchWeb,
     MailProcess,
     MailChange(crate::app::services::native_capabilities::mail::Change),
@@ -57,12 +58,14 @@ impl Action {
     pub(crate) fn from_name(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
+            .chain(crate::app::services::native_capabilities::browser::approvals().map(Self::Browser))
             .chain(Reference::ALL.map(Self::Change))
             .chain(ServiceChange::ALL.map(Self::Service))
             .find(|action| action.name() == name)
     }
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Self::Browser(tool) => tool.name,
             Self::SearchWeb => crate::app::services::native_capabilities::search::SEARCH_WEB.name,
             Self::MailProcess => "mail_process",
             Self::MailChange(op) => op.tool().name,
@@ -95,7 +98,7 @@ impl Action {
                         crate::app::services::native_capabilities::ProcessChange::Sync
                     )
             )
-        ) || self == Self::SearchWeb
+        ) || matches!(self, Self::SearchWeb | Self::Browser(_))
             || matches!(self, Self::Service(ServiceChange::Skill(change)) if change.files())
             || matches!(self, Self::MailChange(_))
             || self == super::dispatch::ACTION
@@ -103,7 +106,7 @@ impl Action {
     pub(crate) fn mutation(self) -> bool {
         matches!(
             self,
-            Self::Service(_) | Self::MailProcess | Self::MailChange(_)
+            Self::Browser(_) | Self::Service(_) | Self::MailProcess | Self::MailChange(_)
         ) || self == Self::CreateFile
             || self.administration().is_some()
     }

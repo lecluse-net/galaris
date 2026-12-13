@@ -34,7 +34,7 @@ async fn load(
  AND i.agent_id=w.agent_id AND i.connection_id=c.messenger_connection_id AND i.room_id=c.message_group_id
  AND i.metadata->'goal_id'=to_jsonb(w.goal_id) AND m.user_id=i.user_id
  AND ((m.platform='internal' AND m.status='accepted' AND i.user_id='user:'||w.requester_user_id::text)
-   OR (m.platform='matrix' AND m.status='sent' AND i.metadata ? 'matrix_source'))
+   OR (m.platform IN ('matrix','telegram','whatsapp','nextcloud_talk','one_bot') AND m.status IN ('sent','delivered','read') AND i.metadata ? (m.platform||'_source')))
  AND m.messenger_room_id::text=i.room_id AND m.deleted_at IS NULL AND m.direction='outbound'
  AND m.metadata->'native_goal_question'=to_jsonb(i.id) AND m.service_id=i.service_id AND m.connection_id=i.connection_id
  AND ($2::uuid IS NULL OR m.id=$2 OR EXISTS (
@@ -85,7 +85,7 @@ pub(crate) async fn answer(
     resume(pool, tx, key, q, w, message, text).await
 }
 
-pub(super) async fn matrix_answer(
+pub(super) async fn external_answer(
     pool: &PgPool,
     tx: &mut Tx<'_>,
     key: &Encryption,
@@ -93,7 +93,7 @@ pub(super) async fn matrix_answer(
     message: Uuid,
 ) -> Result<(), LaunchError> {
     let (q, w) = load(tx, id, None).await?;
-    let Destination::Matrix(route) = &q.recipient else {
+    let Destination::External(route) = &q.recipient else {
         return Err(LaunchError::Forbidden);
     };
     let text = route.answer(tx, key, id, message).await?;
@@ -152,7 +152,7 @@ pub(crate) async fn advance(pool: &PgPool) -> Result<(), InferenceError> {
         "SELECT i.id FROM public.messenger_interactions i
    JOIN public.work c ON c.id::text=i.metadata->>'await_work_id'
    WHERE i.kind='goal_referrer_question' AND i.status='PENDING' AND i.metadata ? 'native_referrer'
-   AND NOT (i.metadata ?| ARRAY['matrix_delivery','matrix_answer'])
+   AND NOT (i.metadata ?| ARRAY['matrix_delivery','matrix_answer','telegram_delivery','telegram_answer','whatsapp_delivery','whatsapp_answer','nextcloud_talk_delivery','nextcloud_talk_answer','one_bot_delivery','one_bot_answer'])
    AND c.status='DISPATCH' AND c.paused AND c.deleted_at IS NULL
    AND CASE WHEN pg_input_is_valid(c.data#>>'{awaiting_reply,next_action_at}','timestamp with time zone')
        THEN (c.data#>>'{awaiting_reply,next_action_at}')::timestamptz<=clock_timestamp() ELSE false END
@@ -205,10 +205,10 @@ pub(crate) async fn advance(pool: &PgPool) -> Result<(), InferenceError> {
                 Destination::Chat(_) => {
                     messenger::process_choices::remind(&mut tx, w.prompt, id, count + 1).await?
                 }
-                Destination::Matrix(_) => {
+                Destination::External(_) => {
                     let delivery = Uuid::new_v5(&id, format!("reminder:{}", count + 1).as_bytes());
-                    sqlx::query("UPDATE messenger_interactions SET metadata=metadata||jsonb_build_object('matrix_delivery',$2::uuid) WHERE id=$1")
-                        .bind(id).bind(delivery).execute(&mut *tx).await.map_err(storage)?;
+                    sqlx::query("UPDATE messenger_interactions SET metadata=metadata||jsonb_build_object($3::text,$2::uuid) WHERE id=$1")
+                        .bind(id).bind(delivery).bind(format!("{}_delivery", q.scope.platform)).execute(&mut *tx).await.map_err(storage)?;
                 }
             }
             sqlx::query("UPDATE public.work SET data=jsonb_set(data,'{awaiting_reply}',(data->'awaiting_reply')||jsonb_build_object(

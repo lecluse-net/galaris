@@ -152,6 +152,7 @@ impl Turn {
             .filter(|item| {
                 item.policy == EffectPolicy::Read
                     || item.name.starts_with("project_")
+                    || item.name.starts_with("browser_")
                     || native::is_reference_change(&item.name)
                     || native::is_service_change(&item.name)
                     || matches!(item.name.as_str(),"process_admin_get"|"process_admin_list"|"process_admin_list_runs"|"process_admin_get_run")
@@ -432,9 +433,9 @@ impl Turn {
             let next=self.advance(tx,chain,batch.first,key).await?;
             return Ok(Progress::File(next,Box::new(pending)));
         }
-        if batch.queued.iter().any(|(call,binding)|call.tool_name=="console_status" || native::search::direct(binding)){
+        if batch.queued.iter().any(|(call,binding)|call.tool_name=="console_status" || native::search::direct(binding) || native::browser::direct(binding) || native::browser::needs_observation(binding)){
             if batch.queued.len()!=1 {
-                return Err(InferenceError::InvalidRequest("Run this remote read in a separate turn."));
+                return Err(InferenceError::InvalidRequest("Run this remote operation in a separate turn."));
             }
             let (call,binding)=batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
             return Box::pin(probe::prepare(tx,self,chain,call,binding,encryption.ok_or(InferenceError::Forbidden)?)).await;
