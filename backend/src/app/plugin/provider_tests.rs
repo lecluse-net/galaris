@@ -698,8 +698,7 @@ async fn postgres_signed_provider_http_install_activate_replace_and_withdraw() {
         StatusCode::NOT_FOUND,
     )
     .await;
-    // Rust can install an executable without importing it. Selection and
-    // qualification still belong to the Python worker that owns its registry.
+    // Simulate an executable installed under the historical catalogue policy.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let coexist = format!("http://{}/api/plugins", listener.local_addr().unwrap());
     let app = router::configured_routes(Ok(policy.clone()), true).with_state(state);
@@ -726,7 +725,19 @@ async fn postgres_signed_provider_http_install_activate_replace_and_withdraw() {
     assert_eq!(installed["installed"], true);
     assert_eq!(installed["active"], false);
     assert_eq!(installed["selected"], false);
-    // Simulate the runtime selection, then its distinct success receipt.
+    for endpoint in [&base, &coexist] {
+        let activate = |token: &str| {
+            client
+                .post(format!("{endpoint}/{drawing}/3.0.0/activate"))
+                .bearer_auth(token)
+                .json(&json!({"host_identity":policy.host_identity}))
+        };
+        receive(activate(&reader), StatusCode::FORBIDDEN).await;
+        let error = receive(activate(&editor), StatusCode::CONFLICT).await;
+        assert_eq!(error["detail"], "unsupported_runtime");
+    }
+    // A previous installation could have selected the release. A separate
+    // durable event is still needed before the browser can access the asset.
     let release: i32 = sqlx::query_scalar(
         "UPDATE public.plugin_releases SET active=true
          WHERE code=$1 AND digest=$2 AND installed AND NOT active RETURNING id",

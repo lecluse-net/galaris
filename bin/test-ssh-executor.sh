@@ -10,7 +10,7 @@ cleanup() {
 trap cleanup EXIT
 if [[ -z "$image" ]]; then
   owned_image="galaris-ssh-tests-$$"
-  docker build --build-context console_assets=./back/app/console/assets -t "$owned_image" ssh-executor
+  docker build -t "$owned_image" ssh-executor
   image=$(docker image inspect --format '{{.Id}}' "$owned_image")
 fi
 docker run --rm --network none --user 0:0 --entrypoint python3 \

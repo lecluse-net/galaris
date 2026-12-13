@@ -1,6 +1,7 @@
 //! Mutations of canonical Contact projections and their strong identities. These
 //! operations intentionally never write a body or use a generic Memory editor.
 
+pub(super) mod messenger;
 mod projection;
 
 use std::collections::BTreeSet;

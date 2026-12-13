@@ -78,7 +78,7 @@ distribuée. Les sessions audio persistantes qui ne sont pas tracées comme `LLM
 ne sont pas comptées comme des appels physiques Chat/Responses. La découverte des modèles,
 les lectures de crédits et les authentifications ne sont pas des générations.
 
-Les [tests du scheduler](../../../back/app/llm/tests/test_provider_scheduler.py) vérifient
+Les [tests du scheduler](../../../back-python/app/llm/tests/test_provider_scheduler.py) vérifient
 concurrence, priorités, capacité protégée, annulation, changement à chaud et indépendance
 des fournisseurs. Le [contrat accepté](../../../project/decisions/0181-provider-llm-admission.md)
 précise les autres parcours et limites de qualification. Les

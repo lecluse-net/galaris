@@ -200,6 +200,7 @@ pub(super) async fn prepare(
         return Err(invalid(&headers));
     }
     let mut tx = state.pool.begin().await?;
+    actor.lock_identity(&mut tx, &headers).await?;
     if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["SERVICE_EDIT"]).await? {
         return Err(denied());
     }
@@ -228,37 +229,4 @@ pub(super) async fn prepare(
             json!({"agent_id":data.agent_id,"code":data.definition["code"],"reference":reference,"expires_in_seconds":TTL}),
         ),
     ))
-}
-
-#[derive(Deserialize)]
-struct Proof {
-    purpose: String,
-    agent: i32,
-    reference: String,
-    nonce: String,
-    issued: i64,
-}
-
-// Only installed on the internal coexistence listener. Both directions use
-// authenticated encryption, and Python binds the reply to its fresh nonce.
-pub(super) async fn resolve(
-    State(state): State<AppState>,
-    Json(token): Json<String>,
-) -> Result<Json<String>, ApiError> {
-    let key = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
-    if token.len() > 2048 {
-        return Err(denied());
-    }
-    let proof: Proof =
-        serde_json::from_str(&key.decrypt(&token).map_err(|_| denied())?).map_err(|_| denied())?;
-    if proof.purpose != "resolve-mcp-candidate-v1"
-        || proof.nonce.len() != 43
-        || proof.issued.abs_diff(chrono::Utc::now().timestamp()) > 30
-    {
-        return Err(denied());
-    }
-    let data = lookup(&proof.reference, proof.agent, key).ok_or_else(denied)?;
-    let response =
-        json!({"purpose":"resolved-mcp-candidate-v1","nonce":proof.nonce,"candidate":data});
-    Ok(Json(key.encrypt(&response.to_string())))
 }

@@ -5,12 +5,12 @@ cd "$(dirname "$0")/.."
 export RELEASE_DIR=$(realpath "${RELEASE_DIR:?RELEASE_DIR is required}")
 bash bin/load-release.sh "$RELEASE_DIR"
 candidate_id=$(<"$RELEASE_DIR/REFERENCE_IMAGE_ID")
+[[ "$candidate_id" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 2
 test "$(docker image inspect --format '{{.Id}}' "$candidate_id")" = "$candidate_id"
-admin_id=$(awk '$2 ~ /^galaris-release-code-executor:/ {print $1}' "$RELEASE_DIR/IMAGE_IDS")
 candidate_rust_id=$(awk '$2 ~ /^galaris-release-rust-back:/ {print $1}' "$RELEASE_DIR/IMAGE_IDS")
-qualification=(docker run --rm --pull never --network none --read-only --user "$(id -u):$(id -g)" --entrypoint python3
-  -v "$PWD/back/scripts/release_qualification.py:/qualification.py:ro"
-  -v "$RELEASE_DIR:/evidence" "$admin_id" /qualification.py)
+[[ "$candidate_rust_id" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 2
+qualification=(docker run --rm --pull never --network none --read-only --user "$(id -u):$(id -g)"
+  -v "$RELEASE_DIR:/evidence" "$candidate_rust_id" release)
 "${qualification[@]}" check-upgrade /evidence
 EMBEDDED_HARNESS_IMAGE="$candidate_id" EMBEDDED_HARNESS_RUST_IMAGE="$candidate_rust_id" \
   EMBEDDED_HARNESS_REVISION="$(<"$RELEASE_DIR/SOURCE_COMMIT")" \
@@ -40,7 +40,7 @@ while read -r image_id image_tag; do
 done < "$RELEASE_DIR/IMAGE_IDS"
 tests_sha256=$(sha256sum bin/test-release.sh bin/test-e2e.sh bin/security-check.sh bin/test-embedded-harness-image.sh \
   bin/test-release-standalone.sh compose.e2e.yaml compose.e2e-reference.yaml compose.release-e2e.yaml compose.release-reference.yaml compose.release-standalone.yaml \
-  back/scripts/qualify_embedded_harness_image.py back/scripts/release_qualification.py e2e/fixtures/browser-token \
+  back-python/scripts/qualify_embedded_harness_image.py backend/src/core/release.rs backend/src/core/release/*.rs e2e/fixtures/browser-token \
   | sha256sum | cut -d ' ' -f1)
 "${qualification[@]}" qualify /evidence --standalone-tested --tests-commit "$(git rev-parse HEAD)" --tests-sha256 "$tests_sha256"
 cp "$RELEASE_DIR/IMAGE_IDS" "$RELEASE_DIR/TESTED_IMAGE_IDS"

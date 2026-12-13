@@ -26,7 +26,8 @@ async fn process(pool: &PgPool, kind: &str, id: &str) -> Result<()> {
 
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL"]
-async fn postgres_memory_agent_goal_source_projections_preserve_revisions_and_scope() -> Result<()> {
+async fn postgres_memory_agent_goal_source_projections_preserve_revisions_and_scope() -> Result<()>
+{
     let settings = Settings::from_env()?;
     assert_eq!(settings.app_env, "test");
     assert_eq!(settings.database.name, "rust_test");
@@ -84,10 +85,9 @@ async fn postgres_memory_agent_goal_source_projections_preserve_revisions_and_sc
         encryption: Some(encryption),
         shutdown: CancellationToken::new(),
     };
-    let server =
-        tokio::spawn(
-            async move { axum::serve(listener, crate::app::memory::routes().with_state(state)).await },
-        );
+    let server = tokio::spawn(async move {
+        axum::serve(listener, crate::app::memory::routes().with_state(state)).await
+    });
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::builder().no_proxy().build()?;
     let browse = |keyword: &'static str| {
@@ -140,7 +140,52 @@ async fn postgres_memory_agent_goal_source_projections_preserve_revisions_and_sc
     .fetch_one(&pool)
     .await?;
     assert_eq!(revision, initial);
-    let page = browse("cycle").await?.error_for_status()?.json::<Value>().await?;
+    // Operator refresh keeps UUIDs unless recreation was explicitly requested.
+    // Exercise both changes in one rollback so the HTTP consumer below still
+    // sees the exact original profile and cycle.
+    let mut tx = pool.begin().await?;
+    let goal_key = ("goal".to_owned(), goal.to_string());
+    let targets = projection::sources::rebuild::targets(&mut tx, false).await?;
+    assert!(!targets.contains(&goal_key));
+    assert!(
+        projection::sources::rebuild::targets(&mut tx, true)
+            .await?
+            .contains(&goal_key)
+    );
+    sqlx::query("UPDATE public.goal_cycles SET memory_item_id=NULL WHERE id=$1")
+        .bind(cycle)
+        .execute(&mut *tx)
+        .await?;
+    assert!(
+        projection::sources::rebuild::targets(&mut tx, false)
+            .await?
+            .contains(&goal_key)
+    );
+    for recreate in [false, true] {
+        assert!(
+            projection::sources::sync(
+                &mut tx,
+                &json!({"source_kind":"goal","source_id":goal}),
+                recreate
+            )
+            .await
+            .is_ok()
+        );
+        let (p,c):(Uuid,Uuid)=sqlx::query_as(
+            "SELECT g.memory_item_id,c.memory_item_id FROM public.goals g
+             JOIN public.goal_cycles c ON c.goal_id=g.id
+             JOIN public.memory_links l ON l.source_item_id=c.memory_item_id AND l.target_item_id=g.memory_item_id
+               AND l.relation_type='cycle_of' WHERE c.id=$1")
+            .bind(cycle).fetch_one(&mut *tx).await?;
+        assert_eq!(p != parent, recreate);
+        assert_eq!(c != child, recreate);
+    }
+    tx.rollback().await?;
+    let page = browse("cycle")
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
     assert_eq!(page["hits"][0]["item"]["id"], json!(child), "{page}");
     sqlx::query(
         "INSERT INTO public.goal_cycles(id,goal_id,sequence)
@@ -149,20 +194,38 @@ async fn postgres_memory_agent_goal_source_projections_preserve_revisions_and_sc
     .bind(goal)
     .execute(&pool)
     .await?;
+    let mut tx = pool.begin().await?;
+    let (stale, _) = projection::sources::rebuild::prune(&mut tx)
+        .await
+        .map_err(|_| "Unexpected prune conflict")?;
+    assert!(stale >= 1);
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM public.memory_items WHERE id=$1)"
+        )
+        .bind(child)
+        .fetch_one(&mut *tx)
+        .await?
+    );
+    tx.rollback().await?;
     projection::enqueue_document_projections(&pool, &[], &[goal]).await?;
     process(&pool, "goal", &goal.to_string()).await?;
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(memory_item_id) FROM public.goal_cycles WHERE goal_id=$1")
-            .bind(goal)
-            .fetch_one(&pool)
-            .await?,
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(memory_item_id) FROM public.goal_cycles WHERE goal_id=$1"
+        )
+        .bind(goal)
+        .fetch_one(&pool)
+        .await?,
         100
     );
     assert!(
-        !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM public.memory_items WHERE id=$1)")
-            .bind(child)
-            .fetch_one(&pool)
-            .await?
+        !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM public.memory_items WHERE id=$1)"
+        )
+        .bind(child)
+        .fetch_one(&pool)
+        .await?
     );
     sqlx::query("UPDATE public.goals SET deleted_at=now() WHERE id=$1")
         .bind(goal)
@@ -188,10 +251,12 @@ async fn postgres_memory_agent_goal_source_projections_preserve_revisions_and_sc
     tx.commit().await?;
     process(&pool, "agent", &agent.to_string()).await?;
     assert!(
-        !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM public.memory_items WHERE id=$1)")
-            .bind(profile.0)
-            .fetch_one(&pool)
-            .await?
+        !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM public.memory_items WHERE id=$1)"
+        )
+        .bind(profile.0)
+        .fetch_one(&pool)
+        .await?
     );
     server.abort();
     Ok(())

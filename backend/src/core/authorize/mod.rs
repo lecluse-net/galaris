@@ -1,4 +1,5 @@
 mod account_assignments;
+pub(crate) mod accessors;
 #[cfg(test)]
 mod access_observer_tests;
 mod catalogue_admin;

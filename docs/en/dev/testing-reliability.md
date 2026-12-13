@@ -16,7 +16,7 @@ The Playwright runner is locked separately in `e2e/package-lock.json`. Each invo
 a unique project and removes its containers afterwards. Asynchronous barriers force concurrent
 starts with bounded timeouts; browser retries remain disabled.
 
-The test-only server `back/tests/e2e_app.py` scripts the conversation controller,
+The test-only server `back-python/tests/e2e_app.py` scripts the conversation controller,
 Work objective generation, model resolution and internal harness stream.
 Admission, authorization, persistence, leases, attempts and delivery are real.
 It refuses any environment other than `APP_ENV=test` with `db-e2e/test_db`.

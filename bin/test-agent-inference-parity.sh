@@ -51,7 +51,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 reference_source=(
-    --mount "type=bind,source=$PWD/back,target=/reference/back,readonly"
+    --mount "type=bind,source=$PWD/back-python,target=/reference/back-python,readonly"
     --mount "type=bind,source=$PWD/tooling/agent-inference-parity,target=/reference/tooling/agent-inference-parity,readonly"
 )
 if ! docker run --rm --network none "${reference_source[@]}" --entrypoint python "$python_image" \
@@ -65,7 +65,7 @@ if ! docker run --rm --network none "${reference_source[@]}" --entrypoint python
         --build-context code_executor=./code-executor \
         --build-context galaris_exec_source=./galaris-exec \
         --build-context product_docs=./docs \
-        --build-context project_docs=./project ./back
+        --build-context project_docs=./project ./back-python
     owned_python_image=true
 fi
 if [[ -z "${GALARIS_AGENT_PARITY_RUST_IMAGE:-}" ]]; then
@@ -111,8 +111,8 @@ environment=(
 )
 python_options=(
     "${network[@]}" "${reference_source[@]}" "${environment[@]}"
-    --workdir /reference/back --tmpfs /scratch:mode=1777 -e TMPDIR=/scratch
-    -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/reference/back -e LOGURU_LEVEL=INFO
+    --workdir /reference/back-python --tmpfs /scratch:mode=1777 -e TMPDIR=/scratch
+    -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/reference/back-python -e LOGURU_LEVEL=INFO
 )
 python_test=/reference/tooling/agent-inference-parity/parity.py
 docker run --rm "${network[@]}" "${environment[@]}" -e POSTGRES_DB=python_reference \

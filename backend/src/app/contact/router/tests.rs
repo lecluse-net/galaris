@@ -1,4 +1,5 @@
 mod acquisition;
+mod messenger;
 
 use std::sync::Arc;
 

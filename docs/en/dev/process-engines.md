@@ -2,10 +2,10 @@
 
 # Integrating an external process engine
 
-This guide describes the current extension points for connecting third-party software to
-`app.process` to run durable business workflows, such as validating and registering an invoice.
-It does not install an additional engine. Repository Python contracts and tests remain
-authoritative; the limitations below are part of the current integration.
+The Python examples in this guide describe the historical contract in
+`back-python/app/process/` for tests and migration comparisons. For the installed
+server, check the capabilities and tests in `backend/src/app/process/`.
+Only a Rust integration can activate an engine on that server.
 
 ## 1. Choose the integration path
 
@@ -45,9 +45,9 @@ engine argument. Choose distinct public identifiers across engines, preferably w
 prefix, to avoid ambiguous resolution. An active definition has a single `agent_id`
 assignment, which can be empty; an agent cannot launch an unassigned definition.
 
-Sources: [engine contract](../../../back/app/process/engine.py),
-[schemas](../../../back/app/process/schemas.py),
-[models](../../../back/app/process/models.py) and
+Sources: [engine contract](../../../back-python/app/process/engine.py),
+[schemas](../../../back-python/app/process/schemas.py),
+[models](../../../back-python/app/process/models.py) and
 [durable flow](../architecture/flows/process.md).
 
 ## 3. Implement the contract
@@ -102,7 +102,7 @@ That URI must be durable and readable with the required permissions; a remote di
 path is not a Galaris resource. To publish into a Galaris provider, use
 `app.file_share` with its authorized context.
 
-Place the adapter in `back/bridge/example/engine.py`. The imports are current public
+Place the adapter in `back-python/bridge/example/engine.py`. The imports are current public
 exports; `Any` is restricted to dynamic business JSON. Integrate this example's
 configuration and messages into settings and i18n catalogues before shipping a bridge.
 The `transport` argument supports checks with `httpx.MockTransport` without
@@ -284,9 +284,9 @@ physical termination.
 
 ## 5. Register, configure and assign
 
-1. Add the bridge package to `back/modules.py`. Its `__init__.py` registers a
+1. In the reference example, add the bridge package to `back-python/modules.py`. Its `__init__.py` registers a
    configured instance with `registry.register(engine)`, as in
-   [the n8n bridge](../../../back/bridge/n8n/__init__.py). Loading must not perform
+   [the n8n bridge](../../../back-python/bridge/n8n/__init__.py). Loading must not perform
    network calls or create jobs. All engines must be registered before bootstrap
    calls `register_scheduler_jobs()`.
 2. Supply URLs and secrets server-side. Use the existing encrypted parameter
@@ -489,8 +489,8 @@ search; the normal `make update` deployment indexes prepared sources.
   these are bridge-specific constraints, not `ProcessEngine` requirements.
 
 Concrete references:
-[n8n adapter](../../../back/bridge/n8n/engine.py),
-[workers](../../../back/app/process/workers.py),
-[Process service](../../../back/app/process/process_service.py),
-[recovery tests](../../../back/app/process/tests/test_recovery.py) and
-[crash tests](../../../back/app/process/tests/test_crash_recovery.py).
+[n8n adapter](../../../back-python/bridge/n8n/engine.py),
+[workers](../../../back-python/app/process/workers.py),
+[Process service](../../../back-python/app/process/process_service.py),
+[recovery tests](../../../back-python/app/process/tests/test_recovery.py) and
+[crash tests](../../../back-python/app/process/tests/test_crash_recovery.py).

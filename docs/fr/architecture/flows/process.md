@@ -325,10 +325,10 @@ règles d'idempotence, d'annulation et d'état terminal que les autres engines.
 
 ## Points d’entrée à lire
 
-- Contrats d’engine : `back/app/process/engine.py` et `registry.py`.
-- Persistance et matrice : `back/app/process/models.py`, `process_service.py`.
-- Outils : `back/app/process/mcp.py` et `back/app/services/mcp_loader.py`.
-- Adaptateur n8n : `back/bridge/n8n/`.
+- Contrats d’engine : `back-python/app/process/engine.py` et `registry.py`.
+- Persistance et matrice : `back-python/app/process/models.py`, `process_service.py`.
+- Outils : `back-python/app/process/mcp.py` et `back-python/app/services/mcp_loader.py`.
+- Adaptateur n8n : `back-python/bridge/n8n/`.
 ## Preuve d'arrêt pour un remplacement
 
 Le propriétaire Process enregistre un bloqueur et un coordinateur auprès du propriétaire

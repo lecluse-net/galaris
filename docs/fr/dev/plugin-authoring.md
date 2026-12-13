@@ -155,15 +155,15 @@ Dessin (Sample) garde son code de développement distinct de Dessin (ZIP).
 | Besoin | Façade ou contrat | Sample ou référence vérifiable |
 |---|---|---|
 | Définir un Service REST ou MCP | [Catalogue de Services](service-catalog.md), `ServiceCreate` | Bundles Sample REST et Sample MCP. |
-| Réutiliser Mail ou Calendrier dans un Service | [Capacités et protocoles](../../../project/decisions/0274-provider-tool-protocols.md) | [Épreuve Mail/Calendrier](../../../back/app/services/tests/test_protocols.py). |
-| Ajouter un fournisseur IA | [ProviderProfile et ports provider](../../../back/app/llm/provider_facade.py) | Archive `plugins/sample/provider/`. Le profil utilise le protocole OpenAI-compatible présent dans l'hôte. |
-| Ajouter un format documentaire | [Façade Documents](document-formats.md) | Sample Dessin pour le stockage fichier et [format structuré synthétique](../../../back/app/document/tests/test_formats.py) pour le stockage texte. |
+| Réutiliser Mail ou Calendrier dans un Service | [Capacités et protocoles](../../../project/decisions/0274-provider-tool-protocols.md) | [Épreuve Mail/Calendrier](../../../back-python/app/services/tests/test_protocols.py). |
+| Ajouter un fournisseur IA | [ProviderProfile et ports provider](../../../back-python/app/llm/provider_facade.py) | Archive `plugins/sample/provider/`. Le profil utilise le protocole OpenAI-compatible présent dans l'hôte. |
+| Ajouter un format documentaire | [Façade Documents](document-formats.md) | Sample Dessin pour le stockage fichier et [format structuré synthétique](../../../back-python/app/document/tests/test_formats.py) pour le stockage texte. |
 | Lire une ressource externe | `registerResourceViewer`, `ResourceViewerSource` | `front/test-support/browser/ResourceViewerHarness.vue` dans les tests Chromium de formats. Le lecteur reçoit un Blob autorisé. |
-| Convertir une ressource | [PreviewConverter](../../../back/core/preview/contracts.py) | Archive `plugins/sample/preview/` et [test de préservation de la source](../../../back/core/preview/tests/test_conversion.py). |
-| Installer un protocole de fichiers | [`FileShareBridge`](../../../back/app/file_share/bridges.py) | Sample Partage de fichiers. Les Connexions et le contrôle des droits restent chez Galaris. |
-| Adapter une messagerie | [Façade Messenger](../../../back/app/messenger/facade.py) | [Configuration de bridges](../../../back/app/messenger/tests/test_bridge_configuration.py). Les événements rejoignent le journal canonique. |
-| Brancher un moteur métier | [ProcessEngine](process-engines.md) | [Moteur synthétique](../../../back/app/process/fake_engine.py). Process conserve l'état durable et les transitions. |
-| Fournir un driver d'agent | [Contrats agent](../../../back/app/agent/contracts.py) | [Driver testkit](../../../back/app/agent/tests/test_driver_testkit.py) pour le flux, les erreurs et la fin unique. |
+| Convertir une ressource | [PreviewConverter](../../../back-python/core/preview/contracts.py) | Archive `plugins/sample/preview/` et [test de préservation de la source](../../../back-python/core/preview/tests/test_conversion.py). |
+| Installer un protocole de fichiers | [`FileShareBridge`](../../../back-python/app/file_share/bridges.py) | Sample Partage de fichiers. Les Connexions et le contrôle des droits restent chez Galaris. |
+| Adapter une messagerie | [Façade Messenger](../../../back-python/app/messenger/facade.py) | [Configuration de bridges](../../../back-python/app/messenger/tests/test_bridge_configuration.py). Les événements rejoignent le journal canonique. |
+| Brancher un moteur métier | [ProcessEngine](process-engines.md) | [Moteur synthétique](../../../back-python/app/process/fake_engine.py). Process conserve l'état durable et les transitions. |
+| Fournir un driver d'agent | [Contrats agent](../../../back-python/app/agent/contracts.py) | [Driver testkit](../../../back-python/app/agent/tests/test_driver_testkit.py) pour le flux, les erreurs et la fin unique. |
 | Distribuer des skills ou données | [Développement Galaris](README.md), [DbAdmin](dbadmin.md) | Sample Données livre un modèle importable. Les packs de skills et les jeux permanents gérés par le registre restent prévus. |
 | Ajouter un panneau, un éditeur de fichiers externe ou un nouveau protocole | [Plan d'extension](../../../project/plans/infrastructure-plugins-galaris.md) | Les ports de publication correspondants restent à définir. |
 

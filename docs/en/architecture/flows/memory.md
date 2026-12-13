@@ -695,7 +695,7 @@ their source identity, creates new items, and then puts their UUIDs back into th
 ## Surfaces
 
 - Python facade and services: `search_memory(text, agent_id=..., **options)` from `app.memory`
-  returns a simple ranked list of `MemorySearchItem` without scores; `back/app/memory/` contains
+  returns a simple ranked list of `MemorySearchItem` without scores; `back-python/app/memory/` contains
   the detailed engine.
 - Administration API: `/api/memory` with RBAC `MEMORY_ACCESS`,
   `MEMORY_EDIT`, and `MEMORY_ADMIN`; `/memory/search` returns the ranked list without scores and
@@ -765,7 +765,7 @@ camera pose over a navigated view. The prepared server-side regional map remains
 Contracts: [batched rendering](../../../../project/decisions/0166-batched-memory-3d-renderer.md),
 [exclusive 3D and recovery](../../../../project/decisions/0168-memory-graph-3d-only.md),
 `front/app/memory/components/MemoryGraph.vue`, `graph3dChildren.ts`, `graphRefresh.ts`,
-`graphVisibility.ts` and `back/app/memory/graph_state.py`.
+`graphVisibility.ts` and `back-python/app/memory/graph_state.py`.
 
 Logfire metrics and the local mirror measure count, mode, degradation, latency, result count, and
 characters actually injected. Labels are bounded and never contain a query, text, memory UUID,

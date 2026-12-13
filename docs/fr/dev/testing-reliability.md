@@ -48,7 +48,7 @@ La transition live/durable couvre également les lectures HTTP concurrentes :
 les métadonnées sont lues après les messages et une ancienne réponse ne doit pas
 effacer un lien durable déjà connu.
 
-La simulation est exclusivement dans `back/tests/e2e_app.py` : contrôleur
+La simulation est exclusivement dans `back-python/tests/e2e_app.py` : contrôleur
 conversationnel, génération de l’objectif, résolution du modèle et stream du
 harnais interne. Les modèles externes ne sont pas appelés. L’admission, les
 transitions, leases, tentatives, autorisations, projections et transports restent

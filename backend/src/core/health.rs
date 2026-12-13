@@ -13,7 +13,6 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-pub(crate) mod coexist;
 mod restart;
 
 const MONITOR_INTERVAL: Duration = Duration::from_secs(2);

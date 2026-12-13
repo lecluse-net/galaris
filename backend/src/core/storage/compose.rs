@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::path::{Component, Path};
 
 mod standalone;
-pub(crate) use standalone::{standalone_storage_overlay, validate_standalone_compose};
+pub(crate) use standalone::{standalone_storage_overlay, validate_standalone_compose, validate_backend_environment};
 
 const CATALOGUE: &str = "/data/plugins/catalog";
 const ROOTS: [&str; 7] = [

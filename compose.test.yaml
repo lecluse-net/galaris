@@ -56,7 +56,7 @@ services:
     tmpfs:
       - /run/galaris-claude:size=256m,mode=1777,nosuid,nodev,noexec
     build:
-      context: ./back
+      context: ./back-python
       additional_contexts:
         code_executor: ./code-executor
         galaris_exec_source: ./galaris-exec
@@ -68,7 +68,7 @@ services:
     env_file:
       - .env
     environment:
-      - PYTHONPATH=/repo/back:/repo
+      - PYTHONPATH=/repo/back-python:/repo
       - TZ=${TZ:-UTC}
       # Settings builds DATABASE_URL from these fields, so overriding only a
       # DATABASE_URL variable would leave tests connected to the development DB.
@@ -85,7 +85,7 @@ services:
       - POSTGRES_DB=test_db
     volumes:
       - .:/repo
-    working_dir: /repo/back
+    working_dir: /repo/back-python
     depends_on:
       db-test:
         condition: service_healthy

@@ -1,0 +1,1092 @@
+{
+  "private_imports": [
+    {
+      "source": "back-python/app/agent/agent_service.py",
+      "target": "app.services.mandatory_services"
+    },
+    {
+      "source": "back-python/app/agent/dispatcher.py",
+      "target": "app.llm.provider_models"
+    },
+    {
+      "source": "back-python/app/agent/dispatcher.py",
+      "target": "app.llm.structured_service"
+    },
+    {
+      "source": "back-python/app/agent/mcp.py",
+      "target": "app.services.mcp_loader"
+    },
+    {
+      "source": "back-python/app/agent/model_resolver.py",
+      "target": "app.llm.provider_models"
+    },
+    {
+      "source": "back-python/app/agent/models.py",
+      "target": "app.llm.profile_models"
+    },
+    {
+      "source": "back-python/app/agent/models.py",
+      "target": "app.skill.models"
+    },
+    {
+      "source": "back-python/app/agent/openai_router.py",
+      "target": "app.llm.trace"
+    },
+    {
+      "source": "back-python/app/agent/planner_service.py",
+      "target": "app.llm.structured_service"
+    },
+    {
+      "source": "back-python/app/agent/planner_service.py",
+      "target": "app.messenger.interactions"
+    },
+    {
+      "source": "back-python/app/agent/planner_service.py",
+      "target": "app.services.metrics"
+    },
+    {
+      "source": "back-python/app/audio/mcp.py",
+      "target": "app.services.mcp_loader"
+    },
+    {
+      "source": "back-python/app/audio/summary_service.py",
+      "target": "app.llm.structured_service"
+    },
+    {
+      "source": "back-python/app/browser/mcp.py",
+      "target": "app.services.mcp_loader"
+    },
+    {
+      "source": "back-python/app/connection/router.py",
+      "target": "app.services.mcp"
+    },
+    {
+      "source": "back-python/app/console/file_transport.py",
+      "target": "app.file_share.file_contracts"
+    },
+    {
+      "source": "back-python/app/console/file_transport.py",
+      "target": "app.file_share.path_normalization"
+    },
+    {
+      "source": "back-python/app/console/file_transport.py",
+      "target": "app.file_share.transport"
+    },
+    {
+      "source": "back-python/app/console/mcp.py",
+      "target": "app.services.mcp_loader"
+    },
+    {
+      "source": "back-python/app/conversation/mcp.py",
+      "target": "app.work.amendment_service"
+    },
+    {
+      "source": "back-python/app/conversation/mcp.py",
+      "target": "app.work.operational_state"
+    },
+    {
+      "source": "back-python/app/conversation/mcp.py",
+      "target": "app.work.runner"
+    },
+    {
+      "source": "back-python/app/conversation/mcp.py",
+      "target": "app.work.work_service"
+    },
+    {
+      "source": "back-python/app/conversation/mcp.py",
+      "target": "app.work.working_set"
+    },
+    {
+      "source": "back-python/app/conversation/service.py",
+      "target": "app.work.models"
+    },
+    {
+      "source": "back-python/app/dashboard/dashboard_service.py",
+      "target": "app.agent.models"
+    },
+    {
+      "source": "back-python/app/dashboard/dashboard_service.py",
+      "target": "app.llm.models"
+    },
+    {
+      "source": "back-python/app/dashboard/dashboard_service.py",
+      "target": "app.llm.provider_models"
+    },
+    {
+      "source": "back-python/app/dashboard/dashboard_service.py",
+      "target": "app.work.models"
+    },
+    {
+      "source": "back-python/app/dream/mechanisms/memory_extraction.py",
+      "target": "app.llm.provider_models"
+    },
+    {
+      "source": "back-python/app/dream/mechanisms/memory_extraction.py",
+      "target": "app.llm.structured_service"
+    },
+    {
+      "source": "back-python/app/dream/mechanisms/process_memory.py",
+      "target": "app.memory.process_projection"
+    },
+    {
+      "source": "back-python/app/dream/mechanisms/sequential_topic_classification.py",
+      "target": "app.topic.sequential_detection"
+    },
+    {
+      "source": "back-python/app/dream/mechanisms/stale_memory.py",
+      "target": "app.memory.service"
+    },
+    {
+      "source": "back-python/app/dream/mechanisms/work_outcome_reflection.py",
+      "target": "app.llm.structured_service"
+    },
+    {
+      "source": "back-python/app/dream/mechanisms/topic_classification.py",
+      "target": "app.topic.classifier"
+    },
+    {
+      "source": "back-python/app/dream/monitoring_service.py",
+      "target": "app.llm.schemas"
+    },
+    {
+      "source": "back-python/app/dream/scheduler.py",
+      "target": "app.memory.automation"
+    },
+    {
+      "source": "back-python/app/dream/schemas.py",
+      "target": "app.llm.schemas"
+    },
+    {
+      "source": "back-python/app/file_share/mcp.py",
+      "target": "app.services.mcp_loader"
+    },
+    {
+      "source": "back-python/app/goal/goal_service.py",
+      "target": "app.agent.models"
+    },
+    {
+      "source": "back-python/app/goal/goal_service.py",
+      "target": "app.work.models"
+    },
+    {
+      "source": "back-python/app/goal/mcp.py",
+      "target": "app.services.mcp_loader"
+    },
+    {
+      "source": "back-python/app/goal/models.py",
+      "target": "app.agent.models"
+    },
+    {
+      "source": "back-python/app/goal/models.py",
+      "target": "app.connection.models"
+    },
+    {
+      "source": "back-python/app/goal/models.py",
+      "target": "app.llm.provider_models"
+    },
+    {
+      "source": "back-python/app/goal/models.py",
+      "target": "app.work.models"
+    },
+    {
+      "source": "back-python/app/goal/referrer_wait.py",
+      "target": "app.messenger.interactions"
+    },
+    {
+      "source": "back-python/app/goal/referrer_wait.py",
+      "target": "app.messenger.models"
+    },
+    {
+      "source": "back-python/app/goal/referrer_wait.py",
+      "target": "app.work.models"
+    },
+    {
+      "source": "back-python/app/goal/runner.py",
+      "target": "app.agent.models"
+    },
+    {
+      "source": "back-python/app/goal/runner.py",
+      "target": "app.llm.models"
+    },
+    {
+      "source": "back-python/app/goal/runner.py",
+      "target": "app.work.models"
+    },
+    {
+      "source": "back-python/app/goal/runner.py",
+      "target": "app.work.schemas"
+    },
+    {
+      "source": "back-python/app/harness/checkpoint.py",
+      "target": "app.services.mcp_loader"
+    },
+    {
+      "source": "back-python/app/harness/conversation.py",
+      "target": "app.agent.conversation_context"
+    },
+    {
+      "source": "back-python/app/harness/conversation.py",
+      "target": "app.agent.executor_prompts"
+    },
+    {
+      "source": "back-python/app/harness/conversation.py",
+      "target": "app.agent.prompt_tree"
+    },
+    {
+      "source": "back-python/app/harness/conversation.py",
+      "target": "app.conversation.mcp"
+    },
+    {
+      "source": "back-python/app/harness/conversation.py",
+      "target": "app.services.agent_registry"
+    },
+    {
+      "source": "back-python/app/harness/conversation.py",
+      "target": "app.services.mcp_loader"
+    },
+    {
+      "source": "back-python/app/harness/driver.py",
+      "target": "app.agent.registry"
+    },
+    {
+      "source": "back-python/app/harness/executor.py",
+      "target": "app.agent.conversation_context"
+    },
+    {
+      "source": "back-python/app/harness/executor.py",
+      "target": "app.messenger.models"
+    },
+    {
+      "source": "back-python/app/harness/executor.py",
+      "target": "app.services.agent_registry"
+    },
+    {
+      "source": "back-python/app/harness/mcp_toolset.py",
+      "target": "app.services.agent_registry"
+    },
+    {
+      "source": "back-python/app/harness/mcp_toolset.py",
+      "target": "app.services.metrics"
+    },
+    {
+      "source": "back-python/app/harness/prompt.py",
+      "target": "app.agent.prompt_tree"
+    },
+    {
+      "source": "back-python/app/harness/runtime.py",
+      "target": "app.agent.conversation_context"
+    },
+    {
+      "source": "back-python/app/harness/runtime.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/app/harness/runtime.py",
+      "target": "app.llm.resource_discovery"
+    },
+    {
+      "source": "back-python/app/image/mcp.py",
+      "target": "app.services.mcp_loader"
+    },
+    {
+      "source": "back-python/app/lab/analysis_service.py",
+      "target": "app.llm.pydantic_ai_utils"
+    },
+    {
+      "source": "back-python/app/lab/dispatcher_evaluation_service.py",
+      "target": "app.llm.structured_service"
+    },
+    {
+      "source": "back-python/app/lab/evidence_service.py",
+      "target": "app.work.models"
+    },
+    {
+      "source": "back-python/app/lab/executor_prompt_service.py",
+      "target": "app.agent.prompt_tree"
+    },
+    {
+      "source": "back-python/app/lab/mechanism_evaluation_service.py",
+      "target": "app.agent.evaluation"
+    },
+    {
+      "source": "back-python/app/lab/mechanism_evaluation_service.py",
+      "target": "app.dream.evaluation"
+    },
+    {
+      "source": "back-python/app/lab/mechanism_evaluation_service.py",
+      "target": "app.dream.mechanisms.conversation_memory"
+    },
+    {
+      "source": "back-python/app/lab/mechanism_evaluation_service.py",
+      "target": "app.dream.mechanisms.memory_extraction"
+    },
+    {
+      "source": "back-python/app/lab/mechanism_evaluation_service.py",
+      "target": "app.dream.mechanisms.work_memory"
+    },
+    {
+      "source": "back-python/app/lab/mechanism_evaluation_service.py",
+      "target": "app.topic.evaluation"
+    },
+    {
+      "source": "back-python/app/lab/mechanism_evaluation_service.py",
+      "target": "app.topic.sequential_detection"
+    },
+    {
+      "source": "back-python/app/lab/mechanism_registry.py",
+      "target": "app.agent.evaluation"
+    },
+    {
+      "source": "back-python/app/lab/mechanism_registry.py",
+      "target": "app.dream.evaluation"
+    },
+    {
+      "source": "back-python/app/lab/mechanism_registry.py",
+      "target": "app.goal.evaluation"
+    },
+    {
+      "source": "back-python/app/lab/mechanism_registry.py",
+      "target": "app.llm.structured_service"
+    },
+    {
+      "source": "back-python/app/lab/mechanism_registry.py",
+      "target": "app.topic.evaluation"
+    },
+    {
+      "source": "back-python/app/lab/schemas.py",
+      "target": "app.agent.evaluation"
+    },
+    {
+      "source": "back-python/app/lab/schemas.py",
+      "target": "app.dream.evaluation"
+    },
+    {
+      "source": "back-python/app/lab/schemas.py",
+      "target": "app.topic.evaluation"
+    },
+    {
+      "source": "back-python/app/llm/anthropic_router.py",
+      "target": "core.authorize.logic"
+    },
+    {
+      "source": "back-python/app/llm/call_router.py",
+      "target": "core.authorize.logic"
+    },
+    {
+      "source": "back-python/app/llm/llm_call_service.py",
+      "target": "app.agent.models"
+    },
+    {
+      "source": "back-python/app/llm/llm_call_service.py",
+      "target": "app.process.models"
+    },
+    {
+      "source": "back-python/app/llm/llm_call_service.py",
+      "target": "app.work.models"
+    },
+    {
+      "source": "back-python/app/llm/llm_service.py",
+      "target": "app.agent.models"
+    },
+    {
+      "source": "back-python/app/llm/mcp.py",
+      "target": "app.agent.models"
+    },
+    {
+      "source": "back-python/app/llm/mcp.py",
+      "target": "app.process.models"
+    },
+    {
+      "source": "back-python/app/llm/mcp.py",
+      "target": "app.work.models"
+    },
+    {
+      "source": "back-python/app/llm/mcp.py",
+      "target": "app.services.mcp_loader"
+    },
+    {
+      "source": "back-python/app/llm/profile_service.py",
+      "target": "core.params.consts"
+    },
+    {
+      "source": "back-python/app/llm/tts_service.py",
+      "target": "app.agent.voice"
+    },
+    {
+      "source": "back-python/app/mcp/models.py",
+      "target": "core.util.encryption"
+    },
+    {
+      "source": "back-python/app/mcp/router.py",
+      "target": "app.services.mcp_loader"
+    },
+    {
+      "source": "back-python/app/mcp/service.py",
+      "target": "core.util.encryption"
+    },
+    {
+      "source": "back-python/app/mcp/service.py",
+      "target": "core.util.token_hash"
+    },
+    {
+      "source": "back-python/app/memory/bootstrap.py",
+      "target": "core.params.consts"
+    },
+    {
+      "source": "back-python/app/memory/mcp.py",
+      "target": "app.services.mcp_loader"
+    },
+    {
+      "source": "back-python/app/memory/vector.py",
+      "target": "core.database.vector"
+    },
+    {
+      "source": "back-python/app/messenger/ingest.py",
+      "target": "app.llm.transcription_service"
+    },
+    {
+      "source": "back-python/app/messenger/mcp.py",
+      "target": "app.llm.tts_service"
+    },
+    {
+      "source": "back-python/app/messenger/mcp.py",
+      "target": "app.services.mcp_loader"
+    },
+    {
+      "source": "back-python/app/onboarding/router.py",
+      "target": "core.authorize.logic"
+    },
+    {
+      "source": "back-python/app/onboarding/router.py",
+      "target": "core.user.models"
+    },
+    {
+      "source": "back-python/app/onboarding/router.py",
+      "target": "core.user.user_service"
+    },
+    {
+      "source": "back-python/app/onboarding/services.py",
+      "target": "app.agent.models"
+    },
+    {
+      "source": "back-python/app/onboarding/services.py",
+      "target": "app.connection.models"
+    },
+    {
+      "source": "back-python/app/onboarding/services.py",
+      "target": "app.services.models"
+    },
+    {
+      "source": "back-python/app/process/mcp.py",
+      "target": "app.services.mcp_loader"
+    },
+    {
+      "source": "back-python/app/process/process_service.py",
+      "target": "app.llm.models"
+    },
+    {
+      "source": "back-python/app/skill/mcp.py",
+      "target": "app.services.mcp_loader"
+    },
+    {
+      "source": "back-python/app/skill/models.py",
+      "target": "app.agent.models"
+    },
+    {
+      "source": "back-python/app/skill/skill_service.py",
+      "target": "app.agent.models"
+    },
+    {
+      "source": "back-python/app/work/agent_adapter.py",
+      "target": "app.agent.work_port"
+    },
+    {
+      "source": "back-python/app/work/mcp.py",
+      "target": "app.agent.models"
+    },
+    {
+      "source": "back-python/app/work/mcp.py",
+      "target": "app.services.mcp_loader"
+    },
+    {
+      "source": "back-python/app/work/mcp.py",
+      "target": "core.user.models"
+    },
+    {
+      "source": "back-python/app/work/models.py",
+      "target": "app.agent.models"
+    },
+    {
+      "source": "back-python/app/work/models.py",
+      "target": "app.goal.models"
+    },
+    {
+      "source": "back-python/app/services/catalog_refresh_service.py",
+      "target": "app.agent.models"
+    },
+    {
+      "source": "back-python/app/services/mcp_loader.py",
+      "target": "app.console.console_service"
+    },
+    {
+      "source": "back-python/app/services/models.py",
+      "target": "core.database.vector"
+    },
+    {
+      "source": "back-python/app/services/resource_effects.py",
+      "target": "app.agent.work_port"
+    },
+    {
+      "source": "back-python/app/topic/classifier.py",
+      "target": "app.llm.structured_service"
+    },
+    {
+      "source": "back-python/app/topic/sequential_detection.py",
+      "target": "app.llm.structured_service"
+    },
+    {
+      "source": "back-python/app/voice/mcp.py",
+      "target": "app.services.mcp_loader"
+    },
+    {
+      "source": "back-python/app/voice/realtime_engine.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/app/voice/realtime_engine.py",
+      "target": "app.llm.resource_discovery"
+    },
+    {
+      "source": "back-python/app/voice/realtime_tools.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/app/voice/realtime_tools.py",
+      "target": "app.memory.service"
+    },
+    {
+      "source": "back-python/app/webhook/functions.py",
+      "target": "app.agent.models"
+    },
+    {
+      "source": "back-python/app/webhook/functions.py",
+      "target": "app.connection.models"
+    },
+    {
+      "source": "back-python/app/webhook/functions.py",
+      "target": "app.services.schemas"
+    },
+    {
+      "source": "back-python/app/webhook/functions.py",
+      "target": "app.services.service"
+    },
+    {
+      "source": "back-python/bridge/anthropic/__init__.py",
+      "target": "app.llm.provider_catalog"
+    },
+    {
+      "source": "back-python/bridge/anthropic/__init__.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/anthropic/resources.py",
+      "target": "app.llm.capabilities"
+    },
+    {
+      "source": "back-python/bridge/anthropic/resources.py",
+      "target": "app.llm.handlers"
+    },
+    {
+      "source": "back-python/bridge/anthropic/resources.py",
+      "target": "app.llm.handlers.openai_compatible"
+    },
+    {
+      "source": "back-python/bridge/anthropic/resources.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/azure_speech/__init__.py",
+      "target": "app.llm.provider_catalog"
+    },
+    {
+      "source": "back-python/bridge/azure_speech/__init__.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/azure_speech/resources.py",
+      "target": "app.llm.capabilities"
+    },
+    {
+      "source": "back-python/bridge/azure_speech/resources.py",
+      "target": "app.llm.handlers"
+    },
+    {
+      "source": "back-python/bridge/azure_speech/resources.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/azure_speech/speech.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/cerebras/__init__.py",
+      "target": "app.llm.provider_catalog"
+    },
+    {
+      "source": "back-python/bridge/cerebras/__init__.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/cohere/__init__.py",
+      "target": "app.llm.provider_catalog"
+    },
+    {
+      "source": "back-python/bridge/cohere/__init__.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/deepseek/__init__.py",
+      "target": "app.llm.provider_catalog"
+    },
+    {
+      "source": "back-python/bridge/deepseek/__init__.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/elevenlabs/__init__.py",
+      "target": "app.llm.provider_catalog"
+    },
+    {
+      "source": "back-python/bridge/elevenlabs/__init__.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/elevenlabs/resources.py",
+      "target": "app.llm.capabilities"
+    },
+    {
+      "source": "back-python/bridge/elevenlabs/resources.py",
+      "target": "app.llm.handlers"
+    },
+    {
+      "source": "back-python/bridge/elevenlabs/resources.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/elevenlabs/speech.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/elevenlabs/transcription.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/fireworks/__init__.py",
+      "target": "app.llm.provider_catalog"
+    },
+    {
+      "source": "back-python/bridge/fireworks/__init__.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/google/__init__.py",
+      "target": "app.llm.provider_catalog"
+    },
+    {
+      "source": "back-python/bridge/google/__init__.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/google/resources.py",
+      "target": "app.llm.capabilities"
+    },
+    {
+      "source": "back-python/bridge/google/resources.py",
+      "target": "app.llm.handlers"
+    },
+    {
+      "source": "back-python/bridge/google/resources.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/google/speech.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/groq/__init__.py",
+      "target": "app.llm.provider_catalog"
+    },
+    {
+      "source": "back-python/bridge/groq/__init__.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/huggingface/__init__.py",
+      "target": "app.llm.provider_catalog"
+    },
+    {
+      "source": "back-python/bridge/huggingface/__init__.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/mail/mcp.py",
+      "target": "app.services.mcp_loader"
+    },
+    {
+      "source": "back-python/bridge/mail/messenger.py",
+      "target": "app.messenger._observations"
+    },
+    {
+      "source": "back-python/bridge/matrix/call.py",
+      "target": "app.voice.models"
+    },
+    {
+      "source": "back-python/bridge/matrix/client.py",
+      "target": "app.connection.connection_service"
+    },
+    {
+      "source": "back-python/bridge/matrix/messenger.py",
+      "target": "app.messenger._observations"
+    },
+    {
+      "source": "back-python/bridge/matrix/messenger.py",
+      "target": "app.messenger.inbound"
+    },
+    {
+      "source": "back-python/bridge/matrix/messenger.py",
+      "target": "app.messenger.media"
+    },
+    {
+      "source": "back-python/bridge/matrix/messenger.py",
+      "target": "app.messenger.models"
+    },
+    {
+      "source": "back-python/bridge/matrix/voice_listener.py",
+      "target": "app.agent.models"
+    },
+    {
+      "source": "back-python/bridge/matrix/voice_listener.py",
+      "target": "app.connection.models"
+    },
+    {
+      "source": "back-python/bridge/matrix/voice_listener.py",
+      "target": "app.voice.call_manager"
+    },
+    {
+      "source": "back-python/bridge/matrix/voice_provider.py",
+      "target": "app.connection.models"
+    },
+    {
+      "source": "back-python/bridge/mistral/__init__.py",
+      "target": "app.llm.provider_catalog"
+    },
+    {
+      "source": "back-python/bridge/mistral/__init__.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/models_dev/__init__.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/models_dev/service.py",
+      "target": "app.llm.handlers"
+    },
+    {
+      "source": "back-python/bridge/models_dev/service.py",
+      "target": "app.llm.provider_catalog"
+    },
+    {
+      "source": "back-python/bridge/models_dev/service.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/nextcloud/call.py",
+      "target": "app.voice.models"
+    },
+    {
+      "source": "back-python/bridge/nextcloud/call_listener.py",
+      "target": "app.agent.models"
+    },
+    {
+      "source": "back-python/bridge/nextcloud/call_listener.py",
+      "target": "app.connection.models"
+    },
+    {
+      "source": "back-python/bridge/nextcloud/call_listener.py",
+      "target": "app.voice.call_manager"
+    },
+    {
+      "source": "back-python/bridge/nextcloud/messenger.py",
+      "target": "app.messenger._observations"
+    },
+    {
+      "source": "back-python/bridge/nextcloud/messenger.py",
+      "target": "app.messenger.inbound"
+    },
+    {
+      "source": "back-python/bridge/nextcloud/messenger.py",
+      "target": "app.messenger.models"
+    },
+    {
+      "source": "back-python/bridge/nextcloud/voice_provider.py",
+      "target": "app.connection.models"
+    },
+    {
+      "source": "back-python/bridge/nvidia/__init__.py",
+      "target": "app.llm.provider_catalog"
+    },
+    {
+      "source": "back-python/bridge/nvidia/__init__.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/ollama/__init__.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/ollama/services.py",
+      "target": "app.llm.capabilities"
+    },
+    {
+      "source": "back-python/bridge/ollama/services.py",
+      "target": "app.llm.handlers"
+    },
+    {
+      "source": "back-python/bridge/ollama/services.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/one_bot/messenger.py",
+      "target": "app.messenger._observations"
+    },
+    {
+      "source": "back-python/bridge/one_bot/messenger.py",
+      "target": "app.messenger.models"
+    },
+    {
+      "source": "back-python/bridge/one_bot/router.py",
+      "target": "app.messenger.inbound"
+    },
+    {
+      "source": "back-python/bridge/openai/__init__.py",
+      "target": "app.llm.provider_catalog"
+    },
+    {
+      "source": "back-python/bridge/openai/__init__.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/openai/codex.py",
+      "target": "app.llm.capabilities"
+    },
+    {
+      "source": "back-python/bridge/openai/codex.py",
+      "target": "app.llm.handlers"
+    },
+    {
+      "source": "back-python/bridge/openai/codex.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/openai/codex_oauth.py",
+      "target": "app.llm.handlers"
+    },
+    {
+      "source": "back-python/bridge/openai/codex_oauth.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/openai/codex_oauth.py",
+      "target": "app.llm.provider_models"
+    },
+    {
+      "source": "back-python/bridge/openai/realtime.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/openai/resources.py",
+      "target": "app.llm.capabilities"
+    },
+    {
+      "source": "back-python/bridge/openai/resources.py",
+      "target": "app.llm.handlers"
+    },
+    {
+      "source": "back-python/bridge/openai/resources.py",
+      "target": "app.llm.handlers.openai_compatible"
+    },
+    {
+      "source": "back-python/bridge/openai/resources.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/openrouter/__init__.py",
+      "target": "app.llm.provider_catalog"
+    },
+    {
+      "source": "back-python/bridge/openrouter/__init__.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/openrouter/resources.py",
+      "target": "app.llm.capabilities"
+    },
+    {
+      "source": "back-python/bridge/openrouter/resources.py",
+      "target": "app.llm.handlers"
+    },
+    {
+      "source": "back-python/bridge/openrouter/resources.py",
+      "target": "app.llm.handlers.openai_compatible"
+    },
+    {
+      "source": "back-python/bridge/openrouter/resources.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/openrouter/transcription.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/perplexity/__init__.py",
+      "target": "app.llm.provider_catalog"
+    },
+    {
+      "source": "back-python/bridge/perplexity/__init__.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/telegram/messenger.py",
+      "target": "app.messenger._observations"
+    },
+    {
+      "source": "back-python/bridge/telegram/messenger.py",
+      "target": "app.messenger.inbound"
+    },
+    {
+      "source": "back-python/bridge/telegram/messenger.py",
+      "target": "app.messenger.media"
+    },
+    {
+      "source": "back-python/bridge/telegram/messenger.py",
+      "target": "app.messenger.models"
+    },
+    {
+      "source": "back-python/bridge/together/__init__.py",
+      "target": "app.llm.provider_catalog"
+    },
+    {
+      "source": "back-python/bridge/together/__init__.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/bridge/whatsapp/messenger.py",
+      "target": "app.messenger._observations"
+    },
+    {
+      "source": "back-python/bridge/whatsapp/messenger.py",
+      "target": "app.messenger.media"
+    },
+    {
+      "source": "back-python/bridge/whatsapp/messenger.py",
+      "target": "app.messenger.models"
+    },
+    {
+      "source": "back-python/bridge/whatsapp/router.py",
+      "target": "app.messenger.inbound"
+    },
+    {
+      "source": "back-python/bridge/xai/__init__.py",
+      "target": "app.llm.provider_catalog"
+    },
+    {
+      "source": "back-python/bridge/xai/__init__.py",
+      "target": "app.llm.provider_facade"
+    },
+    {
+      "source": "back-python/core/api.py",
+      "target": "core.database.middleware"
+    },
+    {
+      "source": "back-python/core/authorize/assertions.py",
+      "target": "core.user.models"
+    },
+    {
+      "source": "back-python/core/authorize/authorize_service.py",
+      "target": "core.user.models"
+    },
+    {
+      "source": "back-python/core/authorize/guard_provider.py",
+      "target": "core.user.models"
+    },
+    {
+      "source": "back-python/core/authorize/logic.py",
+      "target": "core.user.models"
+    },
+    {
+      "source": "back-python/core/authorize/models.py",
+      "target": "core.user.models"
+    },
+    {
+      "source": "back-python/core/authorize/router.py",
+      "target": "core.user.auth_service"
+    },
+    {
+      "source": "back-python/core/i18n/i18n_service.py",
+      "target": "core.params.runtime_settings"
+    },
+    {
+      "source": "back-python/core/user/mfa_service.py",
+      "target": "core.util.encryption"
+    },
+    {
+      "source": "back-python/core/user/models.py",
+      "target": "core.util.encryption"
+    },
+    {
+      "source": "back-python/core/user/router.py",
+      "target": "core.authorize.context"
+    },
+    {
+      "source": "back-python/core/user/token_service.py",
+      "target": "core.util.encryption"
+    },
+    {
+      "source": "back-python/core/user/token_service.py",
+      "target": "core.util.token_hash"
+    },
+    {
+      "source": "back-python/core/user/user_service.py",
+      "target": "core.authorize.models"
+    },
+    {
+      "source": "back-python/core/user/user_service.py",
+      "target": "core.authorize.update_admin_role"
+    }
+  ],
+  "schema_version": 1,
+  "strongly_connected_components": [
+    [
+      "app.agent",
+      "app.connection",
+      "app.console",
+      "app.conversation",
+      "app.dataset",
+      "app.document",
+      "app.file_share",
+      "app.goal",
+      "app.image",
+      "app.llm",
+      "app.mcp",
+      "app.memory",
+      "app.messenger",
+      "app.process",
+      "app.skill",
+      "app.work",
+      "app.services",
+      "app.topic",
+      "app.voice"
+    ]
+  ]
+}

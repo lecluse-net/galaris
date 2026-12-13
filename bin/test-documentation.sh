@@ -48,7 +48,7 @@ fi
 if [[ "$1" == build ]]; then
   [[ -z "${DOC_TEST_BUILDS:-}" ]] || printf '%s\n' "$1" >> "$DOC_TEST_BUILDS"
   context=${@: -1}
-  [[ ! -e "$context/back" && ! -e "$context/docs" ]]
+  [[ ! -e "$context/back-python" && ! -e "$context/docs" ]]
   exit 0
 fi
 [[ " $* " == *' --network none '* && " $* " == *' --read-only '* && " $* " == *' --cap-drop=ALL '* ]]
@@ -59,7 +59,7 @@ for arg in "$@"; do
     type=bind,src=*,dst=/output) output=${arg#type=bind,src=}; output=${output%,dst=/output} ;;
   esac
 done
-[[ -f "$snapshot/back/core/example.py" ]]
+[[ -f "$snapshot/back-python/core/example.py" ]]
 [[ ! -e "$snapshot/.env" && ! -e "$snapshot/.git/config" && ! -e "$snapshot/docs/private.pem" && ! -e "$snapshot/front/app/private.env" ]]
 for source in docs/fr/asset.txt docs/en/asset.txt project/plans/example.json project/decisions/example.HTML; do
   [[ -f "$snapshot/$source" ]] || { echo "Missing documentation input: $source" >&2; exit 1; }
@@ -79,18 +79,18 @@ done
 case "${DOC_TEST_MODE:-}" in
   extra) printf 'unexpected\n' > "$output/extra" ;;
   output-link) rm "$output/docs/fr/architecture/generated/$name.md"; ln -s /etc/passwd "$output/docs/fr/architecture/generated/$name.md" ;;
-  concurrent) printf 'changed\n' > "$DOC_TEST_ROOT/back/core/example.py" ;;
+  concurrent) printf 'changed\n' > "$DOC_TEST_ROOT/back-python/core/example.py" ;;
 esac
 MOCK
 chmod +x "$work/tools/docker"
 export PATH="$work/tools:$PATH"
-mkdir -p "$work/source/back/core" "$work/source/front/app" "$work/source/docs" "$work/source/.git"
-printf 'synthetic source\n' > "$work/source/back/core/example.py"
+mkdir -p "$work/source/back-python/core" "$work/source/front/app" "$work/source/docs" "$work/source/.git"
+printf 'synthetic source\n' > "$work/source/back-python/core/example.py"
 for file in .env .git/config docs/private.pem front/app/private.env; do printf 'synthetic sentinel\n' > "$work/source/$file"; done
 export DOC_TEST_BUILDS="$work/builds"
 run() { bash "$work/source/bin/documentation.sh" "$@"; }
 # Inventory reports the selected sources only: no image build, no execution.
-[[ $(run inventory) == 'back/core/example.py' ]]
+[[ $(run inventory) == 'back-python/core/example.py' ]]
 [[ ! -e "$DOC_TEST_BUILDS" ]]
 # The offline snapshot must preserve corpus formats and assets checked for locale parity.
 for source in docs/fr/asset.txt docs/en/asset.txt project/plans/example.json project/decisions/example.HTML; do
@@ -119,9 +119,9 @@ for mode in failure extra output-link concurrent; do
   if DOC_TEST_MODE=$mode run generate > "$work/error" 2>&1; then printf 'Unexpected success: %s\n' "$mode" >&2; exit 1; fi
   [[ $(< "$work/source/docs/fr/architecture/generated/project-map.md") == generated ]]
 done
-ln -s /etc/passwd "$work/source/back/core/linked.py"
+ln -s /etc/passwd "$work/source/back-python/core/linked.py"
 if run generate > "$work/error" 2>&1; then exit 1; fi
-rm "$work/source/back/core/linked.py"
+rm "$work/source/back-python/core/linked.py"
 mv "$work/source/docs/fr/architecture/generated" "$work/destination"
 ln -s "$work/destination" "$work/source/docs/fr/architecture/generated"
 if run generate > "$work/error" 2>&1; then exit 1; fi

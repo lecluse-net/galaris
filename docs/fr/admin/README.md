@@ -672,7 +672,7 @@ résultat candidat : les mécanismes sémantiques affichent alors un score absen
 
 ## 5. Drivers agentiques
 
-Le backend Python embarque Pydantic AI et Claude Agent. Le backend Rust utilise Rig et Claude Agent. Les endpoints OpenAI Messages exploités indépendamment restent configurables dans **Administrer → Préférences → Harnais → Harnais externes**.
+Le serveur Rust utilise Rig et Claude Agent. Les endpoints OpenAI Messages exploités indépendamment restent configurables dans **Administrer → Préférences → Harnais → Harnais externes**.
 
 Le test de connexion liste les modèles. Pour les travaux durables, l’endpoint doit aussi implémenter le contrat de contrôle et d’autorisation des exécutions. Une affectation externe autorise un travail à la fois par agent. Les agents des anciens harnais reviennent au moteur interne. Les sélections valides et les historiques sont conservés sans rejouer les anciennes exécutions. La mise à niveau ne touche pas aux anciens services ou volumes de l’hôte.
 
@@ -1025,7 +1025,7 @@ reprises avec leurs identifiants et leur répartition ; les autres catégories s
 L’image installée de `rust-backend` fournit le binaire de sauvegarde et les clients
 PostgreSQL. Conservez-la avec le conteneur `ssh-executor` qui partage `/data`.
 Pour un lot qualifié, gardez aussi `RELEASE_DIR` à son emplacement initial et
-les images associées pour le contrôle indépendant de provenance.
+les images associées. La commande Rust `release promote` contrôle leur provenance.
 
 `make save` crée une archive privée de la base complète et de `/data` hors `/data/files`.
 `make restore <archive>` (ou `make restore FILE=<archive>`) vérifie l'archive, conserve une

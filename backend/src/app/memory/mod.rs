@@ -43,6 +43,8 @@ pub(crate) use projection::{fingerprint as semantic_fingerprint, stage_index};
 pub(crate) use projection::{stage_agent_archive, stage_agent_profiles, stage_goal_projections};
 pub(crate) use projection::{enqueue_document_projections, enqueue_document_projection, stage_document_structure};
 mod recall;
+mod rebuild;
+pub(crate) use rebuild::rebuild;
 pub(crate) mod realtime;
 mod reference_integrity;
 mod router;

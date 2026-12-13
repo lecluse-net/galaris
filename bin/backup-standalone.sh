@@ -1,6 +1,5 @@
-# Use the qualified tools digest for a release even when a previous source
-# deployment left a different backend image tagged on this host.
-qualified_backup_tools() {
+# The installed Rust digest must also be the qualified release candidate.
+verify_backup_release() {
     local directory=${release%/*} name checksum digest revision
     [[ "$directory" == "$(realpath -e -- "$directory")" ]] || return 2
     for name in SOURCE_COMMIT REFERENCE_IMAGE_ID IMAGE_IDS TESTED_IMAGE_IDS compose.release.yaml QUALIFICATION.json UPGRADE_QUALIFICATION.json; do
@@ -12,20 +11,18 @@ qualified_backup_tools() {
     cmp -s "$directory/IMAGE_IDS" "$directory/TESTED_IMAGE_IDS" || return 2
     revision=$(<"$directory/SOURCE_COMMIT")
     [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || return 2
-    tools=$(awk -v tag="galaris-release-code-executor:$revision" '$2 == tag { print $1 }' "$directory/IMAGE_IDS") || return
-    [[ "$tools" =~ ^sha256:[0-9a-f]{64}$ ]] || return 2
     [[ "$(awk -v tag="galaris-release-rust-back:$revision" '$2 == tag { print $1 }' "$directory/IMAGE_IDS")" == "$image" ]] || return 2
-    [[ "$(docker image inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$tools")" == code-executor ]] || return 2
+    [[ "$(docker image inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$image")" == rust-backend ]] || return 2
     docker compose "$@" config --format json |
-        docker run --rm --pull never --network none --read-only -i --user "$(id -u):$(id -g)" --entrypoint python3 \
-            --mount "type=bind,source=$PWD/back/scripts/release_qualification.py,target=/qualification.py,readonly" \
-            --mount "type=bind,source=$directory,target=/evidence,readonly" "$tools" \
-            /qualification.py promote /evidence --installed "" --installed-rust "$image" --compose-config
+        docker run --rm --pull never --network none --read-only -i --user "$(id -u):$(id -g)" \
+            --mount "type=bind,source=$directory,target=/evidence,readonly" \
+            --entrypoint /usr/local/bin/galaris-backend "$image" \
+            release promote /evidence --installed "" --installed-rust "$image" --compose-config
 }
 
 # Use the exact installed binary with no application entrypoint or dependencies.
 standalone_backup() {
-    local rust witness project tools validation network root installed_root pinned_root running provenance
+    local rust witness project validation network root installed_root pinned_root running provenance
     local -a details
     rust=$(docker compose "$@" ps --all --quiet rust-backend)
     witness=$(docker compose "$@" ps --all --quiet ssh-executor)
@@ -47,8 +44,8 @@ standalone_backup() {
     done
     if [[ -n "$release" ]]; then
         set -- "$@" -f "$release"
-        qualified_backup_tools "$@" || {
-            echo 'Cannot verify the installed release. Retain the qualified bundle and its offline tools image.' >&2
+        verify_backup_release "$@" || {
+            echo 'Cannot verify the installed release. Retain the qualified bundle and its Rust image.' >&2
             exit 2
         }
     else

@@ -33,6 +33,8 @@ for component in rust-back front browser-executor ssh-executor code-executor; do
   esac
   images+=("$tag")
   image_id=$(docker image inspect --format '{{.Id}}' "$tag")
+  [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 2
+  if [[ "$component" == rust-back ]]; then candidate_rust_id=$image_id; fi
   # Production runs the tested content even if a local image tag changes.
   pin_release_service "$service" "$image_id"
   if [[ "$component" == browser-executor ]]; then
@@ -46,18 +48,20 @@ done
 # The historical fixture server is used only on the qualification host. Bind
 # its digest to the evidence, without adding it to the exported image set.
 RELEASE_BUILD_REF="$release_ref" RELEASE_BUILD_SOURCE="$release_source" \
-  docker compose -f "$release_source/compose.release-build.yaml" build backend
-docker image inspect --format '{{.Id}}' "galaris-release-back:$release_ref" > "$release_output/REFERENCE_IMAGE_ID"
-docker run --rm --network none --entrypoint python \
+  docker compose -f "$release_source/compose.release-build.yaml" --profile python-reference build backend
+reference_id=$(docker image inspect --format '{{.Id}}' "galaris-release-back:$release_ref")
+[[ "$reference_id" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 2
+printf '%s\n' "$reference_id" > "$release_output/REFERENCE_IMAGE_ID"
+docker run --rm --pull never --network none --entrypoint python \
   -e APP_ENV=test -e AUTH_SECRET_KEY=release-smoke-auth-secret-000000001 \
   -e BROWSER_EXECUTOR_TOKEN=release-smoke-browser-token-000001 \
   -e ENCRYPTION_MASTER_KEY=release-smoke-encryption-key-00001 \
-  "galaris-release-back:$release_ref" -c 'import importlib.util; import shutil; import core.params.internal_secrets; assert importlib.util.find_spec("pytest") is None; assert importlib.util.find_spec("core.dbadmin.__main__") is None; assert shutil.which("atlas") is None'
+  "$reference_id" -c 'import importlib.util; import shutil; import core.params.internal_secrets; assert importlib.util.find_spec("pytest") is None; assert importlib.util.find_spec("core.dbadmin.__main__") is None; assert shutil.which("atlas") is None'
 # Never regenerate after freezing sources: reject stale maps or incomplete packaged docs.
-docker run --rm --network none --read-only --cap-drop=ALL \
+docker run --rm --pull never --network none --read-only --cap-drop=ALL \
   --security-opt no-new-privileges:true --pids-limit 128 --memory 1g \
   --tmpfs /tmp:size=128m,mode=1777 --user "$(id -u):$(id -g)" \
-  "galaris-release-rust-back:$release_ref" documentation check
+  "$candidate_rust_id" documentation check
 bash "$release_source/bin/documentation.sh" check
 docker save "${images[@]}" | gzip > "$release_output/images.tar.gz"
 (

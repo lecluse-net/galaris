@@ -6,7 +6,7 @@ WITH page AS MATERIALIZED (
     WHERE ($1::uuid IS NULL OR m.id > $1)
       AND ((/* eligible projection */) OR (/* eligible document */))
     ORDER BY m.id
-    FOR UPDATE OF m SKIP LOCKED LIMIT 250
+    FOR UPDATE OF m /* skip busy */ LIMIT 250
 )
 SELECT n.*, EXISTS (/* complete projection */) AS complete
 FROM page n ORDER BY n.item_id

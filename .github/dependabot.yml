@@ -1,5 +1,11 @@
 version: 2
 updates:
+  - package-ecosystem: cargo
+    directory: /backend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
   - package-ecosystem: npm
     directory: /desktop
     schedule:
@@ -27,7 +33,7 @@ updates:
     open-pull-requests-limit: 5
 
   - package-ecosystem: pip
-    directory: /back
+    directory: /back-python
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
@@ -51,7 +57,7 @@ updates:
     open-pull-requests-limit: 5
 
   - package-ecosystem: docker
-    directory: /back
+    directories: [/backend, /back-python]
     schedule:
       interval: weekly
     open-pull-requests-limit: 5

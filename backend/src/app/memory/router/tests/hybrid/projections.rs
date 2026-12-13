@@ -85,12 +85,13 @@ pub(super) async fn exercise(pool: &PgPool, agent: i32) -> (Uuid, Uuid) {
     // Exercise periodic repair inside a rollback-only transaction so it
     // cannot queue work for other tests sharing the disposable installation.
     let mut tx = pool.begin().await.unwrap();
-    let key: String =
-        sqlx::query_scalar("SELECT model_key FROM public.memory_embedding_manifests WHERE item_id=$1")
-            .bind(contact)
-            .fetch_one(&mut *tx)
-            .await
-            .unwrap();
+    let key: String = sqlx::query_scalar(
+        "SELECT model_key FROM public.memory_embedding_manifests WHERE item_id=$1",
+    )
+    .bind(contact)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
     let after = contact.as_u128().checked_sub(1).map(Uuid::from_u128);
     indexing::repair::page(&mut tx, after, &key).await.unwrap();
     let current: i64 = sqlx::query_scalar(
@@ -102,6 +103,29 @@ pub(super) async fn exercise(pool: &PgPool, agent: i32) -> (Uuid, Uuid) {
     .await
     .unwrap();
     assert_eq!(current, 0);
+    // The operator's --all overrides completeness, but never takes over a
+    // running job. Roll it back before testing normal background repair.
+    let mut forced = sqlx::Acquire::begin(&mut tx).await.unwrap();
+    for running in [false, true] {
+        indexing::repair::repair_page(
+            &mut forced,
+            after,
+            &key,
+            true,
+            false,
+            &mut Default::default(),
+        )
+        .await
+        .unwrap();
+        let status:String=sqlx::query_scalar("SELECT status FROM public.memory_automation_jobs
+            WHERE kind='semantic_index' AND payload->>'item_id'=$1 AND payload->'force'='true'::jsonb")
+            .bind(contact.to_string()).fetch_one(&mut *forced).await.unwrap();
+        assert_eq!(status, if running { "running" } else { "pending" });
+        sqlx::query("UPDATE public.memory_automation_jobs SET status='running',locked_at=now()
+            WHERE kind='semantic_index' AND payload->>'item_id'=$1 AND payload->'force'='true'::jsonb")
+            .bind(contact.to_string()).execute(&mut *forced).await.unwrap();
+    }
+    forced.rollback().await.unwrap();
     sqlx::query("DELETE FROM public.memory_embedding_chunks WHERE item_id=$1")
         .bind(contact)
         .execute(&mut *tx)
@@ -148,7 +172,12 @@ pub(super) async fn exercise(pool: &PgPool, agent: i32) -> (Uuid, Uuid) {
 }
 
 pub(super) async fn topic_ranking(
-    pool: &PgPool, agent: i32, client: &reqwest::Client, endpoint: &str, token: &str, projection: Uuid,
+    pool: &PgPool,
+    agent: i32,
+    client: &reqwest::Client,
+    endpoint: &str,
+    token: &str,
+    projection: Uuid,
 ) {
     // Both admitted items are equally distant from the request. The public
     // Topic matches the query exactly, but is never itself a recall result.
@@ -157,7 +186,10 @@ pub(super) async fn topic_ranking(
             .json(&json!({"agent_id":agent,"query":"Une étoile","node_kinds":["memory"],"hybrid":true}))
             .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
         assert_eq!(result["total"], 2, "{result}");
-        result["hits"].as_array().unwrap().iter()
+        result["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
             .map(|hit| serde_json::from_value::<Uuid>(hit["item"]["id"].clone()).unwrap())
             .collect::<Vec<_>>()
     };
@@ -165,10 +197,18 @@ pub(super) async fn topic_ranking(
     assert!(!before.contains(&projection));
     let link: Uuid = sqlx::query_scalar(
         "INSERT INTO public.memory_links(id,source_item_id,target_item_id,relation_type,suggested)
-         VALUES(gen_random_uuid(),$1,$2,'topic_contains',false) RETURNING id"
-    ).bind(projection).bind(before[1]).fetch_one(pool).await.unwrap();
+         VALUES(gen_random_uuid(),$1,$2,'topic_contains',false) RETURNING id",
+    )
+    .bind(projection)
+    .bind(before[1])
+    .fetch_one(pool)
+    .await
+    .unwrap();
     assert_eq!(search().await, [before[1], before[0]]);
     sqlx::query("UPDATE public.memory_links SET deleted_at=now() WHERE id=$1")
-        .bind(link).execute(pool).await.unwrap();
+        .bind(link)
+        .execute(pool)
+        .await
+        .unwrap();
     assert_eq!(search().await, before);
 }

@@ -25,7 +25,7 @@ if [[ "$action" == --help || "$action" == -h ]]; then usage; exit 0; fi
 if [[ $# -gt 0 ]]; then shift; fi
 TEAM_PILOT_CASE=baseline
 TEAM_PILOT_MODE=spontaneous
-TEAM_PILOT_CONFIG="$PWD/back/tests/agent_team_pilot/provider.example.json"
+TEAM_PILOT_CONFIG="$PWD/back-python/tests/agent_team_pilot/provider.example.json"
 TEAM_PILOT_KEY_FILE=/dev/null
 api_only=false
 TEAM_PILOT_RESTART=0
@@ -57,7 +57,7 @@ fi
 if [[ ( "$TEAM_PILOT_CASE" == amendment || "$TEAM_PILOT_CASE" == amendments || "$TEAM_PILOT_CASE" == peer_failure ) && "$TEAM_PILOT_MODE" == solo ]]; then
   echo 'The amendment trigger requires two active colleagues; choose another mode.' >&2; exit 2
 fi
-if [[ "$action" == run && "$TEAM_PILOT_CONFIG" == "$PWD/back/tests/agent_team_pilot/provider.example.json" ]]; then
+if [[ "$action" == run && "$TEAM_PILOT_CONFIG" == "$PWD/back-python/tests/agent_team_pilot/provider.example.json" ]]; then
   echo 'run requires an explicit --config with a real model. No provider was called.' >&2; exit 2
 fi
 if [[ ! -f "$TEAM_PILOT_CONFIG" ]]; then echo 'Configuration file missing.' >&2; exit 2; fi
@@ -84,7 +84,7 @@ printf 'Pilot %s / %s / %s\nEvidence: %s\n' "$action" "$TEAM_PILOT_CASE" "$TEAM_
 git rev-parse HEAD > "$TEAM_PILOT_ARTIFACTS/source-commit.txt"
 git diff --binary | sha256sum > "$TEAM_PILOT_ARTIFACTS/worktree-diff.sha256"
 source_hashes() {
-  find backend back front e2e -type d \( -name target -o -name node_modules -o -name .venv -o -name __pycache__ -o -name dist -o -name test-results \) -prune -o \
+  find backend back-python front e2e -type d \( -name target -o -name node_modules -o -name .venv -o -name __pycache__ -o -name dist -o -name test-results \) -prune -o \
     -type f \( -name '*.rs' -o -name '*.sql' -o -name Dockerfile -o -name '*.py' -o -name '*.json' -o -name '*.mjs' -o -name '*.md' -o -name '*.vue' -o -name '*.ts' -o -name '*.toml' -o -name '*.lock' -o -name '*.css' -o -name '*.scss' \) -print0 \
     | sort -z | xargs -0 sha256sum
   sha256sum Makefile bin/agent-team-pilot*.sh compose.agent-team.yaml compose.test-dbadmin.yaml

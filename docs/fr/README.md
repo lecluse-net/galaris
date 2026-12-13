@@ -104,7 +104,7 @@ dans les [décisions du projet](../../project/decisions/README.md).
 En cas de divergence, l’ordre de confiance est le suivant :
 
 1. contrats, modèles, implémentation et tests présents dans le dépôt ;
-2. `.env.example`, `back/core/settings.py` et déclarations de modules ;
+2. `.env.example`, `back-python/core/settings.py` et déclarations de modules ;
 3. cette documentation et décisions acceptées ;
 4. la cartographie générée, comme index statique du code ;
 5. les plans, anciens tickets, captures ou discussions.

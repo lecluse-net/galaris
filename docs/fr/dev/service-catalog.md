@@ -2,7 +2,7 @@
 
 # Catalogue de services autonome
 
-Le catalogue est distribué dans `back/app/services/service_catalog/`. `index.yaml` contient
+Le catalogue est distribué dans `back-python/app/services/service_catalog/`. `index.yaml` contient
 `format_version: 1` et `services`, une liste de noms de fichiers YAML. Une entrée contient
 le contrat `ServiceCreate` utilisé par l'éditeur et l'import/export habituels, plus :
 

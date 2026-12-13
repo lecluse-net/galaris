@@ -18,10 +18,6 @@ pub(crate) mod provider_tests;
 mod registry;
 mod router;
 
-pub(crate) fn coexist_routes() -> axum::Router<crate::core::http::AppState> {
-    router::configured_routes(provider::ProviderPolicy::from_env().cloned(), true)
-}
-
 pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
     router::routes(provider::ProviderPolicy::from_env().cloned())
 }

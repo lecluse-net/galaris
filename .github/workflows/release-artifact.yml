@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       previous_backend_image:
-        description: Previously deployed Python API image digest (registry/name@sha256:...)
+        description: Previous Python reference fixture or legacy API digest (registry/name@sha256:...)
         required: true
         type: string
       previous_rust_backend_image:
-        description: Previously deployed Rust companion digest, empty for an Atlas-era deployment
+        description: Previously deployed Rust server digest, empty for an Atlas-era deployment
         required: false
         type: string
       publish_to_ghcr:
@@ -22,7 +22,7 @@ permissions:
 jobs:
   bundle:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,7 +33,7 @@ jobs:
           cp .env.example .env
           sed -i 's/^APP_ENV=prod$/APP_ENV=test/' .env
           bash bin/update-secrets.sh
-      - run: make tests
+      - run: make tests-rust
       - run: make tests-restore
       - name: Build immutable production bundle
         run: RELEASE_DIR=artifacts/release make build-release

@@ -56,20 +56,25 @@ Ces commandes utilisent les fichiers Compose sélectionnés pour l'environnement
 
 ## Développement et maintenance
 
-`make generate-accessors` régénère les accesseurs Python et TypeScript en développement.
+En développement, `make generate-accessors` utilise les déclarations du serveur Rust
+pour générer les accesseurs TypeScript.
 La commande ne synchronise pas PostgreSQL.
+
+Les quatre commandes `rebuild-*` utilisent le serveur Rust en cours d’exécution.
+Elles modifient les données de l’installation sélectionnée. Pour limiter la
+réconciliation des liens à une seule mémoire, utiliser `ARGS="--item-id UUID"`.
 
 | Cible | Rôle |
 |---|---|
 | `sync-db` | Synchroniser schéma et datasets sans redémarrage, uniquement avec `APP_ENV=dev`. |
-| `upgrade-deps-back` | Actualiser le verrou backend puis synchroniser l'environnement avec uv. |
+| `upgrade-deps-back` | Actualiser `backend/Cargo.lock` avec la version de Cargo utilisée pour construire le serveur. |
 | `upgrade-deps-front` | Actualiser et installer les dépendances npm. |
 | `desktop-deps` | Actualiser le verrou npm du client desktop dans Docker. |
 | `desktop-build` | Vérifier les types et construire le lanceur et les points d’entrée Electron dans Docker. |
 | `desktop-package` | Construire les paquets Linux AppImage et Debian x64 dans `desktop/release/`. |
 | `desktop-package-windows` | Construire l’installateur Windows x64 non signé dans Docker/Wine. |
 | `tests-desktop` | Vérifier règles, mises à jour et parcours Electron avec des serveurs synthétiques isolés. |
-| `rebuild-source-memory` | Reconstruire les projections mémoire Agent/Goal ; options via `ARGS`. |
+| `rebuild-source-memory` | Reconstruire les projections Agent/Goal manquantes ou obsolètes. `--all` actualise toutes les projections et `--recreate` renouvelle leurs UUID. Le fournisseur pris en charge est `native`. |
 | `rebuild-messenger-contacts` | Reconstruire les mémoires de contacts à partir du journal Messenger. |
 | `rebuild-memory-index` | Mettre en file la reconstruction de l'index sémantique ; options via `ARGS`. |
 | `rebuild-memory-links` | Réconcilier les liens mémoire dérivés ; options via `ARGS`. |

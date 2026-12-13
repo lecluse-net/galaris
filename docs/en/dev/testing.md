@@ -15,7 +15,7 @@ The [File Share MCP/directory comparison](file-share-navigation.md) distinguishe
 instrumentation checks from campaigns with a real harness and model.
 Find the existing proof and strengthen or parameterize it before adding another test.
 
-Keep domain tests alongside their module and cross-domain scenarios in `back/tests/` or
+Keep domain tests alongside their module and cross-domain scenarios in `back-python/tests/` or
 `e2e/specs/`. Integration scenarios use real services, schemas, authorization and persistence;
 doubles replace providers, transports and autonomous scheduling. No wholesale relocation or
 additional BDD framework is needed.
@@ -151,13 +151,13 @@ remain separate from deterministic tests of its forms, authorization and publica
 
 ## Interpret metrics
 
-`back/coverage-critical.ini` requires **95% over an aggregate subset**, including branches.
+`back-python/coverage-critical.ini` requires **95% over an aggregate subset**, including branches.
 This is neither whole-application coverage nor a minimum for each bridge. Nine detected
 mutations are not a global mutation score.
 
 Removing exact margin, color or comment assertions does not create a functional guarantee.
 Record what a replacement actually exercises and which incidental constraints were retired.
-Scripts under `back/tests/manual/` remain operator diagnostics rather than automated CI evidence.
+Scripts under `back-python/tests/manual/` remain operator diagnostics rather than automated CI evidence.
 
 The [implementation report](../../../project/audits/2026-09-07-test-suite-improvements.md)
 records replacements, removals and completed validation runs.
@@ -204,7 +204,7 @@ separate qualification workflows.
 `make tests-coverage` now measures every backend `core`, `app` and `bridge` source, including
 files never imported by tests. `artifacts/coverage-full.xml`, `artifacts/coverage-full.json` and
 `artifacts/coverage-html/index.html` report missing lines and branches by domain. Tests and
-embedded `default-agent` runtimes are excluded. `back/coverage-all-domains.json` records initial
+embedded `default-agent` runtimes are excluded. `back-python/coverage-all-domains.json` records initial
 per-domain floors rounded down to whole percentages from the September 12 full run. Drops below
 these floors, missing domains and new domains without a floor fail the check. Raise floors after
 review, never automatically. Dataset, Sharing, common scheduling and update diagnostics were
@@ -221,7 +221,7 @@ check before enforcing floors. `tests/test_ci_build_contexts.py` executes the ba
 commands from GitHub and GitLab pipelines, replacing Docker and the scanner at their boundaries:
 they must supply every local source required by the Dockerfile.
 
-`back/coverage-domains.json` enforces separate line and branch floors for ten critical domains.
+`back-python/coverage-domains.json` enforces separate line and branch floors for ten critical domains.
 A missing domain or unassigned measured file fails the gate. Setting
 `COVERAGE_DIFF_BASE=<commit> make coverage-check` also rejects changed critical branches that
 are not fully covered. Reports describe the measured subset. The explicit
@@ -231,7 +231,7 @@ reason for revision.
 
 ## Model and bridge qualification
 
-`back/lab-qualification.json` requires three repetitions, a minimum category mean of 80,
+`back-python/lab-qualification.json` requires three repetitions, a minimum category mean of 80,
 a maximum five-point drop in score or pass rate, and no security failures. Nominal, robustness
 and security categories are required. Captured cases, repetitions, judge and scoring version
 must match. Incomplete runs, missing budgets, unusable judgments and exceeded budgets cannot

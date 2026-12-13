@@ -1,5 +1,4 @@
-//! Synchronous global sweep. Scheduled and targeted Python jobs continue
-//! using the same advisory lock and managed projection identities.
+//! Synchronous global and targeted sweeps share a single advisory lock.
 use axum::{Json, Router, extract::State, http::HeaderMap, routing::post};
 use serde::Serialize;
 use serde_json::Value;
@@ -69,11 +68,42 @@ async fn reconcile(
     user: i32,
     encryption: Option<&Encryption>,
 ) -> Result<Counts, sqlx::Error> {
+    scoped(tx, Some(user), encryption, None, true).await
+}
+
+pub(super) async fn rebuild(
+    pool: &sqlx::PgPool,
+    encryption: Option<&Encryption>,
+    item: Option<Uuid>,
+    suggestions: bool,
+) -> Result<Value, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let counts = scoped(&mut tx, None, encryption, item, suggestions).await?;
+    tx.commit().await?;
+    Ok(serde_json::json!(counts))
+}
+
+async fn scoped(
+    tx: &mut Transaction<'_, Postgres>,
+    user: Option<i32>,
+    encryption: Option<&Encryption>,
+    item: Option<Uuid>,
+    with_suggestions: bool,
+) -> Result<Counts, sqlx::Error> {
     sqlx::query("SELECT pg_advisory_xact_lock(6412907331::bigint)")
         .execute(&mut **tx)
         .await?;
+    if let Some(id) = item {
+        sqlx::query(
+            "SELECT id FROM public.memory_items WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
+        )
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await?;
+    }
     // Freeze the source joins once for both membership tables and links.
     sqlx::query(include_str!("link_reconciliation/sources.sql"))
+        .bind(item)
         .execute(&mut **tx)
         .await?;
     let (sources_scanned, incomplete_sources) = sqlx::query_as(
@@ -81,8 +111,13 @@ async fn reconcile(
     )
     .fetch_one(&mut **tx)
     .await?;
-    let suggestions = topic_maintenance::suggestions(tx, encryption).await?;
+    let suggestions = if with_suggestions {
+        topic_maintenance::suggestions(tx, encryption).await?
+    } else {
+        None
+    };
     let mut counts = Counts {
+        scope_item_id: item,
         sources_scanned,
         incomplete_sources,
         suggestions_available: suggestions.is_some(),
@@ -109,10 +144,17 @@ enum Family<'a> {
 
 async fn write_links(
     db: &mut PgConnection,
-    user: i32,
+    user: impl Into<Option<i32>>,
     counts: &mut Counts,
     family: Family<'_>,
 ) -> Result<(), sqlx::Error> {
+    // This shared summary may change when the last contributing memory is
+    // removed, even though neither endpoint is the requested item.
+    let scope = if matches!(family, Family::TopicContact) {
+        None
+    } else {
+        counts.scope_item_id
+    };
     let (desired,managed,suggestions):(&str,&[&str],Option<&[Suggestion]>)=match family {
         Family::Canonical=>(include_str!("link_reconciliation/canonical.sql"),&[
             "memory.topic_membership","memory.contact_membership","goal.cycle_membership","process.result_membership"
@@ -127,16 +169,19 @@ async fn write_links(
             "SELECT DISTINCT ON (source_item_id,target_item_id,relation_type)
                  source_item_id,target_item_id,relation_type,'memory.topic_maintenance',
                  confidence,true,metadata
-             FROM jsonb_array_elements($3::jsonb) WITH ORDINALITY AS s(item,position)
+             FROM jsonb_array_elements($4::jsonb) WITH ORDINALITY AS s(item,position)
              CROSS JOIN LATERAL jsonb_to_record(s.item) AS link(source_item_id uuid,target_item_id uuid,
                   relation_type text,confidence float8,metadata jsonb)
+             WHERE $3::uuid IS NULL OR $3 IN (source_item_id,target_item_id)
              ORDER BY source_item_id,target_item_id,relation_type,s.position DESC",
             &["memory.topic_maintenance"],Some(values)),
     };
     let sql = include_str!("link_reconciliation/write.sql").replace("/* source */", desired);
+    let user: Option<i32> = user.into();
     let mut query = sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(&sql)
         .bind(user)
-        .bind(managed);
+        .bind(managed)
+        .bind(scope);
     if let Some(values) = suggestions {
         query = query.bind(sqlx::types::Json(values));
     }

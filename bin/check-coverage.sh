@@ -8,13 +8,13 @@ if [[ -n "${COVERAGE_DIFF_BASE:-}" ]]; then
   mkdir -p artifacts
   comparison_dir=$(mktemp -d "$PWD/artifacts/coverage-diff.XXXXXX")
   trap 'rm -rf "$comparison_dir"' EXIT
-  git diff --no-ext-diff --unified=0 "$base_commit" -- back > "$comparison_dir/changes.patch"
+  git diff --no-ext-diff --unified=0 "$base_commit" -- back-python > "$comparison_dir/changes.patch"
   # git diff alone omits new, untracked files in a local validation snapshot.
   while IFS= read -r -d '' source_file; do
     result=0
     git diff --no-ext-diff --no-index --unified=0 -- /dev/null "$source_file" >> "$comparison_dir/changes.patch" || result=$?
     if [[ "$result" -gt 1 ]]; then exit "$result"; fi
-  done < <(git ls-files --others --exclude-standard -z -- back)
+  done < <(git ls-files --others --exclude-standard -z -- back-python)
   relative_dir=${comparison_dir#"$PWD/"}
   arguments=(--base "$base_commit" --diff "/repo/$relative_dir/changes.patch")
 fi

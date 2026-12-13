@@ -67,7 +67,7 @@ pub(crate) mod team_directory;
 
 pub(crate) fn coexist_routes() -> axum::Router<crate::core::http::AppState> {
     administration::coexist_routes()
-        .merge(mcp_preview::routes(true))
+        .merge(mcp_preview::routes())
         .merge(agent_capabilities::routes())
         .merge(inventory_router::routes(true))
         .merge(desktop_mcp::routes())
@@ -78,7 +78,7 @@ pub(crate) fn coexist_routes() -> axum::Router<crate::core::http::AppState> {
 
 pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
     administration::routes()
-        .merge(mcp_preview::routes(false))
+        .merge(mcp_preview::routes())
         .merge(agent_capabilities::routes())
         .merge(inventory_router::routes(false))
         .merge(desktop_mcp::routes())

@@ -244,8 +244,11 @@ PostgreSQL clients (`pg_dump`, `pg_restore`, `psql`) in a temporary container.
 These operations need no Python backend image after migration.
 
 For an image deployment, retain the complete `RELEASE_DIR` at its original
-path and the qualified images. An independent Python verifier runs in the
-qualified Code executor image to check deployment provenance.
+path and the qualified images. Deployment, backup and restore use
+`galaris-backend release promote` in the Rust image to verify the evidence
+and effective Compose configuration offline. The qualification host uses
+the Python reference image for test fixtures. Keep its recorded identity
+(`REFERENCE_IMAGE_ID`) in the bundle.
 
 Backup runs without DbAdmin synchronization.
 It pauses running application services to stop writes. PostgreSQL remains available. Save

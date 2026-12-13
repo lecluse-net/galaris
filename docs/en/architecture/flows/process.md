@@ -319,10 +319,10 @@ idempotency, cancellation, and terminal-state rules as the other engines.
 
 ## Entry Points to Read
 
-- Engine contracts: `back/app/process/engine.py` and `registry.py`.
-- Persistence and matrix: `back/app/process/models.py`, `process_service.py`.
-- Services: `back/app/process/mcp.py` and `back/app/services/mcp_loader.py`.
-- n8n adapter: `back/bridge/n8n/`.
+- Engine contracts: `back-python/app/process/engine.py` and `registry.py`.
+- Persistence and matrix: `back-python/app/process/models.py`, `process_service.py`.
+- Services: `back-python/app/process/mcp.py` and `back-python/app/services/mcp_loader.py`.
+- n8n adapter: `back-python/bridge/n8n/`.
 ## Stop evidence for replacement
 
 The Process owner registers a blocker and coordinator with the work item owner.

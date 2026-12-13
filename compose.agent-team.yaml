@@ -55,7 +55,7 @@ services:
   bootstrap:
     image: ${GALARIS_TEAM_BACKEND_IMAGE:-}
     build:
-      context: ./back
+      context: ./back-python
       target: builder
       additional_contexts:
         code_executor: ./code-executor
@@ -65,10 +65,10 @@ services:
     restart: "no"
     user: ${TEAM_PILOT_UID:-1000}:${TEAM_PILOT_GID:-1000}
     entrypoint: []
-    working_dir: /repo/back
+    working_dir: /repo/back-python
     environment:
       <<: *pilot-db
-      PYTHONPATH: /repo/back
+      PYTHONPATH: /repo/back-python
       LOGFIRE_SEND_TO_LOGFIRE: 'false'
       TEAM_PILOT_CASE: ${TEAM_PILOT_CASE:-baseline}
       TEAM_PILOT_MODE: ${TEAM_PILOT_MODE:-spontaneous}
@@ -77,9 +77,9 @@ services:
       TEAM_PILOT_RESTART: ${TEAM_PILOT_RESTART:-0}
       TEAM_PILOT_RESTART_PHASE: ${TEAM_PILOT_RESTART_PHASE:-pending_amendment}
     volumes:
-      - ./back:/repo/back:ro
+      - ./back-python:/repo/back-python:ro
       - ${TEAM_PILOT_ARTIFACTS:?Set TEAM_PILOT_ARTIFACTS}:/artifacts
-      - ${TEAM_PILOT_CONFIG:-./back/tests/agent_team_pilot/provider.example.json}:/run/pilot/config.json:ro
+      - ${TEAM_PILOT_CONFIG:-./back-python/tests/agent_team_pilot/provider.example.json}:/run/pilot/config.json:ro
       - ${TEAM_PILOT_KEY_FILE:-/dev/null}:/run/pilot/api-key:ro
       - data-team:/data
     command: [python, -m, tests.agent_team_pilot.bootstrap]
@@ -103,9 +103,9 @@ services:
     pull_policy: never
     user: ${TEAM_PILOT_UID:-1000}:${TEAM_PILOT_GID:-1000}
     entrypoint: []
-    working_dir: /repo/back
+    working_dir: /repo/back-python
     volumes:
-      - ./back:/repo/back:ro
+      - ./back-python:/repo/back-python:ro
       - ${TEAM_PILOT_ARTIFACTS}:/artifacts
       - ${TEAM_PILOT_KEY_FILE:-/dev/null}:/run/pilot/api-key:ro
     command: [python, -m, tests.agent_team_pilot.runner]

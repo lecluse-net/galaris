@@ -1,9 +1,10 @@
 # Build immutable source snapshots; never starts application services.
 services:
   backend:
+    profiles: [python-reference]
     image: galaris-release-back:${RELEASE_BUILD_REF:?required}
     build:
-      context: ${RELEASE_BUILD_SOURCE:?required}/back
+      context: ${RELEASE_BUILD_SOURCE:?required}/back-python
       additional_contexts:
         code_executor: ${RELEASE_BUILD_SOURCE}/code-executor
         galaris_exec_source: ${RELEASE_BUILD_SOURCE}/galaris-exec
@@ -45,8 +46,6 @@ services:
     image: galaris-release-ssh-executor:${RELEASE_BUILD_REF}
     build:
       context: ${RELEASE_BUILD_SOURCE}/ssh-executor
-      additional_contexts:
-        console_assets: ${RELEASE_BUILD_SOURCE}/back/app/console/assets
   code-executor:
     image: galaris-release-code-executor:${RELEASE_BUILD_REF}
     build:

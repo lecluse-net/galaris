@@ -1,0 +1,24 @@
+# Only explicit developer commands need the historical Python source tree.
+services:
+    backend:
+        image: ${APP_NAME:-galaris}-reference-tools
+        pull_policy: build
+        build:
+            context: ./back-python
+            additional_contexts:
+                code_executor: ./code-executor
+                galaris_exec_source: ./galaris-exec
+                product_docs: ./docs
+                project_docs: ./project
+            target: builder
+            args:
+                USER_ID: ${DEV_HOST_USER_ID:-1000}
+                GALARIS_BUILD_VERSION: ${GALARIS_BUILD_VERSION:-unknown}
+                GALARIS_BUILD_REVISION: ${GALARIS_BUILD_REVISION:-unknown}
+        volumes:
+            - ./back-python:/app
+            - ./plugins/sample:/app/plugins/sample:ro
+            - ./code-executor:/opt/galaris-code-deployment:ro
+            - ./docs:/opt/galaris-documentation/docs:ro
+            - ./project/decisions:/opt/galaris-documentation/project/decisions:ro
+            - ./project/plans:/opt/galaris-documentation/project/plans:ro

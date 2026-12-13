@@ -6,6 +6,7 @@ mod coordinates;
 mod directory;
 mod discovery;
 mod edits;
+pub(crate) use edits::messenger::{canonical_contact_user_id, observe_messenger};
 #[cfg(target_os = "linux")]
 mod forget_http;
 pub(crate) mod forgetting;

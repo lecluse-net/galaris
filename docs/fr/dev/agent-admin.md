@@ -139,7 +139,7 @@ son URL temporaire est libérée.
 
 ## Vérification
 
-`back/app/agent/tests/test_agent_admin.py` vérifie le parcours CRUD sans contexte HTTP,
+`back-python/app/agent/tests/test_agent_admin.py` vérifie le parcours CRUD sans contexte HTTP,
 le périmètre, les protections des connexions, les 31 fonctions, la révocation et la disponibilité
 image sur un serveur monté, ainsi que la génération directe sans Process et ses issues d’échec.
 Il exerce aussi le transfert URI réel derrière une frontière fournisseur synthétique,

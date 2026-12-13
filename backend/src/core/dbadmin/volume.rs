@@ -232,11 +232,10 @@ fn layout(config: &Value, project: &str) -> Check<String> {
         }
     }
     store(config, data, &mut out)?;
-    let uid = backend["build"]["args"]["USER_ID"]
+    let owner = services["rust-backend"]["user"]
         .as_str()
-        .unwrap_or("1000");
-    let owner = format!("{uid}:1000");
-    identity(&owner)?;
+        .unwrap_or("1000:1000");
+    identity(owner)?;
     out.push_str(&format!("identity {owner}\n"));
     Ok(out)
 }

@@ -1357,20 +1357,20 @@ clôt le tour en conservant ses traces. Le tour suivant travaille sur ses propre
 
 ## Points d’entrée à lire
 
-- Contrats : `back/app/agent/contracts.py`, `work_port.py`.
-- Orchestration : `back/app/agent/facade.py`, `dispatcher.py`, `planner_service.py`,
+- Contrats : `back-python/app/agent/contracts.py`, `work_port.py`.
+- Orchestration : `back-python/app/agent/facade.py`, `dispatcher.py`, `planner_service.py`,
   `model_resolver.py`.
-- Harnais interne : `back/app/harness/driver.py`, `executor.py`, `run_control.py`,
+- Harnais interne : `back-python/app/harness/driver.py`, `executor.py`, `run_control.py`,
   `checkpoint.py`.
-- Découverte des outils : `back/app/services/catalog.py`, `tool_search_service.py` et
-  `back/app/harness/mcp_toolset.py`.
-- Persistance : `back/app/work/agent_adapter.py`, `workflow.py`, `scheduler.py`, `models.py`.
-- Tests de frontière : `back/app/agent/tests/test_architecture.py`.
-- Contexte et observers : `back/app/agent/context.py`, `observers.py` et
+- Découverte des outils : `back-python/app/services/catalog.py`, `tool_search_service.py` et
+  `back-python/app/harness/mcp_toolset.py`.
+- Persistance : `back-python/app/work/agent_adapter.py`, `workflow.py`, `scheduler.py`, `models.py`.
+- Tests de frontière : `back-python/app/agent/tests/test_architecture.py`.
+- Contexte et observers : `back-python/app/agent/context.py`, `observers.py` et
   [flux mémoire](memory.md).
-- Conversation vocale : `back/app/voice/conversation_service.py`, `engine.py`,
+- Conversation vocale : `back-python/app/voice/conversation_service.py`, `engine.py`,
   `realtime_engine.py` et `session.py`.
-- Conversation texte : `back/app/conversation/`, `back/app/harness/conversation.py` et
+- Conversation texte : `back-python/app/conversation/`, `back-python/app/harness/conversation.py` et
   [flux Messenger](messaging.md).
 ## Portée sourcée et remplacement coordonné
 

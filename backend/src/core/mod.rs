@@ -7,6 +7,7 @@ pub mod health;
 pub mod http;
 pub(crate) mod outbound_https;
 pub mod params;
+pub(crate) mod release;
 pub mod settings;
 pub(crate) mod storage;
 pub(crate) mod team;

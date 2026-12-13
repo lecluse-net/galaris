@@ -11,7 +11,7 @@ services:
 
     python-reference:
         build:
-            context: ./back
+            context: ./back-python
             additional_contexts:
                 code_executor: ./code-executor
                 galaris_exec_source: ./galaris-exec

@@ -19,6 +19,8 @@ use crate::{
     core::editorial::safe_text,
 };
 mod render;
+pub(in crate::app::memory) mod rebuild;
+pub(in crate::app::memory) use rebuild::rebuild;
 
 struct Draft {
     title: String,
@@ -34,13 +36,16 @@ struct Source {
     pointer: Option<Uuid>,
 }
 impl Source {
-    async fn persist(&self, db: &mut PgConnection, draft: Draft) -> Result<Uuid, ProjectionError> {
+    async fn persist(&self, db: &mut PgConnection, draft: Draft, recreate: bool) -> Result<Uuid, ProjectionError> {
         let title = draft.title.chars().take(500).collect::<String>();
         if !safe_text(&title)
             || !safe_text(&draft.metadata.to_string())
             || draft.keywords.iter().any(|k| !safe_text(k))
         {
             return Err(ProjectionError::Conflict);
+        }
+        if recreate {
+            self.retire(db).await?;
         }
         let item = persist_html(
             db,
@@ -50,7 +55,7 @@ impl Source {
                 owner: Some(self.owner),
                 author: None,
                 topic: None,
-                current: self.pointer,
+                current: if recreate { None } else { self.pointer },
                 title: &title,
                 html: &draft.content.0,
                 search_text: &draft.content.1,
@@ -109,7 +114,7 @@ impl Source {
     }
 }
 
-async fn sync(db: &mut PgConnection, payload: &Value) -> Result<(), ProjectionError> {
+pub(in crate::app::memory) async fn sync(db: &mut PgConnection, payload: &Value, recreate: bool) -> Result<(), ProjectionError> {
     let id = payload["source_id"].as_str().ok_or(ProjectionError::Conflict)?;
     match payload["source_kind"].as_str() {
         Some("agent") => {
@@ -132,17 +137,17 @@ async fn sync(db: &mut PgConnection, payload: &Value) -> Result<(), ProjectionEr
                 source.retire(db).await?;
                 None
             } else {
-                Some(source.persist(db, render::profile(owner, &data)?).await?)
+                Some(source.persist(db, render::profile(owner, &data)?, recreate).await?)
             };
             agent::memory_source::attach(db, owner, item).await?;
             Ok(())
         }
-        Some("goal") => sync_goal(db, Uuid::parse_str(id).map_err(|_| ProjectionError::Conflict)?).await,
+        Some("goal") => sync_goal(db, Uuid::parse_str(id).map_err(|_| ProjectionError::Conflict)?, recreate).await,
         _ => Err(ProjectionError::Conflict),
     }
 }
 
-async fn sync_goal(db: &mut PgConnection, id: Uuid) -> Result<(), ProjectionError> {
+async fn sync_goal(db: &mut PgConnection, id: Uuid, recreate: bool) -> Result<(), ProjectionError> {
     use crate::app::goal::memory_source as goals;
     let Some((owner, pointer, retired, data)) = goals::detail(db, id).await? else {
         return Ok(());
@@ -181,12 +186,12 @@ async fn sync_goal(db: &mut PgConnection, id: Uuid) -> Result<(), ProjectionErro
         goals::attach(db, id, None).await?;
         return Ok(());
     }
-    let parent = source.persist(db, render::goal(owner, &data)?).await?;
+    let parent = source.persist(db, render::goal(owner, &data)?, recreate).await?;
     goals::attach(db, id, Some(parent)).await?;
     for cycle in keep.into_iter().rev() {
         let (pointer, report) = goals::cycle(db, id, cycle, owner).await?;
         let child = cycle_source(cycle, pointer)
-            .persist(db, render::cycle(owner, &data, &report)?)
+            .persist(db, render::cycle(owner, &data, &report)?, recreate)
             .await?;
         goals::attach_cycle(db, id, cycle, child).await?;
         sqlx::query(
@@ -230,7 +235,7 @@ pub(in crate::app::memory) async fn tick(
         return Ok(idle);
     };
     let mut changes = db.begin().await?;
-    let (status, diagnostic) = match sync(&mut changes, &payload).await {
+    let (status, diagnostic) = match sync(&mut changes, &payload, false).await {
         Ok(()) => {
             changes.commit().await?;
             ("success", None)

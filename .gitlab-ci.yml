@@ -44,10 +44,11 @@ providers:
 
 backend:
   extends: .full-functional
-  timeout: 90m
+  timeout: 180m
   stage: verify
   script:
     - export COVERAGE_DIFF_BASE="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"
+    - make tests-rust
     - make tests-coverage
     - make tests-mutations
     - make regression-check
@@ -93,19 +94,22 @@ images:
   stage: verify
   parallel:
     matrix:
-      - BUILD_CONTEXT: [back, front, browser-executor, ssh-executor]
+      - BUILD_CONTEXT: [backend, front, browser-executor, ssh-executor, code-executor]
   script:
     - |
       image_tag="galaris-security-${CI_JOB_ID}"
       trap 'docker image rm "$image_tag" >/dev/null 2>&1 || true' EXIT
       extra=()
-      if [[ "$BUILD_CONTEXT" == back ]]; then
-        extra+=(--build-context harness_manager=./harness_manager)
+      if [[ "$BUILD_CONTEXT" == code-executor ]]; then
+        extra+=(--target runtime)
+      fi
+      if [[ "$BUILD_CONTEXT" == backend ]]; then
         extra+=(--build-context code_executor=./code-executor)
         extra+=(--build-context galaris_exec_source=./galaris-exec)
         extra+=(--build-context product_docs=./docs --build-context project_docs=./project)
+        extra+=(--build-context skills_source=./backend/assets/system_skills)
+        extra+=(--build-context service_catalog_source=./backend/assets/service_catalog)
       fi
-      if [[ "$BUILD_CONTEXT" == ssh-executor ]]; then extra+=(--build-context console_assets=./back/app/console/assets); fi
       docker build --pull "${extra[@]}" -t "$image_tag" "$BUILD_CONTEXT"
       bash bin/security-check.sh image "$image_tag"
   artifacts:
@@ -132,7 +136,7 @@ sustained-load:
 
 release:
   stage: release
-  timeout: 2h
+  timeout: 4h
   interruptible: false
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
@@ -140,8 +144,11 @@ release:
       allow_failure: true
   script:
     - test -n "${UPGRADE_PREVIOUS_IMAGE:-}"
+    - make tests-rust
     - RELEASE_DIR=artifacts/release make build-release
-    - UPGRADE_CANDIDATE_IMAGE="galaris-release-back:${CI_COMMIT_SHA}" UPGRADE_EVIDENCE_DIR=artifacts/release make tests-upgrade
+    - export UPGRADE_CANDIDATE_IMAGE="$(docker image inspect --format '{{.Id}}' "galaris-release-back:$CI_COMMIT_SHA")"
+    - export UPGRADE_CANDIDATE_RUST_IMAGE="$(docker image inspect --format '{{.Id}}' "galaris-release-rust-back:$CI_COMMIT_SHA")"
+    - UPGRADE_EVIDENCE_DIR=artifacts/release make tests-upgrade
     - RELEASE_DIR=artifacts/release make tests-release
   artifacts:
     expire_in: 30 days

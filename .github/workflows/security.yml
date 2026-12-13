@@ -31,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        context: [back, front, browser-executor, ssh-executor]
+        context: [backend, front, browser-executor, ssh-executor, code-executor]
     steps:
       - uses: actions/checkout@v4
       - name: Build shipped image
@@ -39,13 +39,15 @@ jobs:
           BUILD_CONTEXT: ${{ matrix.context }}
         run: |
           extra=()
-          if [[ "$BUILD_CONTEXT" == back ]]; then
+          if [[ "$BUILD_CONTEXT" == code-executor ]]; then
+            extra+=(--target runtime)
+          fi
+          if [[ "$BUILD_CONTEXT" == backend ]]; then
             extra+=(--build-context code_executor=./code-executor)
             extra+=(--build-context galaris_exec_source=./galaris-exec)
             extra+=(--build-context product_docs=./docs --build-context project_docs=./project)
-          fi
-          if [[ "$BUILD_CONTEXT" == ssh-executor ]]; then
-            extra+=(--build-context console_assets=./back/app/console/assets)
+            extra+=(--build-context skills_source=./backend/assets/system_skills)
+            extra+=(--build-context service_catalog_source=./backend/assets/service_catalog)
           fi
           docker build --pull "${extra[@]}" -t galaris-security-image "$BUILD_CONTEXT"
       - run: bash bin/security-check.sh image galaris-security-image

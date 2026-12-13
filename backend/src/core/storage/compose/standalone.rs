@@ -21,7 +21,7 @@ pub(crate) fn standalone_storage_overlay(
     Ok(overlay)
 }
 
-// Keep the same empty-value semantics as release_qualification.validate_backend_environment.
+// The release and runtime checks share the same empty-value semantics.
 const REQUIRED: &[&str] = &[
     "POSTGRES_HOST",
     "POSTGRES_PORT",
@@ -85,12 +85,19 @@ pub(crate) fn validate_standalone_compose([base, standalone]: [Value; 2]) -> Res
         }
     }
     let reference = &base["services"]["backend"]["environment"];
+    validate_backend_environment(reference, &dbadmin["environment"])?;
+    validate_backend_environment(reference, &rust["environment"])
+}
+
+pub(crate) fn validate_backend_environment(
+    reference: &Value,
+    runtime: &Value,
+) -> Result<(), String> {
     for &name in REQUIRED.iter().chain(MAY_BE_EMPTY) {
         let expected = reference[name].as_str();
         if expected.is_none()
             || (expected == Some("") && REQUIRED.contains(&name))
-            || dbadmin["environment"][name] != reference[name]
-            || rust["environment"][name] != reference[name]
+            || runtime[name] != reference[name]
         {
             return Err(format!(
                 "Check {name} in the source, DbAdmin and standalone Compose settings"

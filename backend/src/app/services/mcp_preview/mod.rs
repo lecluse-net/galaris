@@ -30,21 +30,10 @@ type Params = BTreeMap<String, Option<String>>;
 const EDIT: &[&str] = &["SERVICE_EDIT"];
 static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
-pub(super) fn routes(coexist: bool) -> Router<AppState> {
-    let router = Router::new()
+pub(super) fn routes() -> Router<AppState> {
+    Router::new()
         .route("/api/services/mcp-candidates", post(candidates::prepare))
-        .route(
-            "/api/services/test-mcp",
-            post(move |state, actor, headers, input| test(state, actor, headers, input, coexist)),
-        );
-    if coexist {
-        router.route(
-            "/internal/services/mcp-candidates/resolve",
-            post(candidates::resolve),
-        )
-    } else {
-        router
-    }
+        .route("/api/services/test-mcp", post(test))
 }
 
 fn text(headers: &HeaderMap, key: &str) -> String {
@@ -68,7 +57,7 @@ fn invalid(headers: &HeaderMap) -> ApiError {
     )
 }
 
-#[derive(Deserialize, serde::Serialize)]
+#[derive(Deserialize)]
 pub(super) struct Input {
     pub service_id: Option<i32>,
     pub code: String,
@@ -82,7 +71,6 @@ async fn test(
     actor: Actor,
     headers: HeaderMap,
     Json(input): Json<Input>,
-    coexist: bool,
 ) -> Result<Json<Value>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, EDIT).await?;
     if !input.mcp_config.is_object()
@@ -111,55 +99,14 @@ async fn test(
         }
         Value::Null
     };
-    let value = if input.mcp_config["type"] == "stdio" && coexist {
-        stdio(&input, &headers).await?
+    let value = if input.mcp_config["type"] == "stdio" {
+        run(&state.pool, &headers, &input.mcp_config, None).await
     } else {
         let key = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
         diagnose(&state.pool, key, &headers, &input, &previous).await
     };
     authorize::require_any(&state.pool, &actor, &headers, EDIT).await?;
     Ok(Json(value))
-}
-
-// Stdio requires the Python installation's existing runtime and authority.
-// No command is run by the Rust process, and no caller chooses the backend.
-async fn stdio(input: &Input, headers: &HeaderMap) -> Result<Value, ApiError> {
-    let unavailable = || {
-        ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "MCP stdio runtime unavailable",
-        )
-    };
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .timeout(Duration::from_secs(35))
-        .build()
-        .map_err(|_| unavailable())?;
-    let mut request = client.post("http://python-back:8000/api/services/test-mcp");
-    for key in ["host", "authorization", "accept-language"] {
-        if let Some(value) = headers.get(key) {
-            request = request.header(key, value);
-        }
-    }
-    let mut response = request
-        .header("content-type", "application/json")
-        .body(serde_json::to_vec(input).map_err(|_| invalid(headers))?)
-        .send()
-        .await
-        .map_err(|_| unavailable())?;
-    if !response.status().is_success() {
-        return Err(ApiError::new(response.status(), "MCP stdio request denied"));
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
-        if bytes.len() + chunk.len() > 2 * 1024 * 1024 {
-            return Err(unavailable());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    serde_json::from_slice(&bytes).map_err(|_| unavailable())
 }
 
 struct Report<'a> {

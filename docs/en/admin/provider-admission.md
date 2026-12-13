@@ -71,7 +71,7 @@ single-worker backend. Independent backends would require distributed coordinati
 Persistent audio sessions that are not traced as `LLMCall` are not counted as physical
 Chat/Responses calls. Model discovery, credit reads and authentication are not generations.
 
-The [scheduler tests](../../../back/app/llm/tests/test_provider_scheduler.py) cover concurrency,
+The [scheduler tests](../../../back-python/app/llm/tests/test_provider_scheduler.py) cover concurrency,
 priorities, protected capacity, cancellation, live configuration changes and provider
 independence. The [accepted contract](../../../project/decisions/0181-provider-llm-admission.md)
 describes other paths and qualification limits. [Provider parameters](../dev/provider-parameters.md)

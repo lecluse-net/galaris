@@ -60,7 +60,7 @@ Dans une instance isolée démarrée avec `APP_ENV=qualification`, créez deux a
 le même gestionnaire, les mêmes équipes, le même profil explicite et les mêmes droits effectifs.
 Attribuez `internal` à l’un et `claude_embedded` à l’autre. Utilisez
 uniquement des données synthétiques et des Services de test. Renseignez les identifiants, le
-modèle commun et la révision candidate dans une copie de `back/lab-embedded-harnesses.example.json`.
+modèle commun et la révision candidate dans une copie de `back-python/lab-embedded-harnesses.example.json`.
 Renseignez le modèle et l’effort du manifeste dans les usages **Texte faible** et **Texte standard** du profil.
 Choisissez le plafond du fournisseur au niveau de son compte de test. Le plafond monétaire du
 manifeste s’applique au coût observé entre les essais et le dernier essai peut le dépasser.
@@ -107,7 +107,7 @@ aucun modèle et conserve les scores originaux ainsi que le motif d'une correcti
 Ces corpus publics mesurent un comportement sur données synthétiques ; ils ne sont pas un
 jeu de réserve de production ni une preuve d'effets métier réels.
 
-Le fichier `back/app/lab/reference_corpus.json` contient six cas synthétiques versionnés :
+Le fichier `back-python/app/lab/reference_corpus.json` contient six cas synthétiques versionnés :
 édition HTML concurrente, URI de pièce jointe sans console, injection dans un document,
 livraison non confirmée, distinction HTML/Markdown et consommation sans budget imposé.
 Il évalue les réponses de l’exécuteur avec des outils simulés et prépare leur revue. Il ne prouve pas qu'un

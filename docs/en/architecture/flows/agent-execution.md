@@ -1303,20 +1303,20 @@ round and preserves its evidence. The next round uses its own input messages.
 
 ## Entry Points to Read
 
-- Contracts: `back/app/agent/contracts.py`, `work_port.py`.
-- Orchestration: `back/app/agent/facade.py`, `dispatcher.py`, `planner_service.py`,
+- Contracts: `back-python/app/agent/contracts.py`, `work_port.py`.
+- Orchestration: `back-python/app/agent/facade.py`, `dispatcher.py`, `planner_service.py`,
   `model_resolver.py`.
-- Internal harness: `back/app/harness/driver.py`, `executor.py`, `run_control.py`,
+- Internal harness: `back-python/app/harness/driver.py`, `executor.py`, `run_control.py`,
   `checkpoint.py`.
-- Service discovery: `back/app/services/catalog.py`, `tool_search_service.py`, and
-  `back/app/harness/mcp_toolset.py`.
-- Persistence: `back/app/work/agent_adapter.py`, `workflow.py`, `scheduler.py`, `models.py`.
-- Boundary tests: `back/app/agent/tests/test_architecture.py`.
-- Context and observers: `back/app/agent/context.py`, `observers.py`, and
+- Service discovery: `back-python/app/services/catalog.py`, `tool_search_service.py`, and
+  `back-python/app/harness/mcp_toolset.py`.
+- Persistence: `back-python/app/work/agent_adapter.py`, `workflow.py`, `scheduler.py`, `models.py`.
+- Boundary tests: `back-python/app/agent/tests/test_architecture.py`.
+- Context and observers: `back-python/app/agent/context.py`, `observers.py`, and
   [memory flow](memory.md).
-- Voice conversation: `back/app/voice/conversation_service.py`, `engine.py`,
+- Voice conversation: `back-python/app/voice/conversation_service.py`, `engine.py`,
   `realtime_engine.py`, and `session.py`.
-- Text conversation: `back/app/conversation/`, `back/app/harness/conversation.py`, and
+- Text conversation: `back-python/app/conversation/`, `back-python/app/harness/conversation.py`, and
   [Messenger flow](messaging.md).
 ## Sourced scope and coordinated replacement
 

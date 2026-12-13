@@ -26,7 +26,7 @@ The Rust server in `backend/` runs as the Compose service `rust-backend`.
 It handles all API traffic, WebSocket connections and background
 jobs. Use a new Compose project, empty storage and an empty database for
 a fresh installation. Rust DbAdmin prepares storage, initializes PostgreSQL
-and checks internal secrets before startup. The Python reference remains in `back/`.
+and checks internal secrets before startup. The Python reference remains in `back-python/`.
 
 1. Open <http://localhost:8484> (or your configured address).
 2. Click **Log in** and create the first administrator account.
@@ -93,8 +93,10 @@ clients (`pg_dump`, `pg_restore`, `psql`) in a temporary container. These
 operations need no Python backend image after migration.
 
 For a release, retain the complete `RELEASE_DIR` at its original path and the
-qualified images. An independent Python verifier runs in the qualified Code
-executor image to check deployment provenance.
+qualified images. Deployment, backup and restore run `galaris-backend release promote`
+offline in the Rust image to check the evidence and effective Compose configuration.
+The Python reference image is used only for test fixtures on the qualification
+host. Keep its recorded identity (`REFERENCE_IMAGE_ID`) in the bundle.
 
 ```bash
 make save

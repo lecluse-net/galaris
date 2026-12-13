@@ -319,11 +319,6 @@ pub(super) enum Action {
     Remove,
 }
 
-pub(super) enum Selection {
-    Stored(InventoryEntry),
-    PythonRuntime { digest: String },
-}
-
 pub(super) async fn change(
     db: &mut PgConnection,
     policy: &ProviderPolicy,
@@ -333,13 +328,13 @@ pub(super) async fn change(
     action: Action,
     host: Option<&str>,
     coexist: bool,
-) -> Result<Selection, Error> {
+) -> Result<InventoryEntry, Error> {
     let Some(host) = host else {
         if !coexist || !policy.is_dev {
             return Err(Error::NotFound);
         }
         let sample = super::operations::sample(db, policy, code, version, action).await?;
-        return Ok(Selection::Stored(InventoryEntry::Sample(sample)));
+        return Ok(InventoryEntry::Sample(sample));
     };
     if !coexist && host != policy.host_identity {
         return Err(Error::Conflict("preview_changed"));
@@ -393,7 +388,7 @@ pub(super) async fn change(
             }
             if coexist && (executable || replaces_executable(db, code, row.id).await?) {
                 super::presets::check_conflicts(db, policy, code, &bundle.presets).await?;
-                return Ok(Selection::PythonRuntime { digest: row.digest });
+                return Err(Error::Conflict("unsupported_runtime"));
             }
             if !bundle.providers.is_empty() {
                 let existing = provider::effective(db, policy, None, Some(code)).await?;
@@ -407,7 +402,7 @@ pub(super) async fn change(
             }
             if row.active && row.verify(db, policy, true).await?.is_some() {
                 let release = present(db, &row, policy, watermark.as_ref(), coexist).await?;
-                return Ok(Selection::Stored(InventoryEntry::Signed(release)));
+                return Ok(InventoryEntry::Signed(release));
             }
             super::presets::check_conflicts(db, policy, code, &bundle.presets).await?;
             let previous: Option<i32> = sqlx::query_scalar(
@@ -424,7 +419,7 @@ pub(super) async fn change(
         }
         Action::Deactivate if row.active => {
             if coexist && executable {
-                return Ok(Selection::PythonRuntime { digest: row.digest });
+                return Err(Error::Conflict("unsupported_runtime"));
             }
             sqlx::query("UPDATE public.plugin_releases SET active=false WHERE id=$1")
                 .bind(row.id)
@@ -442,11 +437,11 @@ pub(super) async fn change(
     }
     let updated = get(db, code, version).await?.ok_or(Error::NotFound)?;
     let release = present(db, &updated, policy, watermark.as_ref(), coexist).await?;
-    Ok(Selection::Stored(InventoryEntry::Signed(release)))
+    Ok(InventoryEntry::Signed(release))
 }
 
 // Switching back to a declarative version also withdraws the old runtime
-// generation. Always ask its owner to publish the switch atomically.
+// generation. Refuse the switch without a compatible runtime.
 async fn replaces_executable(
     db: &mut PgConnection,
     code: &str,

@@ -1,6 +1,6 @@
 # Suivi de la migration Rust
 
-- HEAD : `7bd5bef2`. Empreinte des entrées locales : `e408a5f1527cd1f403486d0d1b2bde367967d117332699251e1b425c66b1b150`.
+- HEAD : `b8ac5fdb`. Empreinte des entrées locales : `3d80b0e1663226570dc2754ecc132fde5f2ab13ee5fcc4e7e34ede5b02a3f42e`.
 - Portes du relevé : `inference` **non exécutée**, `dbadmin` **non exécutée**, `work` **non exécutée**, `memory` **non exécutée**, `document` **non exécutée**, `calendar` **non exécutée**, `auth` **non exécutée**, `console-admin` **non exécutée**.
 - **24 modules reçus à 100 %** dans le [registre de réception](project/plans/migration-progressive-rust.md). Ces preuves restent liées à leurs instantanés documentés.
 
@@ -11,7 +11,7 @@ Le registre couvre **76 modules déclarés côté Python**, dont **23 reçus à 
 `app.agent`, `app.harnesses`, `core.team`, `bridge.sunoapi`, `bridge.elevenlabs`, `bridge.calendar`, `bridge.azure_speech`, `bridge.xai`, `bridge.nvidia`, `bridge.ollama`, `bridge.deepseek`, `bridge.byteplus`, `bridge.fireworks`, `core.websocket` (hors liste), `bridge.together`, `bridge.cohere`, `bridge.mistral`, `bridge.perplexity`, `bridge.groq`, `bridge.models_dev`, `app.onboarding`, `app.webhook`, `bridge.cerebras`, `app.dashboard`.
 
 Le relevé couvre 58 périmètres fonctionnels.
-**1707 fichiers Rust / 1603 Python** hors tests, soit **51.6%** des fichiers de code dans ce périmètre.
+**1714 fichiers Rust / 1603 Python** hors tests, soit **51.7%** des fichiers de code dans ce périmètre.
 
 Le serveur Rust autonome expose **193 contrats**. Le registre en classe 48 comme partiels et 0 comme absents.
 
@@ -38,7 +38,7 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.code` | oui | 15/11 | 57.7% | 3 | 5/1 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
 | `app.connection` | oui | 23/23 | 50.0% | 3 | 3/9 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
 | `app.console` | oui | 23/21 | 52.3% | 3 | 7/8 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
-| `app.contact` | oui | 27/17 | 61.4% | 3 | 7/9 | 1 | 3/4 (75.0%) | 0/4 (0.0%) | — |
+| `app.contact` | oui | 28/17 | 62.2% | 3 | 8/9 | 1 | 3/4 (75.0%) | 0/4 (0.0%) | — |
 | `app.conversation` | oui | 60/42 | 58.8% | 3 | 36/23 | 6 | 2/4 (50.0%) | 0/4 (0.0%) | — |
 | `app.dashboard` | oui | 5/5 | 50.0% | 2 | 1/2 | 1 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
 | `app.dataset` | oui | 10/30 | 25.0% | 2 | 1/10 | 3 | 3/4 (75.0%) | 0/4 (0.0%) | — |
@@ -55,8 +55,8 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.lab` | oui | 98/60 | 62.0% | 4 | 34/19 | 18 | 5/6 (83.3%) | 0/6 (0.0%) | — |
 | `app.llm` | oui | 132/115 | 53.4% | 3 | 47/30 | 17 | 13/14 (92.9%) | 0/14 (0.0%) | — |
 | `app.mcp` | oui | 35/10 | 77.8% | 3 | 36/2 | 0 | 5/6 (83.3%) | 0/6 (0.0%) | — |
-| `app.memory` | oui | 78/81 | 49.1% | 4 | 47/60 | 47 | 16/19 (84.2%) | 0/19 (0.0%) | — |
-| `app.messenger` | oui | 57/45 | 55.9% | 3 | 13/25 | 11 | 1/3 (33.3%) | 0/3 (0.0%) | — |
+| `app.memory` | oui | 80/81 | 49.7% | 4 | 47/60 | 47 | 16/19 (84.2%) | 0/19 (0.0%) | — |
+| `app.messenger` | oui | 58/45 | 56.3% | 3 | 14/25 | 15 | 1/3 (33.3%) | 0/3 (0.0%) | — |
 | `app.multimedia` | oui | 21/15 | 58.3% | 3 | 3/4 | 0 | 1/3 (33.3%) | 0/3 (0.0%) | — |
 | `app.onboarding` | oui | 3/5 | 37.5% | 1 | 1/2 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
 | `app.plugin` | oui | 16/13 | 55.2% | 3 | 3/3 | 0 | 1/3 (33.3%) | 0/3 (0.0%) | — |
@@ -111,7 +111,7 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `bridge.xai` | oui | 1/3 | 25.0% | 1 | 0/0 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
 | `bridge.youtube` | — | 0/2 | 0.0% | 0 | 0/2 | 0 | N/D | N/D | — |
 | `core.api` | — | 0/1 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
-| `core.authorize` | oui | 7/27 | 20.6% | 3 | 2/19 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
+| `core.authorize` | oui | 8/27 | 22.9% | 3 | 2/19 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
 | `core.backup_validation` | — | 1/0 | 100.0% | 0 | 0/0 | 0 | N/D | N/D | — |
 | `core.backup` | — | 0/1 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
 | `core.database` | — | 1/9 | 10.0% | 0 | 0/0 | 0 | N/D | N/D | — |
@@ -128,6 +128,7 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `core.params` | oui | 7/17 | 29.2% | 3 | 2/6 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
 | `core.preview` | — | 0/8 | 0.0% | 0 | 0/6 | 0 | N/D | N/D | — |
 | `core.rate_limit` | — | 0/1 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
+| `core.release` | — | 2/0 | 100.0% | 0 | 1/0 | 0 | N/D | N/D | — |
 | `core.runtime` | — | 0/1 | 0.0% | 0 | 0/0 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
 | `core.scheduling` | — | 0/1 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
 | `core.secrets` | — | 0/1 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |

@@ -30,6 +30,7 @@ export GALARIS_BUILD_REVISION
 # inspection. Runtime activation always applies the standalone overlay last.
 COMPOSE_TOOLING := $(if $(wildcard compose.tools.yaml),-f compose.tools.yaml)
 COMPOSE_FILES := -f compose.yaml $(COMPOSE_TOOLING)
+COMPOSE_REFERENCE = $(COMPOSE_FILES) -f compose.reference-tools.yaml
 COMPOSE_STOP_FILES := -f compose.yaml $(COMPOSE_TOOLING) -f compose.turn.yaml
 
 ifeq ($(POSTGRES_MODE),embedded)
@@ -204,7 +205,7 @@ logs-search: ## Display search logs only
 .PHONY: logs-search
 
 check-search: ## Probe real search availability using a small public corpus (external requests)
-	docker compose $(COMPOSE_FILES) run --rm --no-deps -T --entrypoint python backend -m tests.manual.search $(ARGS)
+	docker compose $(COMPOSE_REFERENCE) run --rm --no-deps -T --entrypoint python backend -m tests.manual.search $(ARGS)
 .PHONY: check-search
 
 
@@ -328,33 +329,34 @@ sync-db: ## Development only: synchronize schema and reference data without rest
 	@bash -c 'source bin/update-journal.sh; update_maintenance_lock || exit $$?; exec docker compose "$$@" exec -T rust-backend galaris-backend dbadmin synchronize --python-coexist --mode development' bash $(COMPOSE_FILES)
 .PHONY: sync-db
 
-generate-accessors: ## Development only: regenerate Python/TypeScript privilege and parameter accessors
+generate-accessors: ## Development only: regenerate client accessors from the Rust declarations
 	@test "$(APP_ENV)" = dev || { echo "make generate-accessors is reserved for APP_ENV=dev."; exit 2; }
-	docker compose $(COMPOSE_FILES) run --rm --no-deps -T --entrypoint python backend -c 'from core.authorize.privilege_service import PrivilegeService; service = PrivilegeService(); service.generate_definitions_files(service.get_code_privileges())'
+	@bash bin/generate-accessors.sh $(COMPOSE_FILES)
 .PHONY: generate-accessors
 
-rebuild-source-memory: ## Rebuild Agent/Goal memory projections (ARGS='--all|--recreate --provider code')
-	docker compose $(COMPOSE_FILES) run --rm --no-deps -T --entrypoint sh backend -c 'python scripts/rebuild_source_memories.py $(ARGS)'
+rebuild-source-memory: ## Rebuild Agent/Goal memory projections (ARGS='--all|--recreate --provider native')
+	docker compose $(COMPOSE_FILES) exec -T rust-backend galaris-backend memory rebuild-source-memory $(ARGS)
 .PHONY: rebuild-source-memory
 
 rebuild-messenger-contacts: ## Rebuild private contact memories from the Messenger journal
-	docker compose $(COMPOSE_FILES) run --rm --no-deps -T --entrypoint sh backend -c 'python scripts/rebuild_messenger_contacts.py'
+	docker compose $(COMPOSE_FILES) exec -T rust-backend galaris-backend rebuild-messenger-contacts
 .PHONY: rebuild-messenger-contacts
 
 rebuild-memory-index: ## Queue semantic memory index rebuilds (ARGS='--all')
-	docker compose $(COMPOSE_FILES) run --rm --no-deps -T --entrypoint sh backend -c 'python scripts/rebuild_memory_embeddings.py $(ARGS)'
+	docker compose $(COMPOSE_FILES) exec -T rust-backend galaris-backend memory rebuild-memory-index $(ARGS)
 .PHONY: rebuild-memory-index
 
 rebuild-memory-links: ## Reconcile derived memory links (ARGS='--item-id UUID|--without-suggestions')
-	docker compose $(COMPOSE_FILES) run --rm --no-deps -T --entrypoint sh backend -c 'python scripts/rebuild_memory_links.py $(ARGS)'
+	docker compose $(COMPOSE_FILES) exec -T rust-backend galaris-backend memory rebuild-memory-links $(ARGS)
 .PHONY: rebuild-memory-links
 
 
 
-upgrade-deps-back: ## Update backend dependencies
-	@echo "🔒 Updating backend dependencies..."
-	docker compose $(COMPOSE_FILES) run --rm --no-deps -T --entrypoint uv backend lock
-	docker compose $(COMPOSE_FILES) run --rm --no-deps -T --entrypoint uv backend sync --frozen --no-cache
+upgrade-deps-back: ## Update the Rust backend lockfile with the pinned build toolchain
+	@image=$$(awk '$$1 == "FROM" && $$4 == "builder" {print $$2; exit}' backend/Dockerfile); \
+	test -n "$$image" || { echo "Missing Rust builder image."; exit 2; }; \
+	docker run --rm --user "$$(id -u):$$(id -g)" -e CARGO_HOME=/tmp/cargo \
+		-v "$$PWD/backend:/build" -w /build "$$image" cargo update
 .PHONY: upgrade-deps-back
 
 
@@ -438,7 +440,7 @@ endif
 
 typecheck: ## Run strict backend and frontend type checking
 	@echo "🔎 Backend type checking (Pyright strict)..."
-	docker compose $(COMPOSE_FILES) run --rm --no-deps -T --entrypoint sh backend -c 'python -m pyright'
+	docker compose $(COMPOSE_REFERENCE) run --rm --no-deps -T --entrypoint sh backend -c 'python -m pyright'
 	@echo "🔎 Frontend type checking (vue-tsc)..."
 	docker compose $(COMPOSE_FILES) exec frontend npm run type-check
 	@echo "🧪 Frontend unit tests..."
@@ -686,12 +688,12 @@ tests-release: ## Qualify the exact production images in RELEASE_DIR before prom
 .PHONY: tests-release
 
 lint: ## Check high-confidence Python errors in the development container
-	docker compose $(COMPOSE_FILES) run --rm --no-deps -T --entrypoint uv backend run --frozen ruff check app core bridge scripts main.py
+	docker compose $(COMPOSE_REFERENCE) run --rm --no-deps -T --entrypoint uv backend run --frozen ruff check app core bridge scripts main.py
 	docker compose $(COMPOSE_FILES) exec -T frontend npm run lint
 .PHONY: lint
 
 format-check: ## Check formatting of the newly extracted reliability modules
-	docker compose $(COMPOSE_FILES) run --rm --no-deps -T --entrypoint python backend scripts/check_format.py --check
+	docker compose $(COMPOSE_REFERENCE) run --rm --no-deps -T --entrypoint python backend scripts/check_format.py --check
 .PHONY: format-check
 
 tests-coverage: ## Measure all backend sources once and enforce the existing critical floors
@@ -717,11 +719,11 @@ qualify-lab: ## Start or compare budgeted Lab runs or verify a Process campaign 
 	docker compose -f compose.test.yaml run --rm --no-deps -e LAB_ACCESS_TOKEN backend python scripts/qualify_lab.py $(ARGS)
 
 benchmark-operating-knowledge: ## Freeze or run paired operating-prompt benchmarks in dev (ARGS='--max-cost 5 [--run]')
-	@bash bin/benchmark-operating-knowledge.sh $(COMPOSE_FILES) -- $(ARGS)
+	@bash bin/benchmark-operating-knowledge.sh $(COMPOSE_REFERENCE) -- $(ARGS)
 .PHONY: benchmark-operating-knowledge
 
 benchmark-embedded-harnesses: ## Compare paired Chat and Work cases in an isolated backend (ARGS, LAB_ACCESS_TOKEN)
-	docker compose $(COMPOSE_FILES) run --rm --no-deps -T -e LAB_ACCESS_TOKEN --entrypoint python backend scripts/benchmark_embedded_harnesses.py $(ARGS)
+	docker compose $(COMPOSE_REFERENCE) run --rm --no-deps -T -e LAB_ACCESS_TOKEN --entrypoint python backend scripts/benchmark_embedded_harnesses.py $(ARGS)
 .PHONY: benchmark-embedded-harnesses
 
 qualify-documents: ## Inventory private documents, run bounded profile trials, or check reviewed answers (ARGS)
@@ -734,7 +736,7 @@ qualify-documents: ## Inventory private documents, run bounded profile trials, o
 .PHONY: qualify-documents
 
 qualify-document-rag: ## Run bounded real-agent RAG cases on disposable synthetic documents (ARGS)
-	@bash bin/qualify-document-rag.sh $(COMPOSE_FILES) -- $(ARGS)
+	@bash bin/qualify-document-rag.sh $(COMPOSE_REFERENCE) -- $(ARGS)
 .PHONY: qualify-document-rag
 .PHONY: qualify-lab
 

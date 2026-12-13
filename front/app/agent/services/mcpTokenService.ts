@@ -1,7 +1,7 @@
 import api from '@/core/api'
 import type { AxiosResponse } from 'axios'
 
-// Access token for an agent's unified MCP server (see back/app/mcp).
+// Access token for an agent's unified MCP server (see back-python/app/mcp).
 export interface AgentMcpToken {
     id: number
     agent_id: number

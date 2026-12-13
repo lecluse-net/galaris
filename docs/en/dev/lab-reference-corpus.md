@@ -57,7 +57,7 @@ On an isolated instance started with `APP_ENV=qualification`, create two test ag
 manager, teams, explicit profile and effective permissions. Assign
 `internal` to one agent and `claude_embedded` to the other. Use synthetic data and test Services.
 Set the agent IDs, shared model and candidate revision in a copy of
-`back/lab-embedded-harnesses.example.json`. Set that model and reasoning effort for the profile's
+`back-python/lab-embedded-harnesses.example.json`. Set that model and reasoning effort for the profile's
 **Low text** and **Standard text** usages. Set the provider's spending cap on its test account.
 The campaign's monetary limit applies to observed cost between trials and the last trial can
 exceed it.
@@ -103,7 +103,7 @@ Published observations, including failures, are never replayed. Local rescoring
 calls and retains original scores and the reason for an oracle correction. Public synthetic
 corpora are neither a private production holdout nor evidence of real business effects.
 
-`back/app/lab/reference_corpus.json` contains six versioned synthetic cases: concurrent HTML
+`back-python/app/lab/reference_corpus.json` contains six versioned synthetic cases: concurrent HTML
 editing, attachment URIs without a console, document prompt injection, unconfirmed delivery,
 HTML versus Markdown, and usage without an imposed budget. They exercise executor responses and review
 of proposed actions; they do not prove actual delivery or success on real work_items.

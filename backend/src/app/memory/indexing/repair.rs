@@ -20,7 +20,28 @@ pub(in crate::app::memory) async fn page(
     after: Option<Uuid>,
     key: &str,
 ) -> Result<Option<Uuid>, sqlx::Error> {
-    let sql = statement(include_str!("repair.sql"));
+    repair_page(db, after, key, false, true, &mut Counts::default()).await
+}
+
+#[derive(Default)]
+pub(in crate::app::memory) struct Counts {
+    scanned: u64,
+    current: u64,
+    queued: u64,
+}
+
+pub(in crate::app::memory) async fn repair_page(
+    db: &mut PgConnection,
+    after: Option<Uuid>,
+    key: &str,
+    force: bool,
+    background: bool,
+    counts: &mut Counts,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let sql = statement(include_str!("repair.sql")).replace(
+        "/* skip busy */",
+        if background { "SKIP LOCKED" } else { "" },
+    );
     let items = sqlx::query_as::<_, Projection>(&sql)
         .bind(after)
         .bind(i32::from(INDEX_VERSION))
@@ -28,6 +49,7 @@ pub(in crate::app::memory) async fn page(
         .fetch_all(&mut *db)
         .await?;
     let next = items.get(249).map(|p| p.item_id);
+    counts.scanned += items.len() as u64;
     let mut repairs = Vec::new();
     for item in items {
         let fresh = fingerprint(
@@ -38,7 +60,9 @@ pub(in crate::app::memory) async fn page(
             &item.media_type,
             &item.summary_hash,
         );
-        if !item.complete || fresh != item.semantic_fingerprint {
+        let current = item.complete && fresh == item.semantic_fingerprint;
+        counts.current += u64::from(current);
+        if force || !current {
             let item_id = item.item_id;
             let job_key = digest(&format!("semantic_index:{item_id}:{fresh}:{key}"));
             repairs.push(
@@ -47,13 +71,51 @@ pub(in crate::app::memory) async fn page(
         }
     }
     if !repairs.is_empty() {
-        sqlx::query(include_str!("stage.sql"))
+        counts.queued += sqlx::query(include_str!("stage.sql"))
             .bind(sqlx::types::Json(repairs))
             .bind(key)
+            .bind(force)
             .execute(db)
-            .await?;
+            .await?
+            .rows_affected();
     }
     Ok(next)
+}
+
+/// Queue only projections that the native consumer can claim. A model change
+/// during the scan interrupts the command so its result never mixes keys.
+pub(in crate::app::memory) async fn rebuild(
+    pool: &PgPool,
+    force: bool,
+) -> Result<Value, sqlx::Error> {
+    let mut db = pool.acquire().await?;
+    let Some(model) = configured_embeddings::current(&mut db).await? else {
+        return Ok(json!({"model_configured":false,"scanned":0,"current":0,"queued":0}));
+    };
+    drop(db);
+    let key = model.key();
+    let mut counts = Counts::default();
+    let mut after = None;
+    loop {
+        let mut tx = pool.begin().await?;
+        if configured_embeddings::current(&mut tx)
+            .await?
+            .is_none_or(|m| m.key() != key)
+        {
+            return Err(sqlx::Error::Protocol(
+                "Vector model changed during memory rebuild".into(),
+            ));
+        }
+        after = repair_page(&mut tx, after, &key, force, false, &mut counts).await?;
+        tx.commit().await?;
+        if after.is_none() {
+            break;
+        }
+    }
+    Ok(
+        json!({"model_configured":true,"model_code":model.code(),"scanned":counts.scanned,
+        "current":counts.current,"queued":counts.queued}),
+    )
 }
 
 async fn scan(pool: &PgPool) -> Result<(), sqlx::Error> {

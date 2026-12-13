@@ -251,8 +251,11 @@ temporaire. Après la migration, ces opérations ne requièrent plus d’image d
 backend Python.
 
 Pour un déploiement par images, gardez le dossier `RELEASE_DIR` complet à son
-emplacement initial et les images qualifiées. Un vérificateur de provenance
-indépendant en Python s’exécute dans l’image qualifiée de l’exécuteur Code.
+emplacement initial et les images qualifiées. Le déploiement, la sauvegarde et
+la restauration utilisent `galaris-backend release promote` dans l’image Rust
+pour contrôler les preuves et la configuration Compose effective hors ligne.
+L’image Python de référence sert aux tests sur la machine de qualification.
+Le lot contient son identifiant `REFERENCE_IMAGE_ID`, à conserver sur place.
 
 La sauvegarde s’effectue sans synchronisation DbAdmin.
 Elle suspend les services applicatifs actifs pour figer leurs écritures.

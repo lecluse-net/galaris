@@ -18,7 +18,7 @@ access also requires global scope on Services and the inspection functions on Ga
 [ADR 0134](../../../project/decisions/0134-agent-lab-control.md) documents authorization,
 durable publication, pagination and comparison limits.
 
-The complete typed inventory lives in `back/app/lab/contracts.py`. Descriptors expose the
+The complete typed inventory lives in `back-python/app/lab/contracts.py`. Descriptors expose the
 treatment, variable schema, result and editable parameters. The registry adds the algorithm
 configuration schema, inference limits, output schema and rubric.
 
@@ -432,7 +432,7 @@ Automated checks use controlled responses; they do not qualify a remote model's 
 
 ## 13. Code authority
 
-| Contract | Files under `back/app/lab/` |
+| Contract | Files under `back-python/app/lab/` |
 |---|---|
 | Inputs and scope | `contracts.py` |
 | Algorithms and rubrics | `mechanism_registry.py`, `mechanism_rubrics.py` |
@@ -443,7 +443,7 @@ Automated checks use controlled responses; they do not qualify a remote model's 
 | Checks and fingerprints | `objective_checks.py`, `inference_profile.py` |
 
 The shared UI is `front/app/lab/components/LabWorkbench.vue`.
-Contract and persistence tests live under `back/app/lab/tests/`; browser scenarios are in
+Contract and persistence tests live under `back-python/app/lab/tests/`; browser scenarios are in
 `e2e/specs/lab.spec.mjs`.
 
 ## 17. References

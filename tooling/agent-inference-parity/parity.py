@@ -57,7 +57,7 @@ async def connect_database(runtime: str) -> asyncpg.Connection:
 
 
 def check_reference_version() -> None:
-    lock = tomllib.loads(Path("/reference/back/uv.lock").read_text())
+    lock = tomllib.loads(Path("/reference/back-python/uv.lock").read_text())
     locked_version = next(
         entry["version"] for entry in lock["package"] if entry["name"] == "pydantic-ai"
     )

@@ -4,6 +4,7 @@ AS MATERIALIZED (
 ), retired AS (
     DELETE FROM public.memory_links l
     WHERE l.deleted_at IS NULL AND l.projection_key=ANY($2::text[])
+      AND ($3::uuid IS NULL OR $3 IN (l.source_item_id,l.target_item_id))
       AND NOT EXISTS (
           SELECT FROM desired d
           WHERE (l.source_item_id,l.target_item_id,l.relation_type) =

@@ -13,12 +13,12 @@ active|app.memory
 active|app.example
 receipt|app.example
 receipt|core.websocket
-file|back/app/task/router.py
-file|back/app/task/tests/test_router.py
+file|back-python/app/task/router.py
+file|back-python/app/task/tests/test_router.py
 file|backend/src/app/work/native_router.rs
 file|backend/src/app/work/models.rs
 file|backend/src/app/example/router.rs
-file|back/core/websocket.py
+file|back-python/core/websocket.py
 file|backend/src/core/websocket.rs
 contract|app.work|read|wired|work|backend/src/app/work/native_router.rs|Read works
 contract|app.work|write|absent|-|-|Write works

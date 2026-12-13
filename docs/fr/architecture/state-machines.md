@@ -64,7 +64,7 @@ refusées. Une reprise soumet de nouveau la requête figée, sans reprendre le c
 Le flux d’une tentative contient les messages committés puis un résultat terminal unique.
 Se désabonner de ce flux n’arrête pas l’inférence autonome.
 
-Autorité : `back/app/llm/contracts.py`, `inference_store.py` et `inference_execution.py`.
+Autorité : `back-python/app/llm/contracts.py`, `inference_store.py` et `inference_execution.py`.
 Voir [0097](../../../project/decisions/0097-durable-inference-lifecycle.md).
 
 ## Sélection du harnais d’un agent
@@ -243,7 +243,7 @@ l'état courant. Les attentes automatiques gardent leurs propres conditions de r
 Le reçu indique `resumed`, `retried` ou `unchanged`. Les commandes HTTP réutilisent
 leurs transitions existantes.
 
-Autorité : `back/app/work/models.py` et `back/app/work/workflow.py`.
+Autorité : `back-python/app/work/models.py` et `back-python/app/work/workflow.py`.
 
 ## Conversations textuelles
 
@@ -342,7 +342,7 @@ du tour, y compris pour les liens travail/Process. Cette commande conserve une p
 refuse les baux actifs et les décisions obsolètes ou contradictoires, et ne rejoue aucun envoi
 ni transition de travail/Process. Répéter la même décision avec la même preuve est idempotent.
 
-Autorité : `back/app/conversation/models.py`, `service.py` et `scheduler.py`.
+Autorité : `back-python/app/conversation/models.py`, `service.py` et `scheduler.py`.
 
 ## Envois Mail
 
@@ -368,7 +368,7 @@ relance jamais SMTP, il tente seulement la réconciliation IMAP. Deux validation
 sérialisées par verrou de ligne ; dès que la première passe en `submitting`, la seconde ne peut plus
 approuver le mail.
 
-Autorité : `back/bridge/mail/models.py` et `service.py`.
+Autorité : `back-python/bridge/mail/models.py` et `service.py`.
 
 ## Conversations vocales
 
@@ -389,7 +389,7 @@ Les transitions terminales sont idempotentes. Au démarrage d'un tour, son
 ultérieure ne peut donc perdre aucun fragment utilisateur. Un successeur référence le tour
 précédent par `source_turn_id`, lequel pointe en retour vers `resolved_by_turn_id`.
 
-Autorité : `back/app/voice/models.py` et `conversation_service.py`.
+Autorité : `back-python/app/voice/models.py` et `conversation_service.py`.
 
 
 
@@ -497,7 +497,7 @@ Une reprise explicite de `COMPLETED` conserve les documents, coûts et cycles hi
 `completed_at`, repasse le Goal en `ACTIVE` et rend un nouveau cycle immédiatement éligible selon
 la pause, le planning global et sa restriction individuelle.
 
-Autorité : `back/app/goal/models.py`, `goal_service.py` et `runner.py`.
+Autorité : `back-python/app/goal/models.py`, `goal_service.py` et `runner.py`.
 
 ## Dream
 
@@ -550,7 +550,7 @@ Le scheduler n'exécute qu'une opération par passage et fait tourner le mécani
 éviter la famine. `DREAM_POLL_SECONDS` commence après la fin de cette opération avant qu'une autre
 puisse démarrer ; la durée de l'opération ne consomme donc jamais cette pause.
 
-Autorité : `back/app/dream/models.py`, `service.py` et `scheduler.py`.
+Autorité : `back-python/app/dream/models.py`, `service.py` et `scheduler.py`.
 
 ## Générations média et opérations du Lab
 
@@ -570,8 +570,8 @@ pas à prouver le résultat : le fournisseur est interrogé avec les credentials
 L’annulation du Lab est une demande durable, sans garantie d’arrêt d’un appel déjà soumis.
 La génération média n’annonce pas d’annulation distante sans confirmation du fournisseur.
 
-Autorité : `back/app/multimedia/generation_contracts.py`, `generation_store.py`,
-`generation_execution.py` et `back/app/lab/operation_contracts.py`, `operation_store.py`,
+Autorité : `back-python/app/multimedia/generation_contracts.py`, `generation_store.py`,
+`generation_execution.py` et `back-python/app/lab/operation_contracts.py`, `operation_store.py`,
 `operation_execution.py`.
 
 ## Processus
@@ -592,8 +592,8 @@ invocation ; un nouveau message peut demander une nouvelle exécution. Le lancem
 crée un run `waiting` sans activité ni job. Sa complétude autorisée le fait passer à `queued`
 en créant son unique job ; seule cette attente d'entrées permet la transition `waiting → queued`.
 Refresh et commandes de débogage ne peuvent pas contourner la collecte ; l'annulation reste
-possible sans appel au moteur. Autorité : `back/app/conversation/process_inputs.py`,
-`back/app/process/input_preparation.py` et décision 0270.
+possible sans appel au moteur. Autorité : `back-python/app/conversation/process_inputs.py`,
+`back-python/app/process/input_preparation.py` et décision 0270.
 
 Le profil natif v2 normalise les entrées avant l'intention d'activité. Les appels
 MCP/REST sont préparées en `tool_ready`/`rest_ready`, réclamées en `claiming`, puis
@@ -726,7 +726,7 @@ Une transition vers le même état est idempotente. Toute tentative, acceptée o
 `waiting`; `finished_at` à l’entrée dans un terminal.
 
 Autorité : `TERMINAL_STATUSES` et `TRANSITIONS` dans
-`back/app/process/process_service.py`.
+`back-python/app/process/process_service.py`.
 
 Une activité native `human_work` crée une tentative `human_waiting` et une occurrence
 `waiting`. Seule la réponse valide de l'utilisateur affecté passe la tentative à `completed` ;
@@ -776,7 +776,7 @@ seul juge conserve la sortie candidate et le diagnostic de similarité, mais lai
 pertinence nul (`null`) au lieu de lui substituer un pourcentage trompeur. Une erreur candidat vaut
 0 % et reste distinguée explicitement d’une mauvaise réponse.
 
-Autorité : `back/app/lab/models.py`, `dispatcher_evaluation_service.py`,
+Autorité : `back-python/app/lab/models.py`, `dispatcher_evaluation_service.py`,
 `mechanism_registry.py`, `mechanism_rubrics.py` et `mechanism_evaluation_service.py`.
 
 ## Motifs d’échecs IA
@@ -802,4 +802,4 @@ La réouverture `resolved → regression` est atomique avec
 l’ajout de l’occurrence. Les autres transitions sont des décisions de revue administratives et
 peuvent être corrigées manuellement.
 
-Autorité : `back/app/incident/models.py` et `service.py`.
+Autorité : `back-python/app/incident/models.py` et `service.py`.

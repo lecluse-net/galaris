@@ -202,18 +202,41 @@ L’objectif est de promouvoir les mêmes images, sans promettre une reconstruct
 Un retour arrière d’image ne restaure pas les données supprimées par une contraction. Vérifier
 d’abord la compatibilité du schéma ; sinon restaurer ensemble DB, fichiers et clés.
 
-`UPGRADE_PREVIOUS_IMAGE=<image@sha256:...> UPGRADE_CANDIDATE_IMAGE=<image candidate>
-make tests-upgrade` exerce la convergence d'un schéma rempli, le login, un document et sa pièce
-jointe, les refus ACL, une seconde synchronisation, puis la restauration sous l'ancienne image.
-La release précédente est une entrée obligatoire de la CI. Le mode explicite
-`UPGRADE_FROM=<commit> make tests-upgrade` reste disponible pour les régressions de source ;
-il utilise les dépendances candidates et ne qualifie pas une ancienne image. Aucun volume de
-l'installation n'est utilisé.
+La machine de qualification construit aussi une image Python de référence pour
+les jeux de données synthétiques et les parcours de test. Son empreinte figure dans
+`REFERENCE_IMAGE_ID`. Seules les cinq images de production sont exportées dans
+`images.tar.gz`.
+
+Le pipeline exécute la CLI `galaris-backend release` de l’image Rust sans réseau.
+La production et la vérification des preuves se font entièrement en Rust.
+
+| Commande interne | Rôle dans le parcours |
+|---|---|
+| `record-upgrade` | Après la migration et la restauration de test, `make tests-upgrade` enregistre les identités des images et la provenance des tests dans `UPGRADE_QUALIFICATION.json`. Toute qualification antérieure du lot devient caduque. |
+| `check-upgrade` | Avant ses essais, `make tests-release` vérifie les résultats de convergence et de restauration ainsi que les identités du serveur Rust et de l’image de référence. |
+| `qualify` | Après les essais du serveur autonome, les parcours navigateur et les contrôles d’images, `make tests-release` lie `QUALIFICATION.json` aux images testées et à l’empreinte de la preuve de migration. |
+| `promote` | Le déploiement, la sauvegarde et la restauration vérifient les preuves, les images installées et la configuration Compose effective. |
+
+Les tests de `backend/src/core/release/tests.rs` couvrent notamment le rejet
+d’une preuve modifiée après qualification, d’une image remplacée et d’une
+configuration Compose incohérente. Le diagnostic indique le nom du réglage
+en cause sans en afficher la valeur.
+
+Pour produire les preuves, le workflow transmet à `make tests-upgrade` l’image
+historique (`UPGRADE_PREVIOUS_IMAGE`), son éventuelle image Rust
+(`UPGRADE_PREVIOUS_RUST_IMAGE`), la référence de test (`UPGRADE_CANDIDATE_IMAGE`),
+le serveur Rust candidat (`UPGRADE_CANDIDATE_RUST_IMAGE`) et le dossier du lot
+(`UPGRADE_EVIDENCE_DIR`). Il lance ensuite `make tests-release` avec ce même
+dossier dans `RELEASE_DIR`. Le scénario exerce notamment les refus d’accès à
+un document, une seconde synchronisation et la restauration avec l’ancienne
+image sur des données synthétiques. `UPGRADE_FROM=<commit> make tests-upgrade`
+reste un essai de régression depuis les sources, sans qualification d’image.
 
 ### Publier et télécharger un bundle serveur
 
 Sur GitHub, ouvrez **Actions → Release artifact → Run workflow**, choisissez la référence
-source, renseignez le digest de l’image backend précédemment déployée et cochez
+source et renseignez l’empreinte de l’image Python historique ainsi que celle
+du serveur Rust si l’installation précédente en comportait un. Cochez
 `publish_to_ghcr`. Après la qualification, le workflow publie le bundle complet dans le
 paquet OCI `ghcr.io/lecluse-net/galaris-server`. Le résumé du job donne le commit source
 et la référence exacte `@sha256:…`. La publication des installateurs desktop passe par
@@ -234,10 +257,9 @@ make update RELEASE_DIR=artifacts/server-bundle
 ```
 
 Conservez le dossier `RELEASE_DIR` complet à son emplacement initial et les images
-Docker qualifiées. Le déploiement, la sauvegarde et la restauration vérifient la
-provenance des images à l’aide du script Python `back/scripts/release_qualification.py`
-exécuté sans réseau dans l’image de l’exécuteur Code. Les opérations de sauvegarde
-et de restauration utilisent le binaire et les clients PostgreSQL de l’image Rust.
+Docker qualifiées. `make update` vérifie le lot avant d’arrêter les services.
+`make save` et `make restore` utilisent le binaire et les clients PostgreSQL de
+l’image Rust installée. L’image de référence reste sur la machine de qualification.
 Prévoyez l’espace disque pour l’archive et les images décompressées.
 
 ## Progression et pression

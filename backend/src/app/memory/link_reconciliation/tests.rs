@@ -56,6 +56,27 @@ async fn postgres_memory_link_reconciliation_http_preserves_manual_edges_and_con
                (gen_random_uuid(),$4,$3,'proposal','memory.topic_maintenance',1,1)"
     ).bind(topic).bind(contact).bind(item).bind(old).execute(&mut *tx).await?;
     tx.commit().await?;
+    let mut tx = f.pool.begin().await?;
+    let result = scoped(&mut tx, None, None, Some(old), false).await?;
+    assert_eq!(result.scope_item_id, Some(old));
+    assert!(!result.suggestions_available);
+    assert_eq!(result.sources_scanned, 0);
+    assert!(sqlx::query_scalar::<_,bool>(
+        "SELECT NOT EXISTS(SELECT FROM public.memory_links WHERE source_item_id=$1 AND projection_key='memory.topic_membership')
+          AND EXISTS(SELECT FROM public.memory_links WHERE source_item_id=$1 AND projection_key='memory.topic_maintenance')
+          AND EXISTS(SELECT FROM public.memory_links WHERE source_item_id=$2 AND projection_version=2)"
+    ).bind(old).bind(contact).fetch_one(&mut *tx).await?);
+    tx.rollback().await?;
+    let missing = crate::app::memory::rebuild(
+        &f.pool,
+        None,
+        &[
+            "rebuild-memory-links".to_owned(),
+            format!("--item-id={}", Uuid::new_v4()),
+        ],
+    )
+    .await;
+    assert!(missing.is_err());
     let (a, b) = tokio::join!(reconcile(), reconcile());
     let a = a?.error_for_status()?.json::<Value>().await?;
     let b = b?.error_for_status()?.json::<Value>().await?;

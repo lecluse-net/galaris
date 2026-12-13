@@ -5,6 +5,10 @@
 This directory complements the [developer guide](../dev/README.md) with two forms of
 knowledge: invariants explained by humans and a map automatically reconstructed from the code.
 
+The installed server is `rust-backend`. Its modules are declared in
+`backend/src/modules.rs`. Links into `back-python/` and Python coupling reports
+describe the archived reference, which runs outside the deployed application.
+
 ## Recommended Path
 
 | Need | Document |
@@ -49,8 +53,8 @@ change the map: a Git snapshot must produce the same results.
 
 The coupling sections of the map expose fan-in, fan-out, direct cycles, and strongly connected
 components for Python and TypeScript/Vue. Human-reviewed backend ceilings live
-in `back/architecture.toml`; current mechanical debt lives in the separate baselines
-`back/architecture-baseline.json` and `front/architecture-baseline.json`. After removing a
+in `back-python/architecture.toml`; current mechanical debt lives in the separate baselines
+`back-python/architecture-baseline.json` and `front/architecture-baseline.json`. After removing a
 private import, a frontend dependency, or splitting a cycle, `make architecture-baseline` reduces these
 baselines.
 An increase should be accepted only with an explicit architecture justification in

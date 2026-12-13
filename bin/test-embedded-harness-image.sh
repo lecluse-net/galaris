@@ -68,7 +68,7 @@ docker run --rm --pull never --network "$project" \
 docker run --rm --name "$project-backend" --network "$project" --network-alias embedded-harness-backend \
   --cap-drop ALL --security-opt no-new-privileges --read-only \
   --tmpfs /data:mode=1777 --tmpfs /run/galaris-claude:size=256m,mode=1777,nosuid,nodev,noexec --workdir /app \
-  --mount "type=bind,src=$PWD/back/scripts/qualify_embedded_harness_image.py,dst=/probe.py,readonly" \
+  --mount "type=bind,src=$PWD/back-python/scripts/qualify_embedded_harness_image.py,dst=/probe.py,readonly" \
   --mount "type=bind,src=$PWD/e2e/fixtures/browser-token,dst=/run/galaris-browser/token,readonly" \
   -e HOME=/data -e TMPDIR=/data -e XDG_CACHE_HOME=/data/cache -e PYTHONPATH=/app -e PYTHONDONTWRITEBYTECODE=1 \
   -e APP_ENV=test -e POSTGRES_HOST=embedded-harness-db -e POSTGRES_USER=testuser -e POSTGRES_DB=test_db \

@@ -7,10 +7,10 @@ WITH repairs AS MATERIALIZED (
 )
 INSERT INTO public.memory_automation_jobs AS job(id, kind, idempotency_key, payload)
 SELECT r.job_id, 'semantic_index', r.job_key, jsonb_build_object(
-    'item_id', r.item_id, 'source_fingerprint', r.fingerprint, 'model_key', $2::text, 'force', false
+    'item_id', r.item_id, 'source_fingerprint', r.fingerprint, 'model_key', $2::text, 'force', $3::boolean
 )
 FROM repairs r
-WHERE NOT EXISTS (
+WHERE $3 OR NOT EXISTS (
    SELECT FROM public.memory_automation_jobs active
    WHERE active.kind='semantic_index' AND active.status IN ('pending','running')
      AND active.payload->>'item_id'=r.item_id::text
@@ -18,4 +18,4 @@ WHERE NOT EXISTS (
 ON CONFLICT(idempotency_key) DO UPDATE
     SET status='pending', attempts=0, available_at=now(), locked_at=NULL,
         last_error=NULL, updated_at=now(), payload=excluded.payload
-    WHERE job.kind='semantic_index' AND job.status='success'
+    WHERE job.kind='semantic_index' AND (job.status='success' OR ($3 AND job.status<>'running'))

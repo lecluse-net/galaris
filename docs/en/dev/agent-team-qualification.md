@@ -35,7 +35,7 @@ credentials are not copied.
 
 ## Run a real mission
 
-Copy `back/tests/agent_team_pilot/provider.example.json` under local `artifacts/` or outside
+Copy `back-python/tests/agent_team_pilot/provider.example.json` under local `artifacts/` or outside
 the checkout. Set `base_url` and `model` for an OpenAI Chat compatible endpoint supporting tools
 and structured output. One model serves all three agents and text-based structured choices.
 The profile uses public capability validation, with no specialized native Decisions binding;

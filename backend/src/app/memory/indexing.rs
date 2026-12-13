@@ -1,5 +1,4 @@
-//! Native consumer for committed semantic_index intents. Never run this
-//! worker under serve-pilot, where Python still owns the automation queue.
+//! Native consumer for committed semantic_index intents.
 use std::{sync::Arc, time::Duration};
 
 use chrono::{DateTime, Utc};

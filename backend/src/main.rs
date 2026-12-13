@@ -21,6 +21,18 @@ use crate::core::{
 #[tokio::main]
 async fn main() -> Result<ExitCode, Box<dyn Error>> {
     let arguments: Vec<String> = env::args().skip(1).collect();
+    if let [command, options @ ..] = arguments.as_slice()
+        && command == "generate-accessors"
+    {
+        authorize::accessors::run(options)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let [command, options @ ..] = arguments.as_slice()
+        && command == "release"
+    {
+        core::release::run(options)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if let [command, directory, project] = arguments.as_slice()
         && command == "backup-validate-installation"
     {
@@ -113,9 +125,6 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         .init();
 
     let pool = database::pool(&settings.database);
-    if arguments == ["serve-pilot"] {
-        return serve_pilot(pool, &settings).await;
-    }
     if !arguments.is_empty() {
         return command(&pool, &settings, &arguments)
             .await
@@ -145,7 +154,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     let rate_refresh = tokio::spawn(rate_limit.clone().refresh(pool.clone(), shutdown.clone()));
     runtime.watch("http_rate_refresh", true, &rate_refresh);
     let (memory_storage, memory_cleanup) =
-        storage_routes(&pool, &settings, &runtime, StorageMode::Standalone).await?;
+        storage_routes(&pool, &settings, &runtime).await?;
     // Internal chat has no remote listener to redeliver interrupted admissions.
     let recovered = app::messenger::native_input::reconcile_internal_admissions(&pool).await?;
     if recovered > 0 {
@@ -703,22 +712,12 @@ fn standalone_maintenance(
     ]
 }
 
-#[derive(Clone, Copy)]
-enum StorageMode {
-    Standalone,
-    Coexist,
-}
-
 async fn storage_routes(
     pool: &PgPool,
     settings: &Settings,
     runtime: &health::Runtime,
-    mode: StorageMode,
 ) -> Result<(axum::Router<AppState>, Vec<tokio::task::JoinHandle<()>>), &'static str> {
-    let memory = match mode {
-        StorageMode::Standalone => app::memory::routes(),
-        StorageMode::Coexist => app::memory::coexist_routes(),
-    };
+    let memory = app::memory::routes();
     #[cfg(target_os = "linux")]
     if let Some(legacy) = settings.memory_cleanup_root.clone() {
         let roots = app::memory::CleanupRoots::open(pool, legacy).await?;
@@ -726,20 +725,17 @@ async fn storage_routes(
             .layer(axum::Extension(roots.clone()))
             .merge(app::contact::forget_routes(roots.clone()));
         let mut workers = Vec::new();
-        // Python owns document cleanup during coexistence.
-        if matches!(mode, StorageMode::Standalone) {
-            let documents = roots.clone();
-            let document_pool = pool.clone();
-            workers.push(
-                runtime.supervise("document_resource_cleanup", false, move |shutdown| {
-                    app::document::serve_resource_cleanup(
-                        document_pool.clone(),
-                        documents.clone(),
-                        shutdown,
-                    )
-                }),
-            );
-        }
+        let documents = roots.clone();
+        let document_pool = pool.clone();
+        workers.push(
+            runtime.supervise("document_resource_cleanup", false, move |shutdown| {
+                app::document::serve_resource_cleanup(
+                    document_pool.clone(),
+                    documents.clone(),
+                    shutdown,
+                )
+            }),
+        );
         let cleanup_pool = pool.clone();
         let worker = runtime.supervise("memory_storage_cleanup", false, move |shutdown| {
             roots.clone().serve(cleanup_pool.clone(), shutdown)
@@ -753,143 +749,25 @@ async fn storage_routes(
     ))
 }
 
-// Nginx and Vite select the qualified HTTP routes. During coexistence the
-// inference worker is limited to direct Rust calls. Python still owns Socket.IO.
-async fn serve_pilot(pool: PgPool, settings: &Settings) -> Result<ExitCode, Box<dyn Error>> {
-    let encryption = Arc::new(Encryption::from_master_key(
-        settings.encryption_master_key.as_deref().filter(|key| !key.is_empty()),
-        false,
-    )?);
-    params::auth_key(&pool, &encryption).await?;
-    let rate_limit = CoexistRateLimit::load(&pool, settings).await?;
-    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 8000)).await?;
-    let mut stop = signal::unix::signal(signal::unix::SignalKind::terminate())?;
-    let shutdown = CancellationToken::new();
-    let (runtime, monitor) = health::Runtime::start(shutdown.clone());
-    let (memory_storage, memory_cleanup) =
-        storage_routes(&pool, settings, &runtime, StorageMode::Coexist).await?;
-    let rate_refresh = tokio::spawn(rate_limit.clone().refresh(pool.clone(), shutdown.clone()));
-    let direct_calls = tokio::spawn(app::llm::worker::serve_pilot(
-        pool.clone(), encryption.clone(), shutdown.clone(),
-    ));
-    runtime.watch("llm_inference_worker", true, &direct_calls);
-    let app = health::coexist::routes(pool.clone(), runtime)?.merge(
-        app::dashboard::routes()
-            .merge(app::contact::routes())
-            .merge(app::harnesses::coexist_routes())
-            .merge(app::calendar::routes())
-            .merge(app::code::coexist_routes())
-            .merge(app::code::launch_routes(settings.app_host.clone(), settings.is_dev()))
-            .merge(app::connection::coexist_routes(settings.app_host.clone()))
-            .merge(app::console::routes())
-            .merge(app::file_share::coexist_routes())
-            .merge(app::goal::coexist_routes())
-            .merge(app::multimedia::router::coexist_routes())
-            .merge(app::services::coexist_routes())
-            .merge(app::skill::coexist_routes())
-            .merge(app::plugin::coexist_routes())
-            .merge(app::voice::history_routes())
-            .merge(app::work::native_router::coexist_routes())
-            .merge(bridge::mail::coexist_routes())
-            .merge(app::document::coexist_routes())
-            .merge(app::process::coexist_routes())
-            .merge(process_discovery(settings))
-            .merge(app::dataset::coexist_routes())
-            .merge(app::lab::coexist_routes())
-            .merge(app::mcp::tokens::routes())
-            .merge(app::agent::preparation::routes(app::harnesses::driver_catalogue))
-            .merge(app::agent::management_read::routes())
-            .merge(app::agent::openai::routes())
-            .merge(app::agent::team_membership::routes(
-                app::document::project_agent_team_access,
-            ))
-            .merge(app::agent::avatar::routes())
-            .merge(agent_write_routes())
-            .merge(params::read_routes())
-            .merge(app::chat::profile_routes())
-            .merge(app::chat::history_router::coexist_routes())
-            .merge(app::chat::read_marker_router::routes())
-            .merge(app::chat::room_list_router::participant_routes())
-            .merge(app::chat::push_coexist_routes())
-            .merge(app::chat::speech_status_routes())
-            .merge(app::chat::message_router::draft_routes())
-            .merge(app::chat::inbox_routes())
-            .merge(app::topic::routes(!memory_cleanup.is_empty()))
-            .merge(app::project::routes())
-            .merge(user::routes())
-            .merge(account_routes().layer(installation_assistant::OBSERVER))
-            .merge(authorize::routes().layer(installation_assistant::OBSERVER))
-            .merge(core::team::user_routes(project_team_access))
-            .merge(app::llm::budget_router::routes())
-            .merge(app::llm::call_router::routes())
-            .merge(app::llm::run_usage::routes())
-            .merge(app::llm::personal_preferences::routes())
-            .merge(app::llm::provider_router::chatgpt_routes())
-            .merge(app::llm::call_router::pilot_control_routes())
-            .merge(app::llm::profile_admin::routes().layer(axum::Extension(
-                app::llm::profile_admin::OnVectorChange(
-                    |db| Box::pin(app::memory::enqueue_embedding_reconciliation(db)),
-                ),
-            )))
-            .merge(app::llm::provider_router::routes())
-            .merge(app::llm::inference_router::pilot_protocol_routes())
-            .merge(app::llm::inference_router::lifecycle_routes::<true>())
-            .merge(app::llm::decision_router::routes())
-            .merge(app::llm::personal_audio::routes())
-            .merge(app::llm::embedding_router::routes())
-            .merge(app::incident::routes())
-            .merge(memory_storage.layer(axum::Extension(
-                app::documentation::Snapshots::new(settings.is_dev()),
-            )))
-            .merge(app::onboarding::routes())
-            .merge(app::browser::routes())
-            .merge(app::conversation::routes())
-            .merge(app::dream::routes())
-            .merge(app::messenger::routes())
-            .merge(bridge::whatsapp::routes())
-            .merge(bridge::n8n::routes(settings.app_host.clone()))
-            .with_state(AppState {
-                pool: pool.clone(),
-                encryption: Some(encryption),
-                secure_cookies: settings.app_host.to_ascii_lowercase().starts_with("https://"),
-                shutdown: shutdown.clone(),
-            }),
-    )
-    .route_layer(axum::middleware::from_fn_with_state(
-        rate_limit,
-        CoexistRateLimit::enforce,
-    ));
-    let signal_shutdown = shutdown.clone();
-    let outcome = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown(async move {
-        tokio::select! {
-            _ = signal::ctrl_c() => {},
-            _ = stop.recv() => {},
-        }
-        signal_shutdown.cancel();
-    })
-    .await;
-    shutdown.cancel();
-    monitor.await?;
-    rate_refresh.await?;
-    direct_calls.await?;
-    for worker in memory_cleanup {
-        worker.await?;
-    }
-    pool.close().await;
-    outcome?;
-    Ok(ExitCode::SUCCESS)
-}
-
 async fn command(
     pool: &PgPool,
     settings: &Settings,
     arguments: &[String],
 ) -> Result<ExitCode, String> {
     match arguments.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["rebuild-messenger-contacts"] => {
+            app::messenger::rebuild_contacts(pool).await?;
+            Ok(ExitCode::SUCCESS)
+        }
+        ["memory", "rebuild-source-memory" | "rebuild-memory-index" | "rebuild-memory-links", ..] => {
+            let encryption = settings.encryption_master_key.as_deref()
+                .filter(|key| !key.is_empty())
+                .map(|key| Encryption::from_master_key(Some(key), settings.is_dev()))
+                .transpose()?;
+            let result = app::memory::rebuild(pool, encryption.as_ref(), &arguments[1..]).await?;
+            println!("{result}");
+            Ok(ExitCode::SUCCESS)
+        }
         ["code-editor", "update"] => Ok(app::console::update_editors(pool, settings).await),
         ["dbadmin", "verify-internal-secrets"] => {
             dbadmin::internal_secrets::verify(pool, settings).await.map_err(|error| error.to_string())?;

@@ -14,7 +14,7 @@ from types import ModuleType
 
 
 ROOT = Path(__file__).resolve().parents[2]
-REFERENCE = ROOT / "back/core/params"
+REFERENCE = ROOT / "back-python/core/params"
 OUTPUT = ROOT / "backend/src/core/params/catalogue.json"
 
 

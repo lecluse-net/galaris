@@ -186,17 +186,39 @@ reproducible rebuild is not promised.
 An image rollback cannot undo destructive schema contraction. Verify schema compatibility first;
 otherwise restore the database, files and keys together.
 
-`UPGRADE_PREVIOUS_IMAGE=<image@sha256:...> UPGRADE_CANDIDATE_IMAGE=<candidate image>
-make tests-upgrade` checks populated-schema convergence, login, documents and attachments,
-ACL denials, repeated synchronization, then restoration using the previous image. Release CI
-requires an explicit previous-image reference. `UPGRADE_FROM=<commit> make tests-upgrade`
-remains a source-regression mode using candidate dependencies, not previous-image qualification.
-The rehearsal uses no installation volume.
+The qualification host also builds a Python reference image for synthetic
+fixtures and test workflows. The bundle records its digest in `REFERENCE_IMAGE_ID`.
+Only the five production images are exported in `images.tar.gz`.
+
+The pipeline runs the Rust image's `galaris-backend release` CLI with networking
+disabled. Rust handles all evidence generation and verification.
+
+| Internal command | Role in the workflow |
+|---|---|
+| `record-upgrade` | After the migration and restore rehearsal, `make tests-upgrade` records image identities and test provenance in `UPGRADE_QUALIFICATION.json`. This invalidates any previous qualification of the bundle. |
+| `check-upgrade` | Before running tests, `make tests-release` verifies convergence and restoration results and checks the Rust and reference image identities. |
+| `qualify` | After standalone server checks, browser workflows and image checks, `make tests-release` binds `QUALIFICATION.json` to the tested images and the digest of the upgrade evidence. |
+| `promote` | Deployment, backup and restore verify the evidence, installed images and effective Compose configuration. |
+
+Tests in `backend/src/core/release/tests.rs` cover rejection of evidence changed
+after qualification, replaced images and inconsistent Compose settings.
+Diagnostics identify the affected setting without revealing its value.
+
+To produce evidence, the workflow passes the previous image
+(`UPGRADE_PREVIOUS_IMAGE`), its optional Rust counterpart
+(`UPGRADE_PREVIOUS_RUST_IMAGE`), the test reference (`UPGRADE_CANDIDATE_IMAGE`),
+the candidate Rust server (`UPGRADE_CANDIDATE_RUST_IMAGE`) and the bundle
+directory (`UPGRADE_EVIDENCE_DIR`) to `make tests-upgrade`. It then runs
+`make tests-release` with that same directory in `RELEASE_DIR`. The rehearsal
+checks document access denials, repeated synchronization and restoration using
+the previous image on synthetic data. `UPGRADE_FROM=<commit> make tests-upgrade`
+remains a source regression test without image qualification.
 
 ### Publish and download a server bundle
 
 On GitHub, open **Actions → Release artifact → Run workflow**, select the source reference,
-enter the previously deployed backend image digest, and select `publish_to_ghcr`. After
+enter the previous Python image digest and the previous Rust image digest if
+that installation included Rust. Select `publish_to_ghcr`. After
 qualification, the workflow publishes the complete bundle to the
 `ghcr.io/lecluse-net/galaris-server` OCI package. The job summary records the source commit
 and exact `@sha256:…` reference. Desktop installers are published through
@@ -216,10 +238,10 @@ make update RELEASE_DIR=artifacts/server-bundle
 ```
 
 Keep the complete `RELEASE_DIR` at its original path and the qualified Docker
-images. Deployment, backup and restore verify image provenance using the independent
-Python script `back/scripts/release_qualification.py` in the Code executor image
-with networking disabled. Backup and restore use the binary and PostgreSQL clients
-in the Rust image. Allow disk space for both the archive and extracted images.
+images. `make update` checks the bundle before stopping services. `make save` and
+`make restore` use the binary and PostgreSQL clients from the installed Rust
+image. The reference image stays on the qualification host. Allow disk space
+for both the archive and extracted images.
 
 ## Progress and pressure
 

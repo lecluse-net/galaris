@@ -54,12 +54,16 @@ identities, including through the profile API. See [decision 0290](../../../../p
 
 ## Add a Provider
 
-1. Create `back/bridge/<code>/__init__.py`.
+For the installed server, use `backend/src/bridge/`, `backend/src/app/llm/`
+and the `backend/src/modules.rs` registry. The following Python steps apply
+only to the archived reference and its tests.
+
+1. Create `back-python/bridge/<code>/__init__.py`.
 2. Declare the immutable `ProviderProfile`: identity, key acquisition, capabilities, and
    non-secret configuration fields.
 3. Implement one or more existing facades in the bridge.
 4. Register the profile, services and text parameter policy when the package is loaded.
-5. Add `bridge.<code>` to `back/modules.py`.
+5. Add `bridge.<code>` to `back-python/modules.py`.
 6. If the provider adds a custom connection type to the interface, contribute a
    `front/bridge/<code>/llmProvider.ts` file.
 7. Test the bridge contract and run `make typecheck`, `make architecture-check`, and the

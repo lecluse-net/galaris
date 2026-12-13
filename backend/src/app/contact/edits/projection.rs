@@ -32,7 +32,12 @@ pub(super) fn render(
     coordinates: &Coordinates,
     metadata: &Value,
 ) -> Result<(String, Vec<String>), ApiError> {
-    let mut rows = vec![format!("Nom affiché : {}", clean_space(name))];
+    let presentation = if name.is_empty() {
+        metadata["user_id"].as_str().unwrap_or_default()
+    } else {
+        name
+    };
+    let mut rows = vec![format!("Nom affiché : {}", clean_space(presentation))];
     let mut words = vec!["contact".to_owned(), "messenger".to_owned()];
     if metadata["identities_managed"] == true {
         words.push(name.to_owned());

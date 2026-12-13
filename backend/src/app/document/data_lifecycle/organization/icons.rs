@@ -19,7 +19,7 @@ const BASE64: GeneralPurpose = GeneralPurpose::new(
     &alphabet::STANDARD,
     GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true),
 );
-// Deterministic gzip -n -9 of back/app/document/icon_catalog.json. The Rust
+// Deterministic gzip -n -9 of back-python/app/document/icon_catalog.json. The Rust
 // image build context is self-contained; keep this catalogue byte-identical.
 static BUILTIN: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
     serde_json::from_reader(flate2::read::GzDecoder::new(

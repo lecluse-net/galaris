@@ -952,13 +952,13 @@ and disable memory capture for the turn, without heuristic cross-platform matchi
 
 ## Where to Intervene
 
-- Common contract: `back/app/messenger/interface.py`, `models.py`, `facade.py`.
+- Common contract: `back-python/app/messenger/interface.py`, `models.py`, `facade.py`.
 - Reception: `inbound.py`, `journal.py`, `service.py`.
 - Observed contacts and replay: `contact_memory.py`.
 - Shared session: `session.py` and `tests/test_session.py`.
 - User search and outbound routing: `service.py`, `mcp.py`, `router.py`.
-- Adaptation: `back/bridge/<transport>/`.
-- Attachment transfer: `back/app/file_share/messenger_transport.py`.
+- Adaptation: `back-python/bridge/<transport>/`.
+- Attachment transfer: `back-python/app/file_share/messenger_transport.py`.
 - Canonical file reference: `<service.code>://<room-locator-provider>/<attachment-uuid-local>`,
   resolved by `app.file_share` with connection, room, and agent checks. Messenger remains a Service
   capability and owns no dedicated schema.

@@ -10,8 +10,7 @@ fn config() -> Value {
             "backend":{
                 "environment":{"POSTGRES_DB":"demo","POSTGRES_USER":"demo","POSTGRES_PASSWORD":"synthetic-private","POSTGRES_HOST":"postgres","POSTGRES_PORT":"5432"},
                 "volumes":[data, {"target":"/app","source":"/checkout","type":"bind"},
-                    {"target":"/data/ssh-executor/run","source":"control","type":"volume","read_only":true}],
-                "build":{"args":{"USER_ID":"1003"}}
+                    {"target":"/data/ssh-executor/run","source":"control","type":"volume","read_only":true}]
             },
             "rust-backend":{"user":"1003:1000"},
             "ssh-executor":{"volumes":[data]}
@@ -24,6 +23,17 @@ fn fresh_deployment_reports_only_resource_names_and_a_non_root_identity() {
     let mut model = config();
     let resources = layout(&model, "demo").unwrap();
     assert!(resources.contains("identity 1003:1000\n"));
+    model["services"]["rust-backend"]["user"] = json!("0:1000");
+    assert!(layout(&model, "demo").is_err());
+    model["services"]["rust-backend"]
+        .as_object_mut()
+        .unwrap()
+        .remove("user");
+    assert!(
+        layout(&model, "demo")
+            .unwrap()
+            .contains("identity 1000:1000\n")
+    );
     assert!(resources.contains("database external\n"));
     assert!(!resources.contains("synthetic-private"));
     model["services"]["postgres"] = json!({

@@ -20,7 +20,7 @@ impl DefaultPrivilegeList {
     }
 }
 
-// Keep the upgrade names and assignments in sync with back/core/authorize/default_lists.py.
+// Keep the upgrade names and assignments in sync with back-python/core/authorize/default_lists.py.
 const DEFAULT_LISTS: &[DefaultPrivilegeList] = &[
     DefaultPrivilegeList::new(
         "functionalSettings",

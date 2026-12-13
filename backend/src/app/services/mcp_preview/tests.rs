@@ -192,7 +192,7 @@ async fn postgres_services_mcp_preview_is_scoped_and_transient() {
         secure_cookies: false,
         shutdown: CancellationToken::new(),
     };
-    let (base, server) = serve(crate::app::services::coexist_routes().with_state(state)).await;
+    let (base, server) = serve(crate::app::services::routes().with_state(state)).await;
     let (upstream, provider) = serve(Router::new().route("/rpc", post(mcp))).await;
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -219,28 +219,18 @@ async fn postgres_services_mcp_preview_is_scoped_and_transient() {
     assert!(!response.to_string().contains(SECRET));
     assert_eq!(response["expires_in_seconds"], 900);
     let reference = response["reference"].as_str().unwrap();
-    let resolve = |caller: i32, age: i64| {
-        let proof = key.encrypt(
-            &json!({"purpose":"resolve-mcp-candidate-v1","issued":Utc::now().timestamp()-age,
-            "agent":caller,"nonce":"x".repeat(43),"reference":reference})
-            .to_string(),
-        );
+    assert_eq!(
         client
             .post(format!("{base}/internal/services/mcp-candidates/resolve"))
-            .json(&proof)
-    };
-    assert_eq!(resolve(other, 0).send().await.unwrap().status(), 403);
-    assert_eq!(resolve(agent, 70).send().await.unwrap().status(), 403);
-    let envelope = resolve(agent, 0)
-        .send()
-        .await
-        .unwrap()
-        .json::<String>()
-        .await
-        .unwrap();
-    let data: Value = serde_json::from_str(&key.decrypt(&envelope).unwrap()).unwrap();
-    assert_eq!(data["nonce"], "x".repeat(43));
-    let candidate = &data["candidate"];
+            .json(&reference)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert!(candidates::lookup(reference, other, &key).is_none());
+    let candidate = serde_json::to_value(candidates::lookup(reference, agent, &key).unwrap()).unwrap();
     let config = &candidate["definition"];
     let test = || {
         client.post(format!("{base}/api/services/test-mcp")).bearer_auth(&access)
@@ -248,6 +238,22 @@ async fn postgres_services_mcp_preview_is_scoped_and_transient() {
     };
     let report = test().send().await.unwrap().json::<Value>().await.unwrap();
     assert_eq!(report["success"], true, "{report}");
+    assert!(!report.to_string().contains(SECRET));
+    let stdio = || {
+        client
+            .post(format!("{base}/api/services/test-mcp"))
+            .bearer_auth(&access)
+            .json(&json!({
+                "code":config["code"],
+                "mcp_config":{"type":"stdio","command":"synthetic-unavailable","args":[]},
+                "params":{"token":SECRET}
+            }))
+    };
+    let report = stdio().send().await.unwrap().json::<Value>().await.unwrap();
+    assert_eq!(report["success"], false, "{report}");
+    assert_eq!(report["failure_kind"], "process");
+    assert_eq!(report["diagnostics"][0]["stage"], "process");
+    assert_eq!(report["tools"], json!([]));
     assert!(!report.to_string().contains(SECRET));
     // Both agent operations resolve only this agent's reference. No secret
     // becomes part of the approval snapshot, diagnostic or creation result.
@@ -305,6 +311,7 @@ async fn postgres_services_mcp_preview_is_scoped_and_transient() {
         .await
         .unwrap();
     assert_eq!(test().send().await.unwrap().status(), 403);
+    assert_eq!(stdio().send().await.unwrap().status(), 403);
     assert_eq!(prepare(agent).send().await.unwrap().status(), 403);
     provider.abort();
     server.abort();

@@ -30,9 +30,11 @@ if [[ ${UPGRADE_CAPTURE:-0} == 1 ]]; then
     if [[ $argument == */previous-source.yaml ]]; then source_config=$argument; fi
   done
   if [[ " $* " == *' build backend '* && -n "$source_config" ]]; then
-    jq -e --arg source "$UPGRADE_EXPECTED_SOURCE" '
+    jq -e --arg source "$UPGRADE_EXPECTED_SOURCE" --arg reference "${UPGRADE_EXPECTED_REFERENCE:-back}" '
       (.services.backend.image | startswith("galaris-upgrade-previous:")) and
-      .services.backend.build.context == ($source + "/back") and
+      .services.backend.build.context == ($source + "/" + $reference) and
+      .services.backend.working_dir == ("/repo/" + $reference) and
+      .services.backend.environment.PYTHONPATH == ("/repo/" + $reference + ":/repo") and
       .services.backend.build.additional_contexts.harness_manager == ($source + "/harness_manager") and
       .services.backend.build.additional_contexts.code_executor == ($source + "/code-executor") and
       .services.backend.build.additional_contexts.product_docs == ($source + "/docs") and
@@ -40,6 +42,12 @@ if [[ ${UPGRADE_CAPTURE:-0} == 1 ]]; then
     ' "$source_config" >/dev/null
     if [[ ${UPGRADE_BUILD_FAIL:-0} == 1 ]]; then exit 19; fi
     cp "$source_config" "$RESPONSES/previous-built.json"
+  fi
+  if [[ " $* " == *' image inspect --format '*'galaris-upgrade-previous-'*'-dbadmin '* ]]; then
+    printf 'sha256:%064d\n' 42
+  fi
+  if [[ " $* " == *' run '* && "${!#}" == dbadmin ]]; then
+    echo '{"verdict":"converged","schema_changed":false}'
   fi
   if [[ " $* " == *' /probe.py seed'* && -n ${UPGRADE_EXPECTED_SOURCE:-} ]]; then
     test -f "$RESPONSES/previous-built.json" || { echo 'Historical source has no matching dependency image' >&2; exit 23; }
@@ -179,7 +187,7 @@ quality_gate=$(awk '
 ' "$release_test_source/.github/workflows/quality.yml")
 test -n "$quality_gate"
 quality_results=$(jq -n '{static:{result:"success"}, "dependency-review":{result:"skipped"}} +
-  (["providers","backend-tests","frontend-components","chat-e2e","restore"] |
+  (["claude-smoke","providers","backend-tests","frontend-components","chat-e2e","restore"] |
     map({key:.,value:{result:"skipped"}}) | from_entries)')
 FULL=false EVENT=push RESULTS="$quality_results" bash -euc "$quality_gate" > "$case_root/output" 2>&1
 if FULL=true EVENT=workflow_dispatch RESULTS="$quality_results" bash -euc "$quality_gate" > "$case_root/output" 2>&1; then exit 1; fi
@@ -310,6 +318,16 @@ if UPGRADE_CAPTURE=1 UPGRADE_EXPECTED_SOURCE="$historical_source" UPGRADE_SOURCE
   bash bin/test-upgrade.sh > "$case_root/output" 2>&1; then exit 1; fi
 if grep -q 'up --detach --wait db-test' "$CALLS"; then exit 1; fi
 echo 'PASS: historical image build failure stops before creating the test database'
+
+green
+mv "$historical_source/back" "$historical_source/back-python"
+printf 'services: {}\n' > "$historical_source/compose.test-dbadmin.yaml"
+UPGRADE_CAPTURE=1 UPGRADE_EXPECTED_SOURCE="$historical_source" UPGRADE_SOURCE="$historical_source" \
+  UPGRADE_EXPECTED_REFERENCE=back-python bash bin/test-upgrade.sh > "$case_root/output" 2>&1
+grep -Fq -- "-f $historical_source/compose.test-dbadmin.yaml build dbadmin" "$CALLS"
+grep -q 'previous-rust.yaml run --rm --no-deps dbadmin' "$CALLS"
+if grep -q 'python -m core.dbadmin' "$CALLS"; then exit 1; fi
+echo 'PASS: renamed reference snapshots use their own Rust DbAdmin for the seed'
 
 green
 immutable_previous="sha256:$(printf '%064d' 1)"

@@ -60,7 +60,7 @@ autre valeur appliquent les mêmes protections et comportements que `prod`.
 Après `make install`, configurez `.env` et les montages, puis lancez `make start`.
 Le serveur Rust de `backend/` est l’unique backend de Galaris. Le frontend envoie
 toutes les requêtes d’API et les connexions WebSocket au service `rust-backend`.
-Le répertoire `back/` conserve la référence Python et le vérificateur de provenance des lots.
+Le répertoire `back-python/` conserve la référence Python et les données de test synthétiques.
 Les exemples Python de ce guide décrivent cette implémentation de référence.
 
 `make update VERSIONS` liste les tags serveur, hors tags `desktop-*` (versions les plus élevées d’abord), puis les branches
@@ -121,10 +121,9 @@ frontend doit rester séparé afin qu’une panne du proxy ne falsifie pas la sa
 ### Socle Rust en développement
 
 `make tests-rust` construit `backend/` et vérifie ses sondes HTTP sur un PostgreSQL
-jetable. Cette pile Docker est indépendante de l’instance de développement Python.
-`make tests-rust-auth` couvre les comptes, les autorisations et SMTP. La suite
-arrête aussi le backend Python après avoir créé une session et un jeton API par
-HTTP, puis vérifie leur reprise et leur révocation avec Rust sur la même base.
+jetable dans une pile Docker isolée de l’installation.
+`make tests-rust-auth` couvre les comptes, les autorisations, SMTP et la
+reprise et révocation de sessions et jetons historiques par le serveur Rust.
 Le test Socket.IO couvre les deux transports du navigateur, les droits des salons,
 la révocation et la notification d’un message Chat réellement enregistré.
 `make tests-rust-agent` exerce le Chat, les tâches et le CLI Claude épinglé sur
@@ -159,9 +158,12 @@ partagée `/data`. L’ancien backend Python reste nécessaire uniquement avant
 la fin de la migration d’une installation historique.
 
 Pour un lot qualifié, gardez le dossier `RELEASE_DIR` complet à son emplacement
-initial et les images qualifiées. Le script indépendant
-`back/scripts/release_qualification.py` contrôle la provenance dans l’image
-de l’exécuteur Code. Après restauration, les services restent arrêtés.
+initial et les images qualifiées. La CLI Rust `galaris-backend release` de
+`backend/src/core/release.rs` produit et vérifie les preuves de livraison.
+L’image Python de référence reste sur la machine de qualification pour les tests.
+Le lot conserve son identifiant dans `REFERENCE_IMAGE_ID`. Voir le
+[parcours de qualification](reliability-operations.md).
+Après restauration, les services restent arrêtés.
 
 Pour un essai isolé, utilisez une base et des volumes jetables ainsi que
 des comptes de test. Le serveur autonome traite les files en attente et
@@ -211,7 +213,7 @@ backend/src/              serveur Rust
 ├── app/                  domaines métier
 └── bridge/               intégrations externes
 
-back/                     référence Python et vérificateur de provenance
+back-python/              référence Python et tests
 ├── core/                 infrastructure réutilisable
 │   ├── api, database, authorize, user, params, i18n, websocket
 ├── app/                  domaines métier Galaris
@@ -233,9 +235,9 @@ front/
 bridge/
 ```
 
-Les modules Python sont déclarés dans `back/modules.py`. Chaque package peut exposer un
-`router`, des modèles, des privilèges, un listener, des paramètres ou des locales. Le
-bootstrap central charge seulement les éléments déclarés.
+Le registre actif est `backend/src/modules.rs`. Le serveur compose les routes et
+les traitements de fond dans `backend/src/main.rs`. La description Python
+ci-dessous concerne l’archive `back-python/modules.py` et ses tests.
 
 Les traitements périodiques des domaines reçoivent le contrat
 `core.scheduling.PeriodicJobRegistrar` depuis `main` ; Process reçoit aussi le retrait des jobs
@@ -261,20 +263,20 @@ Règles de dépendance :
 - `core` ne dépend pas de `app` ;
 - un domaine `app` utilise les façades publiques d’un autre domaine, pas ses détails ORM ;
 - un `bridge` adapte un système externe aux contrats Galaris ;
-- un `front/bridge` expose la configuration et le guide de son `back/bridge`, sans dupliquer
+- un `front/bridge` expose la configuration et le guide de son `backend/src/bridge`, sans dupliquer
   le workflow métier du domaine ;
 - les imports de bootstrap peuvent assembler les modules, mais la logique métier ne doit
   pas s’appuyer sur leur ordre d’import implicite.
 
-Ces règles sont aussi exprimées comme budgets exécutables dans `back/architecture.toml`.
+Ces règles sont aussi exprimées comme budgets exécutables dans `back-python/architecture.toml`.
 Chaque module actif y déclare ses dépendances `app`/`bridge` autorisées et son fan-out maximal.
-`back/architecture-baseline.json` isole la dette historique : imports inter-modules qui ne
+`back-python/architecture-baseline.json` isole la dette historique : imports inter-modules qui ne
 passent pas encore par une racine publique, `contracts`, `facade` ou `interface`, ainsi que les
 composantes cycliques existantes. `make architecture-check` refuse une nouvelle dépendance non
 déclarée, une hausse du budget, un nouvel import privé ou un cycle nouveau ou élargi.
 
 Lorsqu'une dette est supprimée, exécuter `make architecture-baseline`, relire la réduction du
-diff puis conserver le budget réduit dans `back/architecture.toml`. Cette cible ne doit jamais
+diff puis conserver le budget réduit dans `back-python/architecture.toml`. Cette cible ne doit jamais
 servir à accepter machinalement une régression.
 
 Le frontend possède le même filet progressif dans `front/architecture-baseline.json`. La
@@ -296,7 +298,7 @@ ou un cycle nouveau/élargi fait échouer `make architecture-check`.
 - la façade publique `run`, `stream`, `cancel`, ainsi que les adaptateurs de travaux ;
 - le port vers la persistance durable.
 
-Le backend Python embarque Pydantic AI et Claude Agent. Le backend Rust utilise Rig et Claude Agent. Les endpoints OpenAI Messages exploités indépendamment restent configurables dans **Administrer → Préférences → Harnais → Harnais externes**. `app.harnesses` porte le catalogue des endpoints externes, leur affectation et les politiques d’exécution. Aucun conteneur n’est provisionné.
+Le serveur Rust utilise Rig et Claude Agent. Les endpoints OpenAI Messages exploités indépendamment restent configurables dans **Administrer → Préférences → Harnais → Harnais externes**. `app.harnesses` porte le catalogue des endpoints externes, leur affectation et les politiques d’exécution. Aucun conteneur n’est provisionné.
 
 `app.work` possède les modèles SQLAlchemy, la machine d’état durable, les leases, tentatives,
 reprises, commandes d’administration et le scheduler. Il ne choisit ni le driver, ni le
@@ -1344,7 +1346,7 @@ réduction hiérarchique → synthèse .summary.md
 ```
 
 `bridge.youtube` est un client pur sans routeur, modèle ni enregistrement au démarrage ; il n’est
-donc pas déclaré dans `back/modules.py`. Il accepte uniquement HTTPS, refuse les ports et
+donc pas déclaré dans `back-python/modules.py`. Il accepte uniquement HTTPS, refuse les ports et
 identifiants dans l’URL, allow-liste les hôtes YouTube et reconnaît `watch`, `youtu.be`, `shorts`,
 `live` et `embed`. La bibliothèque cliente étant synchrone et créant une `requests.Session` non
 thread-safe, chaque appel construit sa propre instance dans `asyncio.to_thread`. Ses erreurs sont
@@ -1582,7 +1584,7 @@ Le backend ne conserve jamais le jeton opaque : `refresh_session_service.py` sto
 condensat, fait la rotation sous verrou SQL et utilise une courte grâce déterministe pour les
 rafales concurrentes. Un rejeu tardif révoque la famille. Toute modification de ce contrat doit
 conserver les contrôles d’origine, les attributs du cookie et les tests de
-`back/core/user/tests/test_refresh_session.py`.
+`back-python/core/user/tests/test_refresh_session.py`.
 
 Les mots de passe font au minimum 12 caractères. Un échec de mot de passe ou de second facteur
 incrémente un compteur persistant sous verrou SQL ; à partir du cinquième échec, le compte subit un
@@ -1673,7 +1675,7 @@ que le runtime reste strictement typé.
 production puis lance pytest dans un conteneur one-shot. Son Compose autonome utilise un seul
 réseau par défaut, propre au projet de test, puis le supprime systématiquement à la fin de
 l'exécution ; il ne charge aucun réseau de la stack applicative.
-`back/conftest.py` refuse une base dont
+`back-python/conftest.py` refuse une base dont
 `APP_ENV` n’est pas `test` ou dont le nom n’est pas `test_db`. Les fixtures entourent chaque
 test d’une transaction externe avec savepoints et rollback, même si un service appelle
 `commit()`. Les tests de `core.i18n` imposent également la parité des clés et placeholders

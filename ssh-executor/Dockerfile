@@ -29,7 +29,7 @@ RUN apt-get update \
 
 COPY sshd_config /etc/ssh/sshd_config
 COPY executord.py /opt/galaris-executor/executord.py
-COPY --from=console_assets galaris-exec /usr/local/bin/galaris-exec
+COPY galaris-exec /usr/local/bin/galaris-exec
 COPY entrypoint.sh /usr/local/bin/galaris-executor-entrypoint
 
 RUN chmod 0755 \

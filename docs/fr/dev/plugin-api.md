@@ -4,8 +4,8 @@
 
 L’API HTTP gère les archives signées et les versions installées. Pour produire l’archive,
 voir le [guide auteur avec exemples](plugin-authoring.md) et le [contrat du bundle](plugin-bundles.md).
-Les schémas de requête et de réponse sont dans les [contrats du registre](../../../back/app/plugin/contracts.py)
-et les routes dans le [routeur plugins](../../../back/app/plugin/router.py).
+Les schémas de requête et de réponse sont dans les [contrats du registre](../../../back-python/app/plugin/contracts.py)
+et les routes dans le [routeur plugins](../../../back-python/app/plugin/router.py).
 
 ## Routes et autorisations
 

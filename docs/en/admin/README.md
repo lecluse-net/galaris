@@ -652,7 +652,7 @@ semantic mechanisms then display a missing score and a `partial` run.
 
 ## 5. Agent Drivers
 
-The Python backend embeds Pydantic AI and Claude Agent. The Rust backend uses Rig and Claude Agent. Independently operated OpenAI Messages endpoints remain available under **Administer → Preferences → Harnesses → External harnesses**.
+The Rust server uses Rig and Claude Agent. Independently operated OpenAI Messages endpoints remain available under **Administer → Preferences → Harnesses → External harnesses**.
 
 The connection test lists models. Durable work also requires the run control and authorization protocol. External assignments run one work item at a time per agent. Agents assigned to a retired harness return to the internal engine. Valid selections and history are retained without replaying retired runs. Upgrading does not touch the old host services or volumes.
 
@@ -996,7 +996,7 @@ retain their identifiers and organization; other categories are preserved.
 The installed `rust-backend` image provides the backup binary and PostgreSQL
 clients. Keep it and the installed `ssh-executor` container sharing `/data`.
 For a qualified bundle, also retain `RELEASE_DIR` at its original path and the
-associated images for independent provenance checks.
+associated images. The Rust `release promote` command checks their provenance.
 
 `make save` creates a private archive of the complete database and `/data` except `/data/files`.
 `make restore <archive>` (or `make restore FILE=<archive>`) verifies it, retains a recovery copy

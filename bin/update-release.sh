@@ -12,13 +12,8 @@ shift
 test -f "$release_directory/TESTED_IMAGE_IDS" || { echo "Release has no successful exact-image qualification" >&2; exit 2; }
 cmp "$release_directory/IMAGE_IDS" "$release_directory/TESTED_IMAGE_IDS"
 candidate_rust_id=$(awk '$2 ~ /^galaris-release-rust-back:/ {print $1}' "$release_directory/IMAGE_IDS")
-if [[ "$candidate_rust_id" != sha256:* || "$candidate_rust_id" == *$'\n'* ]]; then
-  echo 'Release must include exactly one qualified Rust companion image.' >&2
-  exit 2
-fi
-admin_id=$(awk '$2 ~ /^galaris-release-code-executor:/ {print $1}' "$release_directory/IMAGE_IDS")
-if [[ "$admin_id" != sha256:* || "$admin_id" == *$'\n'* ]]; then
-  echo 'Release must include exactly one qualified code executor for offline administration.' >&2
+if [[ ! "$candidate_rust_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+  echo 'Release must include exactly one qualified Rust server image by digest.' >&2
   exit 2
 fi
 update_journal_command release-load bash bin/load-release.sh "$release_directory"
@@ -45,10 +40,9 @@ fi
 qualify_release_compose() {
   local resolved
   resolved=$(docker compose "${release_compose[@]}" config --format json) || return
-  docker run --rm --interactive --pull never --network none --read-only --user "$(id -u):$(id -g)" --entrypoint python3 \
-    -v "$PWD/back/scripts/release_qualification.py:/qualification.py:ro" \
-    -v "$release_directory:/evidence:ro" "$admin_id" \
-    /qualification.py promote /evidence --installed "$installed_id" --installed-rust "$installed_rust_id" --compose-config \
+  docker run --rm --interactive --pull never --network none --read-only --user "$(id -u):$(id -g)" \
+    -v "$release_directory:/evidence:ro" "$candidate_rust_id" \
+    release promote /evidence --installed "$installed_id" --installed-rust "$installed_rust_id" --compose-config \
     <<< "$resolved"
 }
 update_journal_command release-compose-qualification qualify_release_compose

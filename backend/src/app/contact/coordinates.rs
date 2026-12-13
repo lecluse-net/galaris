@@ -8,7 +8,7 @@ use sqlx::PgConnection;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 // Generated from Babel 2.18.0 / CLDR territory names for en, fr and zh with the
-// precedence and exclusions of back/core/util/countries.py. See the adjoining license.
+// precedence and exclusions of back-python/core/util/countries.py. See the adjoining license.
 static ALIASES: LazyLock<BTreeMap<&str, &str>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("country-aliases.json")).expect("embedded country aliases")
 });

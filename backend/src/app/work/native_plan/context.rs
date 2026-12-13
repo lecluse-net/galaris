@@ -6,7 +6,7 @@ use crate::app::dispatch::plan::{ArtifactPolicy, DeliveryPolicy, Plan, PlanBrief
 use super::workflow::closing::Report;
 use super::{PlanPublishError, advance::TerminalLeaf};
 
-// back/app/agent/planner_service.py::_PLAN_STEP_CONTRACT is locale independent.
+// back-python/app/agent/planner_service.py::_PLAN_STEP_CONTRACT is locale independent.
 const STEP_CONTRACT: &str = concat!(
     "<execution_contract>\n",
     "You are executing one step of a larger plan. The mission above is your compass, not a license to broaden your step. ",

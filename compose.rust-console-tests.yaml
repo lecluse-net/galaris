@@ -16,8 +16,6 @@ services:
                 aliases: [console-legacy]
         build:
             context: ./ssh-executor
-            additional_contexts:
-                console_assets: ./back/app/console/assets
         security_opt:
             - no-new-privileges:true
         volumes:

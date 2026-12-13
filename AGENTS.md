@@ -9,7 +9,7 @@ for any agent modifying the repository.
 When sources disagree, use this order of authority:
 
 1. Contracts, models, implementation, and tests in the repository.
-2. `.env.example`, `back/core/settings.py`, and module declarations.
+2. `.env.example`, `backend/src/core/settings.rs`, and module declarations.
 3. `docs/fr/dev/README.md` and accepted decisions in `project/decisions/`.
 4. `docs/fr/architecture/generated/project-map.md`, regenerated from the code.
 5. Files in `project/plans/`, which describe intent and whose status is indexed in
@@ -158,7 +158,9 @@ or PostgreSQL on the host.
 ```bash
 APP_ENV=dev make start
 make logs-back
-make tests
+make tests-rust             # Server probes with disposable PostgreSQL
+make tests-rust-agent       # Rust agent and Chat workflows
+make tests                  # Archived Python reference tests
 make tests ARGS='app/agent/tests/test_registry.py'
 make typecheck
 make architecture-check
@@ -179,33 +181,40 @@ make restore FILE=...       # Verified offline restore; keep services stopped af
 - Backend tests use an ephemeral PostgreSQL database. Never run `pytest` in the development
   container.
 - Native Rust DbAdmin owns the `public` schema, migration actions, reference datasets and
-  privileges. Maintain compatibility with the SQLAlchemy models still read or written by Python.
+  privileges. Preserve historical data and test upgrades against the archived reference.
   In development, `make sync-db` calls the Rust server. `make update` stops application
   traffic and runs native convergence before starting Rust and the frontend. There is
   no Atlas, Alembic, or deployment mode selector.
 - `make clean` deletes volumes and is never a routine diagnostic step.
 
-Server: Rust, Axum and SQLx in `backend/`. Historical reference in `back/`: Python 3.14, FastAPI, Pydantic 2, SQLAlchemy 2 async, PostgreSQL 17 and
-pgvector; Vue 3, Quasar 2, Pinia 4, Vue Router 5, vue-i18n 11 and TypeScript; Pydantic AI,
-MCP/FastMCP and Docker Compose.
+The installed server is Rust, Axum and SQLx in `backend/`, with PostgreSQL 17 and
+pgvector. The frontend uses Vue 3, Quasar 2, Pinia 4, Vue Router 5, vue-i18n 11 and
+TypeScript. Docker Compose runs `rust-backend` as the sole API, WebSocket and
+background worker service. Keep all deployed routes on this server.
+
+The `back-python/` archive retains the Python 3.14, FastAPI, Pydantic 2 and
+SQLAlchemy 2 reference for isolated tests, fixtures and migration checks. It is
+outside the installed runtime. Use the Rust server for new backend behavior and
+verify compatibility on real consumer workflows before claiming parity.
 
 ## Repository architecture
 
-The two activation lists are authoritative: `back/modules.py` and `front/modules.ts`.
+The active module lists are `backend/src/modules.rs` and `front/modules.ts`.
+`back-python/modules.py` describes the historical reference only.
 
 | Layer | Responsibility | Dependency rule |
 |---|---|---|
-| `back/core` | Reusable infrastructure: DB, API, auth, RBAC, i18n, websocket | Never depends on `app` or `bridge` |
-| `back/app` | Galaris business domains | Consumes other domains' public interfaces |
-| `back/bridge` | External system adapters | Translates external protocols into Galaris contracts |
+| `backend/src/core` | Reusable infrastructure: DB, API, auth, RBAC, i18n, websocket | Never depends on `app` or `bridge` |
+| `backend/src/app` | Galaris business domains | Consumes other domains' public interfaces |
+| `backend/src/bridge` | External system adapters | Translates external protocols into Galaris contracts |
 | `front/core` | Shell, API, auth, navigation, i18n | Contains no application business logic |
 | `front/app` | Domain pages and state | Declared modules and file-based routes |
 | `front/bridge` | External system configuration and guides | Contributes to generic screens without duplicating business domains |
 
-A stable cross-module interface is exposed through the root package or a public module named
-`contracts.py`, `facade.py`, or `interface.py`. Avoid importing another domain's internal
-service or ORM model. Composition imports during bootstrap are an exception, not a precedent
-for business logic.
+Expose stable Rust interfaces through the owning module's public API. The archived
+Python equivalent is the root package or a public module named `contracts.py`,
+`facade.py`, or `interface.py`. Avoid importing another domain's internal service
+or ORM model. Composition imports during bootstrap are an exception.
 
 ### Resource domain boundaries
 
@@ -228,7 +237,7 @@ persistence and API tests whenever resource creation, storage or listing changes
 
 - `app.agent` is the single facade and contract: drivers, registry, dispatcher, planner,
   model resolution, streaming, and result application.
-- `app.harness` implements the embedded Pydantic AI harness and the Claude Agent driver under qualification.
+- The Rust server uses Rig and Claude Agent. The archived reference uses Pydantic AI.
 - `app.work` owns persistence, transitions, leases, attempts, and the scheduler. It provides
   a port to `app.agent`; `app.agent` never imports `app.work`.
 - `app.harnesses` selects independently operated OpenAI Messages endpoints; execution still goes through the
@@ -278,10 +287,11 @@ immutable. Consult the `galaris-process-services` skill.
 
 ### Backend
 
-- Pyright is strict for production code: type parameters and return values, and restrict
-  `Any` to genuinely dynamic boundaries.
-- Use SQLAlchemy 2 with `Mapped[T]`, `mapped_column`, async queries, and the contextual session
-  provided by `core.database`.
+- Use Axum, SQLx and the existing Rust domain interfaces. Keep PostgreSQL changes
+  in the owning Rust module and exercise persistence with disposable PostgreSQL.
+- In the Python archive, keep strict Pyright types, limit `Any` to dynamic boundaries
+  and use SQLAlchemy 2 with `Mapped[T]`, `mapped_column`, async queries and the
+  contextual session provided by `core.database`.
 - A primary key is either an auto-incrementing integer or a UUID. A column whose name ends
   in `_id` is exclusively a real foreign key to another table's primary key, with the same
   type. Identifiers provided by an external system use an explicit name such as `external_id`,
@@ -289,7 +299,7 @@ immutable. Consult the `galaris-process-services` skill.
 - Business logic belongs in domain functions/services; routers validate, authorize,
   and delegate.
 - Protect endpoints with the existing RBAC mechanism and test denials as well as successes.
-- Use Loguru for application logs; do not leave `print` calls in production.
+- Use `tracing` for the Rust server and Loguru for the archived Python reference.
 
 ### Frontend
 
@@ -447,7 +457,7 @@ immutable. Consult the `galaris-process-services` skill.
   regenerating it or running static documentation checks. After startup, it refreshes the active
   backend's index and checks the result before reporting success; do not bypass indexing failures
   by copying files into a container or changing agent permissions.
-- Reduce `back/architecture.toml` and `back/architecture-baseline.json` when a dependency,
+- Reduce `back-python/architecture.toml` and `back-python/architecture-baseline.json` when a dependency,
   private import, or cycle disappears. Never increase the baseline without explicit review.
 - Add or update a decision in `project/decisions/` when a structural choice changes.
 - Update `project/plans/README.md` when a plan changes status. A `design` or `approved` plan

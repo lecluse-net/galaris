@@ -158,9 +158,9 @@ jamais une session occupée. Les exports PDF conservent leur propre limite de co
 
 ## Points d’entrée à lire
 
-- Service et client : `back/app/browser/mcp.py`, `service.py`, `schemas.py`.
+- Service et client : `back-python/app/browser/mcp.py`, `service.py`, `schemas.py`.
 - Exécuteur : `browser-executor/server.mjs`, `network-proxy.mjs` et `lib.mjs`.
-- Politique et décisions : `back/app/browser/network.py`, `back/app/messenger/permissions.py`.
-- Gouvernance des connexions : `back/app/services/mandatory_services.py`,
-  `back/app/services/mcp_loader.py`.
-- Alignement Hermès : `back/bridge/hermes/manager.py`.
+- Politique et décisions : `back-python/app/browser/network.py`, `back-python/app/messenger/permissions.py`.
+- Gouvernance des connexions : `back-python/app/services/mandatory_services.py`,
+  `back-python/app/services/mcp_loader.py`.
+- Alignement Hermès : `back-python/bridge/hermes/manager.py`.

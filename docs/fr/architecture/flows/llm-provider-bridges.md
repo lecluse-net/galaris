@@ -55,12 +55,16 @@ fournisseurs, y compris via l'API de profils. Voir la [décision 0290](../../../
 
 ## Ajouter un fournisseur
 
-1. Créer `back/bridge/<code>/__init__.py`.
+Pour le serveur installé, utilisez `backend/src/bridge/`, `backend/src/app/llm/`
+et le registre `backend/src/modules.rs`. Les étapes Python suivantes concernent
+uniquement l’archive de référence et ses tests.
+
+1. Créer `back-python/bridge/<code>/__init__.py`.
 2. Déclarer le `ProviderProfile` immuable : identité, URL, acquisition de clé, capacités et champs
    de configuration non secrets.
 3. Implémenter une ou plusieurs façades existantes dans le bridge.
 4. Enregistrer le profil, les services et la politique de paramètres texte au chargement du package.
-5. Ajouter `bridge.<code>` à `back/modules.py`.
+5. Ajouter `bridge.<code>` à `back-python/modules.py`.
 6. Si le fournisseur ajoute un type de connexion personnalisée dans l’interface, contribuer un
    fichier `front/bridge/<code>/llmProvider.ts`.
 7. Tester le contrat du bridge et exécuter `make typecheck`, `make architecture-check` et les

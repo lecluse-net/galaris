@@ -2,10 +2,10 @@
 
 # Intégrer un moteur de processus externe
 
-Ce guide décrit les points d'extension actuels pour connecter un logiciel tiers à
-`app.process` pour exécuter des workflows métier durables, comme valider et enregistrer une facture. Il ne crée
-aucun moteur supplémentaire. Le contrat Python et les tests du dépôt restent l'autorité ;
-les limitations ci-dessous font partie de l'intégration actuelle.
+Les exemples Python de ce guide décrivent le contrat historique de
+`back-python/app/process/`. Ils servent aux tests et aux comparaisons de migration.
+Pour le serveur installé, vérifiez les capacités et les tests de
+`backend/src/app/process/`. Seule une intégration Rust peut y activer un moteur.
 
 ## 1. Choisir le parcours
 
@@ -45,9 +45,9 @@ paramètre moteur. Choisir des identifiants publics distincts entre moteurs, id�
 avec un préfixe, évite une résolution ambiguë. Une même définition active porte une seule
 affectation `agent_id`, éventuellement vide ; elle n'est alors pas lançable par un agent.
 
-Sources : [contrat du moteur](../../../back/app/process/engine.py),
-[schémas](../../../back/app/process/schemas.py),
-[modèles](../../../back/app/process/models.py) et
+Sources : [contrat du moteur](../../../back-python/app/process/engine.py),
+[schémas](../../../back-python/app/process/schemas.py),
+[modèles](../../../back-python/app/process/models.py) et
 [flux durable](../architecture/flows/process.md).
 
 ## 3. Implémenter le contrat
@@ -103,7 +103,7 @@ Cette URI doit être durable et lisible avec les droits requis ; un chemin disqu
 n'est pas une ressource Galaris. Pour publier dans un provider Galaris, utiliser
 `app.file_share` et son contexte autorisé.
 
-Placer l'adaptateur dans `back/bridge/example/engine.py`. Les imports sont les exports
+Placer l'adaptateur dans `back-python/bridge/example/engine.py`. Les imports sont les exports
 publics actuels ; `Any` reste limité au JSON métier dynamique. La configuration et les
 messages de cet exemple doivent être intégrés aux paramètres et catalogues i18n avant
 d'en faire un bridge livré. Le paramètre `transport` permet les vérifications avec
@@ -285,9 +285,9 @@ pas confirmé par ce service.
 
 ## 5. Enregistrer, configurer et affecter
 
-1. Ajouter le package bridge à `back/modules.py`. Son `__init__.py` enregistre une
+1. Dans l’exemple de référence, ajouter le package bridge à `back-python/modules.py`. Son `__init__.py` enregistre une
    instance configurée avec `registry.register(engine)`, comme
-   [le bridge n8n](../../../back/bridge/n8n/__init__.py). Le chargement ne doit pas
+   [le bridge n8n](../../../back-python/bridge/n8n/__init__.py). Le chargement ne doit pas
    effectuer d'appel réseau ni créer de job. Tous les moteurs doivent être enregistrés
    avant `register_scheduler_jobs()` au bootstrap.
 2. Fournir les URL et secrets côté serveur. Utiliser les paramètres chiffrés existants,
@@ -490,8 +490,8 @@ de développement ; le déploiement normal `make update` indexe les sources pré
   ces contraintes sont celles de ce bridge, pas celles de `ProcessEngine`.
 
 Références concrètes :
-[adaptateur n8n](../../../back/bridge/n8n/engine.py),
-[workers](../../../back/app/process/workers.py),
-[service Process](../../../back/app/process/process_service.py),
-[tests de reprise](../../../back/app/process/tests/test_recovery.py) et
-[tests de crash](../../../back/app/process/tests/test_crash_recovery.py).
+[adaptateur n8n](../../../back-python/bridge/n8n/engine.py),
+[workers](../../../back-python/app/process/workers.py),
+[service Process](../../../back-python/app/process/process_service.py),
+[tests de reprise](../../../back-python/app/process/tests/test_recovery.py) et
+[tests de crash](../../../back-python/app/process/tests/test_crash_recovery.py).

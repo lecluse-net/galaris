@@ -10,23 +10,23 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 source_root="$work/repo"
-mkdir -p "$source_root/bin" "$source_root/back/scripts" "$source_root/front/scripts" "$source_root/front/app" \
-  "$source_root/back/core" "$source_root/docs"
+mkdir -p "$source_root/bin" "$source_root/back-python/scripts" "$source_root/front/scripts" "$source_root/front/app" \
+  "$source_root/back-python/core" "$source_root/docs"
 cp "$repo/bin/documentation.sh" "$source_root/bin/"
 cp -R "$repo/tooling" "$source_root/"
 
 # Secrets and out-of-scope files the runner must never expose to analysed code.
-for sentinel in .env .git/config .git/credentials docs/private.pem back/entrypoint.sh \
+for sentinel in .env .git/config .git/credentials docs/private.pem back-python/entrypoint.sh \
   browser-executor/secrets.txt artifacts/report.txt; do
   mkdir -p "$source_root/$(dirname "$sentinel")"
   printf 'synthetic sentinel\n' > "$source_root/$sentinel"
 done
-printf 'synthetic module\n' > "$source_root/back/core/example.py"
+printf 'synthetic module\n' > "$source_root/back-python/core/example.py"
 printf 'synthetic page\n' > "$source_root/front/app/index.vue"
 
 # A hostile generator: every escape attempt must be blocked, and each attempt is
 # reported on stdout so the assertions below inspect the real container result.
-cat > "$source_root/back/scripts/project_context.py" <<'PROBE'
+cat > "$source_root/back-python/scripts/project_context.py" <<'PROBE'
 import argparse
 import pathlib
 import socket
@@ -49,10 +49,10 @@ def main():
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     root, output = args.root.resolve(), (args.output or args.root).resolve()
-    for relative in (".env", ".git/config", "docs/private.pem", "back/entrypoint.sh", "browser-executor/secrets.txt"):
+    for relative in (".env", ".git/config", "docs/private.pem", "back-python/entrypoint.sh", "browser-executor/secrets.txt"):
         attempt(f"read:{relative}", lambda r=relative: (root / r).read_text(encoding="utf-8"))
-    print(f"LISTED back: {len(sorted((root / 'back').rglob('*')))} entries")
-    attempt("write:source", lambda: (root / "back/scripts/pwned.py").write_text("pwned\n"))
+    print(f"LISTED back-python: {len(sorted((root / 'back-python').rglob('*')))} entries")
+    attempt("write:source", lambda: (root / "back-python/scripts/pwned.py").write_text("pwned\n"))
     attempt("write:etc", lambda: pathlib.Path("/etc/pwned").write_text("pwned\n"))
     attempt("write:root", lambda: pathlib.Path("/repo").joinpath("pwned").write_text("pwned\n"))
     attempt("network", lambda: socket.create_connection(("1.1.1.1", 80), timeout=5))
@@ -82,7 +82,7 @@ const index = process.argv.indexOf('--root')
 const outputIndex = process.argv.indexOf('--output')
 const root = path.resolve(index >= 0 ? process.argv[index + 1] : '.')
 const output = outputIndex >= 0 ? path.resolve(process.argv[outputIndex + 1]) : root
-for (const relative of ['.env', '.git/config', 'docs/private.pem', 'back/entrypoint.sh', 'browser-executor/secrets.txt']) {
+for (const relative of ['.env', '.git/config', 'docs/private.pem', 'back-python/entrypoint.sh', 'browser-executor/secrets.txt']) {
   await probe(`read:${relative}`, () => fs.readFileSync(path.join(root, relative), 'utf8'))
 }
 await probe('write:source', () => fs.writeFileSync(path.join(root, 'front/scripts/pwned.mjs'), 'pwned\n'))
@@ -116,7 +116,7 @@ if grep -q '^ALLOWED' "$report"; then
   exit 1
 fi
 # The snapshot exposes only selected sources: the two generator entrypoints and one module.
-grep -q '^LISTED back: 4 entries$' "$report" || { grep '^LISTED' "$report" >&2; echo 'Unexpected snapshot contents under back/.' >&2; exit 1; }
+grep -q '^LISTED back-python: 4 entries$' "$report" || { grep '^LISTED' "$report" >&2; echo 'Unexpected snapshot contents under back-python/.' >&2; exit 1; }
 attempts=$(grep -c '^BLOCKED' "$report")
 # Nine probes per runtime; a silent probe count drop must fail rather than weaken the test.
 [[ "$attempts" == 18 ]] || { echo "Expected 18 blocked probes, saw $attempts." >&2; exit 1; }
@@ -127,7 +127,7 @@ for locale in fr en; do
     [[ $(stat -c %u "$file") == "$(id -u)" ]] || { echo "Wrong owner: $file" >&2; exit 1; }
   done
 done
-for sentinel in .env .git/config docs/private.pem back/entrypoint.sh browser-executor/secrets.txt; do
+for sentinel in .env .git/config docs/private.pem back-python/entrypoint.sh browser-executor/secrets.txt; do
   [[ -e "$sentinel" ]] || { echo "Sentinel vanished: $sentinel" >&2; exit 1; }
 done
 printf 'PASS: %s confinement probes blocked, outputs published offline and owned by the operator\n' "$attempts"

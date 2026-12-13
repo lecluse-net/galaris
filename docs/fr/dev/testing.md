@@ -17,7 +17,7 @@ retrouve ce résultat », avec le refus ou l’effet interdit lorsque pertinent.
 
 Chercher ensuite la preuve existante. Renforcer un scénario ou paramétrer ses variantes avant
 d’en créer un autre. Garder les tests de domaine dans leur module et les parcours transversaux
-dans `back/tests/` ou `e2e/specs/`; aucun déplacement massif ni framework BDD n’est nécessaire.
+dans `back-python/tests/` ou `e2e/specs/`; aucun déplacement massif ni framework BDD n’est nécessaire.
 Un parcours d’intégration conserve les vrais services, schémas, autorisations et écritures ;
 les doubles remplacent les fournisseurs, transports et déclenchements autonomes.
 
@@ -163,14 +163,14 @@ tests déterministes de ses formulaires, autorisations et publications.
 
 ## Lire les indicateurs
 
-`back/coverage-critical.ini` impose **95 % sur un sous-ensemble agrégé** avec branches.
+`back-python/coverage-critical.ini` impose **95 % sur un sous-ensemble agrégé** avec branches.
 Ce n'est ni 95 % de toute l'application, ni 95 % minimum par bridge. Neuf mutations
 réussies ne sont pas un score global de résistance aux mutations.
 
 Un test plus petit peut être meilleur que dix assertions de texte source. Supprimer une
 contrainte de marge, couleur exacte ou commentaire ne doit pas être présenté comme une
 nouvelle garantie fonctionnelle. Lors d'un remplacement, consigner le comportement repris
-et les assertions abandonnées. Les diagnostics manuels de `back/tests/manual/` restent
+et les assertions abandonnées. Les diagnostics manuels de `back-python/tests/manual/` restent
 des essais opérateur ; leur présence n'apporte aucune garantie de CI.
 
 La [mise en œuvre de l'audit](../../../project/audits/2026-09-07-test-suite-improvements.md)
@@ -225,7 +225,7 @@ de livraison, upgrade et restauration restent distincts.
 y compris ceux jamais importés par les tests. `artifacts/coverage-full.xml`,
 `artifacts/coverage-full.json` et `artifacts/coverage-html/index.html` exposent les lignes et
 branches manquantes par domaine. Les tests et runtimes embarqués `default-agent` sont exclus.
-`back/coverage-all-domains.json` fixe les premiers planchers de chaque domaine, arrondis au
+`back-python/coverage-all-domains.json` fixe les premiers planchers de chaque domaine, arrondis au
 pourcent inférieur depuis la mesure complète du 12 septembre. Toute baisse sous ces planchers,
 absence d'un domaine ou apparition d'un domaine sans plancher fait échouer le contrôle. Ces
 planchers se relèvent après revue, jamais automatiquement. Les domaines Dataset, Partage,
@@ -245,7 +245,7 @@ Les commandes de build backend des pipelines GitHub et GitLab sont exercées par
 `tests/test_ci_build_contexts.py`, avec Docker et le scanner remplacés à leurs frontières :
 elles doivent fournir toutes les sources locales demandées par le Dockerfile.
 
-`back/coverage-domains.json` impose des planchers séparés de lignes et de branches pour dix
+`back-python/coverage-domains.json` impose des planchers séparés de lignes et de branches pour dix
 domaines du périmètre critique. Un domaine absent ou un fichier mesuré non affecté fait échouer
 le contrôle. `COVERAGE_DIFF_BASE=<commit> make coverage-check` refuse également les branches
 critiques modifiées non entièrement couvertes. Le rapport précise le sous-ensemble mesuré.
@@ -255,7 +255,7 @@ expliquer la garantie conservée et la raison de la révision.
 
 ## Qualification des modèles et des bridges
 
-`back/lab-qualification.json` impose trois répétitions, une moyenne minimale de 80 par catégorie,
+`back-python/lab-qualification.json` impose trois répétitions, une moyenne minimale de 80 par catégorie,
 une baisse maximale de cinq points de score ou de taux de réussite et aucun échec en sécurité.
 Les catégories nominale, robustesse et sécurité sont exigées. Le corpus figé, les répétitions,
 le juge et la version du score doivent correspondre. Un run incomplet, sans budget, sans

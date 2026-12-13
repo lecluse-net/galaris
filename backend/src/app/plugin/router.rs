@@ -263,28 +263,9 @@ async fn change(
     )
     .await
     .map_err(api_error)?;
-    match selection {
-        registry::Selection::Stored(entry) => {
-            let value = serde_json::to_value(entry).map_err(|_| ApiError::internal())?;
-            db.commit().await?;
-            Ok(Json(value))
-        }
-        registry::Selection::PythonRuntime { digest } => {
-            // The runtime rechecks the caller, signed archive and current
-            // selection under the same advisory lock before it publishes.
-            db.rollback().await?;
-            super::operations::publish(
-                &headers,
-                &code,
-                &version,
-                action,
-                host.ok_or_else(invalid_upload)?,
-                &digest,
-            )
-            .await
-            .map(Json)
-        }
-    }
+    let value = serde_json::to_value(selection).map_err(|_| ApiError::internal())?;
+    db.commit().await?;
+    Ok(Json(value))
 }
 
 async fn writer(

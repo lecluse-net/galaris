@@ -23,7 +23,7 @@ services:
   transport:
     &backend-qualification
     build:
-      context: ${CODE_TEST_SOURCE_DIR:-.}/back
+      context: ${CODE_TEST_SOURCE_DIR:-.}/back-python
       target: builder
       additional_contexts:
         code_executor: ${CODE_TEST_SOURCE_DIR:-.}/code-executor
@@ -35,10 +35,10 @@ services:
       AUTH_SECRET_KEY: synthetic-code-auth-secret-00000001
       ENCRYPTION_MASTER_KEY: synthetic-code-encryption-key-0001
       BROWSER_EXECUTOR_TOKEN: synthetic-code-browser-token-0001
-      PYTHONPATH: /repo/back:/repo
+      PYTHONPATH: /repo/back-python:/repo
       LOGFIRE_SEND_TO_LOGFIRE: "false"
     volumes:
-      - ${CODE_TEST_SOURCE_DIR:-.}/back:/repo/back:ro
+      - ${CODE_TEST_SOURCE_DIR:-.}/back-python:/repo/back-python:ro
       - ${CODE_TEST_SOURCE_DIR:-.}/plugins/sample:/repo/plugins/sample:ro
       - ${CODE_TEST_SOURCE_DIR:-.}/code-executor/tests:/qualification:ro
     command: [python, /qualification/external_console.py]
@@ -71,7 +71,7 @@ services:
       AUTH_SECRET_KEY: synthetic-code-auth-secret-00000001
       ENCRYPTION_MASTER_KEY: synthetic-code-encryption-key-0001
       BROWSER_EXECUTOR_TOKEN: synthetic-code-browser-token-0001
-      PYTHONPATH: /repo/back:/repo
+      PYTHONPATH: /repo/back-python:/repo
       LOGFIRE_SEND_TO_LOGFIRE: "false"
       POSTGRES_USER: synthetic
       POSTGRES_PASSWORD: synthetic

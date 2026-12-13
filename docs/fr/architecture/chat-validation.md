@@ -31,7 +31,7 @@ front/app/chat
        -> app.voice (CallTransport navigateur)
 ```
 
-Le bootstrap déclare les modules dans `back/modules.py` et `front/modules.ts`, importe le provider
+Le bootstrap déclare les modules dans `backend/src/modules.rs` et `front/modules.ts`, importe le provider
 avant la résolution Messenger, enregistre la politique WebSocket et planifie la réconciliation du
 stockage. Le Service intégré `chat` n’expose aucun outil MCP, auto-connecte chaque agent actif et
 ne réactive jamais une connexion désactivée lors d’une synchronisation ultérieure.

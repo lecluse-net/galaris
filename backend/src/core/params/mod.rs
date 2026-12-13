@@ -23,6 +23,13 @@ pub(crate) use routes::read_routes;
 pub const AUTH_SECRET_KEY: &str = "AUTH_SECRET_KEY";
 pub const ALLOW_USER_REGISTRATION: &str = "ALLOW_USER_REGISTRATION";
 
+/// Expose only the public policy pairs used by the settings UI.
+pub(crate) fn access_policies() -> impl Iterator<Item = (&'static str, [&'static str; 2])> {
+    definitions::catalogue()
+        .iter()
+        .filter_map(|parameter| Some((parameter.name.as_str(), parameter.privileges()?)))
+}
+
 fn is_dev() -> bool {
     std::env::var("APP_ENV").as_deref() == Ok("dev")
 }

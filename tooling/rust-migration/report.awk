@@ -9,7 +9,7 @@ function add_file(path,    parts, depth, i, start, layer, name, file, module, te
     seen[path] = 1
     depth = split(path, parts, "/")
     file = parts[depth]
-    if (parts[1] == "back") {
+    if (parts[1] == "back-python") {
         start = 2
         lang = "py"
         if (depth == 2 && file != "conftest.py") module = "bootstrap"
@@ -110,7 +110,7 @@ END {
     }
     for (module in received) {
         # Some modules are called directly by the server, not activated from
-        # back/modules.py. Keep those distinct from an unknown receipt key.
+        # back-python/modules.py. Keep those distinct from an unknown receipt key.
         if (!(module in declared) && !(counts[module, "py"] && counts[module, "rs"] && scope[module]))
             invalid("module reçu absent de l’inventaire : " module)
         receipt_count++

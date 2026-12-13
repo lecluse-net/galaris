@@ -1,7 +1,7 @@
 # Optional SMB peer for make tests-samba; no host ports or durable volumes.
 services:
   samba-test:
-    build: ./back/bridge/samba/tests/server
+    build: ./back-python/bridge/samba/tests/server
     tmpfs:
       - /shares
     healthcheck:

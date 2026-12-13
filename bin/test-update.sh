@@ -7,7 +7,7 @@ trap 'status=$?; if [[ "$status" -ne 0 && -f "$case_dir/output.log" ]]; then tai
 cp "$repo_dir/Makefile" "$case_dir/Makefile"
 cp "$repo_dir/compose.tools.yaml" "$case_dir/"
 mkdir -p "$case_dir/bin"
-cp "$repo_dir/bin/"{start,start-rust-only,init-rust-runtime,update-source,update-journal,init-data-volume,uninstall,refresh-documentation,documentation,backup}.sh "$case_dir/bin/"
+cp "$repo_dir/bin/"{start,start-rust-only,init-rust-runtime,update-source,update-journal,init-data-volume,uninstall,refresh-documentation,documentation,backup,generate-accessors}.sh "$case_dir/bin/"
 cp "$repo_dir/bin/redact-update-log.awk" "$case_dir/bin/"
 cp -R "$repo_dir/tooling" "$case_dir/tooling"
 for script in update-secrets init-search-config update-release finalize-internal-secrets; do
@@ -27,6 +27,12 @@ if [[ "$*" == *project_context.py* || "$*" == *navigation-context.mjs* ]] && [[ 
     [[ " $* " == *" --user $(id -u):$(id -g) "* ]] || { echo 'Generated documentation would use the image user' >&2; exit 1; }
 fi
 case " $* " in
+    *" rust-backend generate-accessors "*)
+        case "${!#}" in
+            privileges-ts|parameters-ts) echo "${UPDATE_TEST_ACCESSORS:-initial} ${!#}" ;;
+            *) exit 2 ;;
+        esac
+        [[ "${UPDATE_TEST_FAILURE:-}" != "${!#}" ]] ;;
     *" cp container-backend:/etc/passwd - "*)
         printf 'app:x:102:103:Application:/home/app:/bin/false\n' > "$UPDATE_TEST_LOG.passwd"
         tar -c -C "$(dirname "$UPDATE_TEST_LOG")" "$(basename "$UPDATE_TEST_LOG").passwd" ;;
@@ -117,7 +123,7 @@ case " $* " in
         ;;
     *" ps -q "*) echo "container-${@: -1}" ;;
     *" config --format json "*)
-        echo '{"services":{"backend":{"image":"sha256:synthetic"},"rust-backend":{"image":"sha256:synthetic-rust"}}}' ;;
+        printf '{"services":{"backend":{"image":"%s"},"rust-backend":{"image":"%s"}}}\n' "$legacy_image" "$rust_image" ;;
     *" rust-backend storage-compose "*|*" rust-backend storage-compose-standalone "*)
         cat >/dev/null
         [[ "${UPDATE_TEST_FAILURE:-}" != storage_mounts ]] || exit 1
@@ -131,7 +137,8 @@ case " $* " in
     *" --compose-config "*)
         # Consume the exact Compose JSON instead of opening any real images.
         read -r config
-        [[ "$config" == *'"sha256:synthetic-rust"'* ]] && [[ "${UPDATE_TEST_FAILURE:-}" != release_config ]] ;;
+        [[ " $* " == *" $rust_image release promote /evidence --installed "* ]] || exit 2
+        [[ "$config" == *"\"$rust_image\""* ]] && [[ "${UPDATE_TEST_FAILURE:-}" != release_config ]] ;;
     *" inspect --format "*)
         [[ "${UPDATE_TEST_FAILURE:-}" != inspect ]] || exit 1
         if [[ "$*" == *com.docker.compose.project.config_files* ]]; then
@@ -180,10 +187,10 @@ case " $* " in
                 exit 0
             fi
             case "$service" in
-                container-backend) echo sha256:synthetic ;;
-                container-code-executor) echo sha256:synthetic ;;
-                container-rust-backend) echo sha256:synthetic-rust ;;
-                *) echo sha256:synthetic-front ;;
+                container-backend) echo "$legacy_image" ;;
+                container-code-executor) echo "$executor_image" ;;
+                container-rust-backend) echo "$rust_image" ;;
+                *) echo "$frontend_image" ;;
             esac
             exit 0
         fi
@@ -261,6 +268,8 @@ SH
 chmod +x "$case_dir/bin/docker"
 export PATH="$case_dir/bin:$PATH"
 export UPDATE_TEST_LOG="$case_dir/docker.log"
+export legacy_image="sha256:$(printf '%064d' 1)" executor_image="sha256:$(printf '%064d' 2)"
+export rust_image="sha256:$(printf '%064d' 3)" frontend_image="sha256:$(printf '%064d' 4)"
 
 run_update() {
     : > "$UPDATE_TEST_LOG"
@@ -445,12 +454,22 @@ grep -q 'A database update did not finish' "$case_dir/output.log"
 test ! -s "$UPDATE_TEST_LOG"
 
 touch "$case_dir/verified-backup.tar.gz"
+if env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" restore APP_ENV=dev \
+    FILE="$case_dir/verified-backup.tar.gz" > "$case_dir/output.log" 2>&1; then
+    echo 'FAIL: pre-migration restore accepted a missing archive utility' >&2
+    exit 1
+fi
+grep -q 'Pre-migration backup requires' "$case_dir/output.log"
+if grep -Eq ' (run|up|stop|rm) ' "$UPDATE_TEST_LOG"; then exit 1; fi
+mkdir -p "$case_dir/back-python/core"
+printf 'raise SystemExit("Synthetic archive fixture must never run")\n' > "$case_dir/back-python/core/backup.py"
 env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" restore APP_ENV=dev \
     FILE="$case_dir/verified-backup.tar.gz" > "$case_dir/output.log" 2>&1
 grep -Fq 'inspect --format {{.Image}} container-backend' "$UPDATE_TEST_LOG"
 grep -Fq 'if eq .Destination "/data"' "$UPDATE_TEST_LOG"
 grep -Fq 'inspect --format {{json .Config.Env}} container-backend' "$UPDATE_TEST_LOG"
 grep -Fq -- "-e GALARIS_BACKUP_IMAGE=$UPDATE_TEST_PREVIOUS_BACKEND" "$UPDATE_TEST_LOG"
+grep -Fq -- "$case_dir/back-python/core/backup.py:/backup-command.py:ro" "$UPDATE_TEST_LOG"
 grep -Fq 'backend /backup-command.py restore /backup/verified-backup.tar.gz' "$UPDATE_TEST_LOG"
 test "$(cat "$UPDATE_TEST_CONTAINER_STATE")" = stopped
 
@@ -595,9 +614,9 @@ cp "$repo_dir/bin/redact-update-log.awk" "$release_case/bin/"
 for script in load-release init-data-volume finalize-internal-secrets; do
     printf '#!/usr/bin/env bash\nexit 0\n' > "$release_case/bin/$script.sh"
 done
-printf '%s\n' 'sha256:synthetic galaris-release-code-executor:synthetic' \
-    'sha256:synthetic-front galaris-release-front:synthetic' \
-    'sha256:synthetic-rust galaris-release-rust-back:synthetic' > "$release_fixture/IMAGE_IDS"
+printf '%s\n' "$executor_image galaris-release-code-executor:synthetic" \
+    "$frontend_image galaris-release-front:synthetic" \
+    "$rust_image galaris-release-rust-back:synthetic" > "$release_fixture/IMAGE_IDS"
 cp "$release_fixture/IMAGE_IDS" "$release_fixture/TESTED_IMAGE_IDS"
 export UPDATE_TEST_CONTAINER_STATE="$release_case/application.state"
 printf 'running\n' > "$UPDATE_TEST_CONTAINER_STATE"
@@ -626,7 +645,7 @@ for failure in none release_config rust_schema readiness editors; do
     grep -q -- "-f $release_fixture/compose.release.yaml -f artifacts/updates/compose.storage.json logs --no-color --timestamps --since " "$UPDATE_TEST_LOG"
     if [[ "$failure" == readiness ]]; then
         # This retry must still be treated as an upgrade of the installed pair.
-        grep -Fq -- '--installed sha256:synthetic --installed-rust sha256:synthetic-rust --compose-config' "$UPDATE_TEST_LOG"
+        grep -Fq -- "release promote /evidence --installed $legacy_image --installed-rust $rust_image --compose-config" "$UPDATE_TEST_LOG"
         grep -q 'stage=readiness status=failed exit_code=1$' "$release_case/$journal"
         continue
     fi
@@ -648,22 +667,29 @@ unset UPDATE_TEST_CONTAINER_STATE
 : > "$UPDATE_TEST_LOG"
 UPDATE_TEST_STACK=healthy UPDATE_TEST_DEPLOYMENT=rust-only-v1 \
     bash "$release_case/bin/update-release.sh" "$release_fixture" -f compose.yaml > "$case_dir/output.log" 2>&1
-grep -Fq -- '--installed  --installed-rust sha256:synthetic-rust --compose-config' "$UPDATE_TEST_LOG"
+grep -Fq -- "$rust_image release promote /evidence --installed  --installed-rust $rust_image --compose-config" "$UPDATE_TEST_LOG"
 grep -q 'compose.rust-only.yaml up -d --no-build --pull never' "$UPDATE_TEST_LOG"
 if grep -Eq ' (ps -q|exec -T) backend( |$)' "$UPDATE_TEST_LOG"; then
     echo 'FAIL: release depended on a live Python service' >&2
     exit 1
 fi
-# A pre-cutover bundle is refused before changing application containers.
-sed -i '/galaris-release-rust-back:/d' "$release_fixture/IMAGE_IDS"
-cp "$release_fixture/IMAGE_IDS" "$release_fixture/TESTED_IMAGE_IDS"
-: > "$UPDATE_TEST_LOG"
-if bash "$release_case/bin/update-release.sh" "$release_fixture" -f compose.yaml > "$case_dir/output.log" 2>&1; then
-    echo 'FAIL: release without the Rust companion was accepted' >&2
-    exit 1
-fi
-grep -q 'qualified Rust companion' "$case_dir/output.log"
-test ! -s "$UPDATE_TEST_LOG"
+# No image may run until one immutable Rust verifier has been identified.
+for invalid in missing truncated ambiguous; do
+    sed -i '/galaris-release-rust-back:/d' "$release_fixture/IMAGE_IDS"
+    case "$invalid" in
+        truncated) echo "${rust_image%?} galaris-release-rust-back:synthetic" >> "$release_fixture/IMAGE_IDS" ;;
+        ambiguous) printf '%s\n' "$rust_image galaris-release-rust-back:one" \
+            "$legacy_image galaris-release-rust-back:two" >> "$release_fixture/IMAGE_IDS" ;;
+    esac
+    cp "$release_fixture/IMAGE_IDS" "$release_fixture/TESTED_IMAGE_IDS"
+    : > "$UPDATE_TEST_LOG"
+    if bash "$release_case/bin/update-release.sh" "$release_fixture" -f compose.yaml > "$case_dir/output.log" 2>&1; then
+        echo "FAIL: release accepted a $invalid Rust image identity" >&2
+        exit 1
+    fi
+    grep -q 'qualified Rust server' "$case_dir/output.log"
+    test ! -s "$UPDATE_TEST_LOG"
+done
 echo 'PASS: prepared releases require Rust convergence before readiness and maintain external editors'
 
 # The documentation-only workflow never recreates services or grants new capabilities.
@@ -897,10 +923,32 @@ env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" sync-db
 grep -q 'exec -T rust-backend galaris-backend dbadmin synchronize --python-coexist --mode development$' "$UPDATE_TEST_LOG"
 test "$(wc -l < "$UPDATE_TEST_LOG")" -eq 1
 : > "$UPDATE_TEST_LOG"
-env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" generate-accessors APP_ENV=dev \
-    WEBRTC_TURN_MODE=disabled POSTGRES_MODE=embedded > "$case_dir/output.log" 2>&1
-grep -q 'run --rm --no-deps -T --entrypoint python backend -c .*service.generate_definitions_files' "$UPDATE_TEST_LOG"
-! grep -q 'dbadmin synchronize' "$UPDATE_TEST_LOG"
+generate=(env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" generate-accessors
+    WEBRTC_TURN_MODE=disabled POSTGRES_MODE=embedded)
+if "${generate[@]}" APP_ENV=prod > "$case_dir/output.log" 2>&1; then
+    echo 'FAIL: generated accessors outside development' >&2
+    exit 1
+fi
+test ! -s "$UPDATE_TEST_LOG"
+"${generate[@]}" APP_ENV=dev > "$case_dir/output.log" 2>&1
+test ! -e "$case_dir/back"
+test "$(<"$case_dir/front/core/authorize/definitions.ts")" = 'initial privileges-ts'
+test "$(<"$case_dir/front/core/params/generatedAccess.ts")" = 'initial parameters-ts'
+mkdir -p "$case_dir/back-python/core/authorize"
+echo 'untouched' > "$case_dir/back-python/core/authorize/definitions.py"
+if UPDATE_TEST_FAILURE=parameters-ts UPDATE_TEST_ACCESSORS=partial "${generate[@]}" APP_ENV=dev > "$case_dir/output.log" 2>&1; then
+    echo 'FAIL: incomplete parameter accessors were published' >&2
+    exit 1
+fi
+test "$(<"$case_dir/front/core/authorize/definitions.ts")" = 'initial privileges-ts'
+test "$(<"$case_dir/front/core/params/generatedAccess.ts")" = 'initial parameters-ts'
+UPDATE_TEST_ACCESSORS=updated "${generate[@]}" APP_ENV=dev > "$case_dir/output.log" 2>&1
+test ! -e "$case_dir/back"
+test "$(<"$case_dir/back-python/core/authorize/definitions.py")" = 'untouched'
+test "$(<"$case_dir/front/core/authorize/definitions.ts")" = 'updated privileges-ts'
+test "$(<"$case_dir/front/core/params/generatedAccess.ts")" = 'updated parameters-ts'
+if grep -Eq 'dbadmin synchronize| (run|build|exec) (.* )?backend( |$)' "$UPDATE_TEST_LOG"; then exit 1; fi
+echo 'PASS: Rust publishes both UI accessors without partial writes or changes to the legacy reference'
 printf 'APP_ENV=prod\n' > "$case_dir/.env"
 echo 'PASS: obsolete containers require Rust convergence'
 

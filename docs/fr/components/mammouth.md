@@ -3,7 +3,7 @@
 # Mammouth AI
 
 Le fournisseur `mammouth` relie Galaris à l'API publique de Mammouth AI. Le bridge
-`back/bridge/mammouth` réutilise les façades LLM, Image et Multimédia ; il ne crée
+`back-python/bridge/mammouth` réutilise les façades LLM, Image et Multimédia ; il ne crée
 pas de second système d'agents ni de gestion des fichiers.
 
 ## Configuration

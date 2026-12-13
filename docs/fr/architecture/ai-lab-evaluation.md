@@ -18,7 +18,7 @@ nécessite également la portée globale de Services et les fonctions d’inspec
 L'[ADR 0134](../../../project/decisions/0134-agent-lab-control.md) décrit les autorisations,
 la publication durable, la pagination et les limites des comparaisons.
 
-Le catalogue exhaustif est déclaré dans `back/app/lab/contracts.py`. Chaque descripteur expose
+Le catalogue exhaustif est déclaré dans `back-python/app/lab/contracts.py`. Chaque descripteur expose
 le traitement, la variable, son schéma, la sortie et tous les paramètres éditables. Le registre
 complète ce contrat avec le schéma de configuration de l’algorithme, les limites d’inférence,
 le schéma de sortie et la rubrique.
@@ -440,7 +440,7 @@ d’un modèle distant.
 
 ## 13. Autorité dans le code
 
-| Contrat | Fichiers sous `back/app/lab/` |
+| Contrat | Fichiers sous `back-python/app/lab/` |
 |---|---|
 | Intrants et portées | `contracts.py` |
 | Algorithmes et rubriques | `mechanism_registry.py`, `mechanism_rubrics.py` |
@@ -451,7 +451,7 @@ d’un modèle distant.
 | Contrôles et empreintes | `objective_checks.py`, `inference_profile.py` |
 
 L’IHM commune est `front/app/lab/components/LabWorkbench.vue`.
-Les tests de contrat et de persistance sont sous `back/app/lab/tests/` ; les parcours navigateur
+Les tests de contrat et de persistance sont sous `back-python/app/lab/tests/` ; les parcours navigateur
 sont dans `e2e/specs/lab.spec.mjs`.
 
 ## 17. Références

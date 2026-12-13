@@ -162,7 +162,7 @@ mod tests {
     use super::*;
     #[test]
     fn dispatcher_corpus_preserves_literal_unicode_spans() {
-        // Synthetic corpus from back/app/agent/tests/fixtures/contact_detection_cases.json.
+        // Synthetic corpus from back-python/app/agent/tests/fixtures/contact_detection_cases.json.
         let cases:Vec<Value>=serde_json::from_str(include_str!("detection_cases.json")).unwrap();
         for case in cases {
             let text=case["text"].as_str().unwrap();

@@ -131,7 +131,7 @@ An older list load cannot remove a current portrait; its temporary URL is releas
 
 ## Verification
 
-`back/app/agent/tests/test_agent_admin.py` covers CRUD without HTTP context, scope, connection
+`back-python/app/agent/tests/test_agent_admin.py` covers CRUD without HTTP context, scope, connection
 protections, the exact 31 functions, revocation and image availability on a mounted server,
 and direct generation without Processes with failure outcomes. `e2e/specs/agent-admin.spec.mjs` exercises
 the assembled API/UI with a synthetic provider: creation, generation, replacement, reopening

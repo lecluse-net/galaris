@@ -4,12 +4,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 backup_test_root=$(mktemp -d "${TMPDIR:-/tmp}/galaris-backup-test.XXXXXX")
 backup_test_project="galaris-backup-test-$$"
-build=(docker compose -p "$backup_test_project" -f "$PWD/compose.test.yaml" -f "$backup_test_root/build.yaml")
+build=(docker compose -p "$backup_test_project" -f "$backup_test_root/build.yaml")
 compose=(docker compose -p "$backup_test_project" -f "$backup_test_root/compose.yaml")
 cleanup() {
     local result=$?
     "${compose[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
-    docker image rm "$backup_test_project-backend" "$backup_test_project-rust-backend" "$backup_test_project-code-executor" >/dev/null 2>&1 || true
+    docker image rm "$backup_test_project-backend" "$backup_test_project-rust-backend" >/dev/null 2>&1 || true
     rm -rf "$backup_test_root"
     exit "$result"
 }
@@ -20,12 +20,8 @@ cat > "$backup_test_root/build.yaml" <<EOF
 services:
   backend:
     build:
-      context: "$PWD/back"
+      context: "$PWD/back-python"
       target: base
-  code-executor:
-    build:
-      context: "$PWD/code-executor"
-      target: runtime
   rust-backend:
     build:
       context: "$PWD/backend"
@@ -38,11 +34,11 @@ services:
         product_docs: "$PWD/docs"
         project_docs: "$PWD/project"
 EOF
-"${build[@]}" build backend rust-backend code-executor
-mkdir -p "$backup_test_root/bin" "$backup_test_root/back/core" "$backup_test_root/data/files" "$backup_test_root/data/skills"
+"${build[@]}" build backend rust-backend
+mkdir -p "$backup_test_root/bin" "$backup_test_root/back-python/core" "$backup_test_root/data/files" "$backup_test_root/data/skills"
 cp Makefile "$backup_test_root/"
 cp bin/backup*.sh bin/update-journal.sh bin/redact-update-log.awk "$backup_test_root/bin/"
-cp back/core/backup.py "$backup_test_root/back/core/"
+cp back-python/core/backup.py "$backup_test_root/back-python/core/"
 cat > "$backup_test_root/.env" <<EOF
 APP_ENV=prod
 APP_NAME=$backup_test_project
@@ -122,6 +118,9 @@ echo 'PASS: real make save/restore, failed preflight without downtime, DB/data r
 # Mirror the installed standalone labels and mounts using inert service
 # processes. The API container must stay absent even during save recovery.
 "${compose[@]}" rm -f backend
+# The installed Rust image must cover every subsequent save and restore
+# without access to the pre-migration archive utility.
+rm "$backup_test_root/back-python/core/backup.py"
 cp compose.rust-only.yaml "$backup_test_root/"
 storage="$backup_test_root/artifacts/updates/compose.storage.standalone.json"
 echo '{"services":{"rust-backend":{"user":"101:101"}}}' >"$storage"
@@ -264,8 +263,7 @@ echo 'PASS: standalone named volume with subpaths and restored file'
 # fixture IDs and preserve the release Compose file throughout recovery.
 "${standalone[@]}" rm -f rust-backend frontend ssh-executor
 release="$backup_test_root/release"
-mkdir "$release" "$backup_test_root/back/scripts"
-cp back/scripts/release_qualification.py "$backup_test_root/back/scripts/"
+mkdir "$release"
 cat >>"$backup_test_root/.env" <<'ENV'
 APP_HOST=http://localhost:8484
 WEBRTC_ICE_URLS=
@@ -278,25 +276,20 @@ ENV
 revision=$(printf '%040d' 1)
 echo "$revision" > "$release/SOURCE_COMMIT"
 echo "$tools_id" > "$release/REFERENCE_IMAGE_ID"
-executor_id=$(docker image inspect --format '{{.Id}}' "$backup_test_project-code-executor")
 echo 'services:' > "$release/compose.release.yaml"
-for component in code-executor rust-back front ssh-executor; do
+for component in rust-back front ssh-executor; do
     digest=$tools_id
     case "$component" in
-        code-executor) service=code-executor; digest=$executor_id ;;
         rust-back) service=rust-backend; digest=$rust_id ;;
         front) service=frontend ;;
         *) service=ssh-executor ;;
     esac
     echo "$digest galaris-release-$component:$revision" >> "$release/IMAGE_IDS"
     printf '  %s:\n    image: %s\n    pull_policy: never\n' "$service" "$digest" >> "$release/compose.release.yaml"
-    if [[ "$component" == code-executor ]]; then
-        printf '    entrypoint: [sleep, infinity]\n    stop_grace_period: 1s\n' >> "$release/compose.release.yaml"
-    fi
 done
 touch "$release/images.tar.gz"
-qualification=(docker run --rm --pull never --network none --user "$(id -u):$(id -g)" --entrypoint python3
-    -v "$release:/evidence" -v "$PWD/back/scripts/release_qualification.py:/qualification.py:ro" "$tools_id" /qualification.py)
+qualification=(docker run --rm --pull never --network none --read-only --user "$(id -u):$(id -g)"
+    --mount "type=bind,source=$release,target=/evidence" --entrypoint /usr/local/bin/galaris-backend "$rust_id" release)
 "${qualification[@]}" record-upgrade /evidence --previous "$tools_id" --candidate "$tools_id" --candidate-rust "$rust_id" --previous-rust "$rust_id" \
     --tests-commit "$revision" --tests-sha256 fixture
 "${qualification[@]}" qualify /evidence --standalone-tested --tests-commit "$revision" --tests-sha256 fixture

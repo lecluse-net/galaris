@@ -4,6 +4,8 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 mod archived_accounts;
+mod contact_rebuild;
+pub(crate) use contact_rebuild::rebuild_contacts;
 mod download;
 pub(crate) use download::download_archive;
 pub(crate) mod service_deleted;

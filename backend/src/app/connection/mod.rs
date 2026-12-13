@@ -22,6 +22,18 @@ pub(crate) mod mcp_oauth;
 pub(crate) mod runtime;
 mod singleton_migration;
 
+/// Messenger resolves remote senders across all accounts of a service, including
+/// inactive ones. An ambiguous account cannot establish an agent identity.
+pub(crate) async fn messenger_identity_is_agent(
+    db: &mut sqlx::PgConnection,
+    service: i32,
+    parameter: &str,
+    sender: &str,
+) -> Result<bool, sqlx::Error> {
+    let agents = management_read::matching_agent_ids(db, 0, true, service, parameter, sender).await?;
+    Ok(agents.first().is_some_and(|id| agents.iter().all(|other| other == id)))
+}
+
 /// Called while the Service definition is locked, in the same transaction.
 pub(crate) async fn retire_service_auth(
     db: &mut sqlx::PgConnection,

@@ -35,7 +35,7 @@ au dossier. Les profils et la clé de fournisseur des agents habituels ne sont p
 
 ## Lancer une mission réelle
 
-Copier `back/tests/agent_team_pilot/provider.example.json` vers un fichier local sous `artifacts/`
+Copier `back-python/tests/agent_team_pilot/provider.example.json` vers un fichier local sous `artifacts/`
 ou hors du dépôt. Renseigner `base_url` et `model` pour un endpoint OpenAI Chat compatible,
 capable d'appels d'outils et de sorties structurées. Le modèle unique sert aux trois agents et
 aux choix structurés par la voie texte. Le profil passe par la validation publique des capacités ;

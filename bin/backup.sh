@@ -43,6 +43,13 @@ else
             fi
         fi
     fi
+    # Pre-migration installations may have no Rust image, or only an old
+    # companion without the archive CLI. Keep this recovery path offline.
+    legacy_command="$PWD/back-python/core/backup.py"
+    if [[ ! -f "$legacy_command" || ! -s "$legacy_command" || -L "$legacy_command" ]]; then
+        echo 'Pre-migration backup requires back-python/core/backup.py and the installed legacy image.' >&2
+        exit 2
+    fi
     image=$(docker inspect --format '{{.Image}}' "$backend")
     [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo 'Cannot identify the installed backend image.' >&2; exit 2; }
     data_source=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$backend")
@@ -55,7 +62,7 @@ else
     helper=("${compose[@]}" run --rm --no-deps --pull never -T --user 0:0
         -e "GALARIS_BACKUP_IMAGE=$image"
         -e "GALARIS_BACKUP_UID=$(id -u)" -e "GALARIS_BACKUP_GID=$(id -g)"
-        -v "$PWD/back/core/backup.py:/backup-command.py:ro"
+        -v "$legacy_command:/backup-command.py:ro"
         -v "$PWD/.env:/installation.env:ro"
         -v "$environment_file:/installed-environment.json:ro"
         -v "$archive_directory:/backup"
