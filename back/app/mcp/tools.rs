@@ -620,7 +620,7 @@ pub(super) async fn list(
                 let description = if principal.managed {
                     description.to_owned()
                 } else {
-                    format!("{description} List galaris:// for Work, contacts, code, conversations, project tasks, calendars, topics, processes and skills. Use file_info or file_read on exact memory://<uuid> results for private text memories. For native process runs, file_read accepts selector /nodes/<page> or /events/<cursor>.")
+                    format!("{description} List galaris:// for Work, contacts, code, conversations, project tasks, calendars, topics, processes and skills. Use file_info or file_read on exact memory://<uuid> results for private text memories. For external Messenger attachments, pass the exact received URI to file_info or file_read. Binary reads return up to 1 MiB as base64. For native process runs, file_read accepts selector /nodes/<page> or /events/<cursor>.")
                 };
                 definition["description"] = json!(description);
                 definition["inputSchema"]["properties"]["uri"]["description"] = json!(description);
@@ -641,7 +641,29 @@ pub(super) async fn list(
     Ok(tools)
 }
 
+pub(super) async fn attachment_plan(
+    tx: &mut Transaction<'_, Postgres>,
+    principal: &Principal,
+    tool: &str,
+    args: &Map<String, Value>,
+) -> Result<Option<(caps::DocumentationAccounts, crate::app::file_share::archive_read::Plan)>, ApiError> {
+    if !principal.internal_driver || principal.managed || principal.task.is_some() {
+        return Ok(None);
+    }
+    let result = async {
+        let accounts = caps::documentation_accounts(tx, principal.agent_id, tool).await?;
+        let plan = crate::app::file_share::archive_read::Plan::prepare(tx, principal.agent_id, tool, args).await?;
+        Ok((accounts, plan))
+    }.await;
+    match result {
+        Ok(pair) => Ok(Some(pair)),
+        Err(InferenceError::Storage) => Err(ApiError::internal()),
+        Err(_) => Ok(None),
+    }
+}
+
 pub(super) enum Dispatch {
+    Attachment(caps::DocumentationAccounts, Box<crate::app::file_share::archive_read::Plan>, Map<String, Value>, Option<Value>),
     SearchWeb(Box<search::Pending>),
     ConsoleStatus(Box<crate::app::console::Probe>),
     #[cfg(target_os="linux")]
@@ -763,6 +785,16 @@ pub(super) async fn dispatch(
             }
             return Ok(Dispatch::Complete(tool_error(NOT_AVAILABLE)));
         }
+    }
+    if matches!(tool, Tool::Documentation(Operation::ReadSource) | Tool::NavigateDocumentation(documentation_navigation::Tool::Info))
+        && let Some(mut args) = call_arguments(params)
+        && crate::app::file_share::archive_read::handles(&args)
+    {
+        let warning = remove_extra_arguments(&mut args, &tool.schema(), tool.name());
+        return Ok(match attachment_plan(tx, principal, tool.name(), &args).await? {
+            Some((accounts, plan)) => Dispatch::Attachment(accounts, Box::new(plan), args, warning),
+            None => Dispatch::Complete(tool_error(NOT_AVAILABLE)),
+        });
     }
     let files = matches!(
         tool,

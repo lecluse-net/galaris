@@ -7,7 +7,7 @@ mod archived_accounts;
 mod contact_rebuild;
 pub(crate) use contact_rebuild::rebuild_contacts;
 mod download;
-pub(crate) use download::download_archive;
+pub(crate) use download::{download_archive, resolve as resolve_archive, Attachment as ArchivedAttachment};
 pub(crate) mod service_deleted;
 pub(crate) mod clarification;
 pub(crate) use archived_accounts::{archived_accounts, remote_archives, verify_archive, VerifiedArchive, with_archive_accounts};
@@ -49,6 +49,29 @@ pub(crate) fn conversation_evidence_part_sql() -> &'static str {
 /// part. No row means the Service needs a different provider resolver.
 pub(crate) fn agent_archived_attachment_sql() -> &'static str {
     include_str!("agent_archived_attachment.sql")
+}
+
+/// Validate a single external attachment against the same live account evidence
+/// for catalogue previews and agent metadata requests.
+pub(crate) async fn check_archive(
+    db: &mut sqlx::PgConnection,
+    agent: i32,
+    connection: i32,
+    uri: &str,
+    key: Option<&crate::core::params::crypto::Encryption>,
+    verified: &[VerifiedArchive],
+) -> Result<bool, sqlx::Error> {
+    let accounts = archived_accounts(db, agent, key, verified).await?;
+    let check = with_archive_accounts(&catalogue_attachment_sql(), "$4::jsonb");
+    let sql = format!("SELECT ({check}) FROM (SELECT $2::text AS uri) entry
+        CROSS JOIN (SELECT split_part($2,'://',1) AS service_code,$3::integer AS connection_id) binding");
+    sqlx::query_scalar(&sql)
+        .bind(agent)
+        .bind(uri)
+        .bind(connection)
+        .bind(json!(accounts))
+        .fetch_one(db)
+        .await
 }
 
 /// Recheck the journal URI of one selected File Share catalogue binding.

@@ -57,7 +57,7 @@ async fn admit_in(db: &mut Tx<'_>, scope: Scope, source: Uuid) -> Result<Admissi
     // any round. Never infer identity from provider text or accept a receipt
     // from another account, room, participant or bot.
     let input = lock_input(db, scope, source).await?;
-    if (!input.is_direct() && scope.protocol != "matrix")
+    if (!input.is_direct() && !matches!(scope.protocol,"matrix"|"one_bot"))
         || (input.text().trim().is_empty()
             && (!matches!(scope.protocol, "whatsapp" | "matrix")
                 || !crate::app::messenger::external_ingress::push::has_media(db, scope, source).await?))
@@ -72,7 +72,7 @@ async fn admit_in(db: &mut Tx<'_>, scope: Scope, source: Uuid) -> Result<Admissi
     // A reverse WebSocket can deliver the reply before acknowledging
     // send_private_msg. Keep it available for Goal correlation until the
     // outstanding send is resolved, then let the queue revisit unrelated replies.
-    if scope.protocol == "one_bot" && sqlx::query_scalar::<_,Uuid>(
+    if input.is_direct() && scope.protocol == "one_bot" && sqlx::query_scalar::<_,Uuid>(
         "UPDATE messenger_messages m SET metadata=metadata||'{\"awaiting_one_bot_receipt\":true}'::jsonb
          WHERE m.id=$1 AND m.status='received' AND m.reply_to IS NOT NULL AND EXISTS(
             SELECT FROM messenger_interactions i WHERE i.connection_id=m.connection_id

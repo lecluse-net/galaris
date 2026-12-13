@@ -1,6 +1,6 @@
 # Migration Python → Rust · reste à faire au 13 décembre 2026
 
-- HEAD : `408c625f`. Empreinte des entrées locales : `5366202de97dd52a185eecf4e07016bfd0fd954b1d43c6517d04413d91b0eab2`.
+- HEAD : `7d9bea80`. Empreinte des entrées locales : `41f78ee60474992ad762c5168a7e47d8d0d0617be423cfc6f67e5a48352cdeff`.
 - [Rapport statique](rust-migration-status.md) · [Registre des contrats](tooling/rust-migration/contracts.txt) · [Plan et preuves de réception](project/plans/migration-progressive-rust.md)
 
 **53 des 76 modules déclarés restent à réceptionner.** Les 23 autres sont reçus, ainsi que `core.websocket` hors liste. Rust reçoit déjà le trafic HTTP et WebSocket. La réception porte sur les fonctionnalités, les droits, les données et les effets durables observés par les consommateurs.
@@ -14,6 +14,25 @@
 | **Total ouvert** | **53** | Les composants hors liste sont traités séparément. |
 
 Le registre compte **261 contrats** dont **2 absents, 44 partiels et 215 branchés**. Les 44 incluent la supervision hors liste de `core.runtime`. Chaque contrat ouvert figure une fois dans les deux premières sections. Les contrôles proposés précisent les critères de réussite. Ce relevé statique ne démontre ni l’échec ni la réussite de chaque scénario.
+
+## Rapport de reprise du 13 décembre 2026
+
+**Exploitation.** [Nginx](front/nginx.conf) et [Vite](front/backendProxy.ts) ciblent `rust-backend:8000`. La [configuration autonome](compose.rust-only.yaml) retire le serveur Python. Les commandes historiques de test, certains contrôles de démarrage et des exécuteurs utilisent encore Python. Conserver `back-python` pour les comparaisons tant que ces dépendances et la réception restent ouvertes. Ce bilan décrit le dépôt, sans contrôle du déploiement.
+
+**Prochaine correction recommandée.** Dans [le lecteur Telegram](back/bridge/telegram/live.rs), `AccountJournal::commit` renvoie `MediaPending` avant toute écriture dès qu’un message contient un fichier. [Le test existant](back/bridge/telegram/live/tests.rs) attend encore ce refus et un curseur inchangé. Le même événement peut donc bloquer tous les suivants sur ce compte. Enregistrer ensemble le message, les positions des pièces jointes et le nouveau curseur. Vérifier un album rejoué, une interruption avant validation et le passage du texte suivant. Conserver la règle de consentement et empêcher qu’une légende seule déclenche une réponse automatique.
+
+| Parcours restant à vérifier ou compléter | Contrats ouverts | Résultat attendu |
+|---|---:|---|
+| Agentique, Work, conversations, LLM, MCP, services et harness | 7 | Reprise après interruption, accords et refus respectés, exécution unique malgré les retours tardifs. |
+| Chat, Messenger, Mail, voix, audio, image et multimédia | 10 | Réception durable, traitement différé, lecture et envoi autorisés sur le compte d’origine. |
+| Calendrier, contacts, données, documents, fichiers, mémoire, partage et sujets | 11 | Édition, recherche, révisions et droits cohérents en HTTP et MCP. |
+| Console, code, connexions, Lab, plugins, processus et n8n | 11 | Compléter les deux contrats Console absents et vérifier installation, annulation et reprise des intégrations. |
+| Incidents, autorisations, DbAdmin, paramètres, supervision et comptes | 7 | Vérifier restauration, convergence répétée, récupération de compte et erreurs durables sur données synthétiques. |
+| **Total** | **46** | **44 partiels et 2 absents.** |
+
+**Ordre de reprise proposé.** Corriger Telegram, puis traiter les reprises Work, les effets MCP et les deux contrats Console. Qualifier ensuite les intégrations, les données existantes et la restauration. Les 16 modules sans inventaire et les 33 composants hors liste peuvent révéler d’autres écarts. Les 215 contrats branchés nécessitent encore les preuves décrites en section 6.
+
+**Dernière vérification.** Six tests ciblés réussis sur le code de ce lot avec PostgreSQL isolé et adaptateurs simulés. Ils couvrent la lecture des pièces jointes, le refus après retrait, les annuaires, les réponses privées et de groupe, les départs avant envoi et la fermeture pendant une recherche. Les fournisseurs réels et les huit suites du relevé restent à qualifier.
 
 ## 1. Les deux parcours classés absents
 
@@ -57,7 +76,7 @@ Pour chaque ligne, vérifier le parcours de référence depuis son consommateur,
 | [`app.dataset/classification-sharing-and-tools`](back/app/document/data_lifecycle.rs) | Vérifier classements, délégations, utilisations, pièces jointes et outils Données avec des droits indépendants du Texte qui les référence. |
 | [`app.document/edit-and-library`](back/app/document/mod.rs) | Éditer et restaurer le Texte riche. Rejouer les actions de bibliothèque, conflits de révision, partage et retrait d’accès. |
 | [`app.document/formats-mcp-and-effects`](back/app/document/mod.rs) | Rejouer les imports, conversions, aperçus, pièces jointes, automatismes, applications et outils MCP. Vérifier les effets et l’historique après erreur. |
-| [`app.file_share/read-write-api-mcp`](back/app/file_share/managed.rs) | Pour chaque protocole, comparer navigation, lecture, écriture, déplacement et suppression par HTTP et MCP. Vérifier quotas et conflits. |
+| [`app.file_share/read-write-api-mcp`](back/app/file_share/managed.rs) | `file_info` et `file_read` passent sur une pièce jointe OneBot simulée via MCP interne et Work. Étendre aux autres canaux, aux conversations et aux exécuteurs externes. Pour chaque protocole, comparer navigation, lecture, écriture, déplacement et suppression par HTTP et MCP. Vérifier quotas et conflits. |
 | [`app.harness/tool-and-approval-parity`](back/bridge/claude_agent/mod.rs) | Exercer les outils montés avec approbation, refus, annulation et reprise sur chaque harnais. Contrôler le nombre d’effets. |
 | [`app.image/pdf-page-managed-conversion`](back/app/image/pdf.rs) | Convertir une page PDF autorisée en PNG durable. Vérifier la cote, le reçu, la reprise et la lecture via le service d’agent. |
 | [`app.incident/automatic-capture`](back/app/incident/mod.rs) | Capturer et classer une erreur sous quota. Vérifier que la saturation ou la panne de collecte préserve le résultat métier. |
@@ -160,7 +179,7 @@ Les contrôles suivants proviennent de la comparaison statique des sources et de
 
 [Référence Python](back-python/bridge/nextcloud/tests) · [Point de contrôle Rust](back/bridge/nextcloud/webdav.rs)
 
-- [ ] Le [lecteur Talk](back/bridge/nextcloud/talk/inbox.rs) reprend le texte privé après interruption et journalise les fichiers sans légende. Qualifier les changements de compte et de participants, les groupes, les médias différés et la signalisation HPB.
+- [ ] Le [lecteur Talk](back/bridge/nextcloud/talk/inbox.rs) reprend le texte privé après interruption et journalise les fichiers sans légende. La lecture WebDAV refuse le remplacement du compte après le premier point de reprise. Qualifier les archives antérieures, les changements de participants, les groupes, les médias différés et la signalisation HPB.
 - [ ] Comparer historique, annuaire et cycle de vie des appels.
 - [ ] Vérifier les fichiers WebDAV, dossiers de réception, versions concurrentes et droits.
 
@@ -168,9 +187,9 @@ Les contrôles suivants proviennent de la comparaison statique des sources et de
 
 [Référence Python](back-python/bridge/one_bot/tests/test_router_routing.py) · [Point de contrôle Rust](back/bridge/one_bot/directory/transport.rs)
 
-- [ ] Étendre la réception privée de texte aux groupes et aux médias. Vérifier la reprise après déconnexion pendant le traitement.
-- [ ] Vérifier la recherche et la coexistence de plusieurs comptes, avec une seule connexion destinataire.
-- [ ] Rejouer les événements et les réponses sur la bonne session, y compris les identités ambiguës et les trames invalides.
+- [ ] Les réponses privées et de groupe sont séparées en test, y compris avec un même identifiant. L’image et l’audio sont journalisés sans doublon. File Share lit les octets de `get_file` renvoyés en base64 et rejette un retrait pendant le transfert. Les tests MCP et Work couvrent `file_info` et `file_read` sur les URI reçues. Le Work refuse de réutiliser les deux résultats après changement de compte. Le départ de l’expéditeur ou du bot avant envoi produit `SKIPPED`. Qualifier la perte de l’accusé après envoi.
+- [x] Deux comptes simulés de même identifiant avec secrets distincts ont des annuaires séparés. Seule la bonne connexion reçoit le dernier événement avant fermeture.
+- [ ] Identité ambiguë, trame invalide et recherche interrompue sont couvertes. Vérifier la substitution du WebSocket pendant une relance Goal et la restitution de l’annuaire dans l’interface.
 
 ### bridge.openai
 
@@ -197,7 +216,7 @@ Les contrôles suivants proviennent de la comparaison statique des sources et de
 
 [Référence Python](back-python/bridge/telegram/tests/test_delivery_retry.py) · [Point de contrôle Rust](back/bridge/telegram/polling.rs)
 
-- [ ] Vérifier réception, curseur, reprise après arrêt, réponse dans le même salon et médias.
+- [ ] Lever le blocage `MediaPending` détaillé dans le rapport de reprise, puis vérifier le curseur après arrêt et la réponse dans le même salon.
 - [ ] Distinguer lecture rejouable, limitation explicite et envoi ambigu à ne pas répéter.
 
 ### bridge.whatsapp

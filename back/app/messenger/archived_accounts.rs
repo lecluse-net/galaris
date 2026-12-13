@@ -11,9 +11,14 @@ pub(crate) async fn archived_accounts(
     encryption: Option<&Encryption>,
     verified: &[VerifiedArchive],
 ) -> Result<Vec<i32>, sqlx::Error> {
-    let accounts = sqlx::query_as::<_, (i32, i32, String)>(
-        "SELECT c.id, s.id, s.messenger_config->>'service'
+    let accounts = sqlx::query_as::<_, (i32, i32, String, Option<String>, Option<String>)>(
+        "SELECT c.id, s.id, s.messenger_config->>'service',
+            CASE WHEN s.messenger_config->>'service'='one_bot' THEN s.messenger_config#>>'{settings,platform}'
+                 ELSE s.messenger_config#>>'{settings,base_url}' END,
+            CASE WHEN s.messenger_config->>'service'='one_bot' THEN listener.protocol_cursors->>'one_bot_archive'
+                 ELSE listener.protocol_cursors#>>'{talk_live,account}' END
          FROM public.connections c JOIN public.services s ON s.id=c.service_id
+         LEFT JOIN public.messenger_listener_state listener ON listener.connection_id=c.id
          JOIN public.params channels ON channels.name='MESSENGER_ENABLED_CHANNELS'
          WHERE c.agent_id=$1 AND c.active
            AND CASE WHEN pg_input_is_valid(channels.value, 'jsonb')
@@ -42,7 +47,7 @@ pub(crate) async fn archived_accounts(
     .fetch_all(&mut *db)
     .await?;
     let mut admitted = Vec::new();
-    for (id, service, protocol) in accounts {
+    for (id, service, protocol, base, receiving_account) in accounts {
         let roles = if protocol == "one_bot" {
             ["user_id", "token"]
         } else {
@@ -53,6 +58,27 @@ pub(crate) async fn archived_accounts(
         else {
             continue;
         };
+        if protocol == "one_bot" && let Some(received) = &receiving_account {
+            let (Some(platform), Ok(Some(user))) = (base.as_deref(), values.value("user_id", encryption)) else {
+                continue;
+            };
+            let scope = super::external_ingress::Scope {
+                connection_id: id, service_id: service, agent_id: agent, protocol: "one_bot",
+            };
+            if crate::bridge::one_bot::archive_identity(scope, platform, &user) != *received {
+                continue;
+            }
+        }
+        if protocol == "nextcloud_talk" {
+            let (Some(base), Ok(Some(login))) = (base, values.value("login", encryption)) else {
+                continue;
+            };
+            if !crate::bridge::nextcloud::talk::archive_matches(
+                receiving_account.as_deref(), &base, &login,
+            ) {
+                continue;
+            }
+        }
         if roles.iter().all(|role| {
             values
                 .value(role, encryption)

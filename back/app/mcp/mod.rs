@@ -26,7 +26,7 @@ pub(crate) const MODULE: Module = Module {
 };
 
 #[cfg(test)]
-pub(crate) use tests::exercise_project;
+pub(crate) use tests::{exercise_project, exercise_archive_read};
 #[cfg(all(test,target_os = "linux"))]
 pub(crate) use tests::file_search::exercise as exercise_file_search;
 #[cfg(test)]

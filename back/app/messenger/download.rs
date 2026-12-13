@@ -3,7 +3,7 @@
 //! original journal and account before opening the stream and before returning it.
 use super::{external_ingress::Scope, remote};
 use crate::{
-    bridge::{matrix, nextcloud, telegram, whatsapp},
+    bridge::{matrix, nextcloud, one_bot, telegram, whatsapp},
     core::http::AppState,
 };
 use sqlx::{Postgres, Transaction};
@@ -14,10 +14,16 @@ use tokio::{
 };
 use uuid::Uuid;
 
-#[derive(sqlx::FromRow, PartialEq)]
-struct Attachment {
+#[derive(sqlx::FromRow, PartialEq, serde::Serialize)]
+pub(crate) struct Attachment {
+    connection_id: i32,
+    pub(crate) mime: String,
+    name: String,
     service_id: i32,
     protocol: String,
+    account_stamp: String,
+    talk_account: Option<String>,
+    one_bot_account: Option<String>,
     external_identifier: Option<String>,
     remote_url: Option<String>,
     size_bytes: Option<i64>,
@@ -28,6 +34,7 @@ impl Attachment {
     fn limit(&self, requested: u64) -> Option<u64> {
         let provider = match self.protocol.as_str() {
             "telegram" => 20_000_000,
+            "one_bot" => one_bot::MAX_FILE_BYTES,
             "matrix" | "whatsapp" => 100_000_000,
             "nextcloud_talk" => requested,
             _ => return None,
@@ -53,10 +60,10 @@ impl Attachment {
     }
 }
 
-async fn resolve(
+pub(crate) async fn resolve(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,
-    connection: i32,
+    connection: Option<i32>,
     uri: &str,
 ) -> Result<Option<Attachment>, sqlx::Error> {
     let Some(file) = uri
@@ -78,6 +85,7 @@ async fn resolve(
 }
 
 enum Authority {
+    OneBot(one_bot::SessionProof),
     Local(remote::Account),
     Telegram(telegram::live::archive::VerifiedArchive),
     WhatsApp(whatsapp::archive::VerifiedArchive),
@@ -120,11 +128,29 @@ async fn open(
             let response = if protocol == "matrix" {
                 matrix::download(&account, location.or(id)?).await?
             } else {
+                if !nextcloud::talk::archive_matches(
+                    item.talk_account.as_deref(),
+                    &account.base,
+                    &account.value("login")?,
+                ) {
+                    return None;
+                }
                 nextcloud::download(&account, id, location).await?
             };
             Some((Authority::Local(account), response))
         }
     }
+}
+
+async fn temporary_file() -> Option<File> {
+    tokio::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_TMPFILE)
+        .open(std::env::temp_dir())
+        .await
+        .ok()
 }
 
 async fn spool(mut response: reqwest::Response, limit: u64, size: Option<i64>) -> Option<File> {
@@ -133,14 +159,7 @@ async fn spool(mut response: reqwest::Response, limit: u64, size: Option<i64>) -
     {
         return None;
     }
-    let mut file = tokio::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_TMPFILE)
-        .open(std::env::temp_dir())
-        .await
-        .ok()?;
+    let mut file = temporary_file().await?;
     let mut written = 0u64;
     while let Some(chunk) = response.chunk().await.ok()? {
         if chunk.len() as u64 > limit - written {
@@ -164,6 +183,85 @@ pub(crate) async fn download_archive(
     uri: &str,
     max_bytes: u64,
 ) -> Result<Option<File>, sqlx::Error> {
+    download(state, agent, Some(connection), uri, max_bytes, None).await
+}
+
+impl Attachment {
+    pub(crate) async fn describe(
+        &self,
+        state: &AppState,
+        agent: i32,
+        uri: &str,
+    ) -> Result<Option<serde_json::Value>, sqlx::Error> {
+        let mut verified = Vec::new();
+        if matches!(self.protocol.as_str(), "telegram" | "whatsapp") {
+            let Some(proof) = super::verify_archive(
+                state,
+                agent,
+                self.connection_id,
+                self.service_id,
+                &self.protocol,
+            )
+            .await
+            else {
+                return Ok(None);
+            };
+            verified.push(proof);
+        }
+        let mut tx = state
+            .pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
+            .await?;
+        if resolve(&mut tx, agent, Some(self.connection_id), uri)
+            .await?
+            .as_ref()
+            != Some(self)
+            || !super::check_archive(
+                &mut tx,
+                agent,
+                self.connection_id,
+                uri,
+                state.encryption.as_deref(),
+                &verified,
+            )
+            .await?
+        {
+            return Ok(None);
+        }
+        tx.commit().await?;
+        Ok(Some(
+            serde_json::json!({"uri":uri,"name":self.name,"media_type":self.mime,"size":self.size_bytes,
+            "is_collection":false,"capabilities":["info","read"]}),
+        ))
+    }
+
+    pub(crate) async fn read(
+        &self,
+        state: &AppState,
+        agent: i32,
+        uri: &str,
+        limit: u64,
+    ) -> Result<Option<File>, sqlx::Error> {
+        download(
+            state,
+            agent,
+            Some(self.connection_id),
+            uri,
+            limit,
+            Some(self),
+        )
+        .await
+    }
+}
+
+async fn download(
+    state: &AppState,
+    agent: i32,
+    connection: Option<i32>,
+    uri: &str,
+    max_bytes: u64,
+    expected: Option<&Attachment>,
+) -> Result<Option<File>, sqlx::Error> {
     let Some(key) = state.encryption.as_deref() else {
         return Ok(None);
     };
@@ -171,11 +269,42 @@ pub(crate) async fn download_archive(
     let Some(item) = resolve(&mut tx, agent, connection, uri).await? else {
         return Ok(None);
     };
+    if expected.is_some_and(|snapshot| snapshot != &item) {
+        return Ok(None);
+    }
+    let connection = item.connection_id;
     let Some(limit) = item.limit(max_bytes) else {
         return Ok(None);
     };
     tx.commit().await?;
     let transfer = async {
+        if item.protocol == "one_bot" {
+            let scope = Scope {
+                connection_id: connection,
+                agent_id: agent,
+                service_id: item.service_id,
+                protocol: "one_bot",
+            };
+            let (proof, bytes) = one_bot::download(
+                state,
+                scope,
+                item.one_bot_account.as_deref()?,
+                item.external_identifier.as_deref()?,
+                limit,
+            )
+            .await?;
+            if item
+                .size_bytes
+                .is_some_and(|size| size != bytes.len() as i64)
+            {
+                return None;
+            }
+            let mut file = temporary_file().await?;
+            file.write_all(&bytes).await.ok()?;
+            file.flush().await.ok()?;
+            file.rewind().await.ok()?;
+            return Some((Authority::OneBot(proof), file));
+        }
         let (proof, body) = open(state, agent, connection, &item, limit).await?;
         Some((proof, spool(body, limit, item.size_bytes).await?))
     };
@@ -191,6 +320,7 @@ pub(crate) async fn download_archive(
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
         .await?;
     let current = match proof {
+        Authority::OneBot(proof) => proof.current(&mut tx, key).await,
         Authority::Local(account) => account.current(&mut tx).await,
         Authority::Telegram(account) => {
             account.current(&mut tx, agent, key).await? == Some(connection)
@@ -199,7 +329,12 @@ pub(crate) async fn download_archive(
             account.current(&mut tx, agent, key).await? == Some(connection)
         }
     };
-    if !current || resolve(&mut tx, agent, connection, uri).await?.as_ref() != Some(&item) {
+    if !current
+        || resolve(&mut tx, agent, Some(connection), uri)
+            .await?
+            .as_ref()
+            != Some(&item)
+    {
         return Ok(None);
     }
     tx.commit().await?;

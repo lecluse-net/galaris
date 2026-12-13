@@ -57,9 +57,46 @@ du code et ne constituent pas une recette de tous les modules.
   Il enregistre la progression et les nouveaux messages dans la même
   transaction. Un envoi sans légende de deux fichiers, rejoué deux fois,
   conserve deux liens et une observation par URI du service de réception.
+  Le test lit les octets via l’URI observée et le dossier WebDAV du compte
+  destinataire. Une substitution de compte réutilisant le même identifiant
+  de fichier et la même taille rendait des octets étrangers. Les vérifications
+  antérieures couvraient le retrait en cours de lecture, sans remplacer le
+  compte entre la réception et la lecture. Le catalogue et le téléchargement
+  comparent désormais le serveur et le login au premier point de reprise Talk.
+  La rotation du mot de passe conserve l’accès. Les archives sans point de
+  reprise conservent leurs contrôles historiques, sans preuve rétroactive
+  de l’identité du compte à la réception.
   Les pièces jointes restent hors du traitement automatique du texte.
-  Les groupes, la signalisation HPB des messages, le traitement différé des
-  médias et les changements de compte pendant le traitement restent ouverts.
+  Sur OneBot, le même identifiant externe désigne deux salons distincts
+  selon le type privé ou groupe. Le test vérifie les deux réponses, leur
+  contexte et le rejet d’un événement de groupe sans identifiant. Le pont
+  relit les membres avant l’envoi au groupe. Une image et un enregistrement
+  audio sans légende reçus deux fois conservent leurs deux positions et
+  leurs tailles. Les fichiers OneBot et Talk utilisent le même journal.
+  File Share peut lire une pièce jointe OneBot par son URI si l’adaptateur
+  renvoie les octets en base64 via `get_file` (3 142 656 octets au maximum).
+  Les chemins et les URL seuls sont refusés. Le test sur adaptateur simulé
+  vérifie la lecture de 12 octets, le refus après changement de compte et
+  le rejet des octets si la pièce est retirée pendant le transfert.
+  Sur MCP HTTP et dans un Work interne, `file_info` décrit la pièce jointe
+  sans charger son contenu et `file_read` lit l’URI exacte reçue. Chaque
+  outil exige ses propres droits File Share. Le Work appelle chaque outil
+  séparément. La reprise vérifie le journal et l’empreinte du compte sans
+  redemander les octets. Un changement de compte invalide le résultat
+  enregistré. Les appels MCP des exécuteurs externes et les conversations
+  directes restent hors de ce parcours. En test,
+  l’image OneBot est rendue en base64. Un autre salon, une connexion File
+  Share absente ou un retrait pendant le transfert empêchent la lecture.
+  Le lecteur borne le binaire à 1 Mio et la source texte à 16 Mio, avec
+  pagination par caractères. Sur OneBot, le départ de l’expéditeur ou du
+  bot avant l’envoi termine la livraison en `SKIPPED` sans message sortant.
+  La recherche revérifie le compte et le WebSocket avant de conserver
+  les résultats. Deux comptes simulés de même identifiant et de secrets
+  distincts restent isolés. Le test refuse aussi une identité ambiguë et
+  conserve le dernier événement reçu pendant une recherche interrompue.
+  Le remplacement du WebSocket en pleine relance Goal reste à qualifier.
+  Les groupes des autres canaux, la signalisation HPB des messages et le
+  traitement différé des médias restent ouverts.
 - **Outils agentiques.** Les commandes de travail, la recherche en mémoire
   privée, les compétences, les captures d’écran avec consentement et les
   appels sortants Talk et Matrix ont des parcours natifs. Restent à exposer

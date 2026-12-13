@@ -9,6 +9,8 @@ pub(crate) struct ToolReceipt {
     pub approval: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_query: Option<memory_search::Evidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<[u8; 32]>,
 }
 
 impl ToolReceipt {
@@ -37,6 +39,14 @@ impl ToolReceipt {
         key: &Encryption,
     ) -> Result<(), InferenceError> {
         use crate::app::mcp::native;
+        if let Some(stamp) = self.attachment {
+            if self.rejected || self.approval.is_some() || self.memory_query.is_some() {
+                return Err(InferenceError::Forbidden);
+            }
+            // Recheck the sealed journal and account without downloading the bytes again.
+            let plan = Box::pin(native::attachment_plan(tx, context, &self.binding, &self.call)).await?;
+            return (plan.signature() == stamp).then_some(()).ok_or(InferenceError::Forbidden);
+        }
         if let Some(evidence) = &self.memory_query {
             if self.rejected || self.approval.is_some() {
                 return Err(InferenceError::Forbidden);

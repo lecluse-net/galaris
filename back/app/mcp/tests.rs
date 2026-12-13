@@ -26,6 +26,53 @@ const APP_ORIGIN: &str = "https://galaris.example.invalid";
 const MODERN: &str = "2026-07-28";
 const LEGACY: &str = "2025-11-25";
 
+pub(crate) async fn exercise_archive_read(
+    state: &AppState, agent: i32, image: &str, audio: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let pool = &state.pool;
+    let code: String = sqlx::query_scalar("SELECT code FROM agents WHERE id=$1")
+        .bind(agent).fetch_one(pool).await?;
+    let token = format!("synthetic-{}", Uuid::new_v4().simple());
+    sqlx::query("INSERT INTO agent_mcp_tokens(agent_id,token_encrypted,token_hash,enabled,hidden)
+        VALUES($1,'synthetic',$2,true,false)")
+        .bind(agent).bind(hex::encode(Sha256::digest(token.as_bytes()))).execute(pool).await?;
+    let (client, base, server) = listener_with_encryption(pool.clone(), None, state.encryption.clone()).await;
+    let url = format!("{base}/{code}");
+    let read = async |uri: &str| {
+        let request = legacy(&client, &url, &token, "tools/call",
+            json!({"name":"file_read","arguments":{"uri":uri}}));
+        response(request, StatusCode::OK).await
+    };
+    assert_eq!(read(image).await["result"]["isError"], true);
+    sqlx::query("INSERT INTO services(code,label,description,connection_schema)
+        VALUES('file_sharing','File Share','','{}') ON CONFLICT(code) DO NOTHING").execute(pool).await?;
+    sqlx::query("INSERT INTO connections(service_id,agent_id,active)
+        SELECT id,$1,true FROM services WHERE code='file_sharing'").bind(agent).execute(pool).await?;
+    let info = legacy(&client, &url, &token, "tools/call",
+        json!({"name":"file_info","arguments":{"uri":audio}}));
+    let reply = response(info, StatusCode::OK).await;
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let metadata: Value = serde_json::from_str(reply["result"]["structuredContent"]["result"].as_str().unwrap())?;
+    assert_eq!(metadata["name"], "Note.ogg");
+    assert_eq!(metadata["media_type"], "audio/ogg");
+    assert_eq!(metadata["size"], 20);
+    assert!(metadata.get("content").is_none());
+    let reply = read(image).await;
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let file: Value = serde_json::from_str(reply["result"]["structuredContent"]["result"].as_str().unwrap())?;
+    assert_eq!(file["uri"], image);
+    assert_eq!(file["encoding"], "base64");
+    assert_eq!(file["content"], "ZGlhZ3JhbSBkYXRh");
+    assert_eq!(file["total"], 12);
+    for unavailable in [&image.replace("group:", "direct:"), audio] {
+        let reply = read(unavailable).await;
+        assert_eq!(reply["result"]["isError"], true);
+        assert!(reply["result"].get("structuredContent").is_none());
+    }
+    server.abort();
+    Ok(())
+}
+
 async fn listener(
     pool: PgPool,
     sources: Option<Sources>,

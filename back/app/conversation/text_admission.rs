@@ -165,6 +165,16 @@ pub(super) async fn model_context(
     language: &str,
     tier: TextTier,
 ) -> Result<(Model, String), TextRejection> {
+    model_context_for_room(db,agent_id,language,tier,false).await
+}
+
+pub(super) async fn model_context_for_room(
+    db: &mut Tx<'_>,
+    agent_id: i32,
+    language: &str,
+    tier: TextTier,
+    group: bool,
+) -> Result<(Model, String), TextRejection> {
     let profile = sqlx::query_as::<_, AgentProfile>(
         "SELECT profile_id, first_name, last_name, job_title, left(personality, 4096) AS personality,
                 left(job_description, 4096) AS job_description
@@ -200,8 +210,9 @@ pub(super) async fn model_context(
         .reasoning_effort
         .and_then(|effort| normalized_effort(&effort).map(str::to_owned));
     let name = format!("{} {}", profile.first_name, profile.last_name);
+    let room = if group { "group chat visible to all participants" } else { "direct Chat" };
     let system_prompt = format!(
-        "You are {}, the agent in this direct Chat. Reply in the conversation language ({language}) unless asked otherwise. \
+        "You are {}, the agent in this {room}. Reply in the conversation language ({language}) unless asked otherwise. \
          Continue the conversation naturally.\n\
          Position: {}\nPersonality: {}\nJob description: {}",
         name.trim(),

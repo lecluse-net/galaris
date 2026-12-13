@@ -5,7 +5,7 @@ use super::{
     Tx,
 };
 use crate::{bridge::nextcloud::history, core::http::AppState};
-use sqlx::Acquire;
+use crate::app::messenger::external_ingress::push::attachment;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use uuid::Uuid;
@@ -143,46 +143,6 @@ async fn persist(
         }
     }
     Ok(ids)
-}
-
-pub(in crate::app::messenger) async fn attachment(
-    tx: &mut Tx<'_>,
-    connection: i32,
-    token: &str,
-    id: Uuid,
-    position: i32,
-    file: &history::File,
-) -> Result<(), sqlx::Error> {
-    let stored: Uuid = sqlx::query_scalar(include_str!("talk/file.sql"))
-        .bind(connection)
-        .bind(id)
-        .bind(position)
-        .bind(&file.id)
-        .bind(&file.name)
-        .bind(&file.mime)
-        .bind(file.size)
-        .bind(file.kind)
-        .bind(&file.url)
-        .fetch_one(&mut **tx)
-        .await?;
-    let mut projection = tx.begin().await?;
-    if crate::app::file_share::observe_received_resource(
-        &mut projection,
-        connection,
-        token,
-        stored,
-        &file.name,
-        &file.mime,
-    )
-    .await
-    .is_ok()
-    {
-        projection.commit().await?;
-    } else {
-        projection.rollback().await?;
-        tracing::warn!("Talk attachment catalogue observation failed");
-    }
-    Ok(())
 }
 
 #[cfg(test)]

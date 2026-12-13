@@ -160,7 +160,7 @@ pub(crate) async fn search_agent_users(
             protocol: kind,
         };
         if kind == "internal" {
-            observations.push((scope, None, None));
+            observations.push((scope, None, None, None));
             continue;
         }
         if !matches!(kind, "one_bot" | "matrix" | "nextcloud_talk") {
@@ -173,25 +173,30 @@ pub(crate) async fn search_agent_users(
             continue;
         }
         tx.commit().await?;
-        let (proof, reply) = if kind == "one_bot" {
-            (
-                None,
-                crate::bridge::one_bot::directory(state, scope, Some(query.trim())).await,
-            )
+        if kind == "one_bot" {
+            if let Some((proof, reply)) =
+                crate::bridge::one_bot::directory_with_proof(state, scope, Some(query.trim())).await
+            {
+                observations.push((scope, None, Some(proof), Some(reply)));
+            }
         } else {
             let Some(account) = remote::Account::load(state, scope).await else {
                 continue;
             };
-            let reply = remote::query(&account, Some(query.trim())).await;
-            (Some(account), reply)
-        };
-        if let Some(reply) = reply {
-            observations.push((scope, proof, Some(reply)))
+            if let Some(reply) = remote::query(&account, Some(query.trim())).await {
+                observations.push((scope, Some(account), None, Some(reply)));
+            }
         }
     }
     let mut tx = authorized(state, actor, headers, agent, privileges).await?;
     let mut matches = Vec::new();
-    for (scope, proof, observation) in observations {
+    for (scope, proof, one_bot, observation) in observations {
+        if let Some(account) = one_bot {
+            let Some(key) = state.encryption.as_deref() else { continue };
+            if !account.current(&mut tx, key).await {
+                continue;
+            }
+        }
         let Some((service, kind)) =
             active_messenger_route(&mut tx, agent, scope.connection_id).await?
         else {

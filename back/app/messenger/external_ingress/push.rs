@@ -35,28 +35,81 @@ pub(crate) async fn record(
     record_with_size(db, scope, message, media, None).await
 }
 
-/// Live Talk can carry multiple files without a caption. Use the same
-/// identifiers and catalogue projection as passive history, once per event.
-pub(crate) async fn record_talk(
+#[derive(serde::Serialize)]
+pub(crate) struct ReceivedFile {
+    pub id: String,
+    pub name: String,
+    pub mime: String,
+    pub url: Option<String>,
+    pub size: Option<i64>,
+    pub kind: &'static str,
+}
+
+pub(in crate::app::messenger) async fn attachment(
+    tx: &mut Tx<'_>,
+    connection: i32,
+    token: &str,
+    id: Uuid,
+    position: i32,
+    file: &ReceivedFile,
+) -> Result<(), sqlx::Error> {
+    let stored: Uuid = sqlx::query_scalar(include_str!("attachment.sql"))
+        .bind(connection)
+        .bind(id)
+        .bind(position)
+        .bind(&file.id)
+        .bind(&file.name)
+        .bind(&file.mime)
+        .bind(file.size)
+        .bind(file.kind)
+        .bind(&file.url)
+        .fetch_one(&mut **tx)
+        .await?;
+    let mut projection = tx.begin().await?;
+    if crate::app::file_share::observe_received_resource(
+        &mut projection,
+        connection,
+        token,
+        stored,
+        &file.name,
+        &file.mime,
+    )
+    .await
+    .is_ok()
+    {
+        projection.commit().await?;
+    } else {
+        projection.rollback().await?;
+        tracing::warn!("Messenger attachment catalogue observation failed");
+    }
+    Ok(())
+}
+
+/// Preserve all attachment positions in the same transaction as the event.
+/// Replays reuse the original links and never requeue catalogue observations.
+pub(crate) async fn record_files(
     db: &mut Tx<'_>,
     scope: Scope,
     message: ObservedText<'_>,
-    files: &[crate::bridge::nextcloud::history::File],
+    files: &[ReceivedFile],
 ) -> Result<Uuid, IngressError> {
-    if scope.protocol != "nextcloud_talk" || files.len() > 20 {
+    if !matches!(scope.protocol, "nextcloud_talk" | "one_bot") || files.len() > 20 {
         return Err(IngressError::Invalid);
     }
     lock_scope(db, scope).await?;
     let token = message.room_id;
     let (source, inserted) = append(db, scope, message, !files.is_empty()).await?;
     if inserted && !files.is_empty() {
-        sqlx::query("UPDATE messenger_messages SET attachments=$2 WHERE id=$1")
+        sqlx::query("UPDATE messenger_messages SET attachments=$2,metadata=CASE WHEN platform='one_bot'
+            THEN metadata||jsonb_build_object('one_bot_archive',(SELECT protocol_cursors->>'one_bot_archive'
+                FROM messenger_listener_state WHERE connection_id=messenger_messages.connection_id))
+            ELSE metadata END WHERE id=$1")
             .bind(source)
             .bind(sqlx::types::Json(files))
             .execute(&mut **db)
             .await?;
         for (index, file) in files.iter().enumerate() {
-            crate::app::messenger::native_history::talk::attachment(
+            attachment(
                 db, scope.connection_id, token, source, index as i32, file,
             )
             .await?;

@@ -16,6 +16,27 @@ pub(super) async fn upstream(
     request: Request,
 ) -> Response {
     let path = request.uri().path();
+    // Two Talk accounts can use the same local DAV identifier.
+    if path.starts_with("/remote.php/dav/files/") {
+        let user = if path.contains("/helper/") {
+            "helper"
+        } else {
+            "replacement"
+        };
+        if path.ends_with("/Talk/") {
+            assert_eq!(request.method().as_str(), "PROPFIND");
+            return (StatusCode::MULTI_STATUS,format!(r#"<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
+                <d:response><d:href>/remote.php/dav/files/{user}/Talk/Agenda.txt</d:href>
+                <d:propstat><d:prop><oc:fileid>51</oc:fileid></d:prop></d:propstat></d:response></d:multistatus>"#)).into_response();
+        }
+        assert!(path.ends_with("/Talk/Agenda.txt"));
+        return if user == "helper" {
+            "First agenda"
+        } else {
+            "Other agenda"
+        }
+        .into_response();
+    }
     if path.contains("/spreed/api/") {
         assert_eq!(request.headers()["ocs-apirequest"], "true");
         let ocs = |data: Value| {
@@ -80,10 +101,10 @@ pub(super) async fn upstream(
         assert!(query.contains("setReadMarker=0"));
         if query.contains("lastKnownMessageId=15") && sends.load(Ordering::SeqCst) >= 3 {
             let files = json!({"id":20,"actorType":"users","actorId":"reviewer","message":"","timestamp":now,
-                "messageParameters":{
-                    "a":{"type":"file","name":"Agenda.txt","mimetype":"text/plain","id":51,"size":12,"path":"/Shared/Agenda.txt"},
-                    "b":{"type":"file","name":"Map.png","mimetype":"image/png","id":52,"size":23,"path":"/Shared/Map.png"}
-                }});
+            "messageParameters":{
+                "a":{"type":"file","name":"Agenda.txt","mimetype":"text/plain","id":51,"size":12,"path":"/Shared/Agenda.txt"},
+                "b":{"type":"file","name":"Map.png","mimetype":"image/png","id":52,"size":23,"path":"/Shared/Map.png"}
+            }});
             let item = json!({"id":18,"actorType":"users","actorId":"reviewer","message":"Start review","timestamp":now});
             return ocs(json!([
                 {"id":15,"actorType":"users","actorId":"reviewer","message":"Old input","timestamp":now},
@@ -513,6 +534,7 @@ pub(super) async fn adapter(
     pool: &PgPool,
     key: &Arc<Encryption>,
     scope: Scope,
+    reviewer: i32,
     base: &str,
 ) -> Result<tokio::task::JoinHandle<()>, Error> {
     use futures_util::{SinkExt, StreamExt};
@@ -537,12 +559,53 @@ pub(super) async fn adapter(
     assert!(
         matches!(connect("invalid").await,Err(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status()==StatusCode::FORBIDDEN)
     );
+    let second = setup(pool, key, scope.agent_id, reviewer, "", "one_bot", base).await?;
+    assert!(
+        matches!(connect("synthetic-review-adapter").await,Err(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status()==StatusCode::FORBIDDEN)
+    );
+    sqlx::query(
+        "UPDATE connection_params SET param_value=$2 WHERE connection_id=$1 AND param_name='token'",
+    )
+    .bind(second.connection_id)
+    .bind(key.encrypt("synthetic-secondary-adapter"))
+    .execute(pool)
+    .await?;
     let (mut socket, _) = connect("synthetic-review-adapter").await?;
+    let (mut other, _) = connect("synthetic-secondary-adapter").await?;
     let event = |id: &str, content: Value| {
         json!({"post_type":"message","message_type":"private","sub_type":"friend",
          "self_id":"helper","user_id":"reviewer","sender":{"user_id":"reviewer","nickname":"Reviewer"},
          "message_id":id,"time":chrono::Utc::now().timestamp(),"message":content})
     };
+    let mut group = event(
+        "group-input",
+        json!([
+            {"type":"at","data":{"qq":"helper"}},{"type":"text","data":{"text":"Group review"}}
+        ]),
+    );
+    group["message_type"] = json!("group");
+    group["sub_type"] = json!("normal");
+    group["group_id"] = json!("reviewer");
+    let mut media = group.clone();
+    media["message_id"] = json!(-101);
+    media["message"] = json!([
+        {"type":"image","data":{"file":"diagram.png","mime_type":"image/png","size":12}},
+        {"type":"record","data":{"file_id":"audio-1","name":"Note.ogg","file_size":"20","mime":"audio/ogg"}}
+    ]);
+    let mut invalid = group.clone();
+    invalid["group_id"] = Value::Null;
+    invalid["message_id"] = json!("invalid");
+    for room in ["departed", "removed"] {
+        let mut changed = group.clone();
+        changed["message_id"] = json!(format!("input-{room}"));
+        changed["group_id"] = json!(room);
+        socket
+            .send(Message::Text(changed.to_string().into()))
+            .await?;
+    }
+    for item in [&invalid, &media, &media, &group, &group] {
+        socket.send(Message::Text(item.to_string().into())).await?;
+    }
     for _ in 0..2 {
         socket
             .send(Message::Text(
@@ -550,15 +613,48 @@ pub(super) async fn adapter(
             ))
             .await?;
     }
+    let archive_pool = pool.clone();
     let adapter = tokio::spawn(async move {
+        let mut group_sent = false;
         let mut ordinary = false;
         let mut prompts = 0;
         while let Some(Ok(Message::Text(frame))) = socket.next().await {
             let request: Value = serde_json::from_str(&frame).unwrap();
             let data = match request["action"].as_str().unwrap() {
                 "get_login_info" => json!({"user_id":"helper"}),
+                "get_file" => {
+                    use base64::{Engine, engine::general_purpose::STANDARD};
+                    let file = &request["params"]["file_id"];
+                    if file == "diagram.png" {
+                        json!({"file_id":file,"file_size":"12","base64":format!("base64://{}",STANDARD.encode(b"diagram data"))})
+                    } else {
+                        assert_eq!(file, "audio-1");
+                        // The room loses this attachment while the adapter is reading it.
+                        sqlx::query("DELETE FROM messenger_message_files l USING messenger_files f
+                            WHERE l.file_id=f.id AND f.connection_id=$1 AND f.external_identifier='audio-1'")
+                            .bind(scope.connection_id).execute(&archive_pool).await.unwrap();
+                        json!({"file_id":file,"base64":STANDARD.encode([1u8;20])})
+                    }
+                }
                 "get_friend_list" => json!([{"user_id":"reviewer","nickname":"Reviewer"}]),
                 "get_group_list" => json!([]),
+                "get_group_member_list" => match request["params"]["group_id"].as_str().unwrap() {
+                    "reviewer" => json!([{"user_id":"reviewer"},{"user_id":"helper"}]),
+                    "departed" => json!([{"user_id":"helper"}]),
+                    "removed" => json!([{"user_id":"reviewer"}]),
+                    _ => panic!("Unexpected group"),
+                },
+                "send_group_msg" => {
+                    assert!(!group_sent);
+                    group_sent = true;
+                    assert_eq!(request["params"]["group_id"], "reviewer");
+                    assert_eq!(request["params"]["message"][0]["data"]["id"], "group-input");
+                    assert_eq!(
+                        request["params"]["message"][1]["data"]["text"],
+                        "Group ready"
+                    );
+                    json!({"message_id":"group-output"})
+                }
                 "send_private_msg"
                     if request["params"]["message"][1]["data"]["text"] == "Ready to review" =>
                 {
@@ -619,11 +715,159 @@ pub(super) async fn adapter(
         secure_cookies: false,
         shutdown: Default::default(),
     };
+    // The same adapter identity has two independent, authenticated sockets.
+    // The second account has a friend and two groups, including a duplicate.
+    let directory = crate::bridge::one_bot::directory_with_proof(&state, second, Some(""));
+    let serve = async {
+        for (action, data) in [
+            ("get_login_info", json!({"user_id":"helper"})),
+            (
+                "get_friend_list",
+                json!([{"user_id":"friend","nickname":"Former"}]),
+            ),
+            ("get_group_list", json!([{"group_id":10},{"group_id":"20"}])),
+            (
+                "get_group_member_list",
+                json!([{"user_id":"friend","card":"Friend"}]),
+            ),
+            (
+                "get_group_member_list",
+                json!([{"user_id":"helper"},{"user_id":"other","card":"Other"}]),
+            ),
+        ] {
+            let frame = other.next().await.unwrap().unwrap();
+            let request: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            assert_eq!(request["action"], action);
+            let response = json!({"echo":request["echo"],"status":"ok","retcode":0,"data":data});
+            other
+                .send(Message::Text(response.to_string().into()))
+                .await
+                .unwrap();
+        }
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(directory, serve)
+    })
+    .await?;
+    let (proof, (_, _, others)) = result.unwrap();
+    assert_eq!(
+        others,
+        vec![
+            ("friend".into(), "Friend".into()),
+            ("other".into(), "Other".into())
+        ]
+    );
+    // Close with a directory command pending. The last received message must
+    // survive, and the old proof must not authorize later persistence.
+    let directory = crate::bridge::one_bot::directory(&state, second, None);
+    let disconnect = async {
+        let frame = other.next().await.unwrap().unwrap();
+        let request: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        assert_eq!(request["action"], "get_login_info");
+        other
+            .send(Message::Text("invalid frame".into()))
+            .await
+            .unwrap();
+        media["message_id"] = json!("last-before-close");
+        other
+            .send(Message::Text(media.to_string().into()))
+            .await
+            .unwrap();
+        other.close(None).await.unwrap();
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(directory, disconnect)
+    })
+    .await?;
+    assert!(result.is_none());
+    let mut tx = pool.begin().await?;
+    assert!(!proof.current(&mut tx, key).await);
+    let destinations: Vec<i32> = sqlx::query_scalar(
+        "SELECT connection_id FROM messenger_messages WHERE remote_message_id='last-before-close'
+        AND connection_id IN ($1,$2)",
+    )
+    .bind(scope.connection_id)
+    .bind(second.connection_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    assert_eq!(destinations, vec![second.connection_id]);
+    tx.commit().await?;
     let (_, _, users) = crate::bridge::one_bot::directory(&state, scope, Some("review"))
         .await
         .unwrap();
     assert_eq!(users, vec![("reviewer".into(), "Reviewer".into())]);
     Ok(adapter)
+}
+
+pub(super) async fn read_files(
+    pool: &PgPool,
+    requester: i32,
+    key: &Arc<Encryption>,
+    scope: Scope,
+) -> Result<(), Error> {
+    use crate::app::messenger::{archived_accounts, download_archive};
+    use tokio::io::AsyncReadExt;
+    let state = AppState {
+        pool: pool.clone(),
+        encryption: Some(key.clone()),
+        secure_cookies: false,
+        shutdown: Default::default(),
+    };
+    let uris: Vec<String> = sqlx::query_scalar(
+        "SELECT payload#>>'{result,uri}' FROM file_observation_repairs
+        WHERE connection_id=$1 ORDER BY payload#>>'{result,name}' COLLATE \"C\"",
+    )
+    .bind(scope.connection_id)
+    .fetch_all(pool)
+    .await?;
+    assert_eq!(uris.len(), 2);
+    assert!(uris.iter().all(|uri| uri.contains("://group:reviewer/")));
+    let audio = &uris[0];
+    let image = &uris[1];
+    let read = async |uri: &str, limit| {
+        download_archive(&state, scope.agent_id, scope.connection_id, uri, limit).await
+    };
+    assert!(read(image, 11).await?.is_none());
+    assert!(
+        read(&image.replace("group:", "direct:"), 12)
+            .await?
+            .is_none()
+    );
+    let mut bytes = Vec::new();
+    read(image, 12)
+        .await?
+        .expect("missing OneBot image")
+        .read_to_end(&mut bytes)
+        .await?;
+    assert_eq!(bytes, b"diagram data");
+    crate::app::mcp::exercise_archive_read(&state, scope.agent_id, image, audio).await?;
+    crate::app::work::execution::exercise_attachment(pool, key, scope.agent_id, requester, image)
+        .await?;
+    assert!(read(audio, 20).await?.is_none());
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM messenger_message_files l JOIN messenger_files f
+        ON l.file_id=f.id WHERE f.connection_id=$1 AND f.external_identifier='audio-1')"
+        )
+        .bind(scope.connection_id)
+        .fetch_one(pool)
+        .await?
+    );
+    let mut db = pool.acquire().await?;
+    assert!(
+        archived_accounts(&mut db, scope.agent_id, Some(key), &[])
+            .await?
+            .contains(&scope.connection_id)
+    );
+    sqlx::query("UPDATE connection_params SET param_value='new-bot' WHERE connection_id=$1 AND param_name='user_id'")
+        .bind(scope.connection_id).execute(&mut *db).await?;
+    assert!(
+        !archived_accounts(&mut db, scope.agent_id, Some(key), &[])
+            .await?
+            .contains(&scope.connection_id)
+    );
+    assert!(read(image, 12).await?.is_none());
+    Ok(())
 }
 
 async fn history(pool: &PgPool, key: &Arc<Encryption>, scope: Scope, room: Uuid) {

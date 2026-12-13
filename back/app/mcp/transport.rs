@@ -392,6 +392,23 @@ async fn handle(
                     read.commit().await?;
                     return Ok(success(id, outcome, modern.then_some(server)));
                 }
+                tools::Dispatch::Attachment(accounts, plan, args, warning) => {
+                    tx.commit().await?;
+                    let result = Box::pin(plan.execute(state)).await;
+                    let (fresh, mut read) = authenticate(state, headers, agent_code, false).await?;
+                    if fresh.agent_id != principal.agent_id || fresh.token_id != principal.token_id {
+                        return Err(ApiError::unauthenticated(headers));
+                    }
+                    let same = tools::attachment_plan(&mut read, &fresh, plan.tool(), &args).await?
+                        .is_some_and(|(current, item)| current == accounts && item.signature() == plan.signature());
+                    let result = match result {
+                        Ok(data) if same => tools::wrap_result(Value::String(data.to_string()), false, warning),
+                        Err(crate::app::harness::contracts::InferenceError::Storage) => return Err(ApiError::internal()),
+                        _ => tools::tool_error("Attachment unavailable."),
+                    };
+                    read.commit().await?;
+                    return Ok(success(id, result, modern.then_some(server)));
+                }
                 tools::Dispatch::SearchWeb(pending) => {
                     tx.commit().await?;
                     let result = Box::pin(pending.plan.execute()).await;

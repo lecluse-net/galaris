@@ -1,0 +1,205 @@
+//! Agent reads of exact external Messenger attachment URIs. The caller
+//! rechecks the tool grant and the journal snapshot after remote I/O.
+use crate::{
+    app::{harness::contracts::InferenceError, messenger},
+    core::http::AppState,
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::{Postgres, Transaction};
+use tokio::io::AsyncReadExt;
+
+const BINARY_LIMIT: u64 = 1 << 20;
+const TEXT_LIMIT: u64 = 16 << 20;
+
+pub(crate) fn handles(args: &Map<String, Value>) -> bool {
+    let Some((scheme, locator)) = args
+        .get("uri")
+        .and_then(Value::as_str)
+        .and_then(|uri| uri.split_once("://"))
+    else {
+        return false;
+    };
+    !matches!(
+        scheme,
+        "galaris"
+            | "document"
+            | "data"
+            | "memory"
+            | "file"
+            | "chat"
+            | "mail"
+            | "console"
+            | "http"
+            | "https"
+            | "image"
+            | "processus"
+            | "workspace"
+            | "messenger"
+    ) && locator
+        .split_once('/')
+        .is_some_and(|(room, id)| !room.is_empty() && uuid::Uuid::parse_str(id).is_ok())
+}
+
+pub(crate) struct Plan {
+    agent: i32,
+    uri: String,
+    info: bool,
+    offset: usize,
+    count: usize,
+    item: messenger::ArchivedAttachment,
+}
+
+impl Plan {
+    pub(crate) async fn prepare(
+        tx: &mut Transaction<'_, Postgres>,
+        agent: i32,
+        tool: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Self, InferenceError> {
+        if !handles(args) {
+            return Err(InferenceError::Forbidden);
+        }
+        let (uri, offset, count) = match tool {
+            "file_read" => super::documentation_read::parse_arguments(args.clone())
+                .map_err(|_| InferenceError::InvalidRequest("Invalid attachment page."))?,
+            "file_info" => {
+                let (uri, _) = super::documentation_navigation::parse_arguments(
+                    super::documentation_navigation::Tool::Info,
+                    args.clone(),
+                )
+                .map_err(|_| InferenceError::InvalidRequest("Invalid attachment descriptor."))?;
+                (uri, 0, 0)
+            }
+            _ => return Err(InferenceError::Forbidden),
+        };
+        let item = messenger::resolve_archive(tx, agent, None, &uri)
+            .await
+            .map_err(|_| InferenceError::Storage)?
+            .ok_or(InferenceError::Forbidden)?;
+        Ok(Self {
+            agent,
+            info: tool == "file_info",
+            uri,
+            offset,
+            count,
+            item,
+        })
+    }
+    pub(crate) fn tool(&self) -> &'static str {
+        if self.info { "file_info" } else { "file_read" }
+    }
+    pub(crate) fn signature(&self) -> [u8; 32] {
+        Sha256::digest(
+            serde_json::to_vec(&(
+                self.agent,
+                &self.uri,
+                self.info,
+                self.offset,
+                self.count,
+                &self.item,
+            ))
+            .expect("serializable attachment metadata"),
+        )
+        .into()
+    }
+    pub(crate) async fn execute(&self, state: &AppState) -> Result<Value, InferenceError> {
+        if self.info {
+            return self
+                .item
+                .describe(state, self.agent, &self.uri)
+                .await
+                .map_err(|_| InferenceError::Storage)?
+                .ok_or(InferenceError::Forbidden);
+        }
+        let mime = self
+            .item
+            .mime
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let text = mime.starts_with("text/")
+            || matches!(
+                mime.as_str(),
+                "application/json" | "application/xml" | "application/javascript"
+            )
+            || mime.ends_with("+json")
+            || mime.ends_with("+xml");
+        let limit = if text { TEXT_LIMIT } else { BINARY_LIMIT };
+        let file = self
+            .item
+            .read(state, self.agent, &self.uri, limit)
+            .await
+            .map_err(|_| InferenceError::Storage)?
+            .ok_or(InferenceError::Forbidden)?;
+        let mut bytes = Vec::new();
+        file.take(limit + 1)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|_| InferenceError::Storage)?;
+        if bytes.len() as u64 > limit {
+            return Err(InferenceError::Forbidden);
+        }
+        page(
+            &self.uri,
+            &self.item.mime,
+            &bytes,
+            text,
+            self.offset,
+            self.count,
+        )
+    }
+}
+
+fn page(
+    uri: &str,
+    mime: &str,
+    bytes: &[u8],
+    text: bool,
+    offset: usize,
+    count: usize,
+) -> Result<Value, InferenceError> {
+    if text && let Ok(content) = std::str::from_utf8(bytes) {
+        let total = content.chars().count();
+        let start = offset.min(total);
+        let end = start.saturating_add(count).min(total);
+        return Ok(
+            json!({"uri":uri,"media_type":mime,"encoding":"utf-8","content":content.chars().skip(start).take(count).collect::<String>(),"start":start,"end":end,"total":total,"next_offset":(end<total).then_some(end)}),
+        );
+    }
+    if bytes.len() as u64 > BINARY_LIMIT {
+        return Err(InferenceError::InvalidRequest("Binary file exceeds 1 MiB."));
+    }
+    Ok(
+        json!({"uri":uri,"media_type":mime,"encoding":"base64","content":STANDARD.encode(bytes),"start":0,"end":bytes.len(),"total":bytes.len(),"next_offset":null}),
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn attachment_pages_preserve_character_offsets_and_whole_binary_files() {
+    let source = "a🌍éZ".as_bytes();
+    let read = |offset| page("fixture://room/item", "text/plain", source, true, offset, 2).unwrap();
+    assert_eq!(read(1)["content"], "🌍é");
+    assert_eq!(read(1)["next_offset"], 3);
+    assert_eq!(read(3)["content"], "Z");
+    assert_eq!(read(usize::MAX)["start"], 4);
+    assert_eq!(
+        page("fixture://room/item", "text/plain", &[255], true, 1, 1).unwrap()["content"],
+        "/w=="
+    );
+    assert!(
+        page(
+            "fixture://room/item",
+            "image/png",
+            &vec![0; BINARY_LIMIT as usize + 1],
+            false,
+            0,
+            1
+        )
+        .is_err()
+    );
+}

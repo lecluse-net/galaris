@@ -13,15 +13,7 @@ pub(crate) struct Message {
     pub files: Vec<File>,
 }
 
-#[derive(Serialize)]
-pub(crate) struct File {
-    pub id: String,
-    pub name: String,
-    pub mime: String,
-    pub url: Option<String>,
-    pub size: Option<i64>,
-    pub kind: &'static str,
-}
+use crate::app::messenger::external_ingress::push::ReceivedFile as File;
 
 fn field(value: &Value) -> String {
     match value {

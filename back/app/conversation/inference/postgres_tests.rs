@@ -1287,6 +1287,7 @@ async fn assert_directory_boundaries(
         };
         let receipt = native::ToolReceipt {
             memory_query: None,
+            attachment: None,
             call: query,
             content,
             binding: read.clone(),

@@ -41,13 +41,13 @@ pub(in crate::app::conversation) async fn candidates(
         "SELECT m.created_at,m.id AS source,m.connection_id,m.service_id,c.agent_id,r.id AS round,
                 m.platform,m.status='admitted' AS admitted
          FROM public.messenger_messages m JOIN public.connections c ON c.id=m.connection_id AND c.active
-         JOIN public.messenger_rooms room ON room.id=m.messenger_room_id AND room.kind='direct'
+         JOIN public.messenger_rooms room ON room.id=m.messenger_room_id AND (room.kind='direct' OR (room.kind='group' AND m.platform='one_bot'))
          LEFT JOIN public.conversation_round_messages l ON l.message_id=m.id AND l.role='input'
          LEFT JOIN public.conversation_rounds r ON r.id=l.round_id
          WHERE m.direction='inbound' AND m.platform = ANY($3::text[]) AND m.deleted_at IS NULL
            AND ((m.status='received' AND m.metadata->'rust_external_observation'='true'::jsonb
                 AND ((r.id IS NULL AND NOT m.metadata ? 'native_goal_reply'
-                      AND (m.platform='telegram' OR (m.platform='one_bot' AND m.metadata ? 'awaiting_one_bot_receipt'
+                      AND (m.platform='telegram' OR (m.platform='one_bot' AND m.metadata ?| ARRAY['awaiting_one_bot_receipt','one_bot_deferred']
                         AND NOT EXISTS(SELECT FROM messenger_interactions i WHERE i.connection_id=m.connection_id
                           AND i.room_id=room.id::text AND i.user_id=m.user_id AND i.status='PENDING'
                           AND i.expires_at>clock_timestamp() AND i.metadata ? 'one_bot_delivery')))) OR (r.status='PAUSED' AND r.contact_authorization_pending

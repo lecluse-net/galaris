@@ -219,24 +219,15 @@ async fn attachment(
             }
             db = next;
         }
-        let accounts = messenger::archived_accounts(
+        if !messenger::check_archive(
             &mut db,
             request.agent,
+            l.connection_id,
+            &l.uri,
             request.state.encryption.as_deref(),
             &verified,
         )
-        .await?;
-        let check =
-            messenger::with_archive_accounts(&messenger::catalogue_attachment_sql(), "$4::jsonb");
-        let sql=format!("SELECT ({check}) FROM (SELECT $2::text AS uri) entry
-            CROSS JOIN (SELECT split_part($2,'://',1) AS service_code,$3::integer AS connection_id) binding");
-        if !sqlx::query_scalar::<_, bool>(&sql)
-            .bind(request.agent)
-            .bind(&l.uri)
-            .bind(l.connection_id)
-            .bind(json!(accounts))
-            .fetch_one(&mut *db)
-            .await?
+        .await?
         {
             return Err(unavailable());
         }

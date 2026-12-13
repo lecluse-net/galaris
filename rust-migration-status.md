@@ -1,6 +1,6 @@
 # Suivi de la migration Rust
 
-- HEAD : `408c625f`. Empreinte des entrées locales : `5366202de97dd52a185eecf4e07016bfd0fd954b1d43c6517d04413d91b0eab2`.
+- HEAD : `7d9bea80`. Empreinte des entrées locales : `41f78ee60474992ad762c5168a7e47d8d0d0617be423cfc6f67e5a48352cdeff`.
 - Portes du relevé : `inference` **non exécutée**, `dbadmin` **non exécutée**, `work` **non exécutée**, `memory` **non exécutée**, `document` **non exécutée**, `calendar` **non exécutée**, `auth` **non exécutée**, `console-admin` **non exécutée**.
 - **24 modules reçus à 100 %** dans le [registre de réception](project/plans/migration-progressive-rust.md). Ces preuves restent liées à leurs instantanés documentés.
 
@@ -11,7 +11,7 @@ Le registre couvre **76 modules déclarés côté Python**, dont **23 reçus à 
 `app.agent`, `app.harnesses`, `core.team`, `bridge.sunoapi`, `bridge.elevenlabs`, `bridge.calendar`, `bridge.azure_speech`, `bridge.xai`, `bridge.nvidia`, `bridge.ollama`, `bridge.deepseek`, `bridge.byteplus`, `bridge.fireworks`, `core.websocket` (hors liste), `bridge.together`, `bridge.cohere`, `bridge.mistral`, `bridge.perplexity`, `bridge.groq`, `bridge.models_dev`, `app.onboarding`, `app.webhook`, `bridge.cerebras`, `app.dashboard`.
 
 Le relevé couvre 59 périmètres fonctionnels.
-**1773 fichiers Rust / 1603 Python** hors tests, soit **52.5%** des fichiers de code dans ce périmètre.
+**1775 fichiers Rust / 1603 Python** hors tests, soit **52.5%** des fichiers de code dans ce périmètre.
 
 Le serveur Rust autonome expose **215 contrats**. Le registre en classe 44 comme partiels et 2 comme absents.
 
@@ -46,7 +46,7 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.document` | oui | 95/128 | 42.6% | 3 | 36/40 | 28 | 25/27 (92.6%) | 0/27 (0.0%) | — |
 | `app.documentation` | oui | 8/8 | 50.0% | 2 | 3/1 | 0 | 4/4 (100.0%) | 0/4 (0.0%) | — |
 | `app.dream` | oui | 24/46 | 34.3% | 3 | 7/16 | 20 | N/D | N/D | — |
-| `app.file_share` | oui | 64/57 | 52.9% | 3 | 17/26 | 19 | 2/3 (66.7%) | 0/3 (0.0%) | — |
+| `app.file_share` | oui | 65/57 | 53.3% | 3 | 17/26 | 19 | 2/3 (66.7%) | 0/3 (0.0%) | — |
 | `app.goal` | oui | 33/29 | 53.2% | 3 | 13/17 | 2 | 8/8 (100.0%) | 0/8 (0.0%) | — |
 | `app.harness` | oui | 12/30 | 28.6% | 2 | 2/24 | 0 | 4/5 (80.0%) | 0/5 (0.0%) | — |
 | `app.harnesses` | oui | 12/17 | 41.4% | 3 | 1/10 | 1 | 3/3 (100.0%) | 0/3 (0.0%) | 100 % |
@@ -71,7 +71,7 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.util` | — | 0/2 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
 | `app.voice` | oui | 24/28 | 46.2% | 3 | 13/12 | 5 | 5/6 (83.3%) | 0/6 (0.0%) | — |
 | `app.webhook` | oui | 1/7 | 12.5% | 1 | 0/2 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
-| `app.work` | oui | 96/50 | 65.8% | 3 | 46/32 | 16 | 10/11 (90.9%) | 0/11 (0.0%) | — |
+| `app.work` | oui | 96/50 | 65.8% | 3 | 47/32 | 16 | 10/11 (90.9%) | 0/11 (0.0%) | — |
 | `bootstrap` | — | 3/7 | 30.0% | 0 | 3/0 | 0 | N/D | N/D | — |
 | `bridge.affine` | — | 1/2 | 33.3% | 0 | 0/0 | 0 | N/D | N/D | — |
 | `bridge.anthropic` | oui | 1/3 | 25.0% | 1 | 0/0 | 0 | N/D | N/D | — |
@@ -98,7 +98,7 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `bridge.nextcloud` | oui | 7/10 | 41.2% | 1 | 0/8 | 0 | N/D | N/D | — |
 | `bridge.nvidia` | oui | 1/1 | 50.0% | 1 | 0/0 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
 | `bridge.ollama` | oui | 1/2 | 33.3% | 1 | 0/0 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
-| `bridge.one_bot` | oui | 4/5 | 44.4% | 1 | 1/6 | 0 | N/D | N/D | — |
+| `bridge.one_bot` | oui | 5/5 | 50.0% | 1 | 1/6 | 0 | N/D | N/D | — |
 | `bridge.openai_messages` | — | 4/0 | 100.0% | 1 | 0/0 | 0 | N/D | N/D | — |
 | `bridge.openai` | oui | 7/14 | 33.3% | 2 | 1/7 | 0 | N/D | N/D | — |
 | `bridge.openrouter` | oui | 4/8 | 33.3% | 1 | 1/0 | 0 | N/D | N/D | — |

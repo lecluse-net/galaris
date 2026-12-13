@@ -531,6 +531,8 @@ fn store_error(error: StoreError) -> InferenceError {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::exercise_attachment;
 
 #[cfg(test)]
 mod planning_tests {

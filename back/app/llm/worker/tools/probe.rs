@@ -6,6 +6,7 @@ const DENIED: InferenceError = InferenceError::Forbidden;
 const STORAGE: InferenceError = InferenceError::Storage;
 
 enum Probe {
+    Attachment(Box<crate::app::file_share::archive_read::Plan>),
     Console(Box<console::Probe>),
     Search(search::Plan),
     Observation(Box<crate::app::browser::session::Plan>),
@@ -20,6 +21,10 @@ impl Probe {
         call: &EffectCall,
         key: &Encryption,
     ) -> Result<Self, InferenceError> {
+        if matches!(call.tool_name.as_str(), "file_read" | "file_info") {
+            let plan = Box::pin(native::attachment_plan(tx, context, binding, call)).await?;
+            return Ok(Self::Attachment(Box::new(plan)));
+        }
         if native::browser::needs_observation(binding) {
             return Box::pin(native::browser::observation_plan(
                 tx, context, binding, call,
@@ -43,14 +48,30 @@ impl Probe {
 
     fn signature(&self) -> Value {
         match self {
+            Self::Attachment(plan) => json!(plan.signature()),
             Self::Console(probe) => json!(probe.binding),
             Self::Search(plan) => plan.snapshot(),
             Self::Observation(plan) | Self::Browser(plan) => plan.signature(),
         }
     }
 
-    async fn inspect(self, pool: &PgPool) -> Result<Value, InferenceError> {
+    async fn inspect(
+        self,
+        pool: &PgPool,
+        key: &Encryption,
+        shutdown: &CancellationToken,
+    ) -> Result<Value, InferenceError> {
         match self {
+            Self::Attachment(plan) => {
+                let state = crate::core::http::AppState {
+                    pool: pool.clone(),
+                    encryption: Some(std::sync::Arc::new(key.clone())),
+                    secure_cookies: false,
+                    shutdown: shutdown.clone(),
+                };
+                let result = Box::pin(plan.execute(&state)).await?;
+                Ok(Value::String(result.to_string()))
+            }
             Self::Console(probe) => Ok(probe.inspect().await),
             Self::Search(plan) => Ok(plan.execute().await),
             Self::Observation(plan) => plan.observe().await,
@@ -122,7 +143,7 @@ impl Pending {
         let signature = probe.signature();
         let mut clock = tokio::time::interval(WORKER_INTERVAL);
         clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut pending = Box::pin(probe.inspect(pool));
+        let mut pending = Box::pin(probe.inspect(pool, key, shutdown));
         let result = loop {
             tokio::select! {
                 biased;
@@ -167,6 +188,10 @@ impl Pending {
             tx.commit().await.map_err(|_| STORAGE)?;
             return Ok(None);
         }
+        let attachment = match &now {
+            Probe::Attachment(plan) => Some(plan.signature()),
+            _ => None,
+        };
         let result = if let Probe::Browser(plan) = now {
             let Context::Work { claim, .. } = &turn.context else {
                 return Err(DENIED);
@@ -179,6 +204,7 @@ impl Pending {
         };
         let first = chain.reads.len();
         chain.record(call, binding, Outcome::Completed(result), None)?;
+        chain.reads.last_mut().ok_or(STORAGE)?.attachment = attachment;
         turn.trace_tools(&mut tx, &chain.reads[first..]).await?;
         let next = turn.advance(&mut tx, chain, first, key).await?;
         tx.commit().await.map_err(|_| STORAGE)?;

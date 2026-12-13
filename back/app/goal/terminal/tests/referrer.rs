@@ -6,6 +6,32 @@ async fn provider(
     State(calls): State<Arc<AtomicUsize>>,
     Json(request): Json<Value>,
 ) -> ([(axum::http::HeaderName, &'static str); 1], String) {
+    let messages = request["messages"].to_string();
+    if let Some((_, rest)) = messages.split_once("Read observed attachment [") {
+        let uri = rest.split_once(']').unwrap().0;
+        let last = request["messages"].as_array().unwrap().last().unwrap();
+        let tool = if last["role"] == "tool" {
+            let page: Value = serde_json::from_str(last["content"].as_str().unwrap()).unwrap();
+            assert_eq!(page["uri"], uri);
+            if page.get("content").is_some() {
+                assert_eq!(page["content"], "ZGlhZ3JhbSBkYXRh");
+                return review::stream(json!({"role":"assistant","content":"Attachment received."}), "stop");
+            }
+            assert_eq!(page["name"], "diagram.png");
+            assert_eq!(page["size"], 12);
+            "file_read"
+        } else {
+            "file_info"
+        };
+        assert!(request["tools"].as_array().unwrap().iter().any(|t| t["function"]["name"] == tool));
+        return review::stream(json!({"role":"assistant","tool_calls":[{"index":0,"id":tool,"type":"function",
+            "function":{"name":tool,"arguments":json!({"uri":uri}).to_string()}}]}), "tool_calls");
+    }
+    if request["messages"].to_string().contains("Group review"){
+        assert!(request["messages"].to_string().contains("group chat visible to all participants"));
+        assert!(!request["messages"].to_string().contains("Start review"));
+        return review::stream(json!({"role":"assistant","content":"Group ready"}),"stop");
+    }
     if request["messages"].to_string().contains("Start review") && request["tools"].as_array().is_none_or(Vec::is_empty) && matches!(calls.load(Ordering::SeqCst),0|3) {
         return review::stream(json!({"role":"assistant","content":"Ready to review"}),"stop");
     }
@@ -122,7 +148,7 @@ async fn exercise_referrer(
         None
     };
     let adapter = if let Some(scope)=channel.filter(|s|s.protocol=="one_bot"){
-        Some(external::adapter(&pool,&key,scope,&base).await?)
+        Some(external::adapter(&pool,&key,scope,reviewer,&base).await?)
     }else{None};
     if let Some(scope)=channel.filter(|s|matches!(s.protocol,"whatsapp"|"one_bot")){
         let shutdown=CancellationToken::new();
@@ -135,15 +161,33 @@ async fn exercise_referrer(
                     JOIN messenger_rooms room ON room.id=r.room_id
                     JOIN conversation_round_messages l ON l.round_id=r.id AND l.role='output'
                     JOIN messenger_messages m ON m.id=l.message_id AND m.direction='outbound' AND m.status='sent'
-                    WHERE room.connection_id=$1").bind(scope.connection_id).fetch_all(&pool).await.unwrap();
-                if !records.is_empty(){break records}
+                    WHERE room.connection_id=$1 ORDER BY room.kind").bind(scope.connection_id).fetch_all(&pool).await.unwrap();
+                if platform == "one_bot" {
+                    let skipped:i64=sqlx::query_scalar("SELECT count(*) FROM conversation_rounds r
+                        JOIN messenger_rooms room ON room.id=r.room_id
+                        WHERE room.connection_id=$1 AND room.external_id IN ('group:departed','group:removed')
+                          AND r.delivery_state='SKIPPED' AND r.attempt_count=1
+                          AND r.last_error IS NULL AND r.lease_token IS NULL")
+                        .bind(scope.connection_id).fetch_one(&pool).await.unwrap();
+                    if records.len() >= 2 && skipped == 2 { break records }
+                } else if !records.is_empty() { break records }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }).await;
         shutdown.cancel();
         dispatch.await?;
         inference.await?;
-        assert_eq!(delivery.expect("missing ordinary private reply"),vec![("DELIVERED".to_owned(),"Ready to review".to_owned())]);
+        let mut expected=vec![("DELIVERED".to_owned(),"Ready to review".to_owned())];
+        if platform=="one_bot"{
+            expected.push(("DELIVERED".to_owned(),"Group ready".to_owned()));
+            let files: Vec<(String,String,i64)>=sqlx::query_as("SELECT m.room_id,f.kind,f.size_bytes
+                FROM messenger_messages m JOIN messenger_message_files l ON l.message_id=m.id
+                JOIN messenger_files f ON f.id=l.file_id WHERE m.connection_id=$1 AND m.remote_message_id='-101'
+                AND m.status='received' ORDER BY l.position").bind(scope.connection_id).fetch_all(&pool).await?;
+            assert_eq!(files,vec![("group:reviewer".into(),"image".into(),12),("group:reviewer".into(),"audio".into(),20)]);
+            assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM messenger_messages WHERE connection_id=$1").bind(scope.connection_id).fetch_one(&pool).await?,7);
+        }
+        assert_eq!(delivery.expect("missing external reply"),expected);
     }
     let (connection, peer) = channel.map_or((chat, format!("user:{reviewer}")), |c| {
         (c.connection_id, external::peer(platform).to_owned())
@@ -162,7 +206,7 @@ async fn exercise_referrer(
     .await;
     assert_eq!(status, StatusCode::OK, "{result}");
     let ticker = tokio::spawn(crate::bridge::telegram::live::POLLING_PEER.scope(
-        homeserver, serve_manual_runs(pool.clone(), key.clone(), stop.clone()),
+        homeserver.clone(), serve_manual_runs(pool.clone(), key.clone(), stop.clone()),
     ));
     let scheduler = tokio::spawn(native_text::serve(
         pool.clone(),
@@ -289,7 +333,7 @@ async fn exercise_referrer(
         seed.cancel();
         listener.await?;
         let shutdown=CancellationToken::new();
-        let dispatch=tokio::spawn(crate::app::conversation::execution::serve_external_text(channel_state,shutdown.clone()));
+        let dispatch=tokio::spawn(crate::app::conversation::execution::serve_external_text(channel_state.clone(),shutdown.clone()));
         let delivered=tokio::time::timeout(Duration::from_secs(15),async{
             loop {
                 let found=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM messenger_messages m
@@ -319,10 +363,33 @@ async fn exercise_referrer(
              ORDER BY f.external_identifier")
             .bind(scope.connection_id).fetch_all(&pool).await?;
         assert_eq!(files,vec![("51".into(),"Agenda.txt".into(),1),("52".into(),"Map.png".into(),1)]);
+        use crate::app::messenger::{archived_accounts,download_archive};
+        use tokio::io::AsyncReadExt;
+        let uri:String=sqlx::query_scalar("SELECT payload#>>'{result,uri}' FROM file_observation_repairs
+            WHERE connection_id=$1 AND payload#>>'{result,name}'='Agenda.txt'")
+            .bind(scope.connection_id).fetch_one(&pool).await?;
+        let read=||download_archive(&channel_state,agent,scope.connection_id,&uri,12);
+        let mut bytes=Vec::new();
+        read().await?.expect("missing received Talk attachment").read_to_end(&mut bytes).await?;
+        assert_eq!(bytes,b"First agenda");
+        let mut db=pool.acquire().await?;
+        assert!(archived_accounts(&mut db,agent,Some(&key),&[]).await?.contains(&scope.connection_id));
+        sqlx::query("UPDATE connection_params SET param_value='replacement' WHERE connection_id=$1 AND param_name='user_id'")
+            .bind(scope.connection_id).execute(&mut *db).await?;
+        assert!(read().await?.is_none(),"replaced account supplied a different file for the original URI");
+        assert!(!archived_accounts(&mut db,agent,Some(&key),&[]).await?.contains(&scope.connection_id));
+        sqlx::query("UPDATE connection_params SET param_value=CASE WHEN param_name='user_id' THEN 'helper' ELSE $2 END
+            WHERE connection_id=$1 AND param_name IN ('user_id','token')")
+            .bind(scope.connection_id).bind(key.encrypt("synthetic-rotated-password")).execute(&mut *db).await?;
+        assert!(read().await?.is_some(),"credential renewal preserves the receiving account");
+        sqlx::query("UPDATE services SET messenger_config=jsonb_set(messenger_config,'{settings,base_url}',to_jsonb($2::text))
+            WHERE id=$1").bind(scope.service_id).bind(format!("{homeserver}/changed")).execute(&mut *db).await?;
+        assert!(!archived_accounts(&mut db,agent,Some(&key),&[]).await?.contains(&scope.connection_id));
     }
     if let Some(adapter)=adapter {
-        adapter.abort();
         let scope=channel.unwrap();
+        external::read_files(&pool,reviewer,&key,scope).await?;
+        adapter.abort();
         let count:i64=sqlx::query_scalar("SELECT count(*) FROM messenger_messages WHERE connection_id=$1 AND direction='outbound' AND status='sent' AND metadata ? 'native_goal_question'")
             .bind(scope.connection_id).fetch_one(&pool).await?;
         assert_eq!(count,2);

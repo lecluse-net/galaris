@@ -433,7 +433,14 @@ impl Turn {
             let next=self.advance(tx,chain,batch.first,key).await?;
             return Ok(Progress::File(next,Box::new(pending)));
         }
-        if batch.queued.iter().any(|(call,binding)|call.tool_name=="console_status" || native::search::direct(binding) || native::browser::direct(binding) || native::browser::needs_observation(binding)){
+        if batch.queued.iter().any(|(call, binding)| {
+            (matches!(call.tool_name.as_str(), "file_read" | "file_info")
+                && crate::app::file_share::archive_read::handles(&call.arguments))
+                || call.tool_name == "console_status"
+                || native::search::direct(binding)
+                || native::browser::direct(binding)
+                || native::browser::needs_observation(binding)
+        }) {
             if batch.queued.len()!=1 {
                 return Err(InferenceError::InvalidRequest("Run this remote operation in a separate turn."));
             }
@@ -712,6 +719,7 @@ impl Chain {
         }
         self.reads.push(Read {
             memory_query: None,
+            attachment: None,
             call,
             binding,
             content,

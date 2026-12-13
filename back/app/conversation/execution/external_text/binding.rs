@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 pub(super) struct Inputs {
     pub(super) channel: Channel,
     pub room: Uuid,
+    pub group: bool,
     pub requester: Option<i32>,
     pub language: String,
     pub proof: Value,
@@ -38,17 +39,17 @@ pub(super) async fn capture(
     external_ingress::lock_scope(tx, scope)
         .await
         .map_err(ingress)?;
-    let (room,requester,language,contact):(Uuid,Option<i32>,String,String)=sqlx::query_as(
-        "SELECT room.id,r.requester_user_id,r.language,r.contact_permission_key
+    let (room,requester,language,contact,group):(Uuid,Option<i32>,String,String,bool)=sqlx::query_as(
+        "SELECT room.id,r.requester_user_id,r.language,r.contact_permission_key,room.kind='group'
          FROM public.conversation_rounds r JOIN public.messenger_rooms room ON room.id=r.room_id
-         WHERE room.connection_id=$2 AND room.kind='direct' AND room.deleted_at IS NULL
+         WHERE room.connection_id=$2 AND (room.kind='direct' OR (room.kind='group' AND $5='one_bot')) AND room.deleted_at IS NULL
            AND EXISTS(SELECT FROM public.agents WHERE id=$4 AND agent_driver='internal' AND deleted_at IS NULL)
            AND r.id=$1 AND r.contact_permission_key IS NOT NULL AND NOT r.contact_authorization_pending
            AND r.voice_session_id IS NULL AND r.driver_code='internal' AND r.control_action IS NULL
            AND NOT r.response_only AND r.encrypted_checkpoint IS NULL AND r.delivery_state='PENDING'
            AND NOT r.effect_started AND (r.source_round_id IS NULL OR EXISTS (SELECT FROM public.conversation_rounds prior JOIN public.conversation_round_attempts p ON p.round_id=prior.id AND p.attempt_number=prior.attempt_count WHERE prior.id=r.source_round_id AND prior.room_id=r.room_id AND prior.status='SUPERSEDED' AND prior.resolved_by_round_id=r.id AND p.worker_id=$3 AND p.status='SUCCESS'))
          FOR NO KEY UPDATE OF room,r"
-    ).bind(round).bind(connection).bind(channel.worker).bind(agent).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
+    ).bind(round).bind(connection).bind(channel.worker).bind(agent).bind(channel.protocol).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
     let ids:Vec<Uuid>=sqlx::query_scalar(
         "SELECT message_id FROM public.conversation_round_messages WHERE round_id=$1 AND role='input'
          AND consumed_at IS NULL ORDER BY sequence LIMIT 101 FOR SHARE"
@@ -65,10 +66,10 @@ pub(super) async fn capture(
         let row = input::lock_input(tx, scope, *source)
             .await
             .map_err(ingress)?;
-        if !row.is_direct()
+        if (!row.is_direct() && channel.protocol != "one_bot")
             || row.status() != InputStatus::Admitted
             || !row.belongs_to(round)
-            || matches!(channel.protocol, "matrix" | "whatsapp")
+            || matches!(channel.protocol, "matrix" | "whatsapp" | "one_bot")
                 && external_ingress::push::has_media(tx, scope, *source)
                     .await
                     .map_err(storage)?
@@ -113,9 +114,11 @@ pub(super) async fn capture(
                         .await
                         .map_err(delivery_error)?
                 }
-                "one_bot" => one_bot::admitted_binding(tx, scope, key, room, sender, bot)
-                    .await
-                    .map_err(delivery_error)?,
+                "one_bot" => {
+                    one_bot::admitted_binding(tx, scope, key, room, sender, bot, row.is_direct())
+                        .await
+                        .map_err(delivery_error)?
+                }
                 "telegram" => admitted_binding(tx, scope, key, room, sender, bot)
                     .await
                     .map_err(|error| match error {
@@ -151,6 +154,7 @@ pub(super) async fn capture(
         channel,
         account: account.ok_or(DENIED)?,
         room,
+        group,
         requester,
         language,
         prompt,
@@ -188,7 +192,7 @@ pub(in crate::app::conversation::execution) async fn authorize(
     .map_err(storage)?
     .ok_or(DENIED)?;
     crate::app::conversation::inference::check_lease(tx, lease, completed).await?;
-    let model = context(tx, round.agent_id, &inputs.language).await?;
+    let model = context(tx, round.agent_id, &inputs.language, inputs.group).await?;
     let (expected, expected_admission) = prepare(model, round, &inputs)?;
     let correlation = inputs.channel.reference(round);
     if authority.requester_user_id != inputs.requester

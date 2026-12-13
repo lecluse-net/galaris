@@ -11,6 +11,12 @@ use futures_util::{StreamExt, stream};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+/// Historical archives can predate the first live checkpoint. Once present,
+/// the receiving account must match even when a new login reuses a DAV id.
+pub(crate) fn archive_matches(saved: Option<&str>, base: &str, login: &str) -> bool {
+    saved.is_none_or(|value| identity(base.trim().trim_end_matches('/'), login) == value)
+}
+
 fn identity(base: &str, bot: &str) -> String {
     hex::encode(Sha256::digest(json!([base, bot]).to_string()))
 }
@@ -231,7 +237,7 @@ async fn receive(
         {
             return Err(DeliveryError::Conflict);
         }
-        let source = push::record_talk(
+        let source = push::record_files(
             &mut tx,
             scope,
             ObservedText {

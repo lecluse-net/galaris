@@ -193,7 +193,9 @@ async fn one(state: &AppState, only: Option<Uuid>) -> Result<bool, sqlx::Error> 
     .await
     .ok()
     .flatten()
-    .filter(|ids| !ids.is_empty());
+    // OneBot returns an empty receipt only for a group member who left
+    // before dispatch. A lost acknowledgement still yields UNKNOWN.
+    .filter(|ids| !ids.is_empty() || scope.protocol == "one_bot");
 
     let mut tx = state.pool.begin().await?;
     let owned=sqlx::query_scalar::<_,Uuid>("SELECT id FROM public.conversation_rounds

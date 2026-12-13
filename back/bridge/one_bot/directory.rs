@@ -1,4 +1,4 @@
-//! OneBot directory and private messages use the same authenticated reverse socket.
+//! OneBot directory and messaging use the same authenticated reverse socket.
 use std::{collections::BTreeMap, time::Duration};
 
 use caseless::Caseless;
@@ -14,6 +14,8 @@ use crate::{
     core::http::AppState,
 };
 
+mod archive;
+pub(crate) use archive::{MAX_FILE_BYTES, archive_identity, download};
 mod messages;
 mod transport;
 use crate::core::params::crypto::Encryption;
@@ -81,14 +83,37 @@ async fn load(db: &mut Tx<'_>, key: &Encryption, scope: Scope) -> Option<Binding
     })
 }
 
+pub(crate) struct SessionProof {
+    account: Binding,
+    socket: Transport,
+}
+
+impl SessionProof {
+    pub(crate) async fn current(&self, tx: &mut Tx<'_>, key: &Encryption) -> bool {
+        transport::current(tx, key, &self.account).await.is_some() && self.socket.active()
+    }
+}
+
+type Directory = (String, String, Vec<(String, String)>);
+
 pub(crate) async fn directory(
     state: &AppState,
     scope: Scope,
     query: Option<&str>,
-) -> Option<(String, String, Vec<(String, String)>)> {
+) -> Option<Directory> {
+    directory_with_proof(state, scope, query)
+        .await
+        .map(|(_, entries)| entries)
+}
+
+pub(crate) async fn directory_with_proof(
+    state: &AppState,
+    scope: Scope,
+    query: Option<&str>,
+) -> Option<(SessionProof, Directory)> {
     let account = binding(state, scope).await?;
+    let transport = Transport::open(state, &account).await?;
     let users = tokio::time::timeout(Duration::from_secs(20), async {
-        let mut transport = Transport::open(state, &account).await?;
         let login = transport.call("get_login_info", None).await?;
         if identifier(&login["user_id"])? != account.user {
             return None;
@@ -108,12 +133,17 @@ pub(crate) async fn directory(
     })
     .await
     .ok()??;
-    let now = binding(state, scope).await?;
-    if account.platform != now.platform || !bool::from(account.fingerprint.ct_eq(&now.fingerprint))
-    {
+    let user = account.user.clone();
+    let proof = SessionProof {
+        account,
+        socket: transport,
+    };
+    let mut tx = state.pool.begin().await.ok()?;
+    if !proof.current(&mut tx, state.encryption.as_deref()?).await {
         return None;
     }
-    Some((account.user.clone(), account.user, users))
+    tx.commit().await.ok()?;
+    Some((proof, (user.clone(), user, users)))
 }
 
 fn identifier(value: &Value) -> Option<String> {

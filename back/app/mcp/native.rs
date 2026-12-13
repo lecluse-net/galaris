@@ -1838,6 +1838,16 @@ pub(crate) async fn verify(
     admit(tx, context, binding, call).await.map(|_| ())
 }
 
+pub(crate) async fn attachment_plan(
+    tx: &mut Tx<'_>, context: &Context, binding: &Binding, call: &EffectCall,
+) -> Result<crate::app::file_share::archive_read::Plan, InferenceError> {
+    context.work()?;
+    let (_, Permit::Source(read, _)) = Box::pin(admit(tx, context, binding, call)).await? else {
+        return Err(InferenceError::Forbidden);
+    };
+    crate::app::file_share::archive_read::Plan::prepare(tx, binding.agent, read.name(), &call.arguments).await
+}
+
 pub(crate) async fn console_probe(
     tx: &mut Tx<'_>,
     context: &Context,

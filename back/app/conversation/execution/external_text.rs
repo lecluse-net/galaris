@@ -1,4 +1,4 @@
-//! Private external text rounds. Keep the existing LLM owner and call budget,
+//! External text rounds. Keep the existing LLM owner and call budget,
 //! without exposing the internal Chat directory, tools or history.
 use super::*;
 use crate::{
@@ -105,13 +105,20 @@ async fn context(
     tx: &mut Tx<'_>,
     agent: i32,
     language: &str,
+    group: bool,
 ) -> Result<(text_admission::Model, String), InferenceError> {
-    text_admission::model_context(tx, agent, language, text_admission::TextTier::Conversation)
-        .await
-        .map_err(|error| match error {
-            text_admission::TextRejection::Storage(_) => InferenceError::Storage,
-            _ => InferenceError::ModelNotFound,
-        })
+    text_admission::model_context_for_room(
+        tx,
+        agent,
+        language,
+        text_admission::TextTier::Conversation,
+        group,
+    )
+    .await
+    .map_err(|error| match error {
+        text_admission::TextRejection::Storage(_) => InferenceError::Storage,
+        _ => InferenceError::ModelNotFound,
+    })
 }
 
 fn prepare(
@@ -162,7 +169,7 @@ pub(in crate::app::conversation) async fn dispatch(
 ) -> Result<Option<Uuid>, InferenceError> {
     let inputs = binding::capture(tx, key, round).await?;
     let agent = serde_json::from_value(inputs.proof["agent"].clone()).map_err(|_| DENIED)?;
-    let (model, system) = context(tx, agent, &inputs.language).await?;
+    let (model, system) = context(tx, agent, &inputs.language, inputs.group).await?;
     let claim = RoundClaim {
         round_id: round,
         attempt_id: Uuid::new_v4(),

@@ -32,6 +32,8 @@ use tokio_tungstenite::{
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+pub(super) const MAX_FRAME_BYTES:usize=4*1024*1024;
+
 pub(crate) fn routes() -> Router<AppState> {
     Router::new().route("/ws/onebot/{platform}/{user_id}", get(upgrade))
 }
@@ -127,8 +129,8 @@ async fn upgrade(
             return;
         };
         let limits = WebSocketConfig::default()
-            .max_message_size(Some(4 * 1024 * 1024))
-            .max_frame_size(Some(4 * 1024 * 1024));
+            .max_message_size(Some(MAX_FRAME_BYTES))
+            .max_frame_size(Some(MAX_FRAME_BYTES));
         let socket =
             WebSocketStream::from_raw_socket(TokioIo::new(stream), Role::Server, Some(limits))
                 .await;
@@ -152,6 +154,10 @@ pub(super) struct Transport {
 static HUB: LazyLock<Mutex<HashMap<i32, Transport>>> = LazyLock::new(Default::default);
 
 impl Transport {
+    pub(super) fn active(&self)->bool {
+        !self.stop.is_cancelled()
+    }
+
     pub(super) async fn open(_: &AppState, account: &Binding) -> Option<Self> {
         let current = HUB.lock().ok()?.get(&account.scope.connection_id)?.clone();
         (current.proof == messages::signature(account) && !current.stop.is_cancelled())

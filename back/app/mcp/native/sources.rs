@@ -33,14 +33,14 @@ impl Read {
     pub(super) fn description(self) -> &'static str {
         match self {
             Self::Documentation(Operation::ReadSource) => {
-                "Read a galaris:// resource returned by file_list, a packaged documentation source or shared document://<uuid> text. Use an exact memory://<uuid> for a private text memory when available. Use avatar_uri from an agent profile for base64 images up to 1 MiB. Pass revision for a saved Document version. For native process runs, selector accepts /nodes/<page> or /events/<cursor>. For HTML offset counts whole blocks and max_chars bounds serialized content."
+                "Read a galaris:// resource returned by file_list, a packaged documentation source or shared document://<uuid> text. Use an exact memory://<uuid> for a private text memory when available. For external Messenger attachments use the exact received URI in a separate Work tool call. Binary reads return up to 1 MiB as base64. Use avatar_uri from an agent profile for base64 images up to 1 MiB. Pass revision for a saved Document version. For native process runs, selector accepts /nodes/<page> or /events/<cursor>. For HTML offset counts whole blocks and max_chars bounds serialized content."
             }
             Self::Documentation(op) => op.description(),
             Self::Navigation(navigation::Tool::List) => {
                 "List galaris:// to discover agents, goals, Work, contacts, code, conversations, project tasks, calendars, topics, processes, skills and documentation. List document://folders/<uuid>/ shared with both the requester and the agent. Use document://folders/ for discovery and next_cursor to continue."
             }
             Self::Navigation(navigation::Tool::Info) => {
-                "Inspect an exact galaris://, memory://<uuid>, document://<uuid> or document://folders/<uuid>/ URI."
+                "Inspect an exact galaris://, memory://<uuid>, document://<uuid> or document://folders/<uuid>/ URI. For an external Messenger attachment use the exact received URI in a separate Work tool call."
             }
         }
     }

@@ -942,6 +942,7 @@ async fn goal_directory_receipts(
         }
         let receipt = ToolReceipt {
             memory_query: None,
+            attachment: None,
             call,
             binding: def.binding.clone(),
             content,

@@ -17,6 +17,8 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 
 mod native_tools;
+mod attachment;
+pub(crate) use attachment::exercise_attachment;
 
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
@@ -448,6 +450,17 @@ async fn seed_work_model(
     .bind(title)
     .fetch_one(&mut **tx)
     .await?;
+    seed_attempt(tx,driver,model_id,model_code,user,agent_id).await
+}
+
+async fn seed_attempt(
+    tx: &mut Transaction<'_, Postgres>,
+    driver: WorkDriver,
+    model_id: i32,
+    model_code: &str,
+    user: i32,
+    agent_id: i32,
+) -> Result<(WorkClaim, Uuid), sqlx::Error> {
     let work = WorkClaim {
         work_id: Uuid::new_v4(),
         attempt_id: Uuid::new_v4(),

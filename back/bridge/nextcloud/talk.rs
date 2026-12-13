@@ -10,7 +10,7 @@ use crate::{
     },
     core::{http::AppState, params::crypto::Encryption},
 };
-pub(crate) use inbox::serve;
+pub(crate) use inbox::{archive_matches, serve};
 use reqwest::{Method, RequestBuilder};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
