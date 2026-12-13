@@ -190,8 +190,11 @@ the schema, migration actions, reference data and privileges. It checks
 `rust-backend` readiness through the frontend, then refreshes the documentation index.
 
 Take a verified pre-upgrade backup and keep its encryption keys and matching file store.
-Failed convergence leaves application services stopped. Diagnose it using the update
-journal, then retry with a corrected candidate. To return to an earlier release, first
+Failed convergence leaves application services stopped. On an existing source installation,
+`make start`, `make restart` and `make update` automatically rerun DbAdmin from the current
+checkout after an interruption. DbAdmin checks the actual database and applies outstanding
+changes before services resume. Leave the pending marker in place. If convergence fails
+again, check the journal for the underlying error. To return to an earlier release, first
 restore the pre-upgrade database and files. Never start the older image on migrated data.
 
 Each attempt writes a private `artifacts/updates/update-*.log` file and prints its path.

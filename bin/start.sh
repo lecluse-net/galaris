@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
-# Exit 11 requests migration of a known coexistence installation. Exit 12
+# Exit 11 requests migration or resumption of an installed stack. Exit 12
 # delegates a new installation to the initializer and its empty-store checks.
 set -euo pipefail
 source bin/update-journal.sh
 update_maintenance_lock
-if [[ -e "$update_dbadmin_pending" || -L "$update_dbadmin_pending" ]]; then
-    echo 'A database update did not finish. Check the update journal and restore a verified pre-update backup before restarting.' >&2
-    exit 2
-fi
+update_check_fence
 compose=(docker compose "$@")
 
 refuse_start() {
@@ -29,6 +26,9 @@ for service in rust-backend frontend backend; do
     labels[$service]=$label
 done
 if (( ${#labels[@]} == 0 )); then
+    if [[ -d "$update_dbadmin_pending" ]]; then
+        refuse_start 'Cannot identify the installation for DbAdmin recovery'
+    fi
     for overlay in "$standalone_storage_file" "$update_storage_file"; do
         if [[ -e "$overlay" || -L "$overlay" ]]; then
             refuse_start 'Storage configuration remains but application containers are missing'
@@ -43,6 +43,10 @@ fi
 if [[ "${labels[rust-backend]:-}" != rust-only-v1 || "${labels[frontend]:-}" != rust-only-v1 ||
       -n "${labels[backend]+present}" ]]; then
     refuse_start 'Incomplete, mixed or unsupported application deployment'
+fi
+if [[ -d "$update_dbadmin_pending" ]]; then
+    echo 'Resuming the interrupted update with Rust DbAdmin.'
+    exit 11
 fi
 [[ -s "$standalone_storage_file" && ! -L "$standalone_storage_file" ]] || refuse_start 'Missing standalone storage configuration'
 compose+=(-f "$standalone_storage_file" -f compose.rust-only.yaml)

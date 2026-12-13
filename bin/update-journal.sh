@@ -106,14 +106,18 @@ update_journal_watch_backend() {
     update_backend_pending=true
 }
 
+update_check_fence() {
+    if [[ -L "$update_dbadmin_pending" || ( -e "$update_dbadmin_pending" && ! -d "$update_dbadmin_pending" ) ]]; then
+        echo 'Invalid DbAdmin pending marker.' >&2
+        return 2
+    fi
+}
+
 update_converge_application() {
     update_stage backend-stop
     # Persist the fence before stopping anything. A failed or interrupted update
     # leaves the old containers stopped so restore can inspect their metadata.
-    if [[ -L "$update_dbadmin_pending" ]]; then
-        echo 'Refusing a symlinked DbAdmin pending marker.' >&2
-        return 2
-    fi
+    update_check_fence || return
     if [[ ! -d "$update_dbadmin_pending" ]]; then
         update_journal_command dbadmin-fence mkdir -m 700 -- "$update_dbadmin_pending" || return
     fi

@@ -60,7 +60,10 @@ runs the Rust server’s integrated Console editor update command. Follow the [i
 Before upgrading an older installation, take a verified backup and save the matching file
 store and encryption keys. The update stops application traffic, runs the candidate Rust
 DbAdmin and checks readiness through the frontend. If convergence fails, the application
-stays stopped. Read the redacted journal in `artifacts/updates/` before retrying. To go back,
+stays stopped. On an existing source installation, `make start`, `make restart` and
+`make update` retry interrupted convergence from the current checkout. DbAdmin
+checks the actual database state before services resume. Keep the pending marker
+in place and review the redacted journal in `artifacts/updates/` if the problem persists. To go back,
 restore the pre-upgrade backup and matching files before starting the previous version.
 Never connect an older release to the migrated database. The source updater
 requires an installed `rust-backend` service and checks that the target supports

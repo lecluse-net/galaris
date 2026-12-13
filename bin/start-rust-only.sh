@@ -263,8 +263,10 @@ installed_identity() {
     printf '%s\n' "$identity"
 }
 preflight() {
-    if [[ -e "$update_dbadmin_pending" || -L "$update_dbadmin_pending" ]]; then
-        echo 'A database update did not finish. Restore a verified pre-update backup.' >&2
+    update_check_fence || return
+    # Retry the current checkout under the existing fence before switching revisions.
+    if [[ "$check_only" == true && -d "$update_dbadmin_pending" ]]; then
+        echo 'Run make start to finish the interrupted update before selecting another version.' >&2
         return 2
     fi
     "${standalone[@]}" config --quiet || return

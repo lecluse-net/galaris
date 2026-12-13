@@ -446,12 +446,14 @@ if UPDATE_TEST_FAILURE=rust_schema run_update APP_ENV=dev; then
 fi
 test "$(cat "$UPDATE_TEST_CONTAINER_STATE")" = stopped
 : > "$UPDATE_TEST_LOG"
-if env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" start APP_ENV=dev > "$case_dir/output.log" 2>&1; then
+if UPDATE_TEST_FAILURE=rust_schema env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" start APP_ENV=dev > "$case_dir/output.log" 2>&1; then
     echo 'FAIL: start bypassed the failed migration' >&2
     exit 1
 fi
-grep -q 'A database update did not finish' "$case_dir/output.log"
-test ! -s "$UPDATE_TEST_LOG"
+grep -q ' rust-backend dbadmin synchronize --python-coexist$' "$UPDATE_TEST_LOG"
+test -d "$case_dir/artifacts/.dbadmin-pending"
+if grep -Eq ' (up|rm) ' "$UPDATE_TEST_LOG"; then exit 1; fi
+: > "$UPDATE_TEST_LOG"
 
 touch "$case_dir/verified-backup.tar.gz"
 if env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" restore APP_ENV=dev \
@@ -473,12 +475,8 @@ grep -Fq -- "$case_dir/back-python/core/backup.py:/backup-command.py:ro" "$UPDAT
 grep -Fq 'backend /backup-command.py restore /backup/verified-backup.tar.gz' "$UPDATE_TEST_LOG"
 test "$(cat "$UPDATE_TEST_CONTAINER_STATE")" = stopped
 
-if run_update APP_ENV=dev; then
-    echo "FAIL: recovery skipped pending convergence guard" >&2
-    exit 1
-fi
-rmdir "$case_dir/artifacts/.dbadmin-pending"
 run_update APP_ENV=dev
+test ! -e "$case_dir/artifacts/.dbadmin-pending"
 grep -q ' rust-backend dbadmin synchronize --python-coexist$' "$UPDATE_TEST_LOG"
 test "$(cat "$UPDATE_TEST_CONTAINER_STATE")" = running
 unset UPDATE_TEST_CONTAINER_STATE UPDATE_TEST_PREVIOUS_BACKEND UPDATE_TEST_DATA_MOUNT
@@ -847,9 +845,13 @@ done
 if rust_only rust_schema; then exit 1; fi
 test -d "$case_dir/artifacts/.dbadmin-pending"
 if grep -Eq ' (up|rm) ' "$UPDATE_TEST_LOG"; then exit 1; fi
-if rust_only none; then echo 'Standalone bypassed unfinished DbAdmin' >&2; exit 1; fi
-test ! -s "$UPDATE_TEST_LOG"
-rmdir "$case_dir/artifacts/.dbadmin-pending"
+: > "$UPDATE_TEST_LOG"
+UPDATE_TEST_STACK=healthy UPDATE_TEST_DEPLOYMENT=rust-only-v1 \
+    env -u APP_ENV -u MAKEOVERRIDES MAKEFLAGS= \
+    make --no-print-directory -C "$case_dir" restart > "$case_dir/output.log" 2>&1
+awk '/ dbadmin synchronize / { sync_count++ } / up / { if (sync_count != 1) exit 1; ready++ }
+    END { if (ready != 1) exit 1 }' "$UPDATE_TEST_LOG"
+test ! -e "$case_dir/artifacts/.dbadmin-pending"
 for failure in readiness routed_readiness documentation; do
     if rust_only "$failure"; then echo "Standalone ignored $failure" >&2; exit 1; fi
     grep -Eq ' logs --no-color --timestamps --since [^ ]+ backend rust-backend$' "$UPDATE_TEST_LOG"

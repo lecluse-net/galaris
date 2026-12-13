@@ -194,7 +194,11 @@ via le frontend, puis actualise l’index documentaire.
 
 Conservez une sauvegarde vérifiée d’avant migration, ses clés de chiffrement et le
 stockage de fichiers correspondant. Si la convergence échoue, les services restent
-arrêtés. Consultez le journal avant de relancer avec un candidat corrigé. Pour
+arrêtés. Sur une installation existante depuis les sources, `make start`, `make restart`
+et `make update` relancent automatiquement DbAdmin après une interruption avec les
+sources courantes. DbAdmin examine la base et applique les changements restants avant
+la reprise du service. Laissez le marqueur en place. Si la convergence échoue encore,
+consultez le journal pour identifier la cause. Pour
 revenir à une version précédente, restaurez d’abord la base et les fichiers
 d’avant migration. Ne démarrez jamais l’ancienne image sur une base migrée.
 
