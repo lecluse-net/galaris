@@ -48,9 +48,11 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePrivilegeStore, privileges } from '@/core/authorize'
 import { apiErrorDetail, sessionGeneration } from '@/core/api'
-import { useLlmInvalidation } from '@/app/llm'
 import { websocket } from '@/core/websocket'
-import { conversationService, ConversationExecutionDetails, useConversationCallProgress, type ConversationRoundDetail } from '@/app/conversation'
+import {
+  conversationService, ConversationExecutionDetails, useConversationCallInvalidation,
+  useConversationCallProgress, type ConversationRoundDetail,
+} from '@/app/conversation'
 import { ExecutionResultComponent, reconcileAIResult, type ExecutionResult } from '@/app/work'
 import type { ConversationActivity, ConversationControlAction, LiveAgentRound } from '../types'
 import { chatService } from '../services/chatService'
@@ -214,7 +216,7 @@ const onLlmCallDelete = (response: { data?: { id: string } } | { id: string }) =
   llmCalls.value = llmCalls.value.filter(call => call.id !== id)
 }
 const onLlmCallCleanup = () => { if (expanded.value) void loadDetail() }
-useLlmInvalidation(() => expanded.value && roundId.value ? `${props.roomId}/${roundId.value}` : null, loadDetail)
+useConversationCallInvalidation(() => expanded.value && roundId.value ? `${props.roomId}/${roundId.value}` : null, loadDetail)
 
 async function loadDetail(): Promise<void> {
   const currentRoundId = roundId.value

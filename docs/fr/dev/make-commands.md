@@ -14,14 +14,14 @@ Le `Makefile` reste la référence. Installation standard : **`make install` →
 | `help` | Afficher les commandes publiques. |
 | `install` | Choisir PostgreSQL et un port libre (8484 par défaut), préparer configuration et secrets ; `INSTALL_PORT` permet l’automatisation. |
 | `build` | Construire les images avec cache sans modifier les conteneurs. |
-| `start` | Relancer les conteneurs existants ; appeler `update` s’ils sont absents, incomplets ou en échec. |
+| `start` | Initialiser un projet neuf, migrer une installation compatible ou relancer les conteneurs Rust installés. |
 | `stop` | Arrêter la stack en conservant les conteneurs. |
 | `uninstall` | Supprimer conteneurs et réseaux du projet ; proposer séparément la purge des volumes, images Compose locales et conteneurs orphelins (non par défaut). |
 | `uninstall FORCE` | Accepter automatiquement les trois confirmations : supprimer les volumes et leurs données, les images Compose locales et les conteneurs orphelins du projet. |
 | `restart` | Enchaîner `stop` puis `start`. |
 | `restart-service` | Redémarrer un seul service sans reconstruire ; `SERVICE` obligatoire. |
 | `status` | Afficher l'état des conteneurs ; filtrer avec `SERVICE` si nécessaire. |
-| `update` | Construire le checkout courant, sur toute branche ou tag et quel que soit `APP_ENV` ; `VERSION` sélectionne explicitement une référence Git. `RELEASE_DIR` déploie facultativement des images immuables qualifiées sans reconstruction. Attendre la convergence complète DbAdmin et la disponibilité, puis actualiser l'index documentaire. |
+| `update` | Reconstruire Rust depuis les sources locales ou sélectionner une révision compatible avec `VERSION`. Hors développement, `RELEASE_DIR` déploie un lot qualifié sans reconstruction. |
 | `save` | Sauvegarder PostgreSQL et `/data` sauf `/data/files` dans une archive privée ; `FILE` facultatif. Arrêter temporairement les services actifs, puis les relancer. |
 | `restore` | Vérifier puis restaurer `FILE=<archive>` ou l'archive passée comme deuxième argument ; conserver une sauvegarde de secours et laisser les services arrêtés. `/data/files` reste intact pour sa gestion rsync séparée. |
 | `update VERSIONS` | Lister tous les tags (versions les plus élevées d’abord), puis toutes les branches par ordre alphabétique, depuis le dépôt Git distant configuré, sans déploiement ni modification des sources locales. |
@@ -34,9 +34,9 @@ Le `Makefile` reste la référence. Installation standard : **`make install` →
 | `backup-executor` | Sauvegarder les homes, clés et registre de l'exécuteur dans `backups/`. |
 | `clean` | Supprimer les conteneurs et volumes de la stack. Destructif. |
 
-Le hot reload suffit pour les éditions Python/Vue en développement. `update` applique
-les nouvelles sources et configurations. `start` et `restart` ne construisent pas lorsque
-les conteneurs sont réutilisables ; une relance qui échoue déclenche au plus un `update GIT_UPDATE=0`.
+En développement, Vue bénéficie du rechargement à chaud. Pour appliquer les
+changements du serveur Rust, utilisez `make update`. Pour la sauvegarde et la restauration d’un lot qualifié,
+conservez le dossier `RELEASE_DIR` complet et les images installées.
 `restart-service` redémarre un service sans construire. `uninstall` demande une confirmation
 distincte pour les volumes, les images locales (`--rmi local`) et les conteneurs orphelins du
 projet. Les images avec un tag explicite et le cache partagé restent conservés ; aucun `prune`
@@ -84,15 +84,7 @@ La commande ne synchronise pas PostgreSQL.
 | `benchmark-operating-knowledge` | En développement, figer ou exécuter une comparaison appariée du guide opérationnel ; `ARGS='--max-cost 5 [--run]'`. Preuves sous `artifacts/`. |
 | `qualify-matrix` | Envoyer un texte/fichier synthétique dans un salon Matrix de test explicitement autorisé. |
 
-Les diagnostics de gestion utilisent le backend actif. Les scripts manuels restent accessibles
-avec leur lanceur Python dans ce conteneur :
-
-```bash
-docker compose exec backend python scripts/manual_test.py tests/manual/<script>.py
-```
-
-Lire le [guide des diagnostics manuels](../../../back/tests/manual/README.md) avant de les
-exécuter. Ils ne remplacent pas les tests automatisés sur base éphémère.
+Les diagnostics de gestion utilisent le service `rust-backend`.
 Voir [Tester les comportements](testing.md).
 
 ## Validation et livraison
@@ -102,7 +94,8 @@ Voir [Tester les comportements](testing.md).
 | `typecheck` | Pyright, vue-tsc, tests unitaires frontend et parité i18n. |
 | `lint` | Ruff backend et lint frontend. |
 | `format-check` | Contrôler le formatage du périmètre défini par le script dédié. |
-| `tests` | Tests backend avec PostgreSQL éphémère ; sélection via `ARGS`. |
+| `tests-rust` | Construire le serveur Rust et tester ses sondes HTTP sur PostgreSQL jetable. |
+| `tests` | Tests Python avec PostgreSQL éphémère ; sélection via `ARGS`. |
 | `tests-recovery` | Sélection de tests de reprise, reçus durables, retries et propriété des tentatives. |
 | `tests-harness-contracts` | Contrats de harnais, adaptateurs et intégration travail. |
 | `tests-providers` | Contrats fournisseurs sans appels API externes. |

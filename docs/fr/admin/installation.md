@@ -12,7 +12,7 @@ l’agent **Galaris** est créé avec le premier compte administrateur.
 
 Un hôte Linux avec Docker démarré, le plugin Docker Compose, Git, GNU Make, OpenSSL
 avec `flock` (`util-linux`) pour les verrous et `ss` (`iproute2`) pour vérifier les ports.
-Python, Node.js et PostgreSQL sont fournis dans les conteneurs.
+Rust, Node.js et PostgreSQL sont fournis dans les conteneurs.
 
 Récupérez les sources depuis le dépôt officiel :
 
@@ -76,18 +76,33 @@ Les fournisseurs IA et leurs clés se configurent ensuite dans l’interface.
 make start
 ```
 
-Le premier démarrage construit les sources du checkout courant, sur n'importe quelle branche
-ou tag et quel que soit `APP_ENV`. La commande prépare le volume partagé, initialise la base
-et attend la convergence complète du schéma et la disponibilité. Les réglages locaux sont conservés.
-Pour installer à partir d’images serveur déjà qualifiées, téléchargez le bundle GHCR par
-son empreinte OCI, puis utilisez `make update RELEASE_DIR=<dossier>`. Suivez le
-[parcours de publication et de téléchargement](../dev/reliability-operations.md).
+Le service Compose `rust-backend` assure seul l’API, les connexions
+WebSocket et les traitements de fond. `make start` détecte l’installation locale
+sans changer de révision Git.
 
-Ensuite, `make start` relance les conteneurs existants sans construire. Si un service manque,
-est en échec ou ne devient pas disponible, il tente une seule mise à jour complète. Une erreur
-d’accès à Docker ou de lecture de la configuration arrête la commande.
-Cette récupération reconstruit les sources présentes si nécessaire ; `start` ne change jamais
-de version Git et n'exige pas d'activer le mode développement.
+- **Projet neuf**. La commande initialise l’installation à partir des sources.
+  Prévoyez des volumes neufs ou des répertoires de données vides et une base vide.
+  DbAdmin Rust prépare le volume, initialise PostgreSQL et vérifie les secrets
+  internes avant l’ouverture du service.
+- **Migration d’une ancienne installation**. Avant de lancer la commande, laissez finir
+  les travaux Python, sauvegardez la base, les fichiers et les clés, puis conservez
+  le même projet Compose, les montages et `APP_ENV`. Gardez le conteneur et
+  l’image de l’ancien backend Python jusqu’à la fin de la migration.
+- **Installation Rust existante**. La commande réutilise les conteneurs installés.
+  `make restart` arrête les services puis suit les mêmes règles que `make start`.
+
+Si les conteneurs sont incomplets ou incohérents, `make start` s’arrête.
+Vérifiez `make status`, les montages et les journaux dans `artifacts/updates/`.
+Ne supprimez pas les volumes ni les protections DbAdmin pour forcer le démarrage.
+
+Après la bascule, vérifiez la connexion, la présence d’une réponse Chat après
+rechargement et la fin d’un travail représentatif. Certains anciens parcours restent à qualifier.
+Seule l’API Rust est disponible. Consultez l’historique des travaux encore en
+attente avant de soumettre une nouvelle demande.
+
+Pour un déploiement par images, téléchargez le lot GHCR qualifié par son empreinte OCI,
+puis utilisez `make update RELEASE_DIR=<dossier>`. Suivez le
+[parcours de publication et de téléchargement](../dev/reliability-operations.md).
 
 ## 4. Renseigner le token OpenRouter et discuter
 
@@ -139,8 +154,9 @@ distinctes, toutes à **non par défaut** :
 Entrée, un refus ou l’absence d’entrée conserve chaque ressource facultative. Les images
 avec un tag explicite, notamment PostgreSQL et search, et le cache de construction partagé
 sont conservés. Aucun `prune` global n’est exécuté. La configuration, les dossiers montés
-depuis l’hôte et les bases ou volumes externes restent conservés. Si les volumes sont
-conservés, un prochain `make start` réutilise leurs données.
+depuis l’hôte et les bases ou volumes externes restent conservés. Si vous conservez les volumes,
+gardez aussi une sauvegarde vérifiée. Après désinstallation, `make start` refuse
+d’initialiser un stockage déjà peuplé. Pour un arrêt temporaire, utilisez `make stop`.
 
 `make uninstall FORCE` répond automatiquement **oui aux trois confirmations**, sans lire
 l’entrée utilisateur. Les volumes et leurs données sont donc définitivement supprimés,
@@ -171,17 +187,10 @@ plus élevées d’abord), puis toutes les branches par ordre alphabétique. Ell
 sources locales et ne lance aucun déploiement, même avant `make install` ou avec des changements
 locaux. Un checkout Git et l’accès au dépôt distant sont nécessaires.
 
-`make update` récupère les images d’infrastructure, dont SearXNG, avant le build et le
-redémarrage. La version SearXNG suit celle épinglée
-dans `compose.yaml`, sans effacer la configuration existante. Un échec de récupération
-arrête la mise à jour en conservant les services actifs.
-
-Une fois les images préparées, la mise à jour arrête le frontend et les deux API,
-puis lance une seule synchronisation avec DbAdmin Rust en mode coexistence pour
-le schéma, les migrations de données, les données de référence et les privilèges.
-La disponibilité est vérifiée à travers le frontend après le démarrage des deux
-backends. Aucun réglage ne choisit un autre moteur. Un bundle sans l’image Rust
-exacte et qualifiée est refusé avant l’arrêt des services.
+Depuis les sources, `make update` construit les images avant d’interrompre le trafic, vérifie les montages et
+applique le schéma, les migrations de données, les données de référence et les
+privilèges avec DbAdmin Rust. Elle vérifie la disponibilité de `rust-backend`
+via le frontend, puis actualise l’index documentaire.
 
 Conservez une sauvegarde vérifiée d’avant migration, ses clés de chiffrement et le
 stockage de fichiers correspondant. Si la convergence échoue, les services restent
@@ -191,7 +200,7 @@ d’avant migration. Ne démarrez jamais l’ancienne image sur une base migrée
 
 Chaque tentative écrit un fichier privé `artifacts/updates/update-*.log`, dont le chemin
 est affiché au terminal. Il conserve les étapes, les codes de sortie, la sortie de la
-migration, les identités d’image et les logs des deux backends depuis le début de la tentative,
+migration, les identités d’image et les journaux du backend depuis le début de la tentative,
 sans limite aux dernières lignes. Les erreurs DbAdmin fatales et non fatales restent ainsi
 consultables dans ce fichier, même si le backend ne démarre pas ou si la tentative suivante
 recrée son conteneur. Les secrets reconnus sont masqués avant écriture et les 100 derniers
@@ -211,13 +220,12 @@ Les sources modifiées localement bloquent la récupération Git ; `.env` et les
 ignorés sont conservés. Pour appliquer la configuration, utilisez `make update`.
 Sans `.git`, `make update` construit les sources présentes et refuse `VERSION`.
 `APP_ENV` choisit le comportement applicatif et les images à construire, jamais les branches
-autorisées. `make update RELEASE_DIR=<dossier>` reste disponible pour un bundle qualifié.
+autorisées. `make update RELEASE_DIR=<dossier>` déploie un lot qualifié hors `dev`, sans `VERSION`.
 
 Si une mise à jour de la séparation Memory/Document a été arrêtée sur une contrainte
 `memory_items.share_id` ou `share_kind` lors de la création de contacts, récupérez le correctif
 puis relancez `make update`. DbAdmin reprend le transfert et la préparation des anciennes
 colonnes automatiquement ; les archives et les droits existants restent conservés.
-La distribution par registre d’images n’est pas encore prise en charge par ce chemin.
 
 ## Sauvegarde et restauration
 
@@ -236,8 +244,19 @@ symboliques sont conservés sans suivre leur cible. Les sockets ne sont pas des 
 persistants et ne sont pas archivés. L'archive contient des secrets ; ses droits sont `0600`.
 Elle n'est pas chiffrée et doit être stockée dans un emplacement protégé.
 
-La commande utilise l'image du backend installé, sans lancer DbAdmin. Elle arrête temporairement
-les services applicatifs actifs pour figer leurs écritures ; PostgreSQL reste disponible.
+Conservez l’image installée de `rust-backend` et le conteneur `ssh-executor` avec
+sa racine partagée `/data`. La sauvegarde et la restauration exécutent le binaire
+Rust et ses clients PostgreSQL (`pg_dump`, `pg_restore`, `psql`) dans un conteneur
+temporaire. Après la migration, ces opérations ne requièrent plus d’image du
+backend Python.
+
+Pour un déploiement par images, gardez le dossier `RELEASE_DIR` complet à son
+emplacement initial et les images qualifiées. Un vérificateur de provenance
+indépendant en Python s’exécute dans l’image qualifiée de l’exécuteur Code.
+
+La sauvegarde s’effectue sans synchronisation DbAdmin.
+Elle suspend les services applicatifs actifs pour figer leurs écritures.
+PostgreSQL reste disponible.
 Après sauvegarde, ces services sont relancés, même si la copie échoue. Un verrou commun interdit
 les sauvegardes, restaurations et déploiements concurrents depuis ces commandes.
 

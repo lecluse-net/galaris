@@ -6,6 +6,12 @@ Ce guide présente Galaris sans prérequis sur les modèles, les API ou Docker. 
 accessibles dépendent des droits de votre compte. Pour une vue d'ensemble, commencez
 par le [tour des fonctionnalités](../features.md).
 
+**Après une mise à jour**, rouvrez la Discussion et consultez l’état du travail
+avant de relancer une demande. Galaris utilise désormais uniquement le serveur Rust.
+Si un ancien travail reste en attente, transmettez son lien à l’administrateur
+pour qu’il vérifie la [migration](../admin/installation.md). Une seconde demande
+pourrait répéter une action déjà effectuée.
+
 | Votre besoin | Guide |
 |---|---|
 | Activer mon compte et trouver un agent | [Première connexion](#first-login) |

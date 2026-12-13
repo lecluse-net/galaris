@@ -421,8 +421,6 @@ externes des fichiers HTML ou 3D ne sont pas incorporées automatiquement.
 ## Migration et exploitation
 
 ```bash
-# Lecture seule : formats actuels, conversion simulée d’un échantillon, exceptions.
-docker compose exec backend python -m app.memory.html_migration
 # Développement : actions DbAdmin et réconciliation, sans restart.
 make sync-db
 # Production : nouvelle application et convergence avant disponibilité.

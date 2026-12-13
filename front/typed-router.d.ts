@@ -395,6 +395,13 @@ declare module 'vue-router/auto-routes' {
       { id: ParamValue<false> },
       | never
     >,
+    '//project/projects': RouteRecordInfo<
+      '//project/projects',
+      '/project/projects',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '//project/settings': RouteRecordInfo<
       '//project/settings',
       '/project/settings',
@@ -900,6 +907,14 @@ declare module 'vue-router/auto-routes' {
         | never
       pathParamNames:
         | 'id'
+    }
+    'app/project/pages/projects.vue': {
+      routes:
+        | '//project/projects'
+      views:
+        | never
+      pathParamNames:
+        | never
     }
     'app/project/pages/settings.vue': {
       routes:

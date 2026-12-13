@@ -35,6 +35,10 @@ function project(request, authorization) {
   const get = id => call('get', { id })
   return {
     get,
+    createProject: label => call('save_project', { label }),
+    shareProject: (id, version, grants) => call('share_project', {
+      id, expected_lock_version: version, level: 'private', can_write: false, grants,
+    }),
     create: data => call('create', { ...data, event_id: randomUUID() }),
     async change(id, action, changes) {
       const current = await get(id)
@@ -61,6 +65,18 @@ test('the same numbered task opens from home and stays in its branch across keyb
   const newTask = page.getByRole('button', { name: 'Nouvelle tâche', exact: true })
   const dialog = page.getByRole('dialog')
   const titleField = dialog.getByLabel('Titre de la tâche', { exact: true })
+  await page.getByRole('link', { name: 'Gérer les projets' }).click()
+  const name = 'Ateliers'
+  await page.getByRole('button', { name: 'Nouveau projet' }).click()
+  await dialog.getByLabel('Nom du projet').fill(name)
+  const saved = await submit(page, 'save_project', dialog.getByRole('button', { name: 'Enregistrer' }))
+  await page.getByRole('button', { name: 'Ouvrir les tâches de Ateliers' }).click()
+  await expect(page).toHaveURL('/project')
+  await page.reload()
+  await page.getByRole('button', { name: 'Ouvrir le projet courant' }).click()
+  await expect(dialog.getByLabel('Nom du projet')).toHaveValue(name)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
   await newTask.click()
   await expect(titleField).toBeFocused()
   await page.keyboard.type('Brouillon')
@@ -85,7 +101,7 @@ test('the same numbered task opens from home and stays in its branch across keyb
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
   expect(await api.get(root.id)).toMatchObject({
-    title, owner_user_id: user.id, status: 'NEW', priority: 'NORMAL', progress: 0,
+    title, project_id: saved.id, owner_user_id: user.id, status: 'NEW', priority: 'NORMAL', progress: 0,
     resource_uri: `galaris://project_task/${root.id}`,
   })
   await errors.settle()
@@ -111,7 +127,7 @@ test('the same numbered task opens from home and stays in its branch across keyb
   await dialog.getByLabel('Début', { exact: true }).press('Enter')
   await checked(await edited)
   expect((await api.get(root.id)).title).toBe(draftTitle)
-  expect(await api.get(child.id)).toMatchObject({ title: childTitle, parent_id: root.id })
+  expect(await api.get(child.id)).toMatchObject({ title: childTitle, project_id: saved.id, parent_id: root.id })
   await errors.settle()
   await api.change(child.id, 'edit', { start_date: '2034-05-01', due_date: '2034-05-03' })
   const successor = await api.create({
@@ -123,6 +139,18 @@ test('the same numbered task opens from home and stays in its branch across keyb
   )
 
   await page.goto('/project')
+  await page.getByRole('link', { name: 'Gérer les projets' }).click()
+  await page.getByRole('button', { name: 'Afficher ou masquer les tâches de Ateliers' }).click()
+  await expect(page.getByRole('link', { name: draftTitle, exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Nouveau projet' }).click()
+  await dialog.getByLabel('Nom du projet').fill('Visites')
+  await submit(page, 'save_project', dialog.getByRole('button', { name: 'Enregistrer' }))
+  await page.getByRole('button', { name: 'Ouvrir les tâches de Visites' }).click()
+  const selector = page.getByRole('combobox', { name: 'Projet', exact: true })
+  await expect(page.getByText('Visites', { exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: draftTitle, exact: true })).toHaveCount(0)
+  await selector.click()
+  await page.getByRole('option', { name, exact: true }).click()
   await page.getByRole('button', { name: `Déplier la tâche #${root.id}`, exact: true }).click()
   await expect(page.getByText(childTitle, { exact: false })).toBeVisible()
   await page.getByLabel(`Afficher la branche #${root.id}`, { exact: true }).click()
@@ -160,21 +188,23 @@ test('the same numbered task opens from home and stays in its branch across keyb
   expect(errors()).toEqual([])
 })
 
-test('revoking inherited access removes task metadata from Documents, exports and Discussion', async ({ page, request }) => {
+test('revoking project access removes task metadata from Documents, exports and Discussion', async ({ page, request }) => {
   test.setTimeout(120_000)
   const errors = collectPageErrors(page)
   const { user, authorization, fixture } = await signIn(page, request)
   const { email, password } = await checked(await request.post('/api/__test/seed'))
   const session = await checked(await request.post('/api/auth/login-json', { data: { email, password } }))
   const owner = project(request, headers(session))
-  const branch = await owner.create({ title: 'Dossier de la rencontre' })
+  const { id: project_id } = await owner.createProject('Rencontre')
+  const branch = await owner.create({ project_id, title: 'Dossier de la rencontre' })
   const title = 'Rencontre réservée au groupe'
   const child = await owner.create({ parent_id: branch.id, title })
   const topic = await checked(await request.post('/api/topics', { headers: headers(session), data: {
     title: `Calendrier de la rencontre ${fixture.agent_id}`, keywords: [],
   } }))
   await owner.change(child.id, 'topic', { topic_id: topic.id })
-  const share = grants => owner.change(branch.id, 'share', { level: 'private', can_write: false, grants })
+  let version = 1
+  const share = grants => owner.shareProject(project_id, version++, grants)
   await share([
     { kind: 'user', id: user.id, can_write: false },
     { kind: 'agent', id: fixture.agent_id, can_write: false },
@@ -250,7 +280,8 @@ test('successful work remains attributed without closing its task or counting de
   test.setTimeout(120_000)
   const { fixture, authorization } = await signIn(page, request, 'project-chat')
   const api = project(request, authorization)
-  const { id } = await api.create({ title: 'Évaluer les propositions' })
+  const { id: project_id } = await api.createProject('Propositions')
+  const { id } = await api.create({ project_id, title: 'Évaluer les propositions' })
   await api.change(id, 'time', { spent_on: '2026-03-01', duration_minutes: 45 })
   const work = await checked(await request.post('/api/work', { headers: authorization, data: {
     label: 'Synthèse des propositions', objective: '<p>Comparer les options proposées.</p>',
@@ -277,8 +308,7 @@ test('successful work remains attributed without closing its task or counting de
     headers: authorization, data: { client_message_id: randomUUID(), text: 'Lire la tâche', project_task_id: id },
   })
   expect(denied.status()).toBe(403)
-  await api.change(id, 'share', { level: 'private', can_write: false,
-    grants: [{ kind: 'agent', id: fixture.agent_id, can_write: true }] })
+  await api.shareProject(project_id, 1, [{ kind: 'agent', id: fixture.agent_id, can_write: true }])
   await page.getByRole('button', { name: 'Conversation', exact: true }).click()
   const panel = page.getByRole('region', { name: 'Conversation', exact: true })
   await panel.getByRole('combobox', { name: 'Ouvrir une conversation' }).press('ArrowDown')

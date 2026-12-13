@@ -13,18 +13,17 @@ active|app.memory
 active|app.example
 receipt|app.example
 receipt|core.websocket
-proxy|~^(GET|PATCH):/api/(example|other)$ rust-backend:8000;
 file|back/app/task/router.py
 file|back/app/task/tests/test_router.py
-file|back-rust/src/app/work/native_router.rs
-file|back-rust/src/app/work/models.rs
-file|back-rust/src/app/example/router.rs
+file|backend/src/app/work/native_router.rs
+file|backend/src/app/work/models.rs
+file|backend/src/app/example/router.rs
 file|back/core/websocket.py
-file|back-rust/src/core/websocket.rs
-contract|app.work|read|wired|work|back-rust/src/app/work/native_router.rs|Read works
+file|backend/src/core/websocket.rs
+contract|app.work|read|wired|work|backend/src/app/work/native_router.rs|Read works
 contract|app.work|write|absent|-|-|Write works
-contract|app.example|read|wired|-|back-rust/src/app/example/router.rs|Read the example
-contract|core.websocket|transport|wired|-|back-rust/src/core/websocket.rs|Transport wired directly by server bootstrap
+contract|app.example|read|wired|-|backend/src/app/example/router.rs|Read the example
+contract|core.websocket|transport|wired|-|backend/src/core/websocket.rs|Transport wired directly by server bootstrap
 EOF
 }
 
@@ -32,7 +31,7 @@ for gate in passed failed not-run; do
     result=$(fixture "$gate" | awk -f report.awk)
     [[ $result == *'**3 modules déclarés côté Python**, dont **1 reçus à 100 %** et **2 à qualifier**'* ]]
     [[ $result == *'`core.websocket` (hors liste), `app.example`'* ]]
-    [[ $result == *'~^(GET|PATCH):/api/(example|other)$ rust-backend:8000;'* ]]
+    [[ $result == *"Nginx et Vite"* ]]
     verified=0
     [[ $gate != passed ]] || verified=1
     [[ $result == *'| `app.work` | oui | 2/1 | 66.7% | 1 | 0/1 | 0 | 1/2 (50.0%) | '"$verified"'/2 ('* ]]

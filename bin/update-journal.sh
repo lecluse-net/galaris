@@ -3,30 +3,31 @@
 
 update_dbadmin_pending=artifacts/.dbadmin-pending
 update_storage_file=artifacts/updates/compose.storage.json
+standalone_storage_file=artifacts/updates/compose.storage.standalone.json
 
-# Resolve the actual application identity from the selected backend image
-# (different for source builds, development and immutable releases). Never
-# write the full Compose configuration, which includes database credentials.
-update_storage_overlay() (
+update_storage_overlay_for_identity() {
+    update_render_storage_overlay "$update_storage_file" storage-compose "$@"
+}
+
+update_render_storage_overlay() (
     set -o pipefail
-    local identity draft
-    identity=$(docker compose "$@" run --rm --no-deps -T --pull never --entrypoint sh backend \
-        -ec 'printf "%s:%s" "$(id -u app)" "$(id -g app)"') || return
+    local destination=$1 command=$2 identity=$3 draft
+    shift 3
     if [[ ! "$identity" =~ ^[1-9][0-9]*:[1-9][0-9]*$ ]]; then
         echo 'Unable to determine the non-root backend application identity.' >&2
         return 2
     fi
-    draft=$(mktemp "$update_storage_file.XXXXXX") || return
+    draft=$(mktemp "$destination.XXXXXX") || return
     trap 'rm -f -- "$draft"' EXIT
     docker compose "$@" config --format json |
         docker compose "$@" run --rm --no-deps -T --pull never \
-            --entrypoint /usr/local/bin/galaris-backend rust-backend storage-compose "$identity" >"$draft" || return
+            --entrypoint /usr/local/bin/galaris-backend rust-backend "$command" "$identity" >"$draft" || return
     if [[ ! -s "$draft" ]]; then
         echo 'Missing generated Rust storage configuration.' >&2
         return 2
     fi
     docker compose "$@" -f "$draft" config --quiet || return
-    mv -fT -- "$draft" "$update_storage_file"
+    mv -fT -- "$draft" "$destination"
 )
 
 update_maintenance_lock() {
@@ -105,7 +106,7 @@ update_journal_watch_backend() {
     update_backend_pending=true
 }
 
-update_converge_coexistence() {
+update_converge_application() {
     update_stage backend-stop
     # Persist the fence before stopping anything. A failed or interrupted update
     # leaves the old containers stopped so restore can inspect their metadata.
@@ -128,29 +129,6 @@ update_converge_coexistence() {
     update_stage backend-reset
     update_journal_command compose-reset docker compose "$@" rm --force frontend backend rust-backend || return
     update_journal_command dbadmin-unfence rmdir -- "$update_dbadmin_pending"
-}
-
-update_wait_coexistence() {
-    update_stage readiness
-    echo 'Waiting for the Rust and Python backends after database convergence...'
-    update_journal_watch_backend "$@"
-    update_journal_command compose-readiness docker compose "$@" up -d --no-build --pull never --wait --wait-timeout 300
-    update_journal_command coexistence-readiness docker compose "$@" exec -T frontend \
-        wget -q -O /dev/null http://127.0.0.1:8484/api/health/ready
-    update_journal_collect_backend
-}
-
-update_coexistence_images() {
-    local service container image
-    for service in backend rust-backend frontend; do
-        container=$(docker compose "$@" ps -q "$service") || return
-        if [[ -z "$container" ]]; then
-            echo "Required service did not start: $service" >&2
-            return 1
-        fi
-        image=$(docker inspect --format '{{.Image}}' "$container") || return
-        printf 'service=%s image=%s\n' "$service" "$image"
-    done
 }
 
 update_journal_collect_backend() {

@@ -5,12 +5,46 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/source/bin" "$work/tools"
-cp "$repo/bin/documentation.sh" "$work/source/bin/"
+cp "$repo/bin/"{documentation,refresh-documentation}.sh "$work/source/bin/"
 cp -R "$repo/tooling" "$work/source/"
 export DOC_TEST_ROOT="$work/source"
 cat > "$work/tools/docker" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "$1" == compose ]]; then
+  [[ "$2" == -f && "$3" == compose.yaml && "$4" == -f && "$5" == 'dev overlay.yaml' ]] || exit 92
+  shift 5
+  case "$*" in
+    'config --services')
+      printf '%s\n' backend frontend
+      if [[ "$DOC_TEST_STACK" != legacy ]]; then echo rust-backend; fi ;;
+    'ps -q rust-backend')
+      case "$DOC_TEST_STACK" in
+        missing) ;;
+        duplicate) printf 'rust-1\nrust-2\n' ;;
+        *) echo rust-1 ;;
+      esac ;;
+    'ps --all --quiet backend')
+      case "$DOC_TEST_STACK" in mixed|coexistence-v1) echo python-1 ;; esac ;;
+    'ps -q backend') echo python-1 ;;
+    'exec -T '*)
+      printf '%s\n' "$*" >> "$DOC_TEST_CALLS"
+      exit "${DOC_TEST_REFRESH_STATUS:-0}" ;;
+    *) echo "Unexpected live action: $*" >&2; exit 93 ;;
+  esac
+  exit 0
+fi
+if [[ "$1" == inspect ]]; then
+  [[ "$2" == --format && "$3" == *io.galaris.deployment* ]] || exit 94
+  case "$DOC_TEST_STACK" in
+    mixed) echo rust-only-v1 ;;
+    inconsistent)
+      if [[ "$4" == rust-1 ]]; then echo coexistence-v1; else echo unknown; fi ;;
+    inaccessible) exit 24 ;;
+    *) echo "$DOC_TEST_STACK" ;;
+  esac
+  exit 0
+fi
 if [[ "$1" == build ]]; then
   [[ -z "${DOC_TEST_BUILDS:-}" ]] || printf '%s\n' "$1" >> "$DOC_TEST_BUILDS"
   context=${@: -1}
@@ -30,6 +64,10 @@ done
 for source in docs/fr/asset.txt docs/en/asset.txt project/plans/example.json project/decisions/example.HTML; do
   [[ -f "$snapshot/$source" ]] || { echo "Missing documentation input: $source" >&2; exit 1; }
 done
+if [[ " $* " == *' app.documentation revision '* ]]; then
+  printf '%s\n' "$DOC_TEST_REVISION"
+  exit 0
+fi
 if [[ " $* " != *' --output /output '* ]]; then [[ -z "$output" ]]; exit 0; fi
 [[ -n "$output" ]]
 [[ "${DOC_TEST_MODE:-}" != failure ]] || exit 1
@@ -62,6 +100,21 @@ done
 run generate
 [[ $(stat -c %u "$work/source/docs/fr/architecture/generated/project-map.md") == "$(id -u)" ]]
 run check
+export DOC_TEST_CALLS="$work/calls" DOC_TEST_REVISION
+DOC_TEST_REVISION=$(printf '%064d' 42)
+refresh() { bash "$work/source/bin/refresh-documentation.sh" -f compose.yaml -f 'dev overlay.yaml'; }
+DOC_TEST_STACK=rust-only-v1 refresh
+[[ $(< "$DOC_TEST_CALLS") == "exec -T rust-backend galaris-backend documentation refresh --expected-revision $DOC_TEST_REVISION" ]]
+: > "$DOC_TEST_CALLS"
+for stack in coexistence-v1 legacy missing duplicate mixed inconsistent unknown inaccessible; do
+  if DOC_TEST_STACK=$stack refresh > "$work/error" 2>&1; then echo "Unexpected refresh: $stack" >&2; exit 1; fi
+done
+if DOC_TEST_STACK=rust-only-v1 DOC_TEST_REVISION=invalid refresh > "$work/error" 2>&1; then exit 1; fi
+[[ ! -s "$DOC_TEST_CALLS" ]]
+status=0
+DOC_TEST_STACK=rust-only-v1 DOC_TEST_REFRESH_STATUS=27 refresh || status=$?
+[[ "$status" == 27 && $(< "$DOC_TEST_CALLS") == "exec -T rust-backend galaris-backend documentation refresh --expected-revision $DOC_TEST_REVISION" ]]
+echo 'PASS: only standalone Rust may update the live index and preserve revision failures'
 for mode in failure extra output-link concurrent; do
   if DOC_TEST_MODE=$mode run generate > "$work/error" 2>&1; then printf 'Unexpected success: %s\n' "$mode" >&2; exit 1; fi
   [[ $(< "$work/source/docs/fr/architecture/generated/project-map.md") == generated ]]

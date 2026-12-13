@@ -1,0 +1,131 @@
+use super::*;
+use crate::core::settings::Settings;
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL"]
+async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error::Error>> {
+    let settings = Settings::from_env()?;
+    assert_eq!(settings.app_env, "test");
+    assert_eq!(settings.database.name, "rust_test");
+    let pool = crate::core::database::pool(&settings.database);
+    let mut db = pool.begin().await?;
+    let store = InferenceStore::new(pool);
+    let target = super::super::tests::fixture(&mut db).await?;
+    let code = format!("recovery-{}", Uuid::new_v4().simple());
+    sqlx::query(
+        "WITH provider AS (
+            INSERT INTO public.llm_providers(name,base_url)
+            VALUES($1,'https://synthetic.invalid/v1') RETURNING id
+        ), model AS (
+            INSERT INTO public.llms(llm_provider_id,code,llm_name,label)
+            SELECT id,$1,'synthetic-model','Synthetic Chat' FROM provider RETURNING id
+        ), profile AS (
+            INSERT INTO public.llm_profiles(code,label,created_at,updated_at,text_low_llm_id)
+            SELECT $1,'Synthetic Chat',now(),now(),id FROM model RETURNING id
+        ) UPDATE public.agents SET profile_id=profile.id,agent_driver='internal'
+          FROM profile WHERE agents.id=$2",
+    )
+    .bind(&code)
+    .bind(target.agent_id)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(
+        "UPDATE public.params SET value='[\"internal\"]' WHERE name='MESSENGER_ENABLED_CHANNELS'",
+    )
+    .execute(&mut *db)
+    .await?;
+    let input = TextInput {
+        client_id: Uuid::new_v4(),
+        text: "Synthetic interrupted native message",
+        format: None,
+        expected_deep: Some(false),
+        reply: None,
+        language: "fr",
+        resource_uris: &[],
+        displayed_repository: None,
+    };
+    let id = insert_with_work(&mut db, &target, &input, None, WorkInput::default(), None)
+        .await?
+        .unwrap();
+    // Simulate the former journal commit before the dispatch signal.
+    sqlx::query(
+        "UPDATE public.messenger_messages SET status='received',created_by=NULL,
+                metadata=metadata-'native_topic' WHERE id=$1",
+    )
+    .bind(id)
+    .execute(&mut *db)
+    .await?;
+    assert!(!recover(&mut db, &store, id).await?);
+    let denied: (String, String) =
+        sqlx::query_as("SELECT status,last_error FROM public.messenger_messages WHERE id=$1")
+            .bind(id)
+            .fetch_one(&mut *db)
+            .await?;
+    assert_eq!(denied, ("failed".into(), "AdmissionDenied".into()));
+    sqlx::query(
+        "WITH role AS (INSERT INTO public.roles(code) VALUES($1) RETURNING id),
+        assignment AS (INSERT INTO public.assignments(user_id,role_id,is_default)
+                       SELECT $2,id,true FROM role)
+        INSERT INTO public.role_privileges(role_id,privilege_id)
+        SELECT role.id,p.id FROM role CROSS JOIN public.privileges p WHERE p.code='CHAT_SEND'",
+    )
+    .bind(code)
+    .bind(target.requester)
+    .execute(&mut *db)
+    .await?;
+    for (column, value) in [
+        ("recipient_id", json!("agent:0")),
+        ("work_requested", json!(true)),
+        ("chat_expected_deep", json!(true)),
+    ] {
+        let mut modified = db.begin().await?;
+        sqlx::query("UPDATE public.messenger_messages SET metadata=metadata || $2 WHERE id=$1")
+            .bind(id)
+            .bind(json!({(column):value}))
+            .execute(&mut *modified)
+            .await?;
+        assert!(!recover(&mut modified, &store, id).await?);
+        modified.rollback().await?;
+    }
+    let mut old = db.begin().await?;
+    sqlx::query(
+        "UPDATE public.messenger_messages SET created_at=now()-interval '2 hours' WHERE id=$1",
+    )
+    .bind(id)
+    .execute(&mut *old)
+    .await?;
+    assert!(recover(&mut old, &store, id).await?);
+    let archived: bool = sqlx::query_scalar(
+        "SELECT status='admitted' AND last_error IS NULL AND
+        metadata#>>'{inbound_admission,disposition}'='dream_only' AND NOT EXISTS
+        (SELECT FROM public.conversation_round_messages WHERE message_id=$1)
+        FROM public.messenger_messages WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_one(&mut *old)
+    .await?;
+    assert!(archived);
+    old.rollback().await?;
+    assert!(recover(&mut db, &store, id).await?);
+    assert!(!recover(&mut db, &store, id).await?);
+    // A prior admission with only the final journal update missing must not
+    // invoke the scheduler a second time.
+    sqlx::query("UPDATE public.messenger_messages SET status='received' WHERE id=$1")
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
+    assert!(recover(&mut db, &store, id).await?);
+    let rounds: Vec<(String, String)> = sqlx::query_as(
+        "SELECT r.language,i.request->>'prompt' FROM public.messenger_messages m
+         JOIN public.conversation_round_messages l ON l.message_id=m.id AND l.role='input'
+         JOIN public.conversation_rounds r ON r.id=l.round_id
+         JOIN public.llm_inferences i ON i.request->>'run_id'=r.id::text
+         WHERE m.id=$1 AND m.status='admitted' AND m.last_error IS NULL",
+    )
+    .bind(id)
+    .fetch_all(&mut *db)
+    .await?;
+    assert_eq!(rounds, vec![("fr".into(), input.text.into())]);
+    db.rollback().await?;
+    Ok(())
+}

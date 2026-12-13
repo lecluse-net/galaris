@@ -1,0 +1,16 @@
+# The historical browser scenarios rely on the ASGI test server's in-process
+# provider doubles and /api/__test fixtures. Never run two API servers here.
+services:
+  backend:
+    networks:
+      default:
+        aliases: [rust-backend]
+  rust-backend:
+    # Explicit one-shot DbAdmin calls only. No application server.
+    profiles: [dbadmin]
+    command: [dbadmin, synchronize, --python-coexist, --mode, test]
+  frontend:
+    depends_on:
+      rust-backend: !reset null
+      backend:
+        condition: service_healthy

@@ -5,7 +5,7 @@
       {{ t('project.error') }}
       <template #action><q-btn color="primary" :label="t('common.retry')" @click="load" /></template>
     </q-banner>
-    <TaskTree v-else-if="result?.items.length" :tasks="result.items" :trackers="trackers" />
+    <TaskTree :project-id="projectId" v-else-if="result?.items.length" :tasks="result.items" :trackers="trackers" />
     <div v-else class="q-pa-sm">{{ t('project.empty') }}</div>
     <ListPagination :page="pagination.page" :page-size="pagination.rowsPerPage" :total="pagination.rowsNumber"
       :loading="loading" :label="t('project.pages')" :page-size-label="t('project.perPage')"
@@ -18,10 +18,10 @@ import { useI18n } from 'vue-i18n'
 import { ListPagination, usePaginatedQuery } from '@/core/util'
 import { projectService, type CatalogItem } from '../service'
 import TaskTree from './TaskTree.vue'
-const { parentId } = defineProps<{ parentId: number; trackers: CatalogItem[] }>()
+const { parentId, projectId } = defineProps<{ parentId: number; projectId?: number; trackers: CatalogItem[] }>()
 const { t } = useI18n()
 const pagination = ref({ page: 1, rowsPerPage: 50, rowsNumber: 0 })
 const { result, loading, error, load } = usePaginatedQuery(pagination, ({ page, rowsPerPage }) =>
-  projectService.list({ parent_id: parentId, page, page_size: rowsPerPage }))
-watch(() => parentId, load, { immediate: true })
+  projectService.list({ project_id: projectId, parent_id: parentId, page, page_size: rowsPerPage }))
+watch(() => [parentId, projectId], load, { immediate: true })
 </script>

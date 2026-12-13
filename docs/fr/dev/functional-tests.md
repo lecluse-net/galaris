@@ -33,7 +33,7 @@ Le catalogue de services et le YAML autonome sont couverts par
 `app/services/tests/test_service_catalog.py` : icônes SVG/PNG/GIF, ancien YAML, absence de
 secrets distribués, compatibilité et actualisation atomique avec repli hors ligne.
 `app/services/tests/test_naming_migration.py` vérifie les identités, les connexions, les
-secrets et les droits. `back-rust/tests/dbadmin/service-naming.sh` couvre la convergence
+secrets et les droits. `backend/tests/dbadmin/service-naming.sh` couvre la convergence
 native, les échecs et le rejeu. Le test de configuration de la messagerie vérifie que changer
 le driver n'actualise pas le catalogue des Services.
 `front/browser-tests/service-catalog.spec.mjs` couvre la copie, la reprise après échec de
@@ -3061,7 +3061,7 @@ installation existante après actualisation du WebAPK.
 | Inscription publique | Premier compte administrateur unique même en concurrence ; inscriptions suivantes fermées par défaut et réglables sans octroyer de droits ; page fermée, erreurs réseau et réponses tardives | `back/core/user/tests/test_registration_policy.py`, `back/core/params/tests/test_runtime_preferences.py`, `front/browser-tests/registration.spec.mjs` |
 | `core.authorize` | Les droits du router et des ressources refusent réellement les accès ; JSON, query et formulaire ne peuvent remplacer les règles serveur ni les identités du chemin, y compris pour la création de credentials MCP | `back/core/authorize/tests/test_route_security.py`, `test_resource_rules.py`, `test_assertions.py`, `test_guard_policy_parameters.py` |
 | `core.params` | Conserver une personnalisation ou adopter explicitement un nouveau défaut ; retrouver tous les réglages après dépliage, préserver les brouillons et les droits dans les préférences sur ordinateur et mobile | `back/core/params/tests/test_services.py`, `test_dbadmin.py`, `front/browser-tests/preferences.spec.mjs`, `params-layout.spec.mjs` |
-| DbAdmin Rust | Converger sans perte de données, respecter les dépendances, préserver les défauts, propriétaires et droits, reprendre après échec ou contention de verrou | `make tests-rust-dbadmin`, `make tests-rust-deployment`, `make tests-upgrade` |
+| DbAdmin Rust | Converger sans perte de données, respecter les dépendances, préserver les défauts, propriétaires et droits, reprendre après échec ou contention de verrou | `make tests-rust-dbadmin`, `make tests-rust-upgrade`, `make tests-backup`, `make tests-upgrade` |
 | Civilités initiales | Peupler une base neuve une seule fois ; préserver ensuite renommages, genres, ajouts et suppressions, même de toutes les lignes | `back/app/agent/tests/test_dbadmin.py` |
 | Civilités traduites | Traduire les clés initiales côté frontend, les conserver à l’enregistrement sans renommage et préserver les libellés personnalisés | `front/browser-tests/agents.spec.mjs` |
 | DB / runtime | Sessions isolées, concurrence, timeout et arrêt sans abandon de ressources | `back/core/tests/test_database_context.py`, `test_runtime_timeouts.py`, `back/tests/test_durable_concurrency.py` |

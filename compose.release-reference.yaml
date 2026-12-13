@@ -1,0 +1,11 @@
+# Historical fixture server, excluded from the promoted image archive.
+services:
+  backend:
+    image: ${GALARIS_RELEASE_BACKEND_IMAGE:?required}
+    build: !reset null
+    volumes: !override
+      - ./e2e/fixtures/browser-token:/run/galaris-browser/token:ro
+      - e2e-data:/data
+    working_dir: /app
+    environment:
+      PYTHONPATH: /app

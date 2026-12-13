@@ -1,0 +1,209 @@
+//! Incoming Talk calls. The HTTP session is unique to a single call, including cleanup.
+use crate::app::messenger::remote::Account;
+use reqwest::Method;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::time::Duration;
+use tokio::time::timeout;
+
+mod transport;
+use transport::Ocs;
+#[cfg(test)]
+mod tests;
+
+pub(super) struct Ring {
+    pub room: String,
+    pub remote: String,
+    pub external: String,
+    pub local: String,
+}
+
+pub(super) struct Joined {
+    pub settings: Value,
+    pub session: String,
+    pub user: String,
+    room: String,
+    remote: String,
+    api: Ocs,
+}
+
+fn number(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| value.as_str()?.parse().ok())
+}
+
+fn token(room: &str) -> bool {
+    (1..=255).contains(&room.len())
+        && room
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+fn audio(room: &Value) -> bool {
+    room["permissions"].is_null()
+        || number(&room["permissions"]).is_some_and(|p| p == 0 || p & 16 != 0)
+}
+
+fn user<'a>(room: &'a Value, login: &'a str) -> Result<&'a str, ()> {
+    let actor = room["actorId"].as_str().unwrap_or(login);
+    if actor.trim().is_empty() || (!room["actorType"].is_null() && room["actorType"] != "users") {
+        return Err(());
+    }
+    Ok(actor)
+}
+
+// Never select the first of several callers, even when only one is a known contact.
+fn peer<'a>(participants: &'a Value, local: &str) -> Result<&'a Value, ()> {
+    let mut other = None;
+    for row in participants.as_array().ok_or(())? {
+        if row["actorType"] == "bots" {
+            continue;
+        }
+        let id = actor(row)?;
+        if id != local && other.replace(row).is_some() {
+            return Err(());
+        }
+    }
+    other.ok_or(())
+}
+
+fn actor(row: &Value) -> Result<&str, ()> {
+    let id = row["actorId"]
+        .as_str()
+        .or_else(|| row["userId"].as_str())
+        .ok_or(())?;
+    if id.trim().is_empty() || (!row["actorType"].is_null() && row["actorType"] != "users") {
+        return Err(());
+    }
+    Ok(id)
+}
+
+async fn detect(api: &Ocs, room: &Value) -> Result<Ring, ()> {
+    let key = room["token"].as_str().filter(|s| token(s)).ok_or(())?;
+    let local = user(room, &api.login)?;
+    let participants = api.call(Method::GET, key).await?;
+    let other = peer(&participants, local)?;
+    let remote = actor(other)?;
+    let stamp = number(&room["callStartTime"])
+        .filter(|v| *v > 0)
+        .map(|v| v.to_string())
+        .or_else(|| {
+            other["sessionId"]
+                .as_str()
+                .filter(|s| !s.is_empty() && *s != "0")
+                .map(String::from)
+        })
+        .ok_or(())?;
+    // Only the stable fingerprint can reach the durable call record.
+    let external = hex::encode(Sha256::digest(
+        serde_json::to_vec(&(key, remote, stamp)).map_err(|_| ())?,
+    ));
+    Ok(Ring {
+        room: key.into(),
+        remote: remote.into(),
+        external,
+        local: local.into(),
+    })
+}
+
+pub(super) async fn ringing(account: &Account) -> Result<Vec<Ring>, ()> {
+    poll(&Ocs::new(account)?).await
+}
+
+async fn poll(api: &Ocs) -> Result<Vec<Ring>, ()> {
+    let rooms = api.get("v4/room").await?;
+    let mut rings = vec![];
+    for room in rooms
+        .as_array()
+        .ok_or(())?
+        .iter()
+        .filter(|room| room["hasCall"] == true && audio(room))
+        .take(16)
+    {
+        if let Ok(ring) = detect(api, room).await {
+            rings.push(ring);
+        }
+    }
+    Ok(rings)
+}
+
+pub(super) async fn join(account: &Account, room: &str, remote: &str) -> Result<Joined, ()> {
+    open(Ocs::new(account)?, room, remote).await
+}
+
+async fn open(mut api: Ocs, room: &str, remote: &str) -> Result<Joined, ()> {
+    if !token(room) || remote.trim().is_empty() {
+        return Err(());
+    }
+    let mut active = false;
+    let result = timeout(Duration::from_secs(6), async {
+        api.login_web().await;
+        let participant = api.active(room, &mut active).await?;
+        let session = participant["sessionId"]
+            .as_str()
+            .filter(|s| !s.is_empty() && *s != "0")
+            .ok_or(())?
+            .to_owned();
+        let data = api.get(&format!("v4/room/{room}")).await?;
+        if data["token"] != room || data["hasCall"] != true || !audio(&data) || !audio(&participant)
+        {
+            return Err(());
+        }
+        let local = user(&data, &api.login)?.to_owned();
+        if user(&participant, &local)? != local {
+            return Err(());
+        }
+        check(&api, room, &local, remote).await?;
+        let settings = api
+            .get(&format!("v3/signaling/settings?token={room}"))
+            .await?;
+        if !settings.is_object() {
+            return Err(());
+        }
+        Ok((settings, session, local))
+    })
+    .await;
+    let Ok(Ok((settings, session, user))) = result else {
+        if active {
+            let _ = timeout(Duration::from_secs(2), api.deactivate(room)).await;
+        }
+        return Err(());
+    };
+    Ok(Joined {
+        settings,
+        session,
+        user,
+        room: room.into(),
+        remote: remote.into(),
+        api,
+    })
+}
+
+async fn check(api: &Ocs, room: &str, local: &str, remote: &str) -> Result<(), ()> {
+    let participants = api.call(Method::GET, room).await?;
+    (actor(peer(&participants, local)?)? == remote)
+        .then_some(())
+        .ok_or(())
+}
+
+pub(super) async fn ping(joined: &Joined) -> Result<(), ()> {
+    check(&joined.api, &joined.room, &joined.user, &joined.remote).await
+}
+
+pub(super) async fn enter(joined: &Joined) -> Result<(), ()> {
+    ping(joined).await?;
+    joined
+        .api
+        .call(Method::POST, &joined.room)
+        .await
+        .map(|_| ())
+}
+
+pub(super) async fn leave(joined: &Joined) {
+    // Cleanup is independent: a failed call DELETE must not strand the active session.
+    let _ = timeout(
+        Duration::from_secs(3),
+        joined.api.call(Method::DELETE, &joined.room),
+    )
+    .await;
+    let _ = timeout(Duration::from_secs(3), joined.api.deactivate(&joined.room)).await;
+}

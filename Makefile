@@ -8,7 +8,7 @@ endif
 APP_ENV ?= prod
 export APP_ENV
 # VERSION is passed as an environment value, never interpolated into shell code.
-export VERSION
+export VERSION RELEASE_DIR
 GALARIS_BACKUP_ARCHIVE := $(if $(FILE),$(FILE),$(if $(filter restore,$(firstword $(MAKECMDGOALS))),$(word 2,$(MAKECMDGOALS))))
 export GALARIS_BACKUP_ARCHIVE
 GALARIS_BACKUP_KEEP_STOPPED := $(KEEP_STOPPED)
@@ -26,8 +26,11 @@ override GALARIS_BUILD_REVISION := $(shell git rev-parse HEAD 2>/dev/null || pri
 export GALARIS_BUILD_REVISION
 
 # Base compose command configuration
-COMPOSE_FILES := -f compose.yaml
-COMPOSE_STOP_FILES := -f compose.yaml -f compose.turn.yaml
+# Include the legacy service definition for offline tools and migration
+# inspection. Runtime activation always applies the standalone overlay last.
+COMPOSE_TOOLING := $(if $(wildcard compose.tools.yaml),-f compose.tools.yaml)
+COMPOSE_FILES := -f compose.yaml $(COMPOSE_TOOLING)
+COMPOSE_STOP_FILES := -f compose.yaml $(COMPOSE_TOOLING) -f compose.turn.yaml
 
 ifeq ($(POSTGRES_MODE),embedded)
 	COMPOSE_FILES += -f compose.postgres.yaml
@@ -110,24 +113,44 @@ memory-benchmark: ## Generate, validate or score an entirely synthetic memory re
 # Usual container administration commands
 # ====================================================================================
 
-start: ## Start existing containers; run a full update if missing or failed
+start: ## Start Rust, initialize a new source installation or migrate an existing one
 	@test -f .env || { echo "Run make install, configure .env, then run make start."; exit 2; }
 	@status=0; bash bin/start.sh $(COMPOSE_FILES) || status=$$?; \
-	if [ "$$status" -eq 10 ]; then \
-		$(MAKE) update GIT_UPDATE=0; \
+	if [ "$$status" -eq 11 ]; then \
+		$(MAKE) _start-backend; \
+	elif [ "$$status" -eq 12 ]; then \
+		$(MAKE) _init-backend; \
 	elif [ "$$status" -ne 0 ]; then \
 		exit "$$status"; \
 	fi
 	@echo "Open $(APP_HOST) in your browser."
 .PHONY: start
 
-start-rust-only: ## Rebuild and start Rust without the Python API on an existing installation
-	@test -f .env || { echo "Configure and start an installation with make start first."; exit 2; }
-	@test -z "$(strip $(RELEASE_DIR))" || { echo "A qualified release requires make update RELEASE_DIR=..."; exit 2; }
-	@bash bin/start-rust-only.sh $(COMPOSE_FILES)
-	@echo "Open $(APP_HOST) in your browser. To restore coexistence, make start will run make update and rebuild both backends."
-.PHONY: start-rust-only
+_init-backend:
+	@test -f .env || { echo "Run make install and configure .env first."; exit 2; }
+	@test -z "$${VERSION:-}$${RELEASE_DIR:-}" || { echo "Initialize from the current source checkout."; exit 2; }
+	@bash bin/init-rust-only.sh $(COMPOSE_FILES)
+	@echo "Open $(APP_HOST) in your browser."
+.PHONY: _init-backend
 
+_start-backend:
+	@test -f .env || { echo "Configure and start an installation with make start first."; exit 2; }
+	@test -z "$${RELEASE_DIR:-}" || { echo "A qualified release requires make update RELEASE_DIR=..."; exit 2; }
+	@bash bin/start-rust-only.sh $(COMPOSE_FILES)
+	@echo "Open $(APP_HOST) in your browser."
+.PHONY: _start-backend
+
+_update-backend:
+	@test -f .env || { echo "Configure and start an installation first."; exit 2; }
+	@test -z "$${RELEASE_DIR:-}" || { echo "A qualified release requires make update RELEASE_DIR=..."; exit 2; }
+ifneq ($(if $(filter 0,$(GIT_UPDATE)),,$(strip $(VERSION))),)
+	@bash bin/update-source.sh --rust-only $(COMPOSE_FILES)
+	@$(MAKE) _update-backend GIT_UPDATE=0
+else
+	@bash bin/start-rust-only.sh $(COMPOSE_FILES)
+	@echo "Open $(APP_HOST) in your browser."
+endif
+.PHONY: _update-backend
 
 
 stop: ## Stop containers without removing them
@@ -170,7 +193,7 @@ logs-front: ## Display frontend logs only
 
 logs-back: ## Display backend logs only
 	@echo "📋 Backend logs (Ctrl+C to quit)..."
-	docker compose $(COMPOSE_FILES) logs -f backend
+	docker compose $(COMPOSE_FILES) logs -f rust-backend
 .PHONY: logs-back
 
 
@@ -181,12 +204,12 @@ logs-search: ## Display search logs only
 .PHONY: logs-search
 
 check-search: ## Probe real search availability using a small public corpus (external requests)
-	docker compose $(COMPOSE_FILES) exec -T backend python -m tests.manual.search $(ARGS)
+	docker compose $(COMPOSE_FILES) run --rm --no-deps -T --entrypoint python backend -m tests.manual.search $(ARGS)
 .PHONY: check-search
 
 
 status: ## Display container status (optional SERVICE=backend|browser-executor|...)
-	docker compose $(COMPOSE_FILES) ps $(if $(strip $(SERVICE)),"$(SERVICE)")
+	docker compose $(COMPOSE_FILES) ps $(if $(strip $(SERVICE)),"$(patsubst backend,rust-backend,$(SERVICE))")
 .PHONY: status
 
 
@@ -197,7 +220,7 @@ logs-browser: ## Display isolated browser executor logs only
 
 restart-service: ## Restart one service without rebuilding (SERVICE=backend|browser-executor|...)
 	@test -n "$(strip $(SERVICE))" || { echo "Usage: make restart-service SERVICE=<service>"; exit 2; }
-	docker compose $(COMPOSE_FILES) restart "$(SERVICE)"
+	docker compose $(COMPOSE_FILES) restart "$(patsubst backend,rust-backend,$(SERVICE))"
 .PHONY: restart-service
 
 
@@ -260,21 +283,14 @@ ifneq ($(strip $(RELEASE_DIR)),)
 ifeq ($(APP_ENV),dev)
 	@echo "RELEASE_DIR is reserved for prod-like environments."; exit 2
 else
-	@bash bin/update-release.sh "$(RELEASE_DIR)" $(COMPOSE_FILES)
+	@bash bin/update-release.sh "$$RELEASE_DIR" $(COMPOSE_FILES)
 endif
 else
-ifneq ($(if $(filter 0,$(GIT_UPDATE)),,$(strip $(VERSION))),)
-	@bash bin/update-source.sh
-	@# Reload the selected version's Makefile and recompute Compose/build settings.
-	@$(MAKE) update GIT_UPDATE=0
-else
-	@bash bin/update-runtime.sh $(COMPOSE_FILES)
-	@echo "✅ Update complete ($(APP_ENV))."
-	@echo "Open $(APP_HOST) in your browser."
-endif
+	@$(MAKE) _update-backend
 endif
 endif
 .PHONY: update
+
 
 VERSIONS:
 	@$(if $(filter update,$(MAKECMDGOALS)),:,echo "Use make update VERSIONS."; exit 2)
@@ -283,6 +299,8 @@ VERSIONS:
 tests-update: ## Verify installation and development/production updates without changing the running stack
 	@bash bin/test-update.sh
 	@bash bin/test-update-git.sh
+	@bash bin/test-update-rust-only.sh
+	@bash bin/test-init-rust-only.sh
 .PHONY: tests-update
 
 tests-documentation: ## Verify the offline documentation runner and its real container confinement
@@ -312,31 +330,31 @@ sync-db: ## Development only: synchronize schema and reference data without rest
 
 generate-accessors: ## Development only: regenerate Python/TypeScript privilege and parameter accessors
 	@test "$(APP_ENV)" = dev || { echo "make generate-accessors is reserved for APP_ENV=dev."; exit 2; }
-	docker compose $(COMPOSE_FILES) exec -T backend python -c 'from core.authorize.privilege_service import PrivilegeService; service = PrivilegeService(); service.generate_definitions_files(service.get_code_privileges())'
+	docker compose $(COMPOSE_FILES) run --rm --no-deps -T --entrypoint python backend -c 'from core.authorize.privilege_service import PrivilegeService; service = PrivilegeService(); service.generate_definitions_files(service.get_code_privileges())'
 .PHONY: generate-accessors
 
 rebuild-source-memory: ## Rebuild Agent/Goal memory projections (ARGS='--all|--recreate --provider code')
-	docker compose $(COMPOSE_FILES) exec backend sh -c 'python scripts/rebuild_source_memories.py $(ARGS)'
+	docker compose $(COMPOSE_FILES) run --rm --no-deps -T --entrypoint sh backend -c 'python scripts/rebuild_source_memories.py $(ARGS)'
 .PHONY: rebuild-source-memory
 
 rebuild-messenger-contacts: ## Rebuild private contact memories from the Messenger journal
-	docker compose $(COMPOSE_FILES) exec backend sh -c 'python scripts/rebuild_messenger_contacts.py'
+	docker compose $(COMPOSE_FILES) run --rm --no-deps -T --entrypoint sh backend -c 'python scripts/rebuild_messenger_contacts.py'
 .PHONY: rebuild-messenger-contacts
 
 rebuild-memory-index: ## Queue semantic memory index rebuilds (ARGS='--all')
-	docker compose $(COMPOSE_FILES) exec backend sh -c 'python scripts/rebuild_memory_embeddings.py $(ARGS)'
+	docker compose $(COMPOSE_FILES) run --rm --no-deps -T --entrypoint sh backend -c 'python scripts/rebuild_memory_embeddings.py $(ARGS)'
 .PHONY: rebuild-memory-index
 
 rebuild-memory-links: ## Reconcile derived memory links (ARGS='--item-id UUID|--without-suggestions')
-	docker compose $(COMPOSE_FILES) exec backend sh -c 'python scripts/rebuild_memory_links.py $(ARGS)'
+	docker compose $(COMPOSE_FILES) run --rm --no-deps -T --entrypoint sh backend -c 'python scripts/rebuild_memory_links.py $(ARGS)'
 .PHONY: rebuild-memory-links
 
 
 
 upgrade-deps-back: ## Update backend dependencies
 	@echo "🔒 Updating backend dependencies..."
-	docker compose $(COMPOSE_FILES) exec backend uv lock
-	docker compose $(COMPOSE_FILES) exec backend uv sync --frozen --no-cache
+	docker compose $(COMPOSE_FILES) run --rm --no-deps -T --entrypoint uv backend lock
+	docker compose $(COMPOSE_FILES) run --rm --no-deps -T --entrypoint uv backend sync --frozen --no-cache
 .PHONY: upgrade-deps-back
 
 
@@ -420,7 +438,7 @@ endif
 
 typecheck: ## Run strict backend and frontend type checking
 	@echo "🔎 Backend type checking (Pyright strict)..."
-	docker compose $(COMPOSE_FILES) exec backend sh -c 'python -m pyright'
+	docker compose $(COMPOSE_FILES) run --rm --no-deps -T --entrypoint sh backend -c 'python -m pyright'
 	@echo "🔎 Frontend type checking (vue-tsc)..."
 	docker compose $(COMPOSE_FILES) exec frontend npm run type-check
 	@echo "🧪 Frontend unit tests..."
@@ -449,9 +467,6 @@ tests-rust-upgrade: ## Rehearse a populated Python-to-Rust upgrade using RUST_DB
 	@bash -c 'source "$$0"' bin/test-back-rust.sh --upgrade
 .PHONY: tests-rust-upgrade
 
-tests-rust-deployment: ## Qualify make update from Python data using local legacy and Rust runtime images
-	@bash bin/test-rust-deployment.sh
-.PHONY: tests-rust-deployment
 
 tests-rust-document: ## Qualify the Rust Document HTTP journeys against disposable PostgreSQL
 	@bash -c 'source "$$0"' bin/test-back-rust.sh --document
@@ -479,9 +494,9 @@ tests-rust-calendar: ## Test the Rust Calendar, its connections and its synchron
 
 tests-rust-console: ## Qualify the Rust Console transport against an isolated OpenSSH server
 	docker build --target console-tests \
-		--build-context skills_source=./back/app/skill/system_skills \
-		--build-context service_catalog_source=./back/app/services/service_catalog \
-		--build-context galaris_exec_source=./galaris-exec -f back-rust/Dockerfile back-rust
+		--build-context skills_source=./backend/assets/system_skills \
+		--build-context service_catalog_source=./backend/assets/service_catalog \
+		--build-context galaris_exec_source=./galaris-exec -f backend/Dockerfile backend
 .PHONY: tests-rust-console
 tests-rust-console-admin: ## Qualify Rust Console administration with isolated PostgreSQL and the SSH executor
 	@bash -c 'source "$$0"' bin/test-back-rust.sh --console-admin
@@ -671,12 +686,12 @@ tests-release: ## Qualify the exact production images in RELEASE_DIR before prom
 .PHONY: tests-release
 
 lint: ## Check high-confidence Python errors in the development container
-	docker compose $(COMPOSE_FILES) exec -T backend uv run --frozen ruff check app core bridge scripts main.py
+	docker compose $(COMPOSE_FILES) run --rm --no-deps -T --entrypoint uv backend run --frozen ruff check app core bridge scripts main.py
 	docker compose $(COMPOSE_FILES) exec -T frontend npm run lint
 .PHONY: lint
 
 format-check: ## Check formatting of the newly extracted reliability modules
-	docker compose $(COMPOSE_FILES) exec -T backend python scripts/check_format.py --check
+	docker compose $(COMPOSE_FILES) run --rm --no-deps -T --entrypoint python backend scripts/check_format.py --check
 .PHONY: format-check
 
 tests-coverage: ## Measure all backend sources once and enforce the existing critical floors
@@ -706,7 +721,7 @@ benchmark-operating-knowledge: ## Freeze or run paired operating-prompt benchmar
 .PHONY: benchmark-operating-knowledge
 
 benchmark-embedded-harnesses: ## Compare paired Chat and Work cases in an isolated backend (ARGS, LAB_ACCESS_TOKEN)
-	docker compose $(COMPOSE_FILES) exec -T -e LAB_ACCESS_TOKEN backend python scripts/benchmark_embedded_harnesses.py $(ARGS)
+	docker compose $(COMPOSE_FILES) run --rm --no-deps -T -e LAB_ACCESS_TOKEN --entrypoint python backend scripts/benchmark_embedded_harnesses.py $(ARGS)
 .PHONY: benchmark-embedded-harnesses
 
 qualify-documents: ## Inventory private documents, run bounded profile trials, or check reviewed answers (ARGS)
@@ -719,7 +734,7 @@ qualify-documents: ## Inventory private documents, run bounded profile trials, o
 .PHONY: qualify-documents
 
 qualify-document-rag: ## Run bounded real-agent RAG cases on disposable synthetic documents (ARGS)
-	@bash bin/qualify-document-rag.sh $(ARGS)
+	@bash bin/qualify-document-rag.sh $(COMPOSE_FILES) -- $(ARGS)
 .PHONY: qualify-document-rag
 .PHONY: qualify-lab
 

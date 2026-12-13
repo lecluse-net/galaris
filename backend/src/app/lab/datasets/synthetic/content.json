@@ -1,0 +1,101 @@
+{
+  "$defs": {
+    "JsonValue": {},
+    "LabInput": {
+      "additionalProperties": false,
+      "properties": {
+        "variable_value": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "context": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Context",
+          "type": "object"
+        }
+      },
+      "required": [
+        "variable_value"
+      ],
+      "title": "LabInput",
+      "type": "object"
+    },
+    "SyntheticCase": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 400,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "input_data": {
+          "$ref": "#/$defs/LabInput"
+        },
+        "expected_output": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "categories": {
+          "items": {
+            "enum": [
+              "nominal",
+              "ambiguity",
+              "incomplete",
+              "multilingual",
+              "robustness",
+              "security",
+              "incident",
+              "alternative"
+            ],
+            "type": "string"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "title": "Categories",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "input_data",
+        "expected_output",
+        "categories"
+      ],
+      "title": "SyntheticCase",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "description": {
+      "maxLength": 10000,
+      "minLength": 1,
+      "title": "Description",
+      "type": "string"
+    },
+    "parameters": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "title": "Parameters",
+      "type": "object"
+    },
+    "cases": {
+      "items": {
+        "$ref": "#/$defs/SyntheticCase"
+      },
+      "maxItems": 20,
+      "minItems": 1,
+      "title": "Cases",
+      "type": "array"
+    }
+  },
+  "required": [
+    "description",
+    "parameters",
+    "cases"
+  ],
+  "title": "SyntheticContent",
+  "type": "object"
+}

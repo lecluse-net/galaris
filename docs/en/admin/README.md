@@ -116,7 +116,7 @@ documented and administered in **Preferences**.
 | `TZ` | container time zone |
 | `BACK_ALLOWED_HOSTS` | optional additional hostnames or IPs, comma-separated, without scheme or port |
 
-The backend automatically allows `localhost`, `127.0.0.1`, the Docker service name
+The backend automatically allows `localhost`, `127.0.0.1`, the Docker alias
 `backend`, `${APP_NAME}-back`, `${APP_NAME}-front`, and hostnames extracted from `APP_HOST`.
 These addresses work with their respective
 ports, directly or through Nginx. Leave `BACK_ALLOWED_HOSTS` empty unless you need other aliases
@@ -526,16 +526,20 @@ immediately and displays the number of links recreated.
 ## 3. Start and Initialize
 
 ```bash
-make update
+make start
 make logs-back
 ```
 
-Before starting the two APIs, `make update` runs Rust DbAdmin. It:
+`rust-backend` is the only application server. `make start`
+initializes a new project, reuses installed Rust containers or migrates a
+supported legacy installation. `make restart` follows
+the same rules. Before switching, let Python jobs finish and follow the
+[installation precautions](installation.md).
 
-- compares the Rust coexistence catalogue with the PostgreSQL schema;
-- applies the declarative evolution;
-- synchronizes privileges, settings, and system Services;
-- synchronizes reference data and repairable projections.
+During installation or updates, Rust DbAdmin compares its Python-compatible
+catalogue with the PostgreSQL schema and applies declarative changes. It
+synchronizes privileges, settings, system Services, reference data and repairable
+projections before the API starts.
 
 Then open `APP_HOST`. The first registered user is automatically assigned the `admin` role
 if that role exists. Create this account in a controlled window, then verify
@@ -989,6 +993,11 @@ retain their identifiers and organization; other categories are preserved.
 <a id="backup-and-restore"></a>
 ## 9. Backup and Restore
 
+The installed `rust-backend` image provides the backup binary and PostgreSQL
+clients. Keep it and the installed `ssh-executor` container sharing `/data`.
+For a qualified bundle, also retain `RELEASE_DIR` at its original path and the
+associated images for independent provenance checks.
+
 `make save` creates a private archive of the complete database and `/data` except `/data/files`.
 `make restore <archive>` (or `make restore FILE=<archive>`) verifies it, retains a recovery copy
 and restores offline. Services remain stopped after restoration; save resumes previously active
@@ -1046,8 +1055,12 @@ volumes.
 make update
 ```
 
-This command builds the current checkout on any branch or tag, independently of `APP_ENV`,
-then waits for complete schema convergence and readiness. `staged`, `degraded` and `fatal`
+On an installed source stack, `make update` builds the current compatible
+revision, waits for schema convergence and checks readiness through the frontend.
+Check your workflows as some historical features may still be unavailable.
+Only the Rust API is available.
+
+`staged`, `degraded` and `fatal`
 block startup. SQL objects absent from the target cannot be silently ignored. Application
 mode and Git branch are independent: the `dev` branch can run with `APP_ENV=prod`.
 
@@ -1058,9 +1071,8 @@ are rejected before services stop. See the
 
 `make update` builds current sources. `make update VERSION=<branch-or-tag>` explicitly
 selects a tag or remote branch from a clean checkout, preserving `.env` and overrides.
-`make update VERSIONS` lists targets without deploying. Infrastructure downloads and builds
-finish before containers stop; failures at that stage preserve running services. Unchanged
-infrastructure remains running. `RELEASE_DIR` and `VERSION` cannot be combined.
+`make update VERSIONS` lists targets without deploying. Images are built
+before services stop. `RELEASE_DIR` and `VERSION` cannot be combined.
 
 Unchanged Docker layers are reused, including dependencies and executors. Frontend source changes
 trigger recompilation; an unchanged frontend can retain its image and PWA cache. Each frontend
@@ -1072,13 +1084,13 @@ With `RELEASE_DIR`, the previously qualified images are deployed unchanged, with
 
 Each source or prepared-release deployment retains its stage journal under `artifacts/updates/`
 on the host. Its path is printed at startup; failures identify the stage and exit status.
-The latest 100 journals are retained with private permissions. This journal contains metadata,
-not a copy of Docker output or secrets. Creation must succeed before deployment starts.
+The latest 100 journals are retained with private permissions. This private journal records stages and
+technical output after redaction of recognized secrets. Creation must succeed before deployment starts.
 Git selection and preflight checks keep their direct terminal diagnostics.
 
-For Console editors, the maintenance CLI also prints the exact JSON diagnostic path under
-`/data/update-diagnostics/` in the backend's persistent data volume. It contains the failed
-command, exit status, bounded output, cause chain and code locations after secret redaction.
+On failure, the Rust command `galaris-backend code-editor update` prints the path
+of a private JSON diagnostic under `/data/update-diagnostics/`. It records the
+stage, command, exit code, cause and code location. It excludes remote output.
 The latest 100 diagnostics are retained (directory 0700, files 0600). Storage failures are
 reported explicitly, with the redacted diagnostic falling back to the terminal. These records
 remain available without Logfire; output from `docker compose exec` is not automatically
@@ -1086,8 +1098,9 @@ appended to the container's main-process logs.
 
 ### Changes after 0.3.0
 
-To move from 0.3.0 to the current code, follow the normal backup procedure and run
-`make update`. Rust DbAdmin applies schema and dataset changes before startup. These points also
+Before migrating a historical installation, keep a verified backup and check
+the compatibility of intermediate releases. The current source deployment path
+with `make update` requires an installed `rust-backend` service. These points also
 cover work still in development; they do not identify a new published release.
 
 - Legacy Mail and Calendar connections become custom provider Services, preserving
@@ -1118,8 +1131,9 @@ Keep the previous image identities too. A dump alone does not cover attachments;
 [Backup and Restore](#backup-and-restore). Do not leave an older backend writing during
 data transfers.
 
-Once the tag is published, use `make update VERSION=0.3.0` from a clean checkout, or deploy an
-already-qualified immutable bundle with `RELEASE_DIR`. Startup applies DbAdmin convergence
+For this historical migration, use the instructions from tag `0.3.0`.
+The current version selector requires a Rust-compatible target.
+Startup applies DbAdmin convergence
 and resumable transfers before reporting backend readiness. On failure, retain diagnostics
 and fix the cause before retrying the same procedure; do not substitute manual SQL changes.
 Rollback requires restoring the database and files consistently with the previous images.

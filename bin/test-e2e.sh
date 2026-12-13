@@ -44,7 +44,7 @@ fi
 # A unique project also permits concurrent CI jobs without stopping each other.
 project="galaris-e2e-${GITHUB_RUN_ID:-local}-$$"
 export GALARIS_E2E_ARTIFACT_DIR="$(pwd)/artifacts/e2e/$project"
-compose=(docker compose -p "$project" -f compose.e2e.yaml)
+compose=(docker compose -p "$project" --profile python-reference -f compose.e2e.yaml -f compose.e2e-reference.yaml)
 release_mode=false
 if [[ -n "${RELEASE_DIR:-}" ]]; then
   release_directory=$(realpath "$RELEASE_DIR")
@@ -53,20 +53,21 @@ if [[ -n "${RELEASE_DIR:-}" ]]; then
   while read -r expected_id image_tag; do
     test "$(docker image inspect --format '{{.Id}}' "$image_tag")" = "$expected_id"
     case "$image_tag" in
-      galaris-release-back:*) export GALARIS_RELEASE_BACKEND_IMAGE="$expected_id" ;;
       galaris-release-rust-back:*) export GALARIS_RELEASE_RUST_IMAGE="$expected_id" ;;
       galaris-release-front:*) export GALARIS_RELEASE_FRONTEND_IMAGE="$expected_id" ;;
     esac
   done < "$release_directory/IMAGE_IDS"
-  : "${GALARIS_RELEASE_BACKEND_IMAGE:?Release is missing the Python image}"
-  : "${GALARIS_RELEASE_RUST_IMAGE:?Release is missing the Rust companion image}"
+  GALARIS_RELEASE_BACKEND_IMAGE=$(<"$release_directory/REFERENCE_IMAGE_ID")
+  test "$(docker image inspect --format '{{.Id}}' "$GALARIS_RELEASE_BACKEND_IMAGE")" = "$GALARIS_RELEASE_BACKEND_IMAGE"
+  export GALARIS_RELEASE_BACKEND_IMAGE
+  : "${GALARIS_RELEASE_RUST_IMAGE:?Release is missing the Rust image}"
   : "${GALARIS_RELEASE_FRONTEND_IMAGE:?Release is missing the frontend image}"
-  compose+=(-f compose.release-e2e.yaml)
+  compose+=(-f compose.release-e2e.yaml -f compose.release-reference.yaml)
   release_mode=true
 fi
 mkdir -p "$GALARIS_E2E_ARTIFACT_DIR"
 cleanup() {
-  "${compose[@]}" logs --no-color backend rust-backend frontend > "$GALARIS_E2E_ARTIFACT_DIR/services.log" 2>&1 || true
+  "${compose[@]}" logs --no-color backend frontend > "$GALARIS_E2E_ARTIFACT_DIR/services.log" 2>&1 || true
   "${compose[@]}" down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -75,11 +76,11 @@ trap 'exit 143' TERM
 if "$release_mode"; then
   "${compose[@]}" build runner browser-executor
 else
-  "${compose[@]}" build
+  "${compose[@]}" --profile dbadmin build backend rust-backend frontend runner browser-executor
 fi
 "${compose[@]}" up -d --no-build --wait db-e2e
-# The two servers share this project's disposable store, including private
-# packages. Release and development images assign different IDs to app.
+# DbAdmin and the reference fixtures share a disposable store.
+# Release and development images assign different IDs to app.
 GALARIS_E2E_STORAGE_USER=$("${compose[@]}" run --rm --no-deps -T --pull never \
   --user 0:0 --entrypoint sh backend -ec '
     install -d -o app -g app -m 0700 /data /data/files /data/chat /data/skills /data/thumbnails /data/service-catalog /data/plugins /data/plugins/catalog
@@ -91,18 +92,17 @@ export GALARIS_E2E_STORAGE_USER
   rust-backend dbadmin synchronize --python-coexist --mode test
 if "$release_mode"; then
   "${compose[@]}" up -d --no-build --pull never --wait frontend
-  for service in backend rust-backend frontend; do
+  for service in backend frontend; do
     container=$("${compose[@]}" ps -q "$service")
     case "$service" in
       backend) expected="$GALARIS_RELEASE_BACKEND_IMAGE" ;;
-      rust-backend) expected="$GALARIS_RELEASE_RUST_IMAGE" ;;
       frontend) expected="$GALARIS_RELEASE_FRONTEND_IMAGE" ;;
     esac
     test "$(docker inspect --format '{{.Image}}' "$container")" = "$expected"
   done
-  # Qualify the exact packaged proxy against both active APIs.
-  readiness=$("${compose[@]}" exec -T frontend wget -q -O - http://127.0.0.1:8484/api/health/ready)
-  [[ "$readiness" == *'"python_backend"'* && "$readiness" == *'"rust_database"'* ]]
+  # Historical browser fixtures must never share traffic with the native server.
+  readiness=$("${compose[@]}" exec -T frontend wget -q -O - http://127.0.0.1:8484/api/__test/ready)
+  [[ "$readiness" == *'"ready":true'* ]]
 else
   "${compose[@]}" up -d --no-build --wait frontend
 fi

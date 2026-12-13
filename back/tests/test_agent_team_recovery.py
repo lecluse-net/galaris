@@ -55,12 +55,15 @@ if a[0]=="inspect":
  backend=a[-1]=="a"*64; killed=(root/"killed").exists(); resumed=(root/"resumed").exists()
  print(json.dumps(dict(container=a[-1],pid=12 if backend and resumed else 0 if backend and killed else 11 if backend else 20,
    started_at="new" if backend and resumed else "old",status="exited" if backend and killed and not resumed else "running",exit_code=137 if backend and killed and not resumed else 0)))
-elif "ps" in a: print(("a" if a[-1]=="backend" else "b")*64)
+elif "ps" in a: print(("a" if a[-1]=="rust-backend" else "b")*64)
 elif "kill" in a:
  assert a[-1]=="a"*64 and a[a.index("--signal")+1]=="KILL"
  (root/"killed").touch()
+elif "run" in a:
+ assert a[-1]=="bootstrap" and "--no-deps" in a and (root/"killed").exists()
+ (root/"checked").touch()
 elif "up" in a:
- assert a[-1]=="backend" and "--no-deps" in a
+ assert a[-1]=="rust-backend" and "--no-deps" in a and (root/"checked").exists()
  if os.environ["FAIL_START"]=="1": sys.exit(42)
  (root/"resumed").touch()
 ''')

@@ -30,9 +30,10 @@
                   <div class="text-subtitle2">#{{ draft.parent.id }} · {{ draft.parent.title }}</div>
                   <div v-if="!draft.parent.has_children" class="text-caption">{{ t('project.impact') }}</div>
                 </div>
-                <TaskProperties ref="editor" :form-id="formId" :catalog="draft.catalog" :busy="busy" :mutate="mutate" />
+                <TaskProperties ref="editor" :form-id="formId" :catalog="draft.catalog" :project-id="draft.projectId" :busy="busy" :mutate="mutate" />
               </template>
               <template v-else-if="task && catalog">
+                <div v-if="task.project_id && !task.can_write" class="text-subtitle2">{{ catalog.projects.find(p => p.id === task?.project_id)?.label }}</div>
                 <q-breadcrumbs v-if="task.ancestors.length" class="q-mb-sm">
                   <q-breadcrumbs-el v-for="ancestor in task.ancestors" :key="ancestor.id" :label="ancestor.title"
                     :href="'/project/' + ancestor.id" @click="openTask(ancestor.id, $event)" />
@@ -117,7 +118,7 @@
                     class="block" :to="{ path: '/files', query: { uri: file.resource_uri } }">{{ file.resource_uri }}</router-link>
                   <TaskAttachment v-if="task.can_write && attaching" :busy="busy" :attach="uri => mutate('attach', { resource_uri: uri })" />
                   <q-separator class="q-my-sm" />
-                  <TaskSubtasks :task="task" :children="children" :total="childCount" :busy="busy" :mutate="mutate" />
+                  <TaskSubtasks :projects="catalog.projects" :task="task" :children="children" :total="childCount" :busy="busy" :mutate="mutate" />
                   <q-separator class="q-my-sm" />
                   <TaskLinks :task="task" :busy="busy" :mutate="mutate" />
                 </article>
@@ -167,7 +168,7 @@ import { useProjectReader } from '../useProjectReader'
 
 const { taskId, draft } = defineProps<{
   taskId?: number
-  draft?: { catalog: ProjectCatalog; parent?: ProjectDetail }
+  draft?: { catalog: ProjectCatalog; projectId: number; parent?: ProjectDetail }
 }>()
 const { t } = useI18n()
 const formId = useId()
@@ -235,7 +236,7 @@ async function load() {
   loading.value = true
   try {
     const [result, options, branch] = await Promise.all([
-      projectService.get(id.value, signal), projectService.catalog(signal),
+      projectService.get(id.value, signal), projectService.taskCatalog(signal),
       projectService.list({ parent_id: id.value, page_size: 10 }, signal),
     ])
     if (signal.aborted) return

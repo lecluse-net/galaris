@@ -1,0 +1,726 @@
+//! Work approvals bind a single directory call to its original account.
+//! Pending and resumed calls still belong to Work's active, leased attempt.
+use super::*;
+use crate::app::{connection::capabilities::State, services::native_capabilities::search};
+use crate::{
+    app::services::team_directory::{
+        PolicyScope,
+        approval::{
+            self, ApprovalContext, ApprovalOutcome, ApprovalStatus, DirectoryApprovalInput,
+            DirectoryApprovalProposal,
+        },
+    },
+    core::params::crypto::Encryption,
+};
+
+pub(super) const REFUSED: &str =
+    "Directory access declined or approval expired. Do not retry this request.";
+
+pub(super) fn invalid_message(binding: &Binding) -> &'static str {
+    if binding.name == search::SEARCH_WEB.name {
+        "Provide a nonempty search query."
+    } else if binding.name == caps::FILE_CREATE.name && binding.context_hash.is_some() {
+        "Supply a complete UTF-8 SKILL.md with valid YAML frontmatter for the requested Service."
+    } else if binding.name == caps::FILE_CREATE.name {
+        "Invalid Data document. Supply complete UTF-8 JSON with a valid name and collection URI."
+    } else {
+        "Invalid directory arguments."
+    }
+}
+pub(super) fn refused(binding: &Binding) -> &'static str {
+    if binding.name == search::SEARCH_WEB.name {
+        "Web search declined or approval expired. Do not retry this request."
+    } else if binding.mail.is_some(){
+        "Mail processing declined or approval expired. Do not retry this request."
+    }else if binding.name == caps::FILE_CREATE.name {
+        "File creation declined or approval expired. Do not retry this request."
+    } else {
+        REFUSED
+    }
+}
+
+pub(crate) async fn catalogue_with_approval(
+    tx: &mut Tx<'_>,
+    context: &Context,
+) -> Result<Vec<Definition>, InferenceError> {
+    catalogue_with_key(tx, context, None).await
+}
+
+pub(crate) async fn catalogue_with_key(
+    tx: &mut Tx<'_>,
+    context: &Context,
+    key: Option<&Encryption>,
+) -> Result<Vec<Definition>, InferenceError> {
+    let mut list = catalogue(tx, context).await?;
+    if !matches!(context, Context::Work { .. }) {
+        return Ok(list);
+    }
+    let access = context.lock(tx).await?;
+    if access.activity||access.review||access.leaf.is_some() {
+        return Ok(list);
+    }
+    let (agent, run) = access.identity;
+    for tool in std::iter::once(Tool::Detail).chain(caps::ServiceRead::ALL.map(Tool::AdminRead)) {
+        if !access.allows(tool) {
+            continue;
+        }
+        match tool.bind(tx, (agent, run), context).await {
+            Ok((definition, _)) => list.push(definition),
+            Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => (),
+            Err(error) => return Err(error),
+        }
+    }
+    let (claim, _) = context.work()?;
+    let requester = authorize_work(tx, claim).await?.requester_user_id;
+    if key.is_some() && !list.iter().any(|d| d.name == search::SEARCH_WEB.name) {
+        let account = async {
+            let pair = search::account(tx, agent, State::Ask).await?;
+            service_reads::require_owner(tx, agent, requester).await?;
+            Ok(pair)
+        }.await;
+        match account {
+            Ok((service, connection)) => list.push(Definition {
+                name: search::SEARCH_WEB.name.into(),
+                description: search::SEARCH_WEB.description.into(),
+                schema: search::schema(),
+                policy: EffectPolicy::Read,
+                binding: Binding {
+                    agent, run, service: Some(service), connection: Some(connection),
+                    name: search::SEARCH_WEB.name.into(), ask: true,
+                    mail: None, requester: None, skill: None, context_hash: None,
+                    contacts: None, management: None, documentation: None,
+                },
+            }),
+            Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => (),
+            Err(error) => return Err(error),
+        }
+    }
+    if let Some(target) = &access.service_skill {
+        if !list.iter().any(|d| d.name == caps::FILE_CREATE.name) {
+            let definition = async {
+                let file = file_proposal(tx, agent, run).await?;
+                service_skill::bind(tx, target, file).await
+            }.await;
+            match definition {
+                Ok((item, _)) => list.push(item),
+                Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => (),
+                Err(error) => return Err(error),
+            }
+        }
+        return Ok(list);
+    }
+    for op in super::work_changes() {
+        if matches!(op, caps::ServiceChange::Calendar(_)) && list.iter().any(|d| d.name == op.tool().name) { continue; }
+        let grant = match crate::app::services::service_change::grant(tx, agent, op).await {
+            Ok(held) if requester == Some(held.manager) => held,
+            Ok(_) | Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => continue,
+            Err(e) => return Err(e),
+        };
+        if op==caps::ServiceChange::GenerateImage{
+            let Some(key)=key else{continue};
+            match approval::dispatch::binding(tx,key,agent).await{
+                Ok(_)=>(),
+                Err(InferenceError::Storage)=>return Err(InferenceError::Storage),
+                Err(_)=>continue,
+            }
+        }
+        let tool = op.tool();
+        list.push(Definition {
+            name: tool.name.into(),
+            description: tool.description.into(),
+            schema: crate::app::services::service_change::schema(op),
+            policy: if op == caps::ServiceChange::AnalysisCancel {
+                EffectPolicy::Idempotent
+            } else {
+                EffectPolicy::NonIdempotent
+            },
+            binding: Binding {
+                mail:None,
+                requester: None,
+                skill: None,
+                context_hash: Some(grant.hash),
+                agent,
+                run,
+                service: Some(grant.scope.service_id),
+                connection: Some(grant.scope.connection_id),
+                name: tool.name.into(),
+                contacts: None,
+                management: None,
+                documentation: None,
+                ask: true,
+            },
+        });
+    }
+    for op in caps::Inspection::ALL {
+        let grant = match approval::inspection::grant(tx, agent, op).await {
+            Ok(held) if requester == Some(held.manager) => held,
+            Ok(_) | Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => continue,
+            Err(error) => return Err(error),
+        };
+        let tool = op.tool();
+        list.push(Definition {
+            name: tool.name.into(),
+            description: tool.description.into(),
+            schema: op.schema(),
+            policy: Tool::Inspect(op).policy(),
+            binding: Binding {
+                mail:None,
+                requester: None,
+                skill: None,
+                context_hash: Some(grant.scope_hash()?),
+                agent,
+                run,
+                service: Some(grant.scope.service_id),
+                connection: Some(grant.scope.connection_id),
+                name: tool.name.into(),
+                contacts: None,
+                management: None,
+                documentation: None,
+                ask: true,
+            },
+        });
+    }
+    for read in DirectoryRead::WORK_APPROVAL_TOOLS {
+        if list.iter().any(|d| d.name == read.name()) {
+            continue;
+        }
+        let scope = match team_directory::lock_work_proposal_scope(tx, agent, read).await {
+            Ok(scope) => scope,
+            Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => continue,
+            Err(error) => return Err(error),
+        };
+        list.push(Definition {
+            name: read.name().into(),
+            description: read.description().into(),
+            schema: read.schema(),
+            policy: EffectPolicy::Read,
+            binding: Binding {
+                mail:None,
+                requester: None,
+                skill: None,
+                context_hash: None,
+                agent,
+                run,
+                service: Some(scope.service_id),
+                connection: Some(scope.connection_id),
+                name: read.name().into(),
+                contacts: None,
+                management: None,
+                documentation: None,
+                ask: true,
+            },
+        });
+    }
+    if !list.iter().any(|d| d.name == caps::FILE_CREATE.name) {
+        match file_proposal(tx, agent, run).await {
+            Ok(item) => list.push(item),
+            Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => (),
+            Err(error) => return Err(error),
+        }
+    }
+    for query in [
+        caps::AgentReference::SetHarness,
+        caps::AgentReference::ResetHarness,
+    ]
+    .into_iter()
+    .chain(
+        caps::Reference::ALL
+            .into_iter()
+            .map(caps::AgentReference::Change),
+    ) {
+        if matches!(
+            query,
+            caps::AgentReference::Change(caps::Reference::AvatarGenerate)
+        ) {
+            let Some(key) = key else { continue };
+            match approval::dispatch::binding(tx, key, agent).await {
+                Ok(_) => (),
+                Err(InferenceError::Forbidden) => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        let tool = query.tool();
+        if list.iter().any(|d| d.name == tool.name) {
+            continue;
+        }
+        let (service, connection, permit) =
+            match agent_management::Permit::authorize_with_mode(tx, agent, query, true).await {
+                Ok(grant) => grant,
+                Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => continue,
+                Err(error) => return Err(error),
+            };
+        list.push(Definition {
+            name: tool.name.into(),
+            description: tool.description.into(),
+            schema: permit.schema(),
+            policy: Tool::AgentReference(query).policy(),
+            binding: Binding {
+                mail:None,
+                requester: None,
+                skill: None,
+                context_hash: Some(permit.scope_hash()?),
+                agent,
+                run,
+                service: Some(service),
+                connection: Some(connection),
+                name: tool.name.into(),
+                contacts: None,
+                management: None,
+                documentation: None,
+                ask: true,
+            },
+        });
+    }
+    Ok(list)
+}
+
+async fn file_proposal(tx: &mut Tx<'_>, agent: i32, run: Uuid) -> Result<Definition, InferenceError> {
+    let (service, connection) = caps::file_proposal(tx, agent).await?;
+    Ok(Definition {
+        name: caps::FILE_CREATE.name.into(),
+        description: caps::FILE_CREATE.description.into(),
+        schema: file_creation_schema(),
+        policy: Tool::CreateFile.policy(),
+        binding: Binding {
+            mail: None,
+            requester: None,
+            skill: None,
+            context_hash: None,
+            agent,
+            run,
+            service: Some(service),
+            connection: Some(connection),
+            name: caps::FILE_CREATE.name.into(),
+            contacts: None,
+            management: None,
+            documentation: None,
+            ask: true,
+        },
+    })
+}
+
+pub(crate) fn work_proposal(
+    claim: &WorkClaim,
+    requester: i32,
+    binding: &Binding,
+    call: &EffectCall,
+) -> Result<DirectoryApprovalProposal, InferenceError> {
+    let read = approval::Action::from_name(&binding.name).ok_or(InferenceError::Forbidden)?;
+    let skill_path = call.arguments.get("path").and_then(Value::as_str)
+        .filter(|path| read == approval::Action::CreateFile && path.starts_with("galaris://skill/"));
+    if !binding.ask
+        || binding.skill.is_some()
+        || binding.requester.is_some()
+        || binding.context_hash.is_some()
+            != (skill_path.is_some() || read.administration().is_some()
+                || matches!(
+                    read,
+                    approval::Action::Inspect(_) | approval::Action::Service(_) | approval::Action::MailProcess | approval::Action::MailChange(_)
+                ))
+        || binding.contacts.is_some()
+        || binding.management.is_some()
+        || binding.documentation.is_some()
+        || binding.name != call.tool_name
+        || call.policy
+            != read
+                .administration()
+                .map(|q| Tool::AgentReference(q).policy())
+                .unwrap_or(if read == approval::Action::Service(caps::ServiceChange::AnalysisCancel) || read==approval::Action::MailProcess {
+                    EffectPolicy::Idempotent
+                } else if matches!(read, approval::Action::Service(_) | approval::Action::MailChange(_)) {
+                    EffectPolicy::NonIdempotent
+                } else if let approval::Action::Inspect(op) = read {
+                    Tool::Inspect(op).policy()
+                } else if read == approval::Action::CreateFile {
+                    Tool::CreateFile.policy()
+                } else {
+                    EffectPolicy::Read
+                })
+        || claim.driver != WorkDriver::Internal
+        || call.tool_call_id.trim().is_empty()
+        || binding.agent != claim.agent_id
+        || binding.run != claim.run_id
+    {
+        return Err(InferenceError::Forbidden);
+    }
+    let input = Value::Object(call.arguments.clone());
+    let arguments = if matches!(read,approval::Action::MailProcess|approval::Action::MailChange(_)){
+        let mail=binding.mail.as_deref().ok_or(InferenceError::Forbidden)?;
+        if binding.connection!=Some(mail.account) || binding.service!=Some(mail.service) ||
+            !mail.matches(&input)||mail.operation().tool().name!=binding.name{return Err(InferenceError::Forbidden)}
+        DirectoryApprovalInput::Mail(mail.clone())
+    }else if let approval::Action::Service(op) = read {
+        if matches!(op, caps::ServiceChange::Generation(_)) {
+            return Err(InferenceError::Forbidden);
+        }
+        DirectoryApprovalInput::Service(crate::app::services::service_change::Request::new(
+            op,
+            input,
+            binding.context_hash.ok_or(InferenceError::Forbidden)?,
+            call.operation_id,
+        )?.for_work(claim.work_id))
+    } else if let approval::Action::Inspect(op) = read {
+        DirectoryApprovalInput::Inspect(op, input)
+    } else if read == approval::Action::SearchWeb {
+        if binding.mail.is_some() {
+            return Err(InferenceError::Forbidden);
+        }
+        DirectoryApprovalInput::SearchWeb(input)
+    } else if read == approval::Action::CreateFile {
+        DirectoryApprovalInput::CreateFile(input)
+    } else if let Some(hash) = binding.context_hash {
+        DirectoryApprovalInput::AgentAdmin(
+            crate::app::services::agent_admin_request::AgentAdminRequest::new(read, input, hash)?,
+        )
+    } else {
+        let read = read.directory()?;
+        if !read.valid_arguments(&input)
+            || call
+                .arguments
+                .keys()
+                .any(|k| read.schema()["properties"].get(k).is_none())
+        {
+            return Err(InferenceError::InvalidRequest(
+                "Invalid directory arguments.",
+            ));
+        }
+        let invalid = |_| InferenceError::InvalidRequest("Invalid directory arguments.");
+        match read {
+            DirectoryRead::List => {
+                DirectoryApprovalInput::List(serde_json::from_value(input).map_err(invalid)?)
+            }
+            DirectoryRead::Members => {
+                DirectoryApprovalInput::Members(serde_json::from_value(input).map_err(invalid)?)
+            }
+            DirectoryRead::Agents => {
+                DirectoryApprovalInput::Agents(serde_json::from_value(input).map_err(invalid)?)
+            }
+        }
+    };
+    Ok(DirectoryApprovalProposal {
+        agent_id: claim.agent_id,
+        operation_id: call.operation_id,
+        context: ApprovalContext::Work {
+            work_id: claim.work_id,
+            run_id: claim.run_id,
+            turn_id: call.turn_id,
+            call_hash: Sha256::digest(
+                serde_json::to_vec(call).map_err(|_| InferenceError::Storage)?,
+            )
+            .into(),
+            requester_user_id: requester,
+        },
+        scope: PolicyScope {
+            service_id: binding.service.ok_or(InferenceError::Forbidden)?,
+            connection_id: binding.connection.ok_or(InferenceError::Forbidden)?,
+        },
+        arguments,
+    })
+}
+
+pub(super) async fn proposal(
+    tx: &mut Tx<'_>,
+    context: &Context,
+    binding: &Binding,
+    call: &EffectCall,
+) -> Result<DirectoryApprovalProposal, InferenceError> {
+    let (claim, lease_token) = context.work()?;
+    let active = authorize_work(tx, claim).await?;
+    if active.lease_token != *lease_token || active.leaf.is_some() {
+        return Err(InferenceError::Forbidden);
+    }
+    let target = crate::app::work::skill_admission::authorized(tx, claim.agent_id, claim.work_id).await?;
+    if target.is_some() && binding.name != search::SEARCH_WEB.name && binding.name != caps::FILE_CREATE.name
+    {
+        return Err(InferenceError::Forbidden);
+    }
+    let proposal = work_proposal(
+        claim,
+        active.requester_user_id.ok_or(InferenceError::Forbidden)?,
+        binding,
+        call,
+    )?;
+    if let DirectoryApprovalInput::Mail(mail)=&proposal.arguments{
+        service_reads::require_owner(tx,claim.agent_id,active.requester_user_id).await?;
+        let permit=mail.operation().admit(tx,claim.agent_id).await?;
+        if binding.context_hash!=Some(permit.binding(tx).await?.2) || permit.select(&mail.selector())?.id!=mail.account{
+            return Err(InferenceError::Forbidden)
+        }
+    }else if let approval::Action::Service(op) = proposal.read() {
+        let grant = crate::app::services::service_change::grant(tx, claim.agent_id, op).await?;
+        if active.requester_user_id != Some(grant.manager)
+            || grant.scope != proposal.scope
+            || binding.context_hash != Some(grant.hash)
+        {
+            return Err(InferenceError::Forbidden);
+        }
+    } else if let DirectoryApprovalInput::Inspect(op, _) = &proposal.arguments {
+        let grant = approval::inspection::grant(tx, claim.agent_id, *op).await?;
+        if active.requester_user_id != Some(grant.manager)
+            || grant.scope != proposal.scope
+            || binding.context_hash != Some(grant.scope_hash()?)
+        {
+            return Err(InferenceError::Forbidden);
+        }
+    } else if let DirectoryApprovalInput::SearchWeb(input) = &proposal.arguments {
+        service_reads::require_owner(tx, claim.agent_id, active.requester_user_id).await?;
+        if search::account(tx, claim.agent_id, State::Ask).await?
+            != (proposal.scope.service_id, proposal.scope.connection_id)
+        {
+            return Err(InferenceError::Forbidden);
+        }
+        search::Plan::prepare(tx, claim.work_id, input).await?;
+    } else if let DirectoryApprovalInput::CreateFile(input) = &proposal.arguments {
+        if caps::file_proposal(tx, claim.agent_id).await?
+            != (proposal.scope.service_id, proposal.scope.connection_id)
+        {
+            return Err(InferenceError::Forbidden);
+        }
+        if let Some(target) = target {
+            let connection = crate::app::work::inference::tool_effects::service_skill::validate(
+                tx, claim.agent_id, claim.work_id, input,
+            ).await?;
+            if binding.context_hash != Some(service_skill::signature(&target, connection)) {
+                return Err(InferenceError::Forbidden);
+            }
+        } else {
+            crate::app::document::work_files::data::validate_creation(tx, input.clone()).await?;
+        }
+    } else if proposal.read().administration().is_none()
+        && team_directory::lock_work_proposal_scope(
+            tx,
+            claim.agent_id,
+            proposal.read().directory()?,
+        )
+        .await?
+            != proposal.scope
+    {
+        return Err(InferenceError::Forbidden);
+    }
+    Ok(proposal)
+}
+
+pub(crate) async fn invoke_with_approval(
+    tx: &mut Tx<'_>,
+    context: &Context,
+    binding: &Binding,
+    call: &EffectCall,
+    encryption: &Encryption,
+) -> Result<Outcome, InferenceError> {
+    if !binding.ask {
+        return invoke_with_key(tx, context, binding, call, Some(encryption)).await;
+    }
+    let proposal = match proposal(tx, context, binding, call).await {
+        Ok(proposal) => proposal,
+        Err(InferenceError::InvalidRequest(_)) => {
+            return Ok(Outcome::Rejected(Value::String(
+                invalid_message(binding).into(),
+            )));
+        }
+        Err(error) => return Err(error),
+    };
+    let request = approval::reserve(tx, encryption, &proposal).await?;
+    context.lock(tx).await?;
+    match request.status {
+        ApprovalStatus::Pending => Ok(Outcome::ApprovalRequired(request.id)),
+        ApprovalStatus::Closed => Ok(Outcome::Rejected(Value::String(refused(binding).into()))),
+        _ => Err(InferenceError::Forbidden),
+    }
+}
+
+pub(crate) async fn pending(tx: &mut Tx<'_>, request_id: Uuid) -> Result<bool, InferenceError> {
+    approval::expire_work_action(tx, request_id).await?;
+    let Some((agent,service,connection,name))=sqlx::query_as::<_,(i32,i32,i32,String)>(
+        "SELECT r.agent_id,r.service_id,r.connection_id,r.capability_name
+           FROM public.service_action_authorizations r
+           JOIN public.agents a ON r.agent_id=a.id AND a.deleted_at IS NULL
+             AND a.authorization_version=r.policy_version AND a.user_id=r.approver_user_id
+          WHERE r.id=$1 AND r.context_key LIKE 'work:%' AND r.runtime='internal' AND r.source='mcp'
+            AND r.mode='ask' AND r.status='pending' AND (r.expires_at IS NULL OR r.expires_at>clock_timestamp())
+            AND r.service_id IS NOT NULL AND r.connection_id IS NOT NULL",
+    ).bind(request_id).fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)? else {return Ok(false)};
+    if let Some(op)=caps::mail::Read::ALL.into_iter().find(|op|name==op.tool().name){
+        let current=caps::policy(tx,service,connection,op.tool().capability()).await;
+        return match current{
+            Ok(rule)=>Ok(rule.effective_state==crate::app::connection::capabilities::State::Ask),
+            Err(InferenceError::Forbidden)=>Ok(false),
+            Err(e)=>Err(e)
+        }
+    }
+    if let Some(approval::Action::Service(op)) = approval::Action::from_name(&name) {
+        if matches!(op, caps::ServiceChange::Generation(_)) { return Ok(false); }
+        return match crate::app::services::service_change::grant(tx, agent, op).await {
+            Ok(grant) => {
+                Ok(grant.scope.service_id == service && grant.scope.connection_id == connection)
+            }
+            Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => Ok(false),
+            Err(error) => Err(error),
+        };
+    }
+    if let Some(approval::Action::Inspect(op)) = approval::Action::from_name(&name) {
+        return match approval::inspection::grant(tx, agent, op).await {
+            Ok(grant) => {
+                Ok(grant.scope.service_id == service && grant.scope.connection_id == connection)
+            }
+            Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => Ok(false),
+            Err(error) => Err(error),
+        };
+    }
+    if name == search::SEARCH_WEB.name {
+        return match search::account(tx, agent, State::Ask).await {
+            Ok(pair) => Ok(pair == (service, connection)),
+            Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => Ok(false),
+            Err(error) => Err(error),
+        };
+    }
+    if name == caps::FILE_CREATE.name {
+        return match caps::file_proposal(tx, agent).await {
+            Ok(pair) => Ok(pair == (service, connection)),
+            Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => Ok(false),
+            Err(error) => Err(error),
+        };
+    }
+    if let Some(query) =
+        approval::Action::from_name(&name).and_then(approval::Action::administration)
+    {
+        return match agent_management::Permit::authorize_with_mode(tx, agent, query, true).await {
+            Ok((s, c, _)) => Ok(s == service && c == connection),
+            Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => Ok(false),
+            Err(error) => Err(error),
+        };
+    }
+    let Some(read) = DirectoryRead::from_name(&name) else {
+        return Ok(false);
+    };
+    match team_directory::lock_work_proposal_scope(tx, agent, read).await {
+        Ok(scope) => Ok(scope.service_id == service && scope.connection_id == connection),
+        Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) async fn resume(
+    tx: &mut Tx<'_>,
+    context: &Context,
+    binding: &Binding,
+    call: &EffectCall,
+    request_id: Uuid,
+    encryption: &Encryption,
+) -> Result<Outcome, InferenceError> {
+    let proposal = proposal(tx, context, binding, call).await?;
+    if call.policy != EffectPolicy::Read || proposal.read() == approval::Action::SearchWeb {
+        use crate::app::work::inference::tool_effects;
+        let (claim, lease) = context.work()?;
+        let mut effect = tx.begin().await.map_err(|_| InferenceError::Storage)?;
+        let status = approval::inspect(&mut effect, encryption, &proposal, request_id)
+            .await?
+            .status;
+        match status {
+            ApprovalStatus::Pending => return Ok(Outcome::ApprovalRequired(request_id)),
+            ApprovalStatus::Closed => {
+                return Ok(Outcome::Rejected(Value::String(refused(binding).into())));
+            }
+            ApprovalStatus::Approved => {
+                tool_effects::reserve(&mut effect, claim, *lease, call, binding).await?
+            }
+            ApprovalStatus::Completed => (),
+        }
+        let result = approval::complete(&mut effect, encryption, &proposal, request_id).await?;
+        let ApprovalOutcome::Completed(content) = result else {
+            return Err(InferenceError::Forbidden);
+        };
+        let result = Value::String(content);
+        if status == ApprovalStatus::Approved {
+            tool_effects::finish(&mut effect, claim, call, binding, &result).await?;
+        } else {
+            tool_effects::verify(&mut effect, claim, call, binding, &result).await?;
+        }
+        context.lock(&mut effect).await?;
+        effect.commit().await.map_err(|_| InferenceError::Storage)?;
+        return Ok(Outcome::Completed(result));
+    }
+    let result = approval::complete(tx, encryption, &proposal, request_id).await?;
+    context.lock(tx).await?;
+    Ok(match result {
+        ApprovalOutcome::Completed(content) => Outcome::Completed(Value::String(content)),
+        ApprovalOutcome::CompletedMissing => {
+            Outcome::Rejected(Value::String(team_directory::TEAM_NOT_FOUND_MESSAGE.into()))
+        }
+        ApprovalOutcome::Closed => Outcome::Rejected(Value::String(refused(binding).into())),
+        ApprovalOutcome::Pending => Outcome::ApprovalRequired(request_id),
+    })
+}
+
+pub(crate) async fn verify_approved_receipt(
+    tx: &mut Tx<'_>,
+    context: &Context,
+    binding: &Binding,
+    call: &EffectCall,
+    request_id: Uuid,
+    encryption: &Encryption,
+    result: &Value,
+) -> Result<(), InferenceError> {
+    let proposal = proposal(tx, context, binding, call).await?;
+    let status = approval::inspect(tx, encryption, &proposal, request_id)
+        .await?
+        .status;
+    if status == ApprovalStatus::Closed && result.as_str() == Some(refused(binding)) {
+        return Ok(());
+    }
+    if status != ApprovalStatus::Completed {
+        return Err(InferenceError::Forbidden);
+    }
+    if call.policy != EffectPolicy::Read || proposal.read() == approval::Action::SearchWeb {
+        let (claim, _) = context.work()?;
+        crate::app::work::inference::tool_effects::verify(tx, claim, call, binding, result).await?;
+    }
+    approval::verify_completed(tx, encryption, &proposal, request_id, result).await
+}
+
+/// Only unconsumed authority is withdrawn. Dispatched calls and the audit
+/// trail of decisions made on other Work items are left untouched.
+pub(crate) async fn invalidate_work(tx: &mut Tx<'_>, work_id: Uuid) -> Result<(), InferenceError> {
+    let Some(agent) =
+        crate::app::work::inference::tool_effects::lock_work_agent(tx, work_id).await?
+    else {
+        return Ok(());
+    };
+    crate::app::services::revoke_contexts_in(tx, agent, &[format!("work:{work_id}")])
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    Ok(())
+}
+
+/// Only the supervisor can commit a provider permit across a human wait.
+/// All other tools are consumed inside the normal resume transaction.
+pub(crate) async fn prepare_dispatch(
+    tx: &mut Tx<'_>,
+    context: &Context,
+    binding: &Binding,
+    call: &EffectCall,
+    id: Uuid,
+    key: &Encryption,
+) -> Result<Option<approval::dispatch::Job>, InferenceError> {
+    let proposal = proposal(tx, context, binding, call).await?;
+    if !proposal.dispatch() {
+        return Ok(None);
+    }
+    if approval::inspect(tx, key, &proposal, id).await?.status != ApprovalStatus::Approved {
+        return Ok(None);
+    }
+    let (claim, lease) = context.work()?;
+    let held = crate::app::work::execution::waiting_tool(tx, key, claim.work_id, id, true)
+        .await?
+        .ok_or(InferenceError::Forbidden)?;
+    if held.lease_token != *lease
+        || held.claim.attempt_id != claim.attempt_id
+        || held.call != *call
+        || held.binding != *binding
+    {
+        return Err(InferenceError::Forbidden);
+    }
+    crate::app::work::inference::tool_effects::reserve(tx, claim, *lease, call, binding).await?;
+    approval::dispatch::start(tx, key, proposal, id)
+        .await
+        .map(Some)
+}

@@ -1,6 +1,8 @@
-# Optional standalone backend for make start-rust-only. Apply after the
-# operator and development files, alongside the generated storage-compose
-# overlay (application UID/GID, data mounts and private scratch directories).
+# Runtime overlay for the Rust API. Apply after the
+# operator and development files, alongside the generated
+# standalone storage overlay (application UID/GID, data mounts and private
+# scratch directories). The generator retains the operator's exact bind or
+# volume subpath and enables cleanup of the legacy Chat mount here only.
 services:
     backend: !reset null
 

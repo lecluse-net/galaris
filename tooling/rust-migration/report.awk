@@ -77,10 +77,6 @@ $1 == "receipt" && NF == 2 {
     receipt_order[++recorded] = $2
     next
 }
-$1 == "proxy" {
-    routes[++route_count] = substr($0, 7)
-    next
-}
 $1 == "contract" && NF == 7 {
     module = $2
     key = module "/" $3
@@ -157,14 +153,9 @@ END {
     printf "\nLe serveur Rust autonome expose **%d contrats**. Le registre en classe %d comme partiels et %d comme absents.\n",
         totals["wired"], totals["candidate"], totals["absent"]
     print "\n## Routage de l’application\n"
-    printf "Le [relais commun à Nginx et Vite](front/coexist-routes.conf) contient **%d règles** vers Rust. ", route_count
-    print "Une règle peut couvrir plusieurs méthodes et chemins. Les autres appels API restent sur Python."
+    print "Nginx et Vite transmettent toutes les requêtes HTTP et WebSocket à Rust."
+    print "Par défaut, avec `make start` et `make update`, la [configuration autonome](compose.rust-only.yaml) retire le service Python. Rust reçoit aussi les appels destinés à l’alias `backend`."
     print "Ce relevé décrit la configuration du dépôt. Il ne vérifie ni le déploiement ni les réponses HTTP."
-    if (route_count) {
-        print "\n<details>\n<summary>Afficher les règles de routage</summary>\n\n```nginx"
-        for (i = 1; i <= route_count; i++) print routes[i]
-        print "```\n\n</details>"
-    }
     print "\n## Inventaire par module\n"
     print "Branché et vérifié portent sur les contrats recensés. « N/D » signifie que le périmètre fonctionnel n’est pas encore recensé."
     print "La réception consignée et les vérifications rejouées sur l’empreinte du relevé sont indépendantes."

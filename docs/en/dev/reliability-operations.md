@@ -178,7 +178,7 @@ separate procedure below. If automatic triggering did not occur, select **Run wo
 ### Build and qualify images
 
 `make build-release RELEASE_REF=<commit>` archives a commit and exports five production images:
-backend, frontend, Browser, SSH and Code executors, to `artifacts/releases/<commit>`.
+Rust server, frontend, Browser, SSH and Code executors, to `artifacts/releases/<commit>`.
 Uncommitted changes are excluded. Base images use digests;
 system packages are resolved at build time. Promote the same images without rebuilding; a bitwise
 reproducible rebuild is not promised.
@@ -215,8 +215,11 @@ oras pull 'ghcr.io/lecluse-net/galaris-server@sha256:<DIGEST>' --output artifact
 make update RELEASE_DIR=artifacts/server-bundle
 ```
 
-The download preserves the bundle's integrity checks and qualification evidence. Allow disk
-space for both the archive and the extracted Docker images.
+Keep the complete `RELEASE_DIR` at its original path and the qualified Docker
+images. Deployment, backup and restore verify image provenance using the independent
+Python script `back/scripts/release_qualification.py` in the Code executor image
+with networking disabled. Backup and restore use the binary and PostgreSQL clients
+in the Rust image. Allow disk space for both the archive and extracted images.
 
 ## Progress and pressure
 
@@ -458,4 +461,4 @@ SQL queries, Python allocations and time, checks ACLs and prevents revision load
 projection. Report: `artifacts/memory-library-benchmark.json`. Python allocations are not
 whole-process RSS.
 
-The former Python/Atlas volume benchmark is historical. Use `make tests-rust-dbadmin` for native convergence and `make tests-rust-deployment` for lock contention, replay and restore on an isolated database.
+The former Python/Atlas volume benchmark is historical. Use `make tests-rust-dbadmin` for native convergence and `make tests-backup` for backup and restore on an isolated database.

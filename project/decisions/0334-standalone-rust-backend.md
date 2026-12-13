@@ -2,7 +2,7 @@
 
 Status: Accepted
 
-Galaris develops the new backend in `back-rust/` as an independent Rust application
+Galaris develops the new backend in `backend/` as an independent Rust application
 using Axum and Tower. The Python backend remains the reference for external behavior
 while Rust reaches parity by independently testable journeys. Modules retain the
 `core`, `app` and `bridge` layers. Each module owns its Rust data models, privileges,
@@ -11,13 +11,10 @@ the Rust DbAdmin. Its PostgreSQL engine compares catalogues directly and exchang
 declarative DDL as JSON. Unicaen BddAdmin is the functional reference for this engine.
 Rig Core is the target LLM integration.
 
-Standard deployment uses fixed coexistence. Nginx and Vite route the methods and
-paths in `front/coexist-routes.conf` to `rust-backend`. These include account,
-authorization, team, harness configuration, contact, topic, personal model
-preferences and budget operations.
-Python `backend` serves the remaining routes, WebSockets and background jobs.
-It relays committed Memory invalidations from Rust after checking each recipient's
-current access. The native indexing worker runs only in the standalone server.
+Standard deployments use one Rust server for HTTP, Socket.IO and background
+jobs. Both Vite and Nginx route directly to Rust. The proxy has no route
+to a Python application. The offline Compose model retains historical
+mount declarations for existing installations and migration diagnostics.
 During an update, Rust receives the same Memory and FileStore storage roots as
 Python for durable deletion and cleanup. A private tmpfs owned by the runtime
 UID holds temporary Claude workspaces. Both APIs mount the executor control
@@ -27,26 +24,57 @@ Both database targets use the same provider catalogue. ChatGPT connections
 are unique per assigned owner and share one admission limit across workers.
 Other catalogue providers retain their global uniqueness. The transition keeps
 the existing provider index migration and its postcondition.
-Public readiness requires both backends. On failure of a Rust route the proxy does
-not retry on Python.
+Public readiness checks Rust alone in a standard deployment. No request is
+retried on Python.
 
-An existing source installation can explicitly run the standalone application
-with `make start-rust-only`. The override removes the Python API service and
+Fresh source installations use `make start` after configuration.
+The installer checks for an empty database, fresh storage and a new Compose
+project. Rust DbAdmin prepares storage and verifies internal credentials
+before opening the application. The Rust build reads its bundled skills
+and service catalogue from `backend/assets/`.
+
+On an existing source installation, `make start` detects coexistence and
+initiates the switch. The override removes the Python API service and
 assigns its frontend network aliases to the standalone Rust server. Both proxy
 destinations then reach the same server, including Socket.IO and the public
-readiness check. The installed Python image still supplies one-off preparation
-commands for storage and configuration. Rust DbAdmin retains the coexistence
-catalogue and signing key. The regular `make start` rebuilds the standard stack
-through the update workflow. Immutable releases keep their paired images.
+readiness check. The switch takes the installed Rust companion's numeric UID
+and GID and validates the shared configuration and existing mounts with the
+candidate Rust image. Missing storage or insufficient permissions stop the
+switch before application shutdown. Legacy companions running as nobody
+require their installed offline image to resolve the original data owner.
+Rust DbAdmin retains the existing catalogue and signing key. Both `make start` and `make restart` identify the
+installed standalone services by their deployment labels. They reuse those
+containers and fail on an inconsistent deployment. Operators can rebuild
+with `make update`. Immutable releases require standalone qualification.
+
+Standalone backup and restore use the installed Rust server as the source
+of database settings and the installed SSH executor as evidence of the
+shared data root. The installed Rust image supplies the offline archive
+commands and PostgreSQL clients. Resuming a backup restarts only the previously
+running services without activating the Python API. Restores stay offline.
+
+In standalone mode Rust also owns hourly reconciliation of legacy Chat
+attachments. The standalone storage overlay gives the installed runtime
+write access to the existing Chat volume.
 
 This option supports qualification of individual journeys. Finish active
 Python jobs before switching. The native worker cannot take ownership of
 arbitrary Python checkpoints or replay effects whose outcome is unknown.
 
+The standalone server publishes the public OpenAPI contract and Swagger UI
+without a running Python application. The contract in
+`backend/src/core/http/openapi/public.json` starts from the reference API
+at `7bd5bef2`. Changes to request or response formats must update this file
+and the relevant consumer tests. At startup the server matches each operation
+against the assembled router without invoking its handler. It removes missing
+methods, mismatched path templates and unreferenced schemas before caching
+the result. This check covers route availability only. Authorization,
+persistence and response formats require separate functional tests.
+
 Only native Rust DbAdmin, using its coexistence catalogue, converges PostgreSQL schema,
 migration actions, reference datasets and privileges. It runs from the candidate image
 after application traffic stops and before either API starts. Exact-image bundles must
-include both backends. Neither an old environment selector nor the Python entrypoint
+include the qualified Rust image. Neither an old environment selector nor the Python entrypoint
 can select another convergence engine. Historical fixture images can populate their
 own databases using their original tooling. Recovery uses a verified pre-upgrade backup
 and matching images and files, never an old backend on a migrated database.

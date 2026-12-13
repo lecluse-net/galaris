@@ -1,0 +1,103 @@
+use super::*;
+
+fn config() -> Value {
+    let data = json!({"type":"volume","source":"app","target":"/data"});
+    json!({
+        "name":"demo",
+        "volumes":{"app":{"name":"demo_app"},"postgres_data":{"name":"demo_pg"}},
+        "networks":{"default":{"name":"demo_default"}},
+        "services":{
+            "backend":{
+                "environment":{"POSTGRES_DB":"demo","POSTGRES_USER":"demo","POSTGRES_PASSWORD":"synthetic-private","POSTGRES_HOST":"postgres","POSTGRES_PORT":"5432"},
+                "volumes":[data, {"target":"/app","source":"/checkout","type":"bind"},
+                    {"target":"/data/ssh-executor/run","source":"control","type":"volume","read_only":true}],
+                "build":{"args":{"USER_ID":"1003"}}
+            },
+            "rust-backend":{"user":"1003:1000"},
+            "ssh-executor":{"volumes":[data]}
+        }
+    })
+}
+
+#[test]
+fn fresh_deployment_reports_only_resource_names_and_a_non_root_identity() {
+    let mut model = config();
+    let resources = layout(&model, "demo").unwrap();
+    assert!(resources.contains("identity 1003:1000\n"));
+    assert!(resources.contains("database external\n"));
+    assert!(!resources.contains("synthetic-private"));
+    model["services"]["postgres"] = json!({
+        "environment":{"POSTGRES_DB":"demo","POSTGRES_USER":"demo","POSTGRES_PASSWORD":"synthetic-private"},
+        "volumes":[{"type":"volume","source":"postgres_data","target":"/var/lib/postgresql/data"}]
+    });
+    assert!(
+        layout(&model, "demo")
+            .unwrap()
+            .contains("database embedded\n")
+    );
+    model["services"]["postgres"]["environment"]["POSTGRES_USER"] = json!("other");
+    assert!(layout(&model, "demo").is_err());
+    for id in [
+        "0:12",
+        "65534:65534",
+        "1:0",
+        "100:4294967295",
+        "abc:12",
+        "1:2:3",
+    ] {
+        assert!(identity(id).is_err());
+    }
+}
+
+#[test]
+fn fresh_deployment_refuses_ambiguous_or_previously_initialized_storage() {
+    for (path, value) in [
+        ("/name", json!("different")),
+        ("/volumes/app/name", json!("demo_pg")),
+        ("/volumes/app/external", json!(true)),
+        ("/volumes/app/driver_opts", json!({"device":"external"})),
+        ("/services/backend/volumes/0/read_only", json!(true)),
+        (
+            "/services/backend/volumes/0/volume",
+            json!({"subpath":"existing"}),
+        ),
+        ("/services/ssh-executor/volumes/0/source", json!("other")),
+        (
+            "/services/backend/environment/AUTH_SECRET_KEY",
+            json!("legacy"),
+        ),
+    ] {
+        let mut model = config();
+        let (parent, key) = path.rsplit_once('/').unwrap();
+        model.pointer_mut(parent).unwrap()[key] = value;
+        assert!(layout(&model, "demo").is_err(), "{path}");
+    }
+}
+
+#[test]
+fn volume_preparation_excludes_the_checkout_control_mount_and_credentials() {
+    let mut model = config();
+    model["services"]["backend"]["volumes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"source":"/mnt/$archive","target":"/data/files","type":"bind"}));
+    assert!(
+        layout(&model, "demo")
+            .unwrap()
+            .contains("bind /mnt/$archive\n")
+    );
+    let storage = overlay(&model).unwrap();
+    assert!(storage.contains("!override") && storage.contains("/mnt/$$archive"));
+    for private in ["synthetic-private", "/checkout", "ssh-executor"] {
+        assert!(!storage.contains(private));
+    }
+    for path in [
+        "/data",
+        "/tmp/catalog",
+        "/data/plugins/../files",
+        "/data//files",
+        "/data/plugins/",
+    ] {
+        assert!(validate_catalogue(path).is_err());
+    }
+}

@@ -119,7 +119,7 @@ fonctionnels déplacés sont documentés et administrés dans **Préférences**.
 | `TZ` | fuseau horaire des conteneurs |
 | `BACK_ALLOWED_HOSTS` | noms d’hôtes ou IP supplémentaires facultatifs, séparés par des virgules, sans schéma ni port |
 
-Le backend autorise automatiquement `localhost`, `127.0.0.1`, le nom de service Docker
+Le backend autorise automatiquement `localhost`, `127.0.0.1`, l’alias Docker
 `backend`, `${APP_NAME}-back`, `${APP_NAME}-front` et les hôtes extraits de `APP_HOST`.
 Ces accès fonctionnent avec leurs ports
 respectifs, directement ou via Nginx. Laissez `BACK_ALLOWED_HOSTS` vide sauf pour déclarer
@@ -543,16 +543,20 @@ immédiatement et affiche le nombre de liens recréés.
 ## 3. Démarrer et initialiser
 
 ```bash
-make update
+make start
 make logs-back
 ```
 
-Avant de démarrer les deux API, `make update` lance DbAdmin Rust. Il :
+`rust-backend` est le seul serveur applicatif. `make start`
+initialise un projet neuf, réutilise les conteneurs Rust ou migre une installation
+historique compatible. `make restart` suit les mêmes
+règles. Avant la bascule, laissez finir les travaux Python et suivez les
+[précautions d’installation](installation.md).
 
-- compare le catalogue Rust de coexistence au schéma PostgreSQL ;
-- applique l’évolution déclarative ;
-- synchronise les privilèges, paramètres et outils système ;
-- synchronise les données de référence et les projections réparables.
+Pendant l’installation ou la mise à jour, DbAdmin Rust compare le catalogue
+compatible Python au schéma PostgreSQL, puis applique les évolutions déclaratives.
+Il synchronise les privilèges, les paramètres, les outils système, les données
+de référence et les projections réparables avant le démarrage de l’API.
 
 Ouvrez ensuite `APP_HOST`. Le premier utilisateur enregistré reçoit automatiquement le rôle
 `admin` si ce rôle existe. Créez ce compte dans une fenêtre contrôlée, puis vérifiez les
@@ -1018,6 +1022,11 @@ reprises avec leurs identifiants et leur répartition ; les autres catégories s
 <a id="backup-and-restore"></a>
 ## 9. Sauvegarde et restauration
 
+L’image installée de `rust-backend` fournit le binaire de sauvegarde et les clients
+PostgreSQL. Conservez-la avec le conteneur `ssh-executor` qui partage `/data`.
+Pour un lot qualifié, gardez aussi `RELEASE_DIR` à son emplacement initial et
+les images associées pour le contrôle indépendant de provenance.
+
 `make save` crée une archive privée de la base complète et de `/data` hors `/data/files`.
 `make restore <archive>` (ou `make restore FILE=<archive>`) vérifie l'archive, conserve une
 copie de secours et restaure hors ligne. Les services restent arrêtés après restauration.
@@ -1076,8 +1085,11 @@ volumes.
 make update
 ```
 
-Cette commande construit le checkout courant sur toute branche ou tag, indépendamment
-de `APP_ENV`, puis attend la convergence complète du schéma et la disponibilité.
+Sur une installation depuis les sources, `make update` construit la révision
+compatible courante, attend la convergence du schéma, puis contrôle la disponibilité
+via le frontend. Vérifiez vos parcours usuels, car certaines fonctions historiques
+peuvent encore être absentes. Seule l’API Rust est disponible.
+
 `staged`, `degraded` et `fatal` interdisent le démarrage. Les objets SQL non représentés
 dans la cible ne sont pas silencieusement ignorés. Le mode applicatif et la branche Git
 sont indépendants : une branche `dev` peut être installée avec `APP_ENV=prod`.
@@ -1090,8 +1102,7 @@ Un bundle invalide est refusé avant l'arrêt des services. Voir le
 `make update` construit les sources présentes. `make update VERSION=<branche-ou-tag>`
 sélectionne explicitement un tag ou une branche distante depuis un checkout propre, en
 conservant `.env` et les overrides. `make update VERSIONS` liste les cibles sans déploiement.
-Le build et le téléchargement de l'infrastructure précèdent l'arrêt des conteneurs ; un échec
-à ce stade conserve les services actifs. Les infrastructures inchangées restent actives.
+La construction des images précède l’arrêt des services.
 `RELEASE_DIR` et `VERSION` ne se combinent pas.
 
 Les couches Docker inchangées sont réutilisées, notamment pour les dépendances et les exécuteurs.
@@ -1107,14 +1118,14 @@ Avec `RELEASE_DIR`, les images déjà qualifiées sont déployées telles quelle
 Chaque déploiement depuis les sources ou une release conserve son journal d’étapes dans
 `artifacts/updates/` sur l’hôte. Le chemin est affiché au démarrage ; un échec indique l’étape
 et le code de sortie. Les 100 derniers journaux sont conservés, avec des droits privés.
-Ce journal contient des métadonnées, pas une copie des sorties Docker ni des secrets.
+Ce journal privé contient les étapes et les sorties techniques après masquage des secrets reconnus.
 Sa création doit réussir avant le déploiement. La sélection Git et les contrôles préalables
 conservent leurs diagnostics directs dans le terminal.
 
-Pour les éditeurs Console, le programme de maintenance affiche en plus le chemin exact
-d’un diagnostic JSON dans `/data/update-diagnostics/` du backend, conservé dans son volume
-de données. Il contient la commande en échec, son code de sortie, les sorties bornées,
-la chaîne des causes et les emplacements de code, après masquage des secrets. Les 100 derniers
+En cas d’échec, la commande Rust `galaris-backend code-editor update` affiche
+le chemin d’un diagnostic JSON privé dans `/data/update-diagnostics/`. Il conserve
+l’étape, la commande, le code de sortie, la cause et l’emplacement du code.
+Les sorties distantes restent exclues du diagnostic. Les 100 derniers
 diagnostics sont conservés (répertoire 0700, fichiers 0600). Une erreur d’enregistrement est
 signalée explicitement avec un repli du diagnostic masqué dans le terminal. Ces diagnostics
 restent disponibles sans Logfire ; les sorties de `docker compose exec` ne sont pas ajoutées
@@ -1122,8 +1133,9 @@ automatiquement aux logs du processus principal du conteneur.
 
 ### Évolutions après 0.3.0
 
-Pour passer de 0.3.0 au code actuel, utiliser la procédure normale de sauvegarde puis
-`make update`. DbAdmin Rust applique les évolutions avant le démarrage.
+Avant de migrer une installation historique, conservez une sauvegarde vérifiée
+et contrôlez la compatibilité des versions intermédiaires. Le parcours actuel
+`make update` depuis les sources demande un service `rust-backend` déjà installé.
 Ces points concernent aussi les changements encore en développement ; ils ne désignent
 pas une nouvelle version publiée.
 
@@ -1159,8 +1171,9 @@ les clés de chiffrement. Gardez aussi l’identité des anciennes images. Un du
 pas les pièces jointes ; voir [Sauvegarde et restauration](#backup-and-restore).
 Ne laissez pas un ancien backend écrire pendant les transferts de données.
 
-Une fois le tag publié, utilisez `make update VERSION=0.3.0` depuis un checkout propre, ou
-déployez le bundle immuable déjà qualifié avec `RELEASE_DIR`. Le démarrage applique les
+Pour cette migration historique, utilisez les instructions du tag `0.3.0`.
+Le mécanisme actuel de sélection de version exige une cible compatible Rust.
+Le démarrage applique les
 convergences DbAdmin et les transferts reprenables avant d’annoncer le backend prêt.
 En cas d’échec, conservez les diagnostics et corrigez leur cause avant de relancer la même
 procédure ; ne remplacez pas cette étape par une modification SQL manuelle. Un retour arrière

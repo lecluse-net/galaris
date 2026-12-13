@@ -61,6 +61,8 @@ services:
       POSTGRES_DB: synthetic
     depends_on:
       db: { condition: service_healthy }
+  # Isolated Python reference. This fixture registers the qualification-only
+  # routes and injects its synthetic Console into the in-process gateway.
   gateway:
     <<: *backend-qualification
     environment:
@@ -81,7 +83,7 @@ services:
     command: [python, /qualification/gateway_fixture.py]
     networks:
       default:
-        aliases: [code-qualification-back]
+        aliases: [rust-backend]
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/code/qualification/status')"]
       interval: 2s
@@ -89,9 +91,8 @@ services:
       retries: 90
   proxy:
     image: nginx:stable-alpine@sha256:0e52bd054126cdc040b1276c0af347aeb02a41b9cfe305d6094767ac30e97949
-    environment: { APP_NAME: code-qualification }
     volumes:
-      - ${CODE_TEST_SOURCE_DIR:-.}/front/nginx.conf:/etc/nginx/templates/default.conf.template:ro
+      - ${CODE_TEST_SOURCE_DIR:-.}/front/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
       gateway: { condition: service_healthy }
     healthcheck:

@@ -1,0 +1,240 @@
+//! Reconcile journaled metadata. Remote operations have already succeeded;
+//! only read-only verification of the resulting resource is permitted here.
+use super::{AppState, Scope, Uuid, Value, json, known, projection::invalid};
+use sqlx::{Acquire, PgConnection};
+use std::time::Duration;
+
+#[cfg(test)]
+mod tests;
+
+#[derive(sqlx::FromRow)]
+struct Repair {
+    id: Uuid,
+    connection_id: Option<i32>,
+    agent_id: i32,
+    stamp: String,
+    runtime: String,
+    started_at: chrono::DateTime<chrono::Utc>,
+    payload: Value,
+}
+
+impl Repair {
+    async fn scope(&self, state: &AppState) -> Result<Option<Scope>, sqlx::Error> {
+        let Some(connection_id) = self.connection_id else {
+            return Ok(None);
+        };
+        let scheme: Option<String> = sqlx::query_scalar(concat!(
+            include_str!("../live_bindings.sql"),
+            "
+            SELECT service_code FROM live_bindings WHERE connection_id=$2 AND binding_stamp=$3"
+        ))
+        .bind(self.agent_id)
+        .bind(connection_id)
+        .bind(&self.stamp)
+        .fetch_optional(&state.pool)
+        .await?;
+        Ok(scheme.map(|scheme| Scope {
+            connection_id,
+            agent_id: self.agent_id,
+            stamp: self.stamp.clone(),
+            runtime: self.runtime.clone(),
+            started_at: self.started_at,
+            scheme,
+        }))
+    }
+}
+
+enum Action {
+    Observe(Value),
+    Listing(String, Vec<Value>, bool),
+    Delete(String),
+    Move(String, Value),
+    Copy(Vec<Value>),
+}
+
+async fn read(state: &AppState, scope: &Scope, uri: &str) -> Result<Value, sqlx::Error> {
+    let original = scope.canonical(uri)?;
+    let value = Box::pin(known::metadata(state, scope, uri))
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
+    if scope.canonical(value["uri"].as_str().ok_or_else(invalid)?)? != original {
+        return Err(invalid());
+    }
+    Ok(value)
+}
+
+async fn prepare(state: &AppState, scope: &Scope, payload: &Value) -> Result<Action, sqlx::Error> {
+    let result = &payload["result"];
+    let uri = result["uri"].as_str().ok_or_else(invalid)?;
+    let recursive = payload["recursive"].as_bool().ok_or_else(invalid)?;
+    let kind = payload["kind"].as_str().ok_or_else(invalid)?;
+    if kind == "ResourceMutation"
+        && (!result["state"].is_string()
+            || !matches!(
+                result["operation"].as_str(),
+                Some("append" | "create" | "delete" | "edit" | "move" | "rename" | "write")
+            ))
+    {
+        return Err(invalid());
+    }
+    if kind == "ResourceTransfer" && !result["source_uri"].is_string() {
+        return Err(invalid());
+    }
+    match kind {
+        "ResourceDescriptor" => Ok(Action::Observe(result.clone())),
+        "ResourceListing" => Ok(Action::Listing(
+            scope.canonical(uri)?,
+            result["entries"].as_array().ok_or_else(invalid)?.clone(),
+            recursive,
+        )),
+        "ResourceMutation" if result["operation"] == "delete" => {
+            Ok(Action::Delete(scope.canonical(uri)?))
+        }
+        "ResourceMutation" | "ResourceTransfer" => {
+            let transfer = kind == "ResourceTransfer";
+            let moved = if transfer {
+                result["moved"].as_bool().ok_or_else(invalid)?
+            } else {
+                matches!(result["operation"].as_str(), Some("rename" | "move"))
+            };
+            let current = uri.split_once("://").ok_or_else(invalid)?.0 == scope.scheme;
+            let source = result["source_uri"].as_str().filter(|s| {
+                s.split_once("://")
+                    .is_some_and(|(scheme, _)| scheme == scope.scheme)
+            });
+            if moved && let Some(source) = source {
+                if !current {
+                    return Ok(Action::Delete(scope.canonical(source)?));
+                }
+                return Ok(Action::Move(
+                    source.to_owned(),
+                    read(state, scope, uri).await?,
+                ));
+            }
+            let mut observed = Vec::new();
+            if current {
+                observed.push(read(state, scope, uri).await?);
+            }
+            if transfer
+                && !moved
+                && let Some(source) = source
+            {
+                observed.push(read(state, scope, source).await?);
+            }
+            if observed.is_empty() {
+                return Err(invalid());
+            }
+            Ok(Action::Copy(observed))
+        }
+        _ => Err(invalid()),
+    }
+}
+
+async fn apply(db: &mut PgConnection, scope: &Scope, action: Action) -> Result<(), sqlx::Error> {
+    match action {
+        Action::Observe(value) => scope.observe(db, &value).await?,
+        Action::Delete(uri) => scope.delete(db, &uri).await?,
+        Action::Move(source, destination) => {
+            scope.rename(db, &source, &destination).await?;
+            scope.observe(db, &destination).await?;
+        }
+        Action::Copy(items) => {
+            for value in items {
+                scope.observe(db, &value).await?;
+            }
+        }
+        Action::Listing(parent, entries, recursive) => {
+            let raw = parent.split_once("://").ok_or_else(invalid)?.1;
+            let path = crate::app::file_share::console_browser::uri::relative_path(raw)
+                .ok_or_else(invalid)?;
+            let name = if path == "." { "/" } else { &path };
+            let directory = json!({"uri":parent,"name":name,"is_collection":true,"media_type":"inode/directory"});
+            scope.observe(db, &directory).await?;
+            for value in entries {
+                let uri = value["uri"].as_str().ok_or_else(invalid)?;
+                if uri.split_once("://").ok_or_else(invalid)?.0 != scope.scheme {
+                    continue;
+                }
+                scope.observe(db, &value).await?;
+                if !recursive && value["is_collection"] == true {
+                    scope.link(db, &parent, &scope.canonical(uri)?).await?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn tick(state: &AppState, only: Option<Uuid>) -> Result<(), sqlx::Error> {
+    let Some(row)=sqlx::query_as::<_,Repair>("SELECT id,connection_id,agent_id,binding_stamp AS stamp,
+        runtime,started_at,payload FROM file_observation_repairs WHERE status='pending'
+        AND next_attempt_at<=now() AND ($1::uuid IS NULL OR id=$1) ORDER BY next_attempt_at,id LIMIT 1")
+        .bind(only).fetch_optional(&state.pool).await? else{return Ok(())};
+    let scope = row.scope(state).await?;
+    // No DB transaction spans metadata requests. Recheck both the journal
+    // and binding after I/O. Concurrent probes can publish at most once.
+    let action = if let Some(scope) = scope.as_ref() {
+        Some(
+            match tokio::time::timeout(Duration::from_secs(60), prepare(state, scope, &row.payload))
+                .await
+            {
+                Ok(result) => result,
+                Err(_) => Err(sqlx::Error::PoolTimedOut),
+            },
+        )
+    } else {
+        None
+    };
+    let mut tx = state.pool.begin().await?;
+    let current = if let Some(scope) = scope.as_ref() {
+        scope.lock(&mut tx).await?
+    } else {
+        false
+    };
+    let pending = sqlx::query(
+        "SELECT id FROM file_observation_repairs WHERE id=$1 AND status='pending'
+        AND next_attempt_at<=clock_timestamp() FOR UPDATE SKIP LOCKED",
+    )
+    .bind(row.id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if pending.is_none() {
+        return Ok(());
+    }
+    if let (true, Some(scope), Some(action)) = (current, scope, action) {
+        let mut savepoint = tx.begin().await?;
+        let result = match action {
+            Ok(action) => Box::pin(apply(&mut savepoint, &scope, action)).await,
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok(()) => {
+                savepoint.commit().await?;
+                sqlx::query("UPDATE file_observation_repairs SET status='success' WHERE id=$1")
+                    .bind(row.id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            Err(error) => {
+                savepoint.rollback().await?;
+                let kind = match error {
+                    sqlx::Error::PoolTimedOut => "TimeoutError",
+                    sqlx::Error::Protocol(_) => "ValidationError",
+                    sqlx::Error::RowNotFound => "ResourceUnavailable",
+                    _ => "ProjectionError",
+                };
+                sqlx::query("UPDATE file_observation_repairs SET attempts=attempts+1,error_type=$2,
+                    status=CASE WHEN attempts>=4 THEN 'error' ELSE 'pending' END,
+                    next_attempt_at=clock_timestamp()+make_interval(secs=>least(3600,30*power(2,attempts+1)))
+                    WHERE id=$1")
+                    .bind(row.id).bind(kind).execute(&mut *tx).await?;
+            }
+        }
+    } else {
+        sqlx::query("UPDATE file_observation_repairs SET status='excluded' WHERE id=$1")
+            .bind(row.id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await
+}

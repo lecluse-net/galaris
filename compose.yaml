@@ -37,6 +37,9 @@ x-shared-backend-environment: &shared-backend-environment
 
 services:
     backend:
+        # Offline tooling only. The normal application
+        # starts with a single API server, rust-backend.
+        profiles: [offline]
         labels:
             io.galaris.deployment: coexistence-v1
         # Reserved control-plane group; executor agents never receive this GID.
@@ -45,7 +48,9 @@ services:
             - "19998"
             - "19997"
         container_name: ${APP_NAME:-galaris}-back
-        restart: unless-stopped
+        restart: "no"
+        entrypoint: ["/bin/false"]
+        command: []
         stop_grace_period: 90s
         init: true
         build:
@@ -85,17 +90,11 @@ services:
                 aliases: [python-back]
             executor_net: {}
         healthcheck:
-            test: [ "CMD", "python", "scripts/healthcheck.py" ]
-            interval: 30s
-            timeout: 5s
-            retries: 3
-            # Python initializes its application workers before serving requests.
-            start_period: 300s
-            start_interval: 5s
+            disable: true
 
     rust-backend:
         labels:
-            io.galaris.deployment: coexistence-v1
+            io.galaris.deployment: rust-only-v1
         restart: unless-stopped
         init: true
         read_only: true
@@ -110,22 +109,24 @@ services:
             code-secrets:
                 condition: service_completed_successfully
         build:
-            context: ./back-rust
+            context: ./backend
             target: runtime
             additional_contexts:
                 galaris_exec_source: ./galaris-exec
                 code_executor: ./code-executor
-                skills_source: ./back/app/skill/system_skills
-                service_catalog_source: ./back/app/services/service_catalog
+                skills_source: ./backend/assets/system_skills
+                service_catalog_source: ./backend/assets/service_catalog
                 product_docs: ./docs
                 project_docs: ./project
             args:
                 GALARIS_BUILD_VERSION: ${GALARIS_BUILD_VERSION:-unknown}
                 GALARIS_BUILD_REVISION: ${GALARIS_BUILD_REVISION:-unknown}
-        command: [serve-pilot]
+        command: []
+        stop_grace_period: 90s
         environment:
             <<: *shared-backend-environment
             APP_NAME: ${APP_NAME:-galaris}
+            GALARIS_EXECUTOR_CONTROL_SOCKET: /data/ssh-executor/run/control.sock
             PLUGIN_TRUSTED_PUBLISHERS: ${PLUGIN_TRUSTED_PUBLISHERS-}
             PLUGIN_EXECUTABLE_PUBLISHERS: ${PLUGIN_EXECUTABLE_PUBLISHERS-}
             PLUGIN_RUNTIME_BINDINGS: ${PLUGIN_RUNTIME_BINDINGS:-{}}
@@ -154,7 +155,7 @@ services:
 
     frontend:
         labels:
-            io.galaris.deployment: coexistence-v1
+            io.galaris.deployment: rust-only-v1
         container_name: ${APP_NAME:-galaris}-front
         restart: unless-stopped
         build:
@@ -168,8 +169,6 @@ services:
             - APP_NAME=${APP_NAME:-galaris}
             - TZ=${TZ:-UTC}
         depends_on:
-            backend:
-                condition: service_healthy
             rust-backend:
                 condition: service_healthy
         networks:

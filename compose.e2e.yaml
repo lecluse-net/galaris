@@ -15,6 +15,7 @@ services:
       timeout: 3s
       retries: 30
   backend:
+    profiles: [python-reference]
     user: app
     build:
       context: ./back
@@ -48,7 +49,7 @@ services:
     command: [ uvicorn, "tests.e2e_app:app", --host, "0.0.0.0", --port, "8000", --proxy-headers, --forwarded-allow-ips, "*" ]
     networks:
       default:
-        aliases: [ galaris-back, python-back ]
+        aliases: [ galaris-back ]
     depends_on:
       db-e2e:
         condition: service_healthy
@@ -65,16 +66,16 @@ services:
       - e2e-data:/data
       - ./e2e/fixtures/browser-token:/run/galaris-browser/token:ro
     build:
-      context: ./back-rust
+      context: ./backend
       additional_contexts:
         galaris_exec_source: ./galaris-exec
         code_executor: ./code-executor
-        skills_source: ./back/app/skill/system_skills
-        service_catalog_source: ./back/app/services/service_catalog
+        skills_source: ./backend/assets/system_skills
+        service_catalog_source: ./backend/assets/service_catalog
         product_docs: ./docs
         project_docs: ./project
       target: runtime
-    command: [serve-pilot]
+    command: []
     read_only: true
     environment:
       GALARIS_FILE_ROOT: /data/files
@@ -118,8 +119,6 @@ services:
     volumes:
       - pwa-site:/usr/share/nginx/html
     depends_on:
-      backend:
-        condition: service_healthy
       rust-backend:
         condition: service_healthy
     healthcheck:

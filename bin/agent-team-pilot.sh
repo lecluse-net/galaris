@@ -79,13 +79,13 @@ export TEAM_PILOT_ARTIFACTS
 TEAM_PILOT_RUN_ID=$(basename "$TEAM_PILOT_ARTIFACTS")
 export TEAM_PILOT_RUN_ID TEAM_PILOT_RESTART TEAM_PILOT_RESTART_PHASE
 project="galaris-team-pilot-$$"
-compose=(docker compose -p "$project" -f compose.agent-team.yaml)
+compose=(docker compose --env-file /dev/null -p "$project" -f compose.agent-team.yaml)
 printf 'Pilot %s / %s / %s\nEvidence: %s\n' "$action" "$TEAM_PILOT_CASE" "$TEAM_PILOT_MODE" "$TEAM_PILOT_ARTIFACTS"
 git rev-parse HEAD > "$TEAM_PILOT_ARTIFACTS/source-commit.txt"
 git diff --binary | sha256sum > "$TEAM_PILOT_ARTIFACTS/worktree-diff.sha256"
 source_hashes() {
-  find back front e2e -type d \( -name node_modules -o -name .venv -o -name __pycache__ -o -name dist -o -name test-results \) -prune -o \
-    -type f \( -name '*.py' -o -name '*.json' -o -name '*.mjs' -o -name '*.md' -o -name '*.vue' -o -name '*.ts' -o -name '*.toml' -o -name '*.lock' -o -name '*.css' -o -name '*.scss' \) -print0 \
+  find backend back front e2e -type d \( -name target -o -name node_modules -o -name .venv -o -name __pycache__ -o -name dist -o -name test-results \) -prune -o \
+    -type f \( -name '*.rs' -o -name '*.sql' -o -name Dockerfile -o -name '*.py' -o -name '*.json' -o -name '*.mjs' -o -name '*.md' -o -name '*.vue' -o -name '*.ts' -o -name '*.toml' -o -name '*.lock' -o -name '*.css' -o -name '*.scss' \) -print0 \
     | sort -z | xargs -0 sha256sum
   sha256sum Makefile bin/agent-team-pilot*.sh compose.agent-team.yaml compose.test-dbadmin.yaml
 }
@@ -98,7 +98,7 @@ cleanup() {
   printf '%s\n' "$original" > "$TEAM_PILOT_ARTIFACTS/primary-exit-status.txt"
   printf '%s\n' "$stage" > "$TEAM_PILOT_ARTIFACTS/last-stage.txt"
   # Preserve primary failure and its evidence even when diagnostics/cleanup fail.
-  if ! "${compose[@]}" logs --no-color backend dbadmin rust-backend db-team 2>&1 | \
+  if ! "${compose[@]}" logs --no-color bootstrap dbadmin rust-backend db-team 2>&1 | \
       "${compose[@]}" run --rm --no-deps -T observer python -m tests.agent_team_pilot.diagnostics; then
     echo 'Service diagnostics could not be persisted.' >&2
     printf 'Service diagnostic collection failed.\n' > "$TEAM_PILOT_ARTIFACTS/diagnostics-error.txt"
@@ -121,15 +121,21 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-"${compose[@]}" run --rm --no-deps --user 0 -T backend sh -c 'chown "$1:$2" /data && chmod 700 /data' sh "$TEAM_PILOT_UID" "$TEAM_PILOT_GID"
+if [[ -z "${GALARIS_TEAM_BACKEND_IMAGE:-}" ]]; then
+  "${compose[@]}" build bootstrap
+fi
+"${compose[@]}" run --rm --no-deps --user 0 -T bootstrap sh -ec '
+  install -d -o "$1" -g "$2" -m 0700 /data /data/chat /data/files /data/skills /data/thumbnails /data/service-catalog /data/plugins/catalog
+  install -o "$1" -g "$2" -m 0600 /dev/null /data/chat/.capacity.lock
+' sh "$TEAM_PILOT_UID" "$TEAM_PILOT_GID"
 "${compose[@]}" build dbadmin
-"${compose[@]}" up -d --wait backend
+"${compose[@]}" up -d --wait rust-backend
 stage=api-preflight
 "${compose[@]}" run --rm --no-deps observer python -m tests.agent_team_pilot.runner --preflight
 if [[ "$api_only" == false ]]; then
   stage=browser-build
   "${compose[@]}" build frontend browser
-  "${compose[@]}" up -d --wait frontend
+  "${compose[@]}" up -d --wait --no-deps frontend
   stage=browser-preflight
   "${compose[@]}" run --rm --no-deps browser node pilots/agent-team.mjs check
 fi

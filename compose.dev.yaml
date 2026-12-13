@@ -12,9 +12,8 @@
 #   make stop    - Stop services
 #
 # This file extends compose.yaml with:
-#   - Debug port (5678)
 #   - Hot-reload volumes
-#   - Development commands (debugpy, watchmedo, npm run dev)
+#   - Development commands (npm run dev)
 #   - Less frequent health checks (300 seconds instead of 30)
 #
 # =============================================================================
@@ -23,13 +22,14 @@ services:
     rust-backend:
         volumes:
             - ./plugins/sample:/app/plugins/sample:ro
+            - ./docs:/opt/galaris-documentation/docs:ro
+            - ./project/decisions:/opt/galaris-documentation/project/decisions:ro
+            - ./project/plans:/opt/galaris-documentation/project/plans:ro
     backend:
         build:
             target: builder
             args:
                 USER_ID: ${DEV_HOST_USER_ID:-1000}
-        ports:
-            - "${DEV_DEBUGPY_PORT:-5678}:5678"
         volumes:
             - ./back:/app
             - ./plugins/sample:/app/plugins/sample:ro
@@ -39,22 +39,6 @@ services:
             - ./project/plans:/opt/galaris-documentation/project/plans:ro
             - ./front/core/authorize:/app-front/core/authorize
             - ./front/core/params:/app-front/core/params
-        command:
-            - bash
-            - -c
-            - |
-              # Uvicorn needs explicit directory paths to exclude nested test fixtures.
-              shopt -s globstar nullglob
-              test_reload_excludes=()
-              for test_dir in /app/**/tests/; do
-                test_reload_excludes+=(--reload-exclude "$$test_dir")
-              done
-              uv sync --frozen &&
-              python -m debugpy --listen 0.0.0.0:5678 -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload \
-                "$${test_reload_excludes[@]}" --reload-exclude 'tests/*.py' \
-                --reload-exclude 'test_*.py' --reload-exclude '*_test.py' --reload-exclude 'conftest.py'
-        healthcheck:
-            interval: 300s
 
     frontend:
         build:

@@ -6,6 +6,12 @@ This guide introduces Galaris without requiring knowledge of models, APIs or Doc
 Visible screens depend on your account's permissions. For an overview, start with the
 [feature tour](../features.md).
 
+**After an update**, reopen Chat and check the work item's status before
+resubmitting a request. Galaris now runs exclusively on the Rust server.
+If an older job stays pending, send its link to your administrator to check
+the [migration](../admin/installation.md). A second request could repeat an
+action that already ran.
+
 | Your need | Guide |
 |---|---|
 | Activate my account and find an agent | [First login](#first-login) |

@@ -1,0 +1,220 @@
+//! Offline validation of the DbAdmin and standalone Compose models. The input
+//! contains credentials. Diagnostics may name a setting, never its value.
+use serde_json::Value;
+
+/// Reuse the validated mount sources, UID and read-only container filesystem.
+/// Only standalone owns cleanup of the historical Chat directories.
+pub(crate) fn standalone_storage_overlay(
+    config: &Value,
+    identity: &str,
+) -> Result<Value, &'static str> {
+    let mut overlay = super::storage_overlay(config, identity)?;
+    let chat = overlay["services"]["rust-backend"]["volumes"]
+        .as_array_mut()
+        .and_then(|mounts| {
+            mounts
+                .iter_mut()
+                .find(|volume| volume["target"] == "/data/chat")
+        })
+        .ok_or("Missing Chat mount")?;
+    chat["read_only"] = Value::Bool(false);
+    Ok(overlay)
+}
+
+// Keep the same empty-value semantics as release_qualification.validate_backend_environment.
+const REQUIRED: &[&str] = &[
+    "POSTGRES_HOST",
+    "POSTGRES_PORT",
+    "POSTGRES_DB",
+    "POSTGRES_USER",
+    "ENCRYPTION_MASTER_KEY",
+    "WEBRTC_TURN_MODE",
+    "WEBRTC_TURN_PORT",
+    "WEBRTC_TURN_TTL_SECONDS",
+];
+const MAY_BE_EMPTY: &[&str] = &[
+    "POSTGRES_PASSWORD",
+    "APP_ENV",
+    "APP_HOST",
+    "WEBRTC_ICE_URLS",
+    "WEBRTC_TURN_HOST",
+    "WEBRTC_TURN_RELAY_IP_RESOLVED",
+    "WEBRTC_TURN_SHARED_SECRET",
+];
+
+pub(crate) fn validate_standalone_compose([base, standalone]: [Value; 2]) -> Result<(), String> {
+    let services = &standalone["services"];
+    let rust = &services["rust-backend"];
+    if services.get("backend").is_some()
+        || !rust["command"].as_array().is_some_and(Vec::is_empty)
+        || ["rust-backend", "frontend"]
+            .iter()
+            .any(|name| services[*name]["labels"]["io.galaris.deployment"] != "rust-only-v1")
+    {
+        return Err("Expected standalone Rust and frontend services without the Python API".into());
+    }
+    let dbadmin = &base["services"]["rust-backend"];
+    let identity = rust["user"]
+        .as_str()
+        .ok_or("Missing Rust storage identity")?;
+    super::numeric_identity(identity)?;
+    if dbadmin["user"] != identity || rust["read_only"] != true {
+        return Err("Check the installed Rust UID:GID and read-only filesystem".into());
+    }
+    for root in super::ROOTS {
+        let find = |service: &Value| {
+            service["volumes"]
+                .as_array()?
+                .iter()
+                .find(|volume| volume["target"] == root)
+                .cloned()
+        };
+        let mut mount =
+            find(rust).ok_or_else(|| format!("Missing Rust storage mount for {root}"))?;
+        if mount["read_only"] == true {
+            return Err(format!("Standalone storage must be writable for {root}"));
+        }
+        // Compose may omit read_only=false in its normalized configuration.
+        if root == "/data/chat" {
+            mount["read_only"] = Value::Bool(true);
+        }
+        if find(dbadmin).as_ref() != Some(&mount) {
+            return Err(format!(
+                "Check the DbAdmin and standalone storage mounts for {root}"
+            ));
+        }
+    }
+    let reference = &base["services"]["backend"]["environment"];
+    for &name in REQUIRED.iter().chain(MAY_BE_EMPTY) {
+        let expected = reference[name].as_str();
+        if expected.is_none()
+            || (expected == Some("") && REQUIRED.contains(&name))
+            || dbadmin["environment"][name] != reference[name]
+            || rust["environment"][name] != reference[name]
+        {
+            return Err(format!(
+                "Check {name} in the source, DbAdmin and standalone Compose settings"
+            ));
+        }
+    }
+    if reference["APP_ENV"] != "dev"
+        && reference["ENCRYPTION_MASTER_KEY"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .chars()
+            .count()
+            < 32
+    {
+        return Err("ENCRYPTION_MASTER_KEY must contain at least 32 characters".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn models() -> [Value; 2] {
+        let mut env = json!({});
+        for key in REQUIRED {
+            env[*key] = json!("fixture");
+        }
+        for key in MAY_BE_EMPTY {
+            env[*key] = json!("");
+        }
+        env["ENCRYPTION_MASTER_KEY"] = json!("synthetic fixture with at least 32 characters");
+        let labels = json!({"io.galaris.deployment":"rust-only-v1"});
+        let mut base = json!({"services":{"backend":{"environment":env,"volumes":[{"type":"volume","target":"/data","source":"app"}]}}});
+        let mut companion = super::super::storage_overlay(&base, "123:456").unwrap();
+        let mut overlay = standalone_storage_overlay(&base, "123:456").unwrap();
+        companion["services"]["rust-backend"]["environment"] = env.clone();
+        base["services"]["rust-backend"] = companion["services"]["rust-backend"].clone();
+        let rust = &mut overlay["services"]["rust-backend"];
+        rust["environment"] = env;
+        rust["labels"] = labels.clone();
+        rust["command"] = json!([]);
+        overlay["services"]["frontend"] = json!({"labels":labels});
+        [base, overlay]
+    }
+
+    #[test]
+    fn standalone_compose_requires_matching_targets_without_exposing_credentials() {
+        validate_standalone_compose(models()).unwrap();
+        for index in 0..=1 {
+            for setting in REQUIRED.iter().chain(MAY_BE_EMPTY) {
+                let mut pair = models();
+                pair[index]["services"]["rust-backend"]["environment"][*setting] =
+                    json!("private-fixture");
+                let error = validate_standalone_compose(pair).unwrap_err();
+                assert!(error.contains(*setting) && !error.contains("private-fixture"));
+            }
+        }
+        for mode in ["dev", "DEV", "demo", ""] {
+            let mut pair = models();
+            for service in pair
+                .iter_mut()
+                .flat_map(|config| config["services"].as_object_mut().unwrap().values_mut())
+            {
+                if let Some(env) = service.get_mut("environment") {
+                    env["APP_ENV"] = json!(mode);
+                    env["ENCRYPTION_MASTER_KEY"] = json!("short");
+                }
+            }
+            assert_eq!(validate_standalone_compose(pair).is_ok(), mode == "dev");
+        }
+    }
+
+    #[test]
+    fn standalone_compose_keeps_the_operators_chat_bind_and_companion_read_only() {
+        let config = json!({"services":{"backend":{"volumes":[
+            {"type":"volume","target":"/data","source":"app"},
+            {"type":"bind","target":"/data/chat","source":"/synthetic/blobs"}
+        ]}}});
+        let companion = super::super::storage_overlay(&config, "123:456").unwrap();
+        let server = standalone_storage_overlay(&config, "123:456").unwrap();
+        let location = "/services/rust-backend/volumes/6";
+        assert_eq!(companion.pointer(location).unwrap()["read_only"], true);
+        let mount = server.pointer(location).unwrap();
+        assert_eq!(mount["source"], "/synthetic/blobs");
+        assert_eq!(mount["read_only"], false);
+        assert_eq!(mount["bind"]["create_host_path"], false);
+        let mut pair = models();
+        pair[1]
+            .pointer_mut(location)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("read_only");
+        validate_standalone_compose(pair).unwrap();
+    }
+
+    #[test]
+    fn standalone_compose_rejects_reenabled_python_pilot_or_altered_storage() {
+        for (path, value) in [
+            ("/services/rust-backend/command", json!(["serve-pilot"])),
+            ("/services/rust-backend/user", json!("0:0")),
+            ("/services/rust-backend/volumes/0/source", json!("other")),
+            ("/services/rust-backend/volumes/6/read_only", json!(true)),
+            (
+                "/services/rust-backend/volumes/6/volume/subpath",
+                json!("files"),
+            ),
+            (
+                "/services/frontend/labels/io.galaris.deployment",
+                json!("coexistence-v1"),
+            ),
+        ] {
+            let mut pair = models();
+            *pair[1].pointer_mut(path).unwrap() = value;
+            assert!(validate_standalone_compose(pair).is_err());
+        }
+        let mut pair = models();
+        pair[0]["services"]["rust-backend"]["volumes"][6]["read_only"] = json!(false);
+        assert!(validate_standalone_compose(pair).is_err());
+        let mut pair = models();
+        pair[1]["services"]["backend"] = json!({});
+        assert!(validate_standalone_compose(pair).is_err());
+    }
+}

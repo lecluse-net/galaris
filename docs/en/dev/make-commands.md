@@ -14,14 +14,14 @@ The `Makefile` remains authoritative. Standard installation: **`make install` â†
 | `help` | List public commands. |
 | `install` | Choose PostgreSQL and an available port (8484 by default), prepare configuration and secrets; `INSTALL_PORT` supports automation. |
 | `build` | Build images with cache without changing containers. |
-| `start` | Start existing containers; call `update` if absent, incomplete or failed. |
+| `start` | Initialize a new project, migrate a supported installation or reuse installed Rust containers. |
 | `stop` | Stop the stack while preserving containers. |
 | `uninstall` | Remove project containers and networks; separately offer deletion of volumes, local Compose images and orphan containers (default: no). |
 | `uninstall FORCE` | Automatically accept all three confirmations: delete volumes and their data, local Compose images and orphan containers belonging to the project. |
 | `restart` | Run `stop`, then `start`. |
 | `restart-service` | Restart one service without rebuilding; `SERVICE` is required. |
 | `status` | Display container status; optionally filter with `SERVICE`. |
-| `update` | Build the current checkout on any branch or tag, independently of `APP_ENV`; `VERSION` explicitly selects a Git reference. Optional `RELEASE_DIR` deploys qualified immutable images without rebuilding. Wait for complete DbAdmin convergence and readiness, then refresh documentation search. |
+| `update` | Rebuild Rust from local sources or select a compatible revision with `VERSION`. Outside development, `RELEASE_DIR` deploys a qualified bundle without rebuilding. |
 | `save` | Archive PostgreSQL and `/data` except `/data/files`; optional `FILE`. Briefly stop active application services, then resume them. |
 | `restore` | Verify and restore `FILE=<archive>` or an archive supplied as the second argument; retain a recovery archive and leave services stopped. `/data/files` stays intact for separate rsync management. |
 | `update VERSIONS` | List all tags (highest versions first), then all branches alphabetically, from the configured Git remote, without deploying or modifying local sources. |
@@ -34,9 +34,10 @@ The `Makefile` remains authoritative. Standard installation: **`make install` â†
 | `backup-executor` | Back up executor homes, keys and registry to `backups/`. |
 | `clean` | Delete stack containers and volumes. Destructive. |
 
-Hot reload handles Python/Vue edits in development. `update` applies new sources and
-configuration. `start` and `restart` do not build when containers are reusable; a failed
-start triggers at most one `update GIT_UPDATE=0`. `restart-service` restarts one service without building.
+In development, Vue uses hot reload. To apply Rust server changes, run
+`make update`. For backup and restore of a qualified bundle, retain the complete
+`RELEASE_DIR` and the installed images.
+`restart-service` restarts one service without building.
 `uninstall` asks separately before deleting volumes, local images (`--rmi local`) and orphan
 containers of the project. Explicitly tagged images and shared cache are preserved; no global
 `prune` is run. `clean` deletes volumes without confirmation.
@@ -83,15 +84,7 @@ It does not synchronize PostgreSQL.
 | `benchmark-operating-knowledge` | In development, freeze or execute a paired operating-guide comparison; `ARGS='--max-cost 5 [--run]'`. Evidence stays under `artifacts/`. |
 | `qualify-matrix` | Send synthetic text/file to an explicitly authorized Matrix test room. |
 
-Management diagnostics use the active backend. Manual scripts remain available through
-their Python runner in that container:
-
-```bash
-docker compose exec backend python scripts/manual_test.py tests/manual/<script>.py
-```
-
-Read the [manual diagnostics guide](../../../back/tests/manual/README.md) before running them.
-They do not replace automated tests with an ephemeral database.
+Management diagnostics use the `rust-backend` service.
 See [Testing behavior](testing.md).
 
 ## Validation and delivery
@@ -101,7 +94,8 @@ See [Testing behavior](testing.md).
 | `typecheck` | Pyright, vue-tsc, frontend unit tests and i18n parity. |
 | `lint` | Backend Ruff and frontend lint. |
 | `format-check` | Check formatting within the dedicated script's scope. |
-| `tests` | Backend tests with ephemeral PostgreSQL; selection through `ARGS`. |
+| `tests-rust` | Build the Rust server and test HTTP probes on disposable PostgreSQL. |
+| `tests` | Python tests with ephemeral PostgreSQL; selection through `ARGS`. |
 | `tests-recovery` | Selected recovery, durable receipt, retry and attempt ownership tests. |
 | `tests-harness-contracts` | Harness contracts, adapters and Work integration. |
 | `tests-providers` | Provider contracts without external API calls. |

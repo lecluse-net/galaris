@@ -9,7 +9,7 @@ import { VitePWA } from 'vite-plugin-pwa'
 import { developmentWorkerRecovery } from './pwa/developmentWorkerRecovery'
 import { documentRuntimeLibraries } from './documentRuntimeLibraries'
 import { localeCatalogs } from './localeCatalogs'
-import { coexistProxy, coexistProxyTarget } from './coexistProxy'
+import { backendProxy } from './backendProxy'
 
 interface RouteFolder {
     src: string
@@ -66,10 +66,8 @@ function getRoutesFolders(): RouteFolder[] {
     return folders;
 }
 
-const appName = process.env.VITE_APP_NAME || process.env.APP_NAME || 'galaris'
 const appEnv = process.env.APP_ENV ?? process.env.VITE_APP_ENV ?? 'prod'
 const appLabel = 'Galaris'
-const backendUrl = `http://${appName}-back:8000`
 
 // https://vitejs.dev/config/
 export default defineConfig({
@@ -85,7 +83,6 @@ export default defineConfig({
         assetsInlineLimit: filePath => filePath.includes('/mathlive/fonts/') ? false : undefined,
     },
     plugins: [
-        coexistProxy(),
         localeCatalogs(),
         documentRuntimeLibraries(),
         developmentWorkerRecovery(),
@@ -184,37 +181,6 @@ export default defineConfig({
         hmr: {
             clientPort: 443,
         },
-        proxy: {
-            ...coexistProxyTarget,
-            '/api/code/gateway/': {
-                target: 'http://rust-backend:8000',
-                changeOrigin: false,
-                ws: true,
-                configure(proxy) {
-                    // IDE authorization uses its scoped cookie, never the SPA bearer.
-                    const stripAuthorization = (request: import('node:http').ClientRequest) => request.removeHeader('authorization')
-                    proxy.on('proxyReq', stripAuthorization)
-                    proxy.on('proxyReqWs', stripAuthorization)
-                },
-            },
-            '/socket.io': {
-                target: backendUrl,
-                changeOrigin: true,
-                ws: true,
-            },
-            '/ws': {
-                target: backendUrl,
-                changeOrigin: true,
-                ws: true,
-            },
-            '/api': {
-                target: backendUrl,
-                changeOrigin: false
-            },
-            '/openapi.json': {
-                target: backendUrl,
-                changeOrigin: false
-            }
-        }
+        proxy: backendProxy,
     }
 })

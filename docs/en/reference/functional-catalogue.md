@@ -3223,8 +3223,7 @@ It supplies search results rather than interactive page reading. Partial results
 an engine fails or an entry is unreadable, with degraded coverage reported. Timeout, HTTP refusal
 and invalid responses are distinct from a successful empty search. Network waits are cancellable
 and do not block other conversations. Base Compose mounts SearXNG configuration in development and
-production. The service version is pinned in `compose.yaml`; `make update` pulls infrastructure
-images before rebuilding and restarting in both environments.
+production. The service version is pinned in `compose.yaml`.
 
 ### Interactive browsing
 
@@ -4103,14 +4102,15 @@ Under **Administer → Plugins**, choose a catalogue version or inspect a signed
   database and waits for availability; later starts reuse containers.
 - `POSTGRES_MODE` chooses embedded or external PostgreSQL with pgvector; both use the same declarative
   schema/data convergence. Compose hosts frontend, backend, database and capability-specific services.
-- `make stop` preserves containers; `make build` builds only. `make start` can attempt full recovery
-  for missing/unavailable services without changing source version.
+- `make stop` preserves containers; `make build` builds only. `make start` initializes a new project,
+  migrates a supported installation or reuses installed containers. `make restart` follows the
+  same rules after stopping. Only `rust-backend` handles the API and WebSocket connections.
 - `make uninstall` is project-scoped, with three separate default-no confirmations for volumes/data,
   generated local images and orphan containers. `make uninstall FORCE` answers all three affirmatively.
   Configuration, host mounts, external resources and shared build cache remain.
 - Providers can use local/remote models; a local model does not make other tools, voice or media local.
   Durable state belongs to PostgreSQL and declared volumes/providers; external resources retain URIs.
-- DbAdmin derives SQLAlchemy schema and encapsulates Atlas: tables, constraints, indexes, privileges,
+- Rust DbAdmin applies the native catalogue of tables, constraints, indexes, privileges,
   reference datasets, idempotent contributions and bounded data actions. Development `make sync-db`
   converges without restart; production `make update` rebuilds/restarts and waits for convergence/health.
 - `make update` also supports development. Only exact `APP_ENV=dev` enables development behaviour;
@@ -4123,9 +4123,9 @@ Under **Administer → Plugins**, choose a catalogue version or inspect a signed
   `make update VERSION=<tag-or-branch>` selects an exact tag or remote branch and refuses local source
   changes; private installation settings are preserved. `make update VERSIONS` lists available tags
   followed by branches without deploying.
-- Before build and restart, `make update` pulls declared infrastructure images, including SearXNG,
-  in development and production. A pull failure stops the command while preserving running
-  services; an update from `RELEASE_DIR` uses the qualified package's images.
+- Backup and restore use the installed Rust image and its PostgreSQL clients. For a qualified
+  bundle, retain `RELEASE_DIR` at its original path and the qualified images for independent
+  provenance checks.
 - The DbAdmin journal retains verdicts and bounded failure details. Backup/restoration covers database,
   files, executor and decryption material, with restore/upgrade rehearsal commands available.
 
@@ -4163,8 +4163,8 @@ files and hidden store metadata, retained historical data and decryption secrets
 
 Source/prepared-image updates retain a **local journal independently of the application and
 Logfire**: UTC time, stage, status and exit code without arbitrary arguments/output. Journal
-creation failure blocks deployment. SSH editor maintenance additionally persists failed Docker
-commands, bounded redacted output, cause chains and code locations in private data-volume records.
+creation failure blocks deployment. Rust SSH editor maintenance records the stage, failed
+command, exit code, cause and code location in a private diagnostic without remote output.
 Cleanup failure cannot hide the primary cause; storage failure reports redacted evidence on stderr
 and preserves failure status while independent targets continue. Git preflight/installation retain
 direct diagnostics. Journals cannot guarantee a write after abrupt termination or storage loss.

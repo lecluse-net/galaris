@@ -23,10 +23,13 @@ done
 
 inputs() {
     git ls-files --cached --others --exclude-standard -z -- \
-        back back-rust tooling/agent-inference-parity tooling/rust-migration galaris-exec code-executor ssh-executor \
-        front/coexist-routes.conf front/coexistProxy.ts front/nginx.conf front/vite.config.ts front/Dockerfile \
+        back backend tooling/agent-inference-parity tooling/rust-migration galaris-exec code-executor ssh-executor \
+        front/backendProxy.ts front/nginx.conf front/vite.config.ts front/Dockerfile \
         pilot-rust bin/test-rust-deployment.sh bin/test-back-rust.sh bin/test-agent-inference-parity.sh bin/rust-migration-status.sh \
-        bin/update-journal.sh bin/update-release.sh bin/update-runtime.sh bin/test-update.sh \
+        bin/start.sh bin/start-rust-only.sh bin/update-source.sh bin/test-update-rust-only.sh \
+        bin/init-rust-only.sh bin/init-rust-runtime.sh bin/init-rust-guards.sh bin/test-init-rust-only.sh \
+        bin/backup.sh bin/backup-standalone.sh bin/test-backup.sh \
+        bin/update-journal.sh bin/update-release.sh bin/test-update.sh \
         Makefile compose.yaml compose.dev.yaml 'compose.rust*.yaml' project/plans/migration-progressive-rust.md |
         sort -zu |
         while IFS= read -r -d '' path; do
@@ -83,7 +86,7 @@ report=$(
         ' back/modules.py
         while IFS= read -r -d '' path; do
             case $path in
-                back/*.py|back-rust/src/*.rs|back-rust/src/*.sql|back-rust/tests/*.sh|back-rust/tests/*.rs|back-rust/tests/*.py)
+                back/*.py|backend/src/*.rs|backend/src/*.sql|backend/tests/*.sh|backend/tests/*.rs|backend/tests/*.py)
                     [[ $path != *'|'* && $path != *$'\n'* ]] || exit 2
                     printf 'file|%s\n' "$path" ;;
             esac
@@ -98,9 +101,6 @@ report=$(
                 print "receipt|" part[2]
             }
         ' project/plans/migration-progressive-rust.md
-        # Preserve grouped regexes and rewrites verbatim. One rule can match
-        # several methods and paths, independently of native contract counts.
-        awk 'NF && $1 !~ /^#/ { print "proxy|" $0 }' front/coexist-routes.conf
         cat tooling/rust-migration/contracts.txt
     } | awk -f tooling/rust-migration/report.awk
 )

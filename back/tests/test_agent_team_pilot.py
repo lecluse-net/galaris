@@ -18,11 +18,11 @@ from tests.agent_team_pilot.seed import PILOT_EMAIL, configuration, require_isol
 @pytest.mark.parametrize("accepted,secondary_failure", [(False, ""), (True, ""), (True, "observer"), (True, "capture")])
 def test_browser_submission_failure_preserves_admitted_work_evidence_without_resubmission(tmp_path, accepted, secondary_failure):
     root = tmp_path / "source"
-    for name in ("bin", "back", "front", "e2e"):
+    for name in ("bin", "backend", "back", "front", "e2e"):
         (root / name).mkdir(parents=True)
     script = root / "bin/agent-team-pilot.sh"
     shutil.copyfile(Path(__file__).resolve().parents[2] / "bin/agent-team-pilot.sh", script)
-    for name in ("Makefile", "compose.agent-team.yaml"):
+    for name in ("Makefile", "compose.agent-team.yaml", "compose.test-dbadmin.yaml"):
         (root / name).write_text("")
     config = root / "provider.json"
     config.write_text('{"base_url":"https://example.invalid/v1","model":"synthetic"}')

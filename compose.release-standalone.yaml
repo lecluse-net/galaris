@@ -1,0 +1,18 @@
+# Disposable runtime qualification, applied over the exact release E2E images.
+services:
+  backend: !reset null
+  rust-backend:
+    command: []
+    environment:
+      GALARIS_MEMORY_ROOT: /data/memory
+      PLUGIN_CATALOG_DIRECTORY: /data/plugins/catalog
+      WEBRTC_TURN_MODE: disabled
+    tmpfs:
+      - /tmp:size=1g,mode=1777,nosuid,nodev,noexec
+      - /run/galaris-claude/workspaces:size=256m,mode=1777,nosuid,nodev,noexec
+    networks:
+      default:
+        aliases: [galaris-back, backend]
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, http://127.0.0.1:8000/api/health/ready]
+      start_period: 90s

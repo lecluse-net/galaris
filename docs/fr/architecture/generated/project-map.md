@@ -12,7 +12,7 @@ tests restent l’autorité sur le comportement.
 - 76 modules backend déclarés ;
 - 38 modules frontend déclarés ;
 - 623 arêtes de dépendance backend ;
-- 238 arêtes de dépendance frontend ;
+- 237 arêtes de dépendance frontend ;
 - 285 arêtes entre domaines `app`/`bridge` ;
 - 30 paires de domaines directement bidirectionnelles ;
 - 1 composantes fortement connexes ;
@@ -20,7 +20,7 @@ tests restent l’autorité sur le comportement.
 - 847 handlers HTTP/WebSocket détectés ;
 - 225 tables SQLAlchemy détectées ;
 - 307 outils MCP natifs détectés ;
-- 63 pages Vue détectées.
+- 64 pages Vue détectées.
 
 ## Modules backend
 
@@ -128,7 +128,7 @@ tests restent l’autorité sur le comportement.
 | `app/dream` | oui | `i18n.ts`, `navigation.ts`, `pages`, `services` | 1 |
 | `app/topic` | oui | `components`, `i18n.ts`, `navigation.ts`, `pages`, `services` | 2 |
 | `app/goal` | oui | `components`, `i18n.ts`, `navigation.ts`, `pages`, `presentation.ts`, `services`, `stores` | 1 |
-| `app/project` | oui | `components`, `i18n.ts`, `navigation.ts`, `pages`, `presentation.ts` | 3 |
+| `app/project` | oui | `components`, `i18n.ts`, `navigation.ts`, `pages`, `presentation.ts` | 4 |
 | `app/share` | oui | `components` | 0 |
 | `app/document` | oui | `components`, `i18n.ts`, `navigation.ts`, `pages`, `services`, `stores` | 3 |
 | `app/memory` | oui | `components`, `i18n.ts`, `navigation.ts`, `pages`, `services`, `stores` | 2 |
@@ -800,7 +800,6 @@ tests restent l’autorité sur le comportement.
 | `app/calendar` | `core/util` | `front/app/calendar/calendarDates.ts`, `front/app/calendar/components/CalendarBoard.vue`, `front/app/calendar/components/CalendarColorSelect.vue`, `front/app/calendar/components/CalendarConfirmDialog.vue`, `front/app/calendar/components/CalendarEventChip.vue`, `front/app/calendar/components/CalendarEventEditor.vue`, `front/app/calendar/components/CalendarEventPanel.vue`, `front/app/calendar/components/CalendarEventWorkItems.vue`, `front/app/calendar/components/CalendarResourceDialog.vue`, `front/app/calendar/components/CalendarRowMenu.vue`, `front/app/calendar/components/CalendarSettings.vue`, `front/app/calendar/components/CalendarWorkspace.vue`, `front/app/calendar/presentation.ts`, `front/app/calendar/richContent.ts`, `front/app/calendar/stores/calendarCatalogueStore.ts` |
 | `app/chat` | `app/agent` | `front/app/chat/components/RoomCreateDialog.vue`, `front/app/chat/components/RoomList.vue`, `front/app/chat/services/chatService.ts`, `front/app/chat/types.ts` |
 | `app/chat` | `app/conversation` | `front/app/chat/components/AgentExecutionTrace.vue` |
-| `app/chat` | `app/llm` | `front/app/chat/components/AgentExecutionTrace.vue` |
 | `app/chat` | `app/project` | `front/app/chat/components/Composer.vue`, `front/app/chat/components/MessageResourcePreviews.vue` |
 | `app/chat` | `app/topic` | `front/app/chat/components/AgentWorkItemsPanel.vue`, `front/app/chat/components/Composer.vue`, `front/app/chat/components/MessageTimeline.vue`, `front/app/chat/components/RoomCreateDialog.vue`, `front/app/chat/components/RoomPreferencesDialog.vue` |
 | `app/chat` | `app/work` | `front/app/chat/components/AgentExecutionTrace.vue`, `front/app/chat/components/AgentWorkItemsPanel.vue`, `front/app/chat/components/CompactWorkOperations.vue`, `front/app/chat/liveState.ts`, `front/app/chat/runtimeState.ts`, `front/app/chat/types.ts`, `front/app/chat/useChatHomeActivity.ts` |
@@ -931,13 +930,13 @@ tests restent l’autorité sur le comportement.
 | `app/process` | `core/websocket` | `front/app/process/components/ExternalRunDialog.vue`, `front/app/process/components/NativeRunPanel.vue`, `front/app/process/components/ProcessRunsPanel.vue`, `front/app/process/composables/useProcessRunRefresh.ts` |
 | `app/project` | `app/agent` | `front/app/project/components/TaskActivity.vue`, `front/app/project/components/TaskAttachment.vue` |
 | `app/project` | `app/file_share` | `front/app/project/components/TaskAttachment.vue` |
-| `app/project` | `app/share` | `front/app/project/components/TaskProperties.vue`, `front/app/project/detailTypes.ts`, `front/app/project/pages/index.vue`, `front/app/project/service.ts` |
+| `app/project` | `app/share` | `front/app/project/components/ProjectDialog.vue`, `front/app/project/components/TaskProperties.vue`, `front/app/project/detailTypes.ts`, `front/app/project/pages/index.vue`, `front/app/project/service.ts` |
 | `app/project` | `app/topic` | `front/app/project/components/TaskLinks.vue`, `front/app/project/pages/index.vue` |
 | `app/project` | `core/api` | `front/app/project/components/TaskDialog.vue`, `front/app/project/service.ts`, `front/app/project/useProjectReader.ts` |
-| `app/project` | `core/authorize` | `front/app/project/components/TaskAttachment.vue`, `front/app/project/components/TaskDialog.vue`, `front/app/project/components/TaskLinks.vue`, `front/app/project/navigation.ts`, `front/app/project/pages/index.vue`, `front/app/project/pages/settings.vue`, `front/app/project/richContent.ts`, `front/app/project/useProjectReader.ts` |
-| `app/project` | `core/navigation` | `front/app/project/navigation.ts`, `front/app/project/pages/index.vue`, `front/app/project/pages/settings.vue` |
+| `app/project` | `core/authorize` | `front/app/project/components/TaskAttachment.vue`, `front/app/project/components/TaskDialog.vue`, `front/app/project/components/TaskLinks.vue`, `front/app/project/navigation.ts`, `front/app/project/pages/index.vue`, `front/app/project/pages/projects.vue`, `front/app/project/pages/settings.vue`, `front/app/project/richContent.ts`, `front/app/project/useProjectReader.ts` |
+| `app/project` | `core/navigation` | `front/app/project/navigation.ts`, `front/app/project/pages/index.vue`, `front/app/project/pages/projects.vue`, `front/app/project/pages/settings.vue` |
 | `app/project` | `core/user` | `front/app/project/components/TaskActivity.vue` |
-| `app/project` | `core/util` | `front/app/project/components/Kanban.vue`, `front/app/project/components/ProjectCatalogEditor.vue`, `front/app/project/components/TaskActivity.vue`, `front/app/project/components/TaskAttachment.vue`, `front/app/project/components/TaskChildren.vue`, `front/app/project/components/TaskDialog.vue`, `front/app/project/components/TaskLinks.vue`, `front/app/project/components/TaskProperties.vue`, `front/app/project/components/TaskWork.vue`, `front/app/project/interface.ts`, `front/app/project/pages/index.vue`, `front/app/project/pages/settings.vue`, `front/app/project/richContent.ts` |
+| `app/project` | `core/util` | `front/app/project/components/Kanban.vue`, `front/app/project/components/ProjectCatalogEditor.vue`, `front/app/project/components/ProjectDialog.vue`, `front/app/project/components/ProjectSelect.vue`, `front/app/project/components/TaskActivity.vue`, `front/app/project/components/TaskAttachment.vue`, `front/app/project/components/TaskChildren.vue`, `front/app/project/components/TaskDialog.vue`, `front/app/project/components/TaskLinks.vue`, `front/app/project/components/TaskProperties.vue`, `front/app/project/components/TaskWork.vue`, `front/app/project/interface.ts`, `front/app/project/pages/index.vue`, `front/app/project/pages/projects.vue`, `front/app/project/pages/settings.vue`, `front/app/project/richContent.ts` |
 | `app/project` | `core/websocket` | `front/app/project/useProjectReader.ts` |
 | `app/services` | `app/agent` | `front/app/services/components/ServiceMcpDiagnosticDialog.vue` |
 | `app/services` | `core/api` | `front/app/services/components/ServiceGlobalParameters.vue`, `front/app/services/components/ServiceImportDialog.vue`, `front/app/services/components/ServiceMcpDiagnosticDialog.vue`, `front/app/services/components/ServicesList.vue`, `front/app/services/services/serviceApi.ts`, `front/app/services/stores/serviceStore.ts` |
@@ -1175,7 +1174,7 @@ tests restent l’autorité sur le comportement.
 | Module | Nombre | Dépendances |
 |---|---:|---|
 | `app/index` | 11 | `app/agent`, `app/connection`, `app/conversation`, `app/harnesses`, `app/llm`, `app/onboarding`, `app/process`, `app/project`, `app/services`, `app/voice`, `app/work` |
-| `app/chat` | 6 | `app/agent`, `app/conversation`, `app/llm`, `app/project`, `app/topic`, `app/work` |
+| `app/chat` | 5 | `app/agent`, `app/conversation`, `app/project`, `app/topic`, `app/work` |
 | `app/conversation` | 5 | `app/agent`, `app/lab`, `app/llm`, `app/topic`, `app/work` |
 | `app/voice` | 5 | `app/agent`, `app/lab`, `app/llm`, `app/topic`, `app/work` |
 | `app/connection` | 4 | `app/agent`, `app/calendar`, `app/console`, `app/services` |
@@ -1201,7 +1200,7 @@ tests restent l’autorité sur le comportement.
 | Module | Nombre | Dépendants |
 |---|---:|---|
 | `app/agent` | 16 | `app/calendar`, `app/chat`, `app/connection`, `app/conversation`, `app/document`, `app/file_share`, `app/goal`, `app/index`, `app/llm`, `app/memory`, `app/process`, `app/project`, `app/services`, `app/skill`, `app/voice`, `app/work` |
-| `app/llm` | 7 | `app/chat`, `app/conversation`, `app/dream`, `app/index`, `app/voice`, `app/work`, `bridge/ollama` |
+| `app/llm` | 6 | `app/conversation`, `app/dream`, `app/index`, `app/voice`, `app/work`, `bridge/ollama` |
 | `app/topic` | 6 | `app/chat`, `app/conversation`, `app/document`, `app/project`, `app/voice`, `app/work` |
 | `app/work` | 6 | `app/chat`, `app/conversation`, `app/index`, `app/lab`, `app/process`, `app/voice` |
 | `app/share` | 5 | `app/dataset`, `app/document`, `app/memory`, `app/process`, `app/project` |
@@ -2567,26 +2566,26 @@ Aucune composante cyclique détectée.
 | `process_start_conversation` | `process` | `app.conversation` | `process_start_conversation` | `back/app/conversation/mcp.py:1197` |
 | `process_update` | `process` | `app.process` | `process_update` | `back/app/process/mcp.py:125` |
 | `process_validate` | `process` | `app.process` | `process_validate` | `back/app/process/mcp.py:135` |
-| `project_archive` | `project` | `app.project` | `project_archive` | `back/app/project/mcp.py:421` |
-| `project_attach` | `project` | `app.project` | `project_attach` | `back/app/project/mcp.py:368` |
-| `project_catalog` | `project` | `app.project` | `project_catalog` | `back/app/project/mcp.py:139` |
-| `project_comment` | `project` | `app.project` | `project_comment` | `back/app/project/mcp.py:341` |
-| `project_configure` | `project` | `app.project` | `project_configure` | `back/app/project/mcp.py:574` |
-| `project_create` | `project` | `app.project` | `project_create` | `back/app/project/mcp.py:170` |
-| `project_edit` | `project` | `app.project` | `project_edit` | `back/app/project/mcp.py:209` |
-| `project_get` | `project` | `app.project` | `project_get` | `back/app/project/mcp.py:123` |
-| `project_link` | `project` | `app.project` | `project_link` | `back/app/project/mcp.py:446` |
-| `project_list` | `project` | `app.project` | `project_list` | `back/app/project/mcp.py:77` |
-| `project_move` | `project` | `app.project` | `project_move` | `back/app/project/mcp.py:260` |
-| `project_preview` | `project` | `app.project` | `project_preview` | `back/app/project/mcp.py:154` |
-| `project_share` | `project` | `app.project` | `project_share` | `back/app/project/mcp.py:312` |
-| `project_time` | `project` | `app.project` | `project_time` | `back/app/project/mcp.py:393` |
-| `project_topic` | `project` | `app.project` | `project_topic` | `back/app/project/mcp.py:500` |
-| `project_transfer` | `project` | `app.project` | `project_transfer` | `back/app/project/mcp.py:286` |
-| `project_transition` | `project` | `app.project` | `project_transition` | `back/app/project/mcp.py:234` |
-| `project_unlink` | `project` | `app.project` | `project_unlink` | `back/app/project/mcp.py:473` |
-| `project_untopic` | `project` | `app.project` | `project_untopic` | `back/app/project/mcp.py:525` |
-| `project_work` | `project` | `app.project` | `project_work` | `back/app/project/mcp.py:550` |
+| `project_archive` | `project` | `app.project` | `project_archive` | `back/app/project/mcp.py:426` |
+| `project_attach` | `project` | `app.project` | `project_attach` | `back/app/project/mcp.py:373` |
+| `project_catalog` | `project` | `app.project` | `project_catalog` | `back/app/project/mcp.py:142` |
+| `project_comment` | `project` | `app.project` | `project_comment` | `back/app/project/mcp.py:346` |
+| `project_configure` | `project` | `app.project` | `project_configure` | `back/app/project/mcp.py:579` |
+| `project_create` | `project` | `app.project` | `project_create` | `back/app/project/mcp.py:173` |
+| `project_edit` | `project` | `app.project` | `project_edit` | `back/app/project/mcp.py:214` |
+| `project_get` | `project` | `app.project` | `project_get` | `back/app/project/mcp.py:126` |
+| `project_link` | `project` | `app.project` | `project_link` | `back/app/project/mcp.py:451` |
+| `project_list` | `project` | `app.project` | `project_list` | `back/app/project/mcp.py:78` |
+| `project_move` | `project` | `app.project` | `project_move` | `back/app/project/mcp.py:265` |
+| `project_preview` | `project` | `app.project` | `project_preview` | `back/app/project/mcp.py:157` |
+| `project_share` | `project` | `app.project` | `project_share` | `back/app/project/mcp.py:317` |
+| `project_time` | `project` | `app.project` | `project_time` | `back/app/project/mcp.py:398` |
+| `project_topic` | `project` | `app.project` | `project_topic` | `back/app/project/mcp.py:505` |
+| `project_transfer` | `project` | `app.project` | `project_transfer` | `back/app/project/mcp.py:291` |
+| `project_transition` | `project` | `app.project` | `project_transition` | `back/app/project/mcp.py:239` |
+| `project_unlink` | `project` | `app.project` | `project_unlink` | `back/app/project/mcp.py:478` |
+| `project_untopic` | `project` | `app.project` | `project_untopic` | `back/app/project/mcp.py:530` |
+| `project_work` | `project` | `app.project` | `project_work` | `back/app/project/mcp.py:555` |
 | `rest_request` | `rest` | `app.services` | `rest_request` | `back/app/services/mcp.py:43` |
 | `service_catalog_refresh` | `service` | `app.services` | `service_catalog_refresh` | `back/app/services/mcp.py:421` |
 | `service_connection_create` | `service` | `app.connection` | `service_connection_create` | `back/app/connection/mcp.py:20` |
@@ -2834,6 +2833,7 @@ Aucune composante cyclique détectée.
 | `/process/new-internal` | `app/process` | `front/app/process/pages/new-internal.vue` |
 | `/project` | `app/project` | `front/app/project/pages/index.vue` |
 | `/project/:id` | `app/project` | `front/app/project/pages/[id].vue` |
+| `/project/projects` | `app/project` | `front/app/project/pages/projects.vue` |
 | `/project/settings` | `app/project` | `front/app/project/pages/settings.vue` |
 | `/services` | `app/index` | `front/app/index/pages/services.vue` |
 | `/skill` | `app/skill` | `front/app/skill/pages/index.vue` |

@@ -66,7 +66,9 @@ After verifying the new release, an update closes the connection's editor sessio
 before switching, even when the previous editor no longer responds. Recovery profiles
 remain available. Save open files before updating.
 
-`make update` maintains managed installations on active connections. Galaris verifies
+The Rust server includes `galaris-backend code-editor update` for maintaining
+managed installations on active connections. Deploying with
+`make update RELEASE_DIR=<directory>` runs it automatically. Galaris verifies
 the archive and sandbox before selecting the new release and its key, then removes
 obsolete releases. Automatic maintenance also closes the editor sessions. Running Console
 operations are not interrupted and can delay activation.
@@ -86,11 +88,12 @@ and can present an existing checkout without installing software.
 
 ## Operations, recovery and verification
 
-If `make update` fails at the `editors` stage, inspect the private diagnostic path printed
-under `/data/update-diagnostics/`. It records the stage, recognized causes and redacted
-technical output. For `sessions_active`, close sessions on all connections that share
-the same Unix account, including hidden editors. For systemd failures, inspect the user
-service journal on the target. Correct the cause and rerun the update.
+If deployment fails at the `editors` stage, inspect the private diagnostic path printed
+under `/data/update-diagnostics/`. It records the stage, cause and code location
+without storing remote output. For `native_busy`, let active Console operations
+finish. For `native_namespaces`, check the SSH account's isolation capabilities.
+For `credential_missing`, restore the editor credential from backup. Then rerun
+the update.
 
 The backend reconciles sessions every ten seconds. Streams recheck grants and connection
 configuration at the same interval. IDE profiles survive expiry and revocation for authorized

@@ -10066,7 +10066,7 @@
       {
         "file": "back/app/project/mcp.py",
         "handler": "project_archive",
-        "line": 421,
+        "line": 426,
         "module": "app.project",
         "name": "project_archive",
         "namespace": "project"
@@ -10074,7 +10074,7 @@
       {
         "file": "back/app/project/mcp.py",
         "handler": "project_attach",
-        "line": 368,
+        "line": 373,
         "module": "app.project",
         "name": "project_attach",
         "namespace": "project"
@@ -10082,7 +10082,7 @@
       {
         "file": "back/app/project/mcp.py",
         "handler": "project_catalog",
-        "line": 139,
+        "line": 142,
         "module": "app.project",
         "name": "project_catalog",
         "namespace": "project"
@@ -10090,7 +10090,7 @@
       {
         "file": "back/app/project/mcp.py",
         "handler": "project_comment",
-        "line": 341,
+        "line": 346,
         "module": "app.project",
         "name": "project_comment",
         "namespace": "project"
@@ -10098,7 +10098,7 @@
       {
         "file": "back/app/project/mcp.py",
         "handler": "project_configure",
-        "line": 574,
+        "line": 579,
         "module": "app.project",
         "name": "project_configure",
         "namespace": "project"
@@ -10106,7 +10106,7 @@
       {
         "file": "back/app/project/mcp.py",
         "handler": "project_create",
-        "line": 170,
+        "line": 173,
         "module": "app.project",
         "name": "project_create",
         "namespace": "project"
@@ -10114,7 +10114,7 @@
       {
         "file": "back/app/project/mcp.py",
         "handler": "project_edit",
-        "line": 209,
+        "line": 214,
         "module": "app.project",
         "name": "project_edit",
         "namespace": "project"
@@ -10122,7 +10122,7 @@
       {
         "file": "back/app/project/mcp.py",
         "handler": "project_get",
-        "line": 123,
+        "line": 126,
         "module": "app.project",
         "name": "project_get",
         "namespace": "project"
@@ -10130,7 +10130,7 @@
       {
         "file": "back/app/project/mcp.py",
         "handler": "project_link",
-        "line": 446,
+        "line": 451,
         "module": "app.project",
         "name": "project_link",
         "namespace": "project"
@@ -10138,7 +10138,7 @@
       {
         "file": "back/app/project/mcp.py",
         "handler": "project_list",
-        "line": 77,
+        "line": 78,
         "module": "app.project",
         "name": "project_list",
         "namespace": "project"
@@ -10146,7 +10146,7 @@
       {
         "file": "back/app/project/mcp.py",
         "handler": "project_move",
-        "line": 260,
+        "line": 265,
         "module": "app.project",
         "name": "project_move",
         "namespace": "project"
@@ -10154,7 +10154,7 @@
       {
         "file": "back/app/project/mcp.py",
         "handler": "project_preview",
-        "line": 154,
+        "line": 157,
         "module": "app.project",
         "name": "project_preview",
         "namespace": "project"
@@ -10162,7 +10162,7 @@
       {
         "file": "back/app/project/mcp.py",
         "handler": "project_share",
-        "line": 312,
+        "line": 317,
         "module": "app.project",
         "name": "project_share",
         "namespace": "project"
@@ -10170,7 +10170,7 @@
       {
         "file": "back/app/project/mcp.py",
         "handler": "project_time",
-        "line": 393,
+        "line": 398,
         "module": "app.project",
         "name": "project_time",
         "namespace": "project"
@@ -10178,7 +10178,7 @@
       {
         "file": "back/app/project/mcp.py",
         "handler": "project_topic",
-        "line": 500,
+        "line": 505,
         "module": "app.project",
         "name": "project_topic",
         "namespace": "project"
@@ -10186,7 +10186,7 @@
       {
         "file": "back/app/project/mcp.py",
         "handler": "project_transfer",
-        "line": 286,
+        "line": 291,
         "module": "app.project",
         "name": "project_transfer",
         "namespace": "project"
@@ -10194,7 +10194,7 @@
       {
         "file": "back/app/project/mcp.py",
         "handler": "project_transition",
-        "line": 234,
+        "line": 239,
         "module": "app.project",
         "name": "project_transition",
         "namespace": "project"
@@ -10202,7 +10202,7 @@
       {
         "file": "back/app/project/mcp.py",
         "handler": "project_unlink",
-        "line": 473,
+        "line": 478,
         "module": "app.project",
         "name": "project_unlink",
         "namespace": "project"
@@ -10210,7 +10210,7 @@
       {
         "file": "back/app/project/mcp.py",
         "handler": "project_untopic",
-        "line": 525,
+        "line": 530,
         "module": "app.project",
         "name": "project_untopic",
         "namespace": "project"
@@ -10218,7 +10218,7 @@
       {
         "file": "back/app/project/mcp.py",
         "handler": "project_work",
-        "line": 550,
+        "line": 555,
         "module": "app.project",
         "name": "project_work",
         "namespace": "project"
@@ -23071,13 +23071,6 @@
       },
       {
         "files": [
-          "front/app/chat/components/AgentExecutionTrace.vue"
-        ],
-        "source": "app/chat",
-        "target": "app/llm"
-      },
-      {
-        "files": [
           "front/app/chat/components/Composer.vue",
           "front/app/chat/components/MessageResourcePreviews.vue"
         ],
@@ -24570,6 +24563,7 @@
       },
       {
         "files": [
+          "front/app/project/components/ProjectDialog.vue",
           "front/app/project/components/TaskProperties.vue",
           "front/app/project/detailTypes.ts",
           "front/app/project/pages/index.vue",
@@ -24602,6 +24596,7 @@
           "front/app/project/components/TaskLinks.vue",
           "front/app/project/navigation.ts",
           "front/app/project/pages/index.vue",
+          "front/app/project/pages/projects.vue",
           "front/app/project/pages/settings.vue",
           "front/app/project/richContent.ts",
           "front/app/project/useProjectReader.ts"
@@ -24613,6 +24608,7 @@
         "files": [
           "front/app/project/navigation.ts",
           "front/app/project/pages/index.vue",
+          "front/app/project/pages/projects.vue",
           "front/app/project/pages/settings.vue"
         ],
         "source": "app/project",
@@ -24629,6 +24625,8 @@
         "files": [
           "front/app/project/components/Kanban.vue",
           "front/app/project/components/ProjectCatalogEditor.vue",
+          "front/app/project/components/ProjectDialog.vue",
+          "front/app/project/components/ProjectSelect.vue",
           "front/app/project/components/TaskActivity.vue",
           "front/app/project/components/TaskAttachment.vue",
           "front/app/project/components/TaskChildren.vue",
@@ -24638,6 +24636,7 @@
           "front/app/project/components/TaskWork.vue",
           "front/app/project/interface.ts",
           "front/app/project/pages/index.vue",
+          "front/app/project/pages/projects.vue",
           "front/app/project/pages/settings.vue",
           "front/app/project/richContent.ts"
         ],
@@ -25384,7 +25383,7 @@
     ],
     "dependency_metrics": {
       "direct_cycles": [],
-      "domain_edges": 62,
+      "domain_edges": 61,
       "fan_in": [
         {
           "count": 16,
@@ -25409,10 +25408,9 @@
           ]
         },
         {
-          "count": 7,
+          "count": 6,
           "module": "app/llm",
           "modules": [
-            "app/chat",
             "app/conversation",
             "app/dream",
             "app/index",
@@ -25594,12 +25592,11 @@
           ]
         },
         {
-          "count": 6,
+          "count": 5,
           "module": "app/chat",
           "modules": [
             "app/agent",
             "app/conversation",
-            "app/llm",
             "app/project",
             "app/topic",
             "app/work"
@@ -26316,6 +26313,11 @@
             "route_hint": "/project"
           },
           {
+            "file": "front/app/project/pages/projects.vue",
+            "module": "app/project",
+            "route_hint": "/project/projects"
+          },
+          {
             "file": "front/app/project/pages/settings.vue",
             "module": "app/project",
             "route_hint": "/project/settings"
@@ -26877,6 +26879,11 @@
         "file": "front/app/project/pages/[id].vue",
         "module": "app/project",
         "route_hint": "/project/:id"
+      },
+      {
+        "file": "front/app/project/pages/projects.vue",
+        "module": "app/project",
+        "route_hint": "/project/projects"
       },
       {
         "file": "front/app/project/pages/settings.vue",

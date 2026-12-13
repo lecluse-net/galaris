@@ -32,7 +32,7 @@ The service catalog and self-contained YAML are covered by
 `app/services/tests/test_service_catalog.py`: SVG/PNG/GIF icons, legacy YAML, secret-free
 presets, compatibility and atomic refresh with offline fallback.
 `app/services/tests/test_naming_migration.py` checks identities, connections, secrets and
-permissions. `back-rust/tests/dbadmin/service-naming.sh` covers native convergence,
+permissions. `backend/tests/dbadmin/service-naming.sh` covers native convergence,
 failure and replay. Messenger configuration tests check that a driver change does not
 reconcile the Services catalogue.
 `front/browser-tests/service-catalog.spec.mjs` covers copying, retry after failed saves,
@@ -2854,7 +2854,7 @@ after its WebAPK updates.
 | Public registration | A single initial administrator even under concurrent signup; subsequent signup disabled by default and configurable without granting permissions; closed page, network errors and late responses | `back/core/user/tests/test_registration_policy.py`, `back/core/params/tests/test_runtime_preferences.py`, `front/browser-tests/registration.spec.mjs` |
 | `core.authorize` | Actual router and resource access denial; JSON, query and form data cannot replace server rules or path identities, including when creating MCP credentials | `back/core/authorize/tests/test_route_security.py`, `test_resource_rules.py`, `test_assertions.py`, `test_guard_policy_parameters.py` |
 | `core.params` | Retain custom values or explicitly adopt new defaults; keep every setting accessible after expanding sections, preserving drafts and permissions on desktop and mobile | `back/core/params/tests/test_services.py`, `test_dbadmin.py`, `front/browser-tests/preferences.spec.mjs`, `params-layout.spec.mjs` |
-| Rust DbAdmin | Lossless convergence, dependency ordering, preservation of defaults, owners and grants, and retry after failure or lock contention | `make tests-rust-dbadmin`, `make tests-rust-deployment`, `make tests-upgrade` |
+| Rust DbAdmin | Lossless convergence, dependency ordering, preservation of defaults, owners and grants, and retry after failure or lock contention | `make tests-rust-dbadmin`, `make tests-rust-upgrade`, `make tests-backup`, `make tests-upgrade` |
 | Initial titles | Seed a fresh database once; preserve later changes to labels and genders, additions and deletions, even when every row is removed | `back/app/agent/tests/test_dbadmin.py` |
 | Translated titles | Translate seeded keys in the frontend, preserve them when saving without renaming, and keep custom labels literal | `front/browser-tests/agents.spec.mjs` |
 | DB / runtime | Isolated sessions, concurrency, timeout and cleanup | `back/core/tests/test_database_context.py`, `test_runtime_timeouts.py`, `back/tests/test_durable_concurrency.py` |

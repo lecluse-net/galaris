@@ -91,7 +91,7 @@ jobs:
             --annotation "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --annotation "org.opencontainers.image.revision=$GITHUB_SHA" \
             --format 'go-template={{.digest}}' \
-            SOURCE_COMMIT:text/plain IMAGE_IDS:text/plain TESTED_IMAGE_IDS:text/plain \
+            SOURCE_COMMIT:text/plain REFERENCE_IMAGE_ID:text/plain IMAGE_IDS:text/plain TESTED_IMAGE_IDS:text/plain \
             compose.release.yaml:application/yaml images.tar.gz:application/gzip \
             UPGRADE_QUALIFICATION.json:application/json \
             QUALIFICATION.json:application/json SHA256SUMS:text/plain)

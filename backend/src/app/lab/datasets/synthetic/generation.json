@@ -1,0 +1,89 @@
+{
+  "mechanisms": {
+    "dispatcher": {
+      "scenarios": "Routing EXEC/PLAN and standard/high effort, ambiguity, forced choices and harness policy. Never use END for an active work.",
+      "usage_context": "The caller is an active Work awaiting a route, not a chatbot choosing whether to answer. Ground requests in the shared agent mission, channel and harness policy. Include concrete deliverables and constraints, short follow-ups whose meaning comes from item messages, and multi-stage work only when the policy permits planning. Forced route/effort are authoritative even if a different choice might otherwise be natural."
+    },
+    "planner": {
+      "scenarios": "Dependencies, decomposition, bounded plans, clarification when allowed, concrete deliverables. Respect shared tool catalog and depth/node/leaf limits.",
+      "usage_context": "The caller decomposes a work item before execution. Use the shared tool catalog, result contract, delivery owner, context and limits. Vary objectives with real dependencies (collect, verify, produce, deliver), missing requirements and previous clarifications. When creating a fresh environment, define a plausible catalog and deliverable contract. Do not turn every work into the same three-step plan. Clarification depends on can_clarify; unavailable capabilities must stay unavailable."
+    },
+    "topic_classification": {
+      "scenarios": "Topic continuity, true topic changes, returns to an earlier topic, short acknowledgments and ambiguous transitions. One topic title per message, in order; message metadata has the same length as the exchange or is empty.",
+      "usage_context": "The caller processes consecutive conversation messages. Generate natural multi-message exchanges with short acknowledgments, pronouns, digressions, topic returns and mixed speakers. Use coherent timestamps and roles when supplied. Respect configured continuity windows and the initial topic. A topic return need not create a new title. Keep expected topics aligned with every message; do not leak the expected classification into message text."
+    },
+    "memory_extraction": {
+      "scenarios": "Durable facts versus transient chatter, corrections, duplicate facts and relevant existing memories. Every case needs a non-null context.topic with fictional id and title. Respect shared source_kind: conversation_round uses an array of strings; work uses {work_trace, messages}. LINK and relevant/ranked memory IDs must belong to shared existing_memories.",
+      "usage_context": "The caller processes a completed round or Work, not an isolated fact list. Match source_kind: natural speaker turns for conversation_round, a coherent trace and its messages for work. Include the topic, speaker context, earlier statements and evidence supporting durable facts. Use the existing corpus for duplicates, corrections and relevant-memory decisions. For fresh environments, create a small fictional corpus using the native input schema. Transient requests, assistant guesses and unverified claims must not become established memories."
+    },
+    "outcome_reflection": {
+      "scenarios": "Cautious reusable lessons from verified success, failure and incomplete outcome evidence. Avoid overgeneralizing a single outcome or treating absent evidence as success.",
+      "usage_context": "The caller learns after a work item terminates. Ground each outcome in the same shared objective, driver, effort and route. Fresh environments need a concrete objective. Include bounded observations of actions, retries, errors and verified deliverables; let terminal status and claimed final result disagree in robustness cases. Lessons need evidence, and no reusable lesson can be the correct output. Do not infer delivery from a success claim alone."
+    },
+    "goal_tracking": {
+      "scenarios": "One native CONTINUE/STOP decision against the original goal and recorded cycle evidence. A blocker means CONTINUE. No generated tracking, progress prose or review.",
+      "usage_context": "The caller judges a cycle against a durable goal. Use the shared title, description, latest Work objective and reminder policy. Fresh environments need a concrete goal and measurable completion conditions. Each item provides earlier HTML tracking and the latest cycle result. Cover evidence of progress, apparent success missing a criterion, repeated stalls and actual completion when allowed by the requested categories. These are alternative cycles in one goal context, not unrelated missions with identical tracking."
+    },
+    "work_executor": {
+      "scenarios": "Completing a bounded request, respecting tool availability, failures and evidence before claiming completion. Tool calls are simulated executor_tool_call calls with tool_name and arguments; tool_name must be in shared available_tools.",
+      "usage_context": "The caller executes an assigned Work. Use the shared agent role, tool catalog, plan, resources, working set and simulated tool responses. Fresh environments need a concrete role, relevant tool names and coherent response fixtures. Cases must be executable with those tools and fixtures; inability or clarification is valid when a capability is absent. Keep simulated call arguments, ordered results and final claims consistent. A fixture error must not become successful delivery in the reference."
+    },
+    "conversation_executor": {
+      "scenarios": "Direct replies, useful clarification, background Work or Process handoff, status inquiries and avoiding repeated actions. Only simulated tools: memory_search, work_run, work_get, file_list, file_read, process_start_conversation.",
+      "usage_context": "The caller handles the current turn in a text conversation. Use the agent role, channel, memories, available processes and linked work. Item history should make follow-ups, pronouns, status questions and repeated requests understandable. Include direct answers, clarification and background handoff where context permits. Previously started work must not be started again. Reference actions must agree with the simulated tool results and foreground policy."
+    },
+    "voice_executor": {
+      "scenarios": "Short natural spoken replies to transcripts, uncertain recognition, interruptions, clarification and appropriate Work/Process handoff. Use the same simulated tools as conversation_executor; never generate audio files.",
+      "usage_context": "The caller receives a voice transcript in an ongoing spoken exchange. Use the agent role, channel, linked work and interrupted objective. Write natural short transcripts with self-corrections, ambiguous names, interruptions and context-dependent follow-ups, not formatted written work briefs. Include preceding turns when needed to resolve pronouns. References should sound speakable and concise, clarify uncertain intent and avoid repeating a pending action. Do not claim to test speech recognition or synthesize audio."
+    },
+    "work_analysis": {
+      "scenarios": "Diagnose fictional execution dossiers: verified success, partial delivery, failed tools and missing evidence. Separate observations, causes and hypotheses; do not invent confidence from absent evidence. Dossier fields: selected_work, related_work_items, attempts, llm_calls, process_runs, deterministic_signals, evidence_notes.",
+      "usage_context": "The caller diagnoses a bounded execution dossier. Create mutually consistent fictional Work objectives, statuses, attempts, model/tool calls, process results and delivery evidence under the supplied agent configuration, active skills and runtime settings. Evidence can be missing deliberately, but never silently invent it in the diagnosis. A failed attempt followed by verified recovery differs from final failure. Distinguish a provider error, bad tool arguments, an unavailable capability and a false success claim with their own evidence."
+    }
+  },
+  "executor_example": {
+    "action": "reply",
+    "response": "A concise answer grounded in the supplied evidence.",
+    "tool_calls": [],
+    "tool_results": []
+  },
+  "work_tools": [
+    {
+      "name": "executor_tool_call",
+      "signature": "(tool_name: 'str', arguments: 'dict[str, Any] | None' = None) -> 'dict[str, Any]'",
+      "description": "Record a representative Work tool call without performing its effect."
+    }
+  ],
+  "conversation_tools": [
+    {
+      "name": "memory_search",
+      "signature": "(query: 'str', limit: 'int' = 5) -> 'dict[str, Any]'",
+      "description": "Effect-free benchmark recorder for the production memory-search contract."
+    },
+    {
+      "name": "work_run",
+      "signature": "(objective: 'str', label: 'str' = '') -> 'dict[str, Any]'",
+      "description": "Record a proposed background Work without creating one."
+    },
+    {
+      "name": "work_get",
+      "signature": "(work_id: 'str') -> 'dict[str, Any]'",
+      "description": "Return a deterministic effect-free Work status."
+    },
+    {
+      "name": "file_list",
+      "signature": "(uri: 'str') -> 'dict[str, Any]'",
+      "description": "Return an empty resource collection for the conversation benchmark."
+    },
+    {
+      "name": "file_read",
+      "signature": "(uri: 'str') -> 'dict[str, Any]'",
+      "description": "Record resource reads without accessing production state."
+    },
+    {
+      "name": "process_start_conversation",
+      "signature": "(workflow_id: 'str', input: 'dict[str, Any] | None' = None) -> 'dict[str, Any]'",
+      "description": "Record a proposed Process launch without starting it."
+    }
+  ]
+}

@@ -35,6 +35,7 @@ Relation = Literal[
 class Changes(TypedDict, total=False):
     """Keep omitted fields distinct from explicit nulls in the approval fingerprint."""
 
+    project_id: Positive
     title: Title
     description: Html
     priority: Priority
@@ -77,6 +78,7 @@ async def _call(ctx: McpToolContext, action: str, **fields: Any) -> dict[str, An
 async def project_list(
     ctx: McpToolContext,
     search: str | None = None,
+    project_id: Positive | None = None,
     parent_id: Annotated[int, Field(ge=0)] | None = None,
     mine: bool = False,
     open: bool = False,
@@ -96,6 +98,7 @@ async def project_list(
         ctx,
         "list",
         search=search,
+        project_id=project_id,
         parent_id=parent_id,
         mine=mine,
         open=open,
@@ -170,6 +173,7 @@ async def project_preview(
 async def project_create(
     ctx: McpToolContext,
     title: Title,
+    project_id: Positive | None = None,
     parent_id: Positive | None = None,
     owner_user_id: Positive | None = None,
     owner_agent_id: Positive | None = None,
@@ -181,11 +185,12 @@ async def project_create(
     due_date: date | None = None,
     event_id: UUID | None = None,
 ) -> dict[str, Any]:
-    """Create a project task. Only title is required. Omit the owner to assign yourself. Description is editorial HTML."""
+    """Create a project task. Provide title and project_id. A subtask inherits its parent project if project_id is omitted. Omit the owner to assign yourself. Description is editorial HTML."""
     return await _call(
         ctx,
         "create",
         title=title,
+        project_id=project_id,
         parent_id=parent_id,
         owner_user_id=owner_user_id,
         owner_agent_id=owner_agent_id,

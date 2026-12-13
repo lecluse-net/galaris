@@ -4,42 +4,53 @@
 
 ## DbAdmin Rust
 
-Le pilote PostgreSQL se trouve dans `back-rust/src/core/dbadmin/driver/postgresql/`.
+Le pilote PostgreSQL se trouve dans `backend/src/core/dbadmin/driver/postgresql/`.
 Il gère la connexion SQLx, les requêtes de catalogue, le format des lignes et
 l’échappement SQL. Les managers de tables, de données et de DDL l’utilisent.
 PostgreSQL est le seul pilote livré.
 
 Le service `rust-backend` est la seule autorité pour le schéma, les migrations de
-données, le catalogue de référence et les privilèges. `make sync-db` en développement
-exécute `galaris-backend dbadmin synchronize --python-coexist --mode development`.
-Le catalogue de coexistence préserve les champs et tables dont les API Python
-dépendent. Le moteur compare les catalogues PostgreSQL et préserve les tables hors
+données, le catalogue de référence et les privilèges. En développement,
+`make sync-db` synchronise le catalogue natif, qui conserve les tables et champs
+nécessaires à la reprise des données historiques. Le moteur compare les catalogues PostgreSQL et préserve les tables hors
 catalogue. Les commandes ci-dessous s’exécutent dans le service `rust-backend` sous
 la forme `galaris-backend dbadmin COMMANDE`.
 
-`make update` arrête le frontend et les deux API, puis exécute la synchronisation
-avec l’image Rust candidate. Seul `converged` autorise le démarrage. La disponibilité
-publique vérifie les deux runtimes. Le backend Python vérifie ensuite la révision
-des guides embarqués, actualise leur index et vérifie les éditeurs externes. Un
-échec de synchronisation laisse les services applicatifs arrêtés et conserve les
-diagnostics assainis dans `artifacts/updates/`. Il n’existe aucun repli sur Atlas.
+`make update` interrompt le trafic et exécute la synchronisation avec
+l’image Rust candidate. Seul `converged` autorise le démarrage.
+La commande vérifie la disponibilité de `rust-backend` à travers le frontend,
+puis actualise l’index des guides embarqués. Un échec de synchronisation laisse
+les services applicatifs arrêtés et conserve les diagnostics assainis dans
+`artifacts/updates/`. Il n’existe aucun repli sur Atlas.
 
 Avant la mise à niveau, conservez une sauvegarde vérifiée, les clés de chiffrement
 et le stockage de fichiers correspondant. Ne lancez jamais un ancien binaire sur
 le schéma migré. Pour revenir à l’ancienne version, restaurez d’abord la sauvegarde
 d’avant migration et le stockage correspondant, puis utilisez les images d’origine.
-`make tests-rust-deployment` exerce le démarrage, le proxy, la contention, le rejeu
-et la restauration sur une base jetable avec quatre images locales exactes. Fournissez
-`RUST_DBADMIN_LEGACY_IMAGE` pour Python 0.3.1, puis `RUST_DEPLOYMENT_TEST_IMAGE`,
-`RUST_DEPLOYMENT_TEST_PYTHON_IMAGE` et `RUST_DEPLOYMENT_TEST_FRONT_IMAGE` pour
-les trois images candidates.
+`make tests-install` exerce une première installation sur des volumes jetables.
+`make tests-backup` exerce les commandes de sauvegarde et de restauration.
+
+Pour qualifier des images locales sur des données historiques jetables, lancez
+`bash bin/test-rust-deployment.sh` avec `RUST_DBADMIN_LEGACY_IMAGE` (Python 0.3.1),
+`RUST_DEPLOYMENT_TEST_IMAGE` (Rust) et `RUST_DEPLOYMENT_TEST_FRONT_IMAGE` (frontend).
+L’image `pgvector/pgvector:pg17` doit aussi être disponible localement.
+Le scénario vérifie la contention, la migration et son rejeu, le proxy vers Rust,
+l’index des guides et la restauration dans une base et un volume distincts.
+L’image Python sert uniquement à préparer et restaurer l’historique.
+
+Le binaire Rust prépare le volume avec `dbadmin init-data-volume`. Avant de retirer
+les anciennes variables de `.env`, le déploiement vérifie les secrets persistés
+avec `dbadmin verify-internal-secrets`. Ce contrôle ne recrée aucune clé.
+Pour l’archive de l’installation, `make save` et `make restore` utilisent la commande
+`backup` du binaire installé et ses clients PostgreSQL. La commande
+`dbadmin backup` ci-dessous traite les sauvegardes JSON de schémas sélectionnés.
 
 La recette historique se lit dans le tag `0.3.1`. Ses anciens modèles SQLAlchemy
 et son ancien CLI DbAdmin ne font pas partie du chemin de déploiement actuel.
-Le catalogue de coexistence migre les anciens Services, comme `agent_admin` et
+Le catalogue Rust migre les anciens Services, comme `agent_admin` et
 `goal_management`, dans `public`. Un renommage conserve les identifiants. Une fusion
 transfère les politiques et les reçus reconnus, et toute collision non résolue annule
-la transaction. La qualification de la paire d’images complète reste distincte.
+la transaction.
 
 Ces transferts n’ouvrent pas de nouveau schéma. La convergence DbAdmin complète,
 elle, compile sa cible dans un schéma temporaire dont elle annule la transaction.
@@ -62,7 +73,7 @@ et de l’énumération d’état. La synchronisation réelle adapte les référ
 les privilèges installés. Si le nom cible est déjà occupé, DbAdmin arrête la mise à niveau
 sans fusionner les tables. Voir la [décision Work](../../../project/decisions/0336-work-domain.md).
 
-Le registre `back-rust/src/modules.rs` reprend les modules déclarés côté Python.
+Le registre `backend/src/modules.rs` reprend les modules déclarés côté Python.
 Chaque module déclare ses tables, ses ENUM et ses codes de privilèges lorsqu’il
 en possède. DbAdmin enregistre ces codes et les associe au rôle administrateur.
 Les modèles applicatifs et les bridges peuvent ainsi préparer leur stockage avant

@@ -1,0 +1,111 @@
+use super::*;
+use crate::app::process::{run_router::tests::seed_run, sharing_router::tests::user};
+use sqlx::Acquire;
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL"]
+async fn postgres_process_signal_delivery_preserves_scope_deadline_order_and_one_receipt()
+-> Result<()> {
+    let pool =
+        PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap()).await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&pool)
+            .await?,
+        "rust_test"
+    );
+    let marker = format!("signal-{}", Uuid::new_v4().simple());
+    let owner = user(&pool, &marker, true).await.0;
+    let agent: i32 = sqlx::query_scalar(
+        "WITH title AS (
+        INSERT INTO public.titles(label,gender) VALUES('Synthetic','F') RETURNING id
+    ) INSERT INTO public.agents(code,user_id,title_id,first_name,last_name)
+      SELECT $1,$2,id,'Synthetic','Broadcast' FROM title RETURNING id",
+    )
+    .bind(&marker)
+    .bind(owner)
+    .fetch_one(&pool)
+    .await?;
+    let work = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.work(id,label,ai,cost,agent_id) VALUES($1,'Signal fixture',false,0,$2)",
+    )
+    .bind(work)
+    .bind(agent)
+    .execute(&pool)
+    .await?;
+    let (_, source) = seed_run(&pool, agent, work, true).await;
+    let (_, target) = seed_run(&pool, agent, work, true).await;
+    let mut tx = pool.begin().await?;
+    let (emitter, receiver) = (Uuid::new_v4(), Uuid::new_v4());
+    let reference = json!({"namespace":"urn:synthetic","id":"ready"});
+    let pending = json!({"pending_waits":[{"node_key":"catch","signal_ref":reference,"payload_type":"int"},
+        {"node_key":"timeout","due_at":"2020-01-02T00:00:00Z"}]});
+    sqlx::query("UPDATE public.process_runs SET status='waiting',engine_metadata=$2 WHERE id=$1")
+        .bind(target)
+        .bind(json!({"native":{"wait_refresh_at":"2020-01-02T00:00:00Z"}}))
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO public.process_node_runs(id,run_id,node_key,occurrence,status,context)
+        VALUES($1,$2,'send','send','success','{}'),($3,$4,'choice','choice','waiting',$5)",
+    )
+    .bind(emitter)
+    .bind(source)
+    .bind(receiver)
+    .bind(target)
+    .bind(&pending)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("INSERT INTO public.process_signal_deliveries(id,source_occurrence_id,emission_index,
+        target_occurrence_id,target_node_key,reference,payload,emitted_at)
+        SELECT gen_random_uuid(),$1,n,$2,'catch',$3,jsonb_build_object('type','int','value',n),'2020-01-01T00:00:00Z'
+        FROM generate_series(1,0,-1) n")
+        .bind(emitter).bind(receiver).bind(&reference).execute(&mut *tx).await?;
+    for statement in [
+        "UPDATE public.process_runs SET requester_user_id=(SELECT user_id FROM public.agents WHERE id=launcher_agent_id) WHERE id=$1",
+        "UPDATE public.process_definitions SET owner_user_id=(SELECT user_id FROM public.agents WHERE id=agent_id),agent_id=NULL WHERE id=(SELECT process_id FROM public.process_runs WHERE id=$1)",
+        "UPDATE public.process_runs SET status='cancelled' WHERE id=$1",
+        "UPDATE public.process_signal_deliveries SET emitted_at='2020-01-02T00:00:00Z' WHERE target_occurrence_id IN (SELECT id FROM public.process_node_runs WHERE run_id=$1)",
+    ] {
+        let mut attempt = tx.begin().await?;
+        sqlx::query(statement)
+            .bind(target)
+            .execute(&mut *attempt)
+            .await?;
+        assert_eq!(deliver(&mut attempt, Some(receiver)).await?, Some(false));
+        attempt.rollback().await?;
+    }
+    assert_eq!(deliver(&mut tx, Some(receiver)).await?, Some(true));
+    assert_eq!(deliver(&mut tx, Some(receiver)).await?, Some(false));
+    assert_eq!(deliver(&mut tx, Some(receiver)).await?, None);
+    let outcomes: Vec<bool> = sqlx::query_scalar(
+        "SELECT accepted FROM public.process_signal_deliveries
+        WHERE target_occurrence_id=$1 AND settled_at IS NOT NULL ORDER BY emission_index",
+    )
+    .bind(receiver)
+    .fetch_all(&mut *tx)
+    .await?;
+    assert_eq!(outcomes, vec![true, false]);
+    let wake:Value=sqlx::query_scalar("SELECT n.context->'wake_receipt' FROM public.process_node_runs n
+        JOIN public.process_runs r ON r.id=n.run_id WHERE n.id=$1 AND r.engine_metadata#>>'{native,wait_refresh_at}' IS NULL")
+        .bind(receiver).fetch_one(&mut *tx).await?;
+    assert_eq!(wake["event"]["payload"]["value"], 0);
+    assert_eq!(wake["node_key"], "catch");
+    assert_eq!(
+        acceptance::accept(
+            &mut tx,
+            target,
+            &wake["event"],
+            &[],
+            Some(receiver),
+            Utc::now()
+        )
+        .await?,
+        Some(receiver)
+    );
+    let event_count:i64=sqlx::query_scalar("SELECT count(*) FROM public.process_run_events WHERE run_id=$1 AND event_type='run.signal.received'")
+        .bind(target).fetch_one(&mut *tx).await?;
+    assert_eq!(event_count, 1);
+    tx.rollback().await
+}

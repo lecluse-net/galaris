@@ -109,7 +109,7 @@ dbadmin() {
 if [[ "$scope" == "--upgrade" ]]; then
     "${compose[@]}" build backend
     "${compose[@]}" up --detach --wait --wait-timeout 60 backend
-    source back-rust/tests/dbadmin/legacy-python.sh
+    source backend/tests/dbadmin/legacy-python.sh
     exit 0
 fi
 
@@ -230,7 +230,7 @@ if [[ "$scope" == "--console-admin" ]]; then
     "${compose[@]}" up --detach --wait --wait-timeout 60 postgres ssh-executor
     "${compose[@]}" run --rm --no-deps backend dbadmin synchronize --mode test >/dev/null
     "${compose[@]}" up --detach --wait --wait-timeout 60 backend
-    source back-rust/tests/console-admin.sh
+    source backend/tests/console-admin.sh
     exit 0
 fi
 
@@ -240,24 +240,24 @@ if [[ "$scope" == "--document" ]]; then
     "${compose[@]}" up --detach --wait --wait-timeout 60 postgres
     "${compose[@]}" run --rm --no-deps backend dbadmin synchronize --mode test >/dev/null
     "${compose[@]}" up --detach --wait --wait-timeout 60 backend
-    source back-rust/tests/document-source.sh
-    source back-rust/tests/document-create.sh
-    source back-rust/tests/document-classification.sh
-    source back-rust/tests/document-attachment-metadata.sh
-    source back-rust/tests/document-summary-edit.sh
-    source back-rust/tests/document-logical-folder.sh
-    source back-rust/tests/document-library-keywords.sh
-    source back-rust/tests/document-order-batch.sh
-    source back-rust/tests/document-order.sh
-    source back-rust/tests/document-order-sort.sh
-    source back-rust/tests/document-sharing-level.sh
-    source back-rust/tests/document-single-grant.sh
-    source back-rust/tests/document-folder-sharing.sh
-    source back-rust/tests/document-ownership.sh
-    source back-rust/tests/document-owner-batch.sh
-    source back-rust/tests/document-global-access.sh
-    source back-rust/tests/document-collaborator-put.sh
-    source back-rust/tests/document-collaborator-delete.sh
+    source backend/tests/document-source.sh
+    source backend/tests/document-create.sh
+    source backend/tests/document-classification.sh
+    source backend/tests/document-attachment-metadata.sh
+    source backend/tests/document-summary-edit.sh
+    source backend/tests/document-logical-folder.sh
+    source backend/tests/document-library-keywords.sh
+    source backend/tests/document-order-batch.sh
+    source backend/tests/document-order.sh
+    source backend/tests/document-order-sort.sh
+    source backend/tests/document-sharing-level.sh
+    source backend/tests/document-single-grant.sh
+    source backend/tests/document-folder-sharing.sh
+    source backend/tests/document-ownership.sh
+    source backend/tests/document-owner-batch.sh
+    source backend/tests/document-global-access.sh
+    source backend/tests/document-collaborator-put.sh
+    source backend/tests/document-collaborator-delete.sh
     exit 0
 fi
 
@@ -283,9 +283,9 @@ if [[ "$scope" == "--auth" ]]; then
     "${compose[@]}" run --rm --no-deps rust-cutover dbadmin synchronize --python-coexist --mode test >/dev/null
     "${compose[@]}" up --no-build --detach python-reference
     "${compose[@]}" exec -T backend galaris-backend dbadmin synchronize --mode test >/dev/null
-    source back-rust/tests/auth.sh
-    "${compose[@]}" exec -T python-reference python - < back-rust/tests/realtime.py
-    source back-rust/tests/auth_cutover.sh
+    source backend/tests/auth.sh
+    "${compose[@]}" exec -T python-reference python - < backend/tests/realtime.py
+    source backend/tests/auth_cutover.sh
     agent_database_tests
     exit 0
 fi
@@ -740,9 +740,9 @@ if dbadmin migration inspect unknown - <<<"$named" >/dev/null 2>&1; then
     exit 1
 fi
 echo 'PostgreSQL named migration inspection, table snapshots, rehearsal and rollback passed.'
-source back-rust/tests/dbadmin/migration-before-ddl.sh
-source back-rust/tests/dbadmin/ddl-data-sources.sh
-source back-rust/tests/dbadmin/ddl-sequence-repair.sh
+source backend/tests/dbadmin/migration-before-ddl.sh
+source backend/tests/dbadmin/ddl-data-sources.sh
+source backend/tests/dbadmin/ddl-sequence-repair.sh
 
 database <<'SQL' >/dev/null
 CREATE SCHEMA protocol_column_order;
@@ -1018,7 +1018,7 @@ fi
 dbadmin ddl apply - --prune <<<"$remove_protocol" >/dev/null
 test "$(database -c "SELECT to_regnamespace('protocol_target') IS NULL")" = t
 echo 'PostgreSQL manager protocol passed for schema and object renames, trigger state, and guarded clearing.'
-source back-rust/tests/dbadmin/rename-suggestions.sh
+source backend/tests/dbadmin/rename-suggestions.sh
 
 database <<'SQL' >/dev/null
 CREATE SCHEMA "Enum fixture";
@@ -1731,11 +1731,11 @@ test "$(database -c "SELECT reloptions, obj_description(oid, 'pg_class'),
 [[ "$(dbadmin ddl apply - <<<"$mat_enum_target")" == *'"steps": []'* ]]
 echo 'PostgreSQL ENUM replacement rebuilds materialized views, refreshes populated caches and rolls back a refresh failure.'
 
-source back-rust/tests/dbadmin/grouped-enums.sh
-source back-rust/tests/dbadmin/enum-foreign-keys.sh
-source back-rust/tests/dbadmin/enum-multiple-foreign-keys.sh
-source back-rust/tests/dbadmin/enum-partitions.sh
-source back-rust/tests/dbadmin/enum-partition-range.sh
+source backend/tests/dbadmin/grouped-enums.sh
+source backend/tests/dbadmin/enum-foreign-keys.sh
+source backend/tests/dbadmin/enum-multiple-foreign-keys.sh
+source backend/tests/dbadmin/enum-partitions.sh
+source backend/tests/dbadmin/enum-partition-range.sh
 
 database <<'SQL' >/dev/null
 CREATE SCHEMA protocol_types;
@@ -1763,40 +1763,40 @@ test "$(database -c 'SELECT (detail).current_state, (detail).item_name, span::te
 echo 'PostgreSQL extension, domain, composite, range, and ENUM dependencies passed DDL and data round trips.'
 database -c 'DROP SCHEMA protocol_types CASCADE' >/dev/null 2>&1
 
-source back-rust/tests/dbadmin/type-access.sh
-source back-rust/tests/dbadmin/domains.sh
-source back-rust/tests/dbadmin/composite-types.sh
-source back-rust/tests/dbadmin/generated-columns.sh
-source back-rust/tests/dbadmin/base-types.sh
-source back-rust/tests/dbadmin/shell-types.sh
-source back-rust/tests/dbadmin/range-callbacks.sh
-source back-rust/tests/dbadmin/range-removal.sh
-source back-rust/tests/dbadmin/sequence-next.sh
-source back-rust/tests/dbadmin/legacy-sequences.sh
-source back-rust/tests/dbadmin/catalog-snapshot.sh
-source back-rust/tests/dbadmin/text-search.sh
-source back-rust/tests/dbadmin/casts.sh
-source back-rust/tests/dbadmin/conversions.sh
-source back-rust/tests/dbadmin/event-triggers.sh
-source back-rust/tests/dbadmin/trigger-modes.sh
-source back-rust/tests/dbadmin/trigger-replacement.sh
-source back-rust/tests/dbadmin/partition-trigger-replacement.sh
-source back-rust/tests/dbadmin/trigger-clone-archive.sh
-source back-rust/tests/dbadmin/trigger-granularity.sh
-source back-rust/tests/dbadmin/ddl-directory.sh
-source back-rust/tests/dbadmin/ddl-script.sh
-source back-rust/tests/dbadmin/ddl-clear.sh
-source back-rust/tests/dbadmin/ddl-filter.sh
-source back-rust/tests/dbadmin/languages.sh
-source back-rust/tests/dbadmin/operators.sh
-source back-rust/tests/dbadmin/operator-classes.sh
-source back-rust/tests/dbadmin/access-methods.sh
-source back-rust/tests/dbadmin/storage-options.sh
-source back-rust/tests/dbadmin/column-options.sh
-source back-rust/tests/dbadmin/tablespaces.sh
-source back-rust/tests/dbadmin/extension-configuration.sh
-source back-rust/tests/dbadmin/extension-configuration-dynamic-filter.sh
-source back-rust/tests/dbadmin/transforms.sh
+source backend/tests/dbadmin/type-access.sh
+source backend/tests/dbadmin/domains.sh
+source backend/tests/dbadmin/composite-types.sh
+source backend/tests/dbadmin/generated-columns.sh
+source backend/tests/dbadmin/base-types.sh
+source backend/tests/dbadmin/shell-types.sh
+source backend/tests/dbadmin/range-callbacks.sh
+source backend/tests/dbadmin/range-removal.sh
+source backend/tests/dbadmin/sequence-next.sh
+source backend/tests/dbadmin/legacy-sequences.sh
+source backend/tests/dbadmin/catalog-snapshot.sh
+source backend/tests/dbadmin/text-search.sh
+source backend/tests/dbadmin/casts.sh
+source backend/tests/dbadmin/conversions.sh
+source backend/tests/dbadmin/event-triggers.sh
+source backend/tests/dbadmin/trigger-modes.sh
+source backend/tests/dbadmin/trigger-replacement.sh
+source backend/tests/dbadmin/partition-trigger-replacement.sh
+source backend/tests/dbadmin/trigger-clone-archive.sh
+source backend/tests/dbadmin/trigger-granularity.sh
+source backend/tests/dbadmin/ddl-directory.sh
+source backend/tests/dbadmin/ddl-script.sh
+source backend/tests/dbadmin/ddl-clear.sh
+source backend/tests/dbadmin/ddl-filter.sh
+source backend/tests/dbadmin/languages.sh
+source backend/tests/dbadmin/operators.sh
+source backend/tests/dbadmin/operator-classes.sh
+source backend/tests/dbadmin/access-methods.sh
+source backend/tests/dbadmin/storage-options.sh
+source backend/tests/dbadmin/column-options.sh
+source backend/tests/dbadmin/tablespaces.sh
+source backend/tests/dbadmin/extension-configuration.sh
+source backend/tests/dbadmin/extension-configuration-dynamic-filter.sh
+source backend/tests/dbadmin/transforms.sh
 
 database <<'SQL' >/dev/null
 CREATE SCHEMA protocol_catalog_objects;
@@ -2385,7 +2385,7 @@ partition_dataset='{"schema":"protocol_partitions","table":"requests","key":["id
 test "$(dbadmin dataset apply - <<<"$partition_dataset")" = '{"insert":0,"update":1,"delete":0,"archive":0,"restore":0}'
 test "$(database -c 'SELECT id, kind FROM protocol_partitions.current_general ORDER BY id')" = $'1|base\n2|base'
 echo 'PostgreSQL partition hierarchies, primary keys, indexes, backups and scope preservation passed.'
-source back-rust/tests/dbadmin/incomplete-partition-indexes.sh
+source backend/tests/dbadmin/incomplete-partition-indexes.sh
 
 database <<'SQL' >/dev/null
 CREATE SCHEMA protocol_inherit_a;
@@ -2784,8 +2784,8 @@ test "$(database -c 'SELECT count(*) FROM protocol_policies.items')" = 2
 test "$(database -q -c 'SET ROLE policy_reader; SELECT label FROM protocol_policies.items')" = visible
 [[ "$(dbadmin ddl diff - <<<"$security_ddl")" == *'"steps": []'* ]]
 echo 'PostgreSQL row security, policy visibility, rules and full backup passed.'
-source back-rust/tests/dbadmin/model-row-security.sh
-source back-rust/tests/dbadmin/alter-policies.sh
+source backend/tests/dbadmin/model-row-security.sh
+source backend/tests/dbadmin/alter-policies.sh
 
 database <<'SQL' >/dev/null
 CREATE ROLE fdw_catalog_owner SUPERUSER NOLOGIN;
@@ -3115,10 +3115,10 @@ test "$(database -c "SELECT nextval('\"DbAdmin fixture\".items_id_seq')")" = 11
 test "$(database -c 'SELECT total FROM "DbAdmin fixture".a_total')" = 2
 echo 'PostgreSQL sequence repair and dependency-ordered materialized view refresh passed.'
 
-source back-rust/tests/dbadmin/maintenance-filters.sh
-source back-rust/tests/dbadmin/view-metadata.sh
-source back-rust/tests/dbadmin/materialized-view-rebuild.sh
-source back-rust/tests/dbadmin/materialized-backup-owner.sh
+source backend/tests/dbadmin/maintenance-filters.sh
+source backend/tests/dbadmin/view-metadata.sh
+source backend/tests/dbadmin/materialized-view-rebuild.sh
+source backend/tests/dbadmin/materialized-backup-owner.sh
 
 database <<'SQL' >/dev/null
 CREATE TABLE "DbAdmin fixture".inventory (
@@ -3154,12 +3154,12 @@ fi
 test "$(database -c 'SELECT count(*) FROM "DbAdmin fixture".inventory')" = 4
 echo 'PostgreSQL dataset filtering, preview, merge, history, and idempotency passed.'
 
-source back-rust/tests/dbadmin/dataset-history.sh
-source back-rust/tests/dbadmin/dataset-identity.sh
-source back-rust/tests/dbadmin/dataset-legacy-id.sh
-source back-rust/tests/dbadmin/dataset-attribution.sh
-source back-rust/tests/dbadmin/dataset-bddadmin-projection.sh
-source back-rust/tests/dbadmin/dataset-float-tolerance.sh
+source backend/tests/dbadmin/dataset-history.sh
+source backend/tests/dbadmin/dataset-identity.sh
+source backend/tests/dbadmin/dataset-legacy-id.sh
+source backend/tests/dbadmin/dataset-attribution.sh
+source backend/tests/dbadmin/dataset-bddadmin-projection.sh
+source backend/tests/dbadmin/dataset-float-tolerance.sh
 
 database <<'SQL' >/dev/null
 CREATE SCHEMA protocol_dataset_events;
@@ -3874,14 +3874,14 @@ test "$(table_admin select)" = '[]'
 test "$(database -c 'SELECT count(*) FROM "DbAdmin tables".notes')" = 2
 echo 'PostgreSQL table operations and multi-table dataset generation passed typed data, privileges, rollback, defaults and replay.'
 
-source back-rust/tests/dbadmin/table-query.sh
-source back-rust/tests/dbadmin/table-ndjson.sh
-source back-rust/tests/dbadmin/table-select-formats.sh
-source back-rust/tests/dbadmin/table-load.sh
+source backend/tests/dbadmin/table-query.sh
+source backend/tests/dbadmin/table-ndjson.sh
+source backend/tests/dbadmin/table-select-formats.sh
+source backend/tests/dbadmin/table-load.sh
 table_peer_dbadmin() {
     with_peer_database table "$@"
 }
-source back-rust/tests/dbadmin/table-copy.sh
+source backend/tests/dbadmin/table-copy.sh
 table_transform_dbadmin() {
     local transform=$1
     shift
@@ -3891,13 +3891,13 @@ table_transform_dbadmin() {
         exec galaris-backend dbadmin table "$@" --row-transform /dev/fd/3 3< <(printf "%s" "$transform")
     ' _ "$transform" "$@"
 }
-source back-rust/tests/dbadmin/table-row-transform.sh
+source backend/tests/dbadmin/table-row-transform.sh
 
-source back-rust/tests/dbadmin/table-audit.sh
-source back-rust/tests/dbadmin/table-legacy-id.sh
-source back-rust/tests/dbadmin/table-transfer-metadata.sh
-source back-rust/tests/dbadmin/sparse-domain.sh
-source back-rust/tests/dbadmin/large-objects.sh
+source backend/tests/dbadmin/table-audit.sh
+source backend/tests/dbadmin/table-legacy-id.sh
+source backend/tests/dbadmin/table-transfer-metadata.sh
+source backend/tests/dbadmin/sparse-domain.sh
+source backend/tests/dbadmin/large-objects.sh
 
 database -c 'CREATE TABLE "DbAdmin fixture".release_fixture(id integer PRIMARY KEY, label text NOT NULL)' >/dev/null
 release_ddl=$(dbadmin ddl export 'DbAdmin fixture')
@@ -3928,7 +3928,7 @@ test "$(database -c "SELECT to_regclass('public.users') IS NULL")" = t
 test "$(database -c "SELECT count(*) FROM information_schema.columns WHERE table_name = 'params' AND column_name = 'default_digest'")" = 0
 first=$(dbadmin synchronize --mode test)
 [[ "$first" == *'"verdict":"converged"'* && "$first" == *'"schema_changed":true'* ]]
-source back-rust/tests/webhook-retired.sh
+source backend/tests/webhook-retired.sh
 assert_legacy_webhook_retired http://127.0.0.1:8000
 test "$(database -c "
     SELECT to_regclass('public.agent_groups') IS NOT NULL
@@ -3958,21 +3958,21 @@ test "$(database -c "
 [[ "$(dbadmin ddl diff - <<<"$model_ddl")" == *'"steps": []'* ]]
 test "$(database -c 'SELECT id FROM unported_resource')" = 17
 test "$(database -c "SELECT value FROM params WHERE name = 'PLATFORM_SMTP_USERNAME'")" = synthetic-existing-user
-source back-rust/tests/dbadmin/serial-sequence-aliases.sh
-source back-rust/tests/dbadmin/final-convergence.sh
-source back-rust/tests/dbadmin/privilege-lists.sh
-source back-rust/tests/dbadmin/project.sh
-source back-rust/tests/dbadmin/module-actions.sh
-source back-rust/tests/dbadmin/document-capabilities.sh
-source back-rust/tests/dbadmin/mail-module-actions.sh
-source back-rust/tests/dbadmin/service-naming.sh
-source back-rust/tests/dbadmin/connection-singleton.sh
-source back-rust/tests/dbadmin/calendar-module-actions.sh
-source back-rust/tests/dbadmin/work-domain.sh
-source back-rust/tests/dbadmin/document-formats.sh
-source back-rust/tests/dbadmin/harness-retirement.sh
+source backend/tests/dbadmin/serial-sequence-aliases.sh
+source backend/tests/dbadmin/final-convergence.sh
+source backend/tests/dbadmin/privilege-lists.sh
+source backend/tests/dbadmin/project.sh
+source backend/tests/dbadmin/module-actions.sh
+source backend/tests/dbadmin/document-capabilities.sh
+source backend/tests/dbadmin/mail-module-actions.sh
+source backend/tests/dbadmin/service-naming.sh
+source backend/tests/dbadmin/connection-singleton.sh
+source backend/tests/dbadmin/calendar-module-actions.sh
+source backend/tests/dbadmin/work-domain.sh
+source backend/tests/dbadmin/document-formats.sh
+source backend/tests/dbadmin/harness-retirement.sh
 if [[ "$scope" == "--dbadmin" ]]; then
-    source back-rust/tests/dbadmin/interruption.sh
+    source backend/tests/dbadmin/interruption.sh
     dbadmin_interruption_test "$(docker inspect --format '{{.Image}}' "$("${compose[@]}" ps -q backend)")"
 fi
 previous_key=$(database -c "SELECT value FROM params WHERE name = 'AUTH_SECRET_KEY'")
@@ -4067,7 +4067,7 @@ test "$(database -c "SELECT attnotnull FROM pg_attribute WHERE attrelid = 'publi
 echo 'PostgreSQL convergence, parameter key preservation, and core access checks passed.'
 
 if [[ -n "${RUST_DBADMIN_LEGACY_IMAGE:-}" ]]; then
-    source back-rust/tests/dbadmin/legacy-python.sh
+    source backend/tests/dbadmin/legacy-python.sh
 fi
 
 database -c 'CREATE DATABASE dbadmin_model_objects_test' >/dev/null

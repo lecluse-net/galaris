@@ -396,8 +396,6 @@ still referenced by the text are included. External dependencies are not automat
 ## Migration and operations
 
 ```bash
-# Read-only format inventory and sampled conversion diagnostics.
-docker compose exec backend python -m app.memory.html_migration
 # Development: DbAdmin actions and reconciliation without restart.
 make sync-db
 # Production: new application and convergence before availability.

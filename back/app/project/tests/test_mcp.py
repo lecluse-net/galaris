@@ -34,15 +34,15 @@ async def test_project_dispatch_and_revocation(db, monkeypatch):
     topic = str(uuid4())
     uri = f"document://{uuid4()}"
     cases = {
-        "list": {"mine": True, "open": True},
+        "list": {"project_id": 12, "mine": True, "open": True},
         "get": {"id": 8},
         "catalog": {},
         "preview": {"id": 8, "parent_id": None},
-        "create": {"title": "Synthetic workshop"},
+        "create": {"project_id": 12, "title": "Synthetic workshop"},
         "configure": {"catalog": "trackers", "code": "test", "label": "Test", "position": 60},
     }
     for action, fields in {
-        "edit": {"fields": {"due_date": None}},
+        "edit": {"fields": {"project_id": 12, "due_date": None}},
         "transition": {"status": "DONE"},
         "move": {"parent_id": None, "preview_token": "synthetic"},
         "transfer": {"owner_user_id": 25},
@@ -113,6 +113,8 @@ async def test_project_dispatch_and_revocation(db, monkeypatch):
             assert response.structured_content["id"] == 8
             forwarded = requests[-1]
             assert forwarded["action"] == action
+            if action in {"list", "create", "edit"}:
+                assert forwarded["payload"]["project_id"] == 12
             if action == "move":
                 assert forwarded["payload"]["preview_token"] == "synthetic"
             if action == "edit":

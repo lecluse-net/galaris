@@ -1,0 +1,101 @@
+//! REST activity for an admitted Process. The caller locks the activity and
+//! records dispatch in the same transaction as account resolution. Only a
+//! committed dispatch may consume the prepared request, exactly once.
+use super::{catalog_validation, configuration_fields};
+use crate::{app::connection::runtime::ConnectionValues, core::params::crypto::Encryption};
+use reqwest::{Client, Request};
+use serde_json::Value;
+use sqlx::{Postgres, Transaction};
+use std::collections::{BTreeMap, BTreeSet};
+
+mod request;
+mod response;
+#[cfg(test)]
+mod tests;
+
+#[derive(Debug)]
+pub(crate) enum Error {
+    Denied,
+    Rejected,
+    Storage(sqlx::Error),
+    // A provider may have applied the operation. Do not retry.
+    Unknown,
+}
+
+// Neither clonable nor printable: the URL, headers and body are private.
+pub(crate) struct Prepared {
+    client: Client,
+    request: Request,
+    limit: usize,
+    secrets: Option<regex::Regex>,
+}
+
+pub(crate) async fn prepare(
+    tx: &mut Transaction<'_, Postgres>,
+    encryption: Option<&Encryption>,
+    agent: i32,
+    service_code: &str,
+    request: &Value,
+) -> Result<Prepared, Error> {
+    // Process uses an exact service_code and no account selector. Refuse an
+    // ambiguous match, even if only one account has complete credentials.
+    let rows: Vec<(i32, Option<Value>)> = sqlx::query_as(
+        "SELECT c.id,s.rest_config FROM public.services s
+         JOIN public.connections c ON c.service_id=s.id AND c.active
+         JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+         WHERE s.code=$1 AND c.agent_id=$2 ORDER BY c.id LIMIT 2
+         FOR SHARE OF s,c,a",
+    )
+    .bind(service_code)
+    .bind(agent)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(Error::Storage)?;
+    let [(connection, config)] = rows.as_slice() else {
+        return Err(Error::Denied);
+    };
+    let config = config.as_ref().ok_or(Error::Rejected)?;
+    let references =
+        catalog_validation::rest_parameter_references(config).map_err(|_| Error::Rejected)?;
+    let config = configuration_fields::rest(config).map_err(|_| Error::Rejected)?;
+    let account: ConnectionValues = sqlx::query_as(
+        "SELECT s.connection_schema AS schema,s.global_params AS globals,
+         coalesce((SELECT jsonb_object_agg(p.param_name,p.param_value)
+          FROM (SELECT param_name,param_value FROM public.connection_params
+                WHERE connection_id=c.id ORDER BY param_name FOR SHARE) p),'{}'::jsonb) AS locals
+         FROM public.connections c JOIN public.services s ON s.id=c.service_id
+         WHERE c.id=$1 AND c.agent_id=$2 AND s.code=$3 AND c.active",
+    )
+    .bind(connection)
+    .bind(agent)
+    .bind(service_code)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(Error::Storage)?;
+    let mut params = BTreeMap::new();
+    let mut secrets = BTreeSet::new();
+    for name in account.schema["params"]
+        .as_object()
+        .into_iter()
+        .flat_map(|o| o.keys())
+    {
+        let secret = account.is_secret(name);
+        if !secret && !references.contains(name) {
+            continue;
+        }
+        if let Some(value) = account
+            .effective_value(name, encryption)
+            .map_err(|_| Error::Rejected)?
+            .filter(|s| !s.is_empty())
+        {
+            if secret {
+                secrets.insert(value.clone());
+            }
+            params.insert(name.clone(), value);
+        }
+    }
+    if !references.iter().all(|key| params.contains_key(key)) {
+        return Err(Error::Rejected);
+    }
+    request::build(&config, &params, secrets, request).ok_or(Error::Rejected)
+}

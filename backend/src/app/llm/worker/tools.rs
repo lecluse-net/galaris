@@ -1,0 +1,936 @@
+//! One catalogue per physical model call. Provider turns cannot grant a tool,
+//! change a binding or supply their own successful effect receipt.
+use super::*;
+use crate::app::{
+    harness::checkpoint::effects::{EffectCall, EffectJournal, EffectPolicy, Receipt},
+    harness::checkpoint::{Checkpoint, RigCheckpoint, RigProgress},
+    llm::rig::ToolTurn,
+    mcp::native::{self, Binding, Context, Definition, Outcome},
+};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use sqlx::{Postgres, Transaction};
+
+type Tx<'a> = Transaction<'a, Postgres>;
+async fn allowance(tx: &mut Tx<'_>, request: &Value) -> Result<usize, InferenceError> {
+    match request.get("native_tool_limit") {
+        Some(limit) => limit
+            .as_u64()
+            .filter(|n| (1..=5_000).contains(n))
+            .map(|n| n as usize)
+            .ok_or(InferenceError::Forbidden),
+        None => crate::app::llm::embedded_limit::tool_call_limit(tx)
+            .await
+            .map(|n| n as usize)
+            .map_err(|_| InferenceError::Storage),
+    }
+}
+const MAX_TRANSCRIPT_BYTES: usize = 4_000_000;
+
+use crate::app::mcp::native::ToolReceipt as Read;
+
+#[derive(Clone)]
+pub(super) struct Chain {
+    wire: ToolTurn,
+    journal: EffectJournal,
+    reads: Vec<Read>,
+    sensitive: Vec<Binding>,
+    bytes: usize,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Batch {
+    first: usize,
+    queued: std::collections::VecDeque<(EffectCall, Binding)>,
+}
+
+pub(super) enum Resume {
+    Fresh,
+    Waiting,
+    Continue(NextCall),
+}
+
+pub(super) enum Progress {
+    ServiceSkill(Chain, Box<crate::app::skill::change::files::Pending>),
+    #[cfg(target_os="linux")]
+    File(Chain,Box<crate::app::messenger::native_history::delivery::files::Pending>),
+    Mail(Box<mail::Pending>),
+    Probe(Box<probe::Pending>),
+    #[cfg(target_os="linux")]
+    Media(Box<media::Pending>),
+    Process(Box<process::Pending>),
+    Summary(Box<summary::Pending>),
+    Children(Uuid),
+    Input(Uuid),
+    Continue(Chain),
+    Waiting(Uuid),
+}
+
+pub(super) struct Turn {
+    history: Vec<crate::app::harness::contracts::PromptMessage>,
+    allowance: usize,
+    context: Context,
+    definitions: Vec<Definition>,
+    chain: Chain,
+}
+
+mod recovery;
+mod nested;
+use nested::await_nested;
+pub(super) mod process;
+pub(super) mod summary;
+pub(super) mod mail;
+pub(super) mod probe;
+#[cfg(target_os="linux")]
+pub(super) mod media;
+fn advance_wire(wire: &ToolTurn, reads: &[Read]) -> Result<ToolTurn, InferenceError> {
+    let outputs = reads
+        .iter()
+        .map(|read| {
+            let call = &read.call;
+            let text = read
+                .content
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| read.content.to_string());
+            (
+                call.tool_call_id.as_str(),
+                call.tool_name.as_str(),
+                &call.arguments,
+                text,
+                read.rejected,
+            )
+        })
+        .collect::<Vec<_>>();
+    wire.advance(&outputs)
+}
+
+impl Turn {
+    pub(super) async fn admit(
+        tx: &mut Tx<'_>,
+        context: Context,
+        frozen: &Value,
+        run: Uuid,
+        previous: Option<&Chain>,
+        encryption: Option<&Encryption>,
+    ) -> Result<Option<Self>, InferenceError> {
+        if encryption.is_none() {
+            return if previous.is_none() {
+                Ok(None)
+            } else {
+                Err(InferenceError::Forbidden)
+            };
+        }
+        let limit = match &context {
+            Context::Work { .. } => allowance(tx, frozen).await?,
+            Context::Conversation { .. } | Context::Deep { .. } => {
+                conversation::execution::directory::remaining(tx, &context).await?
+                    + previous.map_or(0, |chain| chain.journal.calls().len())
+            }
+        };
+        if limit == 0 && previous.is_none() {
+            return Ok(None);
+        }
+        let definitions = native::catalogue_with_key(tx, &context, encryption)
+            .await?
+            .into_iter()
+            .filter(|item| {
+                item.policy == EffectPolicy::Read
+                    || item.name.starts_with("project_")
+                    || native::is_reference_change(&item.name)
+                    || native::is_service_change(&item.name)
+                    || matches!(item.name.as_str(),"process_admin_get"|"process_admin_list"|"process_admin_list_runs"|"process_admin_get_run")
+                    || matches!(
+                        item.name.as_str(),
+                        "work_update"
+                            | "mail_process" | "mail_reply" | "mail_forward" | "mail_send" | "mail_set_flags" | "mail_move" | "mail_trash"
+                            | "memory_forget"
+                            | "memory_remember"
+                            | "memory_summarize"
+                            | "work_pause"
+                            | "work_run"
+                            | "messenger_send_message_to_user"
+                            | "messenger_room_send_message"
+                            | "messenger_room_send_file" | "messenger_send_file_to_user"
+                            | "file_to_pdf"
+                            | "image_read" | "audio_transcribe" | "audio_listen" | "video_read"
+                            | "document_show"
+                            | "chat_repository_show"
+                            | "process_prepare" | "process_start_conversation"
+                            | "process_respond"
+                            | "chat_choice_resolve"
+                            | "goal_retrospective_learn"
+                            | "goal_ask_referrer"
+                            | "goal_retrospective_record"
+                            | "process_activity_complete"
+                            | "process_activity_question"
+                            | "work_resume"
+                            | "work_cancel"
+                            | "file_create"
+                            | "topic_create"
+                            | "llm_call"
+                            | "llm_calls"
+                            | "contact_create"
+                            | "contact_update"
+                            | "agent_harness_set"
+                            | "agent_harness_reset"
+                    )
+            })
+            .collect::<Vec<_>>();
+        let mut chain = match previous {
+            Some(value) => value.clone(),
+            None if definitions.is_empty() => return Ok(None),
+            None => Chain {
+                wire: ToolTurn::default(),
+                journal: EffectJournal::new(run).map_err(|_| InferenceError::Forbidden)?,
+                reads: Vec::new(),
+                sensitive: Vec::new(),
+                bytes: 0,
+            },
+        };
+        for binding in native::sensitive_context(&definitions) {
+            if !chain.sensitive.contains(&binding) {
+                chain.sensitive.push(binding);
+            }
+        }
+        chain.wire.definitions = definitions
+            .iter()
+            .map(|d| (d.name.clone(), d.description.clone(), d.schema.clone()))
+            .collect();
+        let turn = Self {
+            history: serde_json::from_value(
+                frozen.get("history").cloned().unwrap_or_else(|| json!([])),
+            )
+            .map_err(|_| InferenceError::Storage)?,
+            allowance: limit,
+            context,
+            definitions,
+            chain,
+        };
+        turn.verify(tx, encryption).await?;
+        Ok(Some(turn))
+    }
+
+    pub(super) fn contains_receipts(&self) -> bool {
+        !self.chain.reads.is_empty() || !self.chain.sensitive.is_empty()
+    }
+
+    pub(super) fn wire(&self) -> ToolTurn {
+        self.chain.wire.clone()
+    }
+
+    pub(super) fn tool_calls(&self) -> u64 {
+        self.chain.journal.calls().len() as u64
+    }
+
+    pub(super) fn used(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        for read in &self.chain.reads {
+            if !names.contains(&read.call.tool_name) {
+                names.push(read.call.tool_name.clone());
+            }
+        }
+        names
+    }
+
+    pub(super) async fn verify(
+        &self,
+        tx: &mut Tx<'_>,
+        encryption: Option<&Encryption>,
+    ) -> Result<(), InferenceError> {
+        native::verify_sensitive_context(tx, &self.context, &self.chain.sensitive).await?;
+        for read in &self.chain.reads {
+            read.verify(
+                tx,
+                &self.context,
+                encryption.ok_or(InferenceError::Forbidden)?,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Persist the exact catalogue grants alongside a successful answer. A
+    /// separate worker may publish the answer after a crash or a policy edit.
+    pub(super) async fn seal_context(
+        &self,
+        tx: &mut Tx<'_>,
+        encryption: Option<&Encryption>,
+    ) -> Result<(), InferenceError> {
+        if self.chain.sensitive.is_empty() {
+            return Ok(());
+        }
+        let key = encryption.ok_or(InferenceError::Forbidden)?;
+        let Context::Work { claim, lease_token } = &self.context else {
+            return conversation::execution::directory::record(tx,&self.context,&self.chain.reads,&self.chain.sensitive,0,key).await;
+        };
+        let text = serde_json::to_string(&(
+            claim.work_id,
+            claim.attempt_id,
+            claim.run_id,
+            &self.chain.sensitive,
+        ))
+        .map_err(|_| InferenceError::Storage)?;
+        if text.len() > MAX_TRANSCRIPT_BYTES {
+            return Err(InferenceError::BudgetExhausted);
+        }
+        let changed=sqlx::query("UPDATE public.work_attempts SET data=data||jsonb_build_object('native_context',$3::text)
+            WHERE id=$1 AND lease_token=$2 AND status='CLAIMED' AND finished_at IS NULL")
+            .bind(claim.attempt_id).bind(lease_token).bind(key.encrypt(&text)).execute(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
+        if changed.rows_affected() != 1 {
+            return Err(InferenceError::Forbidden);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn invoke(
+        &self,
+        store: &InferenceStore,
+        tx: &mut Tx<'_>,
+        call_id: Uuid,
+        result: &AIResult,
+        inference: Uuid,
+        encryption: Option<&Encryption>,
+    ) -> Result<Progress, InferenceError> {
+        let mut chain = self.chain.clone();
+        let mut batch = Batch {
+            first: chain.reads.len(),
+            queued: Default::default(),
+        };
+        let invalid = || InferenceError::Protocol("Invalid tool proposal");
+        for proposal in &result.messages {
+            let Some(arguments) = &proposal.tool_arguments else {
+                continue;
+            };
+            let name = proposal.tool_name.as_deref().ok_or_else(invalid)?;
+            let id = proposal
+                .tool_call_external_id
+                .as_deref()
+                .filter(|id| !id.trim().is_empty() && id.len() <= 300 && !id.contains('\0'))
+                .ok_or_else(invalid)?;
+            let definition = self
+                .definitions
+                .iter()
+                .find(|def| def.name == name)
+                .ok_or(InferenceError::Forbidden)?;
+            if chain.journal.calls().len() >= self.allowance {
+                return Err(InferenceError::BudgetExhausted);
+            }
+            let call = EffectCall {
+                operation_id: Uuid::new_v4(),
+                turn_id: call_id,
+                tool_call_id: id.into(),
+                tool_name: name.into(),
+                arguments: arguments.clone(),
+                policy: definition.policy,
+            };
+            chain.journal.prepare(call.clone()).map_err(|_| invalid())?;
+            batch.queued.push_back((call, definition.binding.clone()));
+        }
+        // Validate the entire assistant turn before admitting the first
+        // proposal. A truncated batch never causes a partial dispatch.
+        let expected = batch
+            .queued
+            .iter()
+            .map(|(call, _)| {
+                (
+                    call.tool_call_id.as_str(),
+                    call.tool_name.as_str(),
+                    &call.arguments,
+                    String::new(),
+                    false,
+                )
+            })
+            .collect::<Vec<_>>();
+        chain.wire.advance(&expected)?;
+        if batch.queued.iter().any(|(_, binding)| native::service_skill::direct(binding)) {
+            if batch.queued.len() != 1 {
+                return Err(InferenceError::InvalidRequest("Create a Service skill in a separate turn."));
+            }
+            let key = encryption.ok_or(InferenceError::Forbidden)?;
+            self.verify(tx, Some(key)).await?;
+            let (call, binding) = batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
+            let (outcome, pending) = Box::pin(native::service_skill::prepare(
+                tx, &self.context, &binding, &call,
+            )).await?;
+            chain.record(call, binding, outcome, None)?;
+            self.trace_tools(tx, &chain.reads[batch.first..]).await?;
+            let next = self.advance(tx, chain, batch.first, key).await?;
+            return Ok(match pending {
+                Some(guard) => Progress::ServiceSkill(next, Box::new(guard)),
+                None => Progress::Continue(next),
+            });
+        }
+        #[cfg(target_os="linux")]
+        if batch.queued.iter().any(|(call,_)|matches!(call.tool_name.as_str(),"image_read"|"audio_listen"|"audio_transcribe"|"video_read")){
+            if batch.queued.len()!=1{return Err(InferenceError::InvalidRequest("Read media in a separate turn."))}
+            let (call,binding)=batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
+            return Box::pin(media::prepare(tx,self,chain,call,binding,encryption.ok_or(InferenceError::Forbidden)?)).await;
+        }
+        #[cfg(target_os="linux")]
+        if batch.queued.iter().any(|(call,_)|matches!(call.tool_name.as_str(),"messenger_room_send_file"|"messenger_send_file_to_user")){
+            if batch.queued.len()!=1{return Err(InferenceError::InvalidRequest("Deliver a file in a separate turn."))}
+            let key=encryption.ok_or(InferenceError::Forbidden)?;
+            let (call,binding)=batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
+            let (outcome,pending)=Box::pin(native::delivery::prepare(tx,&self.context,&binding,&call)).await?;
+            chain.record(call,binding,outcome,None)?;
+            self.trace_tools(tx,&chain.reads[batch.first..]).await?;
+            let next=self.advance(tx,chain,batch.first,key).await?;
+            return Ok(Progress::File(next,Box::new(pending)));
+        }
+        if batch.queued.iter().any(|(call,binding)|call.tool_name=="console_status" || native::search::direct(binding)){
+            if batch.queued.len()!=1 {
+                return Err(InferenceError::InvalidRequest("Run this remote read in a separate turn."));
+            }
+            let (call,binding)=batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
+            return Box::pin(probe::prepare(tx,self,chain,call,binding,encryption.ok_or(InferenceError::Forbidden)?)).await;
+        }
+        if batch.queued.iter().any(|(call,_)|native::is_mail_read(&call.tool_name)){
+            if batch.queued.len()!=1 {
+                return Err(InferenceError::InvalidRequest("Read Mail in a separate turn."));
+            }
+            let (call,binding)=batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
+            return Box::pin(mail::prepare(tx,self,chain,call,binding,encryption.ok_or(InferenceError::Forbidden)?)).await;
+        }
+        if batch.queued.iter().any(|(call,_)|call.tool_name=="process_prepare"){
+            if batch.queued.len()!=1{return Err(InferenceError::Forbidden)}
+            let (call,binding)=batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
+            return Box::pin(process::prepare(tx,store,inference,self,chain,call,binding)).await;
+        }
+        if batch.queued.iter().any(|(call,_)|call.tool_name=="memory_summarize"){
+            if batch.queued.len()!=1 {
+                return Err(InferenceError::InvalidRequest("Summarize in a separate turn."));
+            }
+            let (call,binding)=batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
+            return Box::pin(summary::prepare(tx,store,inference,self,chain,call,binding)).await;
+        }
+        if matches!(self.context, Context::Work { .. })
+            && batch
+                .queued
+                .iter()
+                .any(|(call, _)| call.tool_name == "work_run" || native::is_peer(call))
+        {
+            if batch.queued.len() != 1 || chain.reads.iter().any(|receipt| {
+                receipt.rejected || receipt.approval.is_some()
+                    || receipt.call.policy != EffectPolicy::Read
+                    || !matches!(receipt.call.tool_name.as_str(), "agent_list"|"agent_get"|"team_list"|"team_members")
+            }) {
+                return Err(InferenceError::InvalidRequest(
+                    "Delegate in a separate turn after directory reads only.",
+                ));
+            }
+            let key = encryption.ok_or(InferenceError::Forbidden)?;
+            self.verify(tx, Some(key)).await?;
+            let (call, binding) = batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
+            let id = native::delegate(tx, &self.context, &binding, &call, key, store).await?;
+            chain.record(
+                call,
+                binding,
+                Outcome::Completed(json!(format!("galaris://work/{id}"))),
+                None,
+            )?;
+            self.trace_tools(tx, &chain.reads[batch.first..]).await?;
+            self.advance(tx, chain, batch.first, key).await?;
+            return Ok(Progress::Children(id));
+        }
+        self.dispatch(
+            tx,
+            inference,
+            encryption.ok_or(InferenceError::Forbidden)?,
+            chain,
+            batch,
+        )
+        .await
+    }
+
+    async fn dispatch(
+        &self,
+        tx: &mut Tx<'_>,
+        inference: Uuid,
+        key: &Encryption,
+        mut chain: Chain,
+        mut batch: Batch,
+    ) -> Result<Progress, InferenceError> {
+        if batch.first > chain.reads.len() {
+            return Err(InferenceError::Forbidden);
+        }
+        while let Some((call, mut binding)) = batch.queued.pop_front() {
+            if matches!(call.tool_name.as_str(),"mail_process"|"mail_reply"|"mail_forward"|"mail_send"|"mail_set_flags"|"mail_move"|"mail_trash"){
+                if Box::pin(native::prepare_mail_processing(tx,&self.context,&mut binding,&call,key)).await?{
+                    if batch.first!=chain.reads.len() || !batch.queued.is_empty(){
+                        return Err(InferenceError::InvalidRequest("Change Mail in a separate turn."));
+                    }
+                    return Box::pin(mail::prepare(tx,self,chain,call,binding,key)).await;
+                }
+            }
+            let outcome = match (&self.context, call.tool_name.as_str()) {
+                (Context::Conversation { .. }, "process_start_conversation")=>{
+                    if !batch.queued.is_empty() || chain.reads.len()!=batch.first ||
+                       !chain.reads.iter().any(|read|read.call.tool_name=="process_prepare"&&read.content["status"]=="ready") ||
+                       chain.reads.iter().any(|read|read.call.policy!=EffectPolicy::Read && read.call.tool_name!="process_prepare"){return Err(InferenceError::Forbidden)}
+                    let inputs=Box::pin(native::prepare_inputs(tx,&self.context,&binding,&call)).await?;
+                    Outcome::Completed(Box::pin(inputs.start(tx)).await?)
+                }
+                (Context::Conversation { .. }, "chat_choice_resolve") => Outcome::Completed(Box::pin(native::resolve_choice(tx,&self.context,&binding,&call,key,true)).await?),
+                (Context::Conversation { .. }, "process_respond") => Box::pin(native::respond_to_process(tx,&self.context,&binding,&call)).await?,
+                (Context::Conversation { .. }, "chat_repository_show") => {
+                    Box::pin(native::display_repository(tx,&self.context,&binding,&call)).await?
+                }
+                (Context::Conversation { .. }, "document_show") => {
+                    native::display_document(tx, &self.context, &binding, &call).await?
+                }
+                (Context::Conversation { .. }, "work_run") => {
+                    native::invoke_submission(tx, &self.context, &binding, &call, key, &chain.reads)
+                        .await?
+                }
+                (Context::Conversation { .. }, "work_pause" | "work_resume" | "work_cancel") => {
+                    native::invoke_conversation_control(
+                        tx,
+                        &self.context,
+                        &binding,
+                        &call,
+                        &chain.reads,
+                    )
+                    .await?
+                }
+                _ => native::invoke_with_approval(tx, &self.context, &binding, &call, key).await?,
+            };
+            if let Outcome::ApprovalRequired(request) = outcome {
+                chain
+                    .journal
+                    .defer_authorization(&call, request)
+                    .map_err(|_| InferenceError::Forbidden)?;
+                self.trace_tools(tx, &chain.reads[batch.first..]).await?;
+                self.park(tx, key, inference, request, &chain, call, binding, &batch)
+                    .await?;
+                return Ok(Progress::Waiting(request));
+            }
+            let question=(call.tool_name=="goal_ask_referrer"&&matches!(&outcome,Outcome::Completed(_))) || call.tool_name=="process_activity_question"&&matches!(&outcome,Outcome::Completed(value) if value["waiting_for_human"]==true);
+            chain.record(call, binding, outcome, None)?;
+            if question{
+                let Context::Work{claim,..}=&self.context else{return Err(InferenceError::Forbidden)};
+                if !batch.queued.is_empty() || chain.reads.len()!=batch.first+1{return Err(InferenceError::Forbidden)}
+                let id:Uuid=sqlx::query_scalar("SELECT (data#>>'{input_request,key}')::uuid FROM public.work WHERE id=$1 AND data#>>'{input_request,status}'='pending' FOR SHARE").bind(claim.work_id).fetch_one(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
+                self.trace_tools(tx,&chain.reads[batch.first..]).await?;
+                self.advance(tx,chain,batch.first,key).await?;
+                return Ok(Progress::Input(id))
+            }
+        }
+        self.trace_tools(tx, &chain.reads[batch.first..]).await?;
+        self.advance(tx, chain, batch.first, key)
+            .await
+            .map(Progress::Continue)
+    }
+
+    /// Attribute each settled proposal to the physical call that produced
+    /// it, including a batch resumed under a different Work lease. Never copy
+    /// arguments, results or provider-controlled IDs out of the sealed record.
+    async fn trace_tools(&self, tx: &mut Tx<'_>, receipts: &[Read]) -> Result<(), InferenceError> {
+        let Some(first) = receipts.first() else {
+            return Ok(());
+        };
+        let turn = first.call.turn_id;
+        if receipts.iter().any(|receipt| receipt.call.turn_id != turn) {
+            return Err(InferenceError::Forbidden);
+        }
+        let (agent, run) = match &self.context {
+            Context::Work { claim, .. } => (claim.agent_id, claim.run_id),
+            Context::Conversation { claim, .. } => (claim.agent_id, claim.round_id),
+            Context::Deep { claim, .. } => (claim.agent_id, claim.submission_id),
+        };
+        let tools: Vec<Value> = receipts.iter().map(|receipt| json!({
+            "id": receipt.call.operation_id, "type":"function", "name":receipt.call.tool_name,
+            "status": if receipt.rejected { "rejected" } else { "completed" },
+        })).collect();
+        let changed = sqlx::query(
+            "UPDATE public.llm_calls SET tool_calls=$4,updated_at=clock_timestamp()
+             WHERE id=$1 AND agent_id=$2 AND agent_run_id=$3 AND deleted_at IS NULL
+               AND (status='running' OR (status='completed' AND finish_reason='tool_calls'))
+               AND tool_calls <@ $4::jsonb",
+        )
+        .bind(turn)
+        .bind(agent)
+        .bind(run)
+        .bind(json!(tools))
+        .execute(&mut **tx)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+        if changed.rows_affected() != 1 {
+            return Err(InferenceError::Forbidden);
+        }
+        Ok(())
+    }
+
+    async fn advance(
+        &self,
+        tx: &mut Tx<'_>,
+        mut chain: Chain,
+        first: usize,
+        key: &Encryption,
+    ) -> Result<Chain, InferenceError> {
+        chain.wire = advance_wire(&self.chain.wire, &chain.reads[first..])?;
+        if !matches!(&self.context, Context::Work { .. }) {
+            conversation::execution::directory::record(
+                tx,
+                &self.context,
+                &chain.reads,
+                &chain.sensitive,
+                chain.reads.len() - first,
+                key,
+            )
+            .await?;
+            return Ok(chain);
+        }
+        let Context::Work { claim, lease_token } = &self.context else {
+            return Err(InferenceError::Forbidden);
+        };
+        let text =
+            serde_json::to_string(&(claim.work_id, claim.attempt_id, claim.run_id, &chain.reads))
+                .map_err(|_| InferenceError::Storage)?;
+        if text.len() > MAX_TRANSCRIPT_BYTES {
+            return Err(InferenceError::BudgetExhausted);
+        }
+        let effects = chain
+            .reads
+            .iter()
+            .map(|read| {
+                json!({
+                    "operation_id":read.call.operation_id,"turn_id":read.call.turn_id,
+                    "tool_name":read.call.tool_name,"rejected":read.rejected,
+                    "request_id":read.approval,"policy":read.call.policy,
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut proof = json!({"effects":effects,"record":key.encrypt(&text)});
+        if let Some(recovery) = self.seal_recovery(&chain, first, &text, key)? {
+            proof["recovery"] = json!(recovery);
+        }
+        let written=sqlx::query(
+            "UPDATE public.work_attempts a SET data=(data-'native_wait')||jsonb_build_object('native_tools',$3::jsonb)
+             WHERE a.id=$1 AND a.lease_token=$2 AND a.status='CLAIMED' AND a.finished_at IS NULL
+               AND a.data->'call_recovery' IS NULL
+               AND EXISTS(SELECT FROM public.work w WHERE w.id=a.work_id AND w.lease_token=$2
+                   AND w.status='EXEC' AND NOT w.cancel_requested AND NOT w.paused
+                   AND w.lease_expires_at>clock_timestamp())",
+        ).bind(claim.attempt_id).bind(lease_token).bind(proof)
+            .execute(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
+        if written.rows_affected() != 1 {
+            return Err(InferenceError::Forbidden);
+        }
+        Ok(chain)
+    }
+}
+
+impl Chain {
+    fn record(
+        &mut self,
+        call: EffectCall,
+        binding: Binding,
+        outcome: Outcome,
+        approval: Option<Uuid>,
+    ) -> Result<(), InferenceError> {
+        let (content, rejected) = match outcome {
+            Outcome::Completed(value) => (value, false),
+            Outcome::Rejected(value) => (value, true),
+            Outcome::ApprovalRequired(_) => return Err(InferenceError::Forbidden),
+        };
+        let bytes = serde_json::to_vec(&content).map_err(|_| InferenceError::Storage)?;
+        self.bytes = self.bytes.saturating_add(bytes.len());
+        if self.bytes > MAX_TRANSCRIPT_BYTES {
+            return Err(InferenceError::BudgetExhausted);
+        }
+        let receipt = json!({"digest":format!("{:x}",Sha256::digest(bytes)),"rejected":rejected});
+        if rejected {
+            self.journal
+                .reject_before_dispatch(&call, approval, receipt)
+                .map_err(|_| InferenceError::Forbidden)?;
+        } else {
+            if let Some(request) = approval {
+                self.journal
+                    .approve(&call, request)
+                    .map_err(|_| InferenceError::Forbidden)?;
+            }
+            self.journal
+                .start(&call)
+                .map_err(|_| InferenceError::Forbidden)?;
+            self.journal
+                .complete(&call, Receipt::Returned(receipt))
+                .map_err(|_| InferenceError::Forbidden)?;
+        }
+        self.reads.push(Read {
+            call,
+            binding,
+            content,
+            rejected,
+            approval,
+        });
+        Ok(())
+    }
+}
+
+impl Turn {
+    async fn park(
+        &self,
+        tx: &mut Tx<'_>,
+        key: &Encryption,
+        inference_id: Uuid,
+        request_id: Uuid,
+        chain: &Chain,
+        call: EffectCall,
+        binding: Binding,
+        batch: &Batch,
+    ) -> Result<(), InferenceError> {
+        let Context::Work { claim, lease_token } = &self.context else {
+            return Err(InferenceError::Forbidden);
+        };
+        let active = work::inference::authorize_work(tx, claim).await?;
+        if *lease_token != active.lease_token {
+            return Err(InferenceError::Forbidden);
+        }
+        // Keep the validated logical inputs and effect journal separate
+        // from the Rig provider transcript. Both live in one sealed record.
+        let checkpoint = RigCheckpoint {
+            history: self.history.clone(),
+            journal: chain.journal.clone(),
+            progress: RigProgress::WaitingForAuthorization,
+        }
+        .snapshot()
+        .map_err(|_| InferenceError::Storage)?
+        .into_value();
+        let held = work::execution::WaitingTool {
+            claim: claim.clone(),
+            lease_token: *lease_token,
+            inference_id,
+            request_id,
+            requester: active.requester_user_id.ok_or(InferenceError::Forbidden)?,
+            binding,
+            call,
+            continuation: json!({"version":2,"batch":batch,"wire":chain.wire.checkpoint()?,"reads":chain.reads,
+                "checkpoint":checkpoint,"bytes":chain.bytes,"sensitive":chain.sensitive}),
+        };
+        let text = serde_json::to_string(&held).map_err(|_| InferenceError::Storage)?;
+        if text.len() > MAX_TRANSCRIPT_BYTES {
+            return Err(InferenceError::BudgetExhausted);
+        }
+        let waiting = json!({"request_id":request_id,"record":key.encrypt(&text)});
+        let changed=sqlx::query("UPDATE public.work_attempts a SET data=data||jsonb_build_object('native_wait',$2::jsonb)
+            WHERE id=$1 AND NOT(data ? 'native_wait' OR data ? 'call_recovery') AND lease_token=$3
+              AND a.data#>'{native_text,inference_id}'=to_jsonb($4::uuid)")
+            .bind(claim.attempt_id).bind(waiting).bind(lease_token).bind(inference_id)
+            .execute(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
+        if changed.rows_affected() != 1 {
+            return Err(InferenceError::Forbidden);
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn resume(
+    store: &InferenceStore,
+    pool: &PgPool,
+    request: &InferenceRequest,
+    claim: &Claim,
+    key: Option<&Encryption>,
+    shutdown: &CancellationToken,
+) -> Result<Resume, InferenceError> {
+    let InferenceOrigin::Work {
+        work_id,
+        attempt_id,
+    } = request.origin
+    else {
+        return Ok(Resume::Fresh);
+    };
+    if request.purpose != "agent.exec" {
+        return Ok(Resume::Fresh);
+    }
+    let mut tx = pool.begin().await.map_err(|_| InferenceError::Storage)?;
+    let Some((waiting,restore)) = sqlx::query_as::<_, (Option<Uuid>,Option<Uuid>)>(
+        "SELECT (data#>>'{native_wait,request_id}')::uuid,(data->>'native_restore_from')::uuid FROM public.work_attempts
+         WHERE id=$1 AND work_id=$2 AND data ?| ARRAY['native_wait','native_restore_from']",
+    )
+    .bind(attempt_id)
+    .bind(work_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| InferenceError::Storage)?
+    else {
+        return Ok(Resume::Fresh);
+    };
+    let key = key.ok_or(InferenceError::Forbidden)?;
+    let request_id=match (waiting,restore){
+        (Some(id),None)=>id,
+        (None,Some(previous))=>return Ok(Resume::Continue(NextCall::RestoreInterrupted(previous))),
+        _=>return Err(InferenceError::Forbidden)
+    };
+    let held = work::execution::waiting_tool(&mut tx, key, work_id, request_id, true)
+        .await?
+        .ok_or(InferenceError::Forbidden)?;
+    if held.inference_id != claim.lease.inference_id
+        || held.claim.attempt_id != attempt_id
+        || held.claim.run_id != request.run_id
+    {
+        return Err(InferenceError::Forbidden);
+    }
+    work::execution::check_in_flight_in(
+        &mut tx,
+        claim.lease.inference_id,
+        request,
+        &claim.authority,
+    )
+    .await?;
+    let checkpoint = match held.continuation["version"].as_u64() {
+        // Previously sealed waits stored the journal next to the wire state.
+        Some(1) => RigCheckpoint {
+            history: request.history.clone(),
+            journal: EffectJournal::read(held.continuation["journal"].clone(), request.run_id)
+                .map_err(|_| InferenceError::Storage)?,
+            progress: RigProgress::WaitingForAuthorization,
+        },
+        Some(2) => Checkpoint::read(
+            held.continuation["checkpoint"].clone(),
+            "internal",
+            &request.run_id.to_string(),
+        )
+        .and_then(Checkpoint::into_rig)
+        .map_err(|_| InferenceError::Forbidden)?,
+        _ => return Err(InferenceError::Forbidden),
+    };
+    let journal = checkpoint
+        .waiting_journal(&request.history, &held.call, request_id)
+        .map_err(|_| InferenceError::Forbidden)?;
+    let chain = Chain {
+        wire: ToolTurn::restore(held.continuation["wire"].clone())?,
+        journal,
+        sensitive: serde_json::from_value(
+            held.continuation
+                .get("sensitive")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+        )
+        .map_err(|_| InferenceError::Storage)?,
+        reads: serde_json::from_value(held.continuation["reads"].clone())
+            .map_err(|_| InferenceError::Storage)?,
+        bytes: serde_json::from_value(held.continuation["bytes"].clone())
+            .map_err(|_| InferenceError::Storage)?,
+    };
+    let allowance = allowance(&mut tx, &claim.request).await?;
+    if chain.journal.calls().len() > allowance {
+        return Err(InferenceError::BudgetExhausted);
+    }
+    let turn = Turn {
+        history: request.history.clone(),
+        allowance,
+        context: Context::Work {
+            claim: held.claim,
+            lease_token: held.lease_token,
+        },
+        definitions: Vec::new(),
+        chain,
+    };
+    turn.verify(&mut tx, Some(key)).await?;
+    if let Some(job) = native::prepare_dispatch(
+        &mut tx,
+        &turn.context,
+        &held.binding,
+        &held.call,
+        request_id,
+        key,
+    )
+    .await?
+    {
+        tx.commit().await.map_err(|_| InferenceError::Storage)?;
+        // The image provider has its own permit. Renew the parent inference
+        // independently and settle the paid request even if the caller stops.
+        let cancellation = shutdown.child_token();
+        let effect = job.execute(pool, key, cancellation.clone());
+        tokio::pin!(effect);
+        let watch = async {
+            let mut clock = tokio::time::interval(WORKER_INTERVAL);
+            clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            loop {
+                clock.tick().await;
+                match store.heartbeat(&claim.lease).await {
+                    Ok(ExecutionControl::Running) => (),
+                    Ok(control) => break control_failure(control),
+                    Err(_) => break InferenceError::Storage,
+                }
+                if let Err(failure) = check_origin(pool, Some(key), claim, request).await {
+                    break failure;
+                }
+            }
+        };
+        tokio::select! {
+            result=&mut effect=>{result?;},
+            failure=watch=>{
+                cancellation.cancel();
+                let _settled=effect.await;
+                return Err(failure)
+            }
+        }
+        tx = pool.begin().await.map_err(|_| InferenceError::Storage)?;
+        work::execution::check_in_flight_in(
+            &mut tx,
+            claim.lease.inference_id,
+            request,
+            &claim.authority,
+        )
+        .await?;
+        turn.verify(&mut tx, Some(key)).await?;
+    }
+    let outcome = native::resume(
+        &mut tx,
+        &turn.context,
+        &held.binding,
+        &held.call,
+        request_id,
+        key,
+    )
+    .await?;
+    let predecessor = held.call.turn_id;
+    let mut next = turn.chain.clone();
+    next.record(held.call, held.binding, outcome, Some(request_id))?;
+    let batch = match held.continuation.get("batch") {
+        Some(value) => {
+            serde_json::from_value(value.clone()).map_err(|_| InferenceError::Storage)?
+        }
+        None => Batch {
+            first: turn.chain.reads.len(),
+            queued: Default::default(),
+        },
+    };
+    let cleared = sqlx::query(
+        "UPDATE public.work_attempts SET data=data-'native_wait'
+        WHERE id=$1 AND data#>'{native_wait,request_id}'=to_jsonb($2::uuid)",
+    )
+    .bind(attempt_id)
+    .bind(request_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| InferenceError::Storage)?;
+    if cleared.rows_affected() != 1 {
+        return Err(InferenceError::Forbidden);
+    }
+    let progress = turn
+        .dispatch(&mut tx, claim.lease.inference_id, key, next, batch)
+        .await?;
+    let status = match progress {
+        Progress::ServiceSkill(..) => return Err(InferenceError::Forbidden),
+        #[cfg(target_os="linux")]
+        Progress::File(..)=>return Err(InferenceError::Forbidden),
+        #[cfg(target_os="linux")]
+        Progress::Media(_) =>return Err(InferenceError::Forbidden),
+        Progress::Probe(_) | Progress::Mail(_) | Progress::Process(_) | Progress::Children(_) | Progress::Input(_) | Progress::Summary(_) => return Err(InferenceError::Forbidden),
+        Progress::Continue(chain) => {
+            Resume::Continue(NextCall::Tools(predecessor, Box::new(chain)))
+        }
+        Progress::Waiting(request) => {
+            store
+                .park_tool_in(&mut tx, &claim.lease, request)
+                .await
+                .map_err(|_| InferenceError::Storage)?;
+            Resume::Waiting
+        }
+    };
+    tx.commit().await.map_err(|_| InferenceError::Storage)?;
+    Ok(status)
+}

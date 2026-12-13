@@ -57,23 +57,18 @@ une future charte graphique dédiée. Sa valeur par défaut est `prod`. Le seul 
 applicatif dérivé est `is_dev = (APP_ENV == "dev")` : `pp`, `test`, `demo` et toute
 autre valeur appliquent les mêmes protections et comportements que `prod`.
 
-Avec `APP_ENV=dev` dans `.env`, `make update` reconstruit les images de développement
-avec le cache Docker, recrée le backend et le frontend, synchronise la base avant de lancer l’API et
-attend que les services soient disponibles. Pour forcer ce mode : `make APP_ENV=dev update`.
-Cette commande permet aussi de revenir en dev après avoir utilisé des images de production.
-Les services d’infrastructure inchangés restent actifs. Un build échoué conserve les conteneurs
-en cours ; après un build réussi, un seul `up --wait` applique les changements et attend la santé
-des services. PostgreSQL et TURN ne sont retirés que lorsqu’ils deviennent externes ou désactivés.
-En production, la reconstruction réutilise aussi le cache Docker et vérifie les images de base ;
-`RELEASE_DIR` reste réservé aux environnements dont `APP_ENV` diffère de `dev`.
+Après `make install`, configurez `.env` et les montages, puis lancez `make start`.
+Le serveur Rust de `backend/` est l’unique backend de Galaris. Le frontend envoie
+toutes les requêtes d’API et les connexions WebSocket au service `rust-backend`.
+Le répertoire `back/` conserve la référence Python et le vérificateur de provenance des lots.
+Les exemples Python de ce guide décrivent cette implémentation de référence.
 
 `make update VERSIONS` liste les tags serveur, hors tags `desktop-*` (versions les plus élevées d’abord), puis les branches
 par ordre alphabétique, depuis le dépôt distant de la branche courante (`origin` par défaut).
 Elle fonctionne sans `.env` et avec des changements locaux, sans fetch, changement de version ni déploiement.
 
 `make update` construit et déploie les sources présentes sans récupération Git.
-Toutes les branches et tous les tags sont installables, quel que soit `APP_ENV` : la
-branche Git `dev` n'impose pas le mode applicatif `dev`. Les protections de production
+Le choix d’une révision compatible est indépendant de `APP_ENV`. La branche Git `dev` n'impose pas le mode applicatif `dev`. Les protections de production
 restent actives avec `APP_ENV=prod`, même pour cette branche.
 Avec un `.git`, `VERSION=<référence>` récupère et sélectionne un tag exact, sinon une branche
 distante. Les changements locaux bloquent uniquement cette sélection explicite.
@@ -81,27 +76,27 @@ Le bas du menu affiche la référence Git de construction (tag exact, sinon bran
 commit court en HEAD détachée) et un lien « À propos ». Cette page conserve les crédits et
 l’accès à la licence ; la page générique de mentions légales a été retirée. La référence
 est injectée dans les images par `GALARIS_BUILD_VERSION`, sans réglage utilisateur.
-Pour déployer son travail local ou une configuration, utiliser `make update`. `make start` conserve toujours
-les sources présentes, y compris lorsqu’il doit reconstruire une installation incomplète.
+Pour déployer son travail local ou une configuration, utiliser `make update`. `make start` conserve
+la révision Git. En cas d’installation incomplète ou mixte, il s’arrête pour diagnostic.
 
 ```bash
 make install
 # Configurer .env, notamment APP_ENV=dev, APP_HOST et TZ.
-make update
+make start
+make tests-rust
 make typecheck
 make tests
 ```
 
-Le backend et le frontend utilisent le hot reload en mode `dev`. Ne redémarrez pas toute la
-stack après une simple modification Vue ou Python. Après une modification de modèle SQLAlchemy,
-de privilège ou de donnée de référence, lancez `make sync-db` : la commande appelle
-`core.dbadmin` pour faire converger le schéma `public` et les datasets sans redémarrer. Utilisez
-les journaux du service concerné.
+En développement, une modification Vue bénéficie du rechargement à chaud.
+Utilisez `make update` pour reconstruire le serveur Rust. Après modification
+du catalogue DbAdmin, des privilèges ou des données de référence, `make sync-db`
+applique les changements sans redémarrage en mode `dev`.
 
 Stack principale :
 
-- Python 3.14, FastAPI, Pydantic 2, SQLAlchemy 2 async et asyncpg ;
-- Pydantic AI pour le harnais interne ;
+- Rust, Axum, SQLx et Rig pour le serveur autonome ;
+- Python 3.14, FastAPI, Pydantic 2, SQLAlchemy 2 async et Pydantic AI pour la référence ;
 - PostgreSQL 17 avec pgvector, DbAdmin Rust natif ;
 - Vue 3, Quasar 2, Pinia 4, Vue Router 5, vue-i18n 11 et TypeScript ;
 - MCP/FastMCP pour les outils ;
@@ -112,23 +107,20 @@ LangGraph et Alembic ne font pas partie de l’architecture.
 
 ### Santé et supervision du runtime
 
-Le lifespan enregistre les boucles racines auprès de `core.runtime`. Le superviseur les démarre,
-les arrête dans l’ordre inverse et relance une racine terminée avec un backoff borné. Cette couche
-ne remplace jamais les leases, transitions ou clés d’idempotence propres aux domaines.
+Le serveur déclare ses tâches de fond dans `backend/src/main.rs`. Le superviseur
+de `backend/src/core/health.rs` suit les tâches critiques et les redémarrages.
+Les domaines restent responsables de leurs baux, transitions et clés d’idempotence.
 
-Les trois endpoints ont des contrats distincts :
-
-- `/api/health` conserve la réponse historique ;
-- `/api/health/live` vérifie seulement que le processus ASGI répond ;
-- `/api/health/ready` vérifie le superviseur, les composants critiques et PostgreSQL, tout en
-  signalant les bridges facultatifs comme `degraded`.
+- `/api/health` et `/api/health/live` vérifient que le processus répond.
+- `/api/health/ready` vérifie le superviseur, les composants critiques et PostgreSQL.
+  Un état `not_ready` renvoie HTTP 503. L’état `degraded` reste accessible en HTTP 200.
 
 Le healthcheck du conteneur backend utilise la readiness locale. Un test synthétique traversant le
 frontend doit rester séparé afin qu’une panne du proxy ne falsifie pas la santé du backend.
 
 ### Socle Rust en développement
 
-`make tests-rust` construit `back-rust/` et vérifie ses sondes HTTP sur un PostgreSQL
+`make tests-rust` construit `backend/` et vérifie ses sondes HTTP sur un PostgreSQL
 jetable. Cette pile Docker est indépendante de l’instance de développement Python.
 `make tests-rust-auth` couvre les comptes, les autorisations et SMTP. La suite
 arrête aussi le backend Python après avoir créé une session et un jeton API par
@@ -143,11 +135,40 @@ les réponses et la comptabilité de Rust et de Pydantic AI sur des données syn
 lecture couvre la liste filtrée, les enfants et la dernière tentative, y compris
 pour les travaux précédemment exécutés par Python. La lecture et les coûts par
 appel respectent le périmètre d’agents du rôle courant. L’édition d’un brouillon
-natif vérifie sa révision. Le client sélectionne `/api/work` en mode Rust et
-conserve `/api/tasks` pour le backend Python de cette branche. Cela ne qualifie
-pas encore la reprise d’une tentative Python dans le scheduler Rust.
+natif vérifie sa révision. L’API Rust expose `/api/work`. La reprise
+d’une tentative Python dans le planificateur Rust reste à qualifier.
 
-La pile standard utilise Rust pour les routes HTTP qualifiées du Tableau de bord, de l’accueil, du Journal des incidents, de la configuration n8n et des sondes publiques. Python conserve le login, l’enregistrement des réglages, les workflows, les WebSockets et les traitements de fond. La sonde publique de disponibilité vérifie les deux runtimes. Les piles sous `pilot-rust/` servent aux expérimentations sur des bases séparées.
+Sur un projet neuf, `make start` initialise des volumes ou dossiers vides et une
+base vide. Avant de migrer une installation historique, laissez finir les travaux
+Python et sauvegardez la base, les fichiers et les clés. `make start` migre les
+installations compatibles ou réutilise les conteneurs Rust déjà installés.
+`make restart` applique les mêmes règles après arrêt.
+
+Pour reconstruire depuis les sources, utilisez `make update`. Ajoutez
+`VERSION=<référence>` pour sélectionner une révision compatible. Conservez
+le projet Compose, les montages et les clés. En cas d’échec, vérifiez le
+journal dans `artifacts/updates/` avant toute reprise. Vérifiez la connexion,
+la réponse Chat après rechargement et la fin d’un travail. Certains parcours
+historiques restent à qualifier.
+
+Le binaire `galaris-backend` prépare les volumes, vérifie les secrets internes et
+fournit la commande de maintenance des éditeurs Console. `make save` et `make restore`
+exécutent sa commande `backup` avec les clients PostgreSQL de l’image Rust
+installée. Gardez cette image et le conteneur `ssh-executor` avec sa racine
+partagée `/data`. L’ancien backend Python reste nécessaire uniquement avant
+la fin de la migration d’une installation historique.
+
+Pour un lot qualifié, gardez le dossier `RELEASE_DIR` complet à son emplacement
+initial et les images qualifiées. Le script indépendant
+`back/scripts/release_qualification.py` contrôle la provenance dans l’image
+de l’exécuteur Code. Après restauration, les services restent arrêtés.
+
+Pour un essai isolé, utilisez une base et des volumes jetables ainsi que
+des comptes de test. Le serveur autonome traite les files en attente et
+peut contacter les services configurés. Il monte aussi `/data/chat` en
+écriture pour nettoyer les anciens fichiers temporaires et les pièces
+jointes orphelines. Vérifiez séparément le lancement automatique
+d’un travail et la conservation d’un brouillon mis en pause.
 
 `make tests-rust-console-admin` exerce les routes Console dans le backend Rust
 avec PostgreSQL, le socket du gestionnaire et un exécuteur OpenSSH jetable.
@@ -168,7 +189,7 @@ SFTP des reçus terminaux v2/v3 sans relancer de commande. Le branchement de ces
 reçus à la reprise des Travaux, le dispatch gouverné des outils MCP Console et
 le proxy Code pour le navigateur restent à migrer.
 
-`make sync-db` utilise le service Rust et le schéma de coexistence. Les bundles de livraison contiennent les deux images de backend.
+`make sync-db` appelle DbAdmin dans `rust-backend` avec le catalogue compatible Python.
 
 Depuis le conteneur Rust, `galaris-backend dbadmin ddl export SCHEMA...` exporte la
 DDL JSON des schémas sélectionnés. `dbadmin ddl diff FICHIER` prévisualise les
@@ -183,7 +204,14 @@ les actions conditionnelles et la sauvegarde JSON.
 ## 2. Couches et modules
 
 ```text
-back/
+backend/src/              serveur Rust
+├── main.rs               serveur HTTP, commandes et tâches de fond
+├── modules.rs            registre des modules
+├── core/                 infrastructure, accès et DbAdmin
+├── app/                  domaines métier
+└── bridge/               intégrations externes
+
+back/                     référence Python et vérificateur de provenance
 ├── core/                 infrastructure réutilisable
 │   ├── api, database, authorize, user, params, i18n, websocket
 ├── app/                  domaines métier Galaris
@@ -205,7 +233,7 @@ front/
 bridge/
 ```
 
-Les modules backend sont déclarés dans `back/modules.py`. Chaque package peut exposer un
+Les modules Python sont déclarés dans `back/modules.py`. Chaque package peut exposer un
 `router`, des modèles, des privilèges, un listener, des paramètres ou des locales. Le
 bootstrap central charge seulement les éléments déclarés.
 
@@ -1038,9 +1066,9 @@ Le parcours d’interface se trouve dans le [guide opérateur](../user/lab-ai.md
 
 ## 5. Base de données et synchronisation
 
-DbAdmin Rust est responsable du schéma PostgreSQL, des données de référence et des privilèges du déploiement. Si un consommateur Python demeure, gardez son modèle SQLAlchemy aligné avec le catalogue de coexistence. Déclarez les tables, les jeux de données et les actions conditionnelles dans leur module Rust propriétaire. L’entrypoint Python ne synchronise jamais la base.
+DbAdmin Rust est responsable du schéma PostgreSQL, des données de référence et des privilèges du déploiement. Si un consommateur Python demeure, gardez son modèle SQLAlchemy aligné avec le catalogue Rust. Déclarez les tables, les jeux de données et les actions conditionnelles dans leur module Rust propriétaire. L’entrypoint Python ne synchronise jamais la base.
 
-En développement, utilisez `make sync-db` pour appliquer le catalogue natif. En déploiement, `make update` arrête l’application avant la migration, puis attend les deux runtimes. Le [guide DbAdmin](dbadmin.md) décrit les phases des actions, la reprise et les vérifications.
+En développement, utilisez `make sync-db` pour appliquer le catalogue natif. En déploiement, `make update` arrête l’application avant la migration, puis contrôle la disponibilité du serveur Rust. Le [guide DbAdmin](dbadmin.md) décrit les phases des actions, la reprise et les vérifications.
 
 Chaque service écrit dans la transaction de son appelant. N’ouvrez pas une nouvelle session
 pour contourner une transaction métier, sauf worker explicitement autonome.

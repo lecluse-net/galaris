@@ -9,6 +9,8 @@
     <q-form v-if="adding && task.can_write" class="q-my-sm" @submit="create">
       <div class="row items-center q-col-gutter-sm">
         <q-input v-model="title" autofocus class="col-12 col-md" outlined dense maxlength="400" :readonly="busy" :label="t('project.detail.child')" />
+        <ProjectSelect v-model="projectId" class="col-12 col-md"
+          :options="projects.filter(p => p.can_write)" />
         <div><q-btn color="primary" type="submit" :disable="busy || !title.trim()" :label="t('project.detail.addChild')" /></div>
       </div>
       <div v-if="!task.has_children" class="text-caption">{{ t('project.impact') }}</div>
@@ -25,23 +27,26 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { ProjectDetail, ProjectTask } from '../service'
+import type { ProjectDetail, ProjectTask, ProjectOption } from '../service'
 import type { TaskMutation } from '../detailTypes'
+import ProjectSelect from './ProjectSelect.vue'
 import { useProjectLabels } from '../presentation'
 import { useTaskLink } from '../useTaskDialog'
 
 const { task, mutate } = defineProps<{
-  task: ProjectDetail; children: ProjectTask[]; total: number; busy: boolean; mutate: TaskMutation
+  projects: ProjectOption[]; task: ProjectDetail; children: ProjectTask[]; total: number; busy: boolean; mutate: TaskMutation
 }>()
 const { t } = useI18n()
 const { statusLabel } = useProjectLabels()
 const openTask = useTaskLink()
 const adding = ref(false), title = ref('')
+const projectId = ref(task.project_id)
+watch(() => [task.id, adding.value], () => { projectId.value = task.project_id })
 async function create() {
   const submitted = title.value.trim()
-  if (submitted && await mutate('create', { title: submitted, parent_id: task.id })) {
+  if (submitted && await mutate('create', { title: submitted, parent_id: task.id, project_id: projectId.value })) {
     title.value = ''
     adding.value = false
   }

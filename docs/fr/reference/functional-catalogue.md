@@ -4066,8 +4066,7 @@ réponse invalide est distingué d’une recherche réussie sans résultat. L’
 annulable et ne bloque pas les autres conversations.
 
 La configuration SearXNG est montée par la composition de base, en développement comme en production.
-La version du service est épinglée dans `compose.yaml` ; `make update` récupère les images
-d’infrastructure avant la reconstruction et le redémarrage, dans les deux environnements.
+La version du service est épinglée dans `compose.yaml`.
 
 ### Navigation interactive
 
@@ -5190,8 +5189,9 @@ Dans **Administrer → Plugins**, choisissez une version au catalogue ou inspect
 - Choix entre **PostgreSQL intégré** et **base externe** avec pgvector via `POSTGRES_MODE`.
   Les deux modes utilisent la même synchronisation déclarative du schéma et des données.
 - Cycle de vie distinct : `make stop` arrête les conteneurs sans les supprimer ; `make build`
-  construit les images seules. `make start` peut tenter une récupération complète si un service
-  manque ou reste indisponible, sans changer la version des sources.
+  construit les images seules. `make start` initialise un projet neuf, migre une installation
+  compatible ou réutilise les conteneurs installés. `make restart` applique les mêmes règles
+  après arrêt. Le service `rust-backend` assure seul l’API et les connexions WebSocket.
 - Désinstallation limitée au projet avec `make uninstall`. Trois confirmations séparées,
   négatives par défaut, permettent de supprimer les volumes et leurs données, les images
   locales générées et les conteneurs orphelins. Configuration, montages hôte, ressources externes
@@ -5203,7 +5203,7 @@ Dans **Administrer → Plugins**, choisissez une version au catalogue ou inspect
   locaux les autres outils, voix ou médias configurés.
 - Conservation des données durables dans PostgreSQL et les volumes/providers déclarés ; ressources
   externes conservant leur identité canonique.
-- Base déclarative gérée par **DbAdmin**, qui dérive le schéma SQLAlchemy et encapsule Atlas.
+- Base déclarative gérée par **DbAdmin Rust** à partir du catalogue natif.
 - Synchronisation des tables, contraintes, index, privilèges et datasets de référence ; contributions
   idempotentes et actions de données bornées lorsque le changement le demande.
 - En développement, `make sync-db` applique la convergence sans redémarrage ; en production,
@@ -5222,9 +5222,9 @@ Dans **Administrer → Plugins**, choisissez une version au catalogue ou inspect
   les sources modifiées localement empêchent ce changement de version. Les réglages privés de
   l’installation sont conservés. `make update VERSIONS` liste les tags disponibles puis les branches,
   sans déployer de version.
-- Avant le build et le redémarrage, `make update` récupère les images d’infrastructure déclarées,
-  dont SearXNG, en dev comme en prod. Un échec de récupération arrête la commande en conservant
-  les services en cours ; une mise à jour depuis `RELEASE_DIR` utilise les images du paquet qualifié.
+- La sauvegarde et la restauration utilisent l’image Rust installée et ses clients PostgreSQL.
+  Pour un lot qualifié, conservez `RELEASE_DIR` à son emplacement initial et les images
+  qualifiées pour le contrôle indépendant de provenance.
 - Le journal DbAdmin conserve le verdict et les détails bornés d’une synchronisation en échec,
   pour permettre le diagnostic et la reprise.
 - Sauvegarde et restauration de la base, des fichiers, de l’exécuteur et des éléments nécessaires au
@@ -5271,9 +5271,9 @@ pendant l’expansion. Voir la [décision sur les documents typés](../../../pro
 Les mises à jour de sources ou d’images qualifiées conservent un **journal local indépendant de
 l’application et de Logfire** : date UTC, étape, statut et code de sortie, sans recopier les
 arguments ou sorties arbitraires. L’impossibilité de créer ce journal bloque le déploiement.
-La maintenance des éditeurs SSH conserve en plus commandes Docker échouées, sorties bornées
-expurgées, chaîne des causes et emplacements du code dans des diagnostics privés du volume de
-données. Un échec de nettoyage ne masque pas l’échec primaire ; un défaut de persistance signale
+La maintenance Rust des éditeurs SSH conserve l’étape, la commande en échec, son code
+de sortie, la cause et l’emplacement du code dans un diagnostic privé, sans sortie distante.
+Un échec de nettoyage ne masque pas l’échec primaire ; un défaut de persistance signale
 l’échec et restitue les preuves expurgées sur stderr. Les cibles indépendantes restent traitées.
 Le précontrôle Git et l’installation gardent leurs diagnostics directs ; ces journaux ne
 garantissent pas une écriture après arrêt brutal ou perte du stockage.

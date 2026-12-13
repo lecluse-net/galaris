@@ -14,6 +14,7 @@ services:
       retries: 30
   dbadmin:
     extends: {file: compose.test-dbadmin.yaml, service: dbadmin}
+    command: [dbadmin, synchronize, --mode, test]
     environment: &pilot-db
       APP_ENV: qualification
       APP_HOST: http://localhost:8484
@@ -28,27 +29,45 @@ services:
   rust-backend:
     image: ${COMPOSE_PROJECT_NAME}-dbadmin
     pull_policy: never
-    command: [serve-pilot]
+    command: []
+    user: ${TEAM_PILOT_UID:-1000}:${TEAM_PILOT_GID:-1000}
+    volumes:
+      - data-team:/data
+    networks:
+      default:
+        aliases: [backend]
     environment:
       <<: *pilot-db
       WEBRTC_TURN_MODE: disabled
+      GALARIS_FILE_ROOT: /data/files
+      GALARIS_SKILLS_ROOT: /data/skills
+      GALARIS_THUMBNAIL_ROOT: /data/thumbnails
+      BACK_ALLOWED_HOSTS: backend,frontend,localhost,rust-backend
     depends_on:
-      dbadmin:
+      bootstrap:
         condition: service_completed_successfully
     healthcheck:
       test: [CMD, curl, --fail, --silent, --max-time, "4", http://127.0.0.1:8000/api/health/ready]
       interval: 3s
       timeout: 5s
       retries: 30
-  backend:
-    image: ${GALARIS_TEAM_BACKEND_IMAGE:-galaris-backend}
+  # The fixture and observer use the Python test helpers only. Neither serves HTTP.
+  bootstrap:
+    image: ${GALARIS_TEAM_BACKEND_IMAGE:-}
+    build:
+      context: ./back
+      target: builder
+      additional_contexts:
+        code_executor: ./code-executor
+        galaris_exec_source: ./galaris-exec
+        product_docs: ./docs
+        project_docs: ./project
+    restart: "no"
     user: ${TEAM_PILOT_UID:-1000}:${TEAM_PILOT_GID:-1000}
     entrypoint: []
     working_dir: /repo/back
     environment:
       <<: *pilot-db
-      BACK_ALLOWED_HOSTS: backend,frontend,localhost,galaris-back
-      WEBRTC_TURN_MODE: disabled
       PYTHONPATH: /repo/back
       LOGFIRE_SEND_TO_LOGFIRE: 'false'
       TEAM_PILOT_CASE: ${TEAM_PILOT_CASE:-baseline}
@@ -63,27 +82,15 @@ services:
       - ${TEAM_PILOT_CONFIG:-./back/tests/agent_team_pilot/provider.example.json}:/run/pilot/config.json:ro
       - ${TEAM_PILOT_KEY_FILE:-/dev/null}:/run/pilot/api-key:ro
       - data-team:/data
-    command: [bash, -c, "python -m tests.agent_team_pilot.bootstrap && exec uvicorn main:app --host 0.0.0.0 --port 8000"]
-    networks:
-      default:
-        aliases: [galaris-back, python-back]
+    command: [python, -m, tests.agent_team_pilot.bootstrap]
     depends_on:
       dbadmin:
         condition: service_completed_successfully
-    healthcheck:
-      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health/ready')"]
-      interval: 3s
-      timeout: 3s
-      retries: 100
   frontend:
     build:
       context: ./front
       target: prod-stage
-    environment:
-      APP_NAME: galaris
     depends_on:
-      backend:
-        condition: service_healthy
       rust-backend:
         condition: service_healthy
     healthcheck:
@@ -92,7 +99,8 @@ services:
       timeout: 3s
       retries: 30
   observer:
-    image: ${GALARIS_TEAM_BACKEND_IMAGE:-galaris-backend}
+    image: ${GALARIS_TEAM_BACKEND_IMAGE:-${COMPOSE_PROJECT_NAME}-bootstrap}
+    pull_policy: never
     user: ${TEAM_PILOT_UID:-1000}:${TEAM_PILOT_GID:-1000}
     entrypoint: []
     working_dir: /repo/back

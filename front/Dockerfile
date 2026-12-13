@@ -43,16 +43,13 @@ RUN npm run build
 # Production stage
 FROM nginx:stable-alpine@sha256:0e52bd054126cdc040b1276c0af347aeb02a41b9cfe305d6094767ac30e97949 as prod-stage
 RUN apk upgrade --no-cache
-ENV APP_NAME=galaris
 COPY --from=build-stage /app/dist /usr/share/nginx/html
-COPY nginx.conf /etc/nginx/templates/default.conf.template
-COPY coexist-routes.conf /etc/nginx/galaris-routes/coexist.conf
+COPY nginx.conf /etc/nginx/conf.d/default.conf
 
 # Support running as non-root
 RUN chown -R nginx:nginx /var/cache/nginx && \
     chown -R nginx:nginx /var/log/nginx && \
     chown -R nginx:nginx /etc/nginx/conf.d && \
-    chown -R nginx:nginx /etc/nginx/templates && \
     touch /var/run/nginx.pid && \
     chown -R nginx:nginx /var/run/nginx.pid
 

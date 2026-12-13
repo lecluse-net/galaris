@@ -26,7 +26,15 @@ if [[ " $* " == *" --output /output "* ]]; then
     done
 fi
 case " $* " in
-    *" app.documentation revision "*) printf '%064d\n' 1 ;;
+    *" documentation revision "*|*" app.documentation revision "*) printf '%064d\n' 1 ;;
+    *" ps --all --quiet rust-backend "*) echo rust-container ;;
+    *" ps --all --quiet frontend "*|*" ps --all --quiet backend "*) echo "container-${@: -1}" ;;
+    *" inspect "*project.working_dir*) echo "$PWD|False|coexistence-v1" ;;
+    *" inspect "*io.galaris.deployment*) echo coexistence-v1 ;;
+    *" inspect "*config_files*) echo "$PWD/compose.yaml,$PWD/compose.rust-only.yaml" ;;
+    *" inspect "*Config.User*) echo 102:103 ;;
+    *" config --format json "*) echo '{}' ;;
+    *" storage-compose-standalone "*|*" validate-standalone-compose "*) cat >/dev/null; echo '{}' ;;
     *validate_backend_environment*) cat >/dev/null ;;
     *"id -u app"*) echo '102:103' ;;
     *" rust-backend storage-compose 102:103 "*) cat >/dev/null; echo '{"services":{"rust-backend":{"user":"102:103"}}}' ;;
@@ -39,9 +47,8 @@ chmod +x "$case_dir/tools/docker"
 export PATH="$case_dir/tools:$PATH"
 git init --quiet --bare --initial-branch=main "$case_dir/origin.git"
 git init --quiet --initial-branch=main "$case_dir/seed"
-cp "$repo_dir/Makefile" "$case_dir/seed/"
-printf 'services:\n  backend:\n    labels:\n      io.galaris.deployment: coexistence-v1\n' > "$case_dir/seed/compose.yaml"
-cp "$repo_dir/bin/"{update-source,update-runtime,update-journal,start,init-data-volume,refresh-documentation,documentation}.sh "$case_dir/seed/bin/"
+cp "$repo_dir/"{Makefile,compose.yaml,compose.tools.yaml,compose.rust-only.yaml} "$case_dir/seed/"
+cp "$repo_dir/bin/"{update-source,update-journal,start,start-rust-only,init-rust-runtime,init-data-volume,refresh-documentation,documentation}.sh "$case_dir/seed/bin/"
 cp "$repo_dir/bin/redact-update-log.awk" "$case_dir/seed/bin/"
 cp -R "$repo_dir/tooling" "$case_dir/seed/tooling"
 for script in update-secrets init-search-config finalize-internal-secrets update-release; do
@@ -68,10 +75,18 @@ printf '# custom ports\n' > "$install_dir/compose.override.yaml"
 cp "$install_dir/.env" "$case_dir/env.before"
 cp "$install_dir/compose.override.yaml" "$case_dir/override.before"
 
-run_update() {
+run_target() {
     : > "$GIT_UPDATE_TEST_LOG"
     env -u APP_ENV -u VERSION -u RELEASE_DIR -u GIT_UPDATE -u MAKEOVERRIDES MAKEFLAGS= \
-        make --no-print-directory -C "$install_dir" update "$@" > "$case_dir/output.log" 2>&1
+        make --no-print-directory -C "$install_dir" "$@" > "$case_dir/output.log" 2>&1
+}
+run_update() {
+    run_target update "$@"
+}
+check_standalone_build() {
+    grep -q 'compose.rust-only.yaml build rust-backend frontend$' "$GIT_UPDATE_TEST_LOG"
+    grep -q 'compose.rust-only.yaml up -d .*--wait ' "$GIT_UPDATE_TEST_LOG"
+    if grep -Eq ' (build|run|exec) (.* )?backend( |$)' "$GIT_UPDATE_TEST_LOG"; then exit 1; fi
 }
 expect_failure() {
     local before
@@ -81,7 +96,11 @@ expect_failure() {
         exit 1
     fi
     test "$before" = "$(git -C "$install_dir" rev-parse HEAD)"
-    test ! -s "$GIT_UPDATE_TEST_LOG"
+    # Installed-project verification may only read Compose and container metadata.
+    if grep -Ev '^(compose .* (config --quiet|ps --all --quiet rust-backend)|inspect --format .* rust-container)$' "$GIT_UPDATE_TEST_LOG"; then
+        echo 'Unexpected deployment command on failed source selection' >&2
+        exit 1
+    fi
 }
 
 # Only an explicit version advances HEAD and reloads the fetched Makefile.
@@ -89,7 +108,7 @@ printf 'updated\n' > "$case_dir/seed/version.txt"
 cat >> "$case_dir/seed/Makefile" <<'MAKE'
 
 .PHONY: fetched-version
-update: fetched-version
+_update-backend: fetched-version
 fetched-version:
 	@echo refreshed > "$$GIT_UPDATE_TEST_MARKER"
 MAKE
@@ -152,14 +171,18 @@ git -C "$install_dir" restore --staged --worktree version.txt
 rm "$install_dir/untracked.txt"
 mv "$case_dir/env.saved" "$install_dir/.env"
 
+if (cd "$install_dir" && VERSION=main bash bin/update-source.sh) > "$case_dir/output.log" 2>&1; then exit 1; fi
+test ! -s "$GIT_UPDATE_TEST_LOG"
+
 run_update
+check_standalone_build
 test "$(cat "$install_dir/version.txt")" = initial
 test ! -f "$GIT_UPDATE_TEST_MARKER"
 test ! -f "$install_dir/.git/FETCH_HEAD"
 run_update VERSION=main
 test "$(cat "$install_dir/version.txt")" = updated
 test -f "$GIT_UPDATE_TEST_MARKER"
-grep -q ' build$' "$GIT_UPDATE_TEST_LOG"
+check_standalone_build
 cmp "$case_dir/env.before" "$install_dir/.env"
 cmp "$case_dir/override.before" "$install_dir/compose.override.yaml"
 
@@ -203,7 +226,7 @@ for app_mode in prod pp test demo custom DEV ''; do
         test "$(git -C "$install_dir" rev-parse HEAD)" = "$expected"
         run_update APP_ENV="$app_mode"
         test "$(git -C "$install_dir" rev-parse HEAD)" = "$expected"
-        grep -q ' build --pull$' "$GIT_UPDATE_TEST_LOG"
+        check_standalone_build
         if grep -q 'compose.dev.yaml' "$GIT_UPDATE_TEST_LOG"; then exit 1; fi
         cmp "$case_dir/env.before" "$install_dir/.env"
         cmp "$case_dir/override.before" "$install_dir/compose.override.yaml"
@@ -232,7 +255,7 @@ expect_failure VERSION=v1
 grep -q 'local edit' "$install_dir/version.txt"
 # Local deployment and automatic startup recovery never fetch or switch sources.
 run_update
-grep -q ' build$' "$GIT_UPDATE_TEST_LOG"
+check_standalone_build
 env -u APP_ENV -u VERSION -u RELEASE_DIR -u GIT_UPDATE -u MAKEOVERRIDES MAKEFLAGS= \
     make --no-print-directory -C "$install_dir" start > "$case_dir/output.log" 2>&1
 grep -q 'local edit' "$install_dir/version.txt"
@@ -250,7 +273,7 @@ run_update
 run_update VERSION=main
 test "$(git -C "$install_dir" rev-parse --abbrev-ref '@{upstream}')" = origin/main
 
-# Failed resolution/fetch and divergent branches must not touch containers.
+# Failed resolution/fetch and divergent branches must not change containers.
 git -C "$install_dir" remote set-url origin "$case_dir/absent.git"
 expect_failure VERSIONS
 grep -q 'Cannot list versions' "$case_dir/output.log"
@@ -285,7 +308,7 @@ test -f "$case_dir/worktree/.git"
 install_dir="$case_dir/worktree"
 cp "$case_dir/env.before" "$install_dir/.env"
 run_update VERSION=v1
-grep -q ' build$' "$GIT_UPDATE_TEST_LOG"
+check_standalone_build
 
 # Without local .git metadata, ordinary updates keep their previous behavior.
 install_dir="$case_dir/archive"
@@ -293,7 +316,7 @@ mkdir -p "$install_dir"
 git -C "$case_dir/seed" archive HEAD | tar -x -C "$install_dir"
 cp "$case_dir/env.before" "$install_dir/.env"
 run_update
-grep -q ' build$' "$GIT_UPDATE_TEST_LOG"
+check_standalone_build
 if run_update VERSION=v1; then exit 1; fi
 grep -q 'VERSION requires a Git checkout' "$case_dir/output.log"
 test ! -s "$GIT_UPDATE_TEST_LOG"

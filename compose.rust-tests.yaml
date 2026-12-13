@@ -17,12 +17,12 @@ services:
 
     backend:
         build:
-            context: ./back-rust
+            context: ./backend
             additional_contexts:
                 galaris_exec_source: ./galaris-exec
                 code_executor: ./code-executor
-                skills_source: ./back/app/skill/system_skills
-                service_catalog_source: ./back/app/services/service_catalog
+                skills_source: ./backend/assets/system_skills
+                service_catalog_source: ./backend/assets/service_catalog
                 product_docs: ./docs
                 project_docs: ./project
             args:
@@ -33,7 +33,7 @@ services:
             - /dataset-generated:mode=0700,uid=65534,gid=65534
             - /run/galaris-claude/workspaces:size=256m,mode=0700,uid=65534,gid=65534,nosuid,nodev,noexec
         volumes:
-            - ./back-rust/tests/fixtures/dataset-sources:/dataset-fixtures:ro
+            - ./backend/tests/fixtures/dataset-sources:/dataset-fixtures:ro
         environment:
             APP_ENV: test
             ENCRYPTION_MASTER_KEY: &isolated_rust_master_key "synthetic legacy master passphrase 01"
@@ -51,10 +51,10 @@ services:
 
     unit:
         build:
-            context: ./back-rust
+            context: ./backend
             additional_contexts:
-                skills_source: ./back/app/skill/system_skills
-                service_catalog_source: ./back/app/services/service_catalog
+                skills_source: ./backend/assets/system_skills
+                service_catalog_source: ./backend/assets/service_catalog
             target: tests
         environment:
             ENCRYPTION_MASTER_KEY: *isolated_rust_master_key
@@ -66,11 +66,11 @@ services:
     checkout:
         profiles: [checkout]
         build:
-            context: ./back-rust
+            context: ./backend
             additional_contexts:
                 galaris_exec_source: ./galaris-exec
-                skills_source: ./back/app/skill/system_skills
-                service_catalog_source: ./back/app/services/service_catalog
+                skills_source: ./backend/assets/system_skills
+                service_catalog_source: ./backend/assets/service_catalog
             target: console-tests
         environment:
             GALARIS_FILE_ROOT: /run/galaris-file-fixtures

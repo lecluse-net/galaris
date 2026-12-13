@@ -1,0 +1,308 @@
+{
+  "$defs": {
+    "TopicDetectionLabTopic": {
+      "additionalProperties": false,
+      "description": "Human-readable Topic representation used in datasets and judge prompts.",
+      "properties": {
+        "title": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "maxLength": 4000,
+          "title": "Description",
+          "type": "string"
+        },
+        "keywords": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Keywords",
+          "type": "array"
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "title": "TopicDetectionLabTopic",
+      "type": "object"
+    },
+    "WorkMessage": {
+      "description": "Bounded conversation snapshot passed to an agent runtime.",
+      "properties": {
+        "messenger_message_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Messenger Message Id"
+        },
+        "external_message_id": {
+          "default": "",
+          "title": "External Message Id",
+          "type": "string"
+        },
+        "platform": {
+          "default": "",
+          "title": "Platform",
+          "type": "string"
+        },
+        "service_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Service Id"
+        },
+        "service_code": {
+          "default": "",
+          "title": "Service Code",
+          "type": "string"
+        },
+        "sender_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sender Id"
+        },
+        "sender_external_id": {
+          "default": "",
+          "title": "Sender External Id",
+          "type": "string"
+        },
+        "sender_display_name": {
+          "default": "",
+          "title": "Sender Display Name",
+          "type": "string"
+        },
+        "sender_contact_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sender Contact Id"
+        },
+        "sender_contact_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sender Contact Label"
+        },
+        "sender_agent_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sender Agent Id"
+        },
+        "sender_is_ai": {
+          "default": false,
+          "title": "Sender Is Ai",
+          "type": "boolean"
+        },
+        "recipient_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Recipient Id"
+        },
+        "recipient_external_id": {
+          "default": "",
+          "title": "Recipient External Id",
+          "type": "string"
+        },
+        "room_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Room Id"
+        },
+        "room_external_id": {
+          "default": "",
+          "title": "Room External Id",
+          "type": "string"
+        },
+        "room_kind": {
+          "default": "group",
+          "title": "Room Kind",
+          "type": "string"
+        },
+        "text": {
+          "default": "",
+          "title": "Text",
+          "type": "string"
+        },
+        "resource_uris": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Resource Uris",
+          "type": "array"
+        },
+        "file_ids": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": "File Ids",
+          "type": "array"
+        },
+        "attachments": {
+          "items": {
+            "$ref": "#/$defs/WorkMessageAttachment"
+          },
+          "title": "Attachments",
+          "type": "array"
+        },
+        "reply_to_external_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reply To External Id"
+        },
+        "timestamp": {
+          "default": 0,
+          "title": "Timestamp",
+          "type": "integer"
+        }
+      },
+      "title": "WorkMessage",
+      "type": "object"
+    },
+    "WorkMessageAttachment": {
+      "description": "Stable metadata for one file carried by a conversation message.",
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "uri": {
+          "default": "",
+          "title": "Uri",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "title": "Name",
+          "type": "string"
+        },
+        "mime": {
+          "default": "",
+          "title": "Mime",
+          "type": "string"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Size"
+        },
+        "kind": {
+          "default": "other",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "WorkMessageAttachment",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "One ordered two-party exchange evaluated message by message.",
+  "properties": {
+    "messages": {
+      "items": {
+        "$ref": "#/$defs/WorkMessage"
+      },
+      "maxItems": 500,
+      "minItems": 1,
+      "title": "Messages",
+      "type": "array"
+    },
+    "initial_topic": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TopicDetectionLabTopic"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "messages"
+  ],
+  "title": "TopicDetectionLabInput",
+  "type": "object"
+}

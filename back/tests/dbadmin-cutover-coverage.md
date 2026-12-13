@@ -8,9 +8,9 @@ PostgreSQL database converged by Rust in coexistence mode.
 | Retired Python engine checks | Current coverage |
 | --- | --- |
 | CLI verdict, read-only preview, lock failure, and replay | `bin/test-rust-deployment.sh` and the DbAdmin section of `bin/test-back-rust.sh` exercise the executable against PostgreSQL. `bin/test-update.sh` injects deployment failures. |
-| Expansion, contraction, and blocked post-processing after an error | `back-rust/src/core/dbadmin/contraction_tests.rs` and `back-rust/tests/dbadmin/{module-actions,final-convergence}.sh` cover the native transaction, blocked convergence and replay. Atlas subprocess or DDL-plan behavior is no longer a product contract. |
-| Enum safety, object inspection, scope, and redaction | `bin/test-back-rust.sh` and its fixtures under `back-rust/tests/dbadmin/` exercise the native catalogue and real PostgreSQL changes. `back-rust/src/core/dbadmin/diagnostics.rs` verifies redaction and bounded diagnostics. |
-| Legacy Service names, persisted document format, and Document capability upgrade | `back-rust/tests/dbadmin/{service-naming,document-formats,document-capabilities}.sh` use populated fixtures, failures, and replay. |
+| Expansion, contraction, and blocked post-processing after an error | `backend/src/core/dbadmin/contraction_tests.rs` and `backend/tests/dbadmin/{module-actions,final-convergence}.sh` cover the native transaction, blocked convergence and replay. Atlas subprocess or DDL-plan behavior is no longer a product contract. |
+| Enum safety, object inspection, scope, and redaction | `bin/test-back-rust.sh` and its fixtures under `backend/tests/dbadmin/` exercise the native catalogue and real PostgreSQL changes. `backend/src/core/dbadmin/diagnostics.rs` verifies redaction and bounded diagnostics. |
+| Legacy Service names, persisted document format, and Document capability upgrade | `backend/tests/dbadmin/{service-naming,document-formats,document-capabilities}.sh` use populated fixtures, failures, and replay. |
 | Read and deny Document/Data requests after upgrading or restoring | `bin/test-upgrade.sh` uses the real previous application and candidate Rust DbAdmin, then reads both the migrated and restored resources through the Python API, checking grants, content, revisions, attachment bytes and archived summary. |
 
 These are not equivalent to replaying arbitrary older intermediate schemas.

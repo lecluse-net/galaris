@@ -7,12 +7,27 @@ fail() {
     exit 1
 }
 
-require_rust_dbadmin() {
+require_update_target() {
     # This updater must not hand the installed database to a historical
     # checkout whose backend entrypoint can start the Python/Atlas updater.
-    if ! git grep -Eq 'io\.galaris\.deployment: coexistence-v[0-9]+' "$1" -- compose.yaml; then
+    if ! git grep -Eq 'io\.galaris\.deployment: rust-only-v[0-9]+' "$1" -- compose.yaml; then
         fail 'This reference predates Rust-only database upgrades. Restore the matching offline backup before starting an older release separately.'
     fi
+    # A revision supporting only the companion must never implicitly restore
+    # coexistence on the recursive Make invocation after checkout.
+    local file
+    for file in Makefile compose.rust-only.yaml bin/start-rust-only.sh bin/init-rust-runtime.sh bin/update-journal.sh bin/redact-update-log.awk; do
+        [[ "$(git ls-tree "$1" -- "$file")" == 100* ]] || fail "Standalone update requires $file in the selected reference."
+    done
+    if ! git grep -Eq '^_update-backend:' "$1" -- Makefile ||
+       ! git grep -Eq '^[[:space:]]+backend:[[:space:]]+!reset[[:space:]]+null' "$1" -- compose.rust-only.yaml ||
+       ! git grep -Eq 'io\.galaris\.deployment: rust-only-v1' "$1" -- compose.rust-only.yaml; then
+        fail 'The selected reference cannot update an installation without the Python API.'
+    fi
+}
+
+source_git() {
+    update_journal_command "git-$1" git "$@"
 }
 
 main() {
@@ -37,8 +52,11 @@ main() {
         return
     fi
     [[ -n "$version" ]] || return 0
+    [[ "${1:-}" == --rust-only ]] || fail 'Use make update VERSION=... for standalone source selection.'
+    shift
     source bin/update-journal.sh
-    update_maintenance_lock
+    update_journal_start
+    update_stage rust-source-preflight
     if [[ ! -e .git ]]; then
         fail 'VERSION requires a Git checkout in this installation.'
     fi
@@ -54,18 +72,20 @@ main() {
     remote=$(git config --get "branch.$branch.remote") || remote=origin
     [[ "$remote" != . ]] || remote=origin
     git remote get-url "$remote" >/dev/null || fail 'No usable Git remote configured.'
+    update_journal_command rust-installation bash bin/start-rust-only.sh --check-installation "$@"
+    update_stage rust-source-selection
     # Explicit heads also support clones initially limited to a single branch.
-    git fetch --prune --tags "$remote" "+refs/heads/*:refs/remotes/$remote/*"
+    source_git fetch --prune --tags "$remote" "+refs/heads/*:refs/remotes/$remote/*"
 
     target="refs/tags/$version"
     if git show-ref --verify --quiet "$target"; then
-        require_rust_dbadmin "$target"
-        git checkout --detach --no-overwrite-ignore "$target"
+        require_update_target "$target"
+        source_git checkout --detach --no-overwrite-ignore "$target"
         return
     fi
     target="refs/remotes/$remote/$version"
     git show-ref --verify --quiet "$target" || fail "No tag or remote branch named '$version'."
-    require_rust_dbadmin "$target"
+    require_update_target "$target"
     local_ref="refs/heads/$version"
     if git show-ref --verify --quiet "$local_ref"; then
         git merge-base --is-ancestor "$local_ref" "$target" || \
@@ -83,11 +103,11 @@ main() {
         git remote set-branches --add "$remote" "$version"
     fi
     if git show-ref --verify --quiet "$local_ref"; then
-        git checkout --no-overwrite-ignore "$version"
-        git merge --ff-only --no-autostash --no-overwrite-ignore "$target"
+        source_git checkout --no-overwrite-ignore "$version"
+        source_git merge --ff-only --no-autostash --no-overwrite-ignore "$target"
         git branch --set-upstream-to="$remote/$version" "$version"
     else
-        git checkout --no-overwrite-ignore -b "$version" --track "$target"
+        source_git checkout --no-overwrite-ignore -b "$version" --track "$target"
     fi
 }
 

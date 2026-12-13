@@ -1,0 +1,93 @@
+use crate::{core::http::AppState, modules::Module};
+use axum::Router;
+
+pub(crate) mod acquisition;
+mod browse;
+pub(crate) use browse::calendar_match::canonical_anchor;
+pub(crate) use browse::federated;
+mod catalogue_titles;
+pub(crate) mod catalogue_projection;
+pub(crate) use catalogue_titles::reconcile_service_root_titles;
+pub(crate) use browse::agenda::agenda;
+pub(crate) use browse::upcoming;
+mod cleanup_journal;
+#[cfg(target_os = "linux")]
+mod cleanup_runtime;
+pub(crate) mod contact_projection;
+pub(crate) mod deduplication;
+mod forgetting;
+mod graph_state;
+mod link_router;
+mod finding_router;
+mod graph_roots;
+mod graph_expand;
+mod graph_resources;
+#[cfg(target_os="linux")]
+pub(crate) use forgetting::retire_managed_file;
+pub(crate) use forgetting::forget_resource_memories;
+pub(crate) mod indexing;
+mod item_router;
+mod items;
+mod lab_recall;
+pub(crate) use lab_recall::lab_recall;
+mod legacy_cleanup;
+mod library_state;
+mod link_reconciliation;
+mod managed_cleanup;
+mod metrics;
+mod models;
+mod privileges;
+mod projection;
+pub(crate) use projection::enqueue_embedding_reconciliation;
+pub(crate) use projection::{fingerprint as semantic_fingerprint, stage_index};
+pub(crate) use projection::{stage_agent_archive, stage_agent_profiles, stage_goal_projections};
+pub(crate) use projection::{enqueue_document_projections, enqueue_document_projection, stage_document_structure};
+mod recall;
+pub(crate) mod realtime;
+mod reference_integrity;
+mod router;
+mod storage_retention;
+pub(crate) mod topic_projection;
+pub(crate) mod media_analysis;
+
+#[cfg(target_os = "linux")]
+pub(crate) use cleanup_runtime::CleanupRoots;
+pub(crate) use forgetting::{ContactForgetError, ContactForgetOutcome, forget_contact_memories, forget_personal};
+#[cfg(target_os = "linux")]
+pub(crate) use legacy_cleanup::LegacyCleanup;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use legacy_cleanup::process_legacy_cleanup;
+#[cfg(target_os = "linux")]
+pub(crate) use managed_cleanup::{ManagedCleanup, process_managed_cleanup};
+#[cfg(target_os = "linux")]
+pub(crate) use storage_retention::{protect_document_cleanup, protect_storage_orphan};
+
+pub(crate) fn routes() -> Router<AppState> {
+    item_router::routes()
+        .merge(finding_router::apply_routes())
+        .merge(coexist_routes())
+}
+
+/// The proxy selects qualified operations by method and path.
+pub(crate) fn coexist_routes() -> Router<AppState> {
+    library_state::routes()
+        .merge(link_reconciliation::routes())
+        .merge(router::routes())
+        .merge(metrics::routes())
+        .merge(browse::routes())
+        .merge(graph_state::routes())
+        .merge(link_router::routes())
+        .merge(finding_router::routes())
+        .merge(graph_roots::routes())
+        .merge(graph_expand::routes())
+        .merge(browse::agenda::routes())
+        .merge(item_router::coexist_routes())
+}
+
+pub(crate) const MODULE: Module = Module {
+    models: models::MODELS,
+    privileges: privileges::DEFINITIONS,
+    actions: &[&reference_integrity::PREPARE],
+    reconcilers: &[&cleanup_journal::STORAGE_CLEANUP],
+    ..Module::new("app.memory")
+};

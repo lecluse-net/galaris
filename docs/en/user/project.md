@@ -2,7 +2,15 @@
 
 # Project management
 
-In **Act → Project management**, select **New task** and enter **Prepare a workshop**. A title is enough.
+In **Act → Project management**, use the folder to the right of the tabs to open
+**Manage projects**. Select **New project**, enter a name and save. Select its row
+to view its tasks. The selector remembers your choice across **List**, **Kanban** and
+**Gantt** and when you sign in again. **All projects** shows tasks from all accessible projects.
+The pencil opens the current project.
+
+Each task must belong to a project. Select **New task**, check the suggested project and enter **Prepare a workshop**.
+Subtasks default to their parent’s project. You can choose another writable project.
+Moving a task to another project leaves its subtasks in their own projects.
 The new task is assigned to you with normal priority and New status. Open it again
 from **My tasks** on the home page or use its number in a URL such as `/project/4517`.
 Subtasks use the same form and keep their numbers when moved.
@@ -15,9 +23,8 @@ Close the task to return to your filtered view.
 
 ## Collaborate on a task
 
-The **Sharing** field appears below the dates. Owners can grant access to users,
-agents and teams. Subtasks inherit access from their parent. Removing one grant
-may leave another path to access.
+Owners use **Sharing** in the project dialog to grant users, agents and teams access
+to all tasks in the project. Assignment and parent links grant no access.
 
 In **Discussion**, enter a comment and select **Publish**. Task readers see each
 message with its author and date.

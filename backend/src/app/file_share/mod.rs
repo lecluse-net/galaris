@@ -1,0 +1,125 @@
+use crate::modules::Module;
+
+mod access;
+pub(crate) mod agent_directory;
+mod catalogue_binding;
+mod catalogue_resources;
+#[cfg(target_os = "linux")]
+pub(crate) use catalogue_resources::{catalogue_thumbnail, publish_thumbnail, render_thumbnail, thumbnail_cache};
+#[cfg(target_os = "linux")]
+pub(crate) use downloads::{managed_metadata, open as open_managed_file};
+#[cfg(target_os = "linux")]
+pub(crate) use downloads::thumbnail::resource_thumbnail;
+mod discovery;
+pub(crate) use discovery::bridge_protocols;
+mod media_release;
+mod observations;
+pub(crate) use observations::observe_received_resource;
+mod chat_image;
+pub(crate) use chat_image::attachment_ids;
+#[cfg(target_os = "linux")]
+pub(crate) use chat_image::readable_html_file;
+pub(crate) use chat_image::{Image as ChatImage, describe_chat_image, resolve_chat_image};
+mod catalogue_probe;
+pub(crate) use catalogue_binding::{catalogue_entries_sql, journal_entries_sql};
+pub(crate) use catalogue_probe::{CatalogueEntry, CatalogueProbeError, probe_catalogue};
+pub(crate) mod browser;
+mod console_browser;
+pub(crate) use console_browser::internal_attachment;
+#[cfg(target_os = "linux")]
+pub(crate) use console_browser::{agent_resource, youtube_thumbnail};
+#[cfg(target_os = "linux")]
+pub(crate) use console_browser::dataset_attachment;
+/// An audit reference grants no access. Resolve it as a human browser read
+/// and check the provider's current capabilities without returning metadata.
+pub(crate) async fn can_inspect_source(
+    state: &crate::core::http::AppState,
+    actor: &crate::core::user::Actor,
+    agent: i32,
+    uri: &str,
+) -> bool {
+    console_browser::reads::describe(state, actor, agent, uri, true)
+        .await
+        .is_ok_and(|item| {
+            item["capabilities"]
+                .as_array()
+                .is_some_and(|caps| caps.iter().any(|c| c == "read"))
+        })
+}
+pub(crate) use browser::test_saved_connection;
+pub(crate) mod console_proof;
+pub(crate) mod documentation_navigation;
+pub(crate) mod documentation_read;
+mod documentation_uri;
+mod indexing;
+pub(crate) use indexing::serve_index_maintenance;
+pub(crate) mod index_graph;
+pub(crate) mod index_search;
+#[cfg(target_os = "linux")]
+mod media;
+mod media_admission;
+mod media_console;
+#[cfg(test)]
+mod test_support;
+pub(crate) use media_admission::{documentation_sources_match, media_analysis_admission_sql};
+mod connected;
+pub(crate) use connected::{probe_remote_media, prove_connected_in};
+pub(crate) use media_console::{MediaCheck, MediaObservation};
+
+/// Determine whether the exact attached Service named by `live.service_id`
+/// could resolve through a File Share or Messenger provider. Configuration is
+/// only a prerequisite for an external proof, never a successful proof.
+pub(crate) fn configured_document_provider_sql() -> &'static str {
+    include_str!("configured_document_provider.sql")
+}
+#[cfg(target_os = "linux")]
+pub(crate) mod analysis;
+#[cfg(target_os = "linux")]
+mod downloads;
+#[cfg(target_os = "linux")]
+pub(crate) mod managed;
+#[cfg(target_os = "linux")]
+mod operation_memos;
+#[cfg(target_os = "linux")]
+pub(crate) mod pdf;
+#[cfg(target_os = "linux")]
+mod uploads;
+#[cfg(target_os = "linux")]
+pub(crate) use managed::{ManagedDownload, open_owned as open_owned_managed_file};
+#[cfg(target_os = "linux")]
+pub(crate) use operation_memos::{
+    lock_operation_memos, read_operation_memo, store_conversion_memo,
+};
+pub(crate) fn coexist_routes() -> axum::Router<crate::core::http::AppState> {
+    let routes = console_browser::read_routes()
+        .merge(console_browser::routes())
+        .merge(discovery::routes())
+        .merge(indexing::routes())
+        .merge(catalogue_resources::routes())
+        .merge(media_release::routes());
+    #[cfg(target_os = "linux")]
+    let routes = routes
+        .merge(uploads::routes())
+        .merge(downloads::routes())
+        .merge(media::routes());
+    routes
+}
+
+pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
+    coexist_routes()
+}
+pub(crate) fn console_path(uri: &str) -> Option<String> {
+    console_browser::uri::path(uri)
+}
+mod models;
+mod privileges;
+
+pub(crate) const MODULE: Module = Module {
+    models: models::MODELS,
+    privileges: privileges::DEFINITIONS,
+    ..Module::new("app.file_share")
+};
+pub(crate) fn normalized_file_locator(path: &str) -> Option<String> {
+    let decoded = console_browser::uri::relative_path(path)?;
+    (decoded != ".").then(|| console_browser::uri::encode(&decoded, b"/!$&'()*+,;=@:"))
+}

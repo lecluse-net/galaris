@@ -3,10 +3,25 @@
     <PageHeader :icon="navigationIcon('assignment')" :title="t('nav.project')" :description="t('nav.project_desc')"
       help-key="project" :help-text="t('contextHelpPages.project')">
     </PageHeader>
-    <q-tabs v-if="allowed" v-model="view" class="text-primary" align="left" active-color="primary" indicator-color="primary"
-      :aria-label="t('project.view')">
-      <q-tab v-for="(icon, name) in views" :key="name" :name="name" :icon="icon" :label="t('project.' + name)" />
-    </q-tabs>
+    <div v-if="allowed" class="row items-center">
+      <q-tabs v-model="view" class="col-12 col-md text-primary" align="left" active-color="primary" indicator-color="primary"
+        :aria-label="t('project.view')">
+        <q-tab v-for="(icon, name) in views" :key="name" :name="name" :icon="icon" :label="t('project.' + name)" />
+      </q-tabs>
+      <div class="row items-center col-12 col-md-auto no-wrap q-my-sm">
+        <ProjectSelect class="col" style="min-width: min(230px, 45vw)"
+          :model-value="current?.id ?? 0"
+          :options="[{ id: 0, icon: null, label: t('project.allProjects') }, ...(catalog?.projects ?? [])]"
+          :disable="!catalog || selecting" @update:model-value="selectProject" />
+        <q-btn flat round color="primary" icon="folder_open" to="/project/projects" :aria-label="t('project.manageProjects')">
+          <q-tooltip>{{ t('project.manageProjects') }}</q-tooltip>
+        </q-btn>
+        <q-btn flat round color="primary" icon="edit" :disable="!current || selecting"
+          :aria-label="t('project.openProject')" @click="editing = current?.id">
+          <q-tooltip>{{ t('project.openProject') }}</q-tooltip>
+        </q-btn>
+      </div>
+    </div>
     <q-separator v-if="allowed" class="q-mb-md" />
     <q-linear-progress v-if="access.loading" indeterminate :aria-label="t('common.loading')" />
     <q-banner v-else-if="!allowed" role="alert">{{ t('project.cards.unavailable') }}</q-banner>
@@ -23,6 +38,8 @@
       </q-banner>
       <div class="row items-center q-mb-sm">
         <h2 class="text-h6 text-weight-medium q-ma-none col">{{ t('project.cards.tasks') }}</h2>
+        <q-btn v-if="catalog && !writable.length && access.hasPrivilege(privileges.PROJECT_EDIT)" color="primary" icon="add"
+          :label="t('project.newProject')" @click="editing = 0" />
         <q-btn v-if="canCreate" color="primary" icon="add_circle_outline" :disable="!catalog"
           :label="t('project.newTask')" aria-haspopup="dialog" @click="startCreation" />
       </div>
@@ -64,7 +81,7 @@
           <Kanban v-if="view === 'kanban'" :tasks="result.items" :catalog="catalog" @changed="refresh" />
           <div v-else-if="!result.items.length" class="text-center q-pa-lg">{{ t('project.empty') }}</div>
           <Gantt v-else-if="view === 'gantt'" :tasks="result.items" />
-          <TaskTree v-else :tasks="result.items" :trackers="catalog.trackers" />
+          <TaskTree v-else :project-id="current?.id" :tasks="result.items" :trackers="catalog.trackers" />
         </template>
         <ListPagination :page="pagination.page" :page-size="pagination.rowsPerPage" :total="pagination.rowsNumber"
           :loading="loading" :label="t('project.pages')" :page-size-label="t('project.perPage')"
@@ -72,6 +89,7 @@
       </div>
     </template>
   </q-page>
+  <ProjectDialog v-if="allowed && editing !== undefined" :id="editing || undefined" @saved="refresh" @close="editing = undefined" />
   <TaskDialog v-if="selectedTask || draft" :task-id="selectedTask" :draft="draft"
     @created="created" @close="selectedTask = undefined; draft = undefined" />
 </template>
@@ -79,7 +97,7 @@
 <script setup lang="ts">
 import { TaskDialog, useTaskDialog } from '../useTaskDialog'
 import { computed, ref, shallowRef, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { navigationIcon } from '@/core/navigation'
@@ -89,6 +107,8 @@ import { TopicSelect } from '@/app/topic'
 import { projectService, type ProjectCatalog, type ProjectDetail, type ProjectFilters, type TaskStatus, type Priority } from '../service'
 import { useProjectReader } from '../useProjectReader'
 import { useProjectLabels } from '../presentation'
+import ProjectDialog from '../components/ProjectDialog.vue'
+import ProjectSelect from '../components/ProjectSelect.vue'
 import TaskTree from '../components/TaskTree.vue'
 import Kanban from '../components/Kanban.vue'
 import Gantt from '../components/Gantt.vue'
@@ -97,7 +117,7 @@ const { t } = useI18n()
 const { selectedTask, openTask } = useTaskDialog()
 const { allowed, revision, refresh } = useProjectReader()
 const { priorityLabel, catalogLabel, statusOptionLabel } = useProjectLabels()
-const route = useRoute(), access = usePrivilegeStore()
+const router = useRouter(), route = useRoute(), access = usePrivilegeStore()
 const view = ref('list')
 const views = { list: 'format_list_bulleted', kanban: 'view_kanban', gantt: 'view_timeline' }
 const parentId = computed(() => Number(route.query.parent_id) || 0)
@@ -105,7 +125,24 @@ const catalog = shallowRef<ProjectCatalog>()
 const parent = shallowRef<ProjectDetail>()
 const owners = computed<OwnerOption[]>(() => (catalog.value?.principals ?? []).flatMap(p =>
   p.kind === 'team' ? [] : [{ ...p, kind: p.kind }]))
-const contextFailed = ref(false)
+const contextFailed = ref(false), selecting = ref(false)
+const editing = ref<number>()
+const writable = computed(() => catalog.value?.projects.filter(p => p.can_write) ?? [])
+const current = computed(() => {
+  if (parentId.value) return catalog.value?.projects.find(p => p.id === parent.value?.project_id)
+  if (route.query.mine || route.query.topic_id) return undefined
+  return catalog.value?.projects.find(p => p.current)
+})
+async function selectProject(id: number) {
+  if (selecting.value) return
+  selecting.value = true
+  try {
+    await projectService.selectProject(id || null)
+    if (parentId.value || route.query.mine || route.query.topic_id) await router.replace('/project')
+    refresh()
+  } catch { contextFailed.value = true }
+  finally { selecting.value = false }
+}
 watch([allowed, revision, parentId], async ([readable, , id], _, cleanup) => {
   catalog.value = undefined
   parent.value = undefined
@@ -116,7 +153,7 @@ watch([allowed, revision, parentId], async ([readable, , id], _, cleanup) => {
   const { signal } = controller
   try {
     const [data, branch] = await Promise.all([
-      projectService.catalog(signal), id ? projectService.get(id, signal) : undefined,
+      projectService.taskCatalog(signal), id ? projectService.get(id, signal) : undefined,
     ])
     if (signal.aborted) return
     catalog.value = data
@@ -147,6 +184,7 @@ const filtered = computed(() => Boolean(mine.value || search.value || owner.valu
 const filters = computed<ProjectFilters>(() => {
   const [kind, id] = owner.value.split(':')
   return {
+    project_id: current.value?.id,
     parent_id: parentId.value || (!filtered.value || view.value === 'kanban' ? 0 : undefined),
     mine: mine.value || undefined, search: search.value?.trim() || undefined,
     owner_agent_id: kind === 'agent' ? Number(id) : undefined, owner_user_id: kind === 'user' ? Number(id) : undefined,
@@ -157,16 +195,20 @@ const filters = computed<ProjectFilters>(() => {
 const pagination = ref({ page: 1, rowsPerPage: 50, rowsNumber: 0 })
 const { result, loading, error, load, reset } = usePaginatedQuery(pagination, ({ page, rowsPerPage }) =>
   projectService.list({ ...filters.value, page, page_size: rowsPerPage }))
-watch([allowed, filters, revision], ([readable, current], [, previous]) => {
+let previousFilters: ProjectFilters | undefined
+watch([catalog, filters], ([ready, query]) => {
   reset()
-  if (current !== previous) pagination.value.page = 1
-  if (readable) void load()
+  if (!ready) return
+  if (JSON.stringify(query) !== JSON.stringify(previousFilters)) pagination.value.page = 1
+  previousFilters = query
+  void load()
 }, { immediate: true })
 
-const canCreate = computed(() => access.hasPrivilege(privileges.PROJECT_EDIT) && (!parentId.value || parent.value?.can_write))
-const draft = shallowRef<{ catalog: ProjectCatalog; parent?: ProjectDetail }>()
+const canCreate = computed(() => access.hasPrivilege(privileges.PROJECT_EDIT) && writable.value.length > 0 && (!parentId.value || parent.value?.can_write))
+const draft = shallowRef<{ catalog: ProjectCatalog; projectId: number; parent?: ProjectDetail }>()
 function startCreation() {
-  if (canCreate.value && catalog.value) draft.value = { catalog: catalog.value, parent: parent.value }
+  const project = current.value?.can_write ? current.value : writable.value[0]
+  if (canCreate.value && catalog.value && project) draft.value = { catalog: catalog.value, projectId: project.id, parent: parent.value }
 }
 function created(id: number) {
   draft.value = undefined

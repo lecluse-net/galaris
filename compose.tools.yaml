@@ -1,0 +1,5 @@
+# Expose the offline volume model to maintenance commands. The application
+# overlay removes this service before any API container can be created.
+services:
+    backend:
+        profiles: !reset []

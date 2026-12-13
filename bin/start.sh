@@ -1,23 +1,54 @@
 #!/usr/bin/env bash
-# Exit 10 requests one full update; inspection errors must stop the command.
+# Exit 11 requests migration of a known coexistence installation. Exit 12
+# delegates a new installation to the initializer and its empty-store checks.
 set -euo pipefail
 source bin/update-journal.sh
 update_maintenance_lock
 if [[ -e "$update_dbadmin_pending" || -L "$update_dbadmin_pending" ]]; then
-    echo 'A database update did not finish. Retry make update with the intended images, or restore a verified pre-update backup.' >&2
+    echo 'A database update did not finish. Check the update journal and restore a verified pre-update backup before restarting.' >&2
     exit 2
 fi
 compose=(docker compose "$@")
 
-needs_update() {
-    echo "ℹ️  $1; running a full update."
-    exit 10
+refuse_start() {
+    echo "$1. Check the deployment and update journal before starting." >&2
+    exit 2
 }
 
+# Query the base model for retired containers as well. A failed query must
+# never be treated as evidence that the project is new.
+"${compose[@]}" config --services >/dev/null || exit 1
+declare -A labels=()
+for service in rust-backend frontend backend; do
+    container=$("${compose[@]}" ps --all --quiet "$service") || exit 1
+    [[ -n "$container" ]] || continue
+    [[ "$container" != *$'\n'* ]] || refuse_start "Multiple installed containers for $service"
+    metadata=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{index .Config.Labels "com.docker.compose.oneoff"}}|{{index .Config.Labels "io.galaris.deployment"}}' "$container") || exit 1
+    IFS='|' read -r origin oneoff label <<< "$metadata"
+    [[ "$origin" -ef "$(pwd -P)" && "${oneoff,,}" == false ]] || refuse_start "Unverified installation for $service"
+    labels[$service]=$label
+done
+if (( ${#labels[@]} == 0 )); then
+    for overlay in "$standalone_storage_file" "$update_storage_file"; do
+        if [[ -e "$overlay" || -L "$overlay" ]]; then
+            refuse_start 'Storage configuration remains but application containers are missing'
+        fi
+    done
+    exit 12
+fi
+if [[ "${labels[rust-backend]:-}" == coexistence-v1 &&
+      "${labels[frontend]:-}" == coexistence-v1 && "${labels[backend]:-}" == coexistence-v1 ]]; then
+    exit 11
+fi
+if [[ "${labels[rust-backend]:-}" != rust-only-v1 || "${labels[frontend]:-}" != rust-only-v1 ||
+      -n "${labels[backend]+present}" ]]; then
+    refuse_start 'Incomplete, mixed or unsupported application deployment'
+fi
+[[ -s "$standalone_storage_file" && ! -L "$standalone_storage_file" ]] || refuse_start 'Missing standalone storage configuration'
+compose+=(-f "$standalone_storage_file" -f compose.rust-only.yaml)
 services=$("${compose[@]}" config --services) || exit 1
-if [[ -z "$services" ]]; then
-    echo 'No enabled Compose services found.' >&2
-    exit 1
+if grep -Fxq backend <<< "$services" || ! grep -Fxq rust-backend <<< "$services" || ! grep -Fxq frontend <<< "$services"; then
+    refuse_start 'Invalid standalone service configuration'
 fi
 while IFS= read -r service; do
     containers=$("${compose[@]}" ps --all --quiet "$service") || exit 1
@@ -31,34 +62,34 @@ while IFS= read -r service; do
         found=true
         case "$service" in
             backend|rust-backend|frontend)
-                [[ "$deployment" == coexistence-v1 ]] || needs_update "$service predates the shared Rust/Python deployment"
+                [[ "$deployment" == rust-only-v1 ]] || refuse_start "$service does not match the installed deployment"
                 ;;
         esac
         if [[ "$service" == rust-backend ]]; then
             storage=$(docker inspect --format '{{range .Mounts}}{{if .RW}}{{println .Destination}}{{else}}{{println "ro:" .Destination}}{{end}}{{end}}' "$container") || exit 1
-            if ! grep -Fxq "ro: /data/chat" <<< "$storage" || ! grep -Fxq /data/files <<< "$storage" || ! grep -Fxq /data/memory <<< "$storage" ||
+            if ! grep -Fxq /data/chat <<< "$storage" || ! grep -Fxq /data/files <<< "$storage" || ! grep -Fxq /data/memory <<< "$storage" ||
                 ! grep -Fxq /data/skills <<< "$storage" || ! grep -Fxq /data/service-catalog <<< "$storage" ||
                 ! grep -Fxq /data/thumbnails <<< "$storage" || ! grep -Fxq /data/plugins/catalog <<< "$storage"; then
-                needs_update "The Rust backend is missing its required storage mounts"
+                refuse_start "The Rust backend is missing its required storage mounts"
             fi
         fi
-        [[ "$oom" != true ]] || needs_update "$service was killed by an out-of-memory condition"
+        [[ "$oom" != true ]] || refuse_start "$service was killed by an out-of-memory condition"
         case "$status" in
             running)
-                [[ "$health" != unhealthy ]] || needs_update "$service is unhealthy"
+                [[ "$health" != unhealthy ]] || refuse_start "$service is unhealthy"
                 ;;
             exited)
                 # Docker stop can leave a signal exit code. Old health results
                 # do not describe a stopped container. Initializers exit with 0.
                 case "$exit_code" in
                     0|137|143) ;;
-                    *) needs_update "$service exited with an error" ;;
+                    *) refuse_start "$service exited with an error" ;;
                 esac
                 ;;
-            *) needs_update "$service is not reusable ($status)" ;;
+            *) refuse_start "$service is not reusable ($status)" ;;
         esac
     done <<< "$containers"
-    [[ "$found" == true ]] || needs_update "$service has no existing container"
+    [[ "$found" == true ]] || refuse_start "$service has no existing container"
 done <<< "$services"
 
 echo '🐳 Starting existing containers without building...'
@@ -67,5 +98,7 @@ echo '🐳 Starting existing containers without building...'
 if ! "${compose[@]}" up -d --no-build --no-recreate --pull never --wait --wait-timeout 300; then
     # Do not attempt a build if the daemon became unavailable during startup.
     docker info >/dev/null || exit 1
-    needs_update 'Existing containers did not become ready'
+    refuse_start 'Existing containers did not become ready'
 fi
+"${compose[@]}" exec -T frontend wget -q -O /dev/null http://127.0.0.1:8484/api/health/ready ||
+    refuse_start 'The standalone API did not answer through the frontend'

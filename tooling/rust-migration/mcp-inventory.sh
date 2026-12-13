@@ -7,7 +7,7 @@ case "${1:---check}" in
     --check|--write) ;;
     *) echo "usage: $0 [--check|--write]" >&2; exit 2 ;;
 esac
-target=back-rust/src/app/services/inventory_router/definitions.json
+target=backend/src/app/services/inventory_router/definitions.json
 temporary=$(mktemp "$target.XXXXXXXX")
 trap 'rm -f "$temporary"' EXIT
 docker exec -i "${BACK_CONTAINER:-galaris-back}" python - > "$temporary" <<'PY'

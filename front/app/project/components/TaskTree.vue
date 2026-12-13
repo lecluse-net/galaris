@@ -53,7 +53,7 @@
         </tr>
         <tr v-if="expanded.has(task.id)">
           <td :colspan="$q.screen.lt.md ? 3 : 8" class="branch">
-            <TaskChildren :parent-id="task.id" :trackers="trackers" />
+            <TaskChildren :project-id="projectId" :parent-id="task.id" :trackers="trackers" />
           </td>
         </tr>
       </template>
@@ -67,7 +67,7 @@ import { useI18n } from 'vue-i18n'
 import { useProjectLabels } from '../presentation'
 import type { CatalogItem, ProjectTask } from '../service'
 
-const { trackers } = defineProps<{ tasks: ProjectTask[]; trackers: CatalogItem[] }>()
+const { trackers } = defineProps<{ tasks: ProjectTask[]; projectId?: number; trackers: CatalogItem[] }>()
 const TaskChildren = defineAsyncComponent(() => import('./TaskChildren.vue'))
 const { t, locale } = useI18n()
 const openTask = useTaskLink()

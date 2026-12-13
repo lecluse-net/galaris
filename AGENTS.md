@@ -175,17 +175,17 @@ make restore FILE=...       # Verified offline restore; keep services stopped af
 ```
 
 - Use `make` targets whenever they exist.
-- The backend and frontend support hot reload: do not restart after a simple edit.
+- The frontend supports hot reload. Changes to the Rust server require a rebuild.
 - Backend tests use an ephemeral PostgreSQL database. Never run `pytest` in the development
   container.
 - Native Rust DbAdmin owns the `public` schema, migration actions, reference datasets and
   privileges. Maintain compatibility with the SQLAlchemy models still read or written by Python.
-  In development, `make sync-db` calls the Rust companion. `make update` stops application
-  traffic and runs native convergence before starting Rust, Python and the frontend. There is
+  In development, `make sync-db` calls the Rust server. `make update` stops application
+  traffic and runs native convergence before starting Rust and the frontend. There is
   no Atlas, Alembic, or deployment mode selector.
 - `make clean` deletes volumes and is never a routine diagnostic step.
 
-Reference stack: Python 3.14, FastAPI, Pydantic 2, SQLAlchemy 2 async, PostgreSQL 17 and
+Server: Rust, Axum and SQLx in `backend/`. Historical reference in `back/`: Python 3.14, FastAPI, Pydantic 2, SQLAlchemy 2 async, PostgreSQL 17 and
 pgvector; Vue 3, Quasar 2, Pinia 4, Vue Router 5, vue-i18n 11 and TypeScript; Pydantic AI,
 MCP/FastMCP and Docker Compose.
 

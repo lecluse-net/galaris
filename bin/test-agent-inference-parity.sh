@@ -71,11 +71,11 @@ fi
 if [[ -z "${GALARIS_AGENT_PARITY_RUST_IMAGE:-}" ]]; then
     docker build --target runtime --tag "$rust_image" \
         --build-context galaris_exec_source=./galaris-exec \
-        --build-context skills_source=./back/app/skill/system_skills \
-        --build-context service_catalog_source=./back/app/services/service_catalog \
+        --build-context skills_source=./backend/assets/system_skills \
+        --build-context service_catalog_source=./backend/assets/service_catalog \
         --build-context product_docs=./docs \
         --build-context project_docs=./project \
-        --build-context code_executor=./code-executor ./back-rust
+        --build-context code_executor=./code-executor ./backend
     owned_rust_image=true
 else
     docker image inspect "$rust_image" >/dev/null

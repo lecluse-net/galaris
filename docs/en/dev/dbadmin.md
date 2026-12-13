@@ -4,40 +4,49 @@
 
 ## DbAdmin Rust
 
-The PostgreSQL driver lives in `back-rust/src/core/dbadmin/driver/postgresql/`.
+The PostgreSQL driver lives in `backend/src/core/dbadmin/driver/postgresql/`.
 It handles the SQLx connection, catalogue queries, row formatting, and SQL
 quoting. The table, dataset, and DDL managers use this driver. PostgreSQL is
 the sole driver shipped.
 
 The `rust-backend` service is the sole authority for schema, migration actions,
-reference data, and privileges. In development, `make sync-db` runs
-`galaris-backend dbadmin synchronize --python-coexist --mode development`.
-The coexistence catalogue retains tables and fields that Python APIs still use.
+reference data, and privileges. In development, `make sync-db` synchronizes
+the native catalogue, retaining the tables and fields needed for legacy data.
 The engine compares PostgreSQL catalogues and preserves tables outside the model
 catalogue. Run the commands below in `rust-backend` as `galaris-backend dbadmin COMMAND`.
 
-`make update` stops the frontend and both APIs, then runs the Rust candidate's
-one-off migration. Only `converged` allows application startup. Public readiness
-checks both runtimes. Python then checks the packaged documentation revision,
-refreshes its index, and checks external editors. Failed convergence leaves
-application services stopped and retains redacted diagnostics in
-`artifacts/updates/`. There is no Atlas fallback.
+`make update` stops application traffic and runs the candidate Rust image's
+one-off migration. Only `converged` allows startup. The command checks
+`rust-backend` readiness through the frontend and refreshes the packaged
+documentation index. Failed convergence leaves application services stopped
+and retains redacted diagnostics in `artifacts/updates/`. There is no Atlas fallback.
 
 Before upgrading, keep a verified backup, its encryption keys, and the matching
 file store. Never run the earlier binary against a migrated schema. To return to
 the previous version, restore the pre-upgrade backup and matching files first,
-then start the original images. `make tests-rust-deployment` checks startup,
-proxy routing, lock contention, replay and restore with disposable PostgreSQL
-and four exact local images. Set `RUST_DBADMIN_LEGACY_IMAGE` for Python 0.3.1 and
-`RUST_DEPLOYMENT_TEST_IMAGE`, `RUST_DEPLOYMENT_TEST_PYTHON_IMAGE`, and
-`RUST_DEPLOYMENT_TEST_FRONT_IMAGE` for the candidates.
+then start the original images. `make tests-install` exercises a fresh installation on disposable
+volumes. `make tests-backup` exercises backup and restore.
+
+To qualify local images against disposable historical data, run
+`bash bin/test-rust-deployment.sh` with `RUST_DBADMIN_LEGACY_IMAGE` (Python 0.3.1),
+`RUST_DEPLOYMENT_TEST_IMAGE` (Rust) and `RUST_DEPLOYMENT_TEST_FRONT_IMAGE` (frontend).
+The `pgvector/pgvector:pg17` image must also be available locally.
+The scenario checks lock contention, migration and replay, the proxy to Rust,
+documentation indexing and restoration into a separate database and volume.
+The Python image only prepares and restores historical data.
+
+The Rust binary prepares storage with `dbadmin init-data-volume`. Before removing
+obsolete entries from `.env`, deployment checks persisted secrets with
+`dbadmin verify-internal-secrets`. This check never recreates keys.
+For installation archives, `make save` and `make restore` use the installed
+binary's `backup` command and PostgreSQL clients. The `dbadmin backup` command
+below handles JSON backups of selected schemas.
 
 Refer to tag `0.3.1` for the old workflow. Its legacy SQLAlchemy target and Python
 DbAdmin CLI are not part of the current deployment path.
-The coexistence catalogue migrates legacy Service codes such as `agent_admin` and
+The Rust catalogue migrates legacy Service codes such as `agent_admin` and
 `goal_management` in `public`. Renames keep identities. Merges transfer recognized
 policies and receipts. An unresolved conflict rolls back the transaction.
-The full runtime image pair still requires separate qualification.
 
 These transfers do not create a schema. Full DbAdmin convergence itself compiles
 its model target in a temporary schema created in a rolled-back transaction. Some
@@ -59,7 +68,7 @@ and the state enum. Actual synchronization updates structured references and ins
 If the destination name is already in use, DbAdmin stops the upgrade without merging the
 tables. See the [Work decision](../../../project/decisions/0336-work-domain.md).
 
-The registry in `back-rust/src/modules.rs` mirrors the modules declared in Python.
+The registry in `backend/src/modules.rs` mirrors the modules declared in Python.
 Each module owns any tables, ENUM types and privilege codes it declares. DbAdmin
 registers these codes and grants them to the administrator role. Application and
 bridge modules can prepare their storage ahead of the API and reference data ports.

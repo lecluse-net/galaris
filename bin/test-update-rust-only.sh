@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# Exercise source selection with real disposable repositories and no Docker daemon.
+set -Eeuo pipefail
+repo=$(cd "$(dirname "$0")/.." && pwd)
+sandbox=$(mktemp -d)
+seed=$sandbox/seed
+site=$sandbox/site
+trap 'rm -rf -- "$sandbox"' EXIT
+trap 'echo "Standalone update test failed at line $LINENO" >&2; tail -n 25 "$sandbox/output.log" >&2' ERR
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+export GIT_AUTHOR_NAME='Standalone test' GIT_AUTHOR_EMAIL=standalone@example.invalid
+export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+export STANDALONE_TRACE="$sandbox/docker.log"
+mkdir -p "$sandbox/tools" "$seed/bin"
+cat > "$sandbox/tools/docker" <<'DOCKER'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$STANDALONE_TRACE"
+case " $* " in
+    *" ps --all --quiet rust-backend "*)
+        if [[ "$failure" != absent ]]; then echo rust-container; fi ;;
+    *" inspect "*config_files*)
+        if [[ "$failure" == release ]]; then echo "$PWD/compose.yaml,$PWD/compose.release.yaml"
+        elif [[ "$failure" == unrelated ]]; then echo "/other/compose.yaml,/other/compose.rust-only.yaml"
+        elif [[ "$failure" == symlink ]]; then echo "$PWD/../linked/compose.yaml,$PWD/../linked/compose.rust-only.yaml"
+        else echo "$PWD/compose.yaml,$PWD/compose.rust-only.yaml"; fi ;;
+    *" inspect "*Config.User*)
+        if [[ "$failure" == identity ]]; then echo 0:0; else echo 102:103; fi ;;
+    *" config --format json "*) echo '{}' ;;
+    *" storage-compose"*|*" validate-standalone-compose "*)
+        cat >/dev/null
+        if [[ "$failure" == target && "$*" == *validate-standalone-compose* ]]; then exit 31; fi
+        echo '{}' ;;
+    *" dbadmin synchronize "*) if [[ "$failure" == schema ]]; then exit 32; fi ;;
+    *" documentation revision "*) printf '%064d\n' 1 ;;
+    *" build "*|*" up "*)
+        [[ " $* " == *" -f compose.rust-only.yaml "* ]] || exit 42 ;;
+esac
+DOCKER
+chmod +x "$sandbox/tools/docker"
+export PATH="$sandbox/tools:$PATH"
+git init -q --initial-branch=main "$seed"
+cp "$repo/"{Makefile,compose.yaml,compose.tools.yaml} "$seed/"
+cp "$repo/bin/"{start-rust-only,init-rust-runtime,update-journal,update-source}.sh "$repo/bin/redact-update-log.awk" "$seed/bin/"
+printf '.env\n/artifacts/\ncompose.override.yaml\n' > "$seed/.gitignore"
+git -C "$seed" add .
+git -C "$seed" commit -qm 'Companion-only fixture'
+git -C "$seed" tag companion
+cp "$repo/compose.rust-only.yaml" "$seed/"
+git -C "$seed" add .
+git -C "$seed" commit -qm 'Standalone fixture'
+git clone -q --single-branch "$seed" "$site"
+printf 'APP_ENV=prod\nPOSTGRES_MODE=external\nWEBRTC_TURN_MODE=disabled\n' > "$site/.env"
+printf '# Operator settings\n' > "$site/compose.override.yaml"
+cp "$site/.env" "$sandbox/original.env"
+cp "$site/compose.override.yaml" "$sandbox/original.override"
+cat >> "$seed/Makefile" <<'MAKE'
+.PHONY: selected-build
+_update-backend: selected-build
+selected-build:
+	@echo refreshed > artifacts/selected-build
+MAKE
+git -C "$seed" commit -qam 'Use the selected revision for the build'
+git -C "$seed" tag -a v1 -m 'Standalone fixture'
+git -C "$seed" branch feature/native
+git -C "$seed" branch v1 HEAD~1
+
+run_update() {
+    : > "$STANDALONE_TRACE"
+    env -u APP_ENV -u VERSION -u RELEASE_DIR -u GIT_UPDATE -u MAKEOVERRIDES MAKEFLAGS= failure="${failure:-}" \
+        make --no-print-directory -C "$site" "${target:-update}" "$@" > "$sandbox/output.log" 2>&1
+}
+refuse_selection() {
+    local original
+    original=$(git -C "$site" rev-parse HEAD)
+    if run_update "$@"; then echo 'Unexpected source selection' >&2; exit 1; fi
+    test "$original" = "$(git -C "$site" rev-parse HEAD)"
+    if grep -Eq ' (build|run|stop|up|rm|start|exec) ' "$STANDALONE_TRACE"; then exit 1; fi
+}
+check_start() {
+    grep -q 'compose.override.yaml .*compose.rust-only.yaml build rust-backend frontend$' "$STANDALONE_TRACE"
+    grep -q ' rust-backend dbadmin synchronize --python-coexist$' "$STANDALONE_TRACE"
+    grep -q 'compose.rust-only.yaml up -d .*--wait ' "$STANDALONE_TRACE"
+    grep -q 'rust-backend galaris-backend documentation refresh --expected-revision' "$STANDALONE_TRACE"
+    if grep -Eq ' (run|build|exec) (.* )?backend( |$)' "$STANDALONE_TRACE"; then exit 1; fi
+    cmp "$site/.env" "$sandbox/original.env"
+    cmp "$site/compose.override.yaml" "$sandbox/original.override"
+}
+run_update VERSIONS
+grep -qx 'v1' "$sandbox/output.log"
+grep -qx 'feature/native' "$sandbox/output.log"
+test ! -s "$STANDALONE_TRACE"
+refuse_selection RELEASE_DIR=invalid VERSION=main
+target=_update-backend refuse_selection RELEASE_DIR=invalid
+for failure in release absent identity unrelated; do
+    refuse_selection VERSION=main
+done
+failure=''
+test ! -f "$site/.git/FETCH_HEAD"
+mkdir "$site/artifacts/.dbadmin-pending"
+refuse_selection VERSION=main
+test ! -s "$STANDALONE_TRACE"
+rmdir "$site/artifacts/.dbadmin-pending"
+printf 'uncommitted\n' > "$site/preserve.txt"
+refuse_selection VERSION=main
+rm "$site/preserve.txt"
+refuse_selection VERSION=companion
+grep -q 'Standalone update requires compose.rust-only.yaml' "$sandbox/output.log"
+refuse_selection VERSION=missing
+run_update VERSION=v1
+test -f "$site/artifacts/selected-build"
+test "$(git -C "$site" rev-parse HEAD)" = "$(git -C "$seed" rev-parse 'refs/tags/v1^{commit}')"
+if git -C "$site" symbolic-ref -q HEAD; then exit 1; fi
+check_start
+target=_update-backend run_update VERSION=feature/native
+test "$(git -C "$site" symbolic-ref --short HEAD)" = feature/native
+check_start
+ln -s "$site" "$sandbox/linked"
+failure=symlink run_update GIT_UPDATE=0 VERSION=missing
+check_start
+target=_update-backend run_update
+check_start
+if failure=target run_update GIT_UPDATE=0; then echo 'Mismatched target accepted' >&2; exit 1; fi
+if grep -Eq ' (stop|rm|up) ' "$STANDALONE_TRACE"; then exit 1; fi
+if failure=schema run_update GIT_UPDATE=0; then echo 'Schema failure ignored' >&2; exit 1; fi
+test -d "$site/artifacts/.dbadmin-pending"
+if grep -Eq ' (up|rm) ' "$STANDALONE_TRACE"; then exit 1; fi
+grep -q 'stage=rust-schema .*exit_code=32' "$site"/artifacts/updates/*.log
+echo 'PASS: standalone source selection, deployment protection, target rejection and interrupted convergence'

@@ -12,7 +12,7 @@ On a fresh installation, the models and default profile are preconfigured, and t
 
 A Linux host with Docker running, the Docker Compose plugin, Git, GNU Make, OpenSSL
 with `flock` (`util-linux`) for maintenance locks and `ss` (`iproute2`) to check ports.
-Python, Node.js and PostgreSQL are provided in containers.
+Rust, Node.js and PostgreSQL are provided in containers.
 
 Get the sources from the official repository:
 
@@ -76,18 +76,32 @@ AI providers and their keys are configured later in the interface.
 make start
 ```
 
-The first start builds the current checkout on any branch or tag, independently of `APP_ENV`.
-Startup prepares the data volume, initializes the database and waits for complete schema
-convergence and readiness. Local configuration is preserved. To install from qualified server
-images, download the GHCR bundle by its OCI digest, then run
-`make update RELEASE_DIR=<directory>`. See the
-[publishing and download workflow](../dev/reliability-operations.md).
+The Compose service `rust-backend` handles the API, WebSocket
+connections and background jobs. `make start` detects the local installation
+and keeps the current Git revision.
 
-Afterwards, `make start` starts existing containers without building. If a service is missing,
-has failed or does not become ready, it attempts one full update. Docker access errors or
-configuration inspection errors stop the command.
-Recovery rebuilds existing sources when needed; `start` never changes the Git version or
-requires enabling development behavior.
+- **New project**. The command initializes the installation from source. Use new
+  volumes or empty data directories and an empty database. Rust DbAdmin prepares
+  the volume, initializes PostgreSQL and checks internal secrets before startup.
+- **Migrating an older installation**. Before starting, let Python
+  jobs finish and back up the database, files and keys. Keep the same Compose
+  project, mounts and `APP_ENV`. Keep the old Python backend container
+  and image until migration finishes.
+- **Existing Rust installation**. The command reuses installed containers.
+  `make restart` stops services and follows the same rules as `make start`.
+
+If containers are missing or inconsistent, `make start` stops. Check
+`make status`, storage mounts and the journals in `artifacts/updates/`.
+Never delete volumes or remove DbAdmin safeguards to force startup.
+
+After switching, check login, a Chat reply after reloading the page and the outcome
+of a representative job. Some older workflows still need qualification.
+Only the Rust API is available. Check the history of pending jobs before
+resubmitting a request.
+
+For an image deployment, download the qualified GHCR bundle by its OCI digest,
+then run `make update RELEASE_DIR=<directory>`. See the
+[publishing and download workflow](../dev/reliability-operations.md).
 
 ## 4. Enter the OpenRouter token and start chatting
 
@@ -139,7 +153,8 @@ confirmations, all **defaulting to no**:
 Enter, refusal or no input preserves each optional resource. Images with explicit tags,
 including PostgreSQL and search, and shared build cache are preserved. No global `prune`
 is run. Configuration, host-mounted directories and external databases or volumes are
-preserved. If volumes are retained, a later `make start` reuses their data.
+preserved. If you retain volumes, keep a verified backup too. After uninstalling,
+`make start` refuses to initialize populated storage. Use `make stop` for a temporary shutdown.
 
 `make uninstall FORCE` automatically answers **yes to all three confirmations**, without
 reading user input. This permanently deletes volumes and their data, along with the
@@ -169,15 +184,10 @@ This queries the configured Git remote and lists all tags (highest versions firs
 all branches alphabetically. It does not modify local sources or start a deployment, and
 works before `make install` or with local changes. A Git checkout and remote access are required.
 
-`make update` pulls infrastructure images, including SearXNG, before build and restart.
-SearXNG follows the version pinned in `compose.yaml`, preserving
-existing configuration. A pull failure stops the update while keeping running services.
-
-After preparing the images, the update stops the frontend and both APIs, then runs
-native Rust DbAdmin once in coexistence mode to converge schema, migration actions,
-reference data, and privileges. Readiness is checked through the frontend after both
-backends start. No setting chooses a different convergence engine. Bundles without
-the exact qualified Rust companion are rejected before stopping services.
+For source deployments, `make update` builds
+images before stopping traffic, checks mounts and uses Rust DbAdmin to apply
+the schema, migration actions, reference data and privileges. It checks
+`rust-backend` readiness through the frontend, then refreshes the documentation index.
 
 Take a verified pre-upgrade backup and keep its encryption keys and matching file store.
 Failed convergence leaves application services stopped. Diagnose it using the update
@@ -185,7 +195,7 @@ journal, then retry with a corrected candidate. To return to an earlier release,
 restore the pre-upgrade database and files. Never start the older image on migrated data.
 
 Each attempt writes a private `artifacts/updates/update-*.log` file and prints its path.
-It retains stages, exit codes, the one-off migration output, image identities and both backend logs since the
+It retains stages, exit codes, the one-off migration output, image identities and backend logs since the
 attempt began, without a tail limit. Fatal and nonfatal DbAdmin errors remain available
 in that file even when the backend cannot start or the next attempt recreates its
 container. Recognized secrets are redacted before writing; the latest 100 journals
@@ -205,13 +215,12 @@ Local source modifications block Git synchronization; ignored `.env` and overrid
 are preserved. Run `make update` to apply configuration changes.
 Without `.git`, `make update` builds existing sources and rejects `VERSION`.
 `APP_ENV` selects application behavior and image targets, never permitted branches.
-`make update RELEASE_DIR=<directory>` remains available for a qualified bundle.
+`make update RELEASE_DIR=<directory>` deploys a qualified bundle outside `dev`, without `VERSION`.
 
 If an update separating Memory from Documents stopped on a `memory_items.share_id` or
 `share_kind` constraint while creating contacts, fetch the fix and run `make update` again.
 DbAdmin automatically resumes the transfer and prepares the retained columns; existing
 archives and permissions remain preserved.
-Distribution through an image registry is not yet supported by this path.
 
 ## Backup and restore
 
@@ -229,8 +238,17 @@ configuration, recovery keys, a manifest and SHA-256 checksums. Symlinks are pre
 following their targets. Sockets are transient and are not archived. Archives contain secrets,
 use mode `0600`, are not encrypted and must remain in protected storage.
 
-The command uses the installed backend image without running DbAdmin. It temporarily stops
-running application services to quiesce their writers; PostgreSQL remains available. Save
+Keep the installed `rust-backend` image and the `ssh-executor` container sharing
+its `/data` root. Backup and restore use the installed Rust binary and its
+PostgreSQL clients (`pg_dump`, `pg_restore`, `psql`) in a temporary container.
+These operations need no Python backend image after migration.
+
+For an image deployment, retain the complete `RELEASE_DIR` at its original
+path and the qualified images. An independent Python verifier runs in the
+qualified Code executor image to check deployment provenance.
+
+Backup runs without DbAdmin synchronization.
+It pauses running application services to stop writes. PostgreSQL remains available. Save
 resumes those services even if copying fails. A shared lock prevents concurrent backup,
 restore and deployment commands.
 

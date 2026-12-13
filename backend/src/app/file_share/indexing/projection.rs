@@ -1,0 +1,250 @@
+//! Catalogue observations ordered by the start of the operation, never by
+//! arrival time. A new occupant of a deleted URI cannot inherit its notes.
+use super::{Scope, Uuid, Value, json};
+use crate::app::{file_share::console_browser::uri, memory::catalogue_projection as memory};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use sqlx::PgConnection;
+
+mod moves;
+
+pub(super) fn invalid() -> sqlx::Error {
+    sqlx::Error::Protocol("Invalid catalogue observation".into())
+}
+
+fn key(value: &str) -> String {
+    hex::encode(Sha256::digest(value.as_bytes()))
+}
+
+#[derive(Deserialize)]
+struct Descriptor {
+    uri: String,
+    #[serde(default)]
+    name: String,
+    label_code: Option<String>,
+    #[serde(default)]
+    is_collection: bool,
+    #[serde(default = "default_media")]
+    media_type: String,
+    size: Option<i64>,
+    modified_at: Option<String>,
+    revision: Option<i32>,
+    lock_version: Option<i32>,
+    checksum: Option<String>,
+    etag: Option<String>,
+    attachment_collection_uri: Option<String>,
+}
+
+fn default_media() -> String {
+    "application/octet-stream".into()
+}
+
+impl Descriptor {
+    // Do not store provider metadata, credentials or capabilities in the index.
+    fn stored(&self, uri: &str, entry_name: &str) -> Value {
+        let mut value = json!({
+            "uri":uri,"entry_name":entry_name,"name":self.name,"label_code":self.label_code,
+            "is_collection":self.is_collection,"media_type":self.media_type,"size":self.size,
+            "modified_at":self.modified_at,"revision":self.revision,"lock_version":self.lock_version,
+            "checksum":self.checksum,"etag":self.etag
+        });
+        if let Some(reference) = &self.attachment_collection_uri {
+            value["attachment_collection_uri"] = json!(reference);
+        }
+        value
+    }
+}
+
+fn version(descriptor: &Value) -> String {
+    // Python used sorted, spaced JSON without ASCII escaping. Only scalar
+    // values participate, so renames do not invalidate content analysis.
+    let fields = [
+        "checksum",
+        "etag",
+        "is_collection",
+        "media_type",
+        "modified_at",
+        "revision",
+        "size",
+    ]
+    .map(|field| format!("\"{field}\": {}", descriptor[field]));
+    key(&format!("{{{}}}", fields.join(", ")))
+}
+
+impl Scope {
+    pub(super) async fn lock(&self, db: &mut PgConnection) -> Result<bool, sqlx::Error> {
+        let digest = Sha256::digest(format!(
+            "file-catalogue:{}:{}:{}",
+            self.connection_id, self.stamp, self.runtime
+        ));
+        let lock = i64::from_be_bytes(digest[..8].try_into().expect("SHA256 prefix"));
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(lock)
+            .execute(&mut *db)
+            .await?;
+        sqlx::query_scalar(concat!(
+            include_str!("../live_bindings.sql"),
+            "
+          SELECT EXISTS(SELECT FROM live_bindings WHERE connection_id=$2 AND binding_stamp=$3
+              AND service_code=$4)"
+        ))
+        .bind(self.agent_id)
+        .bind(self.connection_id)
+        .bind(&self.stamp)
+        .bind(&self.scheme)
+        .fetch_one(db)
+        .await
+    }
+
+    pub(super) fn canonical(&self, reference: &str) -> Result<String, sqlx::Error> {
+        let (scheme, path) = reference.trim().split_once("://").ok_or_else(invalid)?;
+        if scheme != self.scheme {
+            return Err(invalid());
+        }
+        let decoded = uri::relative_path(path).ok_or_else(invalid)?;
+        // The Messenger room locator is a single opaque segment. Expanding
+        // an encoded slash here would break the archived-attachment ACL.
+        if path.contains("%2F") || path.contains("%2f") {
+            return Ok(format!("{scheme}://{path}"));
+        }
+        let suffix = if decoded != "." && path.ends_with('/') {
+            "/"
+        } else {
+            ""
+        };
+        let path = if decoded == "." {
+            String::new()
+        } else {
+            uri::encode(&decoded, b"/!$&'()*+,;=@:")
+        };
+        Ok(format!("{scheme}://{path}{suffix}"))
+    }
+
+    async fn stale(&self, db: &mut PgConnection, reference: &str) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM file_catalog_entries
+              WHERE connection_id=$1 AND binding_stamp=$2 AND runtime=$3
+                AND operation_started_at>$4 AND uri_key=$6)
+             OR EXISTS(SELECT FROM file_catalog_entries
+              WHERE connection_id=$1 AND binding_stamp=$2 AND runtime=$3
+                AND operation_started_at>$4 AND present IS FALSE
+                AND starts_with($5,rtrim(uri,'/')||'/'))",
+        )
+        .bind(self.connection_id)
+        .bind(&self.stamp)
+        .bind(&self.runtime)
+        .bind(self.started_at)
+        .bind(reference)
+        .bind(key(reference))
+        .fetch_one(db)
+        .await
+    }
+
+    pub(super) async fn observe(
+        &self,
+        db: &mut PgConnection,
+        descriptor: &Value,
+    ) -> Result<(), sqlx::Error> {
+        let descriptor: Descriptor =
+            serde_json::from_value(descriptor.clone()).map_err(|_| invalid())?;
+        if descriptor.size.is_some_and(|n| n < 0)
+            || descriptor.revision.is_some_and(|n| n < 1)
+            || descriptor.lock_version.is_some_and(|n| n < 1)
+        {
+            return Err(invalid());
+        }
+        let reference = self.canonical(&descriptor.uri)?;
+        let path = uri::relative_path(reference.split_once("://").ok_or_else(invalid)?.1)
+            .ok_or_else(invalid)?;
+        let name = if path == "." {
+            &self.scheme
+        } else {
+            path.rsplit('/').next().unwrap_or(&path)
+        };
+        let value = descriptor.stored(&reference, name);
+        let fingerprint = version(&value);
+        let hash = key(&reference);
+        if self.stale(db, &reference).await? {
+            return Ok(());
+        }
+        let existing:Option<(Uuid,i32,bool,bool)>=sqlx::query_as(
+            "SELECT id,generation,present,file_sha256 IS NOT NULL AND fingerprint_version IS DISTINCT FROM $5
+             FROM file_catalog_entries WHERE connection_id=$1 AND binding_stamp=$2 AND runtime=$3
+             AND uri_key=$4 FOR UPDATE")
+            .bind(self.connection_id).bind(&self.stamp).bind(&self.runtime).bind(&hash).bind(&fingerprint)
+            .fetch_optional(&mut *db).await?;
+        let (id, generation) = match existing {
+            Some((id, generation, false, _)) => {
+                sqlx::query("UPDATE file_catalog_entries SET uri_key=$2 WHERE id=$1")
+                    .bind(id)
+                    .bind(key(&format!("retained:{id}")))
+                    .execute(&mut *db)
+                    .await?;
+                (Uuid::new_v4(), generation + 1)
+            }
+            Some((id, generation, true, true)) => {
+                memory::detach(db, id).await?;
+                sqlx::query(
+                    "UPDATE file_catalog_entries SET file_sha256=NULL,fingerprint_version=NULL,
+                    memory_url_id=NULL WHERE id=$1",
+                )
+                .bind(id)
+                .execute(&mut *db)
+                .await?;
+                (id, generation + 1)
+            }
+            Some((id, generation, true, false)) => (id, generation),
+            None => (Uuid::new_v4(), 1),
+        };
+        sqlx::query("INSERT INTO file_catalog_entries AS e
+            (id,agent_id,connection_id,binding_stamp,runtime,uri,uri_key,generation,descriptor,notes,
+             source_version,enrichment_text,present,operation_started_at,last_seen_at)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'',$10,'',true,$11,clock_timestamp())
+             ON CONFLICT(id) DO UPDATE SET descriptor=EXCLUDED.descriptor,generation=EXCLUDED.generation,
+             source_version=EXCLUDED.source_version,operation_started_at=EXCLUDED.operation_started_at,
+             last_seen_at=EXCLUDED.last_seen_at,
+             enrichment_text=CASE WHEN e.enrichment_version=$10 THEN e.enrichment_text ELSE '' END")
+             .bind(id).bind(self.agent_id).bind(self.connection_id).bind(&self.stamp).bind(&self.runtime)
+             .bind(&reference).bind(&hash).bind(generation).bind(&value).bind(&fingerprint)
+             .bind(self.started_at).execute(&mut *db).await?;
+        let title = if descriptor.is_collection && path == "." {
+            sqlx::query_scalar::<_, String>("SELECT label FROM services WHERE code=$1")
+                .bind(&self.scheme)
+                .fetch_optional(&mut *db)
+                .await?
+                .filter(|s| !matches!(s.trim(), "" | "." | "/"))
+                .unwrap_or_else(|| reference.clone())
+        } else if descriptor.is_collection && matches!(descriptor.name.trim(), "" | "." | "/") {
+            name.to_owned()
+        } else if descriptor.name.is_empty() {
+            reference.clone()
+        } else {
+            descriptor.name
+        };
+        memory::project(db, id, &title).await?;
+        if !descriptor.is_collection
+            && let Some((parent, _)) = reference.rsplit_once('/')
+        {
+            self.link(db, &format!("{parent}/"), &reference).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn link(
+        &self,
+        db: &mut PgConnection,
+        parent: &str,
+        child: &str,
+    ) -> Result<(), sqlx::Error> {
+        let row:Option<(Uuid,Uuid)>=sqlx::query_as("SELECT p.id,c.id FROM file_catalog_entries p
+            JOIN file_catalog_entries c USING(connection_id,binding_stamp,runtime)
+            WHERE p.connection_id=$1 AND p.binding_stamp=$2 AND p.runtime=$3 AND p.uri_key=$4 AND c.uri_key=$5
+            AND p.present AND c.present AND p.id<>c.id")
+            .bind(self.connection_id).bind(&self.stamp).bind(&self.runtime).bind(key(parent)).bind(key(child))
+            .fetch_optional(&mut *db).await?;
+        if let Some((parent, child)) = row {
+            memory::link(db, parent, child).await?;
+        }
+        Ok(())
+    }
+}

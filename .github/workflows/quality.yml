@@ -154,7 +154,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n "$BASE" ]] && git cat-file -e "${BASE}^{commit}" && git diff --quiet "$BASE" HEAD -- \
-            .github/workflows/quality.yml compose.release-build.yaml back-rust back/Dockerfile back/pyproject.toml back/uv.lock \
+            .github/workflows/quality.yml compose.release-build.yaml backend back/Dockerfile back/pyproject.toml back/uv.lock \
             back/app/agent back/app/conversation back/app/file_share back/app/harness back/app/llm back/app/mcp \
             back/app/services back/app/task back/core back/scripts/qualify_embedded_harness_image.py \
             bin/test-embedded-harness-image.sh; then

@@ -2,6 +2,8 @@
   <q-form :id="formId" class="q-gutter-y-sm" @submit="save">
     <q-input v-model="draft.title" :autofocus="!task || $q.screen.gt.sm" outlined dense required maxlength="400" :readonly="saving"
       input-class="text-h6 text-weight-bold" :label="t('project.title')" />
+    <ProjectSelect v-model="draft.project_id"
+      :options="catalog.projects.filter(p => p.can_write)" :readonly="saving" />
     <div v-if="$slots.default" class="q-pb-sm"><slot /></div>
     <div class="row q-col-gutter-sm" @keydown.enter.capture="submitField">
       <q-select v-model="draft.priority" outlined dense class="col-6 col-md-4" :label="t('project.priorityFilter')"
@@ -29,10 +31,11 @@ import { SharingPanel } from '@/app/share'
 import { RichTextEditor } from '@/core/util'
 import type { CatalogItem, Priority, ProjectCatalog, ProjectDetail } from '../service'
 import type { TaskMutation } from '../detailTypes'
+import ProjectSelect from './ProjectSelect.vue'
 import { useProjectLabels } from '../presentation'
 
-const { task, catalog, busy, mutate } = defineProps<{
-  formId: string; task?: ProjectDetail; catalog: ProjectCatalog; busy: boolean; mutate: TaskMutation
+const { task, projectId, catalog, busy, mutate } = defineProps<{
+  formId: string; projectId?: number; task?: ProjectDetail; catalog: ProjectCatalog; busy: boolean; mutate: TaskMutation
 }>()
 const { t } = useI18n()
 const { priorityLabel, catalogLabel } = useProjectLabels()
@@ -40,11 +43,11 @@ const priorities: Priority[] = ['LOW', 'NORMAL', 'HIGH']
 const archived = (item: CatalogItem) => !!item?.archived_at
 function properties() {
   if (!task) return {
-    title: '', priority: 'NORMAL' as const, tracker_id: catalog.trackers.find(item => item.is_default)?.id,
+    project_id: projectId, title: '', priority: 'NORMAL' as const, tracker_id: catalog.trackers.find(item => item.is_default)?.id,
     category_id: null, description: '', start_date: null, due_date: null,
   }
   const { title, priority, tracker_id, category_id, description, start_date, due_date } = task
-  return { title, priority, tracker_id, category_id, description: description ?? '', start_date, due_date }
+  return { project_id: task.project_id, title, priority, tracker_id, category_id, description: description ?? '', start_date, due_date }
 }
 
 const baseline = ref(properties())
@@ -91,7 +94,7 @@ async function save() {
   if (!canSave.value) return
   saving.value = true
   try {
-    if (!task) await mutate('create', changes.value)
+    if (!task) await mutate('create', { ...changes.value, project_id: draft.value.project_id })
     else if (await mutate('edit', changes.value)) reset()
   } finally {
     saving.value = false

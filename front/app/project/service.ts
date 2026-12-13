@@ -1,5 +1,5 @@
 import { api } from '@/core/api'
-import type { SharingRecipient } from '@/app/share'
+import type { SharingDraft, SharingRecipient, SharingState } from '@/app/share'
 import type { DetailFields, Relation } from './detailTypes'
 
 export type TaskStatus = string
@@ -13,7 +13,29 @@ export interface CatalogItem {
   is_default?: boolean
 }
 
+export interface ProjectOption {
+  icon: string | null
+  id: number
+  label: string
+  can_write: boolean
+  current: boolean
+}
+export interface ProjectFields {
+  label: string
+  description: string
+  icon: string | null
+}
+export interface ProjectRow extends ProjectFields {
+  id: number
+  can_manage: boolean
+  count: number
+}
+export interface Project extends Omit<ProjectRow, 'count'> {
+  sharing: SharingState
+  lock_version: number
+}
 export interface ProjectCatalog {
+  projects: ProjectOption[]
   statuses: CatalogItem[]
   trackers: CatalogItem[]
   categories: CatalogItem[]
@@ -24,6 +46,7 @@ export interface ProjectTask {
   id: number
   created_at: string
   updated_at: string | null
+  project_id: number
   parent_id: number | null
   title: string
   description: string
@@ -53,6 +76,7 @@ export interface ProjectTask {
 export type ProjectDetail = ProjectTask & DetailFields
 
 export interface ProjectFilters {
+  project_id?: number
   parent_id?: number
   mine?: boolean
   open?: boolean
@@ -70,7 +94,7 @@ export interface ProjectFilters {
 }
 
 type TaskCreate = Pick<ProjectTask, 'title'> & Partial<Pick<ProjectTask,
-  'parent_id' | 'description' | 'priority' | 'tracker_id' | 'category_id' |
+  'project_id' | 'parent_id' | 'description' | 'priority' | 'tracker_id' | 'category_id' |
   'start_date' | 'due_date' | 'owner_user_id' | 'owner_agent_id'>>
 
 async function request<T>(action: string, data: object, signal?: AbortSignal): Promise<T> {
@@ -81,6 +105,24 @@ async function request<T>(action: string, data: object, signal?: AbortSignal): P
 }
 
 export const projectService = {
+  projects(signal?: AbortSignal) {
+    return request<ProjectRow[]>('projects', {}, signal)
+  },
+  project(id: number, signal?: AbortSignal) {
+    return request<Project>('project', { id }, signal)
+  },
+  selectProject(id: number | null) {
+    return request('select_project', { id })
+  },
+  saveProject(fields: ProjectFields, project?: Project) {
+    return request<{ id: number }>('save_project', { ...fields, id: project?.id, expected_lock_version: project?.lock_version })
+  },
+  deleteProject(project: Project) {
+    return request('delete_project', { id: project.id, expected_lock_version: project.lock_version })
+  },
+  shareProject(project: Project, update: SharingDraft) {
+    return request('share_project', { ...update, id: project.id, expected_lock_version: project.lock_version })
+  },
   list(filters: ProjectFilters, signal?: AbortSignal) {
     return request<{ items: ProjectTask[]; total: number }>('list', filters, signal)
   },
@@ -89,6 +131,16 @@ export const projectService = {
   },
   catalog(signal?: AbortSignal) {
     return request<ProjectCatalog>('catalog', {}, signal)
+  },
+  async taskCatalog(signal?: AbortSignal): Promise<ProjectCatalog> {
+    const catalog = await projectService.catalog(signal)
+    // Older servers only include icons in the project management list.
+    if (catalog.projects.some(project => project.icon === undefined)) {
+      const rows = await projectService.projects(signal).catch(() => [])
+      const icons = new Map(rows.map(row => [row.id, row.icon]))
+      for (const project of catalog.projects) project.icon ??= icons.get(project.id) ?? null
+    }
+    return catalog
   },
   create(fields: TaskCreate, eventId: string) {
     return request<{ id: number }>('create', { ...fields, event_id: eventId })

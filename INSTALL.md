@@ -1,7 +1,7 @@
 # Galaris installation and operations
 
 Requirements: Linux, Docker with Compose, Git, GNU Make, OpenSSL, `flock` (`util-linux`) and `ss` (`iproute2`).
-Python, Node.js and PostgreSQL run in Docker. Run all commands from the `galaris` directory.
+Rust, Node.js and PostgreSQL run in Docker. Run all commands from the `galaris` directory.
 
 ## INSTALL
 
@@ -15,15 +15,18 @@ make install
 > now if you need to customize the public URL, ports, database or other settings.
 > Otherwise, keep the defaults: embedded PostgreSQL and port **8484**.
 
+**Upgrading an existing installation?** Read [Migration checks](#migration-checks)
+before running `make start`, `make restart` or `make update`.
+
 ```bash
 make start
 ```
 
-The first start builds both backends and requires Rust DbAdmin to converge PostgreSQL
-before starting the application. Rust serves qualified HTTP routes. Python retains
-authentication, unported APIs, WebSockets and background workers.
-Qualified immutable bundles are also supported; follow
-[image qualification](docs/en/dev/reliability-operations.md) to prepare one.
+The Rust server in `backend/` runs as the Compose service `rust-backend`.
+It handles all API traffic, WebSocket connections and background
+jobs. Use a new Compose project, empty storage and an empty database for
+a fresh installation. Rust DbAdmin prepares storage, initializes PostgreSQL
+and checks internal secrets before startup. The Python reference remains in `back/`.
 
 1. Open <http://localhost:8484> (or your configured address).
 2. Click **Log in** and create the first administrator account.
@@ -35,7 +38,7 @@ is needed after account creation.
 
 ## UPDATE
 
-Build and deploy the current compatible checkout, on a branch or detached tag:
+On an installed source stack, `make update` builds and deploys the current compatible checkout.
 
 ```bash
 make update
@@ -50,21 +53,48 @@ make update VERSION=<reference>
 
 `APP_ENV` selects application behavior and Compose configuration; it never restricts Git
 branches or source deployment. After configuration changes, run `make update`.
-To deploy without rebuilding, use `make update RELEASE_DIR=<directory>` with a qualified
-bundle that contains both backend images.
+Outside development, `make update RELEASE_DIR=<directory>` deploys a qualified
+bundle without rebuilding. Use it separately from `VERSION`. The release
+runs the Rust server’s integrated Console editor update command. Follow the [image qualification workflow](docs/en/dev/reliability-operations.md).
 
 Before upgrading an older installation, take a verified backup and save the matching file
 store and encryption keys. The update stops application traffic, runs the candidate Rust
-DbAdmin and waits for both backends to become ready. If convergence fails, the application
+DbAdmin and checks readiness through the frontend. If convergence fails, the application
 stays stopped. Read the redacted journal in `artifacts/updates/` before retrying. To go back,
 restore the pre-upgrade backup and matching files before starting the previous version.
-Never connect an older release to the migrated database. Selecting a source reference
-that predates Rust DbAdmin coexistence from this updater is refused before checkout.
+Never connect an older release to the migrated database. The source updater
+requires an installed `rust-backend` service and checks that the target supports
+standalone Rust before checkout.
 The historical Service transfers now run in the existing `public` schema. The full
 DbAdmin update still uses a temporary comparison schema and can require an archive schema.
 See the [database administration guide](docs/en/dev/dbadmin.md) for details.
 
+## Migration checks
+
+Before upgrading a legacy source installation, let pending Python jobs finish
+and back up the database, files and encryption keys. Retain the old Python
+backend container and image until migration finishes. Keep the same `APP_ENV`,
+mounts and Compose project. Both `make start` and `make restart` migrate supported
+legacy installations to Rust. Subsequent starts reuse the installed containers.
+
+Check login, a Chat reply after reloading the page and the outcome of a representative
+job before resuming normal activity. Some older workflows still need qualification.
+Only the Rust API is available. If a job remains pending, check its history before
+submitting another request.
+
+If setup fails, inspect the redacted journal in `artifacts/updates/` before
+recovery. Never remove the DbAdmin fence to bypass a failed initialization.
+
 ## BACKUP AND RESTORE
+
+Keep the installed `rust-backend` image and the SSH executor sharing its `/data`
+root. Backup and restore use the installed Rust binary and its PostgreSQL
+clients (`pg_dump`, `pg_restore`, `psql`) in a temporary container. These
+operations need no Python backend image after migration.
+
+For a release, retain the complete `RELEASE_DIR` at its original path and the
+qualified images. An independent Python verifier runs in the qualified Code
+executor image to check deployment provenance.
 
 ```bash
 make save

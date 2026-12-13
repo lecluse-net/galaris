@@ -194,7 +194,7 @@ La qualification des images et le déploiement utilisent séparément le parcour
 ### Construire et qualifier les images
 
 `make build-release RELEASE_REF=<commit>` archive le commit puis construit/exporte cinq images :
-backend, frontend, exécuteurs Browser, SSH et Code, dans `artifacts/releases/<commit>`.
+serveur Rust, frontend, exécuteurs Browser, SSH et Code, dans `artifacts/releases/<commit>`.
 Les changements non commités ne font pas partie de cet
 artefact. Les bases sont figées par digest ; les paquets système sont résolus à la construction.
 L’objectif est de promouvoir les mêmes images, sans promettre une reconstruction bit à bit.
@@ -233,9 +233,12 @@ oras pull 'ghcr.io/lecluse-net/galaris-server@sha256:<DIGEST>' --output artifact
 make update RELEASE_DIR=artifacts/server-bundle
 ```
 
-Le téléchargement conserve les contrôles d’intégrité et les preuves de qualification
-du bundle. Prévoyez l’espace disque nécessaire pour l’archive et les images Docker
-décompressées.
+Conservez le dossier `RELEASE_DIR` complet à son emplacement initial et les images
+Docker qualifiées. Le déploiement, la sauvegarde et la restauration vérifient la
+provenance des images à l’aide du script Python `back/scripts/release_qualification.py`
+exécuté sans réseau dans l’image de l’exécuteur Code. Les opérations de sauvegarde
+et de restauration utilisent le binaire et les clients PostgreSQL de l’image Rust.
+Prévoyez l’espace disque pour l’archive et les images décompressées.
 
 ## Progression et pression
 
@@ -515,4 +518,4 @@ Le test borne les requêtes SQL, les allocations Python et le temps, vérifie le
 interdit le chargement des révisions pendant la projection. Rapport :
 `artifacts/memory-library-benchmark.json`. Les allocations Python ne sont pas la RSS totale.
 
-L’ancien benchmark Python/Atlas est historique. Utilisez `make tests-rust-dbadmin` pour la convergence native et `make tests-rust-deployment` pour la contention, le rejeu et la restauration sur une base isolée.
+L’ancien benchmark Python/Atlas est historique. Utilisez `make tests-rust-dbadmin` pour la convergence native et `make tests-backup` pour la sauvegarde et la restauration sur une base isolée.

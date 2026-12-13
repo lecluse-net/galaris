@@ -2,7 +2,7 @@
 
 - Statut : `in-progress`
 - La [décision 0334](../decisions/0334-standalone-rust-backend.md) engage un serveur
-  indépendant dans `back-rust/`. La première tranche porte sur la configuration,
+  indépendant dans `backend/`. La première tranche porte sur la configuration,
   l’accès PostgreSQL, les sondes de santé et les tests isolés.
 
 ## Cible de réception
@@ -822,18 +822,20 @@ par extension, les fournisseurs de fichiers distants et la remise des messages.
 ### Démarrage autonome sur une installation existante
 
 Sur une installation depuis les sources, laisser finir les travaux Python
-avant de lancer `make start-rust-only` avec le même `APP_ENV` que d'habitude.
+avant de lancer `make start` avec le même `APP_ENV` que d'habitude.
 La commande construit le serveur et le frontal, arrête les conteneurs
 applicatifs et synchronise la base avec le catalogue de coexistence.
 Le frontal envoie ensuite les deux destinations HTTP et Socket.IO au serveur
-Rust. L’image Python installée sert aux contrôles et à la préparation des
-volumes. L’API et le planificateur Python restent arrêtés. Un `make start`
-ordinaire reconstruit les deux backends pour rétablir la coexistence.
+Rust. Le lanceur récupère l’identité numérique du compagnon Rust installé.
+La nouvelle image Rust vérifie la configuration et les volumes existants
+avant l’arrêt du trafic. L’API et le planificateur Python restent arrêtés.
+`make start` et `make restart` conservent les conteneurs autonomes installés.
+Utiliser `make update` pour reconstruire le serveur Rust. La coexistence ne peut plus être activée.
 
 Ce mode est destiné à la qualification des parcours déjà portés.
 Il n'assure ni la reprise des points de contrôle propres à Python ni
-la disponibilité des fonctions sans implémentation Rust. Il n'est pas
-proposé pour les lots d'images de publication.
+la disponibilité des fonctions sans implémentation Rust. Les lots de publication
+doivent avoir passé la qualification autonome.
 
 Sur deux bases PostgreSQL 17 jetables, dont une avec le catalogue de
 coexistence, le serveur autonome `915f74f65fd8` a répondu aux sondes
@@ -901,6 +903,202 @@ ont été supprimées à la fin de la séance.
    `artifacts/port59/server.log`, `artifacts/port60/check-all.log` et
    `artifacts/rust-only-1212/` conservent les résultats et les harnais.
    Recréer les bases jetables pour le rejeu. Ne pas versionner ces artefacts.
+
+### Contrôles du 13 décembre 2026
+
+La reprise part du commit `7bd5bef2`. Sur les 859 couples méthode et chemin
+déclarés par FastAPI, 807 correspondances statiques sont repérées dans le
+serveur autonome. Les 52 écarts se répartissent entre Process (17), Chat (12),
+Documents (9), Lab (9), Objectifs, Mémoire et Services (1 chacun) et le schéma
+public et sa documentation (2). Ce décompte ne mesure ni les traitements
+asynchrones ni la conformité des opérations présentes.
+
+Les deux échecs du Lab se reproduisent séparément avec un profil demandant
+un effort élevé et aucun appel physique enregistré. Sur les mêmes cas
+synthétiques, retirer cet effort suffisait à débloquer le transport. Le
+pilote des passerelles Chat compatibles sans fiche catalogue transmet
+désormais l’effort validé dans le champ `reasoning_effort`. Le profil reste
+inchangé. Le binaire de test `200a4eadcc74` passe les 37 contrôles ciblés du
+worker Lab et du pilote, dont le rejeu des outils simulés, le nouveau jugement
+et le contrôle du paramètre réellement reçu. Le scénario Work EXEC étendu
+aux notifications de création, de lancement et de fin réussit séparément.
+
+Sur une installation isolée avec volumes synthétiques, la commande
+`make start-rust-only` a arrêté le serveur Python témoin et démarré le
+serveur Rust. La base et le fichier témoins ont été conservés, la sonde de
+disponibilité a répondu deux fois et les 560 pages ont été indexées. Cet
+essai utilise des images locales et un serveur Python minimal. La reprise
+avec la pile habituelle et les services optionnels reste à vérifier.
+
+Les requêtes anonymes sur les 859 couples de référence détectent 49 absences
+probables sur le binaire `e540a7fbb11f` et 29 sur `3d3f4ad5f445` (25 chemins
+et 4 méthodes). Une requête OPTIONS distingue un chemin absent d’un objet
+introuvable. Huit requêtes Code renvoient 503 avec une origine HTTP alors
+que la configuration hors développement exige HTTPS. Une réponse
+401 ne valide que le passage par le contrôle d’accès. Le schéma OpenAPI
+reprend les contrats de référence et filtre les méthodes effectivement
+montées. Les évolutions de format doivent être vérifiées séparément.
+
+Les contrôles ciblés suivants confirment l’import d’image, l’export PDF
+avec un navigateur simulé, les droits sur les aperçus de liens, le partage
+de processus et la recherche Web avec et sans approbation. Le binaire
+`232666257fcd` passe les douze essais ciblés de Chat, MCP Apps, génération
+de compétences et recherche. Le délai de la console se reproduisait sur
+base neuve. Les outils `console_status` et `search_web` étaient aiguillés
+vers le catalogue externe. Leur réservation native rétablit le parcours.
+Le binaire `35d771fdf829` passe six essais dont ce rejeu, la validation
+OpenAPI et la reprise du Lab, puis les huit essais de données synthétiques
+et la génération du résultat attendu sur deux bases distinctes.
+
+Chromium et le transport Rust isolé ont échangé deux tonalités sur un
+réseau Docker interne, en direct puis via coturn. Les statistiques du
+navigateur confirment la sélection du relais sur les deux essais TURN.
+Le navigateur a mesuré 796,875 Hz pour une sortie attendue de 800 Hz.
+Ces essais du transport ne passent ni par le serveur HTTP complet ni par
+un fournisseur vocal. Le serveur requiert un relais UDP en production.
+
+Le rejeu sur le serveur `3d3f4ad5f445` derrière Nginx et avec une base
+PostgreSQL neuve confirme la connexion, la réponse Chat en flux et la
+déduplication d’un envoi, avec un seul appel au fournisseur local simulé.
+Chromium retrouve les deux identifiants de message après rechargement
+(95 requêtes, aucune erreur relevée). Le travail lancé explicitement atteint
+SUCCESS avec un seul appel. La révision finale correspond à la lecture
+HTTP et le second compte sans accès ne reçoit aucun événement. Ces essais
+précèdent l’admission automatique des travaux et les nouveaux consommateurs
+de files. Les rejouer avec un brouillon en pause pour le lancement manuel
+et tester séparément le lancement automatique d’une demande non suspendue.
+
+Le contrôle de compilation incluant les tests de l’instantané local
+`port79` aboutit avec avertissements. La construction du binaire de tests
+suivant, qui inclut les parcours voix, Process et Lab actualisés, a été
+interrompue par manque de mémoire avant tout lancement de test. Séparer
+la voix du lot Process et Lab. Les nouveaux consommateurs périodiques et
+les écouteurs externes nécessitent une compilation et une qualification
+propres. L’inventaire local `artifacts/standalone-1213/background.md`
+recense les 12 composantes supervisées et 49 familles périodiques Python
+avant ces branchements. Il sert à préparer le rejeu de chaque parcours.
+
+Le serveur `4092d3773666` (sources Rust `8e1008f6d018`) inclut les nouveaux
+traitements de fond et les écouteurs. PostgreSQL jetable et DbAdmin natif
+ont permis deux passages sur les 859 opérations HTTP. Aucun chemin ou
+méthode manquant détecté. L’origine HTTP produit toujours huit erreurs 503
+sur Code. À exécuteur toujours absent, la seule modification de
+`APP_HOST` vers une origine HTTPS correspondant à l’hôte du test donne
+200 sur la page de lancement et 403 sur les sept accès sans cookie.
+Ce contrôle derrière une origine déclarée ne teste pas une terminaison TLS.
+Le deuxième passage donne 821 réponses 401, 8 réponses 403, 10 réponses
+200, 7 réponses 404 de chemins reconnus, 3 réponses 400 et 10 réponses
+422. Il reste à qualifier le contenu et les effets des routes protégées.
+
+Sur ce serveur, Chromium termine le parcours Chat avec 98 requêtes et
+aucune anomalie relevée. Le lancement manuel d’un brouillon en pause et
+le départ automatique d’un travail non suspendu aboutissent chacun à un
+résultat persistant, avec un seul appel au fournisseur local par travail.
+Le compte hors périmètre ne reçoit aucun événement Work. L’essai utilise
+Nginx et un frontal local déjà construit. Les quinze contrôles vocaux du
+lot séparé `port83` passent, notamment l’appel HTTP avec deux pairs WebRTC,
+la révocation et le raccrochage. Aucun fournisseur externe réel sollicité.
+
+Le serveur `6adae9cf37b2` corrige les omissions OpenAPI. Le contrôle
+retrouve 853 opérations publiques et 999 schémas. Le nouveau passage sur
+859 couples méthode et chemin restitue les mêmes statuts avec l’origine
+HTTPS déclarée et aucune erreur serveur. Le parcours Chat dans Chromium
+termine avec 97 requêtes sans anomalie. Les deux modes de lancement Work
+et l’isolement des événements entre comptes passent à nouveau.
+
+Sur une installation source jetable avec un serveur HTTP Python témoin,
+`make start-rust-only` retire le conteneur Python. Le frontal obtient
+`ready` via Rust. La ligne PostgreSQL et le fichier témoins persistent.
+Le compte applicatif peut écrire dans le volume Chat. Après `make stop`
+puis un deuxième `make start-rust-only`, la sonde répond à nouveau et
+les témoins PostgreSQL, Files et Chat persistent. Les événements Docker
+de création et de démarrage relevés pour ce projet pendant le second
+passage ne mentionnent aucun conteneur du backend Python. Ce scénario
+vérifie la bascule d’une installation existante
+et son redémarrage explicite en mode autonome. À ce stade du relevé,
+`make restart` réactivait la coexistence. Il reste à qualifier une nouvelle
+installation, le retour en coexistence et la reprise de files réelles
+reproduites sur données synthétiques.
+
+Le contrôle `cargo check --tests` des sources `bc271c6c7bb0` aboutit
+avec 183 avertissements. Sur les 21 contrôles du lot `port86`, 20 passent
+au premier essai. La préparation de base obsolète omettait la table
+`projects`. Le lancement Work explicite échouait alors avec une erreur
+500. Son rejeu isolé avec le DbAdmin du serveur et une base neuve passe
+avec un seul appel durable.
+
+Le relevé statique des traitements de fond du 13 décembre identifie
+12 composantes supervisées et 49 familles périodiques côté Python.
+Avant les derniers travaux de reprise, 31 familles ont un déclencheur
+Rust actif, 15 sont partielles, 2 sont absentes et 1 est remplacée par
+une lecture directe. Les lacunes incluent les activités Process REST
+et outil, ainsi que l’exécuteur Python facultatif. Un déclencheur actif
+ne prouve pas la reprise des lignes écrites par Python. Vérifier en
+priorité les demandes sans tentative, les baux expirés, les effets
+externes sans accusé et la sauvegarde hors ligne après bascule.
+
+Le lot ciblé `port92` passe les dix contrôles sur base neuve. Le cycle
+récurrent conserve l’identifiant du document de suivi sans ajouter de droit.
+Les livraisons Matrix et Telegram simulées, la reprise des messages internes,
+les notifications Process vers Chat et les tâches Document historiques
+passent aussi. Les réservations REST expirées avant envoi redeviennent
+disponibles. L’appel REST lui-même reste à porter.
+
+Le serveur `22301943020d` retrouve les mêmes résultats sur les 859 sondes
+HTTP et les 853 opérations OpenAPI. Chromium termine Chat avec 94 requêtes
+sans anomalie. Les deux lancements Work et le refus au compte hors périmètre
+passent encore. Cette construction précède le dernier durcissement des
+conditions de reprise des travaux historiques.
+
+`make tests-backup` et `make tests-update` passent. La sauvegarde et la
+restauration autonomes ont été exercées avec PostgreSQL réel, des services
+applicatifs simulés et les deux types de montage dans Docker jetable.
+Après échec injecté de la sauvegarde, la reprise laisse l’API Python arrêtée.
+L’outil hors ligne exige encore l’image locale du backend Python et le
+conteneur SSH installé comme témoin du montage de données.
+
+Le serveur `216b15c94789` inclut les contrôles de reprise des travaux
+signés. Les 859 sondes HTTP, les 853 opérations OpenAPI et les deux
+lancements Work donnent les mêmes résultats. Le parcours Chat dans
+Chromium compte 97 requêtes sans anomalie. La bascule et le second
+démarrage après arrêt passent sur une installation jetable avec
+conservation des témoins. Aucun démarrage du service Python au second
+passage. Les essais de cette série utilisent un modèle local simulé.
+
+Les contrôles ciblés du lot `port95` confirment la reprise d’une
+soumission signée sans effet déjà engagé, la conservation des droits
+de lecture, la consolidation mémoire et le traitement Dream de la
+structure documentaire. Les anciens travaux sans preuve de rôle ne
+sont pas relancés automatiquement. Terminer les files avant la bascule
+reste nécessaire. Le test MCP atteint le nettoyage puis échoue sur
+l’autorisation de rendu PDF encore liée à l’agent synthétique.
+Après correction du nettoyage par identifiant de demande, les trois
+contrôles du lot `port97` passent sur base neuve. Ce rejeu vérifie le
+parcours MCP, la reprise des baux et le lancement Work HTTP avec les
+dernières conditions sur l’historique des outils.
+
+### Bascule du 13 décembre 2026
+
+Le serveur de `backend/` est la seule destination de Vite et Nginx pour
+HTTP et WebSocket. Les commandes publiques sont `make start`, `make restart`
+et `make update`. Le profil historique sert à identifier les montages, à
+préparer une ancienne installation et à comparer les comportements en test.
+Le serveur Python ne fait plus partie du démarrage ni des images publiées.
+
+Sur pile isolée, la création, la reprise après arrêt, la mise à jour et la
+sauvegarde ont conservé les données témoins. Les sondes ont atteint 859
+couples méthode et chemin. Le document OpenAPI compte 853 opérations et
+999 schémas. Le scénario navigateur a vérifié la connexion, la réponse
+progressive du chat, la réouverture et les travaux manuels et automatiques
+avec fournisseur simulé. Il a observé 93 requêtes sans erreur. Ces résultats
+ne garantissent pas la parité complète des effets externes.
+
+Les commandes natives de sauvegarde et restauration utilisent les clients
+PostgreSQL de l’image Rust. Sur base jetable, les deux formats d’archives
+ont été relus et restaurés par Rust. L’initialisation des volumes, le contrôle
+des secrets et la mise à jour des éditeurs intégrés disposent de commandes
+natives. Restent notamment à qualifier la mise à jour d’éditeurs distants,
+les processus externes, les médias et les anciens travaux interrompus.
 
 ## Relevé reproductible
 
@@ -2632,17 +2830,17 @@ Le scénario des colonnes générées vérifie le recalcul des lignes, la
 reconstruction des index, la conservation des valeurs lors du retrait de
 l’expression et le rollback après erreur. La suppression dans un arbre
 contrôle également le périmètre et la génération demandée pour les descendants.
-La [reconstruction ENUM sur une clé RANGE composite](../../back-rust/tests/dbadmin/enum-partition-range.sh)
+La [reconstruction ENUM sur une clé RANGE composite](../../backend/tests/dbadmin/enum-partition-range.sh)
 qualifie les options de table, de TOAST et de colonne conservées ou
 réinitialisées, la conservation de la méthode d’accès de chaque relation,
 les expressions de génération propres aux feuilles et le
 rollback lorsqu’un réglage invalide ou une expression échoue.
-Le [scénario LIST/HASH](../../back-rust/tests/dbadmin/enum-partitions.sh)
+Le [scénario LIST/HASH](../../backend/tests/dbadmin/enum-partitions.sh)
 vérifie aussi la conservation des modes et commentaires propres aux clones
 de triggers pendant une reconstruction.
-Le [scénario des politiques](../../back-rust/tests/dbadmin/alter-policies.sh)
+Le [scénario des politiques](../../backend/tests/dbadmin/alter-policies.sh)
 qualifie les modifications en place, les droits effectifs et le rollback.
-Le [test de tolérance du merge](../../back-rust/tests/dbadmin/dataset-float-tolerance.sh)
+Le [test de tolérance du merge](../../backend/tests/dbadmin/dataset-float-tolerance.sh)
 qualifie le seuil historique sur les flottants finis, la précision des
 décimaux et des clés PostgreSQL et l’horodatage préservé au rejeu.
 Les modèles Rust déclarent aussi les collations `builtin`, `libc` et `icu`
@@ -2679,19 +2877,19 @@ réutilisation.
 | Composant PHP | Point d’entrée Rust | Écarts à traiter |
 | --- | --- | --- |
 | `Driver/Postgresql/Driver.php` | `core/dbadmin/driver/postgresql/` porte la connexion SQLx, la lecture du catalogue, le format des lignes et l’échappement SQL. `core/dbadmin/ddl/` assemble et compare les DDL. Les managers de tables, datasets et sauvegardes réutilisent le pilote. | Qualifier les types et familles d’objets hors catalogue et les parcours de connexion aux versions PostgreSQL prises en charge. |
-| `Ddl/Ddl.php` et `Ddl/DdlDiff.php` | `ddl export` lit le catalogue et `ddl models` compile les déclarations des modules. Le [test de rejeu des modèles](../../back-rust/tests/dbadmin/model-row-security.sh) vérifie la conservation d’une politique de ligne active et de ses effets sur un rôle. Le [parcours répertoire](../../back-rust/tests/dbadmin/ddl-directory.sh) vérifie l’actualisation atomique. Les [suggestions hors connexion](../../back-rust/tests/dbadmin/rename-suggestions.sh) couvrent les tables simples. `ddl compare --sql` produit un [script transactionnel rejouable par psql](../../back-rust/tests/dbadmin/ddl-script.sh) pour les plans structurels à ordre fixe. | Étendre l’inférence aux familles que `Bdd::alterDdlObject` sait reconnaître. Qualifier les autres familles déclarables et leurs évolutions sur données peuplées. Le rejeu des plans nécessitant les gardes de catalogue, un ordre ajusté aux dépendances ou des migrations de données passe par `ddl apply`. |
-| `Ddl/DdlFilter.php` et `Ddl/DdlFilters.php` | `core/dbadmin/ddl/filter.rs` gère les inclusions, exclusions, identités exactes, filtres de famille et dépendances des tables. Le [scénario de filtrage hors connexion](../../back-rust/tests/dbadmin/ddl-filter.sh) applique un filtre supplémentaire à une DDL existante et vérifie que le rejeu sous `--prune` préserve les objets et droits hors périmètre. | Étendre les scénarios de portée aux nouvelles familles à chaque ajout au catalogue. |
+| `Ddl/Ddl.php` et `Ddl/DdlDiff.php` | `ddl export` lit le catalogue et `ddl models` compile les déclarations des modules. Le [test de rejeu des modèles](../../backend/tests/dbadmin/model-row-security.sh) vérifie la conservation d’une politique de ligne active et de ses effets sur un rôle. Le [parcours répertoire](../../backend/tests/dbadmin/ddl-directory.sh) vérifie l’actualisation atomique. Les [suggestions hors connexion](../../backend/tests/dbadmin/rename-suggestions.sh) couvrent les tables simples. `ddl compare --sql` produit un [script transactionnel rejouable par psql](../../backend/tests/dbadmin/ddl-script.sh) pour les plans structurels à ordre fixe. | Étendre l’inférence aux familles que `Bdd::alterDdlObject` sait reconnaître. Qualifier les autres familles déclarables et leurs évolutions sur données peuplées. Le rejeu des plans nécessitant les gardes de catalogue, un ordre ajusté aux dépendances ou des migrations de données passe par `ddl apply`. |
+| `Ddl/DdlFilter.php` et `Ddl/DdlFilters.php` | `core/dbadmin/ddl/filter.rs` gère les inclusions, exclusions, identités exactes, filtres de famille et dépendances des tables. Le [scénario de filtrage hors connexion](../../backend/tests/dbadmin/ddl-filter.sh) applique un filtre supplémentaire à une DDL existante et vérifie que le rejeu sous `--prune` préserve les objets et droits hors périmètre. | Étendre les scénarios de portée aux nouvelles familles à chaque ajout au catalogue. |
 | `Driver/Postgresql/SchemaManager.php` | Le protocole du runner crée et renomme un schéma, exporte son contenu, puis vérifie la suppression explicite. Les tests de droits vérifient le propriétaire, les commentaires et les délégations. | Comparer les méthodes de listage et d’effacement avec des propriétaires distincts et les sélections de la référence PHP. |
-| `Driver/Postgresql/TableManager.php` | Le runner teste les colonnes sur tables peuplées, les fichiers de positions, `LOGGED`/`UNLOGGED`, l’héritage et les partitions. Il vérifie la conservation des données et la restauration des dépendances autorisées. Le [scénario des options de colonnes](../../back-rust/tests/dbadmin/column-options.sh) vérifie leur export, leur rejeu, la portée par partition et les remises aux défauts. Le test des modèles confirme la conservation des options administrateur omises. | Rejouer chaque évolution de table du protocole PHP et les transitions PostgreSQL dont le changement de parent. |
-| `ViewManager.php` et `MaterializedViewManager.php` | Le protocole exerce création, renommage et suppression. Les scénarios PostgreSQL couvrent les [options et droits des vues ordinaires](../../back-rust/tests/dbadmin/view-metadata.sh), le [remplacement d’une vue matérialisée avec ses index](../../back-rust/tests/dbadmin/materialized-view-rebuild.sh) et le [rafraîchissement après restauration sous les propriétaires déclarés](../../back-rust/tests/dbadmin/materialized-backup-owner.sh). | Les changements de type de sortie des vues ordinaires avec dépendances restent à porter. |
+| `Driver/Postgresql/TableManager.php` | Le runner teste les colonnes sur tables peuplées, les fichiers de positions, `LOGGED`/`UNLOGGED`, l’héritage et les partitions. Il vérifie la conservation des données et la restauration des dépendances autorisées. Le [scénario des options de colonnes](../../backend/tests/dbadmin/column-options.sh) vérifie leur export, leur rejeu, la portée par partition et les remises aux défauts. Le test des modèles confirme la conservation des options administrateur omises. | Rejouer chaque évolution de table du protocole PHP et les transitions PostgreSQL dont le changement de parent. |
+| `ViewManager.php` et `MaterializedViewManager.php` | Le protocole exerce création, renommage et suppression. Les scénarios PostgreSQL couvrent les [options et droits des vues ordinaires](../../backend/tests/dbadmin/view-metadata.sh), le [remplacement d’une vue matérialisée avec ses index](../../backend/tests/dbadmin/materialized-view-rebuild.sh) et le [rafraîchissement après restauration sous les propriétaires déclarés](../../backend/tests/dbadmin/materialized-backup-owner.sh). | Les changements de type de sortie des vues ordinaires avec dépendances restent à porter. |
 | `FunctionManager.php` et `ProcedureManager.php` | Le scénario des routines vérifie renommages par signature, remplacement, permissions, sauvegarde et rollback. | Étendre le rejeu aux changements de signature ou de type de retour sur des routines référencées. |
-| `IndexManager.php`, `PrimaryConstraintManager.php`, `UniqueConstraintManager.php` et `RefConstraintManager.php` | Le protocole vérifie les renommages des index et les contraintes exportées. Les fixtures d’ENUM vérifient les clés étrangères multiples et les actions référentielles. Le [scénario des index incomplets](../../back-rust/tests/dbadmin/incomplete-partition-indexes.sh) préserve les attachements, l’unicité des feuilles indexées et le périmètre de restauration. | Porter l’évolution déclarative des topologies attachées existantes et vérifier les changements de clés référencées par d’autres tables. |
-| `Driver/Postgresql/TriggerManager.php` | La [fixture des modes](../../back-rust/tests/dbadmin/trigger-modes.sh) qualifie activation, désactivation et sélection par identité. Le [remplacement sur table partitionnée](../../back-rust/tests/dbadmin/partition-trigger-replacement.sh) et le [changement de granularité](../../back-rust/tests/dbadmin/trigger-granularity.sh) vérifient le périmètre de l’arbre, les métadonnées des triggers et le rollback. Le [scénario d’archive](../../back-rust/tests/dbadmin/trigger-clone-archive.sh) qualifie le rejeu des clones. | La conversion qui supprime des clones exige l’autorisation explicite et un périmètre incluant tout l’arbre. |
+| `IndexManager.php`, `PrimaryConstraintManager.php`, `UniqueConstraintManager.php` et `RefConstraintManager.php` | Le protocole vérifie les renommages des index et les contraintes exportées. Les fixtures d’ENUM vérifient les clés étrangères multiples et les actions référentielles. Le [scénario des index incomplets](../../backend/tests/dbadmin/incomplete-partition-indexes.sh) préserve les attachements, l’unicité des feuilles indexées et le périmètre de restauration. | Porter l’évolution déclarative des topologies attachées existantes et vérifier les changements de clés référencées par d’autres tables. |
+| `Driver/Postgresql/TriggerManager.php` | La [fixture des modes](../../backend/tests/dbadmin/trigger-modes.sh) qualifie activation, désactivation et sélection par identité. Le [remplacement sur table partitionnée](../../backend/tests/dbadmin/partition-trigger-replacement.sh) et le [changement de granularité](../../backend/tests/dbadmin/trigger-granularity.sh) vérifient le périmètre de l’arbre, les métadonnées des triggers et le rollback. Le [scénario d’archive](../../backend/tests/dbadmin/trigger-clone-archive.sh) qualifie le rejeu des clones. | La conversion qui supprime des clones exige l’autorisation explicite et un périmètre incluant tout l’arbre. |
 | `Driver/Postgresql/SequenceManager.php` | `sequence next` appelle `nextval` pour l’identité qualifiée. Le scénario PostgreSQL vérifie la réservation concurrente, les valeurs 64 bits, les noms quotés et la distinction entre les droits `SELECT` et `USAGE`. La DDL gère les changements de définition. Les restaurations qui transforment un `id` réparent sa séquence, y compris les séquences historiques `<table>_id_seq` non possédées et dédiées à la table. | Qualifier les conventions historiques hors de ce périmètre. |
-| `Table.php` | `core/dbadmin/table.rs` expose les sélections SQL en lecture seule, les écritures directes et le vidage. Les [formats de sélection](../../back-rust/tests/dbadmin/table-select-formats.sh) qualifient la première ligne et l’indexation par clé simple ou composite. Les [transformations NDJSON](../../back-rust/tests/dbadmin/table-row-transform.sh), [à l’écriture](../../back-rust/tests/dbadmin/table-audit.sh) et [dans les critères de sélection](../../back-rust/tests/dbadmin/table-query.sh) préservent les valeurs typées. Le [chargement et la copie](../../back-rust/tests/dbadmin/table-transfer-metadata.sh) appliquent les métadonnées d’écriture dans la destination avec rollback. La [réservation d’identifiants historiques](../../back-rust/tests/dbadmin/table-legacy-id.sh) préserve les séquences partagées et les défauts natifs. Le [scénario du merge historique](../../back-rust/tests/dbadmin/dataset-legacy-id.sh) vérifie l’allocation sur insertion, la préservation des identifiants existants, le rejeu et l’annulation des écritures après une erreur. | Qualifier les données historiques Galaris et les différences de comparaison avec `Table::mergeDiff`. Le PHP tient compte d’une tolérance absolue pour les flottants. |
-| `Data/DataManager.php` | `core/dbadmin/dataset/sources.rs` exécute les actions et choisit les sources. `dataset make` produit du JSON. Le [test d’attribution](../../back-rust/tests/dbadmin/dataset-attribution.sh) vérifie la source héritée sur insertion et le rollback d’une contrainte. Le [test de projection historique](../../back-rust/tests/dbadmin/dataset-bddadmin-projection.sh) rejoue l’export des lignes actives, écarte les lignes dont une transformation legacy rend vide un champ obligatoire, préserve les clés et vérifie l’idempotence. | Rejouer les contributions Galaris et qualifier les options de transformation propres à chaque contribution. |
-| `Migration/MigrationManager.php` | `core/dbadmin/ddl/migrate.rs` évalue les changements. Le planificateur exécute les hooks transactionnels, les copies intermédiaires et la répétition d’une migration nommée. Le [scénario de recalcul](../../back-rust/tests/dbadmin/migration-before-ddl.sh) conserve la colonne renommée par `before` et qualifie `migration test`, qui évalue l’applicabilité ou force une seule phase en annulant la transaction. Le [scénario de réparation](../../back-rust/tests/dbadmin/ddl-sequence-repair.sh) vérifie l’ordre DDL, séquences, merge, puis `after_dataset`, le veto avant `RESTART`, l’évaluation de `after_dataset_when`, le rollback et le rejeu. | Rejouer les scripts historiques sur une base peuplée et porter les reconcilers des modules. La référence permet de garder une copie intermédiaire persistante. |
-| `Command/ClearCommand.php` et `Bdd::drop` | `ddl clear` prévisualise puis applique sur demande le [vidage des objets sélectionnés](../../back-rust/tests/dbadmin/ddl-clear.sh), y compris dans `public`. Le moteur vérifie les dépendances hors sélection et protège les objets d’extension. `ddl apply --prune` gère les autres contrats de suppression explicite de la DDL. | Qualifier le vidage de toutes les familles et de tous les objets d’une base de test. |
+| `Table.php` | `core/dbadmin/table.rs` expose les sélections SQL en lecture seule, les écritures directes et le vidage. Les [formats de sélection](../../backend/tests/dbadmin/table-select-formats.sh) qualifient la première ligne et l’indexation par clé simple ou composite. Les [transformations NDJSON](../../backend/tests/dbadmin/table-row-transform.sh), [à l’écriture](../../backend/tests/dbadmin/table-audit.sh) et [dans les critères de sélection](../../backend/tests/dbadmin/table-query.sh) préservent les valeurs typées. Le [chargement et la copie](../../backend/tests/dbadmin/table-transfer-metadata.sh) appliquent les métadonnées d’écriture dans la destination avec rollback. La [réservation d’identifiants historiques](../../backend/tests/dbadmin/table-legacy-id.sh) préserve les séquences partagées et les défauts natifs. Le [scénario du merge historique](../../backend/tests/dbadmin/dataset-legacy-id.sh) vérifie l’allocation sur insertion, la préservation des identifiants existants, le rejeu et l’annulation des écritures après une erreur. | Qualifier les données historiques Galaris et les différences de comparaison avec `Table::mergeDiff`. Le PHP tient compte d’une tolérance absolue pour les flottants. |
+| `Data/DataManager.php` | `core/dbadmin/dataset/sources.rs` exécute les actions et choisit les sources. `dataset make` produit du JSON. Le [test d’attribution](../../backend/tests/dbadmin/dataset-attribution.sh) vérifie la source héritée sur insertion et le rollback d’une contrainte. Le [test de projection historique](../../backend/tests/dbadmin/dataset-bddadmin-projection.sh) rejoue l’export des lignes actives, écarte les lignes dont une transformation legacy rend vide un champ obligatoire, préserve les clés et vérifie l’idempotence. | Rejouer les contributions Galaris et qualifier les options de transformation propres à chaque contribution. |
+| `Migration/MigrationManager.php` | `core/dbadmin/ddl/migrate.rs` évalue les changements. Le planificateur exécute les hooks transactionnels, les copies intermédiaires et la répétition d’une migration nommée. Le [scénario de recalcul](../../backend/tests/dbadmin/migration-before-ddl.sh) conserve la colonne renommée par `before` et qualifie `migration test`, qui évalue l’applicabilité ou force une seule phase en annulant la transaction. Le [scénario de réparation](../../backend/tests/dbadmin/ddl-sequence-repair.sh) vérifie l’ordre DDL, séquences, merge, puis `after_dataset`, le veto avant `RESTART`, l’évaluation de `after_dataset_when`, le rollback et le rejeu. | Rejouer les scripts historiques sur une base peuplée et porter les reconcilers des modules. La référence permet de garder une copie intermédiaire persistante. |
+| `Command/ClearCommand.php` et `Bdd::drop` | `ddl clear` prévisualise puis applique sur demande le [vidage des objets sélectionnés](../../backend/tests/dbadmin/ddl-clear.sh), y compris dans `public`. Le moteur vérifie les dépendances hors sélection et protège les objets d’extension. `ddl apply --prune` gère les autres contrats de suppression explicite de la DDL. | Qualifier le vidage de toutes les familles et de tous les objets d’une base de test. |
 
 Le placement des relations dans des tablespaces existants est qualifié. Le
 cycle de vie des tablespaces, celui des bases depuis une connexion de

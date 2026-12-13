@@ -2,7 +2,15 @@
 
 # Gestion de projet
 
-Dans **Agir → Gestion de projet**, cliquez sur **Nouvelle tâche** puis saisissez **Préparer un atelier**. Un titre suffit.
+Dans **Agir → Gestion de projet**, ouvrez **Gérer les projets** avec le dossier à droite
+des onglets. Cliquez sur **Nouveau projet**, donnez-lui un nom et enregistrez-le.
+Cliquez sur sa ligne pour voir ses tâches. Le sélecteur conserve votre choix dans
+**Liste**, **Kanban** et **Gantt** et à la prochaine connexion. **Tous les projets**
+affiche les tâches de tous les projets accessibles. Le crayon ouvre la fiche du projet courant.
+
+Toute tâche doit appartenir à un projet. Cliquez sur **Nouvelle tâche**, vérifiez le projet proposé puis saisissez **Préparer un atelier**.
+Une sous-tâche reprend par défaut le projet de son parent. Vous pouvez choisir un autre
+projet accessible en écriture. Changer le projet d’une tâche laisse ses sous-tâches dans leur projet.
 La fiche vous est assignée avec la priorité normale et l’état Nouveau. Utilisez son numéro
 pour la rouvrir depuis **Mes tâches** sur l’accueil ou par son adresse, par exemple
 `/project/4517`. Une sous-tâche utilise la même fiche et conserve son numéro après déplacement.
@@ -15,9 +23,9 @@ pour revenir à la vue filtrée.
 
 ## Collaborer sur une tâche
 
-Le champ **Partage** se trouve sous les dates. Le propriétaire peut y donner accès
-à une personne, à un agent ou à une équipe. Le partage de la tâche racine s’étend
-aux sous-tâches. Retirer une autorisation ne suffit pas si un autre partage donne encore accès.
+Le propriétaire ouvre le **Partage** dans la fiche du projet pour donner accès à une personne,
+un agent ou une équipe. Le droit porte sur toutes les tâches du projet. Assigner une tâche
+ou lui donner un parent ne donne aucun accès.
 
 Dans **Discussion**, saisissez votre commentaire puis cliquez sur **Publier**.
 Les lecteurs de la fiche voient les messages avec leur auteur et leur date.

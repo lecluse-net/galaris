@@ -1,0 +1,32 @@
+{
+  "en": {
+    "summary": "Summary: ${content}...",
+    "no_search_results": "No results found.",
+    "search_partial": "Partial results: ${engines} unavailable engine(s), ${discarded} unusable entry/entries. The sources below remain usable; coverage is incomplete.",
+    "search_degraded": "Degraded search: ${engines} unavailable engine(s), ${discarded} unusable entry/entries. No usable sources received; this does not establish that relevant sources do not exist.",
+    "search_failed": "Search failed: the service did not provide a usable response.",
+    "search_timeout": "Search failed: the service response timed out.",
+    "search_http_failed": "Search failed: the service returned HTTP ${status}.",
+    "search_unavailable": "Error: the search service is unavailable. Verify that SearXNG is running."
+  },
+  "fr": {
+    "summary": "Résumé : ${content}...",
+    "no_search_results": "Aucun résultat trouvé.",
+    "search_partial": "Résultats partiels : ${engines} moteur(s) indisponible(s), ${discarded} entrée(s) inexploitable(s). Les sources ci-dessous restent utilisables ; la couverture est incomplète.",
+    "search_degraded": "Recherche dégradée : ${engines} moteur(s) indisponible(s), ${discarded} entrée(s) inexploitable(s). Aucune source exploitable reçue ; cela ne permet pas de conclure à l'absence de sources pertinentes.",
+    "search_failed": "Échec de la recherche : le service n'a pas fourni de réponse exploitable.",
+    "search_timeout": "Échec de la recherche : le délai de réponse du service est dépassé.",
+    "search_http_failed": "Échec de la recherche : le service a répondu HTTP ${status}.",
+    "search_unavailable": "Erreur : le service de recherche est indisponible. Vérifiez que SearXNG fonctionne."
+  },
+  "zh": {
+    "summary": "摘要：${content}...",
+    "no_search_results": "未找到结果。",
+    "search_partial": "部分结果：${engines} 个引擎不可用，${discarded} 条结果不可用。以下来源仍可使用，但覆盖不完整。",
+    "search_degraded": "搜索降级：${engines} 个引擎不可用，${discarded} 条结果不可用。未收到可用来源，这不代表相关来源不存在。",
+    "search_failed": "搜索失败：服务未提供可用响应。",
+    "search_timeout": "搜索失败：服务响应超时。",
+    "search_http_failed": "搜索失败：服务返回 HTTP ${status}。",
+    "search_unavailable": "搜索服务不可用。请确认 SearXNG 正在运行。"
+  }
+}

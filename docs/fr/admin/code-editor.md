@@ -71,7 +71,9 @@ Après avoir vérifié la nouvelle version, la mise à jour ferme les sessions d
 la connexion avant de basculer, même lorsque l’ancien éditeur ne répond plus. Les profils
 de récupération restent disponibles. Enregistrez les fichiers ouverts avant la mise à jour.
 
-`make update` maintient les installations gérées des connexions actives. Galaris
+Le serveur Rust intègre la commande `galaris-backend code-editor update` pour
+maintenir les installations gérées des connexions actives. Un déploiement par
+`make update RELEASE_DIR=<dossier>` l’exécute automatiquement. Galaris
 vérifie l’archive et l’isolation avant de sélectionner la nouvelle version et sa clé,
 puis retire les versions obsolètes. La maintenance automatique ferme aussi les sessions
 d’éditeur. Les opérations Console en cours ne sont pas interrompues et peuvent retarder la bascule.
@@ -92,12 +94,12 @@ active et peut présenter un dépôt sans installer de logiciel.
 
 ## Exploitation, récupération et vérification
 
-Si `make update` échoue à l’étape `editors`, consultez le diagnostic privé indiqué dans
-`/data/update-diagnostics/`. Il conserve l’étape et les causes reconnues ainsi que les
-sorties techniques masquées. Pour `sessions_active`, fermez les sessions de toutes les
-connexions du même compte Unix, y compris les éditeurs masqués. Pour un échec systemd,
-consultez le journal du service utilisateur sur la cible. Une fois la cause corrigée,
-relancez la mise à jour.
+Si le déploiement échoue à l’étape `editors`, consultez le diagnostic privé indiqué dans
+`/data/update-diagnostics/`. Il indique l’étape, la cause et l’emplacement
+du code sans enregistrer la sortie distante. Pour `native_busy`, laissez finir
+les opérations Console. Pour `native_namespaces`, vérifiez les capacités
+d’isolation du compte SSH. Pour `credential_missing`, restaurez la clé
+de l’éditeur depuis une sauvegarde. Relancez ensuite la mise à jour.
 
 Le backend réconcilie les sessions toutes les dix secondes. Les flux revérifient les droits
 et la connexion à la même fréquence. Les profils IDE sont conservés après expiration ou

@@ -184,9 +184,11 @@ if [[ -n "${UPGRADE_EVIDENCE_DIR:-}" ]]; then
   fi
   tests_sha256=$(sha256sum back/tests/restore_probe.py bin/test-upgrade.sh back/scripts/release_qualification.py \
     compose.test.yaml compose.test-dbadmin.yaml | sha256sum | cut -d ' ' -f1)
-  docker run --rm --network none --user "$(id -u):$(id -g)" --entrypoint python3 \
+  admin_id=$(awk '$2 ~ /^galaris-release-code-executor:/ {print $1}' "$UPGRADE_EVIDENCE_DIR/IMAGE_IDS")
+  [[ "$admin_id" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 2
+  docker run --rm --pull never --network none --read-only --user "$(id -u):$(id -g)" --entrypoint python3 \
     -v "$PWD/back/scripts/release_qualification.py:/qualification.py:ro" \
-    -v "$UPGRADE_EVIDENCE_DIR:/evidence" "$candidate_id" \
+    -v "$UPGRADE_EVIDENCE_DIR:/evidence" "$admin_id" \
     /qualification.py record-upgrade /evidence --previous "$previous_id" --candidate "$candidate_id" \
     --candidate-rust "$candidate_rust_id" "${previous_rust_evidence[@]}" \
     --tests-commit "$(git rev-parse HEAD)" --tests-sha256 "$tests_sha256"
