@@ -12,7 +12,7 @@
       </template>
     </div>
     <div class="controls row items-center">
-      <div class="col q-pl-sm">
+      <div class="col" :class="$q.screen.lt.md ? 'q-pl-lg' : 'q-pl-sm'">
         <div class="row items-center justify-between text-caption">
           <span class="progress-label">{{ t('project.detail.progressLabel') }}</span>
           <strong>{{ progress }}%</strong>

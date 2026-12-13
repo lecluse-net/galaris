@@ -4,7 +4,7 @@
     <div class="file-tile-content">
       <div class="file-tile-preview">
         <q-icon v-if="/^[a-z][a-z0-9+.-]*:\/\/$/.test(entry.uri)" name="storage" size="var(--file-icon-size)" color="primary" />
-        <LibraryIcon v-else-if="documentFolderId(entry.uri)" :icon="typeof entry.metadata?.icon === 'string' ? entry.metadata.icon : null" size="var(--file-icon-size)" />
+        <LibraryIcon v-else-if="documentFolderId(entry.uri) || objectKind === 'project'" :icon="typeof entry.metadata?.icon === 'string' ? entry.metadata.icon : null" size="var(--file-icon-size)" />
         <q-icon v-else-if="isSkillPackage(entry)" name="psychology" size="var(--file-icon-size)" color="primary" />
         <FolderIcon v-else-if="entry.is_collection" size="var(--file-icon-size)" />
         <WorkingDocumentThumbnail v-else-if="thumbnailsEnabled && documentId && entry.capabilities.includes('read')" class="file-tile-document" :document-id="documentId" :agent-id="agentId" :updated-at="entry.modified_at" />
@@ -55,13 +55,14 @@ function openAttachments(): void {
   if (attachmentCollection.value) emit('open-attachments', attachmentCollection.value)
 }
 const documentId = computed(() => /^document:\/\/([^/]+)$/.exec(entry.uri)?.[1] ?? null)
-const process = computed(() => ['process', 'process_run'].includes(resourceTarget(entry, agentId)?.kind ?? ''))
+const objectKind = computed(() => resourceTarget(entry, agentId)?.kind ?? '')
+const process = computed(() => ['process', 'process_run'].includes(objectKind.value))
 const resourceAgent = computed(() => agentResourceId(entry.uri))
-const displayName = computed(() => executionResourceLabel(entry, locale.value) ?? resourceLabel(entry, t) ?? collectionLabel(entry.uri, t) ?? ((process.value || resourceAgent.value !== null || entry.uri.startsWith('galaris://code/')) && typeof entry.metadata?.label === 'string' ? entry.metadata.label : entry.name))
+const displayName = computed(() => executionResourceLabel(entry, locale.value) ?? resourceLabel(entry, t) ?? collectionLabel(entry.uri, t) ?? ((objectKind.value === 'project' || objectKind.value === 'project_task' || process.value || resourceAgent.value !== null || entry.uri.startsWith('galaris://code/')) && typeof entry.metadata?.label === 'string' ? entry.metadata.label : entry.name))
 const icon = computed(() => {
   if (entry.uri.startsWith('galaris://contact/')) return 'contact_page'
   const target = resourceTarget(entry, agentId)
-  if (target) return ({ goal: 'flag_circle', work: 'psychology', round: 'forum', voice: 'record_voice_over', document: 'description', dataset: 'data_object', memory: 'memory' })[target.kind] || 'description'
+  if (target) return ({ project: 'folder', project_task: 'task_alt', goal: 'flag_circle', work: 'psychology', round: 'forum', voice: 'record_voice_over', document: 'description', dataset: 'data_object', memory: 'memory' })[target.kind] || 'description'
   const kind = browserResourceKind(entry.media_type, entry.name)
   return ({ image: 'image', pdf: 'picture_as_pdf', audio: 'audio_file', video: 'movie', html: 'html', model3d: 'view_in_ar', markdown: 'article', text: 'description' })[kind ?? 'text']
 })

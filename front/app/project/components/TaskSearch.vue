@@ -1,5 +1,5 @@
 <template>
-  <q-select class="task-search" dark dense outlined use-input hide-dropdown-icon behavior="menu"
+  <q-select dark dense outlined use-input hide-dropdown-icon behavior="menu"
     :model-value="null" :options="options" :input-debounce="180" :disable="busy"
     :placeholder="t('project.search')" :aria-label="t('project.search')" option-value="id"
     @new-value="byNumber" @input-value="cancelNumber" @blur="cancelNumber"
@@ -65,10 +65,3 @@ async function filter(value: string, update: (apply: () => void) => void) {
   }
 }
 </script>
-
-<style scoped>
-.task-search { width: min(36vw, 420px); }
-@media (max-width: 700px) {
-  .task-search { order: 1; width: 100%; }
-}
-</style>

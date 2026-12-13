@@ -1,10 +1,10 @@
 <template>
   <div ref="container" class="resource-preview-container">
-    <q-list v-if="showTasks && taskIds.length" bordered separator class="rounded-borders">
-      <q-item v-for="id in taskIds" :key="id" clickable
-        @click="detailTarget = { kind: 'project_task', id: String(id), title: '' }">
-        <q-item-section side>#{{ id }}</q-item-section>
-        <q-item-section><ProjectResourceCard :task-id="id" /></q-item-section>
+    <q-list v-if="showTasks && projectReferences.length" bordered separator class="rounded-borders">
+      <q-item v-for="item in projectReferences" :key="item.uri" clickable
+        @click="detailTarget = { kind: item.kind, id: String(item.id), title: '' }">
+        <q-item-section side>#{{ item.id }}</q-item-section>
+        <q-item-section><ProjectResourceCard  :task-id="item.id" :project="item.project" /></q-item-section>
       </q-item>
     </q-list>
     <div v-if="loading" class="resource-preview-loading" aria-live="polite">
@@ -321,7 +321,7 @@ import type { BrowserResourceKind, Model3dSource, WorkingDocumentSnapshot } from
 import { invalidateMessagePreviewReaders, useMessagePreviewFreshness } from '../useMessagePreviewFreshness'
 import { useAuthStore } from '@/core/user'
 import { usePrivilegeStore } from '@/core/authorize'
-import { projectTaskId, ProjectResourceCard } from '@/app/project/interface'
+import { projectReference, ProjectResourceCard } from '@/app/project/interface'
 import type { ConversationDocumentReference, MessageResourcePreview, MessageResourcePreviewKind } from '../types'
 import { chatService } from '../services/chatService'
 import ConversationDocumentDialog from './ConversationDocumentDialog.vue'
@@ -365,10 +365,11 @@ const showTasks = ref(false)
 const previewTasks = ref<string[]>([])
 // The message preview cache can outlive a project grant. Use only its URI,
 // resolving the card independently under the current viewer on every mount.
-const taskIds = computed(() => {
-  const mentions = props.messageText?.match(/\bgalaris:\/\/project_task\/[1-9]\d{0,9}(?![\w/?#])/g) ?? []
+const projectReferences = computed(() => {
+  const mentions = props.messageText?.match(/\bgalaris:\/\/(?:project|task|project_task)\/[1-9]\d{0,9}(?![\w/?#])/g) ?? []
   const uris = [...props.resourceUris ?? [], ...mentions, ...previewTasks.value]
-  return [...new Set(uris.map(projectTaskId).filter(id => id !== null))].slice(0, 20)
+  const refs = uris.map(projectReference).filter(item => item !== null)
+  return [...new Map(refs.map(item => [item.uri, item])).values()].slice(0, 20)
 })
 const selected = ref<MessageResourcePreview | null>(null)
 const dialogOpen = ref(false)
@@ -548,8 +549,8 @@ async function load(resetDialog = true): Promise<void> {
       request.signal,
     ), request.signal)
     if (currentGeneration !== generation) return
-    previewTasks.value = result.map(item => item.uri).filter(uri => projectTaskId(uri))
-    const loaded = result.filter(item => !projectTaskId(item.uri))
+    previewTasks.value = result.map(item => item.uri).filter(uri => projectReference(uri))
+    const loaded = result.filter(item => !projectReference(item.uri))
     needsRefresh = false
     previews.value = loaded
     if (selectedUri) {

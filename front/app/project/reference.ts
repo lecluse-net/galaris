@@ -1,13 +1,18 @@
-/** Only canonical positive PostgreSQL integers identify project tasks. */
-export function projectTaskId(uri: string): number | null {
-  const match = /^galaris:\/\/project_task\/([1-9]\d{0,9})$/.exec(uri)
-  return match && Number(match[1]) <= 2147483647 ? Number(match[1]) : null
+export function projectReference(uri: string) {
+  const match = /^galaris:\/\/(project|task|project_task)\/([1-9]\d{0,9})$/.exec(uri)
+  if (!match || Number(match[2]) > 2147483647) return null
+  const id = Number(match[2])
+  const project = match[1] === 'project'
+  return {
+    id, project,
+    kind: project ? 'project' : 'project_task',
+    uri: 'galaris://' + (project ? 'project/' : 'task/') + id,
+    href: project ? '/project?project_id=' + id : '/project/' + id,
+  }
 }
 
-export function projectTaskUri(value: string): string | null {
-  if (projectTaskId(value)) return value
-  if (!value.startsWith('/') && !value.startsWith(window.location.origin + '/')) return null
-  const path = value.startsWith('/') ? value : value.slice(window.location.origin.length)
-  const uri = 'galaris://project_task/' + path.slice('/project/'.length)
-  return path.startsWith('/project/') && projectTaskId(uri) ? uri : null
+export function projectUri(value: string): string | null {
+  const path = value.startsWith(window.location.origin + '/') ? value.slice(window.location.origin.length) : value
+  const uri = path.replace(/^\/project\?project_id=/, 'galaris://project/').replace(/^\/project\//, 'galaris://task/')
+  return projectReference(uri)?.uri ?? null
 }

@@ -355,7 +355,7 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
     .await;
     let mut draft = original.clone();
     // Sending a task reference does not require Project privileges or grant read access.
-    draft["object_uri"] = json!("galaris://project_task/2147483647");
+    draft["object_uri"] = json!("galaris://task/2147483647");
     draft["context_text"] = json!("Selected excerpt.");
     draft["draft_revision"] = json!(drafts.sent_revision);
     draft["draft_file_keys"] = json!([]);
@@ -464,7 +464,7 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
         assert_eq!(requests.len(), 2);
         let first = requests[0]["messages"].as_array().unwrap();
         let next = requests[1]["messages"].as_array().unwrap();
-        assert_eq!(first.last().unwrap()["content"], "Sample greeting.\n\n[Current object: galaris://project_task/2147483647]\n\nSelected excerpt.");
+        assert_eq!(first.last().unwrap()["content"], "Sample greeting.\n\n[Current object: galaris://task/2147483647]\n\nSelected excerpt.");
         assert!(
             next.last().unwrap()["content"]
                 .as_str()

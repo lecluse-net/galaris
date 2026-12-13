@@ -19,7 +19,6 @@ export interface ProjectOption {
   id: number
   label: string
   can_write: boolean
-  current: boolean
 }
 export interface ProjectFields {
   label: string
@@ -27,6 +26,7 @@ export interface ProjectFields {
   icon: string | null
 }
 export interface ProjectRow extends ProjectFields {
+  sharing: Pick<SharingState, 'level' | 'can_write' | 'grants'>
   id: number
   can_manage: boolean
   count: number
@@ -123,9 +123,6 @@ export const projectService = {
   },
   project(id: number, signal?: AbortSignal) {
     return request<Project>('project', { id }, signal)
-  },
-  selectProject(id: number | null) {
-    return request('select_project', { id })
   },
   saveProject(fields: ProjectFields, project?: Project) {
     return request<{ id: number }>('save_project', { ...fields, id: project?.id, expected_lock_version: project?.lock_version })

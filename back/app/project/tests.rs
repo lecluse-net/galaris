@@ -161,11 +161,12 @@ async fn postgres_project_tasks() {
         outsider.post("list", &json!({})).await.0,
         StatusCode::FORBIDDEN
     );
-    attachment_roundtrip(&pool, &owner, &colleague).await;
+    // The concurrent create scenario checks the owner's first open task.
     let root = concurrent_edits(&owner).await;
+    project_selection(&owner, &colleague).await;
+    attachment_roundtrip(&pool, &owner, &colleague).await;
     rollup(&owner, root).await;
     moving_and_revocation(&owner, &colleague).await;
-    project_selection(&owner, &colleague).await;
     relations(&owner, &colleague).await;
     super::relay::exercise(&pool, &base, owner.user_id, &encryption).await;
     let manager = Session::new(
@@ -239,7 +240,7 @@ async fn concurrent_edits(owner: &Session) -> i64 {
     let id = a["id"].as_i64().unwrap();
     let task = owner.get(id).await;
     assert_eq!(task["owner_user_id"], owner.user_id);
-    assert_eq!(task["resource_uri"], format!("galaris://project_task/{id}"));
+    assert_eq!(task["resource_uri"], format!("galaris://task/{id}"));
     assert_eq!(task["status"], "NEW");
     assert_eq!(task["priority"], "NORMAL");
     assert_eq!(task["progress"], 0);
@@ -597,6 +598,13 @@ async fn project_selection(owner: &Session, other: &Session) {
     grant["id"] = b.clone();
     grant["expected_lock_version"] = json!(1);
     owner.ok("share_project", grant).await;
+    let projects = other.ok("projects", json!({})).await;
+    let detail = other.ok("project", json!({"id":b})).await;
+    assert_eq!(projects[0]["id"], b);
+    let summary = &projects[0]["sharing"];
+    assert_eq!(summary["grants"], detail["sharing"]["grants"]);
+    assert_eq!(summary["grants"][0]["can_write"], false);
+    assert!(summary.get("options").is_none());
     other.ok("select_project", json!({"id":b})).await;
     owner.ok("select_project", json!({"id":a})).await;
     let items = other
@@ -625,6 +633,7 @@ async fn project_selection(owner: &Session, other: &Session) {
         )
         .await;
     assert_eq!(other.ok("catalog", json!({})).await["projects"], json!([]));
+    assert_eq!(other.ok("projects", json!({})).await, json!([]));
     assert_eq!(
         other.post("get", &json!({"id":child})).await.0,
         StatusCode::NOT_FOUND

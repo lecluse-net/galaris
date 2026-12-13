@@ -2,10 +2,14 @@
 
 # Gestion de projet
 
-Dans **Agir → Gestion de projet**, ouvrez **Gérer les projets** avec le dossier à droite
-des onglets. Cliquez sur **Nouveau projet**, donnez-lui un nom et enregistrez-le.
-Cliquez sur sa ligne pour voir ses tâches. Le sélecteur conserve votre choix dans
-**Liste**, **Kanban** et **Gantt** et à la prochaine connexion. **Tous les projets**
+Dans **Agir → Gestion de projet**, les cartes présentent les projets accessibles,
+leur description et leurs partages. Cliquez sur **Nouveau projet** pour en créer un
+ou sur une carte pour ouvrir ses tâches.
+
+Le sélecteur à gauche des onglets **Liste**, **Kanban** et **Gantt** permet de changer de projet.
+Sur mobile, il se trouve au-dessus des onglets. Votre choix reste actif dans cet onglet
+après un rechargement. Une nouvelle connexion ou la perte d’accès au projet ramène aux cartes.
+**Projets** ouvre les cartes sans effacer votre choix. **Tous les projets**
 affiche les tâches de tous les projets accessibles. Le crayon ouvre la fiche du projet courant.
 
 Toute tâche doit appartenir à un projet. Cliquez sur **Nouvelle tâche**, vérifiez le projet proposé puis saisissez **Préparer un atelier**.
@@ -94,9 +98,15 @@ corrigez ses dates depuis la fiche. Une relation ne modifie aucune date.
 
 ## Retrouver la fiche et consulter le bilan
 
-Associez un sujet ou insérez une référence comme `galaris://project_task/4517` dans une
-discussion ou un document. La référence ne donne aucun droit. Lorsque la lecture est refusée,
-le libellé générique remplace les métadonnées de la tâche.
+Dans **Fichiers → Galaris**, ouvrez **Projets** ou **Tâches**. Une tâche est
+affichée avec le nom de son projet, puis son titre. Copiez le lien de la carte
+du projet (`galaris://project/12`) ou de la fiche de la tâche (`galaris://task/4517`).
+Vous pouvez aussi sélectionner l’objet dans le sélecteur de pièces jointes pour
+insérer sa carte dans un document, une discussion ou une tâche.
+
+Les liens web `/project?project_id=12` et `/project/4517` ouvrent respectivement
+le projet et la tâche. Une référence ne donne aucun droit. Si l’accès est retiré,
+la carte indique que l’objet est indisponible.
 
 L’onglet **Exécution** permet de consulter les [travaux](work.md)
 rattachés, le temps déclaré, la durée mesurée et le coût d’inférence. Vérifiez les indications de preuves incomplètes ou estimées. Les

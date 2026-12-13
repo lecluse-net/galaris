@@ -117,7 +117,7 @@ export function sanitizeRichHtml(html: string, profile: ContentProfile = 'rich-t
     ADD_URI_SAFE_ATTR: ['start', 'colspan', 'rowspan', 'colwidth', 'width', 'height', 'value', 'data-color', 'data-math', 'data-code-lines', 'data-code-nowrap', 'data-checked', 'type', 'async', 'defer', chartAttribute, ...referenceAttributes],
     // Exact href validation follows sanitization; provider schemes are not an
     // executable browser protocol and are rewritten to application navigation.
-    ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|[a-z][a-z0-9+.-]*:\/\/)/,
+    ALLOWED_URI_REGEXP: /^(?:\/project(?:\?project_id=|\/)[1-9]\d{0,9}$|https?:|mailto:|[a-z][a-z0-9+.-]*:\/\/)/,
   })
   const doc = new DOMParser().parseFromString('<body>' + clean, 'text/html')
   for (const element of doc.body.querySelectorAll<HTMLElement>('*')) {
@@ -165,7 +165,7 @@ export function sanitizeRichHtml(html: string, profile: ContentProfile = 'rich-t
     // Neither rich clipboard labels nor the DOM of a pasted live card may
     // become a durable copy of metadata that can later be revoked.
     const raw = link.getAttribute('href') ?? ''
-    const task = /^galaris:\/\/project_task\/([1-9]\d{0,9})$/.exec(canonicalRichLink(raw) ?? raw)
+    const task = /^galaris:\/\/(?:project|task|project_task)\/([1-9]\d{0,9})$/.exec(canonicalRichLink(raw) ?? raw)
     if (task) {
       link.setAttribute('href', task[0])
       link.textContent = '#' + task[1]

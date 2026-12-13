@@ -3,7 +3,7 @@ import { test, expect, mount, jsonRoute } from './fixtures.mjs'
 test('note files stay local until publication and survive a rejected submission', async ({ page }) => {
   const task = { id: 8, title: 'Sample task', status: 'NEW', status_label: 'New', priority: 'NORMAL',
     progress: 0, lock_version: 3, comments: [], attachments: [], relations: [], topics: [], ancestors: [],
-    can_comment: true, resource_uri: 'galaris://project_task/8' }
+    can_comment: true, resource_uri: 'galaris://task/8' }
   await jsonRoute(page, '**/api/project/catalog', { projects: [], principals: [], trackers: [], categories: [], statuses: [] })
   await jsonRoute(page, '**/api/project/get', task)
   await jsonRoute(page, '**/api/project/list', { items: [], total: 0 })
@@ -37,4 +37,18 @@ test('note files stay local until publication and survive a rejected submission'
   expect(commands).toHaveLength(2)
   expect(commands[0].file).toBe('Synthetic sample')
   expect(commands[1]).toEqual(commands[0])
+})
+
+test('linked projects and tasks with the same id open distinct cards', async ({ page }) => {
+  await jsonRoute(page, '**/api/project/project', { id: 8, label: 'Field survey', description: 'Map the trails' })
+  await jsonRoute(page, '**/api/project/get', { id: 8, title: 'Collect samples', status: 'NEW', status_label: 'New' })
+  await mount(page, 'app/project/components/TaskAttachment.vue', {
+    props: { busy: false, task: { resource_uri: 'galaris://task/9', attachments: [
+      { id: 'a', comment_id: null, resource_uri: 'galaris://project/8' },
+      { id: 'b', comment_id: null, resource_uri: 'galaris://task/8' },
+    ] } }, privileges: ['PROJECT_ACCESS'],
+  })
+  await expect(page.getByRole('link', { name: /Collect samples/ })).toHaveAttribute('href', '/project/8')
+  await page.getByRole('link', { name: /Field survey/ }).click()
+  await expect(page.getByRole('dialog')).toContainText('Map the trails')
 })

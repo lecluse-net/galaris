@@ -251,7 +251,7 @@ for (const mode of ['denied', 'late']) test(`business reference lookup handles $
 
 async function searchFixtures(page, failure = false) {
   for (const [path, value] of [
-    ['work_items/recent', { items: [work] }], ['goals', { items: [goal] }], ['topics', { items: [topic] }],
+    ['work/recent', { items: [work] }], ['goals', { items: [goal] }], ['topics', { items: [topic] }],
     ['conversations/messages', { items: [{ ...round, round_id: id }] }], ['voice/conversations', { items: [session] }],
     ['chat/rooms', { items: [room] }],
     ['calendars/resources', []],
@@ -315,9 +315,13 @@ test('an object remains selectable while a debounced search starts during the cl
 })
 
 test('project references discard pasted metadata and reauthorize the current document at export', async ({ page }) => {
-  const uri = 'galaris://project_task/4517'
+  const uri = 'galaris://task/4517'
+  const project = 'galaris://project/4517'
   const privileges = ['PROJECT_ACCESS']
   let denied = false
+  await page.route('**/api/project/project', route => denied
+    ? route.fulfill({ status: 404, json: { detail: 'Unavailable' } })
+    : route.fulfill({ json: { id: 4517, label: 'Synthetic programme', description: 'Training plan' } }))
   await page.route('**/api/project/get', route => {
     expect(route.request().postDataJSON()).toEqual({ id: 4517 })
     return denied
@@ -329,7 +333,7 @@ test('project references discard pasted metadata and reauthorize the current doc
     window.snapshots = []
     await window.testApp.mount({ component: 'core/util/components/RichTextEditor.vue', privileges: ['PROJECT_ACCESS'], props: {
       profile: 'document',
-      modelValue: `<p>Keep this paragraph</p><blockquote class="galaris-link-card" data-resource-mode="card"><p><a href="${reference}">Previous title</a></p><p>Previous status</p></blockquote>`,
+      modelValue: `<p>Keep this paragraph</p><blockquote class="galaris-link-card" data-resource-mode="card"><p><a href="${reference}">Previous title</a></p><p>Previous status</p></blockquote><blockquote class="galaris-link-card"><p><a href="/project?project_id=4517">Old project name</a></p></blockquote>`,
       exportPdf: async html => {
         window.snapshots.push(html)
         return new Blob(['%PDF-1.7 synthetic'], { type: 'application/pdf' })
@@ -339,6 +343,9 @@ test('project references discard pasted metadata and reauthorize the current doc
   const editor = page.locator('[data-editor-surface]')
   await expect(editor).toContainText('Synthetic workshop · New')
   const stored = await editorHtml(page)
+  await expect(editor).toContainText('Synthetic programme')
+  expect(stored).toContain(project)
+  expect(stored).not.toMatch(/Synthetic programme|Old project name/)
   expect(stored).toContain(uri)
   expect(stored).toContain('Keep this paragraph')
   expect(stored).not.toMatch(/Previous title|Previous status|Synthetic workshop/)
@@ -348,7 +355,8 @@ test('project references discard pasted metadata and reauthorize the current doc
   denied = true
   await button.click()
   await expect.poll(() => page.evaluate(() => window.snapshots[1])).toContain('Task unavailable')
-  expect(await page.evaluate(() => window.snapshots[1])).not.toMatch(/Synthetic workshop|Previous title/)
+  expect(await page.evaluate(() => window.snapshots[1])).toContain('Project unavailable')
+  expect(await page.evaluate(() => window.snapshots[1])).not.toMatch(/Synthetic workshop|Previous title|Synthetic programme/)
   await setPrivileges(page, [])
   await expect(editor).toContainText('Task unavailable')
   expect(await editorHtml(page)).toBe(stored)
@@ -357,8 +365,9 @@ test('project references discard pasted metadata and reauthorize the current doc
     { uri, title: 'Stale chat preview', kind: 'resource', metadata: {} },
   ])
   await mount(page, 'app/chat/components/MessageResourcePreviews.vue', {
-    props: { roomId: 'room', messageId: 'msg', messageText: uri }, privileges,
+    props: { roomId: 'room', messageId: 'msg', messageText: `${uri} ${project} galaris://project_task/4517` }, privileges,
   })
   await expect(page.getByText('Task unavailable')).toBeVisible()
+  await expect(page.getByText('Project unavailable')).toBeVisible()
   await expect(page.getByText('Stale chat preview')).toHaveCount(0)
 })

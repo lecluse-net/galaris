@@ -43,8 +43,9 @@ const DOMAINS: &[(&str, &str, &[&str])] = &[
         &["CONVERSATION_ACCESS", "CONVERSATION_CONTROL"],
     ),
     ("goal", "Goals", &["GOAL_ACCESS", "GOAL_EDIT"]),
+    ("project", "Projects", &["PROJECT_ACCESS", "PROJECT_EDIT"]),
     (
-        "project_task",
+        "task",
         "Project tasks",
         &["PROJECT_ACCESS", "PROJECT_EDIT"],
     ),
@@ -131,7 +132,7 @@ async fn begin(state: &AppState, actor: &Actor, agent: i32, kind: &str) -> Resul
 }
 
 fn extra_kind(kind: &str) -> bool {
-    matches!(kind, "process" | "processes" | "skill" | "project_task")
+    matches!(kind, "process" | "processes" | "skill" | "project" | "task" | "project_task")
 }
 fn extra_uri(uri: &str) -> bool {
     uri.strip_prefix("galaris://")
@@ -234,7 +235,7 @@ fn describe(kind: &str, row: &Value) -> Value {
     .unwrap_or(&id);
     let name = if matches!(
         kind,
-        "calendar" | "contact" | "topic" | "goal" | "goal_cycle"
+        "calendar" | "contact" | "topic" | "goal" | "goal_cycle" | "project" | "task"
     ) {
         label.to_owned()
     } else {

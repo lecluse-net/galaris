@@ -1,4 +1,4 @@
-//! Task resources always use the agent's own shares and live Project connection.
+//! Project and task resources always use the agent's own shares and live Project connection.
 use super::{Caller, Tx, resource_tasks};
 use crate::app::harness::contracts::InferenceError;
 use serde_json::Value;
@@ -42,6 +42,54 @@ pub(crate) async fn matching(
         Ok(tasks) => Ok(tasks),
         // A missing Project permission must not suppress other directories.
         Err(error) if error.status().is_client_error() => Ok(Vec::new()),
+        Err(_) => Err(InferenceError::Storage),
+    }
+}
+
+pub(crate) fn task_label(row: &Value) -> String {
+    let title = row["title"].as_str().unwrap_or_default();
+    match row["project_label"].as_str().filter(|label| !label.is_empty()) {
+        Some(label) => format!("{label} · {title}"),
+        None => title.to_owned(),
+    }
+}
+
+async fn projects(
+    tx: &mut Tx<'_>, mut caller: Caller, id: Option<i32>, query: &str, offset: i64, limit: i64,
+) -> super::Result<Vec<Value>> {
+    caller.authorize(tx, if id.is_some() { "get" } else { "list" }, false).await?;
+    let rows = sqlx::query_scalar(concat!(
+        include_str!("acl.sql"),
+        " SELECT jsonb_build_object('id',p.id,'label',p.label,'description',p.description,
+            'icon',p.icon,'resource_uri','galaris://project/'||p.id)
+          FROM accessible_projects v JOIN projects p USING(id)
+          WHERE v.level>0 AND ($4::integer IS NULL OR p.id=$4)
+            AND strpos(lower(p.label),lower($5))>0
+          ORDER BY lower(p.label),p.id OFFSET $6 LIMIT $7"
+    ))
+    .bind(caller.user).bind(caller.agent).bind(caller.admin).bind(id).bind(query)
+    .bind(offset).bind(limit).fetch_all(&mut **tx).await?;
+    if id.is_some() && rows.is_empty() {
+        return Err(super::missing());
+    }
+    Ok(rows)
+}
+
+pub(crate) async fn browse_projects(
+    tx: &mut Tx<'_>, actor: &crate::core::user::Actor, id: Option<i32>,
+    query: &str, offset: usize, limit: usize,
+) -> super::Result<Vec<Value>> {
+    let caller = Caller { user: Some(actor.user.id), role: actor.role_id, ..Default::default() };
+    projects(tx, caller, id, query, offset as i64, limit as i64).await
+}
+
+pub(crate) async fn agent_projects(
+    tx: &mut Tx<'_>, agent: i32, id: Option<i32>, query: &str, offset: i64, limit: i64,
+) -> Result<Vec<Value>, InferenceError> {
+    match projects(tx, Caller::agent(agent, None), id, query, offset, limit.clamp(0, 501)).await {
+        Ok(rows) => Ok(rows),
+        Err(error) if error.status().is_client_error() && id.is_none() => Ok(Vec::new()),
+        Err(error) if error.status().is_client_error() => Err(InferenceError::Forbidden),
         Err(_) => Err(InferenceError::Storage),
     }
 }
@@ -109,6 +157,9 @@ mod tests {
         let id = ids[0];
 
         // Ownership by the manager does not grant the agent access.
+        assert!(agent_projects(&mut tx, agent, None, &title, 0, 2).await.unwrap().is_empty());
+        assert!(matches!(agent_projects(&mut tx, agent, Some(project), "", 0, 1).await,
+            Err(InferenceError::Forbidden)));
         assert!(
             matching(&mut tx, agent, &title, 0, 2)
                 .await
@@ -121,6 +172,10 @@ mod tests {
         ));
         sqlx::query("INSERT INTO share_grants(id,share_id,agent_id,can_write) VALUES(gen_random_uuid(),$1,$2,false)")
             .bind(share).bind(agent).execute(&mut *tx).await?;
+        let rows = agent_projects(&mut tx, agent, None, &title.to_uppercase(), 0, 2).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["resource_uri"], format!("galaris://project/{project}"));
+        assert_eq!(agent_projects(&mut tx, agent, Some(project), "", 0, 1).await.unwrap(), rows);
         let page = matching(&mut tx, agent, &title.to_uppercase(), 1, 2)
             .await
             .unwrap();
@@ -131,7 +186,8 @@ mod tests {
         let task = fetch(&mut tx, agent, id).await.unwrap();
         assert_eq!(task["id"], id);
         assert_eq!(task["title"], title);
-        assert_eq!(task["resource_uri"], format!("galaris://project_task/{id}"));
+        assert_eq!(task["resource_uri"], format!("galaris://task/{id}"));
+        assert_eq!(task_label(&task), format!("{title} · {title}"));
         assert!(task["events"].is_array());
 
         sqlx::query(

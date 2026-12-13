@@ -108,7 +108,7 @@ impl MessageCreate {
             return prompt.into();
         }
         match self.project_task_id {
-            Some(id) => format!("{text}\n\n[Project task: galaris://project_task/{id}]").into(),
+            Some(id) => format!("{text}\n\n[Project task: galaris://task/{id}]").into(),
             None => text.into(),
         }
     }

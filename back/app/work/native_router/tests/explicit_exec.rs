@@ -425,7 +425,7 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
             .body(json!({
                 "label":"Synthetic explicit execution","objective":"<p>Answer the synthetic explicit work in text.</p>",
                 "agent_id":agent,"forced_route":"EXEC","forced_effort":effort,
-                "project_task_uri":project.map(|id|format!("galaris://project_task/{id}")),
+                "project_task_uri":project.map(|id|format!("galaris://task/{id}")),
             }).to_string())
     };
     let create = |effort: Option<&str>| submit(effort, None);

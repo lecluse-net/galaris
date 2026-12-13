@@ -24551,6 +24551,7 @@
       {
         "files": [
           "front/app/project/components/TaskDialog.vue",
+          "front/app/project/projectSession.ts",
           "front/app/project/service.ts",
           "front/app/project/useProjectReader.ts"
         ],
@@ -24586,7 +24587,8 @@
       {
         "files": [
           "front/app/project/components/TaskActivity.vue",
-          "front/app/project/components/TaskProperties.vue"
+          "front/app/project/components/TaskProperties.vue",
+          "front/app/project/projectSession.ts"
         ],
         "source": "app/project",
         "target": "core/user"
@@ -24596,6 +24598,7 @@
           "front/app/project/components/CategoryDialog.vue",
           "front/app/project/components/CategorySelect.vue",
           "front/app/project/components/Kanban.vue",
+          "front/app/project/components/ProjectCard.vue",
           "front/app/project/components/ProjectCatalogEditor.vue",
           "front/app/project/components/ProjectDialog.vue",
           "front/app/project/components/ProjectSelect.vue",

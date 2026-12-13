@@ -2,11 +2,15 @@
 
 # Project management
 
-In **Act → Project management**, use the folder to the right of the tabs to open
-**Manage projects**. Select **New project**, enter a name and save. Select its row
-to view its tasks. The selector remembers your choice across **List**, **Kanban** and
-**Gantt** and when you sign in again. **All projects** shows tasks from all accessible projects.
-The pencil opens the current project.
+In **Act → Project management**, the cards show the projects you can access,
+their descriptions and sharing settings. Select **New project** to create a project
+or select a card to open its tasks.
+
+Switch projects using the selector to the left of the **List**, **Kanban** and **Gantt** tabs.
+On mobile, the selector appears above the tabs. Reloading the browser tab keeps your choice.
+Signing in again or losing access to the project brings you back to the cards.
+**Projects** opens the cards without clearing your selection. **All projects** shows
+tasks from all accessible projects. The pencil opens the current project.
 
 Each task must belong to a project. Select **New task**, check the suggested project and enter **Prepare a workshop**.
 Subtasks default to their parent’s project. You can choose another writable project.
@@ -90,9 +94,15 @@ the task form. Adding a relationship leaves the dates unchanged.
 
 ## Find a task and read its report
 
-Associate a topic or insert a reference such as `galaris://project_task/4517` into Chat
-or a document. The reference grants no access. When the task is unavailable, a generic
-label replaces its metadata.
+In **Files → Galaris**, open **Projects** or **Tasks**. Each task shows its
+project name followed by its title. Copy the link from the project card
+(`galaris://project/12`) or task details (`galaris://task/4517`). You can also
+select the object in the attachment picker to insert its card in a document,
+a chat or a task.
+
+The web links `/project?project_id=12` and `/project/4517` open the project and
+task respectively. A reference grants no access. If access is revoked, the
+card shows that the object is unavailable.
 
 The **Execution** tab lists linked [work items](work.md), logged time, measured runtime and inference costs.
 Check for missing evidence or estimates. Totals depend on your access to work items.

@@ -23,6 +23,7 @@ enum Kind {
     Code,
     Voice,
     Text,
+    Project,
     ProjectTask,
     Calendar,
     Topic,
@@ -61,8 +62,13 @@ const DIRECTORIES: &[Directory] = &[
         label: "Text conversations",
     },
     Directory {
+        kind: Kind::Project,
+        key: "project",
+        label: "Projects",
+    },
+    Directory {
         kind: Kind::ProjectTask,
-        key: "project_task",
+        key: "task",
         label: "Project tasks",
     },
     Directory {
@@ -82,6 +88,7 @@ fn parse(uri: &str) -> Result<(&'static Directory, &str)> {
         .strip_prefix("galaris://")
         .and_then(|s| s.split_once('/'))
         .ok_or(INVALID)?;
+    let key = if key == "project_task" { "task" } else { key };
     let dir = DIRECTORIES.iter().find(|d| d.key == key).ok_or(INVALID)?;
     Ok((dir, path))
 }
@@ -144,6 +151,9 @@ impl Directory {
                 ))
                 .await
             }
+            Kind::Project => Box::pin(project::resources::agent_projects(
+                tx, agent, Some(number(path)?), "", 0, 1,
+            )).await?.pop().ok_or(InferenceError::Forbidden),
             Kind::ProjectTask => {
                 Box::pin(project::resources::fetch(tx, agent, number(path)?)).await
             }
@@ -173,6 +183,9 @@ impl Directory {
             Kind::Voice | Kind::Text => {
                 conversation::resources::matching(tx, agent, self.key, query, offset, limit).await
             }
+            Kind::Project => Box::pin(project::resources::agent_projects(
+                tx, agent, None, query, offset, limit,
+            )).await,
             Kind::ProjectTask => {
                 Box::pin(project::resources::matching(
                     tx, agent, query, offset, limit,
@@ -224,7 +237,8 @@ impl Directory {
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("{} {id}", self.label))
         };
-        let name = if matches!(self.kind, Kind::Contact | Kind::Calendar | Kind::Topic) {
+        let label = if self.kind == Kind::ProjectTask { project::resources::task_label(row) } else { label };
+        let name = if matches!(self.kind, Kind::Project | Kind::ProjectTask | Kind::Contact | Kind::Calendar | Kind::Topic) {
             label.clone()
         } else {
             format!("{key}-{id}.json")
@@ -243,6 +257,9 @@ impl Directory {
             if !row[k].is_null() {
                 item["metadata"][k] = row[k].clone();
             }
+        }
+        if self.kind == Kind::Project {
+            item["metadata"]["icon"] = row["icon"].clone();
         }
         if matches!(self.kind, Kind::Work | Kind::Voice | Kind::Text)
             && !source["created_at"].is_null()

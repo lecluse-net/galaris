@@ -21,6 +21,11 @@
       {{ error }}
       <template #action><q-btn outline color="primary" :label="t('common.retry')" @click="retry++" /></template>
     </q-banner>
+    <div v-else-if="target.kind === 'project'" class="q-pa-md">
+      <ProjectResourceCard project :task-id="Number(target.id)" />
+      <q-btn class="q-mt-md" color="primary" icon="folder_open" :label="t('project.openProject')"
+        :to="{ path: '/project', query: { project_id: target.id } }" @click="emit('close')" />
+    </div>
     <TopicDetail v-else-if="target.kind === 'topic'" :key="target.id" :topic-id="target.id" embedded @loaded="resolvedTitle = $event" />
     <DocumentFolderCollection v-else-if="target.kind === 'document_folder'" :key="target.id + ':' + target.agentId" :folder-id="target.id" :agent-id="target.agentId" />
     <WorkDetail v-else-if="target.kind === 'work'" :work-id="workId"
@@ -89,7 +94,7 @@ import type { VoiceConversationDetail, VoiceConversationTurn } from '@/app/voice
 import type { MessengerRoom } from '@/app/chat/interface'
 import type { MemoryItemDetail } from '@/app/memory'
 import type { LLMCall } from '@/app/llm'
-import { ProjectTaskDetail } from '@/app/project/interface'
+import { ProjectTaskDetail, ProjectResourceCard } from '@/app/project/interface'
 
 const WorkDetail = defineAsyncView(async () => (await import('@/app/work')).WorkDetail)
 const TopicDetail = defineAsyncView(async () => (await import('@/app/topic')).TopicDetail)
@@ -117,7 +122,7 @@ async function canLeave(): Promise<boolean> {
 defineExpose({ canLeave })
 const { t } = useI18n()
 const detailOpen = ref(true)
-const titleKeys: Record<string, string> = { project_task: 'project.cards.task', topic: 'topic.detail.title', work: 'work.detailTitle', round: 'conversation.history.detail.title', voice: 'voice.history.detail.title', voice_session: 'voice.history.tab', room: 'chat.conversations' }
+const titleKeys: Record<string, string> = { project: 'project.project', project_task: 'project.cards.task', topic: 'topic.detail.title', work: 'work.detailTitle', round: 'conversation.history.detail.title', voice: 'voice.history.detail.title', voice_session: 'voice.history.tab', room: 'chat.conversations' }
 const icons: Record<string, string> = { topic: 'folder', voice_session: 'phone_in_talk', agent: 'person', work: 'psychology', process_run: 'account_tree', dataset: 'data_object', round: 'forum', voice: 'record_voice_over', room: 'hub', document: 'description', memory: 'memory' }
 const retry = ref(0)
 const resolvedTitle = ref('')
@@ -177,7 +182,7 @@ watch([() => props.target, retry], async ([target], _, onCleanup) => {
   memory.value = null
   room.value = null
   workId.value = target.id
-  loading.value = !['agent', 'goal', 'work', 'topic', 'project_task', 'process', 'process_run', 'dataset', 'document_folder'].includes(target.kind)
+  loading.value = !['agent', 'goal', 'work', 'topic', 'project', 'project_task', 'process', 'process_run', 'dataset', 'document_folder'].includes(target.kind)
   try {
     if (target.kind === 'round') {
       const { conversationService } = await import('@/app/conversation')

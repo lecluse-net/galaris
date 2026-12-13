@@ -27,10 +27,11 @@
 ), cards AS (
  SELECT p.due_date,p.id,
  (to_jsonb(t)-'share_id'-'share_kind'-'parent_id') || jsonb_build_object(
+   'project_label',(SELECT label FROM projects WHERE id=t.project_id),
    'parent_id',p.parent_id,'status',s.code,'status_label',s.label,
    'can_write',p.editable AND $8::boolean,'can_manage',p.owned AND p.editable AND $8,
    'can_transfer',(p.owned AND p.editable AND $8) OR (t.project_id IS NULL AND $9::boolean AND u.id IS NULL AND a.id IS NULL),
-   'can_comment',$10::boolean,'resource_uri','galaris://project_task/'||t.id,
+   'can_comment',$10::boolean,'resource_uri','galaris://task/'||t.id,
    'owner_label',coalesce(nullif(u.display_name,''),u.email,nullif(trim(a.first_name||' '||a.last_name),''),a.code,'#'||coalesce(t.owner_user_id,t.owner_agent_id)),
    'has_children',EXISTS(SELECT FROM project_tasks c JOIN visible child ON child.id=c.id WHERE c.parent_id=t.id AND c.archived_at IS NULL AND c.deleted_at IS NULL),
    'relations',coalesce((

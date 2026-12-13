@@ -4,10 +4,17 @@
       :style="fullscreen ? undefined : { width: draft ? '800px' : 'min(94vw, 1440px)', maxWidth: '94vw', height: '92vh', maxHeight: '92vh' }">
       <DialogHeader :title="heading" icon="assignment">
         <template #actions>
-          <TaskSearch v-if="id && allowed" :key="id" :current="id" :busy="busy" @select="emit('update:taskId', $event)" />
-          <q-btn v-if="task && $q.screen.lt.md" flat round dense :icon="showActivity ? 'arrow_back' : 'forum'"
-            :aria-expanded="showActivity" :aria-label="showActivity ? t('common.back') : t('project.detail.activity')"
-            @click="mobileActivity = !mobileActivity" />
+          <div v-if="id && allowed" class="task-tools row items-center no-wrap">
+            <TaskSearch :key="id" class="col" :current="id" :busy="busy" @select="emit('update:taskId', $event)" />
+            <template v-if="task && screen.lt.md && !showActivity">
+              <q-btn v-for="{ name, icon, label } in shortcuts" :key="name" flat round dense :icon="icon"
+                :aria-label="label" @click="tab = name; mobileActivity = true">
+                <q-tooltip>{{ label }}</q-tooltip>
+              </q-btn>
+            </template>
+          </div>
+          <q-btn v-if="screen.lt.md && showActivity" flat round dense icon="arrow_back"
+            :aria-label="t('common.back')" @click="mobileActivity = false" />
           <CopyResourceReference v-if="task" :uri="task.resource_uri" />
           <q-btn v-if="!draft" flat round dense icon="refresh" :aria-label="t('common.retry')" :disable="busy" @click="refresh" />
         </template>
@@ -40,7 +47,7 @@
                     :href="'/project/' + ancestor.id" @click="openTask(ancestor.id, $event)" />
                   <q-breadcrumbs-el :label="'#' + task.id" />
                 </q-breadcrumbs>
-                <article class="q-py-sm">
+                <article :class="screen.lt.md ? 'q-pb-sm' : 'q-py-sm'">
                   <TaskContextFields v-if="!task.can_write" :parent-task="parentTask">
                     <q-input dense outlined readonly :label="t('project.trackerFilter')" :model-value="tracker ? catalogLabel(tracker) : t('project.cards.task')" />
                     <q-input dense outlined readonly :label="t('project.project')" :model-value="catalog.projects.find(p => p.id === task?.project_id)?.label ?? '—'" />
@@ -147,10 +154,16 @@ const id = computed(() => taskId)
 const task = shallowRef<ProjectDetail>()
 const catalog = shallowRef<ProjectCatalog>()
 const canChat = computed(() => Boolean(conversationPanel) && access.hasPrivilege(privileges.CHAT_ACCESS))
+const shortcuts = computed(() => [
+  { name: 'discussion', icon: 'notes', label: t('project.detail.discussion') },
+  { name: 'history', icon: 'history', label: t('project.detail.history') },
+  { name: 'work', icon: 'play_circle_outline', label: t('project.detail.work') },
+  ...(canChat.value ? [{ name: 'conversation', icon: 'forum', label: t('chat.documentPanel.title') }] : []),
+])
 const split = ref(58), mobileActivity = ref(false), chatStarted = ref(false)
 const documentId = ref<string>()
 const { screen } = useQuasar()
-const fullscreen = computed(() => screen.lt.md)
+const fullscreen = computed(() => screen.width < 1500)
 const sideBySide = computed(() => !!task.value && screen.gt.sm)
 const showActivity = computed(() => !!task.value && (sideBySide.value || mobileActivity.value))
 const chatVisible = computed(() => showActivity.value && canChat.value && tab.value === 'conversation')
@@ -266,8 +279,10 @@ const mutate: TaskMutation = async (action, changes, upload) => {
 
 <style scoped>
 .project-detail { overflow-wrap: anywhere; }
-@media (max-width: 700px) {
+.task-tools { width: min(36vw, 420px); gap: 4px; }
+@media (max-width: 1023.98px) {
   .project-detail > :deep(.galaris-dialog-title) { flex-wrap: wrap; }
+  .task-tools { order: 1; width: 100%; }
 }
 .task-workspace { min-height: 0; }
 .task-workspace :deep(.q-splitter__panel) { overflow: hidden; }

@@ -10,9 +10,16 @@
         </q-btn>
       </template>
     </ResourceAttachments>
-    <router-link v-for="file in links" :key="file.id" class="block" :to="{ path: '/files', query: { uri: file.resource_uri } }">
-      {{ file.resource_uri }}
-    </router-link>
+    <template v-for="{ file, reference } in links" :key="file.id">
+      <q-item v-if="reference" clickable class="q-my-xs rounded-borders" :href="reference.href"
+        @click.prevent="detail = { kind: reference.kind, id: String(reference.id), title: '' }">
+        <q-item-section><ProjectResourceCard :task-id="reference.id" :project="reference.project" /></q-item-section>
+      </q-item>
+      <router-link v-else class="block" :to="{ path: '/files', query: { uri: file.resource_uri } }">
+        {{ file.resource_uri }}
+      </router-link>
+    </template>
+    <ResourceDetailDialog v-if="detail" :target="detail" @close="detail = undefined" />
     <DocumentResourceReferences v-if="open" v-model:picker-open="open" :agent-id="null"
       :editable="editable && !busy" resources-only @resources-picked="choose" />
     <q-input v-if="editable && (!canBrowse || uri)" v-model="uri" outlined dense maxlength="4096"
@@ -27,7 +34,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { DocumentResourceReferences, ResourceAttachments, type AttachmentSource, type ResourceAttachment } from '@/core/util'
+import { projectReference, projectUri } from '../reference'
+import ProjectResourceCard from './ProjectResourceCard.vue'
+import { ResourceDetailDialog, type ResourceDetailTarget, DocumentResourceReferences, ResourceAttachments, type AttachmentSource, type ResourceAttachment } from '@/core/util'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { projectService, type ProjectDetail } from '../service'
 import type { TaskMutation } from '../detailTypes'
@@ -43,7 +52,9 @@ const open = ref(false), pending = ref(false), uri = ref('')
 const staged = shallowRef(new Map<string, File>())
 const files = computed(() => [...staged.value.values()])
 const saved = computed(() => draft ? [] : task.attachments.filter(file => file.comment_id === commentId))
-const links = computed(() => saved.value.filter(file => !file.name))
+const detail = ref<ResourceDetailTarget>()
+const links = computed(() => saved.value.filter(file => !file.name)
+  .map(file => ({ file, reference: projectReference(file.resource_uri) })))
 const describe = (id: string, file: File) => ({
   id, name: file.name, size_bytes: file.size, media_type: file.type || 'application/octet-stream',
 })
@@ -103,7 +114,7 @@ async function choose(entries: { uri: string }[]) {
   if (busy || pending.value || !editable) return false
   pending.value = true
   try {
-    for (const resource of new Set(entries.map(entry => entry.uri))) {
+    for (const resource of new Set(entries.map(entry => projectUri(entry.uri) ?? entry.uri))) {
       if (disposed) return false
       if (draft) emit('link', resource)
       else if (!await mutate('attach', { resource_uri: resource })) return false

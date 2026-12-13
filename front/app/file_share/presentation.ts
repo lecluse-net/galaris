@@ -30,6 +30,8 @@ export function isMailMessage(entry: FileEntry): boolean {
 }
 
 export function collectionLabel(uri: string, translate: (key: string) => string): string | null {
+  if (uri === 'galaris://project/') return translate('files.resourceLabels.collection_project')
+  if (uri === 'galaris://task/' || uri === 'galaris://project_task/') return translate('files.resourceLabels.collection_task')
   return uri === 'document://folders/' ? translate('documents.collections.title') : skillCollectionLabel(uri, translate)
 }
 
@@ -62,6 +64,10 @@ export function resourceTarget(entry: FileEntry, agentId: number, locale?: strin
   if (match) return { kind: match[1] === 'data' ? 'dataset' : match[1]!, id: match[2]!, title: entry.name, agentId }
   const title = typeof entry.metadata?.label === 'string' ? entry.metadata.label : entry.name
   const contact = /^galaris:\/\/contact\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(entry.uri)
+  const project = /^galaris:\/\/(project|task|project_task)\/([1-9]\d{0,9})$/.exec(entry.uri)
+  if (project && Number(project[2]) <= 2147483647) {
+    return { kind: project[1] === 'project' ? 'project' : 'project_task', id: project[2]!, title: '', agentId }
+  }
   const calendar = /^galaris:\/\/calendar\/([1-9][0-9]*)$/.exec(entry.uri)
   if (calendar) return { kind: 'calendar', id: calendar[1]!, title, agentId }
   if (contact) return { kind: 'contact', id: contact[1]!, title, agentId }

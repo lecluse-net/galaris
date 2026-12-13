@@ -175,7 +175,17 @@ impl Policy {
         share_id: Uuid,
         resource_kind: &str,
     ) -> Result<Option<Self>, sqlx::Error> {
-        sqlx::query_as(
+        Ok(Self::read_many(db, &[share_id], resource_kind)
+            .await?
+            .remove(&share_id))
+    }
+
+    pub(crate) async fn read_many(
+        db: &mut PgConnection,
+        share_ids: &[Uuid],
+        resource_kind: &str,
+    ) -> Result<BTreeMap<Uuid, Self>, sqlx::Error> {
+        let policies = sqlx::query_as::<_, Self>(
             "SELECT c.id, c.global_access, c.group_access, c.revision,
                COALESCE((SELECT jsonb_agg(jsonb_build_object(
                    'kind', CASE WHEN g.agent_id IS NOT NULL THEN 'agent'
@@ -184,12 +194,13 @@ impl Policy {
                    'can_write', g.can_write) ORDER BY g.id)
                  FROM public.share_grants g WHERE g.share_id=c.id), '[]'::jsonb) AS grants
              FROM public.share_configs c
-             WHERE c.id=$1 AND c.resource_kind=$2 AND c.deleted_at IS NULL",
+             WHERE c.id=ANY($1) AND c.resource_kind=$2 AND c.deleted_at IS NULL",
         )
-        .bind(share_id)
+        .bind(share_ids)
         .bind(resource_kind)
-        .fetch_optional(db)
-        .await
+        .fetch_all(db)
+        .await?;
+        Ok(policies.into_iter().map(|p| (p.id, p)).collect())
     }
 
     pub(crate) fn state(

@@ -138,7 +138,7 @@ pub(crate) async fn context(
         include_str!("acl.sql"),
         ", current_task AS (SELECT project_task_id AS id FROM work WHERE id=$4 AND agent_id=$2)
          SELECT coalesce(jsonb_agg(card),'[]'::jsonb) FROM (
-            SELECT 'galaris://project_task/'||t.id AS uri, t.title, s.code AS status,t.due_date,
+            SELECT 'galaris://task/'||t.id AS uri, t.title, s.code AS status,t.due_date,
                 c.id IS NOT NULL AS current
             FROM visible v JOIN project_tasks t USING(id)
             JOIN project_task_status s ON s.id=t.status_id

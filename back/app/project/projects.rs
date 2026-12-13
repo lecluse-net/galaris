@@ -52,21 +52,38 @@ async fn select(db: &mut PgConnection, user: i32, id: i32) -> Result<()> {
 pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value) -> Result<Value> {
     let user = a.user.ok_or_else(denied)?;
     if action == "projects" {
-        return Ok(sqlx::query_scalar(concat!(
+        let rows: Vec<(Uuid, i32, i32, Value)> = sqlx::query_as(concat!(
             include_str!("acl.sql"),
-            " SELECT coalesce(jsonb_agg(jsonb_build_object('id',p.id,'label',p.label,'icon',p.icon,
-                'description',p.description,'can_manage',v.managed AND $4,
+            " SELECT p.share_id,p.owner_user_id,p.lock_version,
+                jsonb_build_object('id',p.id,'label',p.label,'icon',p.icon,
+                'resource_uri','galaris://project/'||p.id,'description',p.description,'can_manage',v.managed AND $4,
                 'count',(SELECT count(*) FROM project_tasks t WHERE t.project_id=p.id
                     AND t.deleted_at IS NULL AND t.archived_at IS NULL)
-            ) ORDER BY lower(p.label),p.id),'[]') FROM accessible_projects v
-            JOIN projects p USING(id) WHERE v.level>0"
+            ) FROM accessible_projects v
+            JOIN projects p USING(id) WHERE v.level>0 ORDER BY lower(p.label),p.id"
         ))
         .bind(user)
         .bind(a.agent)
         .bind(a.admin)
         .bind(a.edit)
-        .fetch_one(&mut **db)
-        .await?);
+        .fetch_all(&mut **db)
+        .await?;
+        if rows.is_empty() {
+            return Ok(json!([]));
+        }
+        let keys: Vec<_> = rows.iter().map(|row| row.0).collect();
+        let policies = share::Policy::read_many(db, &keys, "project").await?;
+        let people = directory(db).await?;
+        let mut projects = Vec::with_capacity(rows.len());
+        for (key, owner, version, mut row) in rows {
+            let policy = policies.get(&key).ok_or_else(missing)?;
+            let state = policy.state(&people, Some((share::Kind::User, owner)), false, version);
+            row["sharing"] = json!({
+                "level": state.level, "can_write": state.can_write, "grants": state.grants
+            });
+            projects.push(row);
+        }
+        return Ok(Value::Array(projects));
     }
     let id: Option<i32> = required(&p["id"])?;
     if action == "select_project" {
@@ -104,6 +121,7 @@ pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value)
                 version,
             );
             if action == "project" {
+                data["resource_uri"] = json!(format!("galaris://project/{id}"));
                 data["sharing"] = json!(state);
                 data["can_manage"] = json!(manage);
                 return Ok(data);

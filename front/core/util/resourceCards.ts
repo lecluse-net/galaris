@@ -34,7 +34,7 @@ export function resourceCardUri(card: HTMLElement): string {
 export function isEmbeddedResourceCard(card: HTMLElement): boolean {
   return card.matches('blockquote.galaris-link-card') && Boolean(
     card.matches('.galaris-process-diagram, .galaris-agent-card, .galaris-contact-card')
-    || /^galaris:\/\/project_task\/[1-9]\d{0,9}$/.test(resourceCardUri(card))
+    || /^galaris:\/\/(?:project|task|project_task)\/[1-9]\d{0,9}$/.test(resourceCardUri(card))
     || explicitReferenceMode(card) && /^galaris:\/\/process(?:es)?\//.test(resourceCardUri(card))
     || documentIdFromResourceUri(resourceCardUri(card)) || documentFolderId(resourceCardUri(card)))
 }

@@ -1,28 +1,37 @@
 <template>
-  <q-page class="q-pa-md">
+  <ProjectsPage v-if="showProjects" />
+  <q-page v-else class="q-pa-md">
     <PageHeader :icon="navigationIcon('assignment')" :title="t('nav.project')" :description="t('nav.project_desc')"
-      help-key="project" :help-text="t('contextHelpPages.project')">
-    </PageHeader>
+      help-key="project" :help-text="t('contextHelpPages.project')" />
     <div v-if="allowed" class="row items-center">
-      <q-tabs v-model="view" class="col-12 col-md text-primary" align="left" active-color="primary" indicator-color="primary"
-        :aria-label="t('project.view')">
-        <q-tab v-for="(icon, name) in views" :key="name" :name="name" :icon="icon" :label="t('project.' + name)" />
-      </q-tabs>
-      <div class="row items-center col-12 col-md-auto no-wrap q-my-sm">
-        <ProjectSelect class="col" style="min-width: min(230px, 45vw)"
-          :model-value="current?.id ?? 0"
+      <div class="row items-center col-12 col-md-5 no-wrap q-my-sm">
+        <q-btn outline color="primary" icon="arrow_back" :label="t('project.projects')"
+          class="q-mr-md" to="/project/projects" />
+        <ProjectSelect large class="col" :model-value="catalog ? current?.id ?? 0 : undefined"
           :options="[{ id: 0, icon: null, label: t('project.allProjects') }, ...(catalog?.projects ?? [])]"
-          :disable="!catalog || selecting" @update:model-value="selectProject" />
-        <q-btn flat round color="primary" icon="folder_open" to="/project/projects" :aria-label="t('project.manageProjects')">
-          <q-tooltip>{{ t('project.manageProjects') }}</q-tooltip>
-        </q-btn>
-        <q-btn flat round color="primary" icon="edit" :disable="!current || selecting"
-          :aria-label="t('project.openProject')" @click="editing = current?.id">
-          <q-tooltip>{{ t('project.openProject') }}</q-tooltip>
-        </q-btn>
+          :disable="!catalog" @update:model-value="selectProject">
+          <template #append>
+            <q-btn flat round dense color="primary" icon="edit" :disable="!current"
+              :aria-label="t('project.openProject')" @click.stop="editing = current?.id">
+              <q-tooltip>{{ t('project.openProject') }}</q-tooltip>
+            </q-btn>
+          </template>
+        </ProjectSelect>
+      </div>
+      <div class="row items-center no-wrap col-12 col-md" :class="$q.screen.lt.md ? 'q-mt-sm' : 'q-ml-md'">
+        <q-tabs v-model="view" :dense="$q.screen.lt.md"
+          class="col text-primary" :class="{ 'compact-tabs': $q.screen.lt.md }"
+          align="left" active-color="primary" indicator-color="primary"
+          :aria-label="t('project.view')">
+          <q-tab v-for="(icon, name) in views" :key="name" :name="name" :icon="icon" :label="t('project.' + name)" />
+        </q-tabs>
+        <q-btn v-if="catalog && !writable.length && access.hasPrivilege(privileges.PROJECT_EDIT)" color="primary" icon="add"
+          :label="t('project.newProject')" @click="editing = 0" />
+        <q-btn v-if="canCreate" color="primary" icon="add_circle_outline" :disable="!catalog"
+          :flat="$q.screen.lt.md" :round="$q.screen.lt.md" :label="$q.screen.lt.md ? undefined : t('project.newTask')"
+          :aria-label="t('project.newTask')" aria-haspopup="dialog" @click="startCreation" />
       </div>
     </div>
-    <q-separator v-if="allowed" class="q-mb-md" />
     <q-linear-progress v-if="access.loading" indeterminate :aria-label="t('common.loading')" />
     <q-banner v-else-if="!allowed" role="alert">{{ t('project.cards.unavailable') }}</q-banner>
     <template v-else>
@@ -36,27 +45,29 @@
         {{ t('project.error') }}
         <template #action><q-btn color="primary" :label="t('common.retry')" @click="refresh" /></template>
       </q-banner>
-      <div class="row items-center q-mb-sm">
-        <h2 class="text-h6 text-weight-medium q-ma-none col">{{ t('project.cards.tasks') }}</h2>
-        <q-btn v-if="catalog && !writable.length && access.hasPrivilege(privileges.PROJECT_EDIT)" color="primary" icon="add"
-          :label="t('project.newProject')" @click="editing = 0" />
-        <q-btn v-if="canCreate" color="primary" icon="add_circle_outline" :disable="!catalog"
-          :label="t('project.newTask')" aria-haspopup="dialog" @click="startCreation" />
-      </div>
-      <q-separator />
-      <q-expansion-item dense default-opened switch-toggle-side :label="t('project.filters')" header-class="q-px-none">
-        <div class="q-pb-sm">
+      <q-card flat bordered role="group" aria-labelledby="task-filters-title" class="q-mt-sm q-pa-md">
+        <div class="row items-center">
+          <q-btn v-if="$q.screen.lt.md" id="task-filters-title" flat no-caps align="left" class="col"
+            icon="filter_list" :label="t('project.filters')" :icon-right="filtersOpen ? 'expand_less' : 'expand_more'"
+            :aria-expanded="filtersOpen" aria-controls="task-filters" @click="filtersOpen = !filtersOpen" />
+          <template v-else>
+            <q-icon name="filter_list" color="primary" size="sm" class="q-mr-sm" />
+            <h2 id="task-filters-title" class="col text-subtitle1 text-weight-medium q-ma-none">{{ t('project.filters') }}</h2>
+          </template>
+          <q-btn v-if="filtered" flat round dense icon="filter_alt_off" :aria-label="t('project.reset')" @click="clearFilters">
+            <q-tooltip>{{ t('project.reset') }}</q-tooltip>
+          </q-btn>
+        </div>
+        <div id="task-filters" v-show="!$q.screen.lt.md || filtersOpen" class="q-pt-sm">
           <div class="row q-col-gutter-sm items-center">
             <q-select v-if="catalog" v-model="status" outlined dense clearable emit-value map-options class="col-12 col-md-3"
               :label="t('project.statusFilter')" :options="catalog.statuses" option-value="code" :option-label="statusOptionLabel" />
             <q-input v-model="search" class="col-12 col-md" dense outlined clearable :debounce="300" :label="t('project.search')">
               <template #prepend><q-icon name="search" /></template>
             </q-input>
-            <q-btn flat round color="primary" icon="filter_list" :aria-label="t('project.filters')" :aria-expanded="moreFilters" @click="moreFilters = !moreFilters" />
             <q-toggle v-model="mine" :label="t('project.mine')" />
-            <q-btn v-if="filtered" flat round icon="filter_alt_off" :aria-label="t('project.reset')" @click="clearFilters" />
           </div>
-          <div v-if="catalog && moreFilters" class="row q-col-gutter-sm q-mt-xs">
+          <div v-if="catalog" class="row q-col-gutter-sm q-mt-xs">
             <OwnerSelect v-model="owner" class="col-12 col-md-3" clearable :options="owners" :label="t('project.owner')" />
             <q-select v-model="priority" outlined dense clearable class="col-12 col-md-3" :label="t('project.priorityFilter')"
               :options="['HIGH','NORMAL','LOW']" :option-label="priorityLabel" />
@@ -68,8 +79,7 @@
             <q-input v-model="due" class="col-12 col-md-3" type="date" stack-label outlined dense clearable :label="t('project.dueBefore')" />
           </div>
         </div>
-      </q-expansion-item>
-      <q-separator />
+      </q-card>
       <div class="q-mt-md">
         <q-linear-progress v-if="loading || !catalog && !contextFailed" indeterminate :aria-label="t('common.loading')" />
         <q-banner v-else-if="error" role="alert">
@@ -105,6 +115,8 @@ import { OwnerSelect, type OwnerOption } from '@/app/share'
 import { TopicSelect } from '@/app/topic'
 import { projectService, type ProjectCatalog, type ProjectDetail, type ProjectFilters, type TaskStatus, type Priority } from '../service'
 import { useProjectReader } from '../useProjectReader'
+import { useProjectSession } from '../projectSession'
+import ProjectsPage from './projects.vue'
 import { useProjectLabels } from '../presentation'
 import ProjectDialog from '../components/ProjectDialog.vue'
 import CategorySelect from '../components/CategorySelect.vue'
@@ -125,29 +137,35 @@ const catalog = shallowRef<ProjectCatalog>()
 const parent = shallowRef<ProjectDetail>()
 const owners = computed<OwnerOption[]>(() => (catalog.value?.principals ?? []).flatMap(p =>
   p.kind === 'team' ? [] : [{ ...p, kind: p.kind }]))
-const contextFailed = ref(false), selecting = ref(false)
+const contextFailed = ref(false)
+const session = useProjectSession()
+watch(() => route.query.project_id, value => {
+  if (typeof value === 'string' && /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 2147483647) {
+    session.select(Number(value))
+  }
+}, { immediate: true })
+const acrossProjects = computed(() => route.query.mine === '1' || !!route.query.topic_id || route.query.all === '1')
+const showProjects = computed(() => !session.projectId && !parentId.value && !acrossProjects.value)
 const editing = ref<number>()
 const writable = computed(() => catalog.value?.projects.filter(p => p.can_write) ?? [])
 const current = computed(() => {
   if (parentId.value) return catalog.value?.projects.find(p => p.id === parent.value?.project_id)
-  if (route.query.mine || route.query.topic_id) return undefined
-  return catalog.value?.projects.find(p => p.current)
+  if (acrossProjects.value) return undefined
+  return catalog.value?.projects.find(p => p.id === session.projectId)
 })
-async function selectProject(id: number) {
-  if (selecting.value) return
-  selecting.value = true
-  try {
-    await projectService.selectProject(id || null)
-    if (parentId.value || route.query.mine || route.query.topic_id) await router.replace('/project')
-    refresh()
-  } catch { contextFailed.value = true }
-  finally { selecting.value = false }
+function selectProject(id: number) {
+  if (!id) {
+    void router.replace({ path: '/project', query: { all: '1' } })
+    return
+  }
+  session.select(id)
+  void router.replace({ path: '/project', query: { project_id: id } })
 }
-watch([allowed, revision, parentId], async ([readable, , id], _, cleanup) => {
+watch([allowed, revision, parentId, showProjects], async ([readable, , id, browsing], _, cleanup) => {
   catalog.value = undefined
   parent.value = undefined
   contextFailed.value = false
-  if (!readable) return
+  if (!readable || browsing) return
   const controller = new AbortController()
   cleanup(() => controller.abort())
   const { signal } = controller
@@ -156,6 +174,8 @@ watch([allowed, revision, parentId], async ([readable, , id], _, cleanup) => {
       projectService.taskCatalog(signal), id ? projectService.get(id, signal) : undefined,
     ])
     if (signal.aborted) return
+    if (session.projectId && !data.projects.some(project => project.id === session.projectId)) session.select()
+    if (showProjects.value) return
     catalog.value = data
     parent.value = branch
   } catch {
@@ -163,8 +183,9 @@ watch([allowed, revision, parentId], async ([readable, , id], _, cleanup) => {
   }
 }, { immediate: true })
 
+const filtersOpen = ref(false)
 const mine = ref(false), search = ref(''), owner = ref(''), due = ref('')
-const topic = ref<string | null>(null), moreFilters = ref(false)
+const topic = ref<string | null>(null)
 const status = ref<TaskStatus | null>(null), priority = ref<Priority | null>(null)
 const tracker = ref<number | null>(null), category = ref<number | null>(null)
 function clearFilters() {
@@ -176,7 +197,6 @@ watch(() => route.query, query => {
   clearFilters()
   mine.value = query.mine === '1'
   topic.value = typeof query.topic_id === 'string' ? query.topic_id : null
-  moreFilters.value = Boolean(topic.value)
 }, { immediate: true })
 
 const filtered = computed(() => Boolean(mine.value || search.value || owner.value || due.value || topic.value ||
@@ -198,7 +218,7 @@ const { result, loading, error, load, reset } = usePaginatedQuery(pagination, ({
 let previousFilters: ProjectFilters | undefined
 watch([catalog, filters], ([ready, query]) => {
   reset()
-  if (!ready) return
+  if (!ready || showProjects.value || (!query.project_id && !acrossProjects.value && !parentId.value)) return
   if (JSON.stringify(query) !== JSON.stringify(previousFilters)) pagination.value.page = 1
   previousFilters = query
   void load()
@@ -215,7 +235,26 @@ function created(id: number) {
   openTask(id)
   refresh()
 }
-watch([parentId, allowed, () => access.hasPrivilege(privileges.PROJECT_EDIT)], () => {
+watch([parentId, allowed, () => session.projectId, () => access.hasPrivilege(privileges.PROJECT_EDIT)], () => {
   draft.value = undefined
 })
 </script>
+
+<style scoped>
+.q-tabs.q-tabs--dense.compact-tabs :deep(.q-tab) {
+  min-height: 44px;
+  padding-inline: 8px;
+}
+
+.q-tabs.q-tabs--dense.compact-tabs :deep(.q-tab__content) {
+  gap: 4px;
+}
+
+.q-tabs.q-tabs--dense.compact-tabs :deep(.q-tab__icon) {
+  font-size: 20px;
+}
+
+.q-tabs.q-tabs--dense.compact-tabs :deep(.q-tab__label) {
+  font-size: 0.875rem;
+}
+</style>

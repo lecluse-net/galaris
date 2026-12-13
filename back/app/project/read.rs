@@ -116,15 +116,21 @@ pub(super) async fn catalog(db: &mut PgConnection) -> Result<Value> {
 pub(crate) async fn chat_readers(
     db: &mut Tx<'_>,
     actor: &crate::core::user::Actor,
-    task: i32,
+    object: i32,
+    is_project: bool,
 ) -> Result<Vec<i32>> {
     if !authorize::lock_any(db, actor.user.id, actor.role_id, ACCESS).await? {
         return Err(denied());
     }
     let share: Uuid = sqlx::query_scalar(
+        if is_project {
+            "SELECT p.share_id FROM projects p JOIN share_effective_access e ON e.share_id=p.share_id
+             WHERE p.id=$1 AND e.user_id=$2 AND p.deleted_at IS NULL"
+        } else {
         "SELECT p.share_id FROM project_tasks t JOIN projects p ON p.id=t.project_id
          JOIN share_effective_access e ON e.share_id=p.share_id AND e.user_id=$2
-         WHERE t.id=$1 AND t.deleted_at IS NULL AND p.deleted_at IS NULL",
-    ).bind(task).bind(actor.user.id).fetch_optional(&mut **db).await?.ok_or_else(missing)?;
+         WHERE t.id=$1 AND t.deleted_at IS NULL AND p.deleted_at IS NULL"
+        },
+    ).bind(object).bind(actor.user.id).fetch_optional(&mut **db).await?.ok_or_else(missing)?;
     Ok(share::agent_readers(db, share).await?)
 }

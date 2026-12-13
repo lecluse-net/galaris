@@ -335,9 +335,9 @@ async fn admit_project(
 ) -> Result<Option<i32>, LaunchError> {
     let task = if let Some(uri) = uri {
         let task = uri
-            .strip_prefix("galaris://project_task/")
-            .and_then(|value| value.parse::<i32>().ok())
-            .filter(|id| *id > 0 && uri == format!("galaris://project_task/{id}"))
+            .strip_prefix("galaris://task/")
+            .or_else(|| uri.strip_prefix("galaris://project_task/"))
+            .and_then(|value| value.parse::<i32>().ok().filter(|id| *id > 0 && id.to_string() == value))
             .ok_or(LaunchError::InvalidInput)?;
         sqlx::query("SELECT pg_advisory_xact_lock(185211,1)")
             .execute(&mut **tx)

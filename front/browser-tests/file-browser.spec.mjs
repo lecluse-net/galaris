@@ -803,3 +803,25 @@ test('the attachment picker opens locations directly and handles an empty scheme
   await expect(page.getByRole('main').getByText('This directory is empty.', { exact: true })).toBeVisible()
   expect(await page.evaluate(() => window.testApp.events.filter(event => event.name === 'update:selected'))).toEqual([])
 })
+
+test('project resources show their names and chosen icons in Files', async ({ page }, testInfo) => {
+  await setup(page)
+  const projects = { ...entry('galaris://project/', 'Projects', true), label_code: 'collection_project' }
+  const tasks = { ...entry('galaris://task/', 'Tasks', true), label_code: 'collection_task' }
+  const project = { ...entry('galaris://project/1', 'project-1.json'), metadata: { label: 'Field survey', icon: 'emoji:1F332' } }
+  const task = { ...entry('galaris://task/1', 'project_task-1.json'), metadata: { label: 'Field survey · Measure trees' } }
+  await jsonRoute(page, '**/api/file-share/browser/schemes?*', [schemes[1]])
+  await page.route('**/api/file-share/browser/entries?*', route => {
+    const uri = new URL(route.request().url()).searchParams.get('uri')
+    return route.fulfill({ json: pageOf(uri, uri === projects.uri ? [project] : uri === tasks.uri ? [task] : [projects, tasks]) })
+  })
+  await mount(page, routeComponent, { locale: 'fr', route: '/files?agent_id=7', browserHistory: true, privileges: ['FILE_ACCESS', 'PROJECT_ACCESS'] })
+  const root = page.getByRole('button', { name: 'Ouvrir Galaris', exact: true })
+  await root.click()
+  await expect(page.locator('.file-tree')).toContainText('Projets')
+  await page.getByRole('button', { name: 'Ouvrir Projets', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Ouvrir Field survey', exact: true })).toContainText('🌲')
+  await page.screenshot({ path: testInfo.outputPath('project-icons.png') })
+  await page.locator('.file-tree').getByText('Tâches', { exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Ouvrir Field survey · Measure trees', exact: true })).toBeVisible()
+})

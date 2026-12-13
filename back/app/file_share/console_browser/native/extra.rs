@@ -26,7 +26,7 @@ pub(in crate::app::file_share) fn parse_path(raw: &str) -> Result<(&str, Vec<Str
             parts.push(part);
         }
     }
-    Ok((kind, parts))
+    Ok((if kind == "project_task" { "task" } else { kind }, parts))
 }
 
 pub(in crate::app::file_share) fn positive(id: &str) -> Result<i32, ApiError> {
@@ -50,7 +50,15 @@ fn descriptor(kind: &str, row: &Value) -> Value {
         .as_str()
         .or_else(|| row["title"].as_str())
         .unwrap_or_default();
+    if kind == "task" {
+        item["name"] = json!(project::resources::task_label(row));
+        item["metadata"]["label"] = item["name"].clone();
+        return item;
+    }
     item["metadata"]["label"] = json!(label);
+    if kind == "project" {
+        item["metadata"]["icon"] = row["icon"].clone();
+    }
     if kind == "process" {
         let (prefix, key) = if let Some(code) = row["native_code"].as_str() {
             item["metadata"]["native_code"] = json!(code);
@@ -86,7 +94,9 @@ pub(super) async fn fetch(
     offset: usize,
     size: usize,
 ) -> Result<Vec<Value>, ApiError> {
-    let rows = if kind == "project_task" {
+    let rows = if kind == "project" {
+        project::resources::browse_projects(tx, actor, None, q, offset, size).await?
+    } else if kind == "task" {
         project::browse_tasks(tx, actor, None, q, offset, size).await?
     } else {
         let target = if kind == "runs" {
@@ -201,7 +211,9 @@ async fn resolve(
                 return Err(invalid());
             }
             let id = &parts[0];
-            let mut rows = if kind == "project_task" {
+            let mut rows = if kind == "project" {
+                project::resources::browse_projects(&mut tx, actor, Some(positive(id)?), "", 0, 1).await?
+            } else if kind == "task" {
                 project::browse_tasks(&mut tx, actor, Some(positive(id)?), "", 0, 1).await?
             } else {
                 let target = if is_runs {
@@ -614,6 +626,20 @@ fn skills(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn project_files_keep_stable_links_and_human_names() {
+        let project = descriptor("project", &json!({"id":8, "label":"Survey", "icon":"folder:green"}));
+        assert_eq!(project["name"], "Survey");
+        assert_eq!(project["metadata"]["icon"], "folder:green");
+        assert_eq!(project["uri"], "galaris://project/8");
+        for uri in ["galaris://task/8", "galaris://project_task/8"] {
+            let (kind, _) = parse_path(uri).unwrap();
+            let task = descriptor(kind, &json!({"id":8, "project_label":"Survey", "title":"Measure"}));
+            assert_eq!(task["name"], "Survey · Measure");
+            assert_eq!(task["uri"], "galaris://task/8");
+        }
+    }
+
     #[test]
     fn rejects_mixed_package_paths_before_opening_files() {
         for uri in [
