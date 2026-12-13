@@ -2188,19 +2188,27 @@ async fn dispatch(
                     .arguments
                     .get("uri")
                     .and_then(Value::as_str)
-                    .is_some_and(|uri| uri.starts_with("galaris://agent/")) =>
+                    .is_some_and(super::file_directory::handles) =>
         {
-            match crate::app::file_share::agent_directory::read(
+            match super::file_directory::read(
                 tx,
                 binding.agent,
                 read.name(),
                 call.arguments.clone(),
+                Some(call.turn_id),
             )
             .await
             {
                 Ok(value) => Outcome::Completed(Value::String(value.to_string())),
                 Err(InferenceError::Forbidden) => {
-                    Outcome::Rejected(Value::String("Agent profile unavailable.".into()))
+                    let message = if call.arguments.get("uri").and_then(Value::as_str)
+                        .is_some_and(crate::app::file_share::goal_directory::handles)
+                    {
+                        "Goal resource unavailable."
+                    } else {
+                        "Agent profile unavailable."
+                    };
+                    Outcome::Rejected(Value::String(message.into()))
                 }
                 Err(InferenceError::InvalidRequest(_)) => invalid(),
                 Err(error) => return Err(error),

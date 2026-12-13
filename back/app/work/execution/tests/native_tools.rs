@@ -782,6 +782,127 @@ async fn approval_journey(name: &str, filter: &str) -> Result<(), Box<dyn std::e
     Ok(())
 }
 
+async fn goal_directory_receipts(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    context: &Context,
+    agent: i32,
+    files: i32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::app::mcp::{native::ToolReceipt, seed_goal};
+    let key = Encryption::from_master_key(Some("synthetic goal receipt key for testing"), false)?;
+    let mut probe = tx.begin().await?;
+    let (other, _) = seed_work(&mut probe, WorkDriver::Internal).await?;
+    let (goal, cycle) = seed_goal(&mut probe, other.agent_id).await?;
+    // Inside an open window, replay must not move next_cycle_at forward.
+    let turn_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.llm_calls
+         (id,agent_id,provider_name,provider_code,requested_model,effective_model,status,stream,
+          request_messages,prompt,system_prompt,response_text,reasoning,tool_calls,usage,
+          input_tokens,output_tokens,total_tokens,cache_read_tokens,cache_write_tokens,
+          reasoning_tokens,started_at,duration,created_at,updated_at)
+         VALUES($1,$2,'Synthetic','synthetic','test','test','running',false,
+             '[]','','','','','[]','{}',0,0,0,0,0,0,'2026-01-05 11:00:00+00',0,now(),now())",
+    )
+    .bind(turn_id)
+    .bind(agent)
+    .execute(&mut *probe)
+    .await?;
+    sqlx::query(
+        "UPDATE public.goals SET next_cycle_at='2026-01-05 08:00:00+00',
+            schedule_enabled=true,schedule=$2 WHERE id=$1",
+    )
+    .bind(goal)
+    .bind(json!([{"weekdays":[0,1,2,3,4,5,6],"start_time":"00:00","end_time":"23:59"}]))
+    .execute(&mut *probe)
+    .await?;
+    sqlx::query(
+        "INSERT INTO public.services(code,label,description,connection_schema)
+         VALUES('goal','Goal','','{}') ON CONFLICT(code) DO NOTHING",
+    )
+    .execute(&mut *probe)
+    .await?;
+    let account: i32 = sqlx::query_scalar(
+        "INSERT INTO public.connections(service_id,agent_id,active)
+         SELECT id,$1,true FROM public.services WHERE code='goal' RETURNING id",
+    )
+    .bind(agent)
+    .fetch_one(&mut *probe)
+    .await?;
+    sqlx::query(
+        "INSERT INTO public.connection_params(connection_id,param_name,param_value)
+         VALUES($1,'services.management_scope','all')",
+    )
+    .bind(account)
+    .execute(&mut *probe)
+    .await?;
+    let definitions = catalogue(&mut probe, context).await?;
+    let mut receipts = Vec::new();
+    for (name, uri) in [
+        ("file_list", format!("galaris://goal/{goal}/cycles/")),
+        ("file_info", format!("galaris://goal_cycle/{cycle}")),
+        ("file_read", format!("galaris://goal/{goal}")),
+        ("file_read", format!("galaris://goal_cycle/{cycle}")),
+    ] {
+        let def = definitions.iter().find(|def| def.name == name).unwrap();
+        let call = EffectCall {
+            turn_id,
+            operation_id: Uuid::new_v4(),
+            tool_call_id: name.into(),
+            tool_name: name.into(),
+            policy: def.policy,
+            arguments: json!({"uri":uri}).as_object().unwrap().clone(),
+        };
+        let Outcome::Completed(content) = invoke(&mut probe, context, &def.binding, &call).await?
+        else {
+            panic!("Expected an authorized {name} on {uri}");
+        };
+        let page: Value = serde_json::from_str(content.as_str().unwrap())?;
+        assert_eq!(page["uri"], uri);
+        if name == "file_read" && uri.starts_with("galaris://goal/") {
+            let body: Value = serde_json::from_str(page["content"].as_str().unwrap())?;
+            assert_eq!(body["next_cycle_at"], "2026-01-05T11:00:00Z");
+        }
+        let receipt = ToolReceipt {
+            call,
+            binding: def.binding.clone(),
+            content,
+            rejected: false,
+            approval: None,
+        };
+        receipt.verify(&mut probe, context, &key).await?;
+        receipts.push(receipt);
+    }
+    // Both the File Sharing binding and the Goal delegation must still be live.
+    let mut mismatched = receipts[2].clone();
+    mismatched.binding = receipts[1].binding.clone();
+    assert!(mismatched.verify(&mut probe, context, &key).await.is_err());
+    for id in [files, account] {
+        let mut revoked = probe.begin().await?;
+        sqlx::query("UPDATE public.connections SET active=false WHERE id=$1")
+            .bind(id)
+            .execute(&mut *revoked)
+            .await?;
+        for receipt in &receipts {
+            assert!(receipt.verify(&mut revoked, context, &key).await.is_err());
+        }
+        revoked.rollback().await?;
+    }
+    sqlx::query("UPDATE public.goals SET deleted_at=now() WHERE id=$1")
+        .bind(goal)
+        .execute(&mut *probe)
+        .await?;
+    for receipt in receipts {
+        assert!(receipt.verify(&mut probe, context, &key).await.is_err());
+        assert!(matches!(
+            invoke(&mut probe, context, &receipt.binding, &receipt.call).await?,
+            Outcome::Rejected(_)
+        ));
+    }
+    probe.rollback().await?;
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_work_documentation_reads_require_both_accounts_and_bound_source()
@@ -865,6 +986,7 @@ async fn postgres_work_documentation_reads_require_both_accounts_and_bound_sourc
         }
         let visible = catalogue(&mut tx, &context).await?;
         assert!(visible.iter().any(|def| def.name == "file_list"));
+        Box::pin(goal_directory_receipts(&mut tx, &context, agent, accounts[1])).await?;
         // File Sharing has its own live directory grant. Agent metadata is
         // professional only. JSON offsets count characters, sizes count bytes.
         {

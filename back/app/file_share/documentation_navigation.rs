@@ -167,14 +167,7 @@ impl Request {
 
     pub(crate) fn execute(self, corpus: Option<&Corpus>) -> Result<String, Error> {
         let output = match (self.operation, self.location) {
-            (Operation::Info, None) => collection_descriptor(
-                ROOT,
-                "Galaris",
-                "scheme_galaris",
-                "galaris",
-                "application/vnd.galaris.collection+json",
-                json!({}),
-            ),
+            (Operation::Info, None) => root_descriptor(),
             (Operation::List { cursor, limit }, None) => {
                 let position = root_offset(&cursor)?;
                 let mut entries = vec![super::agent_directory::collection()];
@@ -185,6 +178,7 @@ impl Request {
                         None,
                     ));
                 }
+                entries.push(super::goal_directory::collection());
                 let more = entries.len().saturating_sub(position) > limit;
                 listing(
                     ROOT,
@@ -315,4 +309,28 @@ pub(super) fn listing(
         list["next_cursor"] = Value::String(cursor);
     }
     list
+}
+
+pub(super) fn root_descriptor() -> Value {
+    collection_descriptor(
+        ROOT,
+        "Galaris",
+        "scheme_galaris",
+        "galaris",
+        "application/vnd.galaris.collection+json",
+        json!({}),
+    )
+}
+
+pub(super) fn json_page(uri: &str, media: &str, source: &str, offset: usize, limit: usize) -> Value {
+    let total = source.chars().count();
+    let start = offset.min(total);
+    let end = start.saturating_add(limit).min(total);
+    let content: String = source.chars().skip(start).take(end - start).collect();
+    let mut page = json!({"uri":uri,"indexing_status":"excluded","media_type":media,"encoding":"utf-8",
+        "content":content,"start":start,"end":end,"total":total});
+    if end < total {
+        page["next_offset"] = json!(end);
+    }
+    page
 }

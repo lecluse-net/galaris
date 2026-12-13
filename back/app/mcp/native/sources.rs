@@ -33,14 +33,14 @@ impl Read {
     pub(super) fn description(self) -> &'static str {
         match self {
             Self::Documentation(Operation::ReadSource) => {
-                "Read an exact galaris://documentation/..., galaris://agent/<id> profile JSON, or shared document://<uuid> text URI. Pass revision for a saved Document version. No selector. For HTML offset counts whole blocks and max_chars bounds serialized content."
+                "Read an exact galaris://documentation/... source, JSON at galaris://agent/<id>, galaris://goal/<uuid> or galaris://goal_cycle/<uuid>, or shared document://<uuid> text. Pass revision for a saved Document version. No selector. For HTML offset counts whole blocks and max_chars bounds serialized content."
             }
             Self::Documentation(op) => op.description(),
             Self::Navigation(navigation::Tool::List) => {
-                "List galaris://agent/, a documentation collection or document://folders/<uuid>/ shared with both the requester and the agent. Use document://folders/ for discovery and next_cursor to continue."
+                "List galaris://agent/, galaris://goal/, galaris://goal_cycle/, a documentation collection or document://folders/<uuid>/ shared with both the requester and the agent. Use document://folders/ for discovery and next_cursor to continue."
             }
             Self::Navigation(navigation::Tool::Info) => {
-                "Inspect galaris://agent/<id> or an exact documentation, document://<uuid> or document://folders/<uuid>/ URI."
+                "Inspect galaris://agent/<id>, galaris://goal/<uuid>, galaris://goal_cycle/<uuid> or an exact documentation, document://<uuid> or document://folders/<uuid>/ URI."
             }
         }
     }
@@ -51,7 +51,7 @@ impl Read {
                 let mut schema = Operation::ReadSource.schema();
                 schema["properties"]["revision"] = serde_json::json!({"type":["integer","null"],"minimum":1,"description":"Saved content revision for a document:// URI."});
                 schema["properties"]["uri"]["description"] = Value::String(
-                    "Exact documentation source, agent profile or shared Document URI.".into(),
+                    "Exact documentation source, agent profile, goal, goal cycle or shared Document URI.".into(),
                 );
                 schema
             }

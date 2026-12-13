@@ -45,16 +45,7 @@ pub(crate) async fn read(
             documentation_read::parse_arguments(args).map_err(|_| INVALID)?;
         let payload = profile::resource(tx, agent, identifier(&uri)?).await?;
         let source = serde_json::to_string_pretty(&payload).map_err(|_| InferenceError::Storage)?;
-        let total = source.chars().count();
-        let start = offset.min(total);
-        let end = (start + limit).min(total);
-        let content: String = source.chars().skip(start).take(end - start).collect();
-        let mut page = json!({"uri":uri,"indexing_status":"excluded","media_type":MEDIA,"encoding":"utf-8",
-            "content":content,"start":start,"end":end,"total":total});
-        if end < total {
-            page["next_offset"] = json!(end);
-        }
-        return Ok(page);
+        return Ok(nav::json_page(&uri, MEDIA, &source, offset, limit));
     }
     let tool = match name {
         "file_info" => nav::Tool::Info,

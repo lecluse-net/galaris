@@ -230,7 +230,7 @@ impl Tool {
             Self::Skill(read) => (read.declaration().name, read.declaration().description),
             Self::Documentation(Operation::ReadSource) => (
                 "File Read",
-                "Read a character page of galaris://agent/<id> professional profile JSON, or a documentation source under the separate documentation_catalog grant.",
+                "Read a character page of an agent profile, goal or goal cycle as JSON, or a documentation source under the separate documentation_catalog grant.",
             ),
             Self::DocumentRead(op) => (op.tool().name, op.tool().description),
             Self::Analysis => ("Document Analysis Get", caps::ANALYSIS_GET.description),
@@ -372,7 +372,7 @@ impl Tool {
             Self::Documentation(Operation::ReadSource) => {
                 let mut schema = Operation::ReadSource.schema();
                 schema["properties"]["uri"]["description"] = json!(
-                    "Exact packaged documentation source or galaris://agent/<id> profile URI."
+                    "Exact packaged documentation source, galaris://agent/<id>, galaris://goal/<uuid> or galaris://goal_cycle/<uuid> URI."
                 );
                 schema
             }
@@ -607,7 +607,7 @@ pub(super) async fn list(
                     Tool::Documentation(Operation::ReadSource) | Tool::NavigateDocumentation(_)
                 )
             {
-                let description = "Use document://folders/ for listing, and exact document:// or data:// URIs with both user and agent access for file_info and file_read. Work can also read its own Data creations. Profile and documentation URIs require their own permissions.";
+                let description = "List galaris://agent/, galaris://goal/ or galaris://goal_cycle/ and use exact returned URIs for file_info and file_read. Documentation requires documentation_catalog. Use document://folders/ for listing and exact document:// or data:// URIs with both user and agent access. Work can also read its own Data creations.";
                 definition["description"] = json!(description);
                 definition["inputSchema"]["properties"]["uri"]["description"] = json!(description);
             }
@@ -795,7 +795,7 @@ pub(super) async fn dispatch(
     if files
         && params["arguments"]["uri"]
             .as_str()
-            .is_some_and(|uri| uri.starts_with("galaris://agent/"))
+            .is_some_and(super::file_directory::handles)
     {
         if tool.authorize(tx, principal).await?.is_none() {
             return Ok(Dispatch::Complete(tool_error(NOT_AVAILABLE)));
@@ -805,11 +805,12 @@ pub(super) async fn dispatch(
             return Ok(Dispatch::Complete(invalid_arguments(&schema)));
         };
         let warning = remove_extra_arguments(&mut arguments, &schema, tool.name());
-        let result = match crate::app::file_share::agent_directory::read(
+        let result = match super::file_directory::read(
             tx,
             principal.agent_id,
             tool.name(),
             arguments,
+            None,
         )
         .await
         {

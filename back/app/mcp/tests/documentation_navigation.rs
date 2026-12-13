@@ -87,6 +87,7 @@ async fn postgres_mcp_documentation_navigation_checks_both_grants_and_refreshes_
         .bind("galaris")
         .fetch_one(&mut *tx)
         .await?;
+    let (goal, cycle) = crate::app::mcp::seed_goal(&mut tx, agent).await?;
     tx.commit().await?;
     policy(&pool, catalogue, "documentation_catalog", "disabled").await?;
 
@@ -127,7 +128,26 @@ async fn postgres_mcp_documentation_navigation_checks_both_grants_and_refreshes_
     let body = read["content"].as_str().unwrap();
     assert_eq!(info["size"], body.len());
     assert_eq!(serde_json::from_str::<Value>(body)?["id"], agent);
+    let goal_uri = format!("galaris://goal/{goal}");
+    let cycle_uri = format!("galaris://goal_cycle/{cycle}");
+    let folder = format!("{goal_uri}/");
+    let goals = output(call("file_list", json!({"uri":"galaris://goal/"})).await);
+    assert_eq!(goals["entries"][0]["uri"], folder);
+    let entries = output(call("file_list", json!({"uri":folder})).await);
+    assert_eq!(entries["entries"][0]["uri"], goal_uri);
+    assert_eq!(entries["entries"][1]["uri"], cycle_uri);
+    for uri in [&goal_uri, &cycle_uri] {
+        let info = output(call("file_info", json!({"uri":uri})).await);
+        let read = output(call("file_read", json!({"uri":uri})).await);
+        let body = read["content"].as_str().unwrap();
+        assert_eq!(info["size"], body.len());
+        assert_eq!(serde_json::from_str::<Value>(body)?["resource_uri"], uri.as_str());
+    }
     policy(&pool, files, "file_read", "disabled").await?;
+    failed(
+        call("file_read", json!({"uri":cycle_uri})).await,
+        "Tool not available",
+    );
     assert_eq!(
         call("file_read", json!({"uri":profile_uri})).await["isError"],
         true
@@ -135,9 +155,10 @@ async fn postgres_mcp_documentation_navigation_checks_both_grants_and_refreshes_
     policy(&pool, files, "file_read", "enabled").await?;
     policy(&pool, catalogue, "documentation_catalog", "enabled").await?;
     let discover = output(call("file_list", json!({"uri": ROOT})).await);
-    assert_eq!(discover["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(discover["entries"].as_array().unwrap().len(), 3);
     assert_eq!(discover["entries"][0]["uri"], "galaris://agent/");
     assert_eq!(discover["entries"][1]["uri"], DOCS);
+    assert_eq!(discover["entries"][2]["uri"], "galaris://goal/");
     assert_eq!(
         discover["entries"][0]["capabilities"],
         json!(["info", "list"])

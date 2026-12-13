@@ -28,6 +28,16 @@ pub(super) async fn details(
     global: bool,
     projected: bool,
 ) -> Result<Vec<Value>, sqlx::Error> {
+    details_at(db, goals, user, global, projected.then(chrono::Utc::now)).await
+}
+
+pub(super) async fn details_at(
+    db: &mut PgConnection,
+    goals: &[Uuid],
+    user: i32,
+    global: bool,
+    reference: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<Vec<Value>, sqlx::Error> {
     let rows = sqlx::query_as::<_, super::windows::Projection>(
         "SELECT jsonb_build_object(
             'id',g.id,'revision',g.revision,'title',g.title,'description',g.description,
@@ -94,11 +104,11 @@ pub(super) async fn details(
     .bind(global)
     .fetch_all(&mut *db)
     .await?;
-    if !projected {
+    let Some(now) = reference else {
         return Ok(rows.into_iter().map(|row| row.node).collect());
-    }
+    };
     let config = super::windows::settings(db).await?;
-    Ok(project(rows, &config))
+    Ok(project(rows, &config, now))
 }
 
 /// Resolve the live recipient scope independently of the notification payload.
@@ -142,12 +152,15 @@ pub(super) async fn tree(
     .bind(global)
     .fetch_all(db)
     .await?;
-    let items = project(rows, config);
+    let items = project(rows, config, chrono::Utc::now());
     Ok(serde_json::json!({"total":items.len(),"items":items}))
 }
 
-fn project(rows: Vec<super::windows::Projection>, config: &super::windows::Runtime) -> Vec<Value> {
-    let now = chrono::Utc::now();
+fn project(
+    rows: Vec<super::windows::Projection>,
+    config: &super::windows::Runtime,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<Value> {
     let zone = super::retrospective::timezone();
     let mut items = Vec::with_capacity(rows.len());
     for row in rows {

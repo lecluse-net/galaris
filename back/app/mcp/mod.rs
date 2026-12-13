@@ -1,6 +1,9 @@
 use crate::modules::Module;
 
 pub(crate) mod documentation;
+mod file_directory;
+#[cfg(test)]
+pub(crate) use file_directory::seed_goal;
 mod models;
 pub(crate) mod native;
 mod principal;

@@ -65,7 +65,7 @@ pub(crate) fn schema() -> Value {
     json!({
         "type": "object", "required": ["uri"], "additionalProperties": false,
         "properties": {
-            "uri": {"type": "string", "description": "Exact source URI returned by documentation_search (galaris://documentation/...)."},
+            "uri": {"type": "string", "description": "Exact URI returned by documentation_search or file_list, including galaris://goal/<uuid> and galaris://goal_cycle/<uuid>."},
             "offset": {"type": "integer", "default": 0},
             "max_chars": {"type": "integer", "default": DEFAULT_MAX_CHARS},
             "revision": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}], "default": null},

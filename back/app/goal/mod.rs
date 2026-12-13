@@ -17,6 +17,7 @@ mod process;
 pub(crate) use process::owns_run;
 mod read;
 mod referrers;
+pub(crate) mod resources;
 mod retrospective;
 mod router;
 mod terminal;

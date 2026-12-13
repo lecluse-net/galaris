@@ -2,6 +2,7 @@ use crate::modules::Module;
 
 mod access;
 pub(crate) mod agent_directory;
+pub(crate) mod goal_directory;
 mod catalogue_binding;
 mod catalogue_resources;
 #[cfg(target_os = "linux")]
