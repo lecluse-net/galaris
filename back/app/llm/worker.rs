@@ -76,10 +76,13 @@ pub(super) async fn call_timeout_minutes(pool: &PgPool) -> Result<u16, sqlx::Err
 }
 
 enum PhysicalOutcome {
+    #[cfg(target_os="linux")]
+    Screenshot(Box<tools::screenshot::Pending>),
     Process(Box<tools::process::Pending>),
     Summary(Box<tools::summary::Pending>),
     Mail(Box<tools::mail::Pending>),
     Probe(Box<tools::probe::Pending>),
+    Deferred(Box<tools::PendingBatch>),
     #[cfg(target_os="linux")]
     Media(Box<tools::media::Pending>),
     Tools(Box<tools::Chain>),
@@ -485,8 +488,21 @@ pub(crate) async fn execute(
         ))
         .await?;
         next_call = match outcome {
+            #[cfg(target_os="linux")]
+            PhysicalOutcome::Screenshot(pending) => {
+                match Box::pin(pending.run(store,pool,encryption,&claim,&request,shutdown)).await {
+                    Ok(chain)=>Some(NextCall::Tools(call_id,chain)),
+                    Err(error)=>return end_without_call(store,pool,encryption,&claim,&request,error,shutdown.is_cancelled()).await,
+                }
+            }
             PhysicalOutcome::Process(pending) => {
                 match Box::pin(pending.run(store,pool,encryption,&claim,shutdown)).await{
+                    Ok(chain)=>Some(NextCall::Tools(call_id,chain)),
+                    Err(error)=>return end_without_call(store,pool,encryption,&claim,&request,error,shutdown.is_cancelled()).await,
+                }
+            }
+            PhysicalOutcome::Deferred(pending) => {
+                match Box::pin(pending.run(store,pool,encryption,&claim,&request,shutdown)).await{
                     Ok(chain)=>Some(NextCall::Tools(call_id,chain)),
                     Err(error)=>return end_without_call(store,pool,encryption,&claim,&request,error,shutdown.is_cancelled()).await,
                 }
@@ -1446,6 +1462,12 @@ async fn drive(
                                             tx.commit().await?;
                                             return Ok(PhysicalOutcome::Settled);
                                         }
+                                        #[cfg(target_os="linux")]
+                                        Ok(tools::Progress::Screenshot(pending))=>{
+                                            store.finish_tool_turn_in(&mut tx,&claim.lease,call_id,&result,accounting).await?;
+                                            tx.commit().await?;
+                                            return Ok(PhysicalOutcome::Screenshot(pending));
+                                        }
                                         Ok(tools::Progress::Process(pending))=>{
                                             store.finish_tool_turn_in(&mut tx,&claim.lease,call_id,&result,accounting).await?;
                                             tx.commit().await?;
@@ -1456,6 +1478,11 @@ async fn drive(
                                             store.finish_tool_turn_in(&mut tx,&claim.lease,call_id,&result,accounting).await?;
                                             tx.commit().await?;
                                             return Ok(PhysicalOutcome::Media(pending));
+                                        }
+                                        Ok(tools::Progress::Deferred(pending))=>{
+                                            store.finish_tool_turn_in(&mut tx,&claim.lease,call_id,&result,accounting).await?;
+                                            tx.commit().await?;
+                                            return Ok(PhysicalOutcome::Deferred(pending));
                                         }
                                         Ok(tools::Progress::Probe(pending))=>{
                                             store.finish_tool_turn_in(&mut tx,&claim.lease,call_id,&result,accounting).await?;

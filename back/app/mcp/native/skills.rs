@@ -212,7 +212,7 @@ pub(crate) async fn verify_sensitive_context(
             .iter()
             .find(|t| t.name == "project_list")
             .ok_or(InferenceError::Forbidden)?;
-        let (mut current, _) = Tool::Project(tool).bind(tx, identity, context).await?;
+        let (mut current, _) = Tool::Project(tool).bind(tx, identity, context, false).await?;
         current.description = task_description(tx, context, tool).await?;
         fresh.push(current);
     }

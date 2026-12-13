@@ -289,6 +289,7 @@ async fn delivered_message(
          WHERE reply.id=$1 AND reply.messenger_room_id=$3 AND reply.messenger_room_id=input.messenger_room_id
            AND reply.connection_id=input.connection_id AND reply.service_id=input.service_id
            AND reply.messenger_user_id=input.sender_messenger_user_id AND reply.user_id=input.user_id
+           AND reply.contact_memory_item_id IS NOT DISTINCT FROM input.contact_memory_item_id
            AND reply.room_id=input.room_id AND reply.topic_id IS NOT DISTINCT FROM input.topic_id
            AND reply.topic_overridden=input.topic_overridden AND reply.reply_to IS NULL
            AND reply.platform='internal' AND reply.direction='outbound' AND reply.status='accepted'
@@ -346,6 +347,8 @@ async fn terminal(
          JOIN public.work_attempts a ON a.work_id=t.id AND a.attempt_number=t.attempt_count
          WHERE l.id=$1
            AND r.id=$3 AND r.room_id=$4 AND r.requester_user_id=$5
+           AND r.contact_memory_item_id IS NOT DISTINCT FROM m.contact_memory_item_id
+           AND t.contact_memory_item_id IS NOT DISTINCT FROM m.contact_memory_item_id
            AND r.status='SUCCEEDED' AND r.finished_at IS NOT NULL AND r.voice_session_id IS NULL
            AND r.delivery_state='DELIVERED' AND r.lease_token IS NULL AND r.lease_expires_at IS NULL
            AND r.control_action IS NULL AND r.effect_started
@@ -368,6 +371,7 @@ async fn terminal(
                WHERE output.round_id=r.id AND output.role='output' AND output.sequence=1
                  AND output.response_sequence=1 AND ack.direction='outbound' AND ack.status='accepted'
                  AND ack.platform='internal' AND ack.deleted_at IS NULL
+                 AND ack.contact_memory_item_id IS NOT DISTINCT FROM m.contact_memory_item_id
                  AND ack.messenger_room_id=room.id AND ack.connection_id=m.connection_id AND ack.service_id=m.service_id
                  AND ack.messenger_user_id=human.id AND ack.remote_message_id='standalone-round:' || r.id::text
                  AND ack.metadata->'conversation_round_id'=to_jsonb(r.id)

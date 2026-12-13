@@ -19,6 +19,7 @@ pub(super) fn looks_encrypted(value: &str) -> bool {
     })
 }
 
+#[derive(Clone)]
 pub struct Encryption {
     fernet: Fernet,
     authentication: Hmac<Sha256>,

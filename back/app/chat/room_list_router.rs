@@ -45,6 +45,7 @@ struct ListQuery {
     unread_only: bool,
     agent_id: Option<i32>,
     document_id: Option<Uuid>,
+    object_uri: Option<String>,
     participant: Option<String>,
 }
 
@@ -60,6 +61,7 @@ impl Default for ListQuery {
             unread_only: false,
             agent_id: None,
             document_id: None,
+            object_uri: None,
             participant: None,
         }
     }
@@ -109,10 +111,7 @@ async fn snapshot(
 ) -> Result<RoomPage, ApiError> {
     let mut db = super::recipients_router::authorize_snapshot(state, actor, headers, &[ACCESS]).await?;
     let global = managed_view(&mut db, actor, headers, query.agent_id).await?;
-    let document_agents = match query.document_id {
-        Some(id) => Some(crate::app::document::chat_readers(&mut db, actor, id).await?),
-        None => None,
-    };
+    let readers = super::context::readers(&mut db, actor, query.object_uri.as_deref(), query.document_id).await?;
     let rooms = native_room_list::list(
         &mut db,
         actor,
@@ -120,7 +119,7 @@ async fn snapshot(
             agent: query.agent_id,
             global,
             include_external: query.include_external,
-            document_agents: document_agents.as_deref(),
+            context_agents: readers.as_deref(),
             page: query.page,
             page_size: query.page_size,
             search: &query.search,

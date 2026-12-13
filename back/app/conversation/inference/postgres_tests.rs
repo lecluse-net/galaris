@@ -879,7 +879,7 @@ async fn assert_directory_boundaries(
                 .await?;
         sqlx::query(
             "INSERT INTO public.role_privileges(role_id,privilege_id)
-            SELECT $1,id FROM public.privileges WHERE code IN ('PROJECT_ACCESS','PROJECT_EDIT')",
+            SELECT $1,id FROM public.privileges WHERE code IN ('PROJECT_ACCESS','PROJECT_EDIT','PERMISSION_DECIDE','CHAT_SEND','DOCUMENT_ACCESS')",
         )
         .bind(role)
         .execute(&mut *reads)
@@ -904,6 +904,14 @@ async fn assert_directory_boundaries(
         .bind(round.agent_id)
         .fetch_one(&mut *reads)
         .await?;
+        // Enabled mutations belong to a Project conversation, not ordinary Chat.
+        // Old connection settings must not bring retired operations back.
+        sqlx::query(
+            "INSERT INTO connection_function_state(connection_id,function_name,enabled,state)
+             SELECT $1,name,true,'enabled' FROM unnest(ARRAY[
+                'project_create','project_topic','project_untopic','project_work'
+             ]) AS name",
+        ).bind(account).execute(&mut *reads).await?;
         let defs = native::catalogue(&mut reads, &ctx).await?;
         let mut projects: Vec<_> = defs
             .iter()
@@ -931,6 +939,253 @@ async fn assert_directory_boundaries(
             panic!("project list")
         };
         native::verify_receipt(&mut reads, &ctx, &list.binding, &tasks, &value).await?;
+        sqlx::query(
+            "UPDATE messenger_messages SET metadata=jsonb_build_object('chat_context_service','project')
+             WHERE id IN (SELECT message_id FROM conversation_round_messages WHERE round_id=$1 AND role='input')",
+        ).bind(round.round_id).execute(&mut *reads).await?;
+        let contextual = native::catalogue(&mut reads, &ctx).await?;
+        for tool in crate::app::services::native_capabilities::PROJECT {
+            assert!(
+                contextual.iter().any(|entry| entry.name == tool.name),
+                "Missing {}",
+                tool.name
+            );
+        }
+        let create = contextual
+            .iter()
+            .find(|d| d.name == "project_create")
+            .unwrap();
+        assert!(!contextual.iter().any(|d| matches!(
+            d.name.as_str(),
+            "project_topic" | "project_untopic" | "project_work"
+        )));
+        let project: i32 = sqlx::query_scalar(
+            "WITH config AS (INSERT INTO share_configs(id,resource_kind,global_access)
+             VALUES(gen_random_uuid(),'project',2) RETURNING id)
+             INSERT INTO projects(label,owner_user_id,created_by,share_id)
+             SELECT 'Synthetic project',$1,$1,id FROM config RETURNING id",
+        )
+        .bind(requester)
+        .fetch_one(&mut *reads)
+        .await?;
+        let mut change = call.clone();
+        change.operation_id = Uuid::new_v4();
+        change.tool_name = create.name.clone();
+        change.policy = create.policy;
+        change.arguments = json!({"project_id":project,"title":"Synthetic task"})
+            .as_object()
+            .unwrap()
+            .clone();
+        let Outcome::Completed(created) =
+            native::invoke(&mut reads, &ctx, &create.binding, &change).await?
+        else {
+            panic!("Contextual task creation failed")
+        };
+        assert!(created["id"].is_number());
+        native::verify_receipt(&mut reads, &ctx, &create.binding, &change, &created).await?;
+        use crate::app::messenger::{interaction_answer, native_input};
+        use crate::app::services::authorization_read::notifications;
+        sqlx::query("UPDATE messenger_room_users SET role='owner' WHERE room_id=$1")
+            .bind(room)
+            .execute(&mut *reads)
+            .await?;
+        sqlx::query(
+            "WITH identity AS (
+            INSERT INTO messenger_users(id,service_id,external_id,agent_id,is_ai,display_name)
+            VALUES(gen_random_uuid(),$1,'agent:'||$2::integer::text,$2,true,'Example') RETURNING id)
+            INSERT INTO messenger_room_users(room_id,user_id) SELECT $3,id FROM identity",
+        )
+        .bind(service)
+        .bind(round.agent_id)
+        .bind(room)
+        .execute(&mut *reads)
+        .await?;
+        let target = native_input::text_target(&mut reads, room, requester)
+            .await?
+            .unwrap();
+        use crate::app::mcp::native::conversation_approval as decision;
+        use crate::core::user::{Actor, Profile};
+        let actor = Actor {
+            user: Profile {
+                id: requester,
+                email: "example@example.invalid".into(),
+                display_name: None,
+                language: None,
+                document_open_mode: "default".into(),
+                document_library_mode: "default".into(),
+                is_active: true,
+                invitation_pending: false,
+                avatar_url: None,
+                created_at: chrono::Utc::now(),
+            },
+            role_id: Some(role),
+            web_session: true,
+            session_family: None,
+            auth_version: 0,
+            api_token_label: None,
+            api_token_hash: None,
+        };
+        let edit = contextual
+            .iter()
+            .find(|d| d.name == "project_edit")
+            .unwrap();
+        assert!(decision::required(&ctx, &edit.binding));
+        let id = created["id"].as_i64().unwrap() as i32;
+        let get = contextual.iter().find(|d| d.name == "project_get").unwrap();
+        let mut lookup = call.clone();
+        lookup.tool_name = get.name.clone();
+        lookup.arguments = serde_json::from_value(json!({"id":id}))?;
+        let Outcome::Completed(before) =
+            native::invoke(&mut reads, &ctx, &get.binding, &lookup).await?
+        else {
+            panic!("Task read failed")
+        };
+        let version = before["lock_version"].as_i64().unwrap();
+        change.tool_name = edit.name.clone();
+        change.policy = edit.policy;
+        change.arguments = serde_json::from_value(json!({"id":id,"expected_lock_version":version,
+            "fields":{"description":"<p>Approved change</p>"}}))?;
+        for allow in [false, true] {
+            change.operation_id = Uuid::new_v4();
+            assert!(
+                native::invoke(&mut reads, &ctx, &edit.binding, &change)
+                    .await
+                    .is_err()
+            );
+            decision::request(&mut reads, &ctx, &encryption, &edit.binding, &change).await?;
+            assert!(
+                decision::execute(&mut reads, &ctx, &encryption, &edit.binding, &change)
+                    .await
+                    .is_err()
+            );
+            notifications::deliver_in_test(&mut reads, &encryption, change.operation_id).await?;
+            let interaction: Uuid = sqlx::query_scalar(
+                "SELECT i.id FROM messenger_interactions i
+                JOIN service_action_authorizations a ON a.interaction_id=i.id
+                WHERE a.id=$1 AND i.room_id=$2 AND i.kind='tool_action_authorization'",
+            )
+            .bind(change.operation_id)
+            .bind(room.to_string())
+            .fetch_one(&mut *reads)
+            .await?;
+            let option = if allow { "allow" } else { "deny" };
+            Box::pin(interaction_answer::capture(
+                &mut reads,
+                Some(&encryption),
+                &actor,
+                &target,
+                interaction,
+                option,
+                Some("en"),
+            ))
+            .await
+            .map_err(|e| format!("Chat decision failed: {}", e.status()))?;
+            let mut altered = change.clone();
+            altered
+                .arguments
+                .insert("fields".into(), json!({"description":"Different request"}));
+            assert!(
+                decision::execute(&mut reads, &ctx, &encryption, &edit.binding, &altered)
+                    .await
+                    .is_err()
+            );
+            let outcome =
+                decision::execute(&mut reads, &ctx, &encryption, &edit.binding, &change).await?;
+            let result = match outcome {
+                Outcome::Completed(value) if allow => value,
+                Outcome::Rejected(value) if !allow => value,
+                _ => panic!("Unexpected decision outcome"),
+            };
+            native::verify_receipt_with_key(
+                &mut reads,
+                &ctx,
+                &edit.binding,
+                &change,
+                &result,
+                Some(&encryption),
+            )
+            .await?;
+            let saved:bool=sqlx::query_scalar("SELECT coalesce(description,'') LIKE '%Approved change%' FROM project_tasks WHERE id=$1")
+                .bind(id).fetch_one(&mut *reads).await?;
+            assert_eq!(saved, allow);
+            native::verify_receipt(&mut reads, &ctx, &get.binding, &lookup, &before).await?;
+            if allow {
+                assert!(
+                    decision::execute(&mut reads, &ctx, &encryption, &edit.binding, &change)
+                        .await
+                        .is_err()
+                );
+            }
+        }
+        sqlx::query(
+            "INSERT INTO connection_function_state(connection_id,function_name,enabled,state)
+            VALUES($1,'project_edit',false,'disabled')",
+        )
+        .bind(account)
+        .execute(&mut *reads)
+        .await?;
+        assert!(
+            !native::catalogue(&mut reads, &ctx)
+                .await?
+                .iter()
+                .any(|d| d.name == "project_edit")
+        );
+        sqlx::query(
+            "UPDATE messenger_messages SET metadata=jsonb_build_object('chat_context_service','document')
+             WHERE id IN (SELECT message_id FROM conversation_round_messages WHERE round_id=$1 AND role='input')",
+        ).bind(round.round_id).execute(&mut *reads).await?;
+        let documents: i32 = sqlx::query_scalar(
+            "INSERT INTO connections(agent_id,service_id,active)
+            SELECT $1,id,true FROM services WHERE code='document' RETURNING id",
+        )
+        .bind(round.agent_id)
+        .fetch_one(&mut *reads)
+        .await?;
+        sqlx::query(
+            "INSERT INTO connection_params(connection_id,param_name,param_value)
+            VALUES($1,'services.management_scope','personal')",
+        )
+        .bind(documents)
+        .execute(&mut *reads)
+        .await?;
+        sqlx::query(
+            "INSERT INTO connection_function_state(connection_id,function_name,enabled,state)
+            VALUES($1,'document_revision_list',true,'ask')",
+        )
+        .bind(documents)
+        .execute(&mut *reads)
+        .await?;
+        let document_tools = native::catalogue(&mut reads, &ctx).await?;
+        let revisions = document_tools
+            .iter()
+            .find(|entry| entry.name == "document_revision_list")
+            .unwrap();
+        assert!(decision::required(&ctx, &revisions.binding));
+        let mut read_revisions = call.clone();
+        read_revisions.operation_id = Uuid::new_v4();
+        read_revisions.tool_name = revisions.name.clone();
+        read_revisions.arguments =
+            serde_json::from_value(json!({"document_id":format!("document://{}",Uuid::new_v4())}))?;
+        decision::request(
+            &mut reads,
+            &ctx,
+            &encryption,
+            &revisions.binding,
+            &read_revisions,
+        )
+        .await?;
+        notifications::deliver_in_test(&mut reads, &encryption, read_revisions.operation_id)
+            .await?;
+        change.tool_name = create.name.clone();
+        change.policy = create.policy;
+        change.operation_id = Uuid::new_v4();
+        change.arguments =
+            serde_json::from_value(json!({"project_id":project,"title":"Other task"}))?;
+        assert!(
+            native::invoke(&mut reads, &ctx, &create.binding, &change)
+                .await
+                .is_err()
+        );
         sqlx::query("UPDATE public.connections SET active=false WHERE id=$1")
             .bind(account)
             .execute(&mut *reads)
@@ -1016,6 +1271,7 @@ async fn assert_directory_boundaries(
             panic!("missing observation")
         };
         let receipt = native::ToolReceipt {
+            memory_query: None,
             call: query,
             content,
             binding: read.clone(),

@@ -185,7 +185,7 @@ for (const width of [1600, 1024]) test(`chat document links and cards stay in th
   await page.locator('.conversation-pane textarea').fill('Use this document')
   await page.getByRole('button', { name: 'Post', exact: true }).click()
   await expect.poll(() => state.writes.length).toBe(1)
-  expect(state.writes[0].displayed_document_id).toBe(state.items[2].id)
+  expect(state.writes[0].object_uri).toBe('document://' + state.items[2].id)
   await pane.screenshot({ path: testInfo.outputPath('chat-document-history.png'), animations: 'disabled' })
   await pane.getByRole('button', { name: 'Close working document', exact: true }).click()
   await openFromSearch(page)
@@ -314,7 +314,7 @@ for (const editable of [true, false]) {
     await page.getByRole('button', { name: 'Post', exact: true }).click()
     await expect.poll(() => state.writes.length).toBe(1)
     expect(state.writes[0]).not.toHaveProperty('document_editor')
-    const focus = state.writes[0].document_focus
+    const focus = JSON.parse(state.writes[0].context_text)
     expect(focus.selection.text).toBe('Section 50')
     expect(focus.cursor.before).toContain('Section 50')
     expect(focus.viewport.text).toContain('Section 50')
@@ -331,8 +331,8 @@ for (const editable of [true, false]) {
     await draft.fill('Insert here')
     await page.getByRole('button', { name: 'Post', exact: true }).click()
     await expect.poll(() => state.writes.length).toBe(2)
-    expect(state.writes[1].document_focus.selection).toBeNull()
-    expect(state.writes[1].document_focus.cursor.offset).toBe(focus.selection.start + 3)
+    expect(JSON.parse(state.writes[1].context_text).selection).toBeNull()
+    expect(JSON.parse(state.writes[1].context_text).cursor.offset).toBe(focus.selection.start + 3)
 
     const documentsHeader = page.locator('.sidebar-accordion-header').filter({ hasText: 'Documents' })
     if (await documentsHeader.getAttribute('aria-expanded') !== 'true') await documentsHeader.click()
@@ -341,8 +341,8 @@ for (const editable of [true, false]) {
     await draft.fill('A different document')
     await page.getByRole('button', { name: 'Post', exact: true }).click()
     await expect.poll(() => state.writes.length).toBe(3)
-    expect(state.writes[2].document_focus.selection).toBeNull()
-    expect(state.writes[2].document_focus.cursor).toBeNull()
+    expect(JSON.parse(state.writes[2].context_text).selection).toBeNull()
+    expect(JSON.parse(state.writes[2].context_text).cursor).toBeNull()
   })
 }
 
@@ -364,18 +364,18 @@ test('document attention bounds long selections and clears positions after a rem
   await draft.fill('Summarize the selection')
   await page.getByRole('button', { name: 'Post', exact: true }).click()
   await expect.poll(() => state.writes.length).toBe(1)
-  expect(state.writes[0].document_focus.selection).toMatchObject({ start: 0, end: renderedLength, truncated: true })
-  expect(state.writes[0].document_focus.selection.text).toHaveLength(3999)
-  expect(state.writes[0].document_focus.selection.text.isWellFormed()).toBe(true)
-  expect(state.writes[0].document_focus.viewport.text.length).toBeLessThanOrEqual(6000)
+  expect(JSON.parse(state.writes[0].context_text).selection).toMatchObject({ start: 0, end: renderedLength, truncated: true })
+  expect(JSON.parse(state.writes[0].context_text).selection.text).toHaveLength(3999)
+  expect(JSON.parse(state.writes[0].context_text).selection.text.isWellFormed()).toBe(true)
+  expect(JSON.parse(state.writes[0].context_text).viewport.text.length).toBeLessThanOrEqual(6000)
   await state.update('Replacement from a collaborator')
   await expect(content).toHaveText('Replacement from a collaborator')
   await draft.fill('Review the replacement')
   await page.getByRole('button', { name: 'Post', exact: true }).click()
   await expect.poll(() => state.writes.length).toBe(2)
-  expect(state.writes[1].document_focus.selection).toBeNull()
-  expect(state.writes[1].document_focus.cursor).toBeNull()
-  expect(state.writes[1].document_focus.revision).toBeGreaterThan(state.writes[0].document_focus.revision)
+  expect(JSON.parse(state.writes[1].context_text).selection).toBeNull()
+  expect(JSON.parse(state.writes[1].context_text).cursor).toBeNull()
+  expect(JSON.parse(state.writes[1].context_text).revision).toBeGreaterThan(JSON.parse(state.writes[0].context_text).revision)
 })
 
 test('chat reports the historical revision on display and returns to the live revision', async ({ page }) => {
@@ -397,13 +397,13 @@ test('chat reports the historical revision on display and returns to the live re
   await draft.fill('Review this saved version')
   await page.getByRole('button', { name: 'Post', exact: true }).click()
   await expect.poll(() => state.writes.length).toBe(1)
-  expect(state.writes[0].document_focus).toMatchObject({ revision: 1, surface: 'history', document_format: 'text' })
+  expect(JSON.parse(state.writes[0].context_text)).toMatchObject({ revision: 1, surface: 'history', document_format: 'text' })
   await page.getByRole('button', { name: 'Back to document', exact: true }).click()
   await draft.fill('Review the current version')
   await page.getByRole('button', { name: 'Post', exact: true }).click()
   await expect.poll(() => state.writes.length).toBe(2)
-  expect(state.writes[1].document_focus.revision).toBe(3)
-  expect(state.writes[1].document_focus.surface).not.toBe('history')
+  expect(JSON.parse(state.writes[1].context_text).revision).toBe(3)
+  expect(JSON.parse(state.writes[1].context_text).surface).not.toBe('history')
 })
 
   // Source-view attention is retired with document Source. The preceding scenarios
@@ -624,7 +624,7 @@ for (const [width, editable, mode] of [[1440, true, undefined], [1440, true, 'sp
     await expect.poll(() => state.writes.length).toBe(1)
     expect(document.payload.text).toContain('Edited from its preview')
     expect(state.operations.indexOf('save')).toBeLessThan(state.operations.indexOf('message'))
-    expect(state.writes[0]).toMatchObject({ displayed_document_id: id })
+    expect(state.writes[0]).toMatchObject({ object_uri: 'document://' + id })
   })
 }
 
@@ -663,7 +663,7 @@ test('mobile document search opens a dialog and leaves the chat without an integ
   await expect(draft).toHaveValue('Keep the mobile conversation')
   await page.getByRole('button', { name: 'Post', exact: true }).click()
   await expect.poll(() => state.writes.length).toBe(1)
-  expect(state.writes[0]).not.toHaveProperty('displayed_document_id')
+  expect(state.writes[0]).not.toHaveProperty('object_uri')
 })
 
 test('the full document editor saves changes before sending its visible reference and stops sending it after closing', async ({ page }) => {
@@ -680,19 +680,19 @@ test('the full document editor saves changes before sending its visible referenc
   await expect.poll(() => state.writes.length).toBe(1)
   expect(state.documentWrites.at(-1).payload.text).toContain('Document edited from the conversation')
   expect(state.operations.indexOf('save')).toBeLessThan(state.operations.indexOf('message'))
-  expect(state.writes[0]).toMatchObject({ text: 'Look at the displayed document', displayed_document_id: 'doc-b' })
+  expect(state.writes[0]).toMatchObject({ text: 'Look at the displayed document', object_uri: 'document://doc-b' })
   await page.getByRole('button', { name: 'Search accessible documents', exact: true }).click()
   await page.getByLabel('Open document Off-list document', { exact: true }).click()
   await draft.fill('Still looking at the same document')
   await page.getByRole('button', { name: 'Post', exact: true }).click()
   await expect.poll(() => state.writes.length).toBe(2)
-  expect(state.writes[1]).toMatchObject({ displayed_document_id: 'doc-b' })
+  expect(state.writes[1]).toMatchObject({ object_uri: 'document://doc-b' })
   await page.getByRole('button', { name: 'Close working document' }).click()
   await expect(pane).toHaveCount(0)
   await draft.fill('Continue without a document')
   await page.getByRole('button', { name: 'Post', exact: true }).click()
   await expect.poll(() => state.writes.length).toBe(3)
-  expect(state.writes[2]).not.toHaveProperty('displayed_document_id')
+  expect(state.writes[2]).not.toHaveProperty('object_uri')
 })
 
 test('a failed document save preserves the chat draft until saving succeeds', async ({ page }) => {
@@ -716,7 +716,7 @@ test('a failed document save preserves the chat draft until saving succeeds', as
   await page.getByRole('button', { name: 'Post', exact: true }).click()
   await expect.poll(() => state.writes.length).toBe(1)
   expect(state.documentWrites.at(-1).payload.text).toContain('Keep this document edit')
-  expect(state.writes[0]).toMatchObject({ text: 'Keep this message until the document is saved', displayed_document_id: 'doc-b' })
+  expect(state.writes[0]).toMatchObject({ text: 'Keep this message until the document is saved', object_uri: 'document://doc-b' })
   await expect(draft).toHaveValue('')
 })
 
@@ -858,7 +858,7 @@ test('denied document and reconnect recover authorized current content while cha
   await expect(page.locator('.conversation-pane textarea')).toBeEditable()
   await page.getByRole('button', { name: 'Post', exact: true }).click()
   await expect.poll(() => state.writes.length).toBe(1)
-  expect(state.writes[0]).not.toHaveProperty('displayed_document_id')
+  expect(state.writes[0]).not.toHaveProperty('object_uri')
 })
 
 for (const surface of ['desktop', 'mobile', 'dialog']) {
@@ -919,7 +919,7 @@ for (const surface of ['desktop', 'mobile', 'dialog']) {
       await expect(draft).toHaveValue('Keep this message after deletion')
       await page.getByRole('button', { name: 'Post', exact: true }).click()
       await expect.poll(() => state.writes.length).toBe(1)
-      expect(state.writes[0]).not.toHaveProperty('displayed_document_id')
+      expect(state.writes[0]).not.toHaveProperty('object_uri')
     })
   }
 }

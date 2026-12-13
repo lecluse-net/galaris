@@ -1,8 +1,10 @@
-//! Character-paged JSON for a live directory entry. Work and File Sharing
+//! Character-paged profiles and binary avatars. Work and File Sharing
 //! admission precede dispatch and are repeated for every receipt verification.
 use super::{documentation_navigation as nav, documentation_read};
 use crate::app::{agent::directory::profile, harness::contracts::InferenceError};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
 
 const ROOT: &str = "galaris://agent/";
@@ -34,6 +36,35 @@ fn identifier(uri: &str) -> Result<i32, InferenceError> {
         .ok_or(INVALID)
 }
 
+async fn avatar(
+    tx: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    profile_uri: &str,
+    include_content: bool,
+) -> Result<Value, InferenceError> {
+    let id = identifier(profile_uri)?;
+    let (media, extension, bytes) = profile::avatar(tx, agent, id).await?;
+    let uri = format!("{profile_uri}/avatar");
+    let size = bytes.len();
+    if include_content {
+        if size > 1_048_576 {
+            return Err(InferenceError::InvalidRequest(
+                "Avatar exceeds the inline read limit.",
+            ));
+        }
+        return Ok(
+            json!({"uri":uri,"encoding":"base64","content":STANDARD.encode(bytes),
+            "media_type":media,"start":0,"end":size,"total":size}),
+        );
+    }
+    Ok(
+        json!({"uri":uri,"name":format!("agent-{id}-avatar.{extension}"),
+        "entry_name":"avatar","is_collection":false,"media_type":media,"size":size,
+        "checksum":hex::encode(Sha256::digest(bytes)),"indexing_status":"excluded",
+        "capabilities":["info","read"],"metadata":{}}),
+    )
+}
+
 pub(super) async fn matching(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,
@@ -63,6 +94,9 @@ pub(crate) async fn read(
     if name == "file_read" {
         let (uri, offset, limit) =
             documentation_read::parse_arguments(args).map_err(|_| INVALID)?;
+        if let Some(profile) = uri.strip_suffix("/avatar") {
+            return avatar(tx, agent, profile, true).await;
+        }
         let payload = profile::resource(tx, agent, identifier(&uri)?).await?;
         let source = serde_json::to_string_pretty(&payload).map_err(|_| InferenceError::Storage)?;
         return Ok(nav::json_page(&uri, MEDIA, &source, offset, limit));
@@ -76,6 +110,9 @@ pub(crate) async fn read(
     match operation {
         nav::Operation::Info if uri == ROOT => Ok(collection()),
         nav::Operation::Info => {
+            if let Some(profile) = uri.strip_suffix("/avatar") {
+                return avatar(tx, agent, profile, false).await;
+            }
             let id = identifier(&uri)?;
             let payload = profile::resource(tx, agent, id).await?;
             let mut item = descriptor(id, &payload.title);

@@ -161,6 +161,7 @@ async fn postgres_project_tasks() {
         outsider.post("list", &json!({})).await.0,
         StatusCode::FORBIDDEN
     );
+    attachment_roundtrip(&pool, &owner, &colleague).await;
     let root = concurrent_edits(&owner).await;
     rollup(&owner, root).await;
     moving_and_revocation(&owner, &colleague).await;
@@ -628,4 +629,40 @@ async fn project_selection(owner: &Session, other: &Session) {
         other.post("get", &json!({"id":child})).await.0,
         StatusCode::NOT_FOUND
     );
+}
+
+async fn attachment_roundtrip(pool: &PgPool, owner: &Session, colleague: &Session) {
+    let root = crate::core::storage::configured_file_root().unwrap();
+    sqlx::query("INSERT INTO file_stores(id,code) VALUES(gen_random_uuid(),'disk') ON CONFLICT(code) DO NOTHING")
+        .execute(pool).await.unwrap();
+    let store: Uuid = sqlx::query_scalar("SELECT id FROM file_stores WHERE code='disk'")
+        .fetch_one(pool).await.unwrap();
+    if !root.join(".store-uuid").exists() {
+        std::fs::write(root.join(".store-uuid"), store.to_string()).unwrap();
+    }
+    let id = owner.create("Attachment example", None).await;
+    let url = format!("{}/{id}/uploads/attach", owner.base);
+    let command = owner.command(id, json!({})).await;
+    let form = || reqwest::multipart::Form::new()
+        .text("command", command.to_string())
+        .part("file", reqwest::multipart::Part::bytes(b"example".to_vec()).file_name("sample.txt"));
+    let denied = colleague.client.post(&url).bearer_auth(&colleague.token).multipart(form()).send().await.unwrap();
+    assert!(denied.status().is_client_error());
+    for _ in 0..2 {
+        let response = owner.client.post(&url).bearer_auth(&owner.token).multipart(form()).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    let detail = owner.get(id).await;
+    let files = detail["attachments"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["name"], "sample.txt");
+    let file = files[0]["id"].as_str().unwrap();
+    let download = format!("{}/{id}/attachments/{file}", owner.base);
+    let read = |s: &Session| s.client.get(&download).bearer_auth(&s.token);
+    assert_eq!(read(owner).send().await.unwrap().bytes().await.unwrap().as_ref(), b"example");
+    assert_eq!(read(colleague).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    owner.apply(id, "rename_attachment", json!({"attachment_id":file,"name":"updated.txt"})).await;
+    assert_eq!(owner.get(id).await["attachments"][0]["name"], "updated.txt");
+    owner.apply(id, "detach", json!({"attachment_id":file})).await;
+    assert_eq!(read(owner).send().await.unwrap().status(), StatusCode::NOT_FOUND);
 }

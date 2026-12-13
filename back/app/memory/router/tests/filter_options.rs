@@ -169,14 +169,6 @@ async fn postgres_memory_filter_options_http_uses_only_exact_live_agent_access()
     .bind(owner)
     .execute(&mut *tx)
     .await?;
-    sqlx::query(
-        "INSERT INTO public.share_effective_access(share_id,agent_id,can_write)
-         SELECT share_id,$2,true FROM public.documents WHERE id=$1",
-    )
-    .bind(direct)
-    .bind(agent)
-    .execute(&mut *tx)
-    .await?;
 
     let root_item = projection(&mut tx, Some(agent), "folder", "folder", "Root").await?;
     let child_item = projection(&mut tx, Some(foreign), "folder", "folder", "Child").await?;

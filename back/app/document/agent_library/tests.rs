@@ -231,18 +231,6 @@ async fn postgres_document_library_agents_uses_live_acl_and_current_documents_on
     .execute(&mut *tx)
     .await
     .unwrap();
-    // Both rows remain materialized after the later revocations.
-    sqlx::query(
-        "INSERT INTO public.share_effective_access(share_id,agent_id,user_id,can_write)
-         VALUES($1,$3,NULL,true),($2,NULL,$4,false)",
-    )
-    .bind(team_share)
-    .bind(direct_share)
-    .bind(own)
-    .bind(reader)
-    .execute(&mut *tx)
-    .await
-    .unwrap();
     tx.commit().await.unwrap();
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

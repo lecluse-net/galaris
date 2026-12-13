@@ -27,6 +27,25 @@ fn key(agent: i32, work: Uuid, operation: Uuid) -> String {
     format!("work-file-create:v1:{agent}:{work}:{operation}")
 }
 
+/// Resolve a native Data document under the exact Agent's live grants.
+pub(crate) async fn agent_source(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    id: Uuid,
+) -> Result<Option<(i32, String)>, sqlx::Error> {
+    let sql = format!(
+        "SELECT candidate.revision,candidate.content
+         FROM (SELECT d.*,s.global_access,s.group_access,false AS orphan_process
+           FROM public.documents d JOIN public.share_configs s ON s.id=d.share_id
+           WHERE d.id=$2 AND d.provider_code='native' AND d.deleted_at IS NULL
+             AND d.document_format='data' AND d.storage_kind='text'
+             AND s.deleted_at IS NULL AND s.resource_kind='document' FOR SHARE OF d,s) candidate
+         CROSS JOIN LATERAL ({}) acl WHERE acl.allowed",
+        super::super::live_acl::agent_access()
+    );
+    sqlx::query_as(&sql).bind(agent).bind(id).fetch_optional(&mut **tx).await
+}
+
 /// Recover only the original receipt under the producing Agent's current ACL.
 pub(crate) async fn recover_creation(
     tx: &mut Tx<'_>,

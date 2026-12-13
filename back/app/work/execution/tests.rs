@@ -417,6 +417,15 @@ async fn seed_work(
     tx: &mut Transaction<'_, Postgres>,
     driver: WorkDriver,
 ) -> Result<(WorkClaim, Uuid), sqlx::Error> {
+    seed_work_model(tx, driver, 17, "synthetic").await
+}
+
+async fn seed_work_model(
+    tx: &mut Transaction<'_, Postgres>,
+    driver: WorkDriver,
+    model_id: i32,
+    model_code: &str,
+) -> Result<(WorkClaim, Uuid), sqlx::Error> {
     let tag = Uuid::new_v4();
     let user: i32 = sqlx::query_scalar(
         "INSERT INTO public.users (email, hashed_password, is_active)
@@ -444,8 +453,8 @@ async fn seed_work(
         attempt_id: Uuid::new_v4(),
         run_id: Uuid::new_v4(),
         agent_id,
-        model_id: 17,
-        model_code: "synthetic".into(),
+        model_id,
+        model_code: model_code.into(),
         reasoning_effort: None,
         executor_profile_effort: Some("standard".into()),
         request_limit: Some(5),

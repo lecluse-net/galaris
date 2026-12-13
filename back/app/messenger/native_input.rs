@@ -261,6 +261,8 @@ pub(crate) struct TextInput<'a> {
     pub resource_uris: &'a [String],
     pub displayed_repository: Option<Uuid>,
     pub project_task_id: Option<i32>,
+    pub context_hash: Option<&'a str>,
+    pub context_service: Option<&'static str>,
 }
 
 const WORK_REQUESTED: &str = "work_requested";
@@ -369,6 +371,7 @@ impl JournalEntry {
             && self.metadata["chat_composer_text_format"].as_str() == input.format
             && self.metadata["chat_expected_deep"].as_bool() == input.expected_deep
             && self.metadata["rust_chat_displayed_repository"] == json!(input.displayed_repository)
+            && self.metadata["chat_context_hash"].as_str() == input.context_hash
             && self.metadata["project_task_id"] == json!(input.project_task_id)
             && work.matches(&self.metadata)
             && (self.metadata["resource_uris"] == json!(input.resource_uris)
@@ -479,12 +482,25 @@ pub(crate) async fn existing(
     ).bind(target.connection_id).bind(client_id.to_string()).fetch_optional(&mut **db).await
 }
 
+pub(super) async fn chat_contact(
+    db: &mut Tx<'_>,
+    agent: i32,
+    user: i32,
+) -> Result<Option<Uuid>, InferenceError> {
+    use crate::app::contact::reference::{ChatIdentity, chat_identity};
+    match chat_identity(db,agent,user).await.map_err(|_| InferenceError::Storage)? {
+        ChatIdentity::Linked(id) => Ok(Some(id)),
+        ChatIdentity::Unlinked => Ok(None),
+        ChatIdentity::Conflict => Err(InferenceError::Forbidden),
+    }
+}
+
 pub(crate) async fn insert(
     db: &mut Tx<'_>,
     target: &Target,
     input: &TextInput<'_>,
     image: Option<&ImageBinding>,
-) -> Result<Option<Uuid>, sqlx::Error> {
+) -> Result<Option<Uuid>, InferenceError> {
     insert_with_work(db, target, input, image, WorkInput::default(), None).await
 }
 
@@ -495,7 +511,7 @@ pub(crate) async fn insert_with_work(
     image: Option<&ImageBinding>,
     work: WorkInput<'_>,
     desktop: Option<Uuid>,
-) -> Result<Option<Uuid>, sqlx::Error> {
+) -> Result<Option<Uuid>, InferenceError> {
     let mut metadata = json!({
         "sender_id": target.sender_external, "sender_display_name": target.sender_name,
         "sender_is_ai": false, "sender_agent_id": null, "sender_profile": {},
@@ -508,6 +524,12 @@ pub(crate) async fn insert_with_work(
     }
     if let Some(expected) = input.expected_deep {
         metadata["chat_expected_deep"] = json!(expected);
+    }
+    if let Some(service) = input.context_service {
+        metadata["chat_context_service"] = json!(service);
+    }
+    if let Some(hash) = input.context_hash {
+        metadata["chat_context_hash"] = json!(hash);
     }
     if let Some(task) = input.project_task_id {
         metadata["project_task_id"] = json!(task);
@@ -526,27 +548,28 @@ pub(crate) async fn insert_with_work(
         metadata["resource_uris"] = json!(input.resource_uris);
         metadata["rust_native_image"] = json!(image);
     }
+    let contact = chat_contact(db, target.agent_id, target.requester).await?;
     // The round and inference reservation must finish in this transaction. No
     // committed inbound row can remain waiting for a separate admission.
     let id = sqlx::query_scalar(
         "INSERT INTO public.messenger_messages (id, connection_id, service_id, platform,
              remote_message_id, direction, messenger_room_id, messenger_user_id, sender_messenger_user_id,
-             requester_user_id, room_id, user_id, text, reply_to, status, metadata, created_at, created_by)
+             requester_user_id, room_id, user_id, text, reply_to, status, metadata, created_at, created_by, contact_memory_item_id)
          VALUES (gen_random_uuid(), $1, $2, 'internal', $3, 'inbound', $4, $5, $5, $6, $7, $8,
-                 $9, $10, 'admitted', $11, clock_timestamp(), $6)
+                 $9, $10, 'admitted', $11, clock_timestamp(), $6, $12)
          ON CONFLICT (connection_id, remote_message_id, direction) DO NOTHING RETURNING id",
     ).bind(target.connection_id).bind(target.service_id).bind(input.client_id.to_string())
      .bind(target.room_id).bind(target.sender_id).bind(target.requester).bind(&target.locator)
-     .bind(&target.sender_external).bind(input.text).bind(input.reply).bind(metadata)
-     .fetch_optional(&mut **db).await?;
+     .bind(&target.sender_external).bind(input.text).bind(input.reply).bind(metadata).bind(contact)
+     .fetch_optional(&mut **db).await.map_err(|_| InferenceError::Storage)?;
     if let Some(message) = id {
         sqlx::query(
             "UPDATE public.messenger_rooms SET updated_at = clock_timestamp() WHERE id = $1",
         )
         .bind(target.room_id)
         .execute(&mut **db)
-        .await?;
-        super::notify_message(db, target.room_id, message, true).await?;
+        .await.map_err(|_| InferenceError::Storage)?;
+        super::notify_message(db, target.room_id, message, true).await.map_err(|_| InferenceError::Storage)?;
     }
     Ok(id)
 }

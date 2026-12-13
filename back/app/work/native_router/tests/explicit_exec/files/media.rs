@@ -56,7 +56,9 @@ pub(super) async fn exercise(
     let tag = Uuid::new_v4().simple().to_string();
     let provider: i32 = sqlx::query_scalar(
         "INSERT INTO llm_providers(name,catalog_code,provider_type,base_url,api_key,is_active)
-        VALUES($1,'openrouter','openrouter',$2,'synthetic-only',true) RETURNING id",
+        VALUES($1,'openrouter','openrouter',$2,'synthetic-only',true)
+        ON CONFLICT (catalog_code) WHERE deleted_at IS NULL AND catalog_code <> 'openai-codex'
+        DO UPDATE SET base_url=excluded.base_url,api_key=excluded.api_key,is_active=true RETURNING id",
     )
     .bind(format!("Synthetic vision {tag}"))
     .bind(url)

@@ -64,7 +64,7 @@ pub(crate) async fn catalogue_with_key(
         if !access.allows(tool) {
             continue;
         }
-        match tool.bind(tx, (agent, run), context).await {
+        match tool.bind(tx, (agent, run), context, false).await {
             Ok((definition, _)) => list.push(definition),
             Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => (),
             Err(error) => return Err(error),

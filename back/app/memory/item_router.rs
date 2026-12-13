@@ -1,11 +1,8 @@
-//! Memory reads, private forgetting and native paragraph writes.
+//! Memory reads, private forgetting and native rich-text writes.
 
 mod forget;
 
-use std::{
-    collections::{BTreeMap, HashSet},
-    sync::LazyLock,
-};
+use std::collections::{BTreeMap, HashSet};
 
 use axum::{
     Json, Router,
@@ -14,7 +11,6 @@ use axum::{
     routing::{get, post, put},
 };
 use caseless::Caseless;
-use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
@@ -22,7 +18,10 @@ use uuid::Uuid;
 
 use crate::core::{
     authorize,
-    editorial::{paragraph, safe_text},
+    editorial::{
+        fragment::{Profile, normalize_fragment, parse_fragment},
+        safe_text,
+    },
     http::{ApiError, AppState},
     user::Actor,
 };
@@ -136,55 +135,97 @@ fn create_options(input: &Create) -> bool {
         "document_format" | "content_type" => value.as_str() == Some("text"),
         "provider_code" => value.as_str() == Some("native"),
         "visibility" => value.as_str() == Some("private"),
-        "filename" | "source" | "temporal" | "valid_from" | "valid_until" => value.is_null(),
+        "temporal" => true,
+        "filename" | "source" | "valid_from" | "valid_until" => value.is_null(),
         "metadata" => value.as_object().is_some_and(serde_json::Map::is_empty),
         _ => false,
     })
 }
 
-// Until the canonical multilingual detector is ported, accept only prose
-// without coordinate cues rather than silently storing an unclassified copy.
-static CONTACT_LABEL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:adresse(?:\s+postale)?|(?:postal\s+)?address|telegram|signal|discord|matrix|whatsapp|one_?bot|nextcloud(?:\s+talk)?|pseudo|identifiant|username|handle)\s*(?::|=|\best\b|\bis\b)").expect("fixed labels")
-});
-static MESSAGING_LINK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:t\.me|telegram\.me|wa\.me|signal\.me|matrix\.to|discord(?:app)?\.com)/")
-        .expect("fixed messaging domains")
-});
-
-fn unsupported_coordinates(text: &str) -> bool {
-    text.contains('@')
-        || text.contains("://")
-        || text.chars().any(char::is_numeric)
-        || CONTACT_LABEL.is_match(text)
-        || MESSAGING_LINK.is_match(text)
+fn temporal(input: Option<&Value>, current: Option<&Value>) -> Result<Option<Value>, ApiError> {
+    match input {
+        None => Ok(current.cloned()),
+        Some(Value::Null) => Ok(None),
+        Some(value) => {
+            let canonical = super::canonical_anchor(value)
+                .ok_or_else(|| invalid("Invalid Memory calendar components."))?;
+            serde_json::from_str(&canonical)
+                .map(Some)
+                .map_err(|_| ApiError::internal())
+        }
+    }
 }
 
-fn prepare(
+async fn checked_draft(
+    db: &mut sqlx::PgConnection,
     payload: Payload,
     media_type: Option<&str>,
     title: Option<&str>,
     keywords: Option<Vec<String>>,
 ) -> Result<Draft, ApiError> {
-    let (Some(text), None) = (payload.text, payload.base64) else {
+    let draft = prepare(&payload, media_type, title, keywords.as_deref())?;
+    // Inspect both sides of normalization before embedding or recording a receipt.
+    let mut fields = vec![
+        payload.text.as_deref().unwrap_or_default(),
+        draft.html.as_str(),
+        draft.visible.as_str(),
+        title.unwrap_or_default(),
+    ];
+    for words in [keywords.as_deref(), draft.keywords.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        fields.extend(words.iter().map(String::as_str));
+    }
+    // Discovery excludes reserved domains, but private notes must not copy
+    // literal addresses even when the address book cannot import them.
+    static ADDRESS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"[^\s<>@]+@[^\s<>@]+").expect("literal address pattern")
+    });
+    if fields.iter().any(|field| ADDRESS.is_match(field))
+        || crate::app::contact::acquisition::contains_coordinates(db, &fields).await?
+    {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "Contact coordinates belong in Contacts and cannot be copied into a personal memory.",
+        ));
+    }
+    Ok(draft)
+}
+
+fn prepare(
+    payload: &Payload,
+    media_type: Option<&str>,
+    title: Option<&str>,
+    keywords: Option<&[String]>,
+) -> Result<Draft, ApiError> {
+    let (Some(text), None) = (&payload.text, &payload.base64) else {
         return Err(unsupported());
     };
-    if media_type != Some("text/html") || !strip(&text).starts_with('<') || text.contains('\r') {
+    if media_type != Some("text/html") || !strip(text).starts_with('<') || text.contains('\r') {
         return Err(unsupported());
     }
-    let content = paragraph(strip(&text)).ok_or_else(unsupported)?;
+    let html = normalize_fragment(strip(text), Profile::RichText, true)
+        .map_err(|_| invalid("Invalid Memory HTML."))?;
+    let fragment = parse_fragment(&html, Profile::RichText, true)
+        .map_err(|_| invalid("Invalid Memory HTML."))?;
+    if fragment.has_resource_markup() {
+        return Err(unsupported());
+    }
+    let visible = fragment
+        .visible_text()
+        .map_err(|_| invalid("Invalid Memory text."))?;
+    if visible.trim().is_empty() {
+        return Err(invalid("Memory text is required."));
+    }
     let title = title.unwrap_or_default();
-    let checked = [text.as_str(), content.visible.as_str(), title];
+    let checked = [text.as_str(), html.as_str(), visible.as_str(), title];
     if checked.iter().any(|text| !safe_text(text)) {
         return Err(invalid(
             "Memory content contains credential-like material; redact it before storing.",
         ));
     }
-    if title.contains('\0')
-        || [content.visible.as_str(), title]
-            .iter()
-            .any(|text| unsupported_coordinates(text))
-    {
+    if title.contains('\0') || visible.contains("://") || visible.contains("![") {
         return Err(unsupported());
     }
     let keywords = keywords.map(|words| {
@@ -194,13 +235,13 @@ fn prepare(
         let mut normalized = Vec::<String>::new();
         let mut seen = HashSet::new();
         for word in words {
-            if !safe_text(&word) {
+            if !safe_text(word) {
                 return Err(invalid("Memory content contains credential-like material; redact it before storing."));
             }
-            if word.contains('\0') || unsupported_coordinates(&word) {
+            if word.contains('\0') {
                 return Err(unsupported());
             }
-            let word: String = strip(&word).chars().take(100).collect();
+            let word: String = strip(word).chars().take(100).collect();
             if !word.is_empty() && seen.insert(word.chars().default_case_fold().collect::<String>()) {
                 normalized.push(word);
             }
@@ -208,8 +249,9 @@ fn prepare(
         Ok(normalized)
     }).transpose()?;
     Ok(Draft {
-        html: content.html,
-        visible: content.visible,
+        temporal: None,
+        html,
+        visible,
         keywords,
     })
 }
@@ -271,12 +313,14 @@ async fn create(
         return Err(unsupported());
     }
     let title = input.title.as_deref().map(strip).unwrap_or_default();
-    let draft = prepare(
+    let mut draft = checked_draft(
+        &mut tx,
         input.payload,
         input.media_type.as_deref(),
         Some(title),
         input.keywords,
-    )?;
+    )
+    .await?;
     let mail = authorize::lock_any(
         &mut tx,
         actor.user.id,
@@ -284,9 +328,11 @@ async fn create(
         &["MAIL_ACCESS", "MAIL_EDIT"],
     )
     .await?;
+    draft.temporal = temporal(input.other.get("temporal"), None)?;
     let mut decision = None;
     let mut semantic_target = None;
-    if let Some(model) = items::duplicate_probe(&mut tx, input.owner_agent_id).await?
+    if draft.temporal.is_none()
+        && let Some(model) = items::duplicate_probe(&mut tx, input.owner_agent_id).await?
         && !super::browse::semantic::duplicate_candidates(
             &mut tx,
             input.owner_agent_id,
@@ -364,7 +410,15 @@ async fn create(
     let projection = projection.flatten();
     let duplicate = match semantic_target {
         Some(target) => Some(target),
-        None => items::exact_duplicate(&mut tx, input.owner_agent_id, &digest(&draft.html)).await?,
+        None => {
+            items::exact_duplicate(
+                &mut tx,
+                input.owner_agent_id,
+                &digest(&draft.html),
+                draft.temporal.as_ref(),
+            )
+            .await?
+        }
     };
     let item = match duplicate {
         Some(id) if projection.is_some() => id,
@@ -448,18 +502,22 @@ async fn replace(
     };
     editorial_client(&headers)?;
     if !row.can_replace_content
-        || !input.other.iter().all(|(key, value)| {
-            matches!(key.as_str(), "temporal" | "visibility") && value.is_null()
-        })
+        || !input
+            .other
+            .iter()
+            .all(|(key, value)| key == "temporal" || (key == "visibility" && value.is_null()))
     {
         return Err(unsupported());
     }
-    let draft = prepare(
+    let mut draft = checked_draft(
+        &mut tx,
         payload,
         input.media_type.as_deref().or(Some("text/html")),
         None,
         input.keywords,
-    )?;
+    )
+    .await?;
+    draft.temporal = temporal(input.other.get("temporal"), row.temporal.as_ref())?;
     items::replace(&mut tx, &row, actor.user.id, query.actor_agent_id, &draft).await?;
     let body = items::public_item(&mut tx, item, global || !row.read_only).await?;
     tx.commit().await?;

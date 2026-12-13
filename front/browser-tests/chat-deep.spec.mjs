@@ -85,7 +85,7 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
 
   const open = async () => {
     if (editorPanel) {
-      await mount(page, 'app/chat/components/DocumentConversationPanel.vue', {
+      await mount(page, 'app/chat/components/EmbeddedConversationPanel.vue', {
         privileges: ['CHAT_SEND'], containerStyle: { height: '740px' },
       })
       await page.getByRole('combobox', { name: 'Open a conversation' }).click()
@@ -110,6 +110,13 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
   const deepIndicator = header.getByText(/^Deep(?: off)?$/)
   await expect(deepIndicator).toHaveCount(0)
   const composer = page.getByPlaceholder('Write a message…')
+  if (editorPanel) {
+    await expect(composer).toBeFocused()
+    await page.evaluate(() => window.testApp.setProps({ visible: false }))
+    await header.getByRole('button', { name: 'Hide conversation' }).focus()
+    await page.evaluate(() => window.testApp.setProps({ visible: true }))
+    await expect(composer).toBeFocused()
+  }
   const transcript = 'Transcribed synthetic request @work.'
   await page.route('**/api/chat/rooms/room-deep/dictation', route => {
     expect(route.request().headers()['content-type']).toContain('multipart/form-data')

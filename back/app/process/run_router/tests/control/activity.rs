@@ -10,11 +10,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[ignore = "requires synchronized disposable PostgreSQL rust_test and local HTTP"]
 async fn postgres_process_work_admission_keeps_one_assigned_activity()
 -> Result<(), Box<dyn std::error::Error>> {
-    Box::pin(activity(false)).await?;
-    Box::pin(activity(true)).await
+    Box::pin(activity(false, false, false)).await?;
+    Box::pin(activity(true, false, false)).await?;
+    Box::pin(activity(false, true, false)).await?;
+    Box::pin(activity(false, false, true)).await?;
+    Box::pin(activity(false, true, true)).await
 }
 
-async fn activity(ask: bool) -> Result<(), Box<dyn std::error::Error>> {
+async fn activity(
+    ask: bool,
+    with_rest: bool,
+    deliver: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let pool = disposable_database().await;
     let _ = rustls::crypto::ring::default_provider().install_default();
     let marker = Uuid::new_v4().simple().to_string();
@@ -53,6 +60,22 @@ async fn activity(ask: bool) -> Result<(), Box<dyn std::error::Error>> {
  assert!(body["messages"].to_string().contains("accepted"));
  worker::tests::stream_answer(model,"<p>The activity has been completed.</p>").into_response()
  }}));
+    let effects = Arc::new(AtomicUsize::new(0));
+    let observed = effects.clone();
+    let app = app.route(
+        "/v1/lookup",
+        post(move |Json(body): Json<Value>| async move {
+            if body == json!({"initial":14}) {
+                assert!(deliver);
+                observed.fetch_add(1, Ordering::SeqCst);
+                return Json(json!({"amount":16}));
+            }
+            assert!(with_rest);
+            assert_eq!(body, json!({"initial":10}));
+            observed.fetch_add(1, Ordering::SeqCst);
+            Json(json!({"amount":12}))
+        }),
+    );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     sqlx::query("WITH provider AS(INSERT INTO public.llm_providers(name,base_url,max_concurrent_calls,user_id) VALUES($1,$2,2,$3) RETURNING id),
  model AS(INSERT INTO public.llms(llm_provider_id,code,llm_name,label,cost_per_input_token,cost_per_output_token)
@@ -60,7 +83,7 @@ async fn activity(ask: bool) -> Result<(), Box<dyn std::error::Error>> {
  profile AS(INSERT INTO public.llm_profiles(code,label,created_at,updated_at,text_standard_llm_id)
  SELECT $1,'Synthetic activity',now(),now(),id FROM model RETURNING id)
  UPDATE public.agents SET agent_driver='internal',profile_id=profile.id FROM profile WHERE agents.id=$4")
- .bind(format!("activity-{marker}")).bind(endpoint).bind(owner.id).bind(agent).execute(&pool).await?;
+ .bind(format!("activity-{marker}")).bind(&endpoint).bind(owner.id).bind(agent).execute(&pool).await?;
     sqlx::query("INSERT INTO public.services(code,label,description,connection_schema) VALUES('process','Process','','{}') ON CONFLICT(code) DO NOTHING").execute(&pool).await?;
     sqlx::query("INSERT INTO public.connections(agent_id,service_id,active) SELECT $1,id,true FROM public.services WHERE code='process'").bind(agent).execute(&pool).await?;
     if ask {
@@ -79,6 +102,38 @@ async fn activity(ask: bool) -> Result<(), Box<dyn std::error::Error>> {
  <sequenceFlow id="Review" sourceRef="Start" targetRef="Check"/>
  <sequenceFlow id="Finish" sourceRef="Check" targetRef="Done"/>
  </process></definitions>"#;
+    let xml = if with_rest || deliver {
+        let code = format!("lookup_{marker}");
+        sqlx::query("WITH s AS (INSERT INTO services(code,label,description,connection_schema,rest_config)
+            VALUES($1,$1,'','{}',$2) RETURNING id)
+            INSERT INTO connections(service_id,agent_id,active,singleton_key) SELECT id,$3,true,NULL FROM s")
+            .bind(&code).bind(json!({"base_url":endpoint})).bind(agent).execute(&pool).await?;
+        let xml = if deliver {
+            xml.replace(r#"<sequenceFlow id="Finish" sourceRef="Check" targetRef="Done"/>"#,
+            &r#"<serviceTask id="Deliver"><extensionElements><g:variables>{"inputs":["amount"],"outputs":["amount"]}</g:variables>
+                    <g:config>{"activity_kind":"rest","service_code":"fixture","request":{"method":"POST","path":"lookup",
+                    "json_body":{"initial":{"$expr":"input.amount"}}},"external_output":{"amount":{"$expr":"result.body.amount"}}}</g:config>
+                    </extensionElements></serviceTask>
+                    <sequenceFlow id="Send" sourceRef="Check" targetRef="Deliver"/>
+                    <sequenceFlow id="Finish" sourceRef="Deliver" targetRef="Done"/>"#.replace("fixture",&code))
+        } else {
+            xml.to_owned()
+        };
+        if !with_rest {
+            xml
+        } else {
+            xml.replace(r#""value":12"#,r#""value":10"#)
+            .replace(r#"<sequenceFlow id="Review" sourceRef="Start" targetRef="Check"/>"#,
+                &r#"<serviceTask id="Lookup"><extensionElements><g:variables>{"inputs":["amount"],"outputs":["amount"]}</g:variables>
+                    <g:config>{"activity_kind":"rest","service_code":"fixture","request":{"method":"POST","path":"lookup",
+                    "json_body":{"initial":{"$expr":"input.amount"}}},"external_output":{"amount":{"$expr":"result.body.amount"}}}</g:config>
+                    </extensionElements></serviceTask>
+                    <sequenceFlow id="Fetch" sourceRef="Start" targetRef="Lookup"/>
+                    <sequenceFlow id="Review" sourceRef="Lookup" targetRef="Check"/>"#.replace("fixture",&code))
+        }
+    } else {
+        xml.to_owned()
+    };
     sqlx::query("UPDATE public.process_definitions SET bpmn_xml=$2 WHERE id=$1")
         .bind(definition)
         .bind(xml)
@@ -90,17 +145,51 @@ async fn activity(ask: bool) -> Result<(), Box<dyn std::error::Error>> {
     let args =
         json!({"workflow_id":format!("realtime-process-{marker}"),"idempotency_key":operation});
     assert!(
-        change::snapshot(&mut tx, agent, "usage", op, &args, operation)
+        change::snapshot(&mut tx, agent, "usage", op, &args, operation, Some(&key))
             .await
             .is_err()
     );
     sqlx::query("INSERT INTO public.role_privileges(role_id,privilege_id) SELECT $1,id FROM public.privileges WHERE code='WORK_EDIT'").bind(owner.role).execute(&mut *tx).await?;
-    let before = change::snapshot(&mut tx, agent, "usage", op, &args, operation).await?;
-    let result = change::apply(&mut tx, owner.id, op, &args, &before, None, operation).await?;
+    let before = change::snapshot(&mut tx, agent, "usage", op, &args, operation, Some(&key))
+        .await
+        .expect("admit Process after granting Work access");
+    let result = change::apply(
+        &mut tx,
+        owner.id,
+        op,
+        &args,
+        &before,
+        None,
+        operation,
+        Some(&key),
+    )
+    .await?;
     let run: Uuid = serde_json::from_value(result["run_id"].clone())?;
     tx.commit().await?;
-    for _ in 0..3 {
-        assert!(Box::pin(scheduled_worker::step_with_key(&pool, Some(&key))).await?)
+    if with_rest {
+        let attempt: Uuid = sqlx::query_scalar(
+            "SELECT a.id FROM process_node_attempts a JOIN process_node_runs n
+            ON n.id=a.node_run_id WHERE n.run_id=$1 AND a.status='rest_ready'",
+        )
+        .bind(run)
+        .fetch_one(&pool)
+        .await?;
+        assert!(!scheduled_worker::step_selected(&pool, Some(&key), Some(run)).await?);
+        for _ in 0..3 {
+            crate::app::process::rest_activities::step(&pool, attempt, Some(&key)).await?;
+        }
+        assert_eq!(effects.load(Ordering::SeqCst), 1);
+        assert!(scheduled_worker::step_selected(&pool, Some(&key), Some(run)).await?);
+        let amount:i32=sqlx::query_scalar("SELECT (a.input#>>'{amount,value}')::int FROM process_node_attempts a
+            JOIN process_node_runs n ON n.id=a.node_run_id WHERE n.run_id=$1 AND n.node_key='Check'")
+            .bind(run).fetch_one(&pool).await?;
+        assert_eq!(amount, 12);
+    } else if deliver {
+        assert!(scheduled_worker::step_selected(&pool, Some(&key), Some(run)).await?);
+    } else {
+        for _ in 0..3 {
+            assert!(Box::pin(scheduled_worker::step_with_key(&pool, Some(&key))).await?)
+        }
     }
     let rows:Vec<Uuid>=sqlx::query_scalar("SELECT a.work_id FROM public.process_node_attempts a JOIN public.process_node_runs n ON n.id=a.node_run_id WHERE n.run_id=$1 AND a.status='accepted'").bind(run).fetch_all(&pool).await?;
     assert_eq!(rows.len(), 1);
@@ -118,6 +207,14 @@ async fn activity(ask: bool) -> Result<(), Box<dyn std::error::Error>> {
             replied = Box::pin(answer(&pool, rows[0], agent, owner.id, owner.role)).await?;
         }
         Box::pin(scheduled_worker::step_with_key(&pool, Some(&key))).await?;
+        if deliver {
+            let attempt:Option<Uuid>=sqlx::query_scalar("SELECT a.id FROM process_node_attempts a JOIN process_node_runs n
+                ON n.id=a.node_run_id WHERE n.run_id=$1 AND n.node_key='Deliver' AND n.status='waiting'")
+                .bind(run).fetch_optional(&pool).await?;
+            if let Some(attempt) = attempt {
+                crate::app::process::rest_activities::step(&pool, attempt, Some(&key)).await?;
+            }
+        }
         final_state=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('status',status,'output',output,'error',error_code) FROM public.process_runs WHERE id=$1 AND status IN ('error','success')").bind(run).fetch_optional(&pool).await?;
         if final_state.is_some() {
             break;
@@ -131,8 +228,12 @@ async fn activity(ask: bool) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(ask, replied, "final state {final_state:?}");
     assert_eq!(
         final_state.as_ref().unwrap()["output"]["amount"]["value"],
-        14,
+        if deliver { 16 } else { 14 },
         "{final_state:?}"
+    );
+    assert_eq!(
+        effects.load(Ordering::SeqCst),
+        usize::from(with_rest) + usize::from(deliver)
     );
     assert_eq!(count.load(Ordering::SeqCst), 2 + usize::from(ask));
     Ok(())
@@ -149,8 +250,9 @@ async fn answer(
   FROM public.messenger_interactions i JOIN public.work w ON w.data#>'{input_request,key}'=to_jsonb(i.id)
   WHERE w.id=$1 AND w.status='DISPATCH' AND i.status='PENDING'").bind(work).fetch_optional(pool).await? else{return Ok(false)};
     assert!(no_lease);
-    Box::pin(crate::app::messenger::process_choices::reminders::tests::process(pool, room, role)).await;
-    submit(pool,agent,user,room,reference).await
+    Box::pin(crate::app::messenger::process_choices::reminders::tests::process(pool, room, role))
+        .await;
+    submit(pool, agent, user, room, reference).await
 }
 
 pub(super) async fn submit(

@@ -1,5 +1,4 @@
-//! Incoming Talk calls. The durable call claim precedes admission to the
-//! remote call. Keep the same OCS session until both media legs have stopped.
+//! Direct Talk calls share an OCS session until both media legs have stopped.
 use super::{Account, AppState, Call, Scope, current};
 use crate::app::chat::incoming::transport;
 use std::{
@@ -76,32 +75,51 @@ pub(super) async fn listen(
                 continue;
             };
             handled.insert(ring.external.clone());
-            let failed = answer(&state, scope, &account, &stop, &ring, &mut call).await;
+            let failed = connect(&state, scope, &account, &stop, &ring, &mut call, None).await;
             call.finish(failed).await;
             break;
         }
     }
 }
 
-async fn answer(
+async fn connect(
     state: &AppState,
     scope: Scope,
     account: &Account,
     stop: &CancellationToken,
     ring: &ocs::Ring,
     call: &mut Call,
+    dial: Option<&super::outgoing::Dial>,
 ) -> bool {
-    if !current(state, scope, account).await || stop.is_cancelled() {
+    let direction = if dial.is_some() {
+        ocs::Direction::Outgoing
+    } else {
+        ocs::Direction::Incoming
+    };
+    let authorized = || async {
+        match dial {
+            Some(d) => d.current(state, account).await,
+            None => current(state, scope, account).await,
+        }
+    };
+    if !authorized().await || stop.is_cancelled() {
         return false;
     }
     // Do not cancel a partially completed active-session POST. join handles
     // its own timeout and rollback, then we own the cleanup on every exit.
-    let Ok(joined) = ocs::join(account, &ring.room, &ring.remote).await else {
+    let Ok(mut joined) = ocs::join(account, &ring.room, &ring.remote, direction).await else {
         return true;
     };
+    let settings = std::mem::take(&mut joined.settings);
     let setup = async {
         if joined.user != ring.local {
             return Err(());
+        }
+        if direction == ocs::Direction::Outgoing {
+            if !authorized().await {
+                return Err(());
+            }
+            ocs::enter(&mut joined).await?;
         }
         let mut link = hpb::Link::open(
             &account.base,
@@ -109,14 +127,22 @@ async fn answer(
             &ring.remote,
             &joined.session,
             &joined.user,
-            &joined.settings,
+            &settings,
         )
         .await?;
-        if !current(state, scope, account).await {
+        if !authorized().await {
             return Err(());
         }
-        ocs::enter(&joined).await?;
-        let audio = link.audio().await?;
+        let audio = if direction == ocs::Direction::Incoming {
+            ocs::enter(&mut joined).await?;
+            link.audio().await?
+        } else {
+            let mut media = Box::pin(link.audio());
+            tokio::select! {
+                result=&mut media=>result?,
+                notified=ocs::notify_until_answer(&joined)=>{notified?;media.await?},
+            }
+        };
         Ok::<_, ()>((link, audio))
     };
     let established = tokio::select! {
@@ -151,4 +177,28 @@ async fn answer(
     };
     ocs::leave(&joined).await;
     failed
+}
+
+pub(super) fn valid_room(room: &str) -> bool {
+    ocs::token(room)
+}
+
+pub(super) async fn dial(
+    state: &AppState,
+    scope: Scope,
+    account: &Account,
+    stop: &CancellationToken,
+    room: &str,
+    local: &str,
+    remote: &str,
+    dial: &super::outgoing::Dial,
+    call: &mut Call,
+) -> bool {
+    let ring = ocs::Ring {
+        room: room.into(),
+        external: String::new(),
+        local: local.into(),
+        remote: remote.into(),
+    };
+    connect(state, scope, account, stop, &ring, call, Some(dial)).await
 }

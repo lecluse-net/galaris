@@ -25,6 +25,8 @@ async fn publish(pool: &PgPool, room: Uuid, user: i32, text: &str) -> Uuid {
             resource_uris: &[],
             displayed_repository: None,
             project_task_id: None,
+            context_hash: None,
+            context_service: None,
         },
         None,
     )

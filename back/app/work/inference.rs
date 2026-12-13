@@ -654,7 +654,7 @@ pub(super) async fn authorize_step_in(
            AND NOT work.paused AND NOT work.cancel_requested
            AND (NOT (attempt.data ? 'native_retry_of') OR attempt.data ? 'native_exec_forced'
              OR ($4='execute' AND attempt.phase='DISPATCH' AND work.lease_owner=$5 AND attempt.worker_id=$5
-               AND work.ai AND work.agent_id=agent.id AND work.goal_id IS NOT NULL AND work.requester_user_id=agent.user_id
+               AND work.ai AND work.agent_id=agent.id AND work.goal_id IS NOT NULL AND work.requester_user_id IS NOT NULL
                AND work.attempt_count=3 AND attempt.attempt_number=3 AND work.parent_id IS NULL AND work.source_work_id IS NULL
                AND work.data#>'{input_request,consumed}'='true' AND work.data#>>'{input_request,status}'='delivered'
                AND attempt.data#>'{agent_run,native_text_only}'='true' AND attempt.data->'native_text_only'='true'
@@ -670,6 +670,10 @@ pub(super) async fn authorize_step_in(
                   AND to_jsonb(earlier.id)=attempt.data->'native_retry_of'
                   AND earlier.data#>'{agent_run,request_run_id}'=attempt.data#>'{agent_run,request_run_id}'
                   AND i.status='RESOLVED' AND i.kind='goal_referrer_question'
+                  AND g.requester_user_id=work.requester_user_id AND (
+                    (g.referrer_platform='internal' AND i.user_id='user:'||work.requester_user_id::text)
+                    OR (g.referrer_platform='matrix' AND i.metadata ? 'matrix_source'
+                        AND i.metadata->'matrix_answer'=i.resolution->'message_id'))
                   AND i.agent_id=work.agent_id AND i.connection_id=g.referrer_connection_id AND i.user_id=g.referrer_user_id
                   AND i.metadata->'work_id'=to_jsonb(work.id) AND i.metadata->'goal_id'=to_jsonb(g.id)
                   AND work.data#>'{input_request,key}'=to_jsonb(i.id) AND c.parent_id=work.id AND c.source_work_id=work.id
@@ -710,7 +714,7 @@ pub(super) async fn authorize_step_in(
                     OR (earlier.status='WAITING_CHILDREN' AND earlier.attempt_number=2
                          AND NOT earlier.data ? 'native_mutations'
                          AND earlier.data ? 'native_tools' AND work.requester_user_id=agent.user_id
-                         AND work.project_task_id IS NULL AND work.topic_id IS NULL AND work.contact_memory_item_id IS NULL
+                         AND work.project_task_id IS NULL AND ((work.topic_id IS NULL AND work.contact_memory_item_id IS NULL) OR attempt.data ? 'native_chat_work_link')
                          AND earlier.data->'native_children'=attempt.data->'native_synthesis_children')))))
            AND (($4 = 'execute' AND work.status = 'EXEC')
                 OR ($4 = 'dispatch' AND work.status = 'CREATE' AND attempt.phase = 'CREATE'
@@ -722,7 +726,7 @@ pub(super) async fn authorize_step_in(
                     AND work.requester_user_id IS NOT NULL AND work.requester_agent_id IS NULL
                     AND work.parent_id IS NULL AND (work.source_work_id IS NULL OR
                          (attempt.data ? 'native_chat_work_link' AND work.data->'_replacement'->>'state'='confirmed')) AND work.goal_id IS NULL
-                    AND work.topic_id IS NULL AND work.contact_memory_item_id IS NULL
+                    AND ((work.topic_id IS NULL AND work.contact_memory_item_id IS NULL) OR attempt.data ? 'native_chat_work_link')
                     AND ((work.ai AND work.message_platform='openai' AND work.data ? 'native_openai')
                          OR (NOT work.ai AND work.messages IS NULL AND
                          ((work.messenger_connection_id IS NULL AND work.messenger_message_id IS NULL
@@ -997,9 +1001,9 @@ pub(in crate::app::work) async fn valid_chat_work_source_in(
     work_id: Uuid,
     attempt_id: Uuid,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        r#"SELECT EXISTS (
-            SELECT FROM public.work t JOIN public.work_attempts a ON a.work_id=t.id
+    let source = sqlx::query_as::<_, (i32,i32,Option<Uuid>)>(
+        r#"SELECT t.agent_id,t.requester_user_id,t.contact_memory_item_id
+            FROM public.work t JOIN public.work_attempts a ON a.work_id=t.id
             JOIN public.conversation_work_links l ON l.work_id=t.id
             JOIN public.conversation_rounds r ON r.id=l.round_id
             JOIN public.conversation_round_messages i ON i.round_id=r.id AND i.role='input' AND i.sequence=1
@@ -1027,6 +1031,7 @@ pub(in crate::app::work) async fn valid_chat_work_source_in(
                     AND EXISTS(SELECT FROM public.work old WHERE old.id=t.source_work_id
                         AND old.agent_id=t.agent_id AND old.requester_user_id=t.requester_user_id
                         AND old.message_group_id=t.message_group_id AND old.messenger_connection_id=t.messenger_connection_id
+                        AND old.contact_memory_item_id IS NOT DISTINCT FROM t.contact_memory_item_id
                         AND old.data->'_replacement_successor'=to_jsonb(t.id)
                         AND t.data->'_replacement'=jsonb_build_object('state','confirmed','completed',old.status='SUCCESS',
                             'action_key',l.action_key,'lease_token',null,'run',old.data->'_agent_run_identity')
@@ -1036,7 +1041,9 @@ pub(in crate::app::work) async fn valid_chat_work_source_in(
                         AND old.parent_id IS NULL AND old.plan IS NULL AND old.goal_id IS NULL
                         AND NOT EXISTS(SELECT FROM public.work child WHERE child.parent_id=old.id)
                         FOR SHARE OF old)))
-              AND t.goal_id IS NULL AND t.topic_id IS NULL AND t.contact_memory_item_id IS NULL
+              AND t.goal_id IS NULL AND t.topic_id IS NOT DISTINCT FROM r.topic_id
+              AND t.contact_memory_item_id IS NOT DISTINCT FROM r.contact_memory_item_id
+              AND t.contact_memory_item_id IS NOT DISTINCT FROM m.contact_memory_item_id
               AND NOT t.ai AND NOT t.auto_approve
               AND (t.execution_result IS NULL OR (
                    t.status='DISPATCH' AND t.lease_token IS NULL AND a.status='WAITING_CHILDREN'
@@ -1053,7 +1060,7 @@ pub(in crate::app::work) async fn valid_chat_work_source_in(
               AND c.id=t.messenger_connection_id AND c.agent_id=t.agent_id
               AND t.message_platform='internal' AND t.message_group_id=r.room_id::text
               AND room.kind='direct' AND room.conversation_type='text'
-              AND r.requester_user_id=t.requester_user_id AND r.topic_id IS NULL AND r.driver_code='internal'
+              AND r.requester_user_id=t.requester_user_id AND r.driver_code='internal'
               AND m.requester_user_id=t.requester_user_id AND m.platform='internal' AND m.direction='inbound'
               AND m.status='admitted' AND m.deleted_at IS NULL AND m.reply_to IS NULL AND m.attachments='[]'::jsonb
               AND sender.galaris_user_id=t.requester_user_id AND sender.service_id=c.service_id
@@ -1064,6 +1071,8 @@ pub(in crate::app::work) async fn valid_chat_work_source_in(
               AND inference.authority->>'source_kind'='conversation'
               AND ((prepared.worker_id=$4 AND l.action_key ~ '^direct-submit:[0-9a-f]{32}$'
               AND inference.request->>'purpose'='conversation.work_objective'
+              AND (inference.authority#>>'{origin_claim,topic_id}') IS NOT DISTINCT FROM r.topic_id::text
+              AND (inference.authority#>>'{origin_claim,contact}') IS NOT DISTINCT FROM r.contact_memory_item_id::text
               AND inference.authority#>>'{origin_claim,kind}'='work_objective'
               AND inference.authority#>'{origin_claim,input_id}'=to_jsonb(m.id)
               AND inference.authority#>'{origin_claim,role_id}'=a.data->'native_chat_work_role_id'
@@ -1103,15 +1112,21 @@ pub(in crate::app::work) async fn valid_chat_work_source_in(
                              AND output.sequence=1 AND ack.platform='internal' AND ack.direction='outbound'
                              AND ack.remote_message_id='standalone-round:'||r.id::text
                        )))
-        )"#,
+        FOR SHARE OF r,m"#,
     )
     .bind(work_id)
     .bind(attempt_id)
     .bind(NATIVE_TEXT_WORKER)
     .bind(crate::app::conversation::work_command::worker::WORKER)
     .bind(crate::app::conversation::execution::NATIVE_TEXT_WORKER)
-    .fetch_one(&mut **transaction)
-    .await
+    .fetch_optional(&mut **transaction)
+    .await?;
+    match source {
+        None => Ok(false),
+        Some((_, _, None)) => Ok(true),
+        Some((agent, user, Some(contact))) =>
+            crate::app::contact::reference::matches_chat_identity(transaction, agent, user, contact).await,
+    }
 }
 
 /// A bare Chat Work reserves a real CREATE dispatch. Execution or planning
@@ -1241,7 +1256,7 @@ async fn valid_forced_dispatch_in(
               AND a.data#>'{agent_run,effort}'=to_jsonb(t.effort)
               AND NOT t.auto_approve AND t.parent_id IS NULL AND (t.source_work_id IS NULL
                  OR ($5 AND a.data ? 'native_chat_work_link' AND t.data->'_replacement'->>'state'='confirmed'))
-              AND t.goal_id IS NULL AND t.topic_id IS NULL AND t.contact_memory_item_id IS NULL
+              AND t.goal_id IS NULL AND ((t.topic_id IS NULL AND t.contact_memory_item_id IS NULL) OR $5)
               AND t.requester_user_id IS NOT NULL
               AND ((t.ai AND t.data->'native_process_activity'='true' AND t.requester_agent_id=t.agent_id
                     AND t.message_platform IS NULL AND t.messenger_message_id IS NULL AND t.messenger_connection_id IS NULL AND NOT $5)

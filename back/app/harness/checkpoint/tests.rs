@@ -41,6 +41,28 @@ fn cipher() -> Encryption {
 }
 
 #[test]
+fn pydantic_reconciliation_requires_a_matching_version_and_receipt() {
+    use super::pydantic::{Recovery, assess};
+    let mut saved = internal(&Uuid::new_v4().to_string(), 5);
+    assert_eq!(assess(&saved), Some(Recovery::Safe));
+    saved["data"]["effects"] = json!([{
+        "tool_name":"file_create","arguments":{"path":"document://"},
+        "native_document_creation":true,"operation_id":Uuid::new_v4(),
+        "status":"error_reported","outcome":"unknown",
+        "result":{"schema":"galaris.tool-error/v1","status":"error","outcome":"unknown"}
+    }]);
+    assert_eq!(assess(&saved), Some(Recovery::Reconcile));
+    saved["data"]["version"] = json!(4);
+    assert_eq!(assess(&saved), Some(Recovery::Unsafe));
+    saved["data"]["version"] = json!(5);
+    saved["data"]["effects"][0]["status"] = json!("failed");
+    saved["data"]["resume_reconcilable"] = json!(true);
+    assert_eq!(assess(&saved), Some(Recovery::Unsafe));
+    saved["data"]["effects"][0]["outcome"] = json!("rejected");
+    assert_eq!(assess(&saved), Some(Recovery::Safe));
+}
+
+#[test]
 fn pydantic_read_preserves_provider_history_and_unknown_fields() {
     let run = Uuid::new_v4().to_string();
     for version in 1..=5 {

@@ -70,7 +70,7 @@ pub(crate) async fn call(
     let rows=sqlx::query_as::<_,(Uuid,String,String)>("SELECT r.id,r.external_id,r.label FROM public.messenger_rooms r
         JOIN public.messenger_room_users m ON m.room_id=r.id AND m.role='owner'
         JOIN public.messenger_users u ON u.id=m.user_id AND u.galaris_user_id=$2 AND u.deleted_at IS NULL
-        WHERE r.connection_id=$1 AND r.kind='direct' AND r.conversation_type='text' AND r.topic_id IS NULL
+        WHERE r.connection_id=$1 AND r.kind='direct' AND r.conversation_type='text'
          AND r.deleted_at IS NULL AND ($3::text IS NULL OR r.external_id=$3 OR r.id::text=$3)
         ORDER BY r.id LIMIT 501 FOR NO KEY UPDATE OF r")
         .bind(connection).bind(requester).bind(room).fetch_all(&mut **tx).await.map_err(|_|STORAGE)?;
@@ -84,7 +84,7 @@ pub(crate) async fn call(
         let target = native_input::lock_target(tx, *id, requester)
             .await?
             .filter(|t| {
-                t.agent_id == agent && t.connection_id == connection && t.topic_id.is_none()
+                t.agent_id == agent && t.connection_id == connection
             })
             .ok_or(DENIED)?;
         return page(tx, &target, external, request, replay).await;
@@ -94,7 +94,7 @@ pub(crate) async fn call(
         if native_input::lock_target(tx, id, requester)
             .await?
             .is_some_and(|t| {
-                t.agent_id == agent && t.connection_id == connection && t.topic_id.is_none()
+                t.agent_id == agent && t.connection_id == connection
             })
         {
             rooms.push(json!({"id":id,"external_id":external,"label":label,"kind":"direct","conversation_type":"text"}));
@@ -150,7 +150,7 @@ async fn page(
             WHERE a.message_id=m.id),'[]'::jsonb))
         FROM public.messenger_messages m JOIN public.messenger_users u ON u.id=m.sender_messenger_user_id AND u.deleted_at IS NULL
         WHERE m.messenger_room_id=$1 AND m.connection_id=$2 AND m.service_id=$3 AND m.platform='internal'
-         AND m.deleted_at IS NULL AND m.topic_id IS NULL
+         AND m.deleted_at IS NULL
          AND ((m.direction='inbound' AND m.status='admitted' AND u.id=$4)
            OR (m.direction='outbound' AND m.status IN ('accepted','sent') AND u.id=$5))
          AND m.metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb

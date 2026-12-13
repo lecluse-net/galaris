@@ -48,6 +48,7 @@ pub(crate) async fn call(
     tool: &Tool,
     mut args: Value,
     operation: Option<Uuid>,
+    approved_connection: Option<i32>,
 ) -> Result<Value, ApiError> {
     let public;
     let schema = if operation.is_none() {
@@ -87,7 +88,7 @@ pub(crate) async fn call(
     let result = run(
         &mut savepoint,
         encryption,
-        Caller::agent(agent, None),
+        Caller::agent(agent, approved_connection),
         action,
         args,
     )
@@ -159,13 +160,47 @@ pub(crate) async fn context(
         .then_some(tasks))
 }
 
+/// A later tool in the same conversation may have edited a task. Keep the
+/// sealed observation only while the live projection still exposes its scope.
+pub(crate) fn observation_visible(name: &str, observed: &Value, current: &Value) -> bool {
+    fn visible(before: &Value, after: &Value) -> bool {
+        before == after
+            || (before["id"].is_number()
+                && before["id"] == after["id"]
+                && matches!((before["lock_version"].as_i64(), after["lock_version"].as_i64()),
+                (Some(old), Some(new)) if old < new)
+                && [
+                    "sharing",
+                    "report",
+                    "ancestors",
+                    "topics",
+                    "relations",
+                    "parent_id",
+                    "project_id",
+                ]
+                .iter()
+                .all(|field| before[*field] == after[*field]))
+    }
+    match name {
+        "project_get" => visible(observed, current),
+        "project_list" => match (observed["items"].as_array(), current["items"].as_array()) {
+            (Some(old), Some(new)) => old
+                .iter()
+                .all(|item| new.iter().any(|row| visible(item, row))),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 pub(crate) async fn verify_result(
     tx: &mut Tx<'_>,
     agent: i32,
     name: &str,
     result: &Value,
+    approved_connection: Option<i32>,
 ) -> Result<(), InferenceError> {
-    let mut actor = Caller::agent(agent, None);
+    let mut actor = Caller::agent(agent, approved_connection);
     actor
         .authorize(
             tx,

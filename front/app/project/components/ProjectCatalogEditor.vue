@@ -32,7 +32,7 @@
           </q-btn>
         </td>
         <td>{{ item.code }}</td>
-        <td>{{ catalogLabel(item) }} <q-badge v-if="item.archived_at" :label="t('project.detail.archived')" /></td>
+        <td><LibraryIcon v-if="kind === 'categories'" :icon="item.icon" class="q-mr-sm" />{{ catalogLabel(item) }} <q-badge v-if="item.archived_at" :label="t('project.detail.archived')" /></td>
         <td class="text-right auto-width">
           <q-btn flat dense round color="primary" icon="edit" :disable="busy"
             :aria-label="t('project.detail.entry') + ' ' + catalogLabel(item)" @click.stop="open(item)" />
@@ -40,7 +40,9 @@
       </tr>
     </tbody>
   </q-markup-table>
-  <q-dialog v-model="editing" :aria-label="title">
+  <CategoryDialog v-if="editing && kind === 'categories'" :categories="catalog.categories" :item="selected"
+    @close="editing = false" @saved="editing = false; emit('saved')" />
+  <q-dialog v-else v-model="editing" :aria-label="title">
     <q-card class="galaris-dialog-card catalog-dialog">
       <DialogHeader :title="title" :icon="icons[kind]" />
       <div class="galaris-dialog-body q-pa-md">
@@ -63,7 +65,8 @@
 </template>
 
 <script setup lang="ts">
-import { DialogHeader } from '@/core/util'
+import CategoryDialog from './CategoryDialog.vue'
+import { DialogHeader, LibraryIcon } from '@/core/util'
 import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { projectService, type ProjectCatalog, type CatalogItem } from '../service'

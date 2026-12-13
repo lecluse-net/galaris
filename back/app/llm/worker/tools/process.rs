@@ -203,15 +203,24 @@ impl Pending {
         let (inputs, _) =
             Box::pin(self.proof.check(&mut tx, id, &owner, &request, key, false)).await?;
         self.turn.verify(&mut tx, Some(key)).await?;
-        let output =
-            Box::pin(inputs.apply(&mut tx, result.structured_output.as_ref().ok_or(DENIED)?))
-                .await?;
+        let needs_decision = native::conversation_approval::required(&self.turn.context, &self.proof.binding);
+        if needs_decision && !native::conversation_approval::authorized(
+            &mut tx, &self.turn.context, key, &self.proof.binding, &self.proof.call,
+        ).await? {
+            return Err(DENIED);
+        }
+        let outcome = Outcome::Completed(
+            Box::pin(inputs.apply(&mut tx, result.structured_output.as_ref().ok_or(DENIED)?)).await?
+        );
+        if needs_decision {
+            native::conversation_approval::finish(&mut tx,key,&self.proof.call,&outcome).await?;
+        }
         let mut chain = self.chain;
         let first = chain.reads.len();
         chain.record(
             self.proof.call,
             self.proof.binding,
-            Outcome::Completed(output),
+            outcome,
             None,
         )?;
         self.turn

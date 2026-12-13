@@ -33,6 +33,7 @@ pub(super) async fn exercise(
     .await
     .unwrap();
     let preference = format!("{endpoint}/documents/{document}/conversation");
+    let object = format!("{endpoint}/objects/document%3A%2F%2F{document}/conversation");
     let rooms = format!("{endpoint}/rooms");
     let filters = format!("{rooms}?include_archived=true&document_id={document}&page_size=1");
     let catalogue = format!("{endpoint}/recipients?document_id={document}");
@@ -93,6 +94,15 @@ pub(super) async fn exercise(
         .unwrap();
     assert_eq!(ids(&get(client, &catalogue, bearer).await.1), vec![agent]);
     assert_eq!(get(client, &detail, bearer).await.0, StatusCode::OK);
+    // A missing projection denies access even while the direct grant exists.
+    sqlx::query("DELETE FROM share_effective_access WHERE share_id=$1 AND agent_id=$2")
+        .bind(share).bind(agent).execute(pool).await.unwrap();
+    assert_eq!(get(client, &catalogue, bearer).await.1["total"], 0);
+    assert_eq!(get(client, &filters, bearer).await.1["total"], 0);
+    assert_eq!(get(client, &detail, bearer).await.0, StatusCode::FORBIDDEN);
+    sqlx::query("SELECT public.refresh_share_access(ARRAY[$1::uuid])")
+        .bind(share).execute(pool).await.unwrap();
+    assert_eq!(ids(&get(client, &catalogue, bearer).await.1), vec![agent]);
     // Both requests must reuse the identities while allocating distinct labels.
     let (response, concurrent) = tokio::try_join!(create(), create()).unwrap();
     assert_eq!(response.status(), StatusCode::CREATED);
@@ -140,12 +150,14 @@ pub(super) async fn exercise(
         StatusCode::UNPROCESSABLE_ENTITY
     );
     assert_eq!(get(client, &preference, bearer).await.1, select);
+    assert_eq!(get(client, &object, bearer).await.1, select);
     sqlx::query("DELETE FROM share_grants WHERE share_id=$1")
         .bind(share)
         .execute(pool)
         .await
         .unwrap();
     assert_eq!(get(client, &preference, bearer).await.1, empty);
+    assert_eq!(get(client, &object, bearer).await.1, empty);
     assert_eq!(create().await.unwrap().status(), StatusCode::FORBIDDEN);
     assert_eq!(get(client, &filters, bearer).await.1["total"], 0);
     assert_eq!(

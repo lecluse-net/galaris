@@ -1317,6 +1317,13 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
                     .await;
                     assert_eq!(frozen["paused"], true);
                     assert_eq!(frozen["data"]["pause_reasons"], json!(["approval", "user"]));
+                    let repeated = response(
+                        client.post(format!("{url}/pause")).bearer_auth(&owner_token),
+                        StatusCode::OK,
+                    ).await;
+                    assert_eq!(repeated["revision"], frozen["revision"]);
+                    assert_eq!(repeated["updated_at"], frozen["updated_at"]);
+                    assert_eq!(repeated["data"]["pause_reasons"], frozen["data"]["pause_reasons"]);
                 }
                 if scenario == Cancel {
                     let stopped = response(

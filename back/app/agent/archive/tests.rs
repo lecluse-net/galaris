@@ -181,15 +181,6 @@ async fn postgres_agent_archive_http_releases_code_and_revokes_derived_access_at
         VALUES($1,$2,'document','Synthetic shared note',$3,'native',$4,$5)")
         .bind(doc).bind(share).bind(admin).bind(doc.to_string()).bind(hex::encode(Sha256::digest([])))
         .execute(&mut *tx).await?;
-    sqlx::query(
-        "INSERT INTO share_effective_access(share_id,agent_id,can_write)
-        VALUES($1,$2,true),($1,$3,true)",
-    )
-    .bind(share)
-    .bind(agent)
-    .bind(failed)
-    .execute(&mut *tx)
-    .await?;
     tx.commit().await?;
 
     let state = AppState {

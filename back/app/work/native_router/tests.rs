@@ -163,7 +163,7 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
     native_text::legacy_dispatch::tests::verify(&pool, owner, editor, agent, &encryption).await;
     let reader_token = token(owner, &owner_email, reader, &signing_key);
     let stranger_token = token(other, &other_email, editor, &signing_key);
-    let objective = "<p>Answer the synthetic work.</p>";
+    let objective = "<p>Answer the <strong>synthetic</strong> work.</p>";
     let body = json!({
         "label": "Synthetic Work",
         "objective": objective,

@@ -321,7 +321,7 @@ def _editor_tool_names(code: str, surface: EditorToolSurface | None) -> frozense
     if code == "project" and surface == "project":
         return frozenset({
             "project_create", "project_edit", "project_transition", "project_comment", "project_time",
-            "project_attach", "project_link", "project_unlink", "project_topic", "project_untopic", "project_work",
+            "project_attach", "project_link", "project_unlink",
         })
     if code == "process" and surface == "process":
         return frozenset(PROCESS_EDITOR_TOOLS)

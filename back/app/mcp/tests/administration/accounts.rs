@@ -262,6 +262,48 @@ pub(super) async fn mutations(
             .expect("Service snapshot"),
     )
     .unwrap();
+    // A personal grant can refresh only its own catalogue. Explicit requests
+    // are atomic at admission, including mixed or ambiguous selectors.
+    for args in [
+        json!({}),
+        json!({"agent_ids":[]}),
+        json!({"agent_ids":[agent, peer]}),
+        json!({"agent_ids":[agent], "service_code":"service"}),
+    ] {
+        let reply = response(call("service_catalog_refresh", args, json!({})), StatusCode::OK).await;
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        assert!(reply["result"]["_meta"]["galaris.authorization/v1"].is_null());
+    }
+    for args in [json!({"service_code":"service"}), json!({"agent_ids":[agent,agent]})] {
+        let name = "service_catalog_refresh";
+        let reply = response(call(name, args.clone(), json!({})), StatusCode::OK).await;
+        let meta = &reply["result"]["_meta"];
+        let pending = &meta["galaris.authorization/v1"];
+        assert_eq!(pending["status"], "pending", "{reply}");
+        let id: Uuid = serde_json::from_value(pending["request_id"].clone()).unwrap();
+        let decision = client.post(format!("{approvals}/{id}/answer"))
+            .bearer_auth(session).json(&json!({"approved":true}));
+        assert_eq!(response(decision, StatusCode::OK).await["accepted"], true);
+        let done = response(call(name, args.clone(), meta.clone()), StatusCode::OK).await;
+        assert_eq!(done["result"]["isError"], false, "{done}");
+        let result: Value = serde_json::from_str(done["result"]["structuredContent"]["result"].as_str().unwrap()).unwrap();
+        let report = &result["refresh"];
+        assert_eq!(report["agents_scanned"], 1, "{result}");
+        assert_eq!(report["agents_refreshed"], 1, "{result}");
+        assert_eq!(report["complete"], true, "{result}");
+        assert_eq!(report["documents_pruned"], 0);
+        assert!(report["documents_indexed"].as_u64().unwrap() > 0);
+        assert_eq!(report["remaining_agent_ids"], json!([]));
+        assert_eq!(report["failed_agent_ids"], json!([]));
+        let indexed = || sqlx::query_scalar::<_, String>(
+            "SELECT max(last_seen_at)::text FROM public.tool_search_documents",
+        ).fetch_one(pool);
+        let stamp = indexed().await?;
+        assert_eq!(response(call(name, args, meta.clone()), StatusCode::OK).await["result"], done["result"]);
+        assert_eq!(indexed().await?, stamp);
+        sqlx::query("DELETE FROM service_action_authorizations WHERE id=$1 AND status='completed'")
+            .bind(id).execute(pool).await?;
+    }
     let mut version = initial["version"].clone();
     for invalid in [
         json!({"agent_id":peer,"service_code":code,"expected_version":version}),

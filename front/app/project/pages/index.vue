@@ -62,8 +62,7 @@
               :options="['HIGH','NORMAL','LOW']" :option-label="priorityLabel" />
             <q-select v-model="tracker" outlined dense clearable emit-value map-options class="col-12 col-md-3" :label="t('project.trackerFilter')"
               :options="catalog.trackers" option-value="id" :option-label="catalogLabel" />
-            <q-select v-model="category" outlined dense clearable emit-value map-options class="col-12 col-md-3" :label="t('project.category')"
-              :options="catalog.categories" option-value="id" option-label="label" />
+            <CategorySelect v-model="category" class="col-12 col-md-3" filter :categories="catalog.categories" />
             <TopicSelect v-if="access.hasAnyPrivilege([privileges.TOPIC_ACCESS, privileges.TOPIC_EDIT])" v-model="topic"
               outlined dense class="col-12 col-md-3" :label="t('project.topic')" />
             <q-input v-model="due" class="col-12 col-md-3" type="date" stack-label outlined dense clearable :label="t('project.dueBefore')" />
@@ -90,7 +89,7 @@
     </template>
   </q-page>
   <ProjectDialog v-if="allowed && editing !== undefined" :id="editing || undefined" @saved="refresh" @close="editing = undefined" />
-  <TaskDialog v-if="selectedTask || draft" :task-id="selectedTask" :draft="draft"
+  <TaskDialog v-if="selectedTask || draft" v-model:task-id="selectedTask" :draft="draft"
     @created="created" @close="selectedTask = undefined; draft = undefined" />
 </template>
 
@@ -108,6 +107,7 @@ import { projectService, type ProjectCatalog, type ProjectDetail, type ProjectFi
 import { useProjectReader } from '../useProjectReader'
 import { useProjectLabels } from '../presentation'
 import ProjectDialog from '../components/ProjectDialog.vue'
+import CategorySelect from '../components/CategorySelect.vue'
 import ProjectSelect from '../components/ProjectSelect.vue'
 import TaskTree from '../components/TaskTree.vue'
 import Kanban from '../components/Kanban.vue'

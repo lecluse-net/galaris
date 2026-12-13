@@ -70,6 +70,7 @@ struct RecipientQuery {
     page: i64,
     page_size: Option<i64>,
     document_id: Option<Uuid>,
+    object_uri: Option<String>,
 }
 
 impl Default for RecipientQuery {
@@ -79,6 +80,7 @@ impl Default for RecipientQuery {
             page: 1,
             page_size: None,
             document_id: None,
+            object_uri: None,
         }
     }
 }
@@ -106,8 +108,7 @@ async fn recipients(
         ));
     }
     let mut agent_ids = human_dialogue_scope(&mut db, actor.user.id, actor.role_id).await?;
-    if let Some(document) = query.document_id {
-        let readers = crate::app::document::chat_readers(&mut db, &actor, document).await?;
+    if let Some(readers) = super::context::readers(&mut db, &actor, query.object_uri.as_deref(), query.document_id).await? {
         let allowed: std::collections::HashSet<_> = readers.into_iter().collect();
         agent_ids.retain(|id| allowed.contains(id));
     }

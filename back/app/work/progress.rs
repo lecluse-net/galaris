@@ -251,6 +251,22 @@ mod tests {
     }
     #[test]
     fn work_tracking_bounds_the_context_and_canonical_references() {
+        // Exactly 20,000 characters in the original Python wire format,
+        // including spaces after separators and unescaped Unicode.
+        let milestones: Vec<_> = (0..12).map(|i| json!({
+            "key":format!("m{i}"),"label":"Check","observation":"é".repeat(1451),
+            "state":if i < 3 { "blocked" } else { "done" }
+        })).collect();
+        let draft = json!({"expected_revision":0,"plan":{"milestones":milestones,"next_action":"x".repeat(988)}});
+        let (saved, notes) = change(&Value::Null, 0, draft).unwrap();
+        assert!(notes.is_empty());
+        let (reason, keys) = blockers(Some(&saved)).unwrap();
+        assert_eq!(keys, ["m0","m1","m2"]);
+        assert_eq!(reason.chars().count(), 4000);
+        assert!(change(&saved, 1, json!({"next_action":"x".repeat(989)})).is_err());
+        let (updated, _) = change(&saved, 1, json!({"plan":{"key":"m0","state":"done"}})).unwrap();
+        assert_eq!(blockers(Some(&updated)).unwrap().1, ["m1","m2"]);
+
         for milestones in [
             json!([{"key":"check","label":"Check","resource_refs":["opaque"]}]),
             json!([{"key":"check","label":"Check","state":"skipped"}]),

@@ -130,6 +130,14 @@ pub(crate) async fn exercise(
                     assert_eq!(texts.len(),1);
                     sqlx::query("DELETE FROM share_grants WHERE share_id=$1").bind(document).execute(&connection).await.unwrap();
                 }
+                5 | 6 => {
+                    assert_eq!(texts, &vec![json!("botanical specimen")]);
+                    if calls.load(Ordering::SeqCst) == 7 {
+                        sqlx::query("DELETE FROM role_privileges WHERE role_id=$1 AND privilege_id=(
+                            SELECT id FROM privileges WHERE code='MEMORY_ACCESS')")
+                            .bind(role).execute(&connection).await.unwrap();
+                    }
+                }
                 _=>panic!("file permissions were revoked"),
             }
             let data:Vec<_>=texts.iter().enumerate().map(|(i,t)|{
@@ -233,6 +241,29 @@ pub(crate) async fn exercise(
         }
     }
     assert_eq!(count.load(Ordering::SeqCst), 5);
+    sqlx::query("INSERT INTO role_privileges(role_id,privilege_id)
+        SELECT $1,id FROM privileges WHERE code='MEMORY_ACCESS' ON CONFLICT DO NOTHING")
+        .bind(role).execute(pool).await?;
+    let item = crate::app::memory::seed_indexed_text(&mut *pool.acquire().await?,agent).await?;
+    for (mode, expected_calls) in [("text",5),("semantic",6),("semantic",7),("semantic",7)] {
+        let result = response(legacy(&client,&url,&token,"tools/call",
+            json!({"name":"file_search","arguments":{"uri":"memory://","mode":mode,
+                    "query":"botanical specimen"}})),StatusCode::OK).await;
+        assert_eq!(count.load(Ordering::SeqCst),expected_calls,"{result}");
+        if expected_calls==7 {
+            assert_eq!(result["result"]["isError"],true,"{result}");
+            assert!(!result.to_string().contains("Quartzpetal"));
+            continue;
+        }
+        let page:Value=serde_json::from_str(result["result"]["content"][0]["text"].as_str().unwrap())?;
+        if mode=="text" {
+            assert_eq!(page["hits"],json!([]));
+        } else {
+            assert_eq!(page["retrieval_mode"],"hybrid","{page}");
+            assert_eq!(page["hits"][0]["resource"]["uri"],format!("memory://{item}"));
+            assert_eq!(page["hits"][0]["excerpt"],"Quartzpetal");
+        }
+    }
     let mut tx = pool.begin().await?;
     assert!(
         crate::app::llm::analysis_read::analyze::snapshot(&mut tx, agent, &analyze)

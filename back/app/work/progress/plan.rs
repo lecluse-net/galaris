@@ -133,11 +133,12 @@ impl Plan {
             }
         }
         // Python json.dumps(ensure_ascii=False) adds spaces after separators.
+        // The plan has three fields and each milestone has seven.
         let spaces = 5 + plan.milestones.len() - 1
             + plan
                 .milestones
                 .iter()
-                .map(|m| 15 + m.resource_refs.len().saturating_sub(1))
+                .map(|m| 13 + m.resource_refs.len().saturating_sub(1))
                 .sum::<usize>();
         if json!(plan).to_string().chars().count() + spaces > 20_000 {
             return Err("Work tracking exceeds its bounded context budget.".into());

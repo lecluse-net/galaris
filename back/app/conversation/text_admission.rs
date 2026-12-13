@@ -325,12 +325,12 @@ pub(crate) async fn admit(
     };
     sqlx::query(
         "INSERT INTO public.conversation_rounds (id, room_id, requester_user_id, topic_id, language,
-             driver_code, status, lease_owner, lease_token, lease_expires_at, attempt_count, source_round_id)
+             driver_code, status, lease_owner, lease_token, lease_expires_at, attempt_count, source_round_id, contact_memory_item_id)
          VALUES ($1, $2, $3, $4, $5, 'internal', CASE WHEN $10 THEN 'FROZEN' ELSE 'CLAIMED' END, $6,
                  CASE WHEN $10 THEN NULL ELSE $7 END,
-                 CASE WHEN $10 THEN NULL ELSE clock_timestamp() + make_interval(secs => $8) END, 1, $9)",
+                 CASE WHEN $10 THEN NULL ELSE clock_timestamp() + make_interval(secs => $8) END, 1, $9, (SELECT contact_memory_item_id FROM public.messenger_messages WHERE id=$11))",
     ).bind(round_id).bind(target.room_id).bind(target.requester).bind(target.topic_id).bind(turn.language)
-     .bind(NATIVE_TEXT_WORKER).bind(claim.lease_token).bind(INITIAL_LEASE_SECONDS).bind(source_round).bind(draining)
+     .bind(NATIVE_TEXT_WORKER).bind(claim.lease_token).bind(INITIAL_LEASE_SECONDS).bind(source_round).bind(draining).bind(turn.message_id)
      .execute(&mut **db).await?;
     let mut inputs = plan
         .paused

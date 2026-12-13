@@ -131,7 +131,20 @@ impl SpeechDriver {
         input: String,
         language: String,
     ) -> Result<Speech, InferenceError> {
-        let language = language.trim();
+        self.render(input, bridge::elevenlabs::speech::Options {
+            language: &language,
+            ..Default::default()
+        }, 0.0).await
+    }
+
+    pub(super) async fn render(
+        self,
+        input: String,
+        options: bridge::elevenlabs::speech::Options<'_>,
+        pitch: f64,
+    ) -> Result<Speech, InferenceError> {
+        let language = options.language.trim();
+        let speed = options.speed.unwrap_or(1.0);
         let client = provider_resources::client().map_err(|_| failed())?;
         let mut endpoint = self.endpoint;
         let mut model = self.model;
@@ -145,16 +158,17 @@ impl SpeechDriver {
                 } else {
                     "alloy".into()
                 };
+                let voice = if options.voice.is_empty() { &voice } else { options.voice };
+                if !options.model.is_empty() {
+                    model = options.model.to_owned();
+                }
                 client.post(endpoint).bearer_auth(&self.credential).json(&json!({
-                    "model":model,"voice":voice,"input":input,"response_format":"mp3","speed":1.0,
+                    "model":model,"voice":voice,"input":input,"response_format":"mp3","speed":speed,
                 }))
             }
             SpeechWire::ElevenLabs => {
                 let voice = self.voice.ok_or_else(failed)?;
-                let (selected, body) = bridge::elevenlabs::speech::Options {
-                    language,
-                    ..Default::default()
-                }
+                let (selected, body) = options
                 .synthesis(&mut endpoint, &voice, &input)
                 .ok_or_else(failed)?;
                 model = selected;
@@ -165,6 +179,7 @@ impl SpeechDriver {
             }
             SpeechWire::GoogleCloud => {
                 let voice = self.voice.ok_or_else(failed)?;
+                let voice = if options.voice.is_empty() { voice } else { options.voice.to_owned() };
                 path(&mut endpoint, &["text:synthesize"])?;
                 let language = if language.is_empty() {
                     locale(&voice)
@@ -176,7 +191,7 @@ impl SpeechDriver {
                     .header("X-Goog-Api-Key", &self.credential)
                     .json(&json!({
                         "input":{"text":input},"voice":{"name":voice,"languageCode":language},
-                        "audioConfig":{"audioEncoding":"MP3","speakingRate":1.0,"pitch":0.0},
+                        "audioConfig":{"audioEncoding":"MP3","speakingRate":speed,"pitch":pitch},
                     }))
             }
             SpeechWire::Azure => {
@@ -187,7 +202,9 @@ impl SpeechDriver {
                     &input,
                     bridge::azure_speech::SpeechOptions {
                         language,
-                        ..Default::default()
+                        voice: options.voice,
+                        speed,
+                        pitch,
                     },
                 )
                 .ok_or_else(failed)?;
@@ -212,7 +229,7 @@ impl SpeechDriver {
                 .await?;
                 model = route.model;
                 let mut body = json!({
-                    "model":model,"input":input,"response_format":"mp3","speed":1.0,
+                    "model":model,"input":input,"response_format":"mp3","speed":speed,
                 });
                 if !language.is_empty() {
                     body["language"] = json!(primary_language(language));

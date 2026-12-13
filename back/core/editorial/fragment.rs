@@ -106,6 +106,18 @@ impl Fragment {
         Element(&self.0).elements()
     }
 
+    /// Text-only consumers must also inspect links nested inside blocks.
+    pub(crate) fn has_resource_markup(&self) -> bool {
+        fn references(element: Element<'_>) -> bool {
+            matches!(element.tag(), "a" | "img")
+                || element.attributes().iter().any(|(name, value)| {
+                    name.starts_with("data-resource-") || value.contains("://")
+                })
+                || element.elements().any(references)
+        }
+        self.elements().any(references)
+    }
+
     pub(crate) fn visible_text(&self) -> Result<String, FragmentError> {
         normalize::extract_visible_text(&self.0)
     }

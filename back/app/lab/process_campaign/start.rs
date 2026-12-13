@@ -1,6 +1,8 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
+pub(in crate::app::lab) mod delegated;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::app::lab) struct CampaignStart {
@@ -87,7 +89,15 @@ pub(in crate::app::lab) async fn start<const SCHEDULED: bool>(
         .bind(input.dataset_id)
         .fetch_one(&mut *tx)
         .await?;
-    let mut cases = synthetic_cases(&content)?;
+    let snapshot = prepare(&input, &content, revision)?;
+    let id = admit::<SCHEDULED>(&mut tx, &actor, &input, snapshot, false).await?;
+    let response = report(&mut tx, id, input.agent_id, 1, 50, 0).await?;
+    tx.commit().await?;
+    Ok((StatusCode::ACCEPTED, Json(response)))
+}
+
+fn prepare(input: &CampaignStart, content: &str, revision: i32) -> Result<Value, ApiError> {
+    let mut cases = synthetic_cases(content)?;
     // The historical digest omits empty responses and the default live mode.
     for case in &mut cases {
         if case["responses"].as_object().is_some_and(|r| r.is_empty()) {
@@ -110,12 +120,20 @@ pub(in crate::app::lab) async fn start<const SCHEDULED: bool>(
     }
     let mut snapshot = json!({"code":input.code,"dataset":input.dataset_id,"revision":revision});
     snapshot["cases"] = Value::Array(cases);
-    let mode = if input.mode == Mode::Simulation {
+    if input.mode == Mode::Simulation {
         snapshot["mode"] = json!("simulation");
-        "simulation"
-    } else {
-        "live"
-    };
+    }
+    Ok(snapshot)
+}
+
+async fn admit<const SCHEDULED: bool>(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    input: &CampaignStart,
+    snapshot: Value,
+    delegated: bool,
+) -> Result<Uuid, ApiError> {
+    let mode = snapshot["mode"].as_str().unwrap_or("live");
     let digest = crate::app::lab::datasets::commands::restore::fingerprint(&snapshot);
     let key = Sha256::digest(format!(
         "lab-process:{}:{}",
@@ -124,7 +142,7 @@ pub(in crate::app::lab) async fn start<const SCHEDULED: bool>(
     let lock = i64::from_be_bytes(key[..8].try_into().expect("digest prefix"));
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(lock)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     let existing: Option<(Uuid, String, bool)> = sqlx::query_as(
         "SELECT id,fingerprint,deleted_at IS NULL FROM lab_process_campaigns
@@ -132,7 +150,7 @@ pub(in crate::app::lab) async fn start<const SCHEDULED: bool>(
     )
     .bind(input.agent_id)
     .bind(&input.invocation_key)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     let id = if let Some((id, previous, active)) = existing {
         if previous != digest || !active {
@@ -158,8 +176,8 @@ pub(in crate::app::lab) async fn start<const SCHEDULED: bool>(
             ));
         }
         Box::pin(crate::app::process::lab_definition(
-            &mut tx,
-            &actor,
+            tx,
+            actor,
             &input.code,
         ))
         .await?;
@@ -178,18 +196,16 @@ pub(in crate::app::lab) async fn start<const SCHEDULED: bool>(
         .bind(&input.title)
         .bind(&input.invocation_key)
         .bind(digest)
-        .bind(json!({"mode":mode,"http_role_id":actor.role_id}))
-        .execute(&mut *tx)
+        .bind(json!({"mode":mode,"http_role_id":actor.role_id,"delegated":delegated}))
+        .execute(&mut **tx)
         .await?;
         sqlx::query("INSERT INTO lab_process_cases
             (id,campaign_id,position,input,expected,files,responses,simulation_context,created_by,updated_by)
             SELECT gen_random_uuid(),$1,ordinality-1,c->'input',c->'expected',c->'files',
              coalesce(c->'responses','{}'::jsonb),c->'simulation_context',$2,$2
             FROM jsonb_array_elements($3) WITH ORDINALITY AS cases(c,ordinality)")
-            .bind(id).bind(actor.user.id).bind(&snapshot["cases"]).execute(&mut *tx).await?;
+            .bind(id).bind(actor.user.id).bind(&snapshot["cases"]).execute(&mut **tx).await?;
         id
     };
-    let response = report(&mut tx, id, input.agent_id, 1, 50, 0).await?;
-    tx.commit().await?;
-    Ok((StatusCode::ACCEPTED, Json(response)))
+    Ok(id)
 }

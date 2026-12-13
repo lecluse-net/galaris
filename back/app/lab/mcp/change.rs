@@ -2,6 +2,8 @@
 //! also deduplicates retries issued with a fresh transport identifier.
 use super::super::{datasets::commands, privileges};
 use super::{REGISTRY, operation};
+use super::super::process_campaign::start::delegated;
+pub(crate) mod generation;
 use crate::app::{
     harness::contracts::InferenceError, services::native_capabilities::LabChange as Op,
 };
@@ -29,6 +31,12 @@ pub(crate) fn schema(op: Op) -> Value {
     if op == Op::ProcessDataset {
         return serde_json::from_str(include_str!("process_dataset.json"))
             .expect("Lab process dataset schema");
+    }
+    if op == Op::GenerateDataset {
+        return generation::schema();
+    }
+    if op == Op::StartCampaign {
+        return delegated::schema();
     }
     if op == Op::CancelCampaign {
         return json!({"type":"object","additionalProperties":false,"required":["campaign_id","invocation_key"],"properties":{
@@ -212,6 +220,13 @@ pub(crate) async fn snapshot(
     if op == Op::CancelOperation {
         return operation::cancellation(tx, agent, user, args, None).await;
     }
+    if op == Op::GenerateDataset {
+        return Box::pin(generation::snapshot(tx, agent, user, args)).await;
+    }
+    if op == Op::StartCampaign {
+        receipt(tx, agent, op, args).await?;
+        return Box::pin(delegated::snapshot(tx, agent, user, args)).await;
+    }
     if op == Op::CancelCampaign {
         receipt(tx, agent, op, args).await?;
         return Box::pin(super::campaign::snapshot(tx, agent, args)).await;
@@ -290,7 +305,7 @@ pub(crate) async fn apply(
     before: &Value,
     encryption: &crate::core::params::crypto::Encryption,
 ) -> Result<Value, InferenceError> {
-    if before["eligible"] != true {
+    if op == Op::GenerateDataset || before["eligible"] != true {
         return Err(INVALID);
     }
     if op == Op::CancelOperation {
@@ -317,6 +332,9 @@ pub(crate) async fn apply(
     }
     let result = if op == Op::ProcessDataset {
         Box::pin(super::process_dataset::create(tx, agent, work, args)).await?
+    } else if op == Op::StartCampaign {
+        let id = Box::pin(delegated::launch(tx, agent, manager(before)?, args, before)).await?;
+        operation::campaign(tx, agent, json!({"campaign_id":id}).as_object().ok_or(INVALID)?).await?
     } else if op == Op::CancelCampaign {
         Box::pin(super::campaign::cancel(tx, agent, args, before)).await?
     } else if op == Op::SourceImport {

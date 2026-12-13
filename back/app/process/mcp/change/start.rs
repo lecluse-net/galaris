@@ -1,24 +1,54 @@
-//! Local launches use the Process engine's frozen definition, variable typing,
-//! start job, events and transaction. Only complete deterministic plans qualify.
+//! Local and REST launches share the engine's frozen definition and replay key.
 use super::*;
-use crate::app::process::{execution_plan::Plan, scheduled_admission};
+use crate::app::process::{
+    bpmn_linear_compiler, execution_plan::Plan, rest_activities, rest_start, scheduled_admission,
+};
+use crate::core::params::crypto::Encryption;
 use sha2::{Digest, Sha256};
 
-fn input(plan: &Plan, args: &Value) -> Result<Map<String, Value>, InferenceError> {
+struct Launch {
+    plan: Option<Plan>,
+    graph: Value,
+    start: String,
+    supplied: Map<String, Value>,
+}
+
+fn compile(xml: &str, args: &Value, allow_rest: bool) -> Result<Launch, InferenceError> {
     if args["files"].as_array().is_some_and(|v| !v.is_empty())
         || args["wait_for_completion"] == true
         || args["actor_assignments"]
             .as_object()
             .is_some_and(|v| !v.is_empty())
-        || args["start_event_id"]
-            .as_str()
-            .is_some_and(|v| v != plan.start)
     {
         return Err(INVALID);
     }
     let supplied = args["input"].as_object().cloned().unwrap_or_default();
-    plan.launch_input(supplied, args["typed_values"] == true)
-        .map_err(|_| INVALID)
+    let graph =
+        serde_json::to_value(bpmn_linear_compiler::compile_for_execution(xml).ok_or(INVALID)?)
+            .map_err(|_| INVALID)?;
+    let plan = Plan::from_frozen(&graph);
+    let typed = args["typed_values"] == true;
+    let (start, supplied) = match &plan {
+        Some(plan) => (
+            plan.start.clone(),
+            plan.launch_input(supplied, typed).map_err(|_| INVALID)?,
+        ),
+        None if allow_rest => {
+            let (id, values) =
+                rest_start::inputs(&graph, &supplied, typed, false).ok_or(INVALID)?;
+            (id.to_owned(), values)
+        }
+        None => return Err(INVALID),
+    };
+    if args["start_event_id"].as_str().is_some_and(|v| v != start) {
+        return Err(INVALID);
+    }
+    Ok(Launch {
+        plan,
+        graph,
+        start,
+        supplied,
+    })
 }
 fn key(args: &Value) -> Result<&str, InferenceError> {
     args["idempotency_key"]
@@ -34,8 +64,10 @@ pub(super) async fn snapshot(
     level: &str,
     op: Change,
     args: &Value,
+    encryption: Option<&Encryption>,
 ) -> Result<Value, InferenceError> {
-    let target = if op == Change::Start {
+    let own = matches!(op, Change::Start | Change::Retry);
+    let target = if own {
         agent
     } else {
         integer(&args["agent_id"])?
@@ -64,18 +96,75 @@ pub(super) async fn snapshot(
         .map_err(database)?
         .ok_or(DENIED)?;
     let xml = row.xml.as_deref().ok_or(DENIED)?;
-    let (plan, _) = Plan::compile(xml)
-        .filter(|(p, _)| p.is_local() || (p.managed_tasks() && op == Change::Start))
-        .ok_or(INVALID)?;
-    input(&plan, args)?;
-    let activity_owner = if plan.managed_tasks() {
-        Some(super::super::activity::owner(tx, agent).await?)
-    } else {
-        None
-    };
+    let launch = compile(xml, args, own && encryption.is_some())?;
     let mut state = json!({"eligible":true,"agent":agent,"target":target,"generation":generation,"definition":definition,"version":version,"revision":row.revision,"xml_hash":format!("{:x}",Sha256::digest(xml.as_bytes()))});
-    if let Some(user) = activity_owner {
-        state["activity_owner"] = json!(user);
+    match launch.plan {
+        Some(plan) if plan.managed_tasks() && own => {
+            state["activity_owner"] = json!(super::super::activity::owner(tx, agent).await?);
+        }
+        Some(plan) if plan.is_local() => (),
+        Some(_) => return Err(INVALID),
+        None => {
+            let path = crate::app::process::scheduled_run_router::retry::linear_path(&launch.graph)
+                .ok_or(INVALID)?;
+            if Plan::mixed(&launch.graph).is_some() {
+                state["activity_owner"] = json!(super::super::activity::owner(tx, agent).await?);
+            }
+            let task = path
+                .iter()
+                .find(|node| node["kind"] == "rest")
+                .ok_or(INVALID)?;
+            let service = task["config"]["service_code"].as_str().ok_or(INVALID)?;
+            let binding = if path[1]["kind"] == "rest" {
+                let (_, request) =
+                    rest_activities::intent(task, &launch.supplied).ok_or(INVALID)?;
+                Box::pin(rest_start::agent_request(
+                    tx,
+                    encryption.ok_or(DENIED)?,
+                    agent,
+                    service,
+                    &request,
+                    op == Change::Retry,
+                ))
+                .await
+                .map(|(binding, _)| binding)
+            } else {
+                rest_start::agent_grant(tx, agent, op == Change::Retry).await
+            }
+            .map_err(|e| match e {
+                crate::app::services::rest::Error::Storage(e) => database(e),
+                crate::app::services::rest::Error::Rejected => INVALID,
+                crate::app::services::rest::Error::Unknown => InferenceError::Storage,
+                _ => DENIED,
+            })?;
+            let mut binding = binding;
+            if path.len() > 3 {
+                let mut accounts = Map::new();
+                if binding["account"].is_string() {
+                    accounts.insert(service.to_owned(), binding["account"].clone());
+                }
+                for node in path.iter().filter(|node| node["kind"] == "rest") {
+                    let code = node["config"]["service_code"].as_str().ok_or(INVALID)?;
+                    if !accounts.contains_key(code) {
+                        let version = crate::app::services::rest::account_version(
+                            tx,
+                            encryption.ok_or(DENIED)?,
+                            agent,
+                            code,
+                        )
+                        .await
+                        .map_err(|e| match e {
+                            crate::app::services::rest::Error::Storage(e) => database(e),
+                            _ => DENIED,
+                        })?;
+                        accounts.insert(code.to_owned(), Value::String(version));
+                    }
+                }
+                binding["account"] = accounts[service].clone();
+                state["rest_accounts"] = Value::Object(accounts);
+            }
+            state["rest"] = binding;
+        }
     }
     Ok(state)
 }
@@ -108,16 +197,30 @@ pub(super) async fn apply(
         .map_err(database)?
         .ok_or(DENIED)?;
     let xml = row.xml.as_deref().ok_or(DENIED)?;
-    let (plan, graph) = Plan::compile(xml)
-        .filter(|(p, _)| {
-            p.is_local()
-                || (p.managed_tasks() && before["activity_owner"].is_number() && work.is_none())
-        })
-        .ok_or(INVALID)?;
-    let supplied = input(&plan, args)?;
+    if before["xml_hash"] != format!("{:x}", Sha256::digest(xml.as_bytes()))
+        || before["revision"] != row.revision
+    {
+        return Err(DENIED);
+    }
+    let Launch {
+        plan,
+        graph,
+        supplied,
+        start,
+    } = compile(
+        xml,
+        args,
+        before["rest"].is_object() && before["agent"] == before["target"],
+    )?;
+    if plan.as_ref().is_some_and(|p| {
+        !p.is_local()
+            && !(p.managed_tasks() && before["activity_owner"].is_number() && work.is_none())
+    }) {
+        return Err(INVALID);
+    }
     let fingerprint = format!(
         "{:x}",
-        Sha256::digest(json!([before, work, supplied, plan.start]).to_string())
+        Sha256::digest(json!([before, work, supplied, start]).to_string())
     );
     let existing:Option<(Uuid,String,Option<String>,bool)>=sqlx::query_as(
         "SELECT id,status,engine_run_id,COALESCE(deleted_at IS NULL AND launch_snapshot->>'mcp_dispatch_runtime'='rust'
@@ -127,13 +230,59 @@ pub(super) async fn apply(
     let (run, status, engine, deduplicated) = match existing {
         Some((run, status, engine, true)) => (run, status, engine, true),
         Some(_) => return Err(DENIED),
+        None if plan.is_none() => {
+            let mut origin = json!({"mcp_dispatch_runtime":"rust","mcp_request":fingerprint,"mcp_rest":before["rest"]});
+            if before["activity_owner"].is_number() {
+                if work.is_some() {
+                    return Err(INVALID);
+                }
+                origin["native_work_requester"] = before["activity_owner"].clone();
+            }
+            if let Some(accounts) = before.get("rest_accounts") {
+                origin["mcp_rest_accounts"] = accounts.clone();
+            }
+            if before["retry"]["id"].is_string() {
+                origin["mcp_retry_source"] = before["retry"]["id"].clone();
+            }
+            let mut savepoint = sqlx::Acquire::begin(&mut *tx).await.map_err(database)?;
+            let result = Box::pin(rest_start::admit(
+                &mut savepoint,
+                agent,
+                definition,
+                row,
+                graph,
+                supplied,
+                Some(key),
+                origin,
+                rest_start::Launcher::Agent {
+                    work,
+                    provided: &args["input"],
+                },
+            ))
+            .await;
+            let run = match result {
+                Ok(run) => {
+                    savepoint.commit().await.map_err(database)?;
+                    run
+                }
+                Err(error) => {
+                    savepoint.rollback().await.map_err(database)?;
+                    return Err(if error.status().is_server_error() {
+                        InferenceError::Storage
+                    } else {
+                        INVALID
+                    });
+                }
+            };
+            (run, "running".into(), Some(run.to_string()), false)
+        }
         None => {
             let run = scheduled_admission::enqueue(
                 tx,
                 agent,
                 definition,
                 row,
-                plan,
+                plan.ok_or(INVALID)?,
                 graph,
                 supplied,
                 Some(key),

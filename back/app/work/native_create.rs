@@ -28,7 +28,7 @@ pub(crate) use process_wait::dispatch_process_wait;
 pub(super) use editorial::generated_objective;
 
 pub(super) fn editorial_html(value: &str) -> Option<String> {
-    editorial::editorial_html(value)
+    crate::core::editorial::text_instruction(value).map(|(html, _)| html)
 }
 
 #[derive(Deserialize)]

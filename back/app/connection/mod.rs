@@ -3,6 +3,7 @@ use crate::{core::dbadmin::schema_projection::SchemaProjection, modules::Module}
 mod administration;
 pub(crate) mod diagnostics;
 mod refresh;
+pub(crate) use refresh::CatalogueRefresh;
 pub(crate) mod agent_change;
 pub(crate) mod calendar_oauth;
 pub(crate) mod capabilities;

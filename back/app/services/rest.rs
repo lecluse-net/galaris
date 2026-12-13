@@ -37,10 +37,36 @@ pub(crate) async fn prepare(
     service_code: &str,
     request: &Value,
 ) -> Result<Prepared, Error> {
+    resolve(tx, encryption, agent, service_code, request)
+        .await
+        .map(|(_, _, prepared)| prepared)
+}
+
+/// Bind approval to the same locked account that supplied the request.
+pub(crate) async fn versioned(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &Encryption,
+    agent: i32,
+    service_code: &str,
+    request: &Value,
+) -> Result<(String, Prepared), Error> {
+    let (service, connection, prepared) =
+        resolve(tx, Some(key), agent, service_code, request).await?;
+    let version = super::service_reads::locked_account_version(tx, service, connection, key)
+        .await
+        .map_err(Error::Storage)?;
+    Ok((version, prepared))
+}
+
+async fn account(
+    tx: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    service_code: &str,
+) -> Result<(i32, i32, Value), Error> {
     // Process uses an exact service_code and no account selector. Refuse an
     // ambiguous match, even if only one account has complete credentials.
-    let rows: Vec<(i32, Option<Value>)> = sqlx::query_as(
-        "SELECT c.id,s.rest_config FROM public.services s
+    let rows: Vec<(i32, i32, Option<Value>)> = sqlx::query_as(
+        "SELECT s.id,c.id,s.rest_config FROM public.services s
          JOIN public.connections c ON c.service_id=s.id AND c.active
          JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
          WHERE s.code=$1 AND c.agent_id=$2 ORDER BY c.id LIMIT 2
@@ -51,10 +77,39 @@ pub(crate) async fn prepare(
     .fetch_all(&mut **tx)
     .await
     .map_err(Error::Storage)?;
-    let [(connection, config)] = rows.as_slice() else {
+    let [(service, connection, config)] = rows.as_slice() else {
         return Err(Error::Denied);
     };
-    let config = config.as_ref().ok_or(Error::Rejected)?;
+    Ok((
+        *service,
+        *connection,
+        config.clone().ok_or(Error::Rejected)?,
+    ))
+}
+
+/// Bind downstream accounts before the values for their requests exist.
+pub(crate) async fn account_version(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &Encryption,
+    agent: i32,
+    service_code: &str,
+) -> Result<String, Error> {
+    let (service, connection, config) = account(tx, agent, service_code).await?;
+    configuration_fields::rest(&config).map_err(|_| Error::Rejected)?;
+    super::service_reads::locked_account_version(tx, service, connection, key)
+        .await
+        .map_err(Error::Storage)
+}
+
+async fn resolve(
+    tx: &mut Transaction<'_, Postgres>,
+    encryption: Option<&Encryption>,
+    agent: i32,
+    service_code: &str,
+    request: &Value,
+) -> Result<(i32, i32, Prepared), Error> {
+    let (service, connection, config) = account(tx, agent, service_code).await?;
+    let config = &config;
     let references =
         catalog_validation::rest_parameter_references(config).map_err(|_| Error::Rejected)?;
     let config = configuration_fields::rest(config).map_err(|_| Error::Rejected)?;
@@ -97,5 +152,6 @@ pub(crate) async fn prepare(
     if !references.iter().all(|key| params.contains_key(key)) {
         return Err(Error::Rejected);
     }
-    request::build(&config, &params, secrets, request).ok_or(Error::Rejected)
+    let prepared = request::build(&config, &params, secrets, request).ok_or(Error::Rejected)?;
+    Ok((service, connection, prepared))
 }

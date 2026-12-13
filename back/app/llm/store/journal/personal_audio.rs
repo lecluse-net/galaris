@@ -15,9 +15,13 @@ impl InferenceStore {
         authority: &InferenceAuthority,
         model: &AdmittedAudio<Driver>,
         trace: &Value,
+        work: Option<super::specialist::avatar::WorkSource>,
     ) -> Result<DetachedCall, StoreError> {
         validate_authority(authority)?;
-        if !authority.authenticated_direct || authority.requester_user_id != Some(model.requester) {
+        if authority.authenticated_direct != work.is_none()
+            || authority.requester_user_id != Some(model.requester)
+            || work.is_some() && (model.agent_id.is_none() || !matches!(model.kind, AudioKind::Speech))
+        {
             return Err(StoreError::Conflict("Invalid personal audio authority"));
         }
         let admission = CallAdmission {
@@ -27,10 +31,10 @@ impl InferenceStore {
             provider_name: &model.provider_name,
             provider_code: model.provider_code.as_deref(),
             model: &model.model,
-            run_id: Uuid::new_v4(),
+            run_id: work.map(|source| source.run_id).unwrap_or_else(Uuid::new_v4),
             purpose: model.kind.purpose(),
-            work_id: None,
-            work_attempt_id: None,
+            work_id: work.map(|source| source.work_id),
+            work_attempt_id: work.map(|source| source.attempt_id),
             conversation_round_id: None,
             deep_session_id: None,
             deep_submission_id: None,
@@ -40,7 +44,8 @@ impl InferenceStore {
         validate_admission(&admission)?;
         let id = insert_physical_call(
             tx,
-            super::CallOwner::Standalone,
+            work.map(|source| super::CallOwner::WorkTool(source.attempt_id))
+                .unwrap_or(super::CallOwner::Standalone),
             authority,
             trace,
             &admission,
@@ -48,7 +53,7 @@ impl InferenceStore {
             false,
         )
         .await?;
-        sqlx::query("UPDATE public.llm_calls SET agent_run_id=NULL WHERE id=$1")
+        sqlx::query("UPDATE public.llm_calls SET agent_run_id=NULL WHERE id=$1 AND work_id IS NULL")
             .bind(id)
             .execute(&mut **tx)
             .await?;

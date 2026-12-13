@@ -8678,40 +8678,6 @@
           "id": {
             "type": "integer"
           },
-          "topic_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "expected_lock_version",
-          "topic_id"
-        ]
-      },
-      "effect": null,
-      "service": "project",
-      "name": "project_topic",
-      "description": "Associate an authorized Topic with this task.",
-      "default": "ask",
-      "conversation": true,
-      "enabled": false,
-      "requires": [],
-      "admin": false,
-      "media": false,
-      "available_when": null
-    },
-    {
-      "work": true,
-      "schema": {
-        "type": "object",
-        "properties": {
-          "event_id": {},
-          "expected_lock_version": {
-            "type": "integer"
-          },
-          "id": {
-            "type": "integer"
-          },
           "owner_agent_id": {},
           "owner_user_id": {}
         },
@@ -8808,74 +8774,6 @@
       "service": "project",
       "name": "project_unlink",
       "description": "Remove a task relation using its current direction.",
-      "default": "ask",
-      "conversation": true,
-      "enabled": false,
-      "requires": [],
-      "admin": false,
-      "media": false,
-      "available_when": null
-    },
-    {
-      "work": true,
-      "schema": {
-        "type": "object",
-        "properties": {
-          "event_id": {},
-          "expected_lock_version": {
-            "type": "integer"
-          },
-          "id": {
-            "type": "integer"
-          },
-          "topic_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "expected_lock_version",
-          "topic_id"
-        ]
-      },
-      "effect": null,
-      "service": "project",
-      "name": "project_untopic",
-      "description": "Remove a Topic association.",
-      "default": "ask",
-      "conversation": true,
-      "enabled": false,
-      "requires": [],
-      "admin": false,
-      "media": false,
-      "available_when": null
-    },
-    {
-      "work": true,
-      "schema": {
-        "type": "object",
-        "properties": {
-          "event_id": {},
-          "expected_lock_version": {
-            "type": "integer"
-          },
-          "id": {
-            "type": "integer"
-          },
-          "work_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "expected_lock_version",
-          "work_id"
-        ]
-      },
-      "effect": null,
-      "service": "project",
-      "name": "project_work",
-      "description": "Attach a visible Work to this task. Its outcome cannot close the task.",
       "default": "ask",
       "conversation": true,
       "enabled": false,

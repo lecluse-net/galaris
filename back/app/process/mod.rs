@@ -92,6 +92,7 @@ pub(crate) mod setup_status;
 pub(crate) mod scheduled_status;
 pub(crate) mod scheduled_worker;
 mod sharing_router;
+pub(crate) use sharing_router::chat_readers;
 
 /// Dataset reference discovery uses definition access for both definitions
 /// and runs. Bind viewer, global agent management, acting agent and admin as $2–$5.

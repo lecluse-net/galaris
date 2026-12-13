@@ -46,6 +46,7 @@ pub(crate) async fn call(
     db: &mut PgConnection,
     key: &Encryption,
     agent: i32,
+    contact: Option<Uuid>,
     args: Value,
     receipt: Option<&Value>,
 ) -> Result<Value, InferenceError> {
@@ -91,7 +92,7 @@ pub(crate) async fn call(
         .map_err(storage)?;
     let mut rows = sqlx::query_as::<_, Item>(&sql)
         .bind(agent)
-        .bind(json!({"now":now,"kinds":[],"personal_subject":false,
+        .bind(json!({"now":now,"contact_context":contact,"strict_contact":false,"kinds":[],"personal_subject":false,
           "archive_accounts":accounts,"exclude_temporal":false,"exclude_topic":true,
           "exclude_agent":true,"exclude_managed":false}))
         .bind(start.with_timezone(&zone).year())

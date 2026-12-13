@@ -18,6 +18,7 @@ type Tx<'a> = Transaction<'a, Postgres>;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Admission {
+    GoalReply,
     Frozen { round: Uuid },
     AwaitingConsent { round: Uuid, decision: Uuid },
     Refused { round: Option<Uuid> },
@@ -62,6 +63,11 @@ async fn admit_in(db: &mut Tx<'_>, scope: Scope, source: Uuid) -> Result<Admissi
                 || !crate::app::messenger::external_ingress::push::has_media(db, scope, source).await?))
     {
         return Ok(Admission::Unavailable);
+    }
+    if scope.protocol == "matrix" && input.is_direct()
+        && crate::app::goal::mcp::question::external::capture(db, scope, &input).await?
+    {
+        return Ok(Admission::GoalReply);
     }
     let previous = linked_round(db, source, input.room()).await?;
     if let Some(round) = &previous {

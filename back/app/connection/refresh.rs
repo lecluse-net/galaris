@@ -46,6 +46,50 @@ struct Report {
     complete: bool,
 }
 
+/// Aggregate individually committed projections for an approved agent request.
+/// A scoped refresh never prunes the shared index.
+#[derive(Default)]
+pub(crate) struct CatalogueRefresh {
+    totals: Report,
+    failed: Vec<i32>,
+}
+
+impl CatalogueRefresh {
+    pub(crate) async fn agent(&mut self, state: &AppState, id: i32) -> Result<(), ApiError> {
+        let report = reconcile(None, state, &[id], false).await?;
+        if !report.complete {
+            self.failed.push(id);
+        }
+        let totals = &mut self.totals;
+        totals.semantic_available = (totals.agents_scanned == 0 || totals.semantic_available)
+            && report.semantic_available;
+        totals.degradation_reason = report.degradation_reason.or(totals.degradation_reason);
+        totals.agents_scanned += report.agents_scanned;
+        totals.agents_refreshed += report.agents_refreshed;
+        totals.agent_failures += report.agent_failures;
+        totals.source_failures += report.source_failures;
+        totals.tools_discovered += report.tools_discovered;
+        totals.documents_indexed += report.documents_indexed;
+        totals.embeddings_refreshed += report.embeddings_refreshed;
+        Ok(())
+    }
+
+    pub(crate) fn outcome(mut self, remaining: &[i32], error: Option<&str>) -> Value {
+        self.totals.complete = remaining.is_empty() && self.failed.is_empty() && error.is_none();
+        if self.totals.agents_scanned == 0 {
+            self.totals.semantic_available = error.is_none();
+        }
+        let mut result = json!(self.totals);
+        result.as_object_mut().unwrap().remove("created");
+        result["failed_agent_ids"] = json!(self.failed);
+        result["remaining_agent_ids"] = json!(remaining);
+        if let Some(error) = error {
+            result["error"] = json!(error);
+        }
+        json!({"success":true,"refresh":result})
+    }
+}
+
 async fn refresh(
     worker: Worker,
     State(state): State<AppState>,

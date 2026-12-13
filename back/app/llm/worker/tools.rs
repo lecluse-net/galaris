@@ -46,6 +46,12 @@ struct Batch {
     queued: std::collections::VecDeque<(EffectCall, Binding)>,
 }
 
+pub(super) struct PendingBatch {
+    turn: Turn,
+    chain: Chain,
+    batch: Batch,
+}
+
 pub(super) enum Resume {
     Fresh,
     Waiting,
@@ -58,8 +64,11 @@ pub(super) enum Progress {
     File(Chain,Box<crate::app::messenger::native_history::delivery::files::Pending>),
     Mail(Box<mail::Pending>),
     Probe(Box<probe::Pending>),
+    Deferred(Box<PendingBatch>),
     #[cfg(target_os="linux")]
     Media(Box<media::Pending>),
+    #[cfg(target_os="linux")]
+    Screenshot(Box<screenshot::Pending>),
     Process(Box<process::Pending>),
     Summary(Box<summary::Pending>),
     Children(Uuid),
@@ -80,9 +89,13 @@ mod recovery;
 mod nested;
 use nested::await_nested;
 pub(super) mod process;
+#[cfg(target_os="linux")]
+pub(super) mod screenshot;
 pub(super) mod summary;
 pub(super) mod mail;
 pub(super) mod probe;
+mod memory_search;
+mod conversation_approval;
 #[cfg(target_os="linux")]
 pub(super) mod media;
 fn advance_wire(wire: &ToolTurn, reads: &[Read]) -> Result<ToolTurn, InferenceError> {
@@ -153,11 +166,13 @@ impl Turn {
                             | "work_run"
                             | "messenger_send_message_to_user"
                             | "messenger_room_send_message"
-                            | "messenger_room_send_file" | "messenger_send_file_to_user"
+                            | "messenger_room_send_file" | "messenger_send_file_to_user" | "messenger_send_audio_message"
                             | "file_to_pdf"
                             | "image_read" | "audio_transcribe" | "audio_listen" | "video_read"
                             | "document_show"
                             | "chat_repository_show"
+                            | "chat_screenshot"
+                            | "voice_call_stop" | "voice_call_start"
                             | "process_prepare" | "process_start_conversation"
                             | "process_respond"
                             | "chat_choice_resolve"
@@ -345,6 +360,43 @@ impl Turn {
             })
             .collect::<Vec<_>>();
         chain.wire.advance(&expected)?;
+        #[cfg(target_os="linux")]
+        if batch.queued.iter().any(|(call,_)|call.tool_name=="chat_screenshot") {
+            if batch.queued.len()!=1 {return Err(InferenceError::InvalidRequest("Request a screenshot separately."))}
+            let (call,binding)=batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
+            return Box::pin(screenshot::prepare(tx,self,chain,call,binding,encryption.ok_or(InferenceError::Forbidden)?)).await;
+        }
+        if matches!(self.context, Context::Conversation { .. })
+            && batch.queued.iter().any(|(call,_)|call.tool_name=="process_start_conversation")
+            && (batch.queued.len()!=1 ||
+                !chain.reads.iter().any(|read|read.call.tool_name=="process_prepare" && read.content["status"]=="ready") ||
+                chain.reads.iter().any(|read|read.call.policy!=EffectPolicy::Read && read.call.tool_name!="process_prepare"))
+        {
+            return Err(InferenceError::Forbidden);
+        }
+        let mut waiting = false;
+        for (call, binding) in &batch.queued {
+            if native::conversation_approval::required(&self.context, binding) {
+                Box::pin(native::conversation_approval::request(
+                    tx, &self.context, encryption.ok_or(InferenceError::Forbidden)?, binding, call,
+                )).await?;
+                waiting = true;
+            }
+        }
+        // Both waits release the provider slot and recheck the full turn before dispatch.
+        if waiting || batch.queued.iter().any(|(call,_)| native::memory_search::requested(call))
+            && batch.queued.iter().all(|(call,_)| call.policy == EffectPolicy::Read &&
+                matches!(call.tool_name.as_str(), "file_search" | "file_schemes" | "file_info" | "file_list" | "file_read"))
+        {
+            let turn = Turn {
+                history: self.history.clone(),
+                allowance: self.allowance,
+                context: self.context.clone(),
+                definitions: Vec::new(),
+                chain: self.chain.clone(),
+            };
+            return Ok(Progress::Deferred(Box::new(PendingBatch { turn, chain, batch })));
+        }
         if batch.queued.iter().any(|(_, binding)| native::service_skill::direct(binding)) {
             if batch.queued.len() != 1 {
                 return Err(InferenceError::InvalidRequest("Create a Service skill in a separate turn."));
@@ -364,8 +416,8 @@ impl Turn {
             });
         }
         #[cfg(target_os="linux")]
-        if batch.queued.iter().any(|(call,_)|matches!(call.tool_name.as_str(),"image_read"|"audio_listen"|"audio_transcribe"|"video_read")){
-            if batch.queued.len()!=1{return Err(InferenceError::InvalidRequest("Read media in a separate turn."))}
+        if batch.queued.iter().any(|(call,binding)| native::audio_message::direct(binding) || matches!(call.tool_name.as_str(),"image_read"|"audio_listen"|"audio_transcribe"|"video_read")){
+            if batch.queued.len()!=1{return Err(InferenceError::InvalidRequest("Use media tools in a separate turn."))}
             let (call,binding)=batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
             return Box::pin(media::prepare(tx,self,chain,call,binding,encryption.ok_or(InferenceError::Forbidden)?)).await;
         }
@@ -466,20 +518,14 @@ impl Turn {
                 }
             }
             let outcome = match (&self.context, call.tool_name.as_str()) {
-                (Context::Conversation { .. }, "process_start_conversation")=>{
-                    if !batch.queued.is_empty() || chain.reads.len()!=batch.first ||
-                       !chain.reads.iter().any(|read|read.call.tool_name=="process_prepare"&&read.content["status"]=="ready") ||
-                       chain.reads.iter().any(|read|read.call.policy!=EffectPolicy::Read && read.call.tool_name!="process_prepare"){return Err(InferenceError::Forbidden)}
-                    let inputs=Box::pin(native::prepare_inputs(tx,&self.context,&binding,&call)).await?;
-                    Outcome::Completed(Box::pin(inputs.start(tx)).await?)
+                (Context::Conversation { .. }, name)
+                    if native::conversation_approval::required(&self.context, &binding)
+                        || matches!(name, "document_show" | "process_start_conversation" | "process_respond") => {
+                    Box::pin(native::conversation_approval::execute(tx, &self.context, key, &binding, &call)).await?
                 }
                 (Context::Conversation { .. }, "chat_choice_resolve") => Outcome::Completed(Box::pin(native::resolve_choice(tx,&self.context,&binding,&call,key,true)).await?),
-                (Context::Conversation { .. }, "process_respond") => Box::pin(native::respond_to_process(tx,&self.context,&binding,&call)).await?,
                 (Context::Conversation { .. }, "chat_repository_show") => {
                     Box::pin(native::display_repository(tx,&self.context,&binding,&call)).await?
-                }
-                (Context::Conversation { .. }, "document_show") => {
-                    native::display_document(tx, &self.context, &binding, &call).await?
                 }
                 (Context::Conversation { .. }, "work_run") => {
                     native::invoke_submission(tx, &self.context, &binding, &call, key, &chain.reads)
@@ -663,6 +709,7 @@ impl Chain {
                 .map_err(|_| InferenceError::Forbidden)?;
         }
         self.reads.push(Read {
+            memory_query: None,
             call,
             binding,
             content,
@@ -923,8 +970,8 @@ pub(super) async fn resume(
         #[cfg(target_os="linux")]
         Progress::File(..)=>return Err(InferenceError::Forbidden),
         #[cfg(target_os="linux")]
-        Progress::Media(_) =>return Err(InferenceError::Forbidden),
-        Progress::Probe(_) | Progress::Mail(_) | Progress::Process(_) | Progress::Children(_) | Progress::Input(_) | Progress::Summary(_) => return Err(InferenceError::Forbidden),
+        Progress::Screenshot(_) | Progress::Media(_) =>return Err(InferenceError::Forbidden),
+        Progress::Deferred(_) | Progress::Probe(_) | Progress::Mail(_) | Progress::Process(_) | Progress::Children(_) | Progress::Input(_) | Progress::Summary(_) => return Err(InferenceError::Forbidden),
         Progress::Continue(chain) => {
             Resume::Continue(NextCall::Tools(predecessor, Box::new(chain)))
         }

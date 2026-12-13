@@ -11,6 +11,9 @@ use uuid::Uuid;
 
 mod dispatch;
 mod integration;
+pub(super) use integration::valid_path;
+mod request;
+pub(super) use request::intent;
 #[cfg(test)]
 mod tests;
 
@@ -88,6 +91,11 @@ async fn page(
 
 const SCOPE: &str = include_str!("rest_activities/scope.sql");
 
+pub(super) async fn discoverable(db:&mut PgConnection, attempt:Uuid)->Result<bool,sqlx::Error>{
+    sqlx::query_scalar(&format!("SELECT EXISTS (SELECT 1 {SCOPE} AND a.id=$1 AND octet_length(a.input::text)<=2000000)"))
+        .bind(attempt).fetch_one(db).await
+}
+
 #[derive(FromRow)]
 struct Activity {
     attempt: Uuid,
@@ -96,6 +104,7 @@ struct Activity {
     node_key: String,
     status: String,
     receipt: Value,
+    input: Value,
     snapshot: Value,
     context: Value,
     data: Value,
@@ -132,6 +141,7 @@ async fn lock(tx: &mut Tx<'_>, id: Uuid) -> Result<Option<Activity>, sqlx::Error
     sqlx::query_as::<_,Activity>(&format!(
         "SELECT a.id AS attempt,r.id AS run,n.id AS node,n.node_key,a.status,coalesce(a.receipt,'null'::jsonb) AS receipt,
           r.launch_snapshot AS snapshot,n.context,r.data,r.execution_state AS state,
+          CASE WHEN coalesce(octet_length(a.input::text),0)<=2000000 THEN coalesce(a.input,'{{}}'::jsonb) ELSE 'null'::jsonb END AS input,
           r.launcher_agent_id AS agent,r.process_id AS definition,r.requester_user_id AS requester,
           (r.status='cancelling' OR n.status='cancelling' OR r.engine_metadata#>>'{{native,status}}'='cancelling'
             OR r.engine_metadata#>>'{{native,cancel_requested}}'='true') IS TRUE AS stopping

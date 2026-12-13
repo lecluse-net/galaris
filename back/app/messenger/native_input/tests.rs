@@ -91,6 +91,8 @@ async fn postgres_work_message_controls_and_receipt_replay_survive_the_rename()
         resource_uris: &[],
         displayed_repository: None,
         project_task_id: None,
+        context_hash: None,
+        context_service: None,
     };
     let controls = WorkInput {
         requested: true,

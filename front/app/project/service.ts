@@ -1,11 +1,12 @@
 import { api } from '@/core/api'
 import type { SharingDraft, SharingRecipient, SharingState } from '@/app/share'
-import type { DetailFields, Relation } from './detailTypes'
+import type { DetailFields, Relation, TaskUpload } from './detailTypes'
 
 export type TaskStatus = string
 export type Priority = 'LOW' | 'NORMAL' | 'HIGH'
 
 export interface CatalogItem {
+  icon?: string | null
   id: number
   code: string
   label: string
@@ -95,7 +96,7 @@ export interface ProjectFilters {
 
 type TaskCreate = Pick<ProjectTask, 'title'> & Partial<Pick<ProjectTask,
   'project_id' | 'parent_id' | 'description' | 'priority' | 'tracker_id' | 'category_id' |
-  'start_date' | 'due_date' | 'owner_user_id' | 'owner_agent_id'>>
+  'status' | 'progress' | 'start_date' | 'due_date' | 'owner_user_id' | 'owner_agent_id'>>
 
 async function request<T>(action: string, data: object, signal?: AbortSignal): Promise<T> {
   const response = await api.post<T>(`/project/${action}`, data, {
@@ -105,6 +106,18 @@ async function request<T>(action: string, data: object, signal?: AbortSignal): P
 }
 
 export const projectService = {
+  async attachment(id: number, file: string, signal?: AbortSignal) {
+    return (await api.get<Blob>(`/project/${id}/attachments/${file}`, { responseType: 'blob', signal })).data
+  },
+  async upload(id: number, action: string, changes: object, event: string, version: number, upload: TaskUpload) {
+    const form = new FormData()
+    form.append('command', JSON.stringify({ ...changes, id, event_id: event, expected_lock_version: version }))
+    for (const file of upload.files) form.append('file', file)
+    await api.post(`/project/${id}/uploads/${action}`, form, {
+      headers: { 'X-Editorial-Profile-Version': '1' }, signal: upload.signal,
+      onUploadProgress: event => upload.progress?.(event.total ? event.loaded / event.total : 0),
+    })
+  },
   projects(signal?: AbortSignal) {
     return request<ProjectRow[]>('projects', {}, signal)
   },

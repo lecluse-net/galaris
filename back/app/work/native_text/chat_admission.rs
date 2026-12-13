@@ -312,7 +312,7 @@ async fn insert_in(
         .await?
         .ok_or(LaunchError::Forbidden)?;
     if target_now.agent_id != target.agent_id
-        || target_now.topic_id.is_some()
+        || target_now.topic_id != target.topic_id
         || !authorize::lock_any(db, target.requester, draft.role_id, &["CHAT_SEND"]).await?
         || !lock_human_dialogue_for_role(db, target.agent_id, target.requester, draft.role_id)
             .await?
@@ -321,14 +321,18 @@ async fn insert_in(
     {
         return Err(LaunchError::Forbidden);
     }
-    let (connection, owner): (i32, i32) = sqlx::query_as(
-        "SELECT c.id,a.user_id FROM public.messenger_messages m
+    let (connection, owner, contact): (i32, i32, Option<Uuid>) = sqlx::query_as(
+        "SELECT c.id,a.user_id,m.contact_memory_item_id FROM public.messenger_messages m
          JOIN public.messenger_rooms r ON r.id=m.messenger_room_id AND r.connection_id=m.connection_id
          JOIN public.connections c ON c.id=m.connection_id AND c.active AND c.agent_id=$4
          JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
          WHERE m.id=$1 AND r.id=$2 AND m.requester_user_id=$3 AND m.text=$5
            AND m.platform='internal' AND m.direction='inbound' AND m.status='admitted'
-           AND m.deleted_at IS NULL AND m.reply_to IS NULL AND m.topic_id IS NULL
+           AND m.deleted_at IS NULL AND m.reply_to IS NULL
+           AND r.topic_id IS NOT DISTINCT FROM $6
+           AND EXISTS(SELECT FROM public.conversation_rounds origin WHERE origin.id=$7
+              AND origin.room_id=r.id AND origin.topic_id IS NOT DISTINCT FROM r.topic_id
+              AND origin.contact_memory_item_id IS NOT DISTINCT FROM m.contact_memory_item_id FOR SHARE)
            AND COALESCE(m.metadata->'resource_uris','[]')='[]'::jsonb
          FOR SHARE OF m,c,a",
     )
@@ -337,9 +341,15 @@ async fn insert_in(
     .bind(target.requester)
     .bind(target.agent_id)
     .bind(draft.source_text)
+    .bind(target.topic_id)
+    .bind(draft.round_id)
     .fetch_optional(&mut **db)
     .await?
     .ok_or(LaunchError::Forbidden)?;
+    if let Some(id) = contact
+        && !crate::app::contact::reference::matches_chat_identity(db,target.agent_id,target.requester,id).await? {
+        return Err(LaunchError::Forbidden);
+    }
     let label = draft.label.trim();
     if label.is_empty()
         || label.chars().count() > 400
@@ -360,9 +370,9 @@ async fn insert_in(
            (id,label,objective,objective_media_type,status,paused,ai,cost,effort,
             forced_route,forced_effort,reasoning_effort_override,agent_id,requester_user_id,
             created_by,updated_by,lease_owner,data,messenger_connection_id,messenger_message_id,
-            message_platform,message_group_id)
+            message_platform,message_group_id,topic_id,contact_memory_item_id)
          VALUES($1,$2,$3,'text/html','CREATE',false,false,$4,$5,$6,$7,$8,$9,$10,$10,$10,
-                $11,$12,$13,$14,'internal',$15)",
+                $11,$12,$13,$14,'internal',$15,$16,$17)",
     )
     .bind(work_id)
     .bind(label)
@@ -379,6 +389,8 @@ async fn insert_in(
     .bind(connection)
     .bind(draft.input_id)
     .bind(target.room_id.to_string())
+    .bind(target.topic_id)
+    .bind(contact)
     .execute(&mut **db)
     .await?;
     sqlx::query(
@@ -432,17 +444,20 @@ pub(crate) async fn claim_queued_in(
         )
         .await?;
     }
-    let owner = sqlx::query_scalar::<_, i32>(
-        "SELECT agent.user_id FROM public.work t
+    let owner = sqlx::query_as::<_, (i32,Option<Uuid>)>(
+        "SELECT agent.user_id,t.contact_memory_item_id FROM public.work t
          JOIN public.agents agent ON agent.id=t.agent_id AND agent.deleted_at IS NULL
          JOIN public.conversation_work_links link ON link.work_id=t.id AND link.id=$2 AND link.round_id=$3
+         JOIN public.conversation_rounds origin ON origin.id=link.round_id
+           AND origin.room_id=$4 AND origin.topic_id IS NOT DISTINCT FROM t.topic_id
          JOIN public.messenger_messages input ON input.id=t.messenger_message_id
            AND input.messenger_room_id=$4 AND input.connection_id=t.messenger_connection_id
          WHERE t.id=$1 AND t.lease_owner=$16 AND t.revision>0 AND t.status='CREATE' AND t.attempt_count=0
            AND t.lease_token IS NULL AND t.lease_expires_at IS NULL AND t.next_attempt_at IS NULL
            AND NOT t.paused AND NOT t.cancel_requested AND t.deleted_at IS NULL
            AND t.parent_id IS NULL AND t.source_work_id IS NOT DISTINCT FROM $17::uuid AND t.requester_agent_id IS NULL
-           AND t.goal_id IS NULL AND t.topic_id IS NULL AND t.contact_memory_item_id IS NULL
+           AND t.goal_id IS NULL AND t.contact_memory_item_id IS NOT DISTINCT FROM origin.contact_memory_item_id
+           AND t.contact_memory_item_id IS NOT DISTINCT FROM input.contact_memory_item_id
            AND NOT t.ai AND NOT t.auto_approve AND t.plan IS NULL AND t.execution_result IS NULL
            AND t.dispatch_result IS NULL AND t.messages IS NULL
            AND NOT EXISTS (SELECT FROM public.work_attempts a WHERE a.work_id=t.id)
@@ -454,7 +469,7 @@ pub(crate) async fn claim_queued_in(
            AND t.reasoning_effort_override IS NOT DISTINCT FROM $14
            AND (CASE WHEN $17::uuid IS NULL THEN t.data ELSE t.data-'_replacement' END)=$15
            AND t.effort=COALESCE(t.forced_effort,'standard')
-         FOR UPDATE OF t FOR SHARE OF agent,link,input",
+         FOR UPDATE OF t FOR SHARE OF agent,link,input,origin",
     )
     .bind(accepted.work_id)
     .bind(draft.link_id)
@@ -475,9 +490,13 @@ pub(crate) async fn claim_queued_in(
     .bind(predecessor)
     .fetch_optional(&mut **db)
     .await?;
-    let Some(owner) = owner else {
+    let Some((owner,contact)) = owner else {
         return reject_queued_in(db, key, QueueFailure::SourceChanged).await;
     };
+    if let Some(id) = contact
+        && !crate::app::contact::reference::matches_chat_identity(db,accepted.agent_id,accepted.requester,id).await? {
+        return reject_queued_in(db,key,QueueFailure::SourceChanged).await;
+    }
     let mut savepoint = db.begin().await?;
     match start_in(&mut savepoint, store, accepted, owner, prompt, encryption).await {
         Ok(started) => {

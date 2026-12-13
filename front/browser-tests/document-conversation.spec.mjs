@@ -50,8 +50,8 @@ async function workspace(page, privileges = ['DOCUMENT_EDIT', 'CHAT_ACCESS', 'CH
     }
     return route.fulfill({ json: { item, agent_id: null } })
   })
-  await page.route('**/api/chat/documents/*/conversation', async route => {
-    const documentId = new URL(route.request().url()).pathname.split('/').at(-2)
+  await page.route('**/api/chat/objects/*/conversation', async route => {
+    const documentId = decodeURIComponent(new URL(route.request().url()).pathname.split('/').at(-2)).slice('document://'.length)
     if (route.request().method() === 'PUT') {
       if (state.refusePreferenceWrite) return route.fulfill({ status: 503, json: { detail: 'Save unavailable' } })
       const value = route.request().postDataJSON()
@@ -77,12 +77,12 @@ async function workspace(page, privileges = ['DOCUMENT_EDIT', 'CHAT_ACCESS', 'CH
     const search = query.get('search') ?? ''
     state.roomRequests.push({ page: currentPage, size, search })
     if (state.refuseRooms) return route.fulfill({ status: state.refuseRooms, json: { detail: 'List unavailable' } })
-    const matches = rooms.filter(room => allowed(query.get('document_id'), room.agent_id) && room.label.toLowerCase().includes(search.toLowerCase()))
+    const matches = rooms.filter(room => allowed(query.get('object_uri')?.slice('document://'.length), room.agent_id) && room.label.toLowerCase().includes(search.toLowerCase()))
     return route.fulfill({ json: { items: matches.slice((currentPage - 1) * size, currentPage * size), total: matches.length, page: currentPage, page_size: size } })
   })
   await page.route(/\/api\/chat\/rooms\/room-(?:[ab]|\d+)(?:\?.*)?$/, route => {
     const url = new URL(route.request().url()), room = rooms.find(room => url.pathname.endsWith(`/${room.id}`))
-    return route.fulfill(allowed(url.searchParams.get('document_id'), room?.agent_id) ? { json: room } : { status: 403, json: { detail: 'Document access denied' } })
+    return route.fulfill(allowed(url.searchParams.get('object_uri')?.slice('document://'.length), room?.agent_id) ? { json: room } : { status: 403, json: { detail: 'Document access denied' } })
   })
   await jsonRoute(page, '**/api/chat/rooms/*/activity?*', { items: [], total: 0 })
   await jsonRoute(page, '**/api/chat/rooms/*/documents?*', { items: [], total: 0 })
@@ -104,7 +104,7 @@ async function workspace(page, privileges = ['DOCUMENT_EDIT', 'CHAT_ACCESS', 'CH
   await jsonRoute(page, '**/api/chat/rooms/*/speech/status*', { available_agent_ids: [] })
   await page.route('**/api/chat/agents/7/avatar', route => route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="#0466c8"/><circle cx="20" cy="20" r="10" fill="white"/></svg>' }))
   await page.route('**/api/chat/recipients?*', async route => {
-    const documentId = new URL(route.request().url()).searchParams.get('document_id')
+    const documentId = new URL(route.request().url()).searchParams.get('object_uri')?.slice('document://'.length)
     if (state.waitRecipients) await state.waitRecipients(documentId)
     const agents = state.recipients.filter(agent => allowed(documentId, agent.agent_id))
     return route.fulfill({ json: { agents, total: agents.length } })
@@ -163,7 +163,7 @@ for (const mobile of [false, true]) test(`Process draft conversation follows the
   await draft.fill('Explain this step')
   await post.click()
   await expect.poll(() => state.writes.length).toBe(1)
-  const snapshot = state.writes[0].process_editor_context
+  const snapshot = JSON.parse(state.writes[0].context_text)
   expect(snapshot).toMatchObject({ code: null, revision: null, title: 'Synthetic draft process',
     scope_path: [], selected_node_kind: 'start', diagram_format: 'graph' })
   expect(JSON.parse(snapshot.diagram).nodes).toEqual(expect.arrayContaining([
@@ -179,10 +179,10 @@ for (const mobile of [false, true]) test(`Process draft conversation follows the
   await draft.fill('Review the end of the process')
   await post.click()
   await expect.poll(() => state.writes.length).toBe(2)
-  expect(state.writes[1].process_editor_context).toMatchObject({
+  expect(JSON.parse(state.writes[1].context_text)).toMatchObject({
     title: 'Synthetic draft process', selected_node_kind: 'end', selected_flow_id: null,
   })
-  expect(state.writes[1].process_editor_context.selected_node_id).not.toBe(snapshot.selected_node_id)
+  expect(JSON.parse(state.writes[1].context_text).selected_node_id).not.toBe(snapshot.selected_node_id)
   if (!mobile) {
     await page.evaluate(() => window.testApp.dark(true))
     await expect(panel).toBeVisible()
@@ -206,7 +206,7 @@ for (const mobile of [false]) test(`Documents saves before conversing and can cr
   await panel.getByRole('button', { name: 'Post', exact: true }).click()
   await expect.poll(() => state.writes.length).toBe(1)
   expect(state.operations.indexOf('save')).toBeLessThan(state.operations.indexOf('message'))
-  expect(state.writes[0]).toMatchObject({ displayed_document_id: state.item.id, document_editor: true, room: 'room-a' })
+  expect(state.writes[0]).toMatchObject({ object_uri: 'document://' + state.item.id, room: 'room-a' })
   if (!mobile) {
     const separator = page.getByRole('separator', { name: 'Resize document and conversation', exact: true })
     const width = async () => (await panel.boundingBox()).width
@@ -235,7 +235,7 @@ for (const mobile of [false]) test(`Documents saves before conversing and can cr
   await page.getByRole('option').filter({ hasText: 'Synthetic agent' }).click()
   await create.getByRole('button', { name: 'Chat', exact: true }).click()
   await expect.poll(() => state.created.length).toBe(1)
-  expect(state.created[0].document_id).toBe(state.item.id)
+  expect(state.created[0].object_uri).toBe('document://' + state.item.id)
   await expect(panel.getByText('New conversation', { exact: true })).toBeVisible()
   await expect.poll(() => state.preferences.get(state.item.id)).toBe('room-b')
   await panel.locator('textarea').fill('Continue here')
@@ -279,16 +279,8 @@ test('Documents offers only document readers and drops a conversation after acce
   await expect(create).toBeVisible()
   await create.getByRole('button', { name: 'Close', exact: true }).click()
   await panel.locator('textarea').fill('Must not be sent')
-  const roomUrl = /\/api\/chat\/rooms\/room-a(?:\?.*)?$/
-  await page.route(roomUrl, route => route.fulfill({ status: 503, json: { detail: 'Temporary verification failure' } }))
-  await panel.getByRole('button', { name: 'Post', exact: true }).click()
-  await expect(panel.getByRole('alert')).toBeVisible()
-  await expect(panel.locator('textarea')).toHaveValue('Must not be sent')
-  await expect(panel).toContainText('Earlier exchange')
-  expect(state.writes).toEqual([])
-  await page.unroute(roomUrl)
   state.documentAgents.set(state.item.id, [])
-  await panel.getByRole('button', { name: 'Post', exact: true }).click()
+  await page.evaluate(id => window.testApp.emitSocket('document.update', { data: { id } }), state.item.id)
   await expect(panel).not.toContainText('Earlier exchange')
   expect(state.writes).toEqual([])
   await panel.getByRole('button', { name: 'Hide conversation', exact: true }).click()
@@ -375,7 +367,7 @@ test('a late saved conversation does not reopen a panel the user just closed', a
   await started
   await expect(trigger).toHaveAttribute('aria-expanded', 'true')
   await trigger.click()
-  const response = page.waitForResponse(url => url.url().includes(`/chat/documents/${state.item.id}/conversation`))
+  const response = page.waitForResponse(url => url.url().includes(`/chat/objects/${encodeURIComponent('document://' + state.item.id)}/conversation`))
   release()
   await response
   await expect(trigger).toHaveAttribute('aria-expanded', 'false')
@@ -401,7 +393,7 @@ test('late preference responses cannot replace the conversation for the current 
   await expect(panel).not.toBeVisible()
   await page.getByRole('button', { name: 'Conversation', exact: true }).click()
   await expect(panel).toContainText('Conversation 002')
-  const response = page.waitForResponse(url => url.url().includes(`/chat/documents/${firstId}/conversation`))
+  const response = page.waitForResponse(url => url.url().includes(`/chat/objects/${encodeURIComponent('document://' + firstId)}/conversation`))
   release()
   await response
   await expect(panel).toContainText('Conversation 002')
@@ -413,18 +405,18 @@ test('preference failures are retryable and keep the selected conversation usabl
   state.refusePreferenceRead = true
   await page.getByRole('button', { name: 'Conversation', exact: true }).click()
   const panel = page.getByRole('region', { name: 'Conversation', exact: true })
-  await expect(panel.getByRole('alert')).toBeVisible()
+  await expect(page.getByRole('alert').filter({ hasText: 'Retry' })).toBeVisible()
   state.refusePreferenceRead = false
-  await panel.getByRole('button', { name: 'Retry', exact: true }).click()
-  await expect(panel.getByRole('alert')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect(page.getByRole('alert').filter({ hasText: 'Retry' })).toHaveCount(0)
   state.refusePreferenceWrite = true
   await panel.getByRole('combobox', { name: 'Open a conversation', exact: true }).click()
   await page.getByRole('option').filter({ hasText: 'Existing conversation' }).click()
   await expect(panel).toContainText('Earlier exchange')
-  await expect(panel.getByRole('alert')).toBeVisible()
+  await expect(page.getByRole('alert').filter({ hasText: 'Retry' })).toBeVisible()
   await panel.locator('textarea').fill('Preserved draft')
   state.refusePreferenceWrite = false
-  await panel.getByRole('button', { name: 'Retry', exact: true }).click()
+  await page.getByRole('button', { name: 'Retry', exact: true }).click()
   await expect.poll(() => state.preferences.get(state.item.id)).toBe('room-a')
   await expect(panel.locator('textarea')).toHaveValue('Preserved draft')
 })
@@ -456,7 +448,7 @@ test('a manual selection supersedes a pending saved conversation', async ({ page
   await panel.getByRole('combobox', { name: 'Open a conversation', exact: true }).click()
   await page.getByRole('option').filter({ hasText: 'Conversation 002' }).click()
   await expect.poll(() => state.preferences.get(state.item.id)).toBe('room-2')
-  const response = page.waitForResponse(url => url.url().includes(`/chat/documents/${state.item.id}/conversation`) && url.request().method() === 'GET')
+  const response = page.waitForResponse(url => url.url().includes(`/chat/objects/${encodeURIComponent('document://' + state.item.id)}/conversation`) && url.request().method() === 'GET')
   release()
   await response
   await expect(panel).toContainText('Conversation 002')
@@ -572,7 +564,7 @@ test('save and send failures retain the message, and hiding the panel preserves 
   state.refuseSave = false
   state.refuseSend = true
   await panel.getByRole('button', { name: 'Post', exact: true }).click()
-  await expect(panel.getByRole('alert')).toBeVisible()
+  await expect(page.getByRole('alert').filter({ hasText: 'Retry' })).toBeVisible()
   await expect(panel.locator('textarea')).toHaveValue('Keep unsent message')
   await panel.getByRole('button', { name: 'Hide conversation', exact: true }).click()
   await page.getByRole('button', { name: 'Conversation', exact: true }).click()
@@ -616,11 +608,11 @@ for (const mobile of [false]) test(`conversation picker paginates and searches w
   await expect.poll(() => state.roomRequests.at(-1)).toMatchObject({ page: 1, size: 100 })
   state.refuseRooms = 503
   await pages.getByRole('button', { name: '2', exact: true }).click()
-  await expect(panel.getByRole('alert')).toBeVisible()
+  await expect(page.getByRole('alert').filter({ hasText: 'Retry' })).toBeVisible()
   await page.keyboard.press('Escape')
   state.refuseRooms = 0
-  await panel.getByRole('button', { name: 'Retry', exact: true }).click()
-  await expect(panel.getByRole('alert')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect(page.getByRole('alert').filter({ hasText: 'Retry' })).toHaveCount(0)
   await expect.poll(() => state.roomRequests.at(-1)).toMatchObject({ page: 2, size: 100 })
 
   await chooser.fill('Conversation 12')
@@ -631,7 +623,7 @@ for (const mobile of [false]) test(`conversation picker paginates and searches w
   await expect(panel).toContainText('Earlier exchange')
   state.refuseRooms = 403
   await chooser.click()
-  await expect(panel.getByRole('alert')).toBeVisible()
+  await expect(page.getByRole('alert').filter({ hasText: 'Retry' })).toBeVisible()
   await expect(panel.getByText('Earlier exchange', { exact: true })).toHaveCount(0)
   await expect(page.getByRole('option')).toHaveCount(0)
 })
@@ -670,16 +662,17 @@ for (const mobile of [false]) for (const input of ['mouse', 'keyboard']) test(`d
   await expect(draft).toBeFocused()
   state.refuseSend = true
   await panel.getByRole('button', { name: 'Post', exact: true }).click()
-  await expect(panel.getByRole('alert')).toBeVisible()
+  await expect(page.getByRole('alert').filter({ hasText: 'Retry' })).toBeVisible()
   await expect(draft).toHaveValue('Improve the selected passage')
   state.refuseSend = false
   await panel.getByRole('button', { name: 'Post', exact: true }).click()
   await expect.poll(() => state.writes.length).toBe(1)
-  expect(state.writes[0]).toMatchObject({ displayed_document_id: state.item.id, document_focus: {
+  expect(state.writes[0].object_uri).toBe('document://' + state.item.id)
+  expect(JSON.parse(state.writes[0].context_text)).toMatchObject({
     revision: state.item.revision, surface: 'rendered',
     selection: { start: 16, end: 31, text: 'Working content', truncated: false },
     cursor: { offset: input === 'keyboard' ? 16 : 31 },
-  } })
+  })
   // A deliberate caret move replaces the old range, even after returning from the chat.
   await expect(draft).toHaveValue('')
   if (mobile) await panel.getByRole('button', { name: 'Hide conversation', exact: true }).click()
@@ -694,13 +687,13 @@ for (const mobile of [false]) for (const input of ['mouse', 'keyboard']) test(`d
   await draft.fill('Insert at the cursor')
   await panel.getByRole('button', { name: 'Post', exact: true }).click()
   await expect.poll(() => state.writes.length).toBe(2)
-  expect(state.writes[1].document_focus.selection).toBeNull()
-  expect(state.writes[1].document_focus.cursor.offset).toBe(16)
+  expect(JSON.parse(state.writes[1].context_text).selection).toBeNull()
+  expect(JSON.parse(state.writes[1].context_text).cursor.offset).toBe(16)
   state.item = { ...state.item, revision: state.item.revision + 1, payload: { text: '<p>Replacement from a collaborator</p>' } }
   await page.evaluate(data => window.testApp.emitSocket('document.update', { data }), { id: state.item.id, node_kind: 'document', revision: state.item.revision })
   await expect(paragraph).toHaveText('Replacement from a collaborator')
   await draft.fill('Review the new version')
   await panel.getByRole('button', { name: 'Post', exact: true }).click()
   await expect.poll(() => state.writes.length).toBe(3)
-  expect(state.writes[2].document_focus).toMatchObject({ selection: null, cursor: null, revision: state.item.revision })
+  expect(JSON.parse(state.writes[2].context_text)).toMatchObject({ selection: null, cursor: null, revision: state.item.revision })
 })

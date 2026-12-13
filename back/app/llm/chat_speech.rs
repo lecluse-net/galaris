@@ -7,7 +7,7 @@ use sqlx::{Postgres, Transaction};
 use super::{
     inference_router::map_store_error,
     model_admission::{AdmissionError, personal_audio::admit_chat_speech_in},
-    personal_audio::run,
+    personal_audio::{Origin, run},
     store::StoreError,
 };
 use crate::{
@@ -17,6 +17,11 @@ use crate::{
         user::Actor,
     },
 };
+
+#[cfg(target_os = "linux")]
+mod message;
+#[cfg(target_os = "linux")]
+pub(crate) use message::{Options, render, selection};
 
 /// Chat owns message visibility, author eligibility and spoken-text preparation.
 /// Commit these checks together with the provider and budget reservation.
@@ -49,7 +54,7 @@ pub(crate) async fn synthesize(
             other => map_store_error(StoreError::Admission(other), &headers),
         })?;
     let trace = json!({"input_characters": input_characters});
-    let (_, audio) = run(state.clone(), &headers, actor, tx, model, trace, |driver| {
+    let (_, audio) = run(state.clone(), &headers, Origin::Direct(actor), tx, model, trace, |driver| {
         driver.run_localized(text, language)
     })
     .await?;

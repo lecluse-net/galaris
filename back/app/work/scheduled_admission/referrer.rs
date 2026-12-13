@@ -15,6 +15,7 @@ pub(crate) async fn stage(
     room: Uuid,
     account: i32,
     peer: &str,
+    platform: &str,
     body: &str,
 ) -> Result<(), InferenceError> {
     let rows=sqlx::query("WITH parent AS (
@@ -26,10 +27,10 @@ pub(crate) async fn stage(
     INSERT INTO public.work(id,label,objective,status,paused,ai,cost,agent_id,goal_id,parent_id,source_work_id,
         messenger_connection_id,message_platform,message_group_id,data,lease_owner)
     SELECT $3,'Awaiting Goal referrer',$7,'DISPATCH',true,false,0,agent_id,goal_id,id,id,
-        $5,'internal',$4::uuid::text,jsonb_build_object('language',data->'language','pause_reasons',jsonb_build_array('await'),
+        $5,$9,$4::uuid::text,jsonb_build_object('language',data->'language','pause_reasons',jsonb_build_array('await'),
           'awaiting_reply',jsonb_build_object('kind','goal_referrer','goal_id',goal_id,'peer_user_id',$6::text,'connection_id',$5::integer,
              'room_id',$4,'interaction_id',$2,'interaction_reference',upper(left(replace($2::uuid::text,'-',''),12)),'reminders_sent',0,'next_action_at',clock_timestamp()+interval '24 hours','asked_at',clock_timestamp())),$8 FROM parent")
-    .bind(work).bind(id).bind(child).bind(room).bind(account).bind(peer).bind(body).bind(OWNER)
+    .bind(work).bind(id).bind(child).bind(room).bind(account).bind(peer).bind(body).bind(OWNER).bind(platform)
     .execute(&mut **tx).await.map_err(storage)?.rows_affected();
     if rows != 1 {
         return Err(DENIED);

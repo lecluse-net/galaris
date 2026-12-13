@@ -86,7 +86,7 @@ INTEGRATED_SERVICE_SPECS: tuple[IntegratedServiceSpec, ...] = (
             "project_create", "project_edit", "project_transition", "project_move",
             "project_transfer", "project_share", "project_comment", "project_attach",
             "project_time", "project_archive", "project_link", "project_unlink",
-            "project_topic", "project_untopic", "project_work", "project_configure",
+            "project_configure",
         ), default_active=True,
     ),
     IntegratedServiceSpec(code="calendar", label="Agenda", description=DESCRIPTIONS["calendar"],

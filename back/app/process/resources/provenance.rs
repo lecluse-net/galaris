@@ -2,8 +2,10 @@
 //! inspection of the launcher's input sources.
 use super::{Tx, attachments, runs, storage};
 use crate::app::{
-    document::canonical_data, file_share, harness::contracts::InferenceError,
-    services::native_capabilities::file_delivery_access,
+    document::canonical_data,
+    file_share,
+    harness::contracts::InferenceError,
+    services::native_capabilities::{FILE_INFO, file_delivery_access, require_enabled},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -138,7 +140,7 @@ async fn reference(
     else {
         return Ok(hidden);
     };
-    match allowed(tx, agent, run, uri, part.get("checksum")).await {
+    match allowed(tx, agent, run, uri, part).await {
         Ok(true) => Ok(json!({"accessible":true,"reference":uri})),
         Err(InferenceError::Storage) => Err(InferenceError::Storage),
         _ => Ok(hidden),
@@ -150,9 +152,21 @@ async fn allowed(
     agent: i32,
     run: Uuid,
     uri: &str,
-    expected: Option<&Value>,
+    part: &Value,
 ) -> Result<bool, InferenceError> {
-    file_delivery_access(tx, agent).await?;
+    let (service, connection) = file_delivery_access(tx, agent).await?;
+    if uri.starts_with("document://") {
+        require_enabled(tx, service, connection, &FILE_INFO).await?;
+        let info = Box::pin(crate::app::document::work_files::source_info(
+            tx, agent, uri,
+        ))
+        .await?;
+        return Ok(info["uri"] == uri
+            && ["checksum", "revision", "etag"]
+                .iter()
+                .all(|&key| part.get(key).is_none_or(|stamp| stamp == &info[key])));
+    }
+    let expected = part.get("checksum");
     #[cfg(target_os = "linux")]
     if let Some(id) = file_share::managed::file_id(uri) {
         let digest = file_share::managed::owned_digest(tx, agent, id, 100_000_000)
@@ -288,5 +302,99 @@ async fn postgres_process_directory_provenance_revalidates_inputs_and_sources()
             json!({"name":"scan","current":null,"historical":false})
         );
     }
+    verify_document(&mut tx, owner, run).await?;
     tx.rollback().await
+}
+
+#[cfg(all(test, target_os = "linux"))]
+async fn verify_document(tx: &mut Tx<'_>, agent: i32, run: Uuid) -> Result<(), sqlx::Error> {
+    let doc = Uuid::new_v4();
+    let uri = format!("document://{doc}");
+    let checksum = hex::encode(Sha256::digest(b"Synthetic"));
+    let revision: i32 = sqlx::query_scalar(
+        "WITH config AS (
+            INSERT INTO public.share_configs(id,resource_kind) VALUES($1,'document') RETURNING id
+         ), assigned AS (
+            INSERT INTO public.roles(code) VALUES($3) RETURNING id
+         ), permissions AS (
+            INSERT INTO public.role_privileges(role_id,privilege_id)
+            SELECT assigned.id,p.id FROM assigned,public.privileges p WHERE p.code='DOCUMENT_ACCESS'
+         ), membership AS (
+            INSERT INTO public.assignments(user_id,role_id,is_default)
+            SELECT user_id,assigned.id,true FROM public.agents,assigned WHERE agents.id=$2
+         )
+         INSERT INTO public.documents(id,share_id,share_kind,title,owner_user_id,provider_code,
+             resource_id,content,content_hash)
+         SELECT $1,config.id,'document','Synthetic',a.user_id,'native',$1::uuid::text,'Synthetic',$4
+         FROM config,public.agents a WHERE a.id=$2 RETURNING revision",
+    )
+    .bind(doc)
+    .bind(agent)
+    .bind(format!("provenance-{}", doc.simple()))
+    .bind(&checksum)
+    .fetch_one(&mut **tx)
+    .await?;
+    let input = json!({"type":"Document","value":uri});
+    let digest = hex::encode(Sha256::digest(input.to_string()));
+    let origin = json!({"kind":"agent","value_sha256":digest,"resource":{
+        "reference":uri,"revision":revision,"checksum":checksum}});
+    sqlx::query("UPDATE public.process_runs SET input=$2,input_provenance=$3 WHERE id=$1")
+        .bind(run)
+        .bind(json!({"scan":input}))
+        .bind(json!({"scan":origin}))
+        .execute(&mut **tx)
+        .await?;
+    let hidden = json!({"accessible":false});
+    assert_eq!(
+        fetch(tx, agent, run, "scan", false).await.unwrap()["current"]["resource"],
+        hidden
+    );
+    sqlx::query(
+        "INSERT INTO public.share_grants(id,share_id,agent_id) VALUES(gen_random_uuid(),$1,$2)",
+    )
+    .bind(doc)
+    .bind(agent)
+    .execute(&mut **tx)
+    .await?;
+    let visible = fetch(tx, agent, run, "scan", false).await.unwrap();
+    assert_eq!(visible["current"]["resource"]["reference"], uri);
+    assert_eq!(visible["current"]["resource"]["checksum"], checksum);
+    let connection: i32 = sqlx::query_scalar(
+        "INSERT INTO public.connection_function_state(connection_id,function_name,enabled,state)
+         SELECT c.id,'file_info',false,'disabled' FROM public.connections c
+         JOIN public.services s ON s.id=c.service_id WHERE c.agent_id=$1 AND s.code='file_sharing'
+         RETURNING connection_id",
+    )
+    .bind(agent)
+    .fetch_one(&mut **tx)
+    .await?;
+    assert_eq!(
+        fetch(tx, agent, run, "scan", false).await.unwrap()["current"]["resource"],
+        hidden
+    );
+    sqlx::query("DELETE FROM public.connection_function_state WHERE connection_id=$1 AND function_name='file_info'")
+        .bind(connection).execute(&mut **tx).await?;
+    sqlx::query("UPDATE public.documents SET revision=revision+1 WHERE id=$1")
+        .bind(doc)
+        .execute(&mut **tx)
+        .await?;
+    assert_eq!(
+        fetch(tx, agent, run, "scan", false).await.unwrap()["current"]["resource"],
+        hidden
+    );
+    sqlx::query("UPDATE public.documents SET revision=$2 WHERE id=$1")
+        .bind(doc)
+        .bind(revision)
+        .execute(&mut **tx)
+        .await?;
+    assert_eq!(fetch(tx, agent, run, "scan", false).await.unwrap(), visible);
+    sqlx::query("DELETE FROM public.share_grants WHERE share_id=$1")
+        .bind(doc)
+        .execute(&mut **tx)
+        .await?;
+    assert_eq!(
+        fetch(tx, agent, run, "scan", false).await.unwrap()["current"]["resource"],
+        hidden
+    );
+    Ok(())
 }

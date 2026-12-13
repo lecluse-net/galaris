@@ -40,31 +40,78 @@ async fn capabilities(
     Ok(enabled)
 }
 
+impl Permit {
+    pub(crate) async fn finish_memory_search(
+        &self,
+        tx: &mut Tx<'_>,
+        input: &Value,
+        key: String,
+        vectors: Vec<Vec<f64>>,
+    ) -> Result<String, InferenceError> {
+        if !self.private_memory {
+            return Err(InferenceError::Forbidden);
+        }
+        let caps = capabilities(tx, self).await?;
+        Box::pin(crate::app::memory::ranked_files(
+            tx,
+            self.agent,
+            self.user,
+            self.memory_origin,
+            input,
+            &caps,
+            Some((key, vectors)),
+        ))
+        .await
+    }
+
+    pub(crate) fn search_user(&self) -> i32 {
+        self.user
+    }
+}
+
 pub(super) async fn schemes(tx: &mut Tx<'_>, permit: &Permit) -> Result<String, InferenceError> {
     let caps = capabilities(tx, permit).await?;
     let mut schemes = vec![];
-    if !caps.is_empty() {
+    if permit.documents && !caps.is_empty() {
         schemes.push(
             json!({"scheme":"document","label":"Galaris document","label_code":null,
             "example":"document://<uuid>","capabilities":caps,"native":true,"root_listable":false,
             "recommended_listing_limit":null,"file_indexing_mode":"excluded"}),
         );
-    }
-    let data: Vec<_> = caps.iter().copied().collect();
-    if !data.is_empty() {
+
         schemes.push(
             json!({"scheme":"data","label":"Galaris Data","label_code":null,
-            "example":"data://<uuid>","capabilities":data,"native":true,"root_listable":data.contains(&"list"),
+            "example":"data://<uuid>","capabilities":caps,"native":true,"root_listable":caps.contains(&"list"),
             "recommended_listing_limit":null,"file_indexing_mode":"excluded"}),
         );
     }
     if !caps.is_empty() {
-        schemes.push(json!({"scheme":"galaris","label":"Galaris","label_code":"scheme_galaris",
+        schemes.push(
+            json!({"scheme":"galaris","label":"Galaris","label_code":"scheme_galaris",
             "example":"galaris://work/","capabilities":caps,"native":true,
             "root_listable":caps.contains(&"list"),"recommended_listing_limit":100,
-            "file_indexing_mode":"excluded"}));
+            "file_indexing_mode":"excluded"}),
+        );
     }
-    Ok(json!({"schemes":schemes,"document_formats":formats::catalogue()}).to_string())
+    if permit.private_memory
+        && caps.contains(&"read")
+        && caps.contains(&"search")
+        && crate::app::memory::file_search_allowed(tx, permit.agent, permit.user, permit.work)
+            .await?
+    {
+        let operations: Vec<_> = caps.iter().filter(|op| **op != "list").collect();
+        schemes.push(
+            json!({"scheme":"memory","label":"Private memory","label_code":null,
+            "example":"memory://","capabilities":operations,"native":true,"root_listable":false,
+            "recommended_listing_limit":null,"file_indexing_mode":"excluded"}),
+        );
+    }
+    let formats = if permit.documents {
+        formats::catalogue()
+    } else {
+        Vec::new()
+    };
+    Ok(json!({"schemes":schemes,"document_formats":formats}).to_string())
 }
 
 pub(super) async fn search(
@@ -75,7 +122,23 @@ pub(super) async fn search(
     let uri = input["uri"].as_str().ok_or(INVALID)?;
     if uri.starts_with("galaris://") {
         let caps = capabilities(tx, permit).await?;
-        return crate::app::file_share::directory_search::search(tx, permit.agent, input, &caps).await;
+        return crate::app::file_share::directory_search::search(tx, permit.agent, input, &caps)
+            .await;
+    }
+    if uri == "memory://" && permit.private_memory {
+        let caps = capabilities(tx, permit).await?;
+        return Box::pin(crate::app::memory::file_search(
+            tx,
+            permit.agent,
+            permit.user,
+            permit.memory_origin,
+            input,
+            &caps,
+        ))
+        .await;
+    }
+    if !permit.documents {
+        return Err(InferenceError::Forbidden);
     }
     #[cfg(target_os = "linux")]
     if let Some(id) = crate::app::file_share::managed::source_id(uri) {

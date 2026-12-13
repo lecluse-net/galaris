@@ -156,15 +156,14 @@ async fn reserve_locked(
              AND EXISTS (SELECT FROM public.conversation_work_links replacement
                WHERE replacement.work_id=t.id AND starts_with(replacement.action_key,'replace:')
                AND t.data->'_replacement'->>'action_key'=replacement.action_key)))
-           AND t.topic_id IS NULL AND t.requester_agent_id IS NULL
+           AND ((t.topic_id IS NULL AND t.contact_memory_item_id IS NULL) OR a.data ? 'native_chat_work_link') AND t.requester_agent_id IS NULL
            AND ((t.ai AND t.message_platform='openai' AND t.data ? 'native_openai')
                 OR (NOT t.ai AND t.messages IS NULL AND
                 ((COALESCE(a.data ?| ARRAY['native_chat_work_link','native_chat_work_role_id'],false))
                 OR (t.messenger_connection_id IS NULL AND t.messenger_message_id IS NULL
                     AND t.message_platform IS NULL AND t.message_group_id IS NULL
                     AND t.data->>'origin' IS DISTINCT FROM 'conversation'
-                    AND NOT EXISTS (SELECT FROM public.conversation_work_links l WHERE l.work_id=t.id)))))
-           AND t.contact_memory_item_id IS NULL AND NOT t.auto_approve
+                    AND NOT EXISTS (SELECT FROM public.conversation_work_links l WHERE l.work_id=t.id))))) AND NOT t.auto_approve
          FOR UPDATE OF t,a",
     )
     .bind(lease.work_id)
@@ -403,6 +402,12 @@ async fn replay(
 
 /// Match the Python root's artifact postconditions before admitting a text plan.
 pub(in crate::app::work) fn has_text_result_contract(objective: &str) -> bool {
+    // Inline formatting can split a requested deliverable across text nodes.
+    allows_text_result(objective)
+        && plain_objective(objective, "text/html").is_none_or(|text| allows_text_result(&text))
+}
+
+fn allows_text_result(objective: &str) -> bool {
     let objective = objective.to_lowercase();
     let document = [
         "créer un document",

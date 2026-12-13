@@ -3,6 +3,10 @@ use axum::Router;
 
 pub(crate) mod acquisition;
 mod browse;
+pub(crate) use browse::file_search::{file_search, file_search_allowed, read_file};
+pub(crate) use browse::file_search::{FileOrigin, indexed_query, ranked_files};
+#[cfg(test)]
+pub(crate) use browse::file_search::{seed_private_text, seed_indexed_text};
 pub(crate) use browse::calendar_match::canonical_anchor;
 pub(crate) use browse::federated;
 mod catalogue_titles;

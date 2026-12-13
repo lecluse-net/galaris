@@ -85,7 +85,7 @@ enum Authorized {
     Lab(caps::LabRead),
     Calendar(crate::app::calendar::mcp::Permit),
     Mail,
-    Upcoming,
+    Upcoming(Option<uuid::Uuid>),
     AdminRead(service_reads::Permit),
     WorkEffect(crate::app::work::progress::external::Permit),
     WorkGet((uuid::Uuid, i32)),
@@ -139,7 +139,9 @@ impl Tool {
                 CalendarRead::Actions,
             ].map(Self::Calendar))
             .chain(caps::ServiceRead::ALL.map(Self::AdminRead))
-            .chain(caps::ServiceChange::ALL.map(Self::AdminChange))
+            .chain(caps::ServiceChange::ALL.into_iter()
+                .filter(|op| *op != caps::ServiceChange::AudioMessage)
+                .map(Self::AdminChange))
             .chain(caps::WorkControl::ALL.map(Self::WorkControl))
             .chain([Self::WorkGet, Self::WorkUpdate, #[cfg(target_os="linux")] Self::Pdf])
             .chain(caps::Inspection::ALL.map(Self::Inspect))
@@ -230,7 +232,7 @@ impl Tool {
             Self::Skill(read) => (read.declaration().name, read.declaration().description),
             Self::Documentation(Operation::ReadSource) => (
                 "File Read",
-                "Read a character page of an agent profile, goal or goal cycle as JSON, or a documentation source under the separate documentation_catalog grant.",
+                "Read a resource by its exact URI from file_list or an agent profile. Use avatar_uri for base64 images up to 1 MiB. Packaged documentation also requires documentation_catalog.",
             ),
             Self::DocumentRead(op) => (op.tool().name, op.tool().description),
             Self::Analysis => ("Document Analysis Get", caps::ANALYSIS_GET.description),
@@ -372,7 +374,7 @@ impl Tool {
             Self::Documentation(Operation::ReadSource) => {
                 let mut schema = Operation::ReadSource.schema();
                 schema["properties"]["uri"]["description"] = json!(
-                    "Exact packaged documentation source, galaris://agent/<id>, galaris://goal/<uuid> or galaris://goal_cycle/<uuid> URI."
+                    "Exact resource URI, including galaris://agent/<id>/avatar or a packaged documentation source."
                 );
                 schema
             }
@@ -465,7 +467,9 @@ impl Tool {
                 op,
             )
             .await
-            .map(Authorized::DocumentRead),
+            .map(|permit| Authorized::DocumentRead(permit.with_private_memory(
+                principal.internal_driver && !principal.managed && principal.task.is_none(),
+            ))),
             Self::Analysis => {
                 crate::app::llm::analysis_read::authorize(tx, principal.agent_id, principal.task)
                     .await
@@ -505,10 +509,15 @@ impl Tool {
             .await
             .map(Authorized::Calendar),
             Self::Mail(op) => op.admit(tx, principal.agent_id).await.map(|_| Authorized::Mail),
-            Self::Upcoming => caps::memory_account(tx, principal.agent_id)
-                .await
-                .and_then(|account| account.ok_or(InferenceError::Forbidden))
-                .map(|_| Authorized::Upcoming),
+            Self::Upcoming => async {
+                let agent = principal.agent_id;
+                caps::memory_account(tx, agent).await?.ok_or(InferenceError::Forbidden)?;
+                let contact = match principal.task {
+                    Some((id, user)) => crate::app::memory::FileOrigin::Work(id).contact(tx, agent, user).await?,
+                    None => None,
+                };
+                Ok(Authorized::Upcoming(contact))
+            }.await,
             Self::AdminRead(op) => service_reads::authorize(tx, principal.agent_id, op)
                 .await
                 .map(Authorized::AdminRead),
@@ -611,7 +620,7 @@ pub(super) async fn list(
                 let description = if principal.managed {
                     description.to_owned()
                 } else {
-                    format!("{description} List galaris:// for Work, contacts, code, conversations, project tasks, calendars, topics, processes and skills. Use exact returned URIs. For native process runs, file_read accepts selector /nodes/<page> or /events/<cursor>.")
+                    format!("{description} List galaris:// for Work, contacts, code, conversations, project tasks, calendars, topics, processes and skills. Use file_info or file_read on exact memory://<uuid> results for private text memories. For native process runs, file_read accepts selector /nodes/<page> or /events/<cursor>.")
                 };
                 definition["description"] = json!(description);
                 definition["inputSchema"]["properties"]["uri"]["description"] = json!(description);
@@ -702,6 +711,7 @@ pub(super) async fn dispatch(
             tool,
             Value::Object(arguments),
             None,
+            None,
         )
         .await
         {
@@ -725,7 +735,8 @@ pub(super) async fn dispatch(
     if matches!(tool, Tool::DocumentRead(caps::DocumentRead::Search))
         && principal.internal_driver && !principal.managed && principal.task.is_none()
         && params["arguments"]["mode"]=="semantic"
-        && params["arguments"]["uri"].as_str().and_then(crate::app::file_share::managed::source_id).is_some()
+        && (params["arguments"]["uri"]=="memory://" ||
+            params["arguments"]["uri"].as_str().and_then(crate::app::file_share::managed::source_id).is_some())
     {
         return Box::pin(file_search::prepare(tx,principal,params,encryption)).await;
     }
@@ -757,11 +768,13 @@ pub(super) async fn dispatch(
         tool,
         Tool::Documentation(Operation::ReadSource) | Tool::NavigateDocumentation(_)
     );
+    let memory = principal.internal_driver && !principal.managed && principal.task.is_none()
+        && params["arguments"]["uri"].as_str().is_some_and(|uri| uri.starts_with("memory://"));
     if files
         && (principal.task.is_some() || principal.internal_driver)
-        && params["arguments"]["uri"]
+        && (memory || params["arguments"]["uri"]
             .as_str()
-            .is_some_and(|uri| uri.starts_with("document://") || uri.starts_with("data://"))
+            .is_some_and(|uri| uri.starts_with("document://") || uri.starts_with("data://")))
     {
         if tool.authorize(tx, principal).await?.is_none() {
             return Ok(Dispatch::Complete(tool_error(NOT_AVAILABLE)));
@@ -779,17 +792,22 @@ pub(super) async fn dispatch(
                 (None, owner)
             }
         };
-        let result = match crate::app::document::work_files::read(
-            tx,
-            requester,
-            principal.agent_id,
-            work,
-            tool.name(),
-            Value::Object(arguments),
-            true,
-        )
-        .await
-        {
+        let response = if memory {
+            Box::pin(crate::app::memory::read_file(tx, requester, principal.agent_id, work,
+                tool.name(), Value::Object(arguments), true)).await
+        } else {
+            crate::app::document::work_files::read(
+                tx,
+                requester,
+                principal.agent_id,
+                work,
+                tool.name(),
+                Value::Object(arguments),
+                true,
+            )
+            .await
+        };
+        let result = match response {
             Ok(data) => wrap_result(Value::String(data.to_string()), false, None),
             Err(InferenceError::Forbidden) => tool_error(NOT_AVAILABLE),
             Err(InferenceError::InvalidRequest(_)) => invalid_arguments(&schema),
@@ -1026,7 +1044,7 @@ async fn call_ordinary(
             Err(contact::ReadError::Operation) => return Err(ApiError::internal()),
         },
         Authorized::Process(op) => {
-            match crate::app::process::mcp::read(tx, principal.agent_id, op, &arguments).await {
+            match crate::app::process::mcp::read(tx, principal.agent_id, op, &arguments, None).await {
                 Ok(v) if op.array() => {
                     return Ok(
                         json!({"content":[{"type":"text","text":v.to_string()}],"structuredContent":{"result":v},"isError":false,"_meta":{"fastmcp":{"wrap_result":true}}}),
@@ -1064,12 +1082,12 @@ async fn call_ordinary(
             }
         }
         Authorized::Mail => return Ok(tool_error(NOT_AVAILABLE)),
-        Authorized::Upcoming => {
+        Authorized::Upcoming(contact) => {
             let Some(key) = encryption else {
                 return Ok(tool_error(NOT_AVAILABLE));
             };
             match Box::pin(crate::app::memory::upcoming::call(
-                tx, key, principal.agent_id, Value::Object(arguments), None,
+                tx, key, principal.agent_id, contact, Value::Object(arguments), None,
             )).await {
                 Ok(v) => (v, false),
                 Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(&schema)),

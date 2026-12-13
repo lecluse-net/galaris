@@ -415,7 +415,7 @@ async fn exercise_ask(
         pool, &client, &url, token, agent, peer, role, &session, &approvals,
     )
     .await?;
-    goals::exercise(pool,&client,&url,token,agent,manager,role,&session,&approvals).await?;
+    goals::exercise(pool,&client,&url,token,agent,peer,manager,role,&session,&approvals).await?;
     analysis::exercise(pool, &client, &url, token, agent, role, &session, &approvals).await?;
     portraits::run(
         pool, &client, &url, token, agent, peer, manager, &session, &approvals,

@@ -44,7 +44,7 @@
         </q-tr>
       </template>
     </q-table>
-    <TaskDialog v-if="allowed && selectedTask" :task-id="selectedTask" @close="selectedTask = undefined" />
+    <TaskDialog v-if="allowed && selectedTask" v-model:task-id="selectedTask" @close="selectedTask = undefined" />
     <ProjectDialog v-if="allowed && editing !== undefined" :id="editing || undefined" @saved="refresh" @close="editing = undefined" />
   </q-page>
 </template>

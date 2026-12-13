@@ -96,8 +96,9 @@ fn project(row: &mut Value) {
         items.drain(..items.len().saturating_sub(100));
         for item in items {
             *item = json!({
-                "type":item["resource_type"],"label":item["label"],"reference":item["reference"],
-                "state":item["state"],"producer_work_id":item["producer_work_id"]
+                "type":item["resource_type"],"label":item.get("label").unwrap_or(&json!("")),
+                "reference":item["reference"],"state":item.get("state").unwrap_or(&json!("active")),
+                "producer_work_id":item["producer_work_id"]
             });
         }
         row["resources"] = resources;

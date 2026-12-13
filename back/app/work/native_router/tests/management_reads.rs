@@ -249,6 +249,13 @@ async fn postgres_work_management_reads_legacy_attempts_with_current_agent_scope
     let children: Vec<Value> = serde_json::from_str(&response.text().await.unwrap()).unwrap();
     assert_eq!(children.len(), 1);
     assert_eq!(children[0]["id"], json!(child));
+    sqlx::query("UPDATE public.work SET data=coalesce(data,'{}') || $2 WHERE id=$1")
+        .bind(parent)
+        .bind(json!({"working_set":{"resources":[
+            {"resource_type":"artifact","role":"input","reference":"data://legacy"},
+            {"resource_type":"artifact","role":"output","reference":"data://prior","state":"superseded"}
+        ]}}))
+        .execute(&pool).await.unwrap();
     let activity = client
         .post(format!("{base}/activity"))
         .bearer_auth(&owner_token)
@@ -262,6 +269,9 @@ async fn postgres_work_management_reads_legacy_attempts_with_current_agent_scope
     let activity: Vec<Value> = serde_json::from_str(&activity.text().await.unwrap()).unwrap();
     assert_eq!(activity.len(), 1);
     assert_eq!(activity[0]["work_id"], json!(parent));
+    assert_eq!(activity[0]["resources"][0], json!({"type":"artifact","reference":"data://legacy",
+        "state":"active","label":"","producer_work_id":null}));
+    assert_eq!(activity[0]["resources"][1]["state"], "superseded");
     assert_eq!(activity[0]["latest_attempt"]["status"], "SUCCESS");
     assert_eq!(activity[0]["operational"]["operational_state"], "TERMINAL");
     let hold = format!("agent:{}", agents[1]);
@@ -317,6 +327,31 @@ async fn postgres_work_management_reads_legacy_attempts_with_current_agent_scope
     assert_eq!(states[&parent]["waits"][0]["kind"], "DELEGATED_WORK");
     assert_eq!(states[&parent]["waits"][0]["question"], "Awaited result");
     assert!(!states[&private].to_string().contains("synthetic lease"));
+    // A cross-owner child alone is not evidence that the parent delegated it.
+    let scope = native_read::Scope { user: owner, global: false };
+    let rows = native_read::activity(&mut tx, scope, &[parent, private]).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["operational"]["waits"], json!([]));
+    let proof = json!({"parent":parent,"child":private,"caller":agents[0],"target":agents[1],
+        "owner":stranger,"objective":"<p>Original request</p>"});
+    sqlx::query("UPDATE public.work SET requester_user_id=$1 WHERE id IN ($2,$3)")
+        .bind(owner).bind(parent).bind(private).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE public.work SET requester_agent_id=$2,source_work_id=parent_id,
+        data=data||$3 WHERE id=$1")
+        .bind(private).bind(agents[0]).bind(json!({"delegation":proof,
+            "awaiting_reply":{"peer_display":"Private participant"}}))
+        .execute(&mut *tx).await.unwrap();
+    let rows = native_read::activity(&mut tx, scope, &[parent]).await.unwrap();
+    assert_eq!(rows[0]["operational"]["waits"], json!([]));
+    sqlx::query("UPDATE public.work_attempts SET data=coalesce(data,'{}')||$2 WHERE work_id=$1 AND attempt_number=1")
+        .bind(private).bind(json!({"native_delegation":proof})).execute(&mut *tx).await.unwrap();
+    let rows = native_read::activity(&mut tx, scope, &[parent, private]).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    let waits = &rows[0]["operational"]["waits"];
+    assert_eq!(waits[0]["kind"], "DELEGATED_WORK");
+    assert_eq!(waits[0]["question"], "Original request");
+    assert!(!rows[0].to_string().contains("Private participant"));
+    assert!(!rows[0].to_string().contains("Awaited result"));
     sqlx::query("UPDATE public.work SET deleted_at=now() WHERE id=$1")
         .bind(private)
         .execute(&mut *tx)

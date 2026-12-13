@@ -251,9 +251,9 @@ async fn automatic_start(db: &mut PgConnection, agent: i32) -> Result<bool, sqlx
     Ok(false)
 }
 
-/// Bind a public process code to the same admission used when the reminder
-/// fires. A one-shot approval cannot authorize automatic future launches.
-pub(crate) async fn calendar_target(
+/// Bind a public process code to the agent and revision before scheduling.
+/// A one-shot approval cannot authorize automatic future launches.
+pub(crate) async fn scheduled_target(
     db: &mut PgConnection,
     agent: i32,
     code: &str,

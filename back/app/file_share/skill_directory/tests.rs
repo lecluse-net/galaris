@@ -156,18 +156,38 @@ async fn postgres_skill_directory_pages_private_files_and_rechecks_team_membersh
         .bind(&code)
         .fetch_one(&mut *tx)
         .await?;
-        sqlx::query("INSERT INTO public.agent_teams(team_id,agent_id) VALUES($1,$2),($1,$3)")
+        let empty = agent(&mut tx).await?;
+        let folder = json!({"uri":format!("galaris://skill/personnal/{empty}/")});
+        sqlx::query("INSERT INTO public.agent_teams(team_id,agent_id) VALUES($1,$2),($1,$3),($1,$4)")
             .bind(team)
             .bind(owner)
             .bind(peer)
+            .bind(empty)
             .execute(&mut *tx)
             .await?;
+        let personal = call(&mut tx, peer, "file_list", json!({"uri":"galaris://skill/personnal/"})).await?;
+        assert_eq!(personal["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(personal["entries"][0]["uri"], format!("galaris://skill/personnal/{owner}/"));
+        let item = call(&mut tx, peer, "file_info", folder.clone()).await?;
+        let query = json!({"uri":folder["uri"],"query":"synthetic"});
+        let results = search::search(&mut tx, peer, &query, &["search"]).await?;
+        assert_eq!(serde_json::from_str::<Value>(&results)?["hits"], json!([]));
+        assert_eq!(item["name"], "Synthetic Editor");
+        let page = call(&mut tx, peer, "file_list", folder.clone()).await?;
+        assert_eq!(page["entries"], json!([]));
+        assert_eq!(page["ancestors"][3], item);
+        assert_eq!(page["truncated"], false);
         assert_eq!(call(&mut tx, peer, "file_read", read.clone()).await?, text);
-        sqlx::query("DELETE FROM public.agent_teams WHERE team_id=$1 AND agent_id=$2")
+        sqlx::query("DELETE FROM public.agent_teams WHERE team_id=$1 AND agent_id IN ($2,$3)")
             .bind(team)
             .bind(owner)
+            .bind(empty)
             .execute(&mut *tx)
             .await?;
+        assert_eq!(search::search(&mut tx, peer, &query, &["search"]).await, Err(InferenceError::Forbidden));
+        for operation in ["file_info", "file_list"] {
+            assert_eq!(call(&mut tx, peer, operation, folder.clone()).await, Err(InferenceError::Forbidden));
+        }
         assert_eq!(
             call(&mut tx, peer, "file_info", info.clone()).await,
             Err(InferenceError::Forbidden)
@@ -186,6 +206,12 @@ async fn postgres_skill_directory_pages_private_files_and_rechecks_team_membersh
             .await,
             Err(InferenceError::Forbidden)
         );
+        sqlx::query("UPDATE public.connection_params SET param_value='all' WHERE connection_id=$1 AND param_name='services.management_scope'")
+            .bind(connection).execute(&mut *tx).await?;
+        assert_eq!(call(&mut tx, peer, "file_info", folder.clone()).await?, item);
+        sqlx::query("UPDATE public.agents SET deleted_at=now() WHERE id=$1")
+            .bind(empty).execute(&mut *tx).await?;
+        assert_eq!(call(&mut tx, peer, "file_info", folder).await, Err(InferenceError::Forbidden));
         Ok::<(), Box<dyn std::error::Error>>(())
     })
     .await;

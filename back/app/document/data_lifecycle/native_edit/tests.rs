@@ -243,14 +243,6 @@ async fn postgres_document_native_data_editor_checks_live_rights_and_seals_the_s
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query(
-        "INSERT INTO public.share_effective_access(share_id,user_id,can_write) VALUES($1,$2,true)",
-    )
-    .bind(share)
-    .bind(collaborator)
-    .execute(&pool)
-    .await
-    .unwrap();
 
     let metadata =
         json!({"title":"Acting as the Agent","expected_revision":r2,"expected_lock_version":lock2});
@@ -391,14 +383,6 @@ async fn postgres_document_native_data_restore_preserves_state_and_seals_a_forwa
     sqlx::query(
         "INSERT INTO public.share_grants(id,share_id,user_id,can_write)
          VALUES(gen_random_uuid(),$1,$2,false)",
-    )
-    .bind(share)
-    .bind(reader)
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO public.share_effective_access(share_id,user_id,can_write) VALUES($1,$2,true)",
     )
     .bind(share)
     .bind(reader)

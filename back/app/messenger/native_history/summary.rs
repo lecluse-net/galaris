@@ -26,6 +26,7 @@ pub(crate) struct Source {
     pub truncated: bool,
     pub messages: Vec<Uuid>,
     pub room_uuid: Uuid,
+    pub contact: Option<Uuid>,
 }
 
 /// Suppress discovery without a personal Chat. The exact room, channel,
@@ -50,7 +51,7 @@ pub(crate) async fn available(
             JOIN public.messenger_users u ON u.id=m.user_id AND u.service_id=s.id
               AND u.galaris_user_id=$2 AND u.deleted_at IS NULL
             WHERE r.connection_id=c.id AND r.kind='direct' AND r.conversation_type='text'
-              AND r.topic_id IS NULL AND r.deleted_at IS NULL)
+              AND r.deleted_at IS NULL)
         LIMIT 1 FOR SHARE OF c,s",
     )
     .bind(agent)
@@ -69,7 +70,8 @@ pub(crate) async fn available(
 pub(crate) async fn load(
     tx: &mut Tx<'_>,
     agent: i32,
-    requester: i32,
+    (requester, connection, contact): (i32, i32, Option<Uuid>),
+    work: Uuid,
     args: Value,
     french: bool,
 ) -> Result<Source, InferenceError> {
@@ -107,7 +109,7 @@ pub(crate) async fn load(
     };
     let target = native_input::lock_target(tx, *id, requester)
         .await?
-        .filter(|t| t.agent_id == agent && t.topic_id.is_none())
+        .filter(|t| t.agent_id == agent && t.connection_id == connection)
         .ok_or(InferenceError::Forbidden)?;
     if !native_input::channel_enabled(tx)
         .await
@@ -118,9 +120,19 @@ pub(crate) async fn load(
     {
         return Err(InferenceError::Forbidden);
     }
-    let rows=sqlx::query_as::<_,(Uuid,String,String)>("SELECT m.id,m.direction,right(btrim(m.text),32001)
+    if let Some(contact) = contact {
+        let pinned = sqlx::query_scalar::<_,bool>(
+            "SELECT EXISTS(SELECT FROM public.work WHERE id=$1 AND agent_id=$2 AND contact_memory_item_id=$3
+              AND (message_group_id IS NULL OR message_group_id=$4) AND deleted_at IS NULL FOR SHARE)")
+            .bind(work).bind(agent).bind(contact).bind(id.to_string())
+            .fetch_one(&mut **tx).await.map_err(|_| InferenceError::Storage)?;
+        if !pinned {
+            return Err(InferenceError::Forbidden);
+        }
+    }
+    let rows=sqlx::query_as::<_,(Uuid,String,String,Option<Uuid>)>("SELECT m.id,m.direction,right(btrim(m.text),32001),m.contact_memory_item_id
         FROM public.messenger_messages m WHERE m.messenger_room_id=$1 AND m.connection_id=$2 AND m.service_id=$3
-          AND m.platform='internal' AND m.deleted_at IS NULL AND m.text<>'' AND m.topic_id IS NULL
+          AND m.platform='internal' AND m.deleted_at IS NULL AND m.text<>''
           AND m.metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb
           AND ((m.direction='inbound' AND m.status='admitted' AND m.sender_messenger_user_id=$4)
             OR (m.direction='outbound' AND m.status IN ('accepted','sent') AND m.sender_messenger_user_id=$5))
@@ -132,7 +144,12 @@ pub(crate) async fn load(
     let mut lines = Vec::new();
     let (human, assistant) = target.speakers();
     let mut size = 0;
-    for (id, direction, text) in rows {
+    for (id, direction, text, message_contact) in rows {
+        if let (Some(expected), Some(actual)) = (contact, message_contact)
+            && expected != actual
+        {
+            return Err(InferenceError::Forbidden);
+        }
         let text = native_input::visible_message_text(&text);
         if text.trim().is_empty() {
             continue;
@@ -168,5 +185,6 @@ pub(crate) async fn load(
         truncated: size > 32000,
         messages,
         room_uuid: *id,
+        contact,
     })
 }

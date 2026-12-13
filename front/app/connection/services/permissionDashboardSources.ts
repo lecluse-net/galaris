@@ -2,6 +2,7 @@ import { markRaw } from 'vue'
 import api, { sessionGeneration } from '@/core/api'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import type { AgentSelectionOption } from '@/app/agent'
+import { toolMessageKey } from '@/app/services/facade'
 import type { Composer } from 'vue-i18n'
 import ActionAuthorizations from '../components/ActionAuthorizations.vue'
 import connectionService, { saveFunctionPolicy, saveConnectionScope, waitForConnectionScopeWrites, type FunctionState, type EffectiveFunctionState } from './connectionService'
@@ -68,7 +69,10 @@ export function createPermissionDashboard(t: Composer['t'], agents: AgentSelecti
       filterTools: true, groupTools: true,
       async load(query) {
         const data = await catalogue(query)
-        const connections = data.connections.filter(row => row.connection_id !== null)
+        const connections = data.connections.filter(row => row.connection_id !== null).map(row => {
+          const key = toolMessageKey(row.service_code, 'label')
+          return key ? { ...row, service_label: t(key) } : row
+        })
         const byId = new Map(connections.map(row => [row.service_id, row]))
         const parents = connections.map((row): PermissionEntry => {
           const controls: PermissionControl[] = [{ id: 'connection', label: t('connection.activeConnection'), value: row.active ? 'enabled' : 'disabled',
@@ -110,7 +114,7 @@ export function createPermissionDashboard(t: Composer['t'], agents: AgentSelecti
           return { id: row.id, toolId: row.service_id, title: row.name, description: row.description,
             customized: connection.active && row.policy_source === 'connection' && row.connection_state !== 'default'
               && row.connection_state !== (row.global_state === 'default' ? row.default_state : row.global_state),
-            scope: `${row.service_label} · ${t(`connection.auth.kind.${row.capability_kind}`)}`, state: policyState(row.effective_state),
+            scope: `${connection.service_label} · ${t(`connection.auth.kind.${row.capability_kind}`)}`, state: policyState(row.effective_state),
             origin: `${t(`permissions.dashboard.origins.${row.policy_source}`)} · ${t('permissions.dashboard.global')}: ${policyLabel(row.global_state)}`,
             note: [!connection.active ? t('permissions.dashboard.connectionInactive') : '',
               !row.runtime_supported ? t('permissions.dashboard.runtimeUnsupported') : '',

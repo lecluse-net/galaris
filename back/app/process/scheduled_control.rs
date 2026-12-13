@@ -228,7 +228,7 @@ async fn execute_control(
                 }
                 run.graph
                     .as_ref()
-                    .and_then(|graph| Plan::from_frozen_with_files(graph, id))
+                    .and_then(|graph| Plan::running(graph, id))
                     .filter(Plan::is_interactive)
                     .ok_or_else(|| invalid("The frozen Process execution plan is invalid"))?;
             } else {
@@ -245,7 +245,7 @@ async fn execute_control(
             let plan = run
                 .graph
                 .as_ref()
-                .and_then(|graph| Plan::from_frozen_with_files(graph, id))
+                .and_then(|graph| Plan::running(graph, id))
                 .filter(Plan::is_interactive)
                 .ok_or_else(|| invalid("The frozen Process execution plan is invalid"))?;
             if command.nodes.iter().any(|key| !plan.contains_node(key)) {
@@ -374,7 +374,7 @@ async fn execute_cancel(
     };
     run.graph
         .as_ref()
-        .and_then(|graph| Plan::from_frozen_with_files(graph, id))
+        .and_then(|graph| Plan::running(graph, id))
         .filter(Plan::is_interactive)
         .ok_or_else(|| invalid("The frozen Process execution plan is invalid"))?;
     let can_cancel: bool = sqlx::query_scalar(&format!(

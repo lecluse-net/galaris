@@ -68,7 +68,7 @@ contract|app.work|archive-and-edit|wired|-|back/app/work/native_router.rs|Modifi
 contract|app.work|force-terminate|wired|work|back/app/work/native_router.rs|Révoquer un bail par l’API native et rejeter une réponse fournisseur tardive sans effacer les reçus de la tentative
 contract|app.work|retry-settled-native-text|wired|-|back/app/work/native_text/retry.rs|Réserver une relance d’un Work texte natif avec reçu terminal exact sans écraser historique ni lancer deux tentatives
 contract|app.work|lifecycle-and-effects|candidate|-|back/app/work/native_control.rs|Reprendre les appels et effets engagés avec checkpoint Python, pause et réponses tardives
-contract|app.work|extended-commands-and-mcp|candidate|-|back/app/work/native_router.rs|Exposer recover-call et les outils MCP Work au-delà des commandes HTTP déjà branchées
+contract|app.work|extended-commands-and-mcp|wired|-|back/app/work/native_router.rs|Exposer recover-call et les outils MCP Work au-delà des commandes HTTP déjà branchées
 contract|app.chat|rooms-and-history|wired|-|back/app/chat/history_router.rs|Ouvrir les salles natives et relire leur historique sous autorisation
 contract|app.chat|streamed-reply|wired|inference|back/app/chat/message_router.rs|Envoyer un message privé et observer une réponse streamée persistée, y compris le repli 429 du corpus
 contract|app.chat|images|wired|inference|back/app/chat/message_router.rs|Envoyer un PNG/JPEG publié et vérifier contenu, usage et refus d’accès du corpus
@@ -85,7 +85,7 @@ contract|app.messenger|chat-native-persistence|wired|-|back/app/messenger/native
 contract|app.messenger|canonical-inbound-and-dispatch|candidate|-|back/app/messenger/external_ingress.rs|Recevoir, dédupliquer et router le journal entrant du modèle canonique pour les bridges
 contract|app.messenger|deferred-media-and-policy|candidate|-|back/app/messenger/native_resources.rs|Conserver ressources, autorité et effets différés pour tous les canaux
 contract|app.memory|exact-owned-reference|wired|-|back/app/memory/router.rs|Lire une référence locale exacte par l’API native, sous les droits actuels de l’agent
-contract|app.memory|owned-recall|candidate|-|back/app/memory/recall.rs|Exercer le rappel classé général avec isolation par agent et droits vivants sur les sources
+contract|app.memory|owned-recall|wired|-|back/app/memory/router.rs|Exercer le rappel classé général avec isolation par agent et droits vivants sur les sources
 contract|app.memory|mutations-and-revisions|wired|-|back/app/memory/item_router.rs|Créer, modifier et relire les souvenirs et leurs révisions persistées sous les droits courants
 contract|app.memory|index-and-projections|candidate|-|back/app/memory/models.rs|Maintenir index, classement, projections et données existantes
 contract|app.memory|semantic-indexing|wired|memory|back/app/memory/indexing.rs|Indexer dans le serveur autonome les notes personnelles et les projections admises de Sujets, Contacts et Documents avec contrôle des versions
@@ -166,7 +166,7 @@ contract|app.multimedia|full-provider-and-effects-parity|candidate|-|back/app/mu
 contract|app.goal|categories-and-cycle-history|wired|-|back/app/goal/router.rs|Administrer les catégories et lire l’historique des cycles sous droits
 contract|app.goal|creation-and-manual-intent|wired|-|back/app/goal/router.rs|Créer l’objectif et son suivi privé, puis enregistrer une demande explicite sans fabriquer un cycle tant que Work n’est pas admis
 contract|app.goal|recurring-agenda-admission|wired|-|back/app/goal/calendar.rs|Projeter la cadence Goal et matérialiser son passage Agenda et son Work sans doublon sous droits actuels
-contract|app.goal|goal-runner-and-mcp|candidate|-|back/app/work/scheduled_admission.rs|Relier l’admission durable à la planification, l’exécution, la reprise des cycles et les outils Goal
+contract|app.goal|goal-runner-and-mcp|wired|-|back/app/work/scheduled_admission.rs|Relier l’admission durable à la planification, l’exécution, la reprise des cycles et les outils Goal
 contract|app.harnesses|execution-configuration|wired|-|back/app/harnesses/router.rs|Lire les options et enregistrer les configurations d’exécution natives
 contract|app.harnesses|external-endpoints|wired|-|back/app/harnesses/router/endpoints.rs|Découvrir les modèles, enregistrer une cible externe et contrôler les changements d’affectation des agents
 contract|app.harnesses|configuration-parity|wired|-|back/app/harnesses/configuration.rs|Retrouver les parcours de sélection des harnais externes et de réglage d’exécution
@@ -203,11 +203,11 @@ contract|app.voice|history-mutations-and-live-audio|candidate|-|back/app/voice/m
 contract|app.documentation|packaged-corpus|wired|-|back/app/documentation/readiness.rs|Contrôler et rafraîchir le corpus empaqueté avec une preuve de révision et sans dépendre d’un modèle
 contract|app.documentation|native-hybrid-retrieval|wired|-|back/app/documentation/search.rs|Rechercher lexicalement et par vecteurs, puis revérifier l’accès avant de livrer des extraits
 contract|app.documentation|supervised-vector-indexing|wired|-|back/app/documentation/indexing.rs|Indexer par lots bornés sous verrou et reprendre après panne sans bloquer la recherche
-contract|app.documentation|retrieval-tools|candidate|-|back/app/documentation/search.rs|Rechercher et relire le corpus avec les outils de référence et le classement lexical ou vectoriel configuré
+contract|app.documentation|retrieval-tools|wired|-|back/app/documentation/search.rs|Rechercher et relire le corpus avec les outils de référence et le classement lexical ou vectoriel configuré
 contract|app.skill|native-catalogue|wired|-|back/app/skill/router.rs|Lister, lire et télécharger les compétences autorisées et leurs archives
 contract|app.webhook|generic-webhook-retirement|wired|dbadmin|back/tests/webhook-retired.sh|Refuser le webhook partagé historique sans créer de Work ni exposer de jeton
 contract|app.skill|native-archive-management|wired|-|back/app/skill/router.rs|Créer, importer, éditer et réviser des paquets locaux dans la portée autorisée
-contract|app.skill|archive-mutations-and-runtime|candidate|-|back/app/skill/mod.rs|Importer et modifier les compétences sans changer leur périmètre de droits et les charger dans le moteur natif
+contract|app.skill|archive-mutations-and-runtime|wired|-|back/app/skill/mod.rs|Importer et modifier les compétences sans changer leur périmètre de droits et les charger dans le moteur natif
 contract|bridge.n8n|setup-read-only|wired|-|back/bridge/n8n/configuration.rs|Consulter les réglages publics et diagnostiquer la connexion autorisée sans exposer de secrets
 contract|bridge.byteplus|seedance-video|wired|-|back/bridge/byteplus/generation.rs|Lister les modèles vidéo, contrôler les images et interroger la génération authentifiée avec son identifiant opaque
 contract|bridge.azure_speech|regional-and-public-speech|wired|-|back/bridge/azure_speech/mod.rs|Découvrir les voix régionales et publiques et produire le flux audio avec les réglages SSML de la voix personnelle
@@ -241,3 +241,24 @@ contract|app.mcp|local-documentation-lexical|wired|-|back/app/mcp/transport.rs|D
 contract|app.mcp|documentation-file-read|wired|-|back/app/mcp/transport.rs|Lire la source d’un résultat documentaire par son URI sous les permis vivants de Catalogue et File Share
 contract|app.mcp|scoped-contacts-read|wired|-|back/app/mcp/tools.rs|Consulter les contacts sous la politique Service et le périmètre actuel du carnet, sans réutiliser un droit révoqué
 contract|app.mcp|reference-tools-and-approvals|candidate|-|back/app/mcp/principal.rs|Rétablir les outils natifs, ressources, sessions et accords différés autorisés derrière le transport de référence
+# Additional standalone journeys. A wired entry does not certify complete domain parity.
+contract|app.work|legacy-dispatch-recovery|wired|-|back/app/work/legacy_recovery.rs|Recover signed pre-admission work and preserve uncertain effects without replay
+contract|app.work|legacy-checkpoint-assessment|wired|-|back/app/harness/checkpoint/pydantic.rs|Classify historical execution checkpoints before deciding whether work can resume
+contract|app.chat|desktop-screen-consent|wired|-|back/app/chat/desktop_screen.rs|Bind a single screenshot to the consenting desktop and current request
+contract|app.messenger|room-tools|wired|-|back/app/mcp/native.rs|List accessible Chat rooms, read their history and message an authorized participant
+contract|app.messenger|audio-message-tool|candidate|-|back/app/mcp/native/audio_message.rs|Send a voice message with messenger_send_audio_message
+contract|app.memory|private-file-recall|wired|-|back/app/mcp/native/memory_search.rs|Search and read authorized private memories by URI from Work and Conversation
+contract|app.memory|contextual-recall|wired|-|back/app/memory/file_search.rs|Apply contact isolation and topic ranking before returning private memory hits
+contract|app.goal|chat-referrer-reply|wired|-|back/app/goal/mcp/question/wait.rs|Resume the waiting cycle once after a Chat reply to the question or its reminder
+contract|app.goal|external-referrer-admission|wired|-|back/app/goal/referrers.rs|Select a linked human in an enabled direct room and check the requester again at launch
+contract|app.goal|matrix-referrer-reply|wired|-|back/app/goal/mcp/question/external.rs|Deliver a Matrix question and consume the explicit reply without starting another conversation
+contract|app.goal|other-external-referrer-replies|absent|-|-|Deliver and resolve Goal questions through the remaining supported external Messenger channels
+contract|app.voice|outbound-talk-call|wired|-|back/app/voice/listeners/outgoing.rs|Queue and claim a Nextcloud Talk call for an existing direct room and revalidate the destination
+contract|app.voice|outbound-matrix-call|absent|-|-|Start an outgoing Matrix call from voice_call_start
+contract|app.voice|call-list-and-stop|wired|-|back/app/mcp/native.rs|List authorized live calls and end the selected call from Work or Chat
+contract|app.services|catalog-refresh-tool|wired|-|back/app/services/service_change/catalogue.rs|Refresh the selected service catalogue for authorized agents with service_catalog_refresh
+contract|app.console|agent-command-execution|absent|-|-|Expose console_exec and console_start to authorized agents
+contract|app.console|agent-session-controls|absent|-|-|Expose console_poll, console_write and console_stop for the requesting agent's running command
+contract|app.browser|agent-browser-session|absent|-|-|Open, navigate, read, capture, interact with and close a browser session from agent tools
+contract|app.lab|synthetic-dataset-tool|wired|-|back/app/lab/mcp/change/generation.rs|Generate synthetic process inputs with lab_process_dataset_generate
+contract|app.lab|campaign-start-tool|wired|-|back/app/lab/process_campaign/start/delegated.rs|Start a process benchmark with lab_process_campaign_start under approval

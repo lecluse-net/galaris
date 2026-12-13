@@ -276,12 +276,21 @@ pub(super) async fn account_version(
     id: i32,
     key: &Encryption,
 ) -> Result<String, InferenceError> {
+    locked_account_version(tx, service, id, key).await.map_err(storage)
+}
+
+pub(super) async fn locked_account_version(
+    tx: &mut Tx<'_>,
+    service: i32,
+    id: i32,
+    key: &Encryption,
+) -> Result<String, sqlx::Error> {
     let digest:Vec<u8>=sqlx::query_scalar("SELECT sha256(convert_to(jsonb_build_array(to_jsonb(s),to_jsonb(c),
             (SELECT jsonb_agg(p ORDER BY p.id) FROM public.connection_params p WHERE p.connection_id=c.id),
             (SELECT jsonb_agg(f ORDER BY f.id) FROM public.connection_function_state f WHERE f.connection_id=c.id),
             (SELECT jsonb_agg(o ORDER BY o.connection_id) FROM public.connection_oauth o WHERE o.connection_id=c.id),
             (SELECT jsonb_agg(g ORDER BY g.id) FROM public.service_function_state g WHERE g.service_id=s.id))::text,'UTF8'))
-            FROM public.connections c JOIN public.services s ON s.id=c.service_id WHERE c.id=$1 AND c.service_id=$2").bind(id).bind(service).fetch_one(&mut **tx).await.map_err(storage)?;
+            FROM public.connections c JOIN public.services s ON s.id=c.service_id WHERE c.id=$1 AND c.service_id=$2").bind(id).bind(service).fetch_one(&mut **tx).await?;
 
     Ok(hex::encode(key.authenticate(
         b"galaris-service-connection-read-v1\0",

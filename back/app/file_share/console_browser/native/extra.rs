@@ -155,7 +155,7 @@ async fn resolve(
         Operation::List(page) => (Some(page), false),
     };
     let result = if kind == "skill" {
-        let catalogue = files::catalogue(&mut tx, agent).await?;
+        let catalogue = files::catalogue(&mut tx, agent, direct_owner(&parts)?).await?;
         let options = page.map(|p| (p.offset, p.limit, p.query.map(str::to_owned), p.file));
         tokio::task::spawn_blocking(move || {
             let page = options.as_ref().map(|(offset, limit, q, file)| Page {
@@ -164,7 +164,7 @@ async fn resolve(
                 query: q.as_deref(),
                 file: *file,
             });
-            skills(catalogue, agent, parts, page, read)
+            skills(catalogue, parts, page, read)
         })
         .await
         .map_err(|_| ApiError::internal())??
@@ -416,11 +416,17 @@ pub(in crate::app::file_share) fn skill_file(
         "is_collection":false,"media_type":media,"capabilities":capabilities,"indexing_status":"excluded"})
 }
 
+pub(in crate::app::file_share) fn direct_owner(parts: &[String]) -> Result<Option<i32>, ApiError> {
+    match parts {
+        [root, owner] if root == "personnal" => positive(owner).map(Some),
+        _ => Ok(None),
+    }
+}
+
 /// The agent adapter supplies a catalogue narrowed to its live authority.
 /// Keep virtual folders, owner labels and paging identical to the browser.
 pub(in crate::app::file_share) fn skill_entries(
     catalogue: files::Catalogue,
-    agent: i32,
     parts: Vec<String>,
     window: Option<(usize, usize)>,
 ) -> Result<(Value, Vec<Value>, Vec<Value>), ApiError> {
@@ -430,13 +436,12 @@ pub(in crate::app::file_share) fn skill_entries(
         query: None,
         file: 0,
     });
-    let resource = skills(catalogue, agent, parts, page, false)?;
+    let resource = skills(catalogue, parts, page, false)?;
     Ok((resource.item, resource.rows, resource.ancestors))
 }
 
 fn skills(
     catalogue: files::Catalogue,
-    agent: i32,
     parts: Vec<String>,
     page: Option<Page<'_>>,
     read: bool,
@@ -447,8 +452,8 @@ fn skills(
         Some("collection_personal_skills"),
     );
     let mut owners = BTreeMap::new();
-    if let Some(name) = catalogue.personal_owner {
-        owners.insert(agent, name);
+    if let Some((owner, name)) = catalogue.personal_owner {
+        owners.insert(owner, name);
     }
     let mut categories = BTreeMap::new();
     for p in &catalogue.packages {
@@ -628,11 +633,11 @@ mod tests {
     fn personal_owner_must_be_in_visible_catalogue() {
         let catalogue = || files::Catalogue {
             packages: vec![],
-            personal_owner: Some("Synthetic agent".into()),
+            personal_owner: Some((3, "Synthetic agent".into())),
         };
         let path = |id: &str| vec!["personnal".into(), id.to_owned()];
-        assert!(skills(catalogue(), 3, path("4"), None, false).is_err());
-        let visible = skills(catalogue(), 3, path("3"), None, false).unwrap();
+        assert!(skills(catalogue(), path("4"), None, false).is_err());
+        let visible = skills(catalogue(), path("3"), None, false).unwrap();
         assert_eq!(visible.item["name"], "Synthetic agent");
     }
     #[test]

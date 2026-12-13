@@ -158,6 +158,29 @@ pub(crate) async fn resource(
     .ok_or(InferenceError::Forbidden)
 }
 
+/// The profile read locks both active agents until the avatar has been read.
+pub(crate) async fn avatar(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: i32,
+    id: i32,
+) -> Result<(&'static str, &'static str, Vec<u8>), InferenceError> {
+    if resource(tx, actor, id).await?.avatar_uri.is_none() {
+        return Err(InferenceError::Forbidden);
+    }
+    let (media, bytes) = crate::app::agent::management_read::avatar_content(tx, id)
+        .await
+        .map_err(|_| InferenceError::Storage)?
+        .ok_or(InferenceError::Forbidden)?;
+    let extension = match media {
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => return Err(InferenceError::Storage),
+    };
+    Ok((media, extension, bytes))
+}
+
 pub(crate) async fn resources(
     tx: &mut Transaction<'_, Postgres>,
     actor: i32,

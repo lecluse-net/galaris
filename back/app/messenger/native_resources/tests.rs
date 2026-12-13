@@ -118,6 +118,8 @@ async fn postgres_chat_image_resolution_holds_the_published_source_and_current_g
             resource_uris: &[],
             displayed_repository: None,
             project_task_id: None,
+            context_hash: None,
+            context_service: None,
         },
         None,
     )

@@ -1,5 +1,5 @@
 import { useI18n } from 'vue-i18n'
-import type { CatalogItem, Priority, ProjectTask } from './service'
+import type { CatalogItem, Priority, ProjectCatalog, ProjectTask } from './service'
 
 export function isBaseStatus(code: string): boolean {
   return ['NEW', 'IN_PROGRESS', 'DONE', 'CLOSED'].includes(code)
@@ -7,6 +7,15 @@ export function isBaseStatus(code: string): boolean {
 
 export function statusColumn(code: string): string {
   return isBaseStatus(code) ? code : 'IN_PROGRESS'
+}
+
+export function useTaskActor(principals: () => ProjectCatalog['principals']) {
+  const { t } = useI18n()
+  return (user: number | null, agent: number | null) => {
+    const kind = user == null ? 'agent' : 'user'
+    const id = user ?? agent
+    return principals().find(item => item.kind === kind && item.id === id)?.label ?? t('project.detail.' + kind, { id })
+  }
 }
 
 export function useProjectLabels() {

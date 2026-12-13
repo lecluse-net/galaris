@@ -279,6 +279,8 @@ pub(crate) enum LabChange {
     WorkRemove,
     WorkDiagnoses,
     CancelOperation,
+    GenerateDataset,
+    StartCampaign,
     CancelCampaign,
     ProcessDataset,
     CancelRun,
@@ -311,6 +313,18 @@ impl LabChange {
             Self::ProcessDataset => &Tool {
                 name: "lab_process_dataset_create",
                 description: "Create a private Data document of synthetic Process inputs with optional reference outputs. This does not execute a Process.",
+                default: State::Ask,
+                conversation: false,
+            },
+            Self::GenerateDataset => &Tool {
+                name: "lab_process_dataset_generate",
+                description: "Use the configured Lab model to generate paid synthetic inputs for a saved Process. Creates a private Data document without running the Process.",
+                default: State::Ask,
+                conversation: false,
+            },
+            Self::StartCampaign => &Tool {
+                name: "lab_process_campaign_start",
+                description: "Benchmark a Process on a synthetic Dataset. Simulation uses synthetic responses. Live mode (default) executes real effects using the current version for each case.",
                 default: State::Ask,
                 conversation: false,
             },

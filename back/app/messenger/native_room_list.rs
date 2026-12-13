@@ -23,7 +23,7 @@ pub(crate) struct RoomFilters<'a> {
     pub agent: Option<i32>,
     pub global: bool,
     pub include_external: bool,
-    pub document_agents: Option<&'a [i32]>,
+    pub context_agents: Option<&'a [i32]>,
     pub page: i64,
     pub page_size: i64,
     pub search: &'a str,
@@ -186,7 +186,7 @@ pub(crate) async fn list(
         .bind(filters.recent_days)
         .bind(filters.unread_only)
         .bind(filters.participant)
-        .bind(filters.document_agents)
+        .bind(filters.context_agents)
         .fetch_one(&mut **db)
         .await?;
     let offset = (filters.page - 1).saturating_mul(filters.page_size);
@@ -214,7 +214,7 @@ pub(crate) async fn list(
     .bind(filters.recent_days)
     .bind(filters.unread_only)
     .bind(filters.participant)
-    .bind(filters.document_agents)
+    .bind(filters.context_agents)
     .bind(offset)
     .bind(filters.page_size)
     .fetch_all(&mut **db)

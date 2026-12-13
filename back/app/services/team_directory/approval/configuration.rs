@@ -82,6 +82,9 @@ pub(super) async fn load_managed(
     scope: PolicyScope,
     code: &str,
 ) -> Result<AgentConfiguration, InferenceError> {
+    if code == "chat" {
+        return internal_chat(db, scope).await;
+    }
     let service = sqlx::query_as::<_, AgentService>(
         "SELECT label, can_disable, connection_schema FROM public.services
          WHERE id = $1 AND code = $2
@@ -111,6 +114,40 @@ pub(super) async fn load_managed(
     .await
     .map_err(storage)?;
     project(service, values, code)
+}
+
+/// Internal Chat has its own messenger configuration and channel switch.
+/// Bind both to the consent without admitting another messaging provider.
+async fn internal_chat(
+    db: &mut Tx<'_>,
+    scope: PolicyScope,
+) -> Result<AgentConfiguration, InferenceError> {
+    let (label, tool): (String, Value) = sqlx::query_as(
+        "SELECT label, jsonb_build_object('code',code,'can_disable',can_disable,
+             'messenger',messenger_config,'connection',connection_schema,
+             'channel',global_params->'chat.channel_enabled')
+         FROM public.services WHERE id=$1 AND code='chat'
+           AND messenger_config->>'service'='internal'
+           AND octet_length(connection_schema::text)<=16384
+           AND octet_length(messenger_config::text)<=16384 FOR SHARE",
+    )
+    .bind(scope.service_id)
+    .fetch_optional(&mut **db)
+    .await
+    .map_err(storage)?
+    .ok_or(InferenceError::Forbidden)?;
+    let params = sqlx::query_as::<_, (String, String)>(
+        "SELECT param_name,param_value FROM public.connection_params
+         WHERE connection_id=$1 AND param_name IN ('chat.channel_enabled','services.management_scope')
+           AND param_value IS NOT NULL FOR SHARE",
+    )
+    .bind(scope.connection_id)
+    .fetch_all(&mut **db)
+    .await
+    .map_err(storage)?
+    .into_iter()
+    .collect();
+    Ok(AgentConfiguration { label, tool, params })
 }
 
 fn project(

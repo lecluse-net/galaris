@@ -47,13 +47,10 @@ pub(crate) async fn ready(
     target: &Target,
     encryption: Option<&Encryption>,
 ) -> Result<bool, TextRejection> {
-    if target.topic_id.is_some() {
-        return Ok(false);
-    }
     if crate::app::harnesses::external::selected(db, target.agent_id).await? {
         if crate::app::harnesses::external::resolve(db, target.agent_id, encryption)
             .await?
-            .is_none()
+            .is_none_or(|endpoint| endpoint.target.principal.is_none())
         {
             return Ok(false);
         }
@@ -87,8 +84,7 @@ pub(crate) async fn admit(
     command: Command<'_>,
     encryption: Option<&Encryption>,
 ) -> Result<(), TextRejection> {
-    if target.topic_id.is_some()
-        || !matches!(command.language, "en" | "fr")
+    if !matches!(command.language, "en" | "fr")
         || !valid_reasoning_effort(command.reasoning_effort_override)
     {
         return Err(TextRejection::Unsupported);
@@ -116,6 +112,7 @@ pub(crate) async fn admit(
             let endpoint =
                 crate::app::harnesses::external::resolve(db, target.agent_id, encryption)
                     .await?
+                    .filter(|endpoint| endpoint.target.principal.is_some())
                     .ok_or(TextRejection::Unsupported)?;
             Some(endpoint.target)
         }
@@ -212,11 +209,14 @@ pub(crate) async fn admit(
         deadline_seconds: None,
     };
     InferenceFacade::validate(&request).map_err(TextRejection::Inference)?;
+    let contact = sqlx::query_scalar::<_,Option<Uuid>>(
+        "SELECT contact_memory_item_id FROM public.messenger_messages WHERE id=$1 AND messenger_room_id=$2 FOR SHARE")
+        .bind(command.message_id).bind(target.room_id).fetch_one(&mut **db).await?;
     sqlx::query(
         "INSERT INTO public.conversation_rounds (id,room_id,requester_user_id,language,
-             driver_code,status,lease_owner,lease_token,lease_expires_at,attempt_count)
+             driver_code,status,lease_owner,lease_token,lease_expires_at,attempt_count,topic_id,contact_memory_item_id)
          VALUES($1,$2,$3,$4,'internal','RUNNING',$5,$6,
-                clock_timestamp()+make_interval(secs=>$7),1)",
+                clock_timestamp()+make_interval(secs=>$7),1,$8,$9)",
     )
     .bind(claim.round_id)
     .bind(target.room_id)
@@ -225,6 +225,8 @@ pub(crate) async fn admit(
     .bind(PREPARATION_WORKER)
     .bind(claim.lease_token)
     .bind(LEASE_SECONDS)
+    .bind(target.topic_id)
+    .bind(contact)
     .execute(&mut **db)
     .await?;
     sqlx::query(
@@ -261,6 +263,8 @@ pub(crate) async fn admit(
         conversation_input_id: Some(command.message_id),
         origin_claim: Some(
             serde_json::to_value(WorkObjectiveSeal {
+                topic_id: target.topic_id,
+                contact,
                 external_target,
                 kind: "work_objective".to_owned(),
                 round: claim,

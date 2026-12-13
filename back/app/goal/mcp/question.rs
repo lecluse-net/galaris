@@ -1,4 +1,4 @@
-//! One human question during a direct Goal cycle. Bind both Goal and Chat
+//! One human question during a direct Goal cycle. Bind both Goal and Messenger
 //! accounts for the complete wait, including reply and reminders.
 use super::*;
 use crate::app::{
@@ -10,6 +10,7 @@ use crate::app::{
     work::scheduled_admission::referrer,
 };
 use serde_json::Map;
+pub(crate) mod external;
 mod wait;
 pub(crate) use wait::{advance, answer};
 
@@ -21,15 +22,20 @@ struct Scope {
     title: String,
     account: i32,
     peer: String,
+    platform: String,
     reminders: i32,
     active: bool,
     auto_paused: bool,
+}
+enum Destination {
+    Chat(Recipient),
+    Matrix(external::Route),
 }
 pub(crate) struct Question {
     work: Uuid,
     agent: i32,
     scope: Scope,
-    recipient: Recipient,
+    recipient: Destination,
     pub(crate) grant: (i32, i32),
 }
 
@@ -54,14 +60,14 @@ impl Question {
     ) -> Result<Self, InferenceError> {
         let scope:Scope=sqlx::query_as(
         "SELECT g.id AS goal,c.id AS cycle,g.title,g.referrer_connection_id AS account,
-           g.referrer_user_id AS peer,a.user_id AS \"user\",g.referrer_max_reminders AS reminders,
+           g.referrer_user_id AS peer,g.referrer_platform AS platform,w.requester_user_id AS \"user\",g.referrer_max_reminders AS reminders,
            g.status='ACTIVE' AS active,coalesce(g.status='PAUSED' AND g.pause_reason='REFERRER_NO_RESPONSE',false) AS auto_paused
         FROM public.work w JOIN public.goals g ON g.id=w.goal_id AND g.agent_id=w.agent_id
-        JOIN public.agents a ON a.id=w.agent_id AND a.user_id=w.requester_user_id
+        JOIN public.agents a ON a.id=w.agent_id
         JOIN public.goal_cycles c ON c.goal_id=g.id AND c.work_id=w.id
         WHERE w.id=$1 AND w.agent_id=$2 AND a.deleted_at IS NULL AND g.deleted_at IS NULL
           AND NOT g.is_weekly_retrospective AND g.process_definition_id IS NULL
-          AND g.referrer_type='MESSENGER' AND g.referrer_platform='internal' AND g.requester_user_id=a.user_id
+          AND g.referrer_type='MESSENGER' AND g.referrer_platform IN ('internal','matrix') AND g.requester_user_id=w.requester_user_id
           AND g.referrer_connection_id IS NOT NULL AND g.referrer_user_id IS NOT NULL
           AND w.deleted_at IS NULL AND NOT w.cancel_requested AND w.ai AND w.parent_id IS NULL
           AND w.source_work_id IS NULL AND w.plan IS NULL AND w.effort='standard'
@@ -74,17 +80,22 @@ impl Question {
         FOR SHARE OF a,c FOR NO KEY UPDATE OF g,w")
             .bind(work).bind(agent).bind(executing).bind(referrer::OWNER).bind(number).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
         let grant = caps::referrer_account(tx, agent).await?;
-        if referrers::lock_requester(tx, agent, scope.account, &scope.peer)
-            .await
-            .map_err(storage)?
-            != Some(scope.user)
-        {
-            return Err(DENIED);
-        }
-        let recipient = Recipient::admit(tx, agent, scope.user).await?;
-        if recipient.identity().2 != scope.account {
-            return Err(DENIED);
-        }
+        let recipient = if scope.platform == "matrix" {
+            Destination::Matrix(external::Route::lock(tx, agent, work, &scope).await?)
+        } else {
+            if referrers::lock_requester(tx, agent, scope.account, &scope.peer)
+                .await
+                .map_err(storage)?
+                != Some(scope.user)
+            {
+                return Err(DENIED);
+            }
+            let recipient = Recipient::admit(tx, agent, scope.user).await?;
+            if recipient.identity().2 != scope.account {
+                return Err(DENIED);
+            }
+            Destination::Chat(recipient)
+        };
         Ok(Self {
             work,
             agent,
@@ -110,10 +121,19 @@ impl Question {
               AND m.text=i.resolution->>'text' AND i.service_id=m.service_id AND m.connection_id=i.connection_id
               AND m.direction='inbound' AND i.connection_id=$3 FOR SHARE OF i,m")
             .bind(work).bind(json!(q.signature())).bind(q.scope.account).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
-        Participant::lock(tx, agent, q.scope.user, room)
-            .await?
-            .verify_recipient(tx, agent)
-            .await
+        q.verify_room(tx, room).await
+    }
+    async fn verify_room(&self, tx: &mut Tx<'_>, room: Uuid) -> Result<(), InferenceError> {
+        match &self.recipient {
+            Destination::Chat(_) => {
+                Participant::lock(tx, self.agent, self.scope.user, room)
+                    .await?
+                    .verify_recipient(tx, self.agent)
+                    .await
+            }
+            Destination::Matrix(route) if route.room == room => Ok(()),
+            _ => Err(DENIED),
+        }
     }
     pub(crate) fn signature(&self) -> [u8; 32] {
         Sha256::digest(
@@ -124,7 +144,10 @@ impl Question {
                 self.agent,
                 self.grant,
                 self.scope.peer,
-                self.recipient.identity(),
+                match &self.recipient {
+                    Destination::Chat(chat) => json!(chat.identity()),
+                    Destination::Matrix(route) => json!(route),
+                },
             ])
             .to_string(),
         )
@@ -159,11 +182,27 @@ impl Question {
             if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM public.messenger_interactions WHERE kind='goal_referrer_question'
                 AND status='PENDING' AND metadata->'goal_id'=to_jsonb($1::uuid))").bind(s.goal).fetch_one(&mut **tx).await.map_err(storage)?{return Err(DENIED)}
             let title = format!("Goal · {}", s.title.chars().take(175).collect::<String>());
-            let room = self
-                .recipient
-                .send_goal(tx, id, &title, body, metadata.clone())
-                .await?;
-            referrer::stage(tx, self.work, id, child, room, s.account, &s.peer, body).await?;
+            let room = match &self.recipient {
+                Destination::Chat(chat) => {
+                    chat.send_goal(tx, id, &title, body, metadata.clone())
+                        .await?
+                }
+                Destination::Matrix(route) => {
+                    route.stage(tx, id, &title, body, metadata.clone()).await?
+                }
+            };
+            referrer::stage(
+                tx,
+                self.work,
+                id,
+                child,
+                room,
+                s.account,
+                &s.peer,
+                &s.platform,
+                body,
+            )
+            .await?;
         }
         let stored=sqlx::query_scalar::<_,bool>("SELECT true FROM public.messenger_interactions i JOIN public.work c ON c.id=$2
           WHERE i.id=$1 AND i.kind='goal_referrer_question' AND i.status='PENDING' AND i.metadata @> $3 AND i.body=$4
@@ -171,6 +210,11 @@ impl Question {
           .bind(id).bind(child).bind(metadata).bind(body).bind(self.work).fetch_optional(&mut **tx).await.map_err(storage)?;
         if stored != Some(true) {
             return Err(DENIED);
+        }
+        if matches!(self.recipient, Destination::Matrix(_)) {
+            return Ok(json!(
+                "The question is queued for the Goal's human referrer. Wait for their answer."
+            ));
         }
         Ok(json!(
             "The question has been sent to the Goal's human referrer. Wait for their answer."

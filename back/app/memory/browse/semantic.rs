@@ -41,6 +41,32 @@ pub(super) struct Probe {
     vector: Vec<f32>,
 }
 
+impl Probe {
+    pub(super) fn from_query(key: String, vectors: Vec<Vec<f64>>) -> Result<Self, &'static str> {
+        let [row] = vectors.as_slice() else {
+            return Err("embedding_unavailable");
+        };
+        let vector: Vec<f32> = row.iter().map(|&v| v as f32).collect();
+        if vector.len() > 16_000
+            || vector.iter().any(|v| !v.is_finite())
+            || !vector.iter().any(|&v| v != 0.0)
+        {
+            return Err("embedding_unavailable");
+        }
+        Ok(Self { key, vector })
+    }
+}
+
+// Constrain the index check and the nearest-neighbour window before ranking.
+// The flag belongs to the provider's criteria, never the incoming JSON.
+fn scoped_statement(template: &str, criteria: &Value) -> String {
+    if criteria["private_files"] == true {
+        selection_statement(&super::file_search::private_template(template))
+    } else {
+        selection_statement(template)
+    }
+}
+
 #[derive(Deserialize)]
 pub(super) struct Passage {
     pub(super) chunk_index: i32,
@@ -88,10 +114,13 @@ async fn available(
     mail: bool,
     key: &str,
 ) -> Result<bool, sqlx::Error> {
-    let sql = selection_statement(concat!(
-        include_str!("semantic/projections.sql"),
-        " SELECT EXISTS (SELECT FROM projections)"
-    ));
+    let sql = scoped_statement(
+        concat!(
+            include_str!("semantic/projections.sql"),
+            " SELECT EXISTS (SELECT FROM projections)"
+        ),
+        criteria,
+    );
     sqlx::query_scalar(&sql)
         .bind(agent)
         .bind(scope(criteria))
@@ -279,6 +308,10 @@ pub(super) async fn prepare(
 }
 
 impl Prepared {
+    pub(super) fn into_query(self) -> (String, String) {
+        (self.model.key(), self.query)
+    }
+
     pub(super) async fn embed(
         self,
         encryption: Option<&Encryption>,
@@ -319,7 +352,7 @@ impl Probe {
         {
             return Ok(None);
         }
-        let sql = selection_statement(include_str!("semantic/topic.sql")).replace(
+        let sql = scoped_statement(include_str!("semantic/topic.sql"), criteria).replace(
             "/* canonical projection */",
             include_str!("../indexing/eligible.sql"),
         );
@@ -369,10 +402,13 @@ impl Probe {
         criteria: &Value,
         mail: bool,
     ) -> Result<Vec<Candidate>, sqlx::Error> {
-        let sql = selection_statement(concat!(
-            include_str!("semantic/projections.sql"),
-            include_str!("semantic/nearest.sql")
-        ));
+        let sql = scoped_statement(
+            concat!(
+                include_str!("semantic/projections.sql"),
+                include_str!("semantic/nearest.sql")
+            ),
+            criteria,
+        );
         sqlx::query_as(&sql)
             .bind(agent)
             .bind(scope(criteria))

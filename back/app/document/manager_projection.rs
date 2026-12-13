@@ -258,15 +258,6 @@ pub(crate) fn project_agent_archive(
         .bind(agent)
         .fetch_one(&mut *db)
         .await?;
-        // Even old configurations must not keep derived rights for this
-        // Agent. Leave grants/intent and all non-Document projections alone.
-        sqlx::query(
-            "DELETE FROM public.share_effective_access e USING public.share_configs c
-             WHERE e.share_id=c.id AND c.resource_kind='document' AND e.agent_id=$1",
-        )
-        .bind(agent)
-        .execute(&mut *db)
-        .await?;
         rebuild(db, agent, previous, None).await?;
         websocket::notify(db, "document.invalidate", None, serde_json::json!({})).await
     })
@@ -988,20 +979,13 @@ async fn apply_policies(
             .execute(&mut *db)
             .await?;
     }
-    let changed_shares: BTreeSet<_> = changes
-        .iter()
-        .filter(|change| !change.tag)
-        .map(|change| change.share_id)
-        .chain(refresh_documents.iter().copied())
-        .collect();
-    if !changed_shares.is_empty() {
-        sqlx::query(concat!(
-            "WITH policies AS MATERIALIZED (SELECT unnest($1::uuid[]) AS share_id",
-            include_str!("project_effective_access.sql")
-        ))
-        .bind(changed_shares.into_iter().collect::<Vec<_>>())
-        .execute(&mut *db)
-        .await?;
+    // Policy changes are projected by the database. Explicit repairs can also
+    // target an unchanged document.
+    if !refresh_documents.is_empty() {
+        sqlx::query("SELECT public.refresh_share_access($1)")
+            .bind(refresh_documents)
+            .execute(&mut *db)
+            .await?;
     }
     Ok(!changes.is_empty())
 }

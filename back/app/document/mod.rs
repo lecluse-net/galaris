@@ -150,85 +150,36 @@ pub(crate) fn routes() -> Router<AppState> {
     routes
 }
 
+// Share triggers have already updated the cache. Publish only after commit.
 pub(crate) fn project_account_access(
     db: &mut sqlx::PgConnection,
-    user: i32,
-    active: bool,
+    _user: i32,
+    _active: bool,
 ) -> futures_util::future::BoxFuture<'_, Result<(), sqlx::Error>> {
-    Box::pin(async move {
-        if active {
-            sqlx::query(include_str!("project_account_access.sql"))
-                .bind(user)
-                .execute(db)
-                .await?;
-        } else {
-            sqlx::query("DELETE FROM share_effective_access e USING share_configs c WHERE e.user_id=$1 AND e.share_id=c.id AND c.resource_kind='document'")
-                .bind(user).execute(db).await?;
-        }
-        Ok(())
-    })
+    Box::pin(invalidate_team_access(db))
 }
 
-/// Seed the new Agent's globally readable/writable Documents in the same
-/// transaction as creation. The caller holds the shared resource-policy lock.
 pub(crate) fn initialize_agent_document_access(
     db: &mut sqlx::PgConnection,
-    agent: i32,
+    _agent: i32,
 ) -> futures_util::future::BoxFuture<'_, Result<(), sqlx::Error>> {
-    Box::pin(async move {
-        sqlx::query(
-            "INSERT INTO public.share_effective_access AS e(share_id,agent_id,can_write)
-             SELECT d.share_id,a.id,c.global_access=2
-             FROM public.documents d JOIN public.share_configs c ON c.id=d.share_id
-             JOIN public.agents a ON a.id=$1 AND a.deleted_at IS NULL
-             WHERE d.deleted_at IS NULL AND c.deleted_at IS NULL
-               AND c.resource_kind='document' AND c.global_access>0
-             ON CONFLICT(agent_id,share_id) DO UPDATE SET can_write=true
-             WHERE excluded.can_write AND NOT e.can_write",
-        )
-        .bind(agent)
-        .execute(db)
-        .await?;
-        Ok(())
-    })
+    Box::pin(invalidate_team_access(db))
 }
 
-/// Refresh document permissions changed by a team mutation under the caller's
-/// sharing lock. PostgreSQL delivers the invalidation only after commit.
 pub(crate) fn project_team_access(
     db: &mut sqlx::PgConnection,
-    team: i32,
-    member: Option<i32>,
+    _team: i32,
+    _member: Option<i32>,
 ) -> futures_util::future::BoxFuture<'_, Result<(), sqlx::Error>> {
-    project_team_rules(db, team, member, None)
+    Box::pin(invalidate_team_access(db))
 }
 
 pub(crate) fn project_agent_team_access(
     db: &mut sqlx::PgConnection,
-    team: i32,
-    agent: i32,
+    _team: i32,
+    _agent: i32,
 ) -> futures_util::future::BoxFuture<'_, Result<(), sqlx::Error>> {
-    project_team_rules(db, team, None, Some(agent))
-}
-
-fn project_team_rules(
-    db: &mut sqlx::PgConnection,
-    team: i32,
-    user: Option<i32>,
-    agent: Option<i32>,
-) -> futures_util::future::BoxFuture<'_, Result<(), sqlx::Error>> {
-    Box::pin(async move {
-        sqlx::query(concat!(
-            include_str!("project_team_access.sql"),
-            include_str!("project_effective_access.sql")
-        ))
-        .bind(team)
-        .bind(user)
-        .bind(agent)
-        .execute(&mut *db)
-        .await?;
-        invalidate_team_access(db).await
-    })
+    Box::pin(invalidate_team_access(db))
 }
 
 pub(crate) async fn invalidate_team_access(db: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {

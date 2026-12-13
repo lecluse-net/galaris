@@ -74,7 +74,6 @@ impl Send {
             .filter(|t| {
                 t.connection_id == self.connection
                     && t.agent_id == self.agent
-                    && t.topic_id.is_none()
             })
             .ok_or(DENIED)?;
         if !native_input::channel_enabled(tx)

@@ -1,5 +1,5 @@
-//! Finish a Python v2 REST occurrence and its sole, ordinary end event in
-//! the transaction integrating the external receipt. Never initiate I/O here.
+//! Advance a linear v2 REST path in the transaction integrating the external
+//! receipt. Only the dispatcher can send the next committed request.
 use super::{
     realtime::{self, Status},
     scheduled_admission::event,
@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 mod profile;
+pub(super) use profile::rest_config;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -17,7 +18,9 @@ pub(super) use tests::fixture;
 struct Current {
     id: Uuid,
     node_key: String,
-    start_key: String,
+    resume_key: Option<String>,
+    work_tail: bool,
+    prior: Vec<String>,
     context: Value,
     graph: Value,
     data: Value,
@@ -181,11 +184,18 @@ pub(super) async fn finish(
             if !sources.is_empty() {
                 context["data_predecessors"] = json!(sources);
             }
+            let order = row.prior.len() as i32 + 2;
+            if let Some(task) = plan.next {
+                if task["kind"] == "task" {
+                    return handoff(db, run, &row, task, order, context).await;
+                }
+                return enqueue_next(db, run, &row, task, order, context).await;
+            }
             sqlx::query("INSERT INTO public.process_node_runs
                 (id,run_id,node_key,occurrence,admission_order,status,context,output,started_at,finished_at)
-                VALUES($1,$2,$3,$1::uuid::text,3,'success',$4,$5,clock_timestamp(),clock_timestamp())")
-                .bind(end).bind(run).bind(plan.end).bind(context).bind(&result).execute(&mut *db).await?;
-            native["frontier_sequence"] = json!(3);
+                VALUES($1,$2,$3,$1::uuid::text,$6,'success',$4,$5,clock_timestamp(),clock_timestamp())")
+                .bind(end).bind(run).bind(plan.end).bind(context).bind(&result).bind(order).execute(&mut *db).await?;
+            native["frontier_sequence"] = json!(order);
             native["end_output_names"] = json!(plan.outputs);
             native["end_results"] = json!({(end.to_string()):result});
             native["output"] = result.clone();
@@ -251,5 +261,167 @@ pub(super) async fn finish(
     )
     .await?;
     realtime::updated(db, run, notification).await?;
+    Ok(true)
+}
+
+/// Publish the next intent together with the preceding success. Concurrent
+/// workers can only observe the old token or the new one, never both.
+async fn enqueue_next(
+    db: &mut PgConnection,
+    run: Uuid,
+    row: &Current,
+    task: &Value,
+    order: i32,
+    mut context: Value,
+) -> Result<bool, sqlx::Error> {
+    let Some(data) = row.data.as_object() else {
+        return Ok(false);
+    };
+    let Some(target) = task["id"].as_str() else {
+        return Ok(false);
+    };
+    let node = Uuid::new_v4();
+    context["integration_baseline"] = row.data.clone();
+    context["input_files"] = json!([]);
+    sqlx::query("UPDATE public.process_node_runs SET status='success',output=$2,finished_at=clock_timestamp() WHERE id=$1")
+        .bind(row.id).bind(&row.receipt).execute(&mut *db).await?;
+    sqlx::query("INSERT INTO public.process_node_runs(id,run_id,node_key,occurrence,admission_order,status,context,started_at)
+        VALUES($1,$2,$3,$1::uuid::text,$4,'waiting',$5,clock_timestamp())")
+        .bind(node).bind(run).bind(target).bind(order).bind(context).execute(&mut *db).await?;
+    let attempt = insert_attempt(db, node, task, data).await?;
+    sqlx::query("UPDATE public.process_runs SET engine_metadata=jsonb_set(engine_metadata,
+        '{native,frontier_sequence}',to_jsonb($2::integer)),updated_at=clock_timestamp() WHERE id=$1")
+        .bind(run).bind(order).execute(&mut *db).await?;
+    // Accumulated results may exceed the worker's context budget. Preserve
+    // the completed effect and close the new step before any network call.
+    if !super::rest_activities::discoverable(db, attempt).await? {
+        sqlx::query(
+            "UPDATE public.process_node_attempts SET status='failed',
+            error='REST continuation exceeds worker limits',finished_at=clock_timestamp()
+            WHERE id=$1",
+        )
+        .bind(attempt)
+        .execute(&mut *db)
+        .await?;
+        return Box::pin(finish(db, run, attempt, Some("node_failed"))).await;
+    }
+    event(
+        db,
+        run,
+        &format!("rest:next:{}", row.id),
+        "native",
+        "rest.activity.advanced",
+        json!({"from":row.node_key,"to":target}),
+    )
+    .await?;
+    realtime::updated(db, run, Status::Running).await?;
+    Ok(true)
+}
+
+/// Transfer ownership in the same commit that settles the REST occurrence.
+/// The scheduler sees one ready task and the original frozen graph.
+async fn handoff(
+    db: &mut PgConnection,
+    run: Uuid,
+    row: &Current,
+    task: &Value,
+    order: i32,
+    context: Value,
+) -> Result<bool, sqlx::Error> {
+    let Some(target) = task["id"].as_str() else {
+        return Ok(false);
+    };
+    let node = Uuid::new_v4();
+    sqlx::query("UPDATE public.process_node_runs SET status='success',output=$2,finished_at=clock_timestamp() WHERE id=$1")
+        .bind(row.id).bind(&row.receipt).execute(&mut *db).await?;
+    sqlx::query("INSERT INTO public.process_node_runs(id,run_id,node_key,occurrence,admission_order,status,context)
+        VALUES($1,$2,$3,$1::uuid::text,$4,'ready',$5)")
+        .bind(node).bind(run).bind(target).bind(order).bind(context).execute(&mut *db).await?;
+    sqlx::query("UPDATE public.process_runs SET engine_metadata=jsonb_set(engine_metadata,
+        '{native}',engine_metadata->'native'||jsonb_build_object('execution_profile',$2::text,
+        'frontier_sequence',$3::integer,'sequence',$3::integer)),updated_at=clock_timestamp() WHERE id=$1")
+        .bind(run).bind(super::scheduled_admission::PROFILE).bind(order).execute(&mut *db).await?;
+    event(
+        db,
+        run,
+        &format!("rest:next:{}", row.id),
+        "native",
+        "rest.activity.advanced",
+        json!({"from":row.node_key,"to":target}),
+    )
+    .await?;
+    realtime::updated(db, run, Status::Running).await?;
+    Ok(true)
+}
+
+async fn insert_attempt(
+    db: &mut PgConnection,
+    node: Uuid,
+    task: &Value,
+    data: &serde_json::Map<String, Value>,
+) -> Result<Uuid, sqlx::Error> {
+    let intent = super::rest_activities::intent(task, data);
+    // A missing dynamic input is a pre-send rejection, never grounds for
+    // discarding an already integrated result or repeating the previous call.
+    let (status, ports, receipt) = match intent {
+        Some((ports, request)) => (
+            "rest_ready",
+            Value::Object(ports),
+            json!({"request":request}),
+        ),
+        None => ("failed", json!({}), json!({"status":"rejected"})),
+    };
+    let attempt = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.process_node_attempts(id,node_run_id,number,status,input,receipt)
+        VALUES($1,$2,1,$3,$4,$5)",
+    )
+    .bind(attempt)
+    .bind(node)
+    .bind(status)
+    .bind(ports)
+    .bind(receipt)
+    .execute(&mut *db)
+    .await?;
+
+    Ok(attempt)
+}
+
+/// Transfer the ready occurrence under the scheduler's run lock. Dispatch
+/// rechecks live permissions and account bindings after this commit.
+pub(super) async fn enter_rest(
+    db: &mut PgConnection,
+    run: Uuid,
+    node: Uuid,
+    task: &Value,
+    data: &Value,
+    native: &Value,
+) -> Result<bool, sqlx::Error> {
+    let Some(values) = data.as_object() else {
+        return Ok(false);
+    };
+    // A rejected transition must leave the occurrence ready for the
+    // scheduler's failure handler, with no pending request.
+    let mut transfer = sqlx::Connection::begin(db).await?;
+    let db = &mut *transfer;
+    sqlx::query("UPDATE public.process_node_runs n SET status='waiting',started_at=clock_timestamp(),
+        context=n.context||jsonb_build_object('body_path','[]'::jsonb,'forks','[]'::jsonb,
+          'integration_baseline',r.data,'input_files','[]'::jsonb,
+          'values',jsonb_build_object('data',r.data,'input',r.input,'files','[]'::jsonb,
+          'results',coalesce(r.launch_snapshot#>'{retry_checkpoint,results}','{}'::jsonb)||
+            coalesce((SELECT jsonb_object_agg(p.node_key,p.output) FROM public.process_node_runs p
+              WHERE p.run_id=r.id AND p.status='success' AND p.output IS NOT NULL),'{}'::jsonb)))
+        FROM public.process_runs r WHERE n.id=$1 AND n.run_id=r.id AND r.id=$2 AND n.status='ready'")
+        .bind(node).bind(run).execute(&mut *db).await?;
+    sqlx::query("UPDATE public.process_runs SET engine_metadata=jsonb_set(engine_metadata,'{native}',
+        $2::jsonb - 'execution_profile' - 'decision_poll_after'),updated_at=clock_timestamp() WHERE id=$1")
+        .bind(run).bind(native).execute(&mut *db).await?;
+    let attempt = insert_attempt(db, node, task, values).await?;
+    if !super::rest_activities::accepts_start(&mut transfer, attempt).await? {
+        transfer.rollback().await?;
+        return Ok(false);
+    }
+    realtime::updated(&mut transfer, run, Status::Running).await?;
+    transfer.commit().await?;
     Ok(true)
 }

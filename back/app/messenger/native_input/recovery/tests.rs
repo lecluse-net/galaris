@@ -44,6 +44,8 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
         resource_uris: &[],
         displayed_repository: None,
         project_task_id: None,
+        context_hash: None,
+        context_service: None,
     };
     let id = insert_with_work(&mut db, &target, &input, None, WorkInput::default(), None)
         .await?

@@ -328,11 +328,17 @@ async fn postgres_goal_create_resume_and_queue_with_live_referrer_and_private_tr
 
     let edit = json!({
         "expected_revision":active["revision"],"title":"Replanned inventory",
+        "description":"<p>Review the <em>updated</em> inventory.</p>",
         "tracking_content":"<p>First checkpoint</p>","cycle_delay_seconds":null,
         "recurrence":{"timezone":"UTC","start_at":"2099-01-01T10:00:00Z","frequency":"DAILY"}
     });
     for (token, body, expected) in [
         (&outsider, edit.clone(), StatusCode::NOT_FOUND),
+        (
+            &editor,
+            json!({"expected_revision":active["revision"],"description":"<p>Pass<strong>word</strong>: synthetic</p>"}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
         (
             &editor,
             json!({"expected_revision":1,"title":"Stale"}),
@@ -356,6 +362,7 @@ async fn postgres_goal_create_resume_and_queue_with_live_referrer_and_private_tr
     let (status, updated) = call(&client, Method::PUT, &detail, Some(&editor), Some(edit)).await;
     assert_eq!(status, StatusCode::OK, "{updated}");
     assert_eq!(updated["revision"], 3);
+    assert_eq!(updated["description"], "<p>Review the <em>updated</em> inventory.</p>");
     assert_eq!(updated["status"], "ACTIVE");
     assert_eq!(updated["tracking_document_id"], json!(doc));
     assert_eq!(updated["tracking_content"], "<p>First checkpoint</p>");

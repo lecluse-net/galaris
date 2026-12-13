@@ -1,5 +1,4 @@
-//! Exercise the real HTTP transport with an explicitly seeded pending request
-//! and a generated solid-colour JPEG. No display or capture API is involved.
+//! Exercise one-use desktop consent over HTTP with a synthetic JPEG.
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 const HEADER: &str = "X-Galaris-Chat-Desktop";
@@ -93,12 +92,20 @@ impl<'a> Tab<'a> {
         image::codecs::jpeg::JpegEncoder::new(&mut photo)
             .encode(&[92; 32 * 24 * 3], 32, 24, image::ExtendedColorType::Rgb8)
             .unwrap();
+        use crate::app::{chat::desktop_screen::consent, conversation::inference::RoundClaim};
+        let origin: Value = sqlx::query_scalar("SELECT (i.authority->'origin_claim')-'kind' FROM llm_inferences i JOIN conversation_round_attempts a ON a.id=i.id WHERE a.round_id=$1").bind(round).fetch_one(pool).await.unwrap();
+        let claim: RoundClaim = serde_json::from_value(origin).unwrap();
+        assert!(consent::begin(pool, &claim, " ").await.is_err());
         for allow in [true, false] {
-            let id = Uuid::new_v4();
-            sqlx::query("INSERT INTO chat_desktop_screen_requests
-                (id,session_id,round_id,room_id,agent_label,reason,expires_at)
-                VALUES($1,$2,$3,$4,'Synthetic agent','Synthetic consent',clock_timestamp()+interval '50 seconds')")
-                .bind(id).bind(source).bind(round).bind(room).execute(pool).await.unwrap();
+            let id = consent::begin(pool, &claim, "Synthetic consent")
+                .await
+                .unwrap();
+            assert!(
+                consent::take(pool, &claim, id, encryption)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
             let path = format!("/{id}/complete");
             assert_eq!(
                 self.post(&path).send().await.unwrap().status(),
@@ -108,7 +115,7 @@ impl<'a> Tab<'a> {
             assert_eq!(prompt.status(), StatusCode::OK);
             let prompt: Value = serde_json::from_slice(&prompt.bytes().await.unwrap()).unwrap();
             assert_eq!(prompt["id"], json!(id));
-            assert_eq!(prompt["agent"], "Synthetic agent");
+            assert_eq!(prompt["agent"], "Fixture Assistant");
             assert_eq!(prompt["reason"], "Synthetic consent");
             assert_eq!(prompt.as_object().unwrap().len(), 4);
             assert!(
@@ -201,9 +208,10 @@ impl<'a> Tab<'a> {
                 .unwrap();
             assert_eq!(active.status(), StatusCode::GONE);
             let (outcome, cipher): (String, Option<String>) = sqlx::query_as(
-                "SELECT outcome,image_ciphertext FROM chat_desktop_screen_requests WHERE id=$1",
+                "SELECT outcome,image_ciphertext FROM chat_desktop_screen_requests WHERE id=$1 AND room_id=$2",
             )
             .bind(id)
+            .bind(room)
             .fetch_one(pool)
             .await
             .unwrap();
@@ -217,6 +225,18 @@ impl<'a> Tab<'a> {
                 assert_eq!(outcome, "declined");
                 assert!(cipher.is_none());
             }
+            let result = consent::take(pool, &claim, id, encryption).await;
+            if allow {
+                assert_eq!(result.unwrap().unwrap(), photo);
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(crate::app::harness::contracts::InferenceError::Unavailable(
+                        "The desktop did not authorize a screenshot."
+                    ))
+                ));
+            }
+            assert!(consent::take(pool, &claim, id, encryption).await.is_err());
         }
         let closed = self
             .client
@@ -236,5 +256,71 @@ impl<'a> Tab<'a> {
         .await
         .unwrap();
         assert!(gone);
+    }
+}
+
+impl<'a> Tab<'a> {
+    pub(super) async fn register(
+        client: &'a reqwest::Client,
+        origin: &str,
+        token: &'a str,
+    ) -> Self {
+        let tab = Self {
+            root: format!("{origin}/api/chat/desktop-screen"),
+            client,
+            token,
+        };
+        assert_eq!(
+            tab.post("/poll?initialize=true")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        tab
+    }
+
+    pub(super) async fn respond(&self, pool: &PgPool, round: Uuid, allow: bool) {
+        let bytes = self
+            .post("/poll")
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        let prompt: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(prompt["reason"], "Read the selected window.");
+        if allow {
+            // Wait for a renewal while the local consent dialog is still open.
+            let expiry = || async {
+                sqlx::query_scalar::<_, chrono::DateTime<Utc>>(
+                    "SELECT lease_expires_at FROM conversation_rounds WHERE id=$1",
+                )
+                .bind(round)
+                .fetch_one(pool)
+                .await
+                .unwrap()
+            };
+            let before = expiry().await;
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while expiry().await <= before {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("the worker must keep the round alive during consent");
+        }
+        let id = prompt["id"].as_str().unwrap();
+        let mut reply = self.post(&format!("/{id}/complete"));
+        if allow {
+            let mut image = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new(&mut image)
+                .encode(&[111; 24 * 24 * 3], 24, 24, image::ExtendedColorType::Rgb8)
+                .unwrap();
+            reply = reply.header("content-type", "image/jpeg").body(image);
+        }
+        assert_eq!(reply.send().await.unwrap().status(), StatusCode::NO_CONTENT);
     }
 }

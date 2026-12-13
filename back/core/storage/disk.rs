@@ -49,7 +49,7 @@ pub(crate) fn file_key(id: Uuid) -> String {
 
 const DEFAULT_RESOURCE_LIMIT: i64 = 100_000_000;
 
-async fn resource_limit(db: &mut PgConnection) -> Result<i64, DiskError> {
+pub(crate) async fn resource_limit(db: &mut PgConnection) -> Result<i64, DiskError> {
     let limit: Option<Option<String>> = sqlx::query_scalar(
         "SELECT value FROM public.params WHERE name = 'MEMORY_RESOURCE_MAX_BYTES'",
     )

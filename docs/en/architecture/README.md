@@ -16,6 +16,7 @@ describe the archived reference, which runs outside the deployed application.
 | Understand non-negotiable rules | [Invariants](invariants.md) |
 | Follow a work item and its driver | [Agentic Execution](flows/agent-execution.md) |
 | Follow a message and its bridge | [Messaging](flows/messaging.md) |
+| Embed a conversation and its tools | [Embedded conversations](flows/conversations.md) |
 | Audit the internal Messenger | [Architecture and Data Validation](chat-validation.md) |
 | Understand session, recall, and consolidation | [Memory](flows/memory.md) |
 | Understand opportunistic background maintenance | [Dream](flows/dream.md) |

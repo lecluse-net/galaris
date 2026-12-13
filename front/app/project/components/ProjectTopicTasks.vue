@@ -20,7 +20,7 @@
     </q-list>
     <div v-else class="q-pa-md text-center">{{ t('project.cards.empty') }}</div>
   </div>
-  <TaskDialog v-if="selectedTask" :key="selectedTask" :task-id="selectedTask" @close="selectedTask = undefined" />
+  <TaskDialog v-if="selectedTask" v-model:task-id="selectedTask" @close="selectedTask = undefined" />
 </template>
 
 <script setup lang="ts">

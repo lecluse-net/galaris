@@ -53,8 +53,9 @@ pub(crate) async fn read(
     agent: i32,
     op: Op,
     args: &Map<String, Value>,
+    approved_connection: Option<i32>,
 ) -> Result<Value, InferenceError> {
-    read_at(tx, agent, op, args, Utc::now()).await
+    read_at(tx, agent, op, args, approved_connection, Utc::now()).await
 }
 
 /// A running node's duration changes with the wall clock. Recheck the
@@ -64,13 +65,14 @@ pub(crate) async fn verify_metrics(
     agent: i32,
     args: &Map<String, Value>,
     result: &Value,
+    approved_connection: Option<i32>,
 ) -> Result<(), InferenceError> {
     let instant = result["calculated_at"]
         .as_str()
         .ok_or(DENIED)?
         .parse::<DateTime<Utc>>()
         .map_err(|_| DENIED)?;
-    if read_at(tx, agent, Op::Metrics, args, instant).await? != *result {
+    if read_at(tx, agent, Op::Metrics, args, approved_connection, instant).await? != *result {
         return Err(DENIED);
     }
     Ok(())
@@ -80,6 +82,7 @@ async fn read_at(
     agent: i32,
     op: Op,
     args: &Map<String, Value>,
+    approved_connection: Option<i32>,
     instant: DateTime<Utc>,
 ) -> Result<Value, InferenceError> {
     let data = Value::Object(args.clone());
@@ -89,7 +92,11 @@ async fn read_at(
     {
         return Err(INVALID);
     }
-    let (_, _, level) = op.account(tx, agent).await?;
+    let mut approval = crate::app::services::native_capabilities::ConversationApproval {
+        available: approved_connection.is_some(), required: false,
+    };
+    let (_, connection, level) = op.offer(tx, agent, &mut approval).await?;
+    if approval.required && approved_connection != Some(connection) { return Err(DENIED) }
     let ids = match level.as_str() {
         "all" => None,
         "team" => Some(active_team_agent_ids(tx, agent).await.map_err(storage)?),

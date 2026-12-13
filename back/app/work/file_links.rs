@@ -103,7 +103,8 @@ async fn repair(
     Ok(())
 }
 
-fn active(resource: &Value) -> bool {
+/// WorkingResource defaults to active when an older ledger omits the field.
+pub(super) fn active(resource: &Value) -> bool {
     resource.get("state").is_none_or(|value| value == "active")
 }
 

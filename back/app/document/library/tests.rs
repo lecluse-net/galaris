@@ -197,14 +197,6 @@ async fn postgres_document_library_http_pages_metadata_and_rechecks_live_grants(
     .execute(&mut *tx)
     .await
     .unwrap();
-    sqlx::query(
-        "INSERT INTO public.share_effective_access(share_id,agent_id,can_write) VALUES($1,$2,true)",
-    )
-    .bind(share)
-    .bind(managed)
-    .execute(&mut *tx)
-    .await
-    .unwrap();
 
     // Generate many small resources before HTTP, not 505 editor requests.
     let marker = format!("fixturelibrary{}", Uuid::new_v4().simple());

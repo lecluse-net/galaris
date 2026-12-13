@@ -305,7 +305,7 @@ Les profils et les voix sont actualisés à l’ouverture de **Modèles**. L’a
 **Administrer → Préférences → Harnais** (`/params/harnesses`). Les entrées de harnais
 dépendent du catalogue serveur : utilisez le lien affiché, sans inventer leur identifiant.
 
-Le backend Python embarque Pydantic AI et Claude Agent. Le backend Rust utilise Rig et Claude Agent. Les endpoints OpenAI Messages exploités indépendamment restent configurables dans **Administrer → Préférences → Harnais → Harnais externes**.
+Le serveur Rust utilise Rig et Claude Agent. Les endpoints OpenAI Messages exploités indépendamment restent configurables dans **Administrer → Préférences → Harnais → Harnais externes**.
 Dans l’onglet **Harnais interne**, un seul formulaire règle les limites communes aux deux moteurs embarqués.
 
 Dans **Modèles**, choisissez le **Profil principal** et, si nécessaire, un

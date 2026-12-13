@@ -37,6 +37,25 @@ pub(super) struct Grant {
     pub sender: Uuid,
 }
 
+pub(super) async fn personal_room(
+    tx: &mut Tx<'_>,
+    service: i32,
+    connection: i32,
+    requester: i32,
+) -> Result<(Uuid, Uuid), InferenceError> {
+    let rows=sqlx::query_as::<_,(Uuid,Uuid)>("SELECT r.id,u.id FROM public.messenger_rooms r
+        JOIN public.messenger_room_users m ON m.room_id=r.id AND m.role='owner'
+        JOIN public.messenger_users u ON u.id=m.user_id AND u.service_id=$3 AND u.galaris_user_id=$2
+          AND u.external_id='user:'||$2::integer::text AND NOT u.is_ai AND u.deleted_at IS NULL
+        WHERE r.connection_id=$1 AND r.kind='direct' AND r.conversation_type='text'
+          AND r.deleted_at IS NULL ORDER BY r.id LIMIT 2")
+        .bind(connection).bind(requester).bind(service).fetch_all(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
+    let [(room, sender)] = rows.as_slice() else {
+        return Err(InferenceError::Forbidden);
+    };
+    Ok((*room, *sender))
+}
+
 pub(super) async fn direct(
     tx: &mut Tx<'_>,
     context: &Context,
@@ -53,16 +72,7 @@ pub(super) async fn direct(
     crate::app::work::inference::tool_effects::room_reader(tx, claim, requester, connection)
         .await?;
     require_send(tx, claim, requester).await?;
-    let rows=sqlx::query_as::<_,(Uuid,Uuid)>("SELECT r.id,u.id FROM public.messenger_rooms r
-        JOIN public.messenger_room_users m ON m.room_id=r.id AND m.role='owner'
-        JOIN public.messenger_users u ON u.id=m.user_id AND u.service_id=$3 AND u.galaris_user_id=$2
-          AND u.external_id='user:'||$2::integer::text AND NOT u.is_ai AND u.deleted_at IS NULL
-        WHERE r.connection_id=$1 AND r.kind='direct' AND r.conversation_type='text' AND r.topic_id IS NULL
-          AND r.deleted_at IS NULL ORDER BY r.id LIMIT 2")
-        .bind(connection).bind(requester).bind(service).fetch_all(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
-    let [(room, sender)] = rows.as_slice() else {
-        return Err(InferenceError::Forbidden);
-    };
+    let (room, sender) = personal_room(tx, service, connection, requester).await?;
     // Team scope is independent from direct delivery. Bind it even if an earlier
     // mutation has since made a child Work ineligible in this execution.
     let scope = match caps::dialogue_account(tx, agent, true).await {
@@ -83,8 +93,8 @@ pub(super) async fn direct(
             digest,
             requester,
             peer: false,
-            room: *room,
-            sender: *sender,
+            room,
+            sender,
         },
     ))
 }

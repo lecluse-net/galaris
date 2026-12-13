@@ -31,7 +31,7 @@ function compareMessages(left: MessengerMessage, right: MessengerMessage): numbe
 }
 
 /** Each conversation surface owns its selection and subscriptions. */
-export function useChatState(documentId: () => string | null = () => null) {
+export function useChatState(objectUri: () => string | null = () => null) {
   const privilegeStore = usePrivilegeStore()
   const status = ref<MessengerStatus | null>(null)
   const rooms = ref<MessengerRoom[]>([])
@@ -301,7 +301,7 @@ export function useChatState(documentId: () => string | null = () => null) {
         includeExternal,
         includeArchived,
         null,
-        documentId(),
+        objectUri(),
       )
       if (sequence !== roomsRequestSequence) return
       rooms.value = result.items
@@ -323,7 +323,7 @@ export function useChatState(documentId: () => string | null = () => null) {
         includeExternalRooms.value,
         includeArchivedRooms.value,
         null,
-        documentId(),
+        objectUri(),
       )
       if (sequence !== roomsRequestSequence || !canApply()) return
       rooms.value = result.items
@@ -344,7 +344,7 @@ export function useChatState(documentId: () => string | null = () => null) {
         includeExternalRooms.value,
         includeArchivedRooms.value,
         null,
-        documentId(),
+        objectUri(),
       )
       if (sequence !== roomsRequestSequence) return
       const merged = new Map(rooms.value.map(room => [room.id, room]))
@@ -367,7 +367,7 @@ export function useChatState(documentId: () => string | null = () => null) {
         && selectedRoom.value.kind === 'direct' && privilegeStore.hasPrivilege('CHAT_CALL')
       const canLoadCommands = selectedRoom.value.writable && scopeAgentId === null
       const [room, [messageResult, activityResult]] = await Promise.all([
-        service.room(id, scopeAgentId, documentId()),
+        service.room(id, scopeAgentId, objectUri()),
         loadMessageActivitySnapshot(
           () => service.messages(id, 1, messagesPageSize, scopeAgentId),
           () => service.activity(id, activityPage.value, activityPageSize.value, scopeAgentId),
@@ -701,7 +701,7 @@ export function useChatState(documentId: () => string | null = () => null) {
       : rooms.value.find(item => item.id === roomId) ?? null
     if (!room) {
       try {
-        room = await service.room(roomId, viewerAgentId.value, documentId())
+        room = await service.room(roomId, viewerAgentId.value, objectUri())
       } catch {
         return
       }

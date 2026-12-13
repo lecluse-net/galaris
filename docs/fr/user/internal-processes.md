@@ -421,7 +421,9 @@ dont un test a échoué, la confirmation permet de poursuivre ou de revenir à l
 
 Ouvrez **Conversation** sous le titre de l’éditeur et choisissez une discussion ou
 démarrez-en une avec un agent. Le bandeau s’affiche à droite sur ordinateur et dans
-une fenêtre dédiée sur mobile. Chaque envoi transmet le processus tel qu’il est affiché,
+une fenêtre dédiée sur mobile. Pour un processus enregistré, seuls les agents qui peuvent
+le lire sont proposés. Le bandeau rouvre votre dernière conversation pour ce processus
+si elle reste accessible. Chaque envoi transmet le processus tel qu’il est affiché,
 y compris les modifications en cours, et le nœud ou le flux sélectionné. Vous pouvez
 par exemple sélectionner une activité et demander à l’agent de compléter ses consignes.
 Depuis ce bandeau, un utilisateur habilité à éditer les processus peut demander à l’agent

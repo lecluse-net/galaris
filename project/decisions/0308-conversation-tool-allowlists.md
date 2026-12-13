@@ -30,7 +30,22 @@ Les ressources et prompts MCP distants ne
 sont pas montés en conversation. Une présentation interactive ouverte par un humain
 revérifie l'accès à l'outil d'origine et les droits de sa ressource.
 
-## Outils intégrés admis
+## Conversations liées à un objet
+
+Pour le chat texte natif, le service de l’objet du dernier message complète
+le catalogue de base. La tâche désigne `project`, le document `document` et le
+processus `process`. Le serveur détermine les outils utilisables à partir des
+déclarations du service et des droits de la connexion. Le composant intégré
+transmet la référence de l’objet sans maintenir de liste locale.
+
+Un outil réglé sur « Demander » reste visible lorsque la conversation prend en
+charge sa décision. L’exécution attend une décision ponctuelle du responsable
+dans le journal commun des autorisations. L’accord lie la tentative, le compte,
+l’outil et ses arguments. La décision et le résultat sont vérifiés avant de
+poursuivre le tour. Un refus, une expiration ou une interruption ne donne
+aucun droit aux appels suivants. Voir le [parcours de conversation](../../docs/fr/architecture/flows/conversations.md).
+
+## Catalogue de base des outils intégrés
 
 | Service | Outils |
 | --- | --- |
@@ -38,6 +53,7 @@ revérifie l'accès à l'outil d'origine et les droits de sa ressource.
 | Agent | `agent_list`, `agent_get`, `team_list`, `team_members`, `agent_team_list` |
 | Contact | `contact_list`, `contact_get` |
 | Tâches | `task_run`, `task_list`, `task_get`, `task_pause`, `task_resume`, `task_cancel` |
+| Gestion de projet | `project_list`, `project_get`, `project_catalog`, `project_preview` |
 | Processus | `process_start_conversation`, `process_prepare`, `process_pending`, `process_respond` |
 | Services | `services_list`, `service_connection_list` |
 | Sujets | `topic_list`, `topic_items_list` |
@@ -50,7 +66,7 @@ revérifie l'accès à l'outil d'origine et les droits de sa ressource.
 | Navigateur | `search_web` |
 | Multimédia | `image_read`, `audio_listen`, `audio_transcribe` |
 
-Les autres outils intégrés sont exclus du catalogue conversationnel. La voix native temps
+Les autres outils intégrés nécessitent un contexte admissible. La voix native temps
 réel utilise son propre sous-ensemble d'opérations conversationnelles, avec la vérification
 d'autorisation à l'appel.
 

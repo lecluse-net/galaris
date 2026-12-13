@@ -44,6 +44,7 @@ struct Candidate {
 
 #[derive(FromRow)]
 struct AcceptedScope {
+    topic_id: Option<Uuid>,
     tool: bool,
     room_id: Uuid,
     round_id: Uuid,
@@ -139,7 +140,7 @@ async fn claim_one(
         room_id: scope.room_id,
         agent_id: scope.agent_id,
         requester: scope.requester,
-        topic_id: None,
+        topic_id: scope.topic_id,
     };
     let prepared =
         match verified_accepted_in(&mut db, store, scope.inference_id, source_scope).await {
@@ -237,7 +238,7 @@ async fn lock_room_in(
     work_id: Uuid,
 ) -> Result<Option<AcceptedScope>, InferenceError> {
     sqlx::query_as(
-        "SELECT room.id AS room_id,r.id AS round_id,l.id AS link_id,a.id AS inference_id,
+        "SELECT r.topic_id,room.id AS room_id,r.id AS round_id,l.id AS link_id,a.id AS inference_id,
                 a.worker_id=$3 AS tool,
                 t.agent_id,t.requester_user_id AS requester
          FROM public.work t JOIN public.conversation_work_links l ON l.work_id=t.id
@@ -249,7 +250,6 @@ async fn lock_room_in(
          WHERE t.id=$1 AND t.lease_owner='rust-task-text' AND t.status='CREATE' AND t.attempt_count=0
            AND t.lease_token IS NULL AND t.lease_expires_at IS NULL AND t.next_attempt_at IS NULL
            AND NOT t.paused AND NOT t.cancel_requested AND t.deleted_at IS NULL
-           AND r.topic_id IS NULL
            AND ((r.status='SUCCEEDED' AND r.delivery_state='DELIVERED' AND r.effect_started
                  AND a.status='SUCCESS' AND a.worker_id=$2)
                 OR (a.worker_id=$3 AND l.action_key ~ '^(submit|replace):[0-9a-f]{32}$'
@@ -329,7 +329,7 @@ async fn failure_reply_in(
         return Ok(None);
     };
     if target.agent_id != scope.agent_id
-        || target.topic_id.is_some()
+        || target.topic_id != scope.topic_id
         || !authorize::lock_any(db, scope.requester, prepared.role_id, &["CHAT_SEND"])
             .await
             .map_err(storage)?

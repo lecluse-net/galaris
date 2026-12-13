@@ -56,7 +56,7 @@ async fn lock(
                   COALESCE((t.lease_token IS NULL AND t.lease_expires_at IS NULL AND NOT t.cancel_requested
                     AND NOT t.ai AND NOT t.auto_approve AND t.goal_id IS NULL AND t.plan IS NULL
                     AND t.parent_id IS NULL AND t.source_work_id IS NULL AND t.requester_agent_id IS NULL
-                    AND t.topic_id IS NULL AND t.contact_memory_item_id IS NULL
+                    AND ((t.topic_id IS NULL AND t.contact_memory_item_id IS NULL) OR previous.chat)
                     AND ((t.messenger_connection_id IS NULL AND t.messenger_message_id IS NULL
                       AND t.message_platform IS NULL AND t.message_group_id IS NULL
                       AND previous.chat IS NOT TRUE AND NOT EXISTS (SELECT FROM public.conversation_work_links l WHERE l.work_id=t.id))

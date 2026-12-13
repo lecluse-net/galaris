@@ -6,6 +6,22 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 use uuid::Uuid;
+// A matching fact alone cannot move a private memory into another contact's scope.
+// The alias m always denotes the candidate memory item.
+macro_rules! contact_scope {
+    ($param:literal) => {
+        concat!(
+            " AND (SELECT c.contact_item_id FROM public.memory_contact_items c
+                   WHERE c.item_id=m.id) IS NOT DISTINCT FROM ", $param, "::uuid
+              AND NOT EXISTS(SELECT FROM public.memory_contact_items c
+                   WHERE c.item_id=m.id AND c.owner_agent_id<>m.owner_agent_id)
+              AND NOT EXISTS(SELECT FROM public.memory_topic_contact_items c
+                   JOIN public.memory_topic_contact_scopes s ON c.scope_id=s.id WHERE c.item_id=m.id
+                   AND (s.owner_agent_id<>m.owner_agent_id OR s.contact_item_id IS DISTINCT FROM ", $param, ")) "
+        )
+    };
+}
+
 mod capture;
 mod consolidation;
 mod correction;
@@ -45,13 +61,34 @@ pub(crate) async fn available(
 ) -> Result<bool, InferenceError> {
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM public.work WHERE id=$1 AND agent_id=$2
-        AND deleted_at IS NULL AND topic_id IS NULL AND contact_memory_item_id IS NULL FOR SHARE)",
+        AND deleted_at IS NULL AND (contact_memory_item_id IS NULL OR EXISTS(
+          SELECT FROM public.memory_items m WHERE m.id=work.contact_memory_item_id
+          AND m.owner_agent_id=$2 AND m.source_managed AND m.managed_source_kind='messenger_contact'
+          AND m.deleted_at IS NULL)) FOR SHARE)",
     )
     .bind(work)
     .bind(agent)
     .fetch_one(db)
     .await
     .map_err(|_| InferenceError::Storage)
+}
+
+async fn work_contact(
+    db: &mut PgConnection,
+    agent: i32,
+    work: Uuid,
+) -> Result<Option<Uuid>, InferenceError> {
+    let contact = sqlx::query_scalar::<_,Option<Uuid>>(
+        "SELECT contact_memory_item_id FROM public.work WHERE id=$1 AND agent_id=$2 AND deleted_at IS NULL FOR SHARE")
+        .bind(work).bind(agent).fetch_one(&mut *db).await.map_err(|_| InferenceError::Storage)?;
+    if let Some(id) = contact
+        && !contact::reference::validate(db, agent, id)
+            .await
+            .map_err(|_| InferenceError::Storage)?
+    {
+        return Err(InferenceError::Forbidden);
+    }
+    Ok(contact)
 }
 
 pub(crate) async fn remember(
@@ -79,11 +116,27 @@ pub(crate) async fn remember(
         .await
         .map_err(|_| InferenceError::Storage)?;
     validate_contacts(db, agent, &draft).await?;
-    let target = correction::Target::lock(db, agent, &args).await?;
+    let contact = work_contact(db, agent, work).await?;
+    let target = correction::Target::lock(db, agent, contact, &args).await?;
     validate_documents(db, requester, agent, work, &draft, true).await?;
-    let result = store(db, agent, work, draft, french, None)
-        .await
-        .map_err(|_| InferenceError::Storage)?;
+    let mut result = store_scoped(
+        db,
+        agent,
+        WorkSource { work, contact },
+        draft,
+        french,
+        None,
+        None,
+    )
+    .await
+    .map_err(|_| InferenceError::Storage)?;
+    associate_work(
+        db,
+        agent,
+        WorkSource { work, contact },
+        std::slice::from_mut(&mut result),
+    )
+    .await?;
     match target {
         Some(target) => target.link(db, agent, work, result).await,
         None => Ok(result),
@@ -148,6 +201,19 @@ pub(crate) async fn verify(
     if value["memory_id"].is_null() {
         return Ok(());
     }
+    let contact = work_contact(db, agent, work).await?;
+    let item = value["memory_id"]
+        .as_str()
+        .and_then(|v| Uuid::parse_str(v).ok())
+        .ok_or(InferenceError::Forbidden)?;
+    let matches: bool = sqlx::query_scalar(concat!(
+        "SELECT EXISTS(SELECT FROM public.memory_items m JOIN public.memory_sources s ON s.item_id=m.id
+         WHERE m.id=$1 AND m.owner_agent_id=$2 AND s.source_kind='work' AND s.work_id=$3 ",
+        contact_scope!("$4"), ")"))
+        .bind(item).bind(agent).bind(work).bind(contact).fetch_one(&mut **db).await.map_err(|_| InferenceError::Storage)?;
+    if !matches {
+        return Err(InferenceError::Forbidden);
+    }
     let draft = Draft::parse(&args, agent)?;
     validate_documents(db, requester, agent, work, &draft, false).await?;
     validate_contacts(db, agent, &draft)
@@ -161,21 +227,100 @@ fn response(id: Uuid, created: bool, status: &str, item: Option<Uuid>) -> Value 
         "work_associated":item.is_some(),"links_created":0,"topic_projection_pending":item.is_some()})
 }
 
-async fn store(
+#[derive(Clone, Copy)]
+struct WorkSource {
+    work: Uuid,
+    contact: Option<Uuid>,
+}
+
+/// A Topic owns the projection link only. The fact stays private to its agent.
+async fn associate_work(
+    db: &mut PgConnection,
+    agent: i32,
+    WorkSource { work, contact }: WorkSource,
+    results: &mut [Value],
+) -> Result<Vec<Uuid>, InferenceError> {
+    let ids = results
+        .iter()
+        .filter_map(|r| r["memory_id"].as_str())
+        .map(|s| Uuid::parse_str(s).map_err(|_| InferenceError::Storage))
+        .collect::<Result<Vec<_>, _>>()?;
+    if ids.is_empty() {
+        return Ok(ids);
+    }
+    let topic: Option<Uuid> = sqlx::query_scalar(
+        "SELECT w.topic_id FROM public.work w WHERE w.id=$1 AND w.agent_id=$2 AND w.deleted_at IS NULL
+         AND w.contact_memory_item_id IS NOT DISTINCT FROM $3 FOR SHARE OF w")
+        .bind(work).bind(agent).bind(contact).fetch_one(&mut *db).await.map_err(|_| InferenceError::Storage)?;
+    let topic = super::topic_projection::current_item(db, topic)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    let sources = sqlx::query("INSERT INTO public.memory_sources AS s(id,item_id,work_id,source_kind,source_ref,excerpt,metadata)
+        SELECT gen_random_uuid(),item,$2,'work','work:'||$2::uuid::text,'',jsonb_build_object('projection_deferred_until_topic',$3::bool)
+        FROM (SELECT DISTINCT unnest($1::uuid[]) AS item) items
+        ON CONFLICT(item_id,source_kind,source_ref) DO UPDATE SET metadata=s.metadata||excluded.metadata
+        WHERE s.work_id=excluded.work_id AND NOT s.metadata @> excluded.metadata")
+        .bind(&ids).bind(work).bind(topic.is_none()).execute(&mut *db).await.map_err(|_| InferenceError::Storage)?;
+    let mut changed = sources.rows_affected() > 0;
+    if let (Some(topic), Some(contact)) = (topic, contact) {
+        changed |= Box::pin(associate_contact_topic(
+            db, agent, work, contact, topic, &ids,
+        ))
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    }
+    if let Some(topic) = topic {
+        let links = sqlx::query(r#"INSERT INTO public.memory_links(id,source_item_id,target_item_id,relation_type,
+            confidence,suggested,projection_key,projection_version,metadata)
+            SELECT gen_random_uuid(),$2,m.id,'topic_contains',1.0,false,'memory.topic_membership',1,
+                '{"managed_projection":true,"projection_kind":"topic"}'
+            FROM public.memory_items m WHERE m.id=ANY($1) AND m.owner_agent_id=$3 AND NOT m.source_managed AND m.deleted_at IS NULL
+            ON CONFLICT(source_item_id,target_item_id,relation_type) DO NOTHING"#)
+            .bind(&ids).bind(topic).bind(agent).execute(&mut *db).await.map_err(|_| InferenceError::Storage)?;
+        changed |= links.rows_affected() > 0;
+        for result in results.iter_mut().filter(|r| r["memory_id"].is_string()) {
+            result["topic_projection_pending"] = json!(false);
+        }
+    }
+    if changed && !results.iter().any(|r| r["created"] == true) {
+        super::realtime::invalidate_agent(db, agent)
+            .await
+            .map_err(|_| InferenceError::Storage)?;
+    }
+    Ok(ids)
+}
+
+async fn associate_contact_topic(
     db: &mut PgConnection,
     agent: i32,
     work: Uuid,
-    draft: Draft,
-    french: bool,
-    room: Option<&crate::app::messenger::native_history::summary::Source>,
-) -> Result<Value, sqlx::Error> {
-    store_scoped(db, agent, work, draft, french, room, None).await
+    contact: Uuid,
+    topic: Uuid,
+    ids: &[Uuid],
+) -> Result<bool, sqlx::Error> {
+    sqlx::query("INSERT INTO public.memory_topic_contact_scopes(id,owner_agent_id,topic_item_id,contact_item_id)
+        VALUES(gen_random_uuid(),$1,$2,$3) ON CONFLICT(owner_agent_id,topic_item_id,contact_item_id) DO NOTHING")
+        .bind(agent).bind(topic).bind(contact).execute(&mut *db).await?;
+    let memberships = sqlx::query("INSERT INTO public.memory_topic_contact_items(id,scope_id,item_id,source_kind,source_ref)
+        SELECT gen_random_uuid(),s.id,c.item_id,'work',$5 FROM public.memory_topic_contact_scopes s
+        JOIN public.memory_contact_items c ON c.owner_agent_id=s.owner_agent_id AND c.contact_item_id=s.contact_item_id
+        WHERE s.owner_agent_id=$1 AND s.topic_item_id=$2 AND s.contact_item_id=$3 AND c.item_id=ANY($4)
+        ON CONFLICT(scope_id,item_id) DO NOTHING")
+        .bind(agent).bind(topic).bind(contact).bind(ids).bind(format!("work:{work}")).execute(&mut *db).await?;
+    let links = sqlx::query(r#"INSERT INTO public.memory_links(id,source_item_id,target_item_id,relation_type,
+        confidence,suggested,projection_key,projection_version,metadata)
+        SELECT gen_random_uuid(),$2,item_id,'contact_contains',1.0,false,'memory.contact_membership',1,
+            '{"managed_projection":true,"projection_kind":"contact","scope_mode":"topic_contact"}'
+        FROM public.memory_contact_items WHERE item_id=ANY($1) AND contact_item_id=$2 AND owner_agent_id=$3
+        ON CONFLICT(source_item_id,target_item_id,relation_type) DO NOTHING"#)
+        .bind(ids).bind(contact).bind(agent).execute(&mut *db).await?;
+    Ok(memberships.rows_affected() + links.rows_affected() > 0)
 }
 
 async fn store_scoped(
     db: &mut PgConnection,
     agent: i32,
-    work: Uuid,
+    WorkSource { work, contact }: WorkSource,
     draft: Draft,
     french: bool,
     room: Option<&crate::app::messenger::native_history::summary::Source>,
@@ -196,12 +341,14 @@ async fn store_scoped(
         key.push_str(anchor);
     }
     let legacy_key = digest(&key);
+    if let Some(id) = contact {
+        key.push_str(&format!("\x1fcontact:{id}"));
+    }
     let fact = json!(draft.fact);
     // The historical HTML view cannot distinguish false from "false".
     let key = capture
         .map(|ctx| ctx.key.clone())
-        .unwrap_or_else(|| digest(&format!("{legacy_key}\x1f{fact}")));
-    let contact = capture.and_then(|ctx| ctx.contact);
+        .unwrap_or_else(|| digest(&format!("{}\x1f{fact}", digest(&key))));
     let contradiction = capture.and_then(|ctx| ctx.contradiction);
     let mut versioned = fact.clone();
     versioned["version"] = json!(1);
@@ -211,29 +358,32 @@ async fn store_scoped(
         .map(serde_json::from_str::<Value>)
         .transpose()
         .map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
-    if let Some((id, status, previous)) = sqlx::query_as::<_, (Uuid, String, Option<Uuid>)>(
-        "SELECT c.id,c.status,m.id FROM public.memory_candidates c
+    if let Some((id, status, previous)) =
+        sqlx::query_as::<_, (Uuid, String, Option<Uuid>)>(concat!(
+            "SELECT c.id,c.status,m.id FROM public.memory_candidates c
          LEFT JOIN public.memory_items m ON m.id=c.target_item_id AND m.owner_agent_id=c.agent_id
             AND m.node_kind='memory' AND NOT m.source_managed AND m.deleted_at IS NULL
             AND m.metadata->'atomic_fact'=$5 AND m.temporal IS NOT DISTINCT FROM $6
-            AND NOT EXISTS(SELECT FROM public.memory_contact_items x WHERE x.item_id=m.id)
-            AND NOT EXISTS(SELECT FROM public.memory_topic_contact_items x WHERE x.item_id=m.id)
+            ",
+            contact_scope!("$9"),
+            "
          WHERE c.agent_id=$1 AND c.source_kind=$8 AND c.source_ref=$2 AND c.deleted_at IS NULL
          AND (c.idempotency_key=$3 OR (c.idempotency_key=$7 AND m.id IS NOT NULL)
            OR (c.status='rejected' AND c.metadata->>'forget_kind'='explicit'
            AND c.metadata->>'forgotten_content_hash'=$4))
-         ORDER BY (c.status='rejected') DESC,c.created_at,c.id LIMIT 1 FOR SHARE OF c",
-    )
-    .bind(agent)
-    .bind(&source)
-    .bind(&key)
-    .bind(&hash)
-    .bind(&versioned)
-    .bind(&temporal)
-    .bind(&legacy_key)
-    .bind(kind)
-    .fetch_optional(&mut *db)
-    .await?
+         ORDER BY (c.status='rejected') DESC,c.created_at,c.id LIMIT 1 FOR SHARE OF c"
+        ))
+        .bind(agent)
+        .bind(&source)
+        .bind(&key)
+        .bind(&hash)
+        .bind(&versioned)
+        .bind(&temporal)
+        .bind(&legacy_key)
+        .bind(kind)
+        .bind(contact)
+        .fetch_optional(&mut *db)
+        .await?
     {
         if status == "rejected" || previous.is_none() {
             return Ok(response(id, false, "rejected", None));
@@ -244,15 +394,10 @@ async fn store_scoped(
         None
     } else {
         sqlx::query_scalar(
-            "SELECT m.id FROM public.memory_items m WHERE m.owner_agent_id=$1 AND m.node_kind='memory'
+            concat!("SELECT m.id FROM public.memory_items m WHERE m.owner_agent_id=$1 AND m.node_kind='memory'
               AND NOT m.source_managed AND m.deleted_at IS NULL AND m.metadata->'atomic_fact'=$2
               AND m.temporal IS NOT DISTINCT FROM $3 AND m.metadata->>'evidence_validator' IS NULL
-              AND NOT EXISTS(SELECT FROM public.memory_contact_items c WHERE c.item_id=m.id
-                  AND (c.owner_agent_id<>$1 OR c.contact_item_id IS DISTINCT FROM $4))
-              AND NOT EXISTS(SELECT FROM public.memory_topic_contact_items c
-                  JOIN public.memory_topic_contact_scopes s ON c.scope_id=s.id WHERE c.item_id=m.id
-                  AND (s.owner_agent_id<>$1 OR s.contact_item_id IS DISTINCT FROM $4))
-             ORDER BY m.created_at,m.id LIMIT 1 FOR UPDATE",
+              ", contact_scope!("$4"), " ORDER BY m.created_at,m.id LIMIT 1 FOR UPDATE"),
         )
         .bind(agent)
         .bind(&versioned)
@@ -274,6 +419,10 @@ async fn store_scoped(
     let mut metadata = json!({"media_type":"text/html","requested_by":"agent","language":language,
         "item_metadata":{"atomic_fact":versioned},"atomic_fact":fact,"temporal":temporal,
         "resolution":"automatic","result_memory_id":item,"result_source_backed":false});
+    if let Some(contact) = contact {
+        metadata["scope_mode"] = json!("contact");
+        metadata["contact_item_id"] = json!(contact);
+    }
     if let Some(ctx) = capture {
         metadata
             .as_object_mut()

@@ -311,8 +311,6 @@ async fn persist_as(
     ).bind(Uuid::new_v4()).bind(id).bind(&pointer).bind(content).bind(&digest).bind(media).bind(profile)
         .bind(input.title).bind(if data {json!({})} else {metadata}).bind(author_agent).bind(author_user)
         .execute(&mut **tx).await?;
-    sqlx::query("INSERT INTO public.share_effective_access(share_id,agent_id,user_id,can_write) VALUES($1,$2,$3,true)")
-        .bind(share).bind(input.owner.agent).bind(input.owner.user).execute(&mut **tx).await?;
 
     let mut notice = json!({"id":id,"node_kind":"document","owner_agent_id":input.owner.agent,
         "owner_user_id":input.owner.user,"revision":1,"lock_version":1,"media_type":media,

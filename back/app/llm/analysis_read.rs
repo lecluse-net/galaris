@@ -32,8 +32,17 @@ pub(crate) async fn authorize(
     agent: i32,
     task: Option<(Uuid, i32)>,
 ) -> Result<Permit, InferenceError> {
+    offer(tx,agent,task,&mut Default::default()).await
+}
+
+pub(crate) async fn offer(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    task: Option<(Uuid, i32)>,
+    approval: &mut native_capabilities::ConversationApproval,
+) -> Result<Permit, InferenceError> {
     let (service, connection, files, scope) =
-        native_capabilities::analysis_access(tx, agent).await?;
+        native_capabilities::analysis_access(tx, agent, approval).await?;
     let (work, requester) = match task {
         Some((work, user)) => (Some(work), user),
         None => (

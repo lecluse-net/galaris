@@ -287,7 +287,7 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
     assert_eq!(history["items"], json!([]));
     assert_eq!(history["total"], 0);
     let client_id = Uuid::new_v4();
-    let original = json!({"client_message_id": client_id, "text": " Bonjour synthétique. ", "text_format": "composer", "expected_deep": false});
+    let original = json!({"client_message_id": client_id, "text": " Sample greeting. ", "text_format": "composer", "expected_deep": false});
     let (status, _) = send(&client, &endpoint, None, &original).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, _) = send(&client, &endpoint, Some(&reader), &original).await;
@@ -354,6 +354,9 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
     )
     .await;
     let mut draft = original.clone();
+    // Sending a task reference does not require Project privileges or grant read access.
+    draft["object_uri"] = json!("galaris://project_task/2147483647");
+    draft["context_text"] = json!("Selected excerpt.");
     draft["draft_revision"] = json!(drafts.sent_revision);
     draft["draft_file_keys"] = json!([]);
     let desktop = desktop_http::Tab::open(client, &origin, &drafts.primary, &owner_token, &reader).await;
@@ -368,7 +371,7 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
     assert_eq!(receipt["room_id"], json!(room));
     assert_eq!(receipt["sender"]["id"], json!(sender));
     assert_eq!(receipt["status"], "admitted");
-    assert_eq!(receipt["text"], "Bonjour synthétique.");
+    assert_eq!(receipt["text"], "Sample greeting.");
     assert_eq!(receipt["is_mine"], true);
     drafts.assert_newer_present(&client).await;
     let mut conflict = original.clone();
@@ -461,7 +464,7 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
         assert_eq!(requests.len(), 2);
         let first = requests[0]["messages"].as_array().unwrap();
         let next = requests[1]["messages"].as_array().unwrap();
-        assert_eq!(first.last().unwrap()["content"], "Bonjour synthétique.");
+        assert_eq!(first.last().unwrap()["content"], "Sample greeting.\n\n[Current object: galaris://project_task/2147483647]\n\nSelected excerpt.");
         assert!(
             next.last().unwrap()["content"]
                 .as_str()

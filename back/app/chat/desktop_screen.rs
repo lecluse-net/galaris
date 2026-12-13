@@ -27,6 +27,8 @@ use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+pub(crate) mod consent;
+
 const HEADER: &str = "x-galaris-chat-desktop";
 const LIMIT: usize = 1_500_000;
 const SEND: &str = "CHAT_SEND";

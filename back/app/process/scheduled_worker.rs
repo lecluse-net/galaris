@@ -124,7 +124,7 @@ async fn advance(
     let Some(plan) = run
         .launch_snapshot
         .pointer("/definition/graph")
-        .and_then(|graph| Plan::from_frozen_with_files(graph, run.id))
+        .and_then(|graph| Plan::running(graph, run.id))
         .filter(|p| p.is_scheduled() || run.launch_snapshot["http_dispatch_runtime"]=="rust" && p.is_interactive())
     else {
         return fail(db, run.id, "invalid_launch_snapshot").await;
@@ -193,6 +193,16 @@ async fn advance(
             .bind(run.id).bind(run.engine_metadata).execute(&mut *db).await?;
         return realtime::updated(db, run.id, Status::Running).await;
     }
+    if let Some(task) = run.launch_snapshot["definition"]["graph"]["nodes"].as_array()
+        .and_then(|nodes| nodes.iter().find(|task| task["id"] == node.node_key && task["kind"] == "rest"))
+    {
+        if run.launch_snapshot["rest_then_work"] != true || node.started || node.waiting
+            || !super::legacy_graph::enter_rest(db, run.id, node.id, task, &run.data, native).await?
+        {
+            return fail(db, run.id, "invalid_rest_transition").await;
+        }
+        return Ok(());
+    }
     let mut node_output = None;
     let mut transition = plan.transition(&node.node_key, &run.data);
     if let Some((name, variable, next)) = plan.named_wait(&node.node_key) {
@@ -251,7 +261,11 @@ async fn advance(
         };
         // Continue observing already admitted Work until it settles. A new
         // admission requires the original human's live grants.
-        if !node.started && run.launch_snapshot["http_dispatch_runtime"] == "rust" {
+        if !node.started && run.launch_snapshot["mcp_rest"].is_object() {
+            if !super::native_launch::work_allowed(tx, run.launcher_agent_id, requester, None).await? {
+                return fail(tx, run.id, "activity_owner_unavailable").await;
+            }
+        } else if !node.started && run.launch_snapshot["http_dispatch_runtime"] == "rust" {
             if !super::native_launch::still_allowed(db, run.id, &run.launch_snapshot, true).await? {
                 return fail(db, run.id, "process_unavailable").await;
             }

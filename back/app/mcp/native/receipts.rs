@@ -7,6 +7,8 @@ pub(crate) struct ToolReceipt {
     pub content: Value,
     pub rejected: bool,
     pub approval: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_query: Option<memory_search::Evidence>,
 }
 
 impl ToolReceipt {
@@ -16,6 +18,7 @@ impl ToolReceipt {
         }
         match self.content.as_str()? {
             INVALID_TOOL_ARGUMENTS => Some("invalid_arguments"),
+            conversation_approval::REFUSED if self.binding.ask => Some("permission_denied"),
             text if self.binding.ask && text == approval::invalid_message(&self.binding) => {
                 Some("invalid_arguments")
             }
@@ -34,6 +37,15 @@ impl ToolReceipt {
         key: &Encryption,
     ) -> Result<(), InferenceError> {
         use crate::app::mcp::native;
+        if let Some(evidence) = &self.memory_query {
+            if self.rejected || self.approval.is_some() {
+                return Err(InferenceError::Forbidden);
+            }
+            let current = Box::pin(evidence.read(tx, context, &self.binding, &self.call)).await?;
+            return (current == self.content)
+                .then_some(())
+                .ok_or(InferenceError::Forbidden);
+        }
         if let Some(request) = self.approval {
             native::verify_approved_receipt(
                 tx,

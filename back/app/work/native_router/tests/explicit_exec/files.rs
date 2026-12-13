@@ -1,5 +1,6 @@
 use super::*;
 mod media;
+mod voice;
 
 #[tokio::test]
 #[ignore = "requires synchronized disposable Rust integration database"]
@@ -26,6 +27,11 @@ pub(super) async fn serve(
     let continued = last["role"] == "tool";
     let delta = if continued && name == "image_read" {
         assert!(last["content"].as_str().unwrap().contains("A blue tile."));
+        json!({"role":"assistant","content":ANSWER_BODY})
+    } else if continued && name == "messenger_send_audio_message" {
+        let receipt: Value = serde_json::from_str(last["content"].as_str().unwrap()).unwrap();
+        assert_eq!(receipt["name"], "voice-message.mp3");
+        assert!(receipt["uri"].as_str().unwrap().starts_with("chat://"));
         json!({"role":"assistant","content":ANSWER_BODY})
     } else if continued {
         let receipt: Value = serde_json::from_str(last["content"].as_str().unwrap()).unwrap();
@@ -157,6 +163,9 @@ pub(super) async fn journey(
         assert_eq!(downloaded, json!({"answer":42}));
         tx.rollback().await.unwrap();
     }
+    Box::pin(voice::exercise(pool, client, base, agent, owner, token, slot.clone(), room))
+        .await
+        .unwrap();
     Box::pin(media::exercise(pool, client, base, agent, token, slot))
         .await
         .unwrap();

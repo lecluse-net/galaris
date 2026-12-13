@@ -1,7 +1,14 @@
-//! A Work owns the provider reservation and its private Memory receipt.
+//! A Work owns the provider reservation and its resulting Memory or Chat receipt.
 //! Each provider admission and publication checks the parent lease again.
 use super::*;
 use crate::app::{multimedia::analysis::Plan, work::inference::tool_effects};
+
+use futures_util::future::Either;
+
+enum Operation {
+    Read(Plan),
+    Voice(native::audio_message::Grant),
+}
 
 const STORAGE: InferenceError = InferenceError::Storage;
 const DENIED: InferenceError = InferenceError::Forbidden;
@@ -10,7 +17,7 @@ pub(in crate::app::llm::worker) struct Pending {
     chain: Chain,
     binding: Binding,
     call: EffectCall,
-    plan: Plan,
+    plan: Operation,
 }
 
 pub(super) async fn prepare(
@@ -24,14 +31,15 @@ pub(super) async fn prepare(
     let Context::Work { claim, lease_token } = &turn.context else {
         return Err(DENIED);
     };
-    let plan = Box::pin(native::media::prepare(
-        tx,
-        &turn.context,
-        &binding,
-        &call,
-        key,
-    ))
-    .await?;
+    let plan = if call.tool_name == "messenger_send_audio_message" {
+        Operation::Voice(Box::pin(native::audio_message::prepare(
+            tx, &turn.context, &binding, &call,
+        )).await?)
+    } else {
+        Operation::Read(Box::pin(native::media::prepare(
+            tx, &turn.context, &binding, &call, key,
+        )).await?)
+    };
     let turn = Turn {
         history: turn.history.clone(),
         allowance: turn.allowance,
@@ -88,17 +96,29 @@ impl Pending {
             let stop = shutdown.child_token();
             let _cancel = stop.clone().drop_guard();
             let mut pending = Box::pin(async {
-                self.plan.decode(shutdown).await?;
-                while self.plan.needs_speech() {
+                let plan = match &mut self.plan {
+                    Operation::Voice(grant) => {
+                        let tx = Box::pin(authorize()).await?;
+                        let state = crate::core::http::AppState {
+                            pool: pool.clone(),
+                            encryption: Some(Arc::new(key.clone())),
+                            secure_cookies: false,
+                            shutdown: stop.clone(),
+                        };
+                        return Box::pin(grant.synthesize(state, tx, &turn.context, call)).await.map(Either::Right);
+                    }
+                    Operation::Read(plan) => plan,
+                };
+                plan.decode(shutdown).await?;
+                while plan.needs_speech() {
                     let tx = Box::pin(authorize()).await?;
                     Box::pin(
-                        self.plan
-                            .transcribe_next(tx, pool.clone(), Some(key), stop.clone()),
+                        plan.transcribe_next(tx, pool.clone(), Some(key), stop.clone()),
                     )
                     .await?;
                 }
                 let tx = Box::pin(authorize()).await?;
-                Box::pin(self.plan.execute(tx, pool.clone(), Some(key), stop.clone())).await
+                Box::pin(plan.execute(tx, pool.clone(), Some(key), stop.clone())).await.map(Either::Left)
             });
             // The admission transaction takes the lease lock. Poll both futures
             // concurrently even if heartbeat waits for that transaction.
@@ -120,19 +140,35 @@ impl Pending {
             }
         };
         let mut tx = Box::pin(authorize()).await?;
-        let result = Box::pin(self.plan.finish(&mut tx, Some(key), answer)).await?;
-        let proof = self.plan.proof(&mut tx).await?;
         let Context::Work { claim, .. } = &turn.context else {
             return Err(DENIED);
         };
-        tool_effects::save_media(&mut tx, claim, call, &proof, key).await?;
+        let (result, attachment) = match (&self.plan, answer) {
+            (Operation::Read(plan), Either::Left(answer)) => {
+                let result = Box::pin(plan.finish(&mut tx, Some(key), answer)).await?;
+                let proof = plan.proof(&mut tx).await?;
+                tool_effects::save_media(&mut tx, claim, call, &proof, key).await?;
+                (result, None)
+            }
+            (Operation::Voice(grant), Either::Right(audio)) => {
+                Box::pin(grant.deliver(&mut tx, &turn.context, call, &audio, None)).await?
+            }
+            _ => return Err(DENIED),
+        };
         tool_effects::finish(&mut tx, claim, call, binding, &result).await?;
         let first = self.chain.reads.len();
         let mut chain = self.chain;
         chain.record(self.call, self.binding, Outcome::Completed(result), None)?;
         turn.trace_tools(&mut tx, &chain.reads[first..]).await?;
         let chain = turn.advance(&mut tx, chain, first, key).await?;
-        tx.commit().await.map_err(|_| STORAGE)?;
+        if let Some(file) = attachment {
+            tokio::spawn(async move {
+                file.publish().await?;
+                tx.commit().await.map_err(|_| STORAGE)
+            }).await.map_err(|_| STORAGE)??;
+        } else {
+            tx.commit().await.map_err(|_| STORAGE)?;
+        }
         Ok(Box::new(chain))
     }
 }

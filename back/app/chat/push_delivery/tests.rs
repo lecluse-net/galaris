@@ -43,6 +43,8 @@ async fn postgres_chat_push_observes_committed_messenger_reply_without_replay() 
                 resource_uris: &[],
                 displayed_repository: None,
                 project_task_id: None,
+                context_hash: None,
+                context_service: None,
             },
             None,
         )

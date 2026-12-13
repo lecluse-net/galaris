@@ -1,6 +1,7 @@
 use crate::modules::Module;
 
 mod active_agents;
+mod context;
 mod calls;
 pub(crate) use calls::incoming;
 #[cfg(test)]

@@ -1,6 +1,6 @@
 //! Lexical search over one explicitly addressed Skills hierarchy. The caller
 //! holds the live catalogue and membership locks through the blocking scan.
-use super::{catalogue, failure, package_descriptor, route, skill_file};
+use super::{catalogue_for, extra, failure, package_descriptor, route, skill_file};
 use crate::app::{harness::contracts::InferenceError, skill::files::Package};
 use caseless::Caseless;
 use serde_json::{Value, json};
@@ -32,7 +32,7 @@ fn cursor(raw: &str) -> Result<(usize, usize), InferenceError> {
 // contain generic packages only, while the root spans both kinds in ID order.
 fn select(
     mut packages: Vec<Package>,
-    agent: i32,
+    visible_owner: Option<i32>,
     parts: &[String],
     offset: usize,
 ) -> Result<(Vec<Package>, bool), InferenceError> {
@@ -66,7 +66,9 @@ fn select(
     } else if personal {
         packages.retain(|p| p.owner.is_some() && (owner.is_none() || p.owner == owner));
     }
-    if packages.is_empty() && (category.is_some() || owner.is_some_and(|id| id != agent)) {
+    if packages.is_empty()
+        && (category.is_some() || owner.is_some_and(|id| Some(id) != visible_owner))
+    {
         return Err(DENIED);
     }
     let batch: Vec<_> = packages
@@ -157,8 +159,13 @@ pub(crate) async fn search(
         .ok_or(INVALID)?;
     let position = cursor(input["cursor"].as_str().unwrap_or_default())?;
     let limit = input["max_results"].as_i64().unwrap_or(50).clamp(1, 100) as usize;
-    let visible = catalogue(tx, agent).await?;
-    let (packages, full) = select(visible.packages, agent, &parts, position.0)?;
+    let visible = catalogue_for(tx, agent, extra::direct_owner(&parts).map_err(failure)?).await?;
+    let (packages, full) = select(
+        visible.packages,
+        visible.personal_owner.map(|(id, _)| id),
+        &parts,
+        position.0,
+    )?;
     let needle = fold(query);
     let (mut hits, next) =
         tokio::task::spawn_blocking(move || scan(packages, position, &needle, text, limit))

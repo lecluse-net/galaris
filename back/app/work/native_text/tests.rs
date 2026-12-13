@@ -3,6 +3,24 @@ use crate::core::{database, settings::Settings};
 
 #[test]
 fn native_text_preserves_plain_editorial_paragraphs_and_rejects_embeds() {
+    let formatted = "<p>Compare <strong>A &amp; B</strong></p><ul><li>Cost</li><li>Time</li></ul>";
+    let objective = crate::app::work::native_create::editorial_html(formatted).unwrap();
+    assert!(!crate::app::work::native_plan::reserve::has_text_result_contract(
+        "<p>Write a <strong>document</strong></p>"
+    ));
+    assert_eq!(
+        plain_objective(&objective, "text/html").as_deref(),
+        Some("Compare A & B\n• Cost\n• Time")
+    );
+    for unsupported in [
+        "<p>Open <strong>document:</strong>//synthetic</p>",
+        "<p>Open <a href=\"https://example.invalid\">a link</a></p>",
+        "<p>Read <img src=\"resource://synthetic\"></p>",
+        "<p>Read <strong>![image]</strong></p>",
+    ] {
+        assert!(crate::app::work::native_create::editorial_html(unsupported).is_none(), "{unsupported}");
+        assert!(plain_objective(unsupported, "text/html").is_none(), "{unsupported}");
+    }
     assert_eq!(
         plain_objective(
             "<p>Question &amp; détail</p><p>Autre ligne<br>Fin.</p>",

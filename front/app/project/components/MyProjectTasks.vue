@@ -20,7 +20,7 @@
     </q-list>
     <q-card-section v-else>{{ t('project.noOpen') }}</q-card-section>
   </q-card>
-  <TaskDialog v-if="selectedTask" :key="selectedTask" :task-id="selectedTask" @close="selectedTask = undefined" />
+  <TaskDialog v-if="selectedTask" v-model:task-id="selectedTask" @close="selectedTask = undefined" />
 </template>
 <script setup lang="ts">
 import { TaskDialog, useTaskDialog } from '../useTaskDialog'

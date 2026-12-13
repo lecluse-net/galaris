@@ -33,5 +33,6 @@ test "$(document_status "${document_owner[@]}" "$document_collection/$data_paren
 [[ "$(document_http --fail "${document_owner[@]}" "$document_collection/$data_parent/attachments/$data_attachment/info")" == *"$data_attachment"* ]]
 [[ "$(document_http --fail "${document_owner[@]}" "$document_collection/$text_parent/attachments/$retained_id/info")" == *"$retained_id"* ]]
 test "$(document_status "${document_reader[@]}" "$document_collection/$text_parent/attachments")" = 403
-test "$(document_status "${document_reader[@]}" "$document_collection/$data_parent/attachments/$data_attachment/info")" = 403
+# Data attachment lookups conceal inaccessible parents just like missing attachments.
+test "$(document_status "${document_reader[@]}" "$document_collection/$data_parent/attachments/$data_attachment/info")" = 404
 echo 'Document and folder sharing reads, active and retained Text attachments, and native Data attachment metadata passed.'

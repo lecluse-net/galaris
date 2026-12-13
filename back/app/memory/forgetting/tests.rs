@@ -109,6 +109,7 @@ fn draft(text: &str) -> Draft {
     Draft {
         html: format!("<p>{text}</p>"),
         visible: text.to_owned(),
+        temporal: None,
         keywords: Some(vec!["Exemple".to_owned()]),
     }
 }

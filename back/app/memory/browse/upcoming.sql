@@ -2,6 +2,7 @@
 admitted AS MATERIALIZED (
     SELECT p.id,p.item,m.search_text,m.temporal
     FROM potential p JOIN public.memory_items m ON m.id=p.id AND m.deleted_at IS NULL
+    CROSS JOIN criteria search
     CROSS JOIN LATERAL (/* media analysis admission */) media
     WHERE media.decision=1 AND current_setting('transaction_isolation')='read committed'
       AND (m.node_kind <> 'document' OR (
@@ -9,8 +10,11 @@ admitted AS MATERIALIZED (
           AND m.metadata->>'document_summary_hash' = p.item->'metadata'->>'document_summary_hash'
           AND m.title = p.item->>'title' AND m.keywords = p.item->'keywords'
       ))
-      AND NOT EXISTS (SELECT FROM public.memory_contact_items d WHERE d.item_id=p.id)
-      AND NOT EXISTS (SELECT FROM public.memory_topic_contact_items d WHERE d.item_id=p.id)
+      AND NOT EXISTS (SELECT FROM public.memory_contact_items d WHERE d.item_id=p.id
+          AND (d.owner_agent_id<>$1 OR d.contact_item_id IS DISTINCT FROM search.contact_context))
+      AND NOT EXISTS (SELECT FROM public.memory_topic_contact_items d
+          JOIN public.memory_topic_contact_scopes s ON s.id=d.scope_id WHERE d.item_id=p.id
+          AND (s.owner_agent_id<>$1 OR s.contact_item_id IS DISTINCT FROM search.contact_context))
 )
 SELECT p.id,p.temporal,
        p.item || jsonb_build_object('urls',ARRAY(SELECT url FROM public.memory_urls WHERE memory_node_id=p.id

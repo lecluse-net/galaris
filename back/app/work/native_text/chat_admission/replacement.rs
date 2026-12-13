@@ -20,7 +20,8 @@ pub(crate) async fn confirm(
           AND p.agent_id=w.agent_id AND p.requester_user_id=w.requester_user_id
           AND p.messenger_connection_id=w.messenger_connection_id AND p.message_group_id=w.message_group_id
           AND p.goal_id IS NULL AND p.project_task_id IS NULL AND p.plan IS NULL
-          AND p.topic_id IS NULL AND p.requester_agent_id IS NULL AND p.message_platform='internal'
+          AND p.contact_memory_item_id IS NOT DISTINCT FROM w.contact_memory_item_id
+          AND p.topic_id IS NOT DISTINCT FROM w.topic_id AND p.requester_agent_id IS NULL AND p.message_platform='internal'
           AND p.data->>'origin'='conversation' AND l.action_key=p.data->>'conversation_action_key'
           AND p.data->'conversation_round_id'=to_jsonb(l.round_id)
           AND l.action_key ~ '^(direct-submit|submit|replace):[0-9a-f]{32}$'

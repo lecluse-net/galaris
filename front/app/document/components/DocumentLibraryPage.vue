@@ -51,7 +51,7 @@
             <template #after>
               <aside v-if="chatStarted && canAccessChat" class="documents-chat-pane">
                 <Teleport :to="mobileChatHost ?? 'body'" :disabled="!$q.screen.lt.md || !mobileChatHost">
-                  <DocumentConversationPanel :document-id="displayedDocumentId" :before-send="prepareChatMessage" :capture-document-focus="captureChatDocumentFocus" :visible="chatOpen"
+                  <AgentConversationPanel :object-uri="displayedDocumentId && 'document://' + displayedDocumentId" :before-send="prepareChatMessage" :context-text="captureChatDocumentFocus" :visible="chatOpen"
                     @close="chatOpen = false" @open-document="openChatDocument" />
                 </Teleport>
               </aside>
@@ -168,7 +168,7 @@ import { useQuasar, type QMenu } from 'quasar'
 import { documentFormats, formatDisplayLabel, type DocumentCreationMode, type DocumentFormatCode } from '../documentFormats'
 import { useAgentChoices } from '@/app/agent'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
-import { AgentConversationPanel as DocumentConversationPanel, conversationPanel, type DocumentFocus } from '@/core/util'
+import { AgentConversationPanel, conversationPanel } from '@/core/util'
 import { OwnerSelect } from '@/app/share'
 import { documentIdFromRouteQuery, documentNavigationKey, documentResourceHref, DocumentNavigationButtons, documentWorkspaceViewKey, PageHeader, useDocumentHistory } from '@/core/util'
 import { websocket } from '@/core/websocket'
@@ -286,10 +286,11 @@ async function prepareChatMessage(): Promise<boolean> {
   }
   return !disposed && generation === selectionGeneration && displayedDocumentId.value === id
 }
-function captureChatDocumentFocus(): DocumentFocus | null {
-  if (!displayedDocumentId.value) return null
+function captureChatDocumentFocus(): string | undefined {
+  if (!displayedDocumentId.value) return
   const editor = $q.screen.lt.md ? mobileDocumentEditor.value : documentEditor.value
-  return editor?.captureFocus() ?? null
+  const focus = editor?.captureFocus()
+  return focus ? JSON.stringify(focus) : undefined
 }
 async function openChatDocument(id: string): Promise<void> {
   await openRouteDocument(id)

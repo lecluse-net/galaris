@@ -49,6 +49,7 @@ struct Source {
     input: Value,
     launch_snapshot: Value,
     parent_run_id: Option<Uuid>,
+    uncertain: bool,
 }
 
 fn invalid(message: &'static str) -> ApiError {
@@ -58,6 +59,9 @@ fn invalid(message: &'static str) -> ApiError {
 impl Source {
     fn inputs(&self) -> Result<Map<String, Value>, ApiError> {
         let snapshot = &self.launch_snapshot;
+        if self.uncertain {
+            return Err(invalid("Reconcile the previous activity before retrying"));
+        }
         if !matches!(self.status.as_str(), "error" | "cancelled" | "success") {
             return Err(invalid("Only a terminal run can be retried"));
         }
@@ -90,46 +94,53 @@ impl Source {
         {
             return Err(invalid("The original launch context cannot be restarted"));
         }
-        // Historical Python snapshots contain extra fields and may describe
-        // activities since removed from the current revision. Only consult
-        // their start declaration. Admission compiles the new executable.
-        let graph = &snapshot["definition"]["graph"];
-        let unsupported = || invalid("Unsupported frozen Process definition");
-        if graph["schema_version"] == "galaris.bpmn/v1" {
-            return self.input.as_object().cloned().ok_or_else(unsupported);
-        }
-        if graph["schema_version"] != "galaris.bpmn/v2" || !graph["io_specification"].is_null() {
-            return Err(unsupported());
-        }
-        let mut starts = graph["nodes"]
-            .as_array()
-            .ok_or_else(unsupported)?
-            .iter()
-            .filter(|node| {
-                node["kind"] == "start"
-                    && node["start_event"].is_null()
-                    && node["id"].is_string()
-                    && (snapshot["start_event_id"].is_null()
-                        || node["id"] == snapshot["start_event_id"])
-            });
-        let start = starts.next().ok_or_else(unsupported)?;
-        if starts.next().is_some() {
-            return Err(unsupported());
-        }
-        let fields = match &start["inputs"] {
-            Value::Null => &[][..],
-            Value::Array(names) => names.as_slice(),
-            _ => return Err(unsupported()),
-        };
-        let mut input = Map::new();
-        for field in fields {
-            let name = field.as_str().ok_or_else(unsupported)?;
-            if let Some(value) = self.input.get(name) {
-                input.insert(name.to_owned(), value.clone());
-            }
-        }
-        Ok(input)
+        restart_inputs(snapshot, &self.input)
     }
+}
+
+pub(super) fn restart_inputs(
+    snapshot: &Value,
+    original: &Value,
+) -> Result<Map<String, Value>, ApiError> {
+    // Historical Python snapshots contain extra fields and may describe
+    // activities since removed from the current revision. Only consult
+    // their start declaration. Admission compiles the new executable.
+    let graph = &snapshot["definition"]["graph"];
+    let unsupported = || invalid("Unsupported frozen Process definition");
+    if graph["schema_version"] == "galaris.bpmn/v1" {
+        return original.as_object().cloned().ok_or_else(unsupported);
+    }
+    if graph["schema_version"] != "galaris.bpmn/v2" || !graph["io_specification"].is_null() {
+        return Err(unsupported());
+    }
+    let mut starts = graph["nodes"]
+        .as_array()
+        .ok_or_else(unsupported)?
+        .iter()
+        .filter(|node| {
+            node["kind"] == "start"
+                && node["start_event"].is_null()
+                && node["id"].is_string()
+                && (snapshot["start_event_id"].is_null()
+                    || node["id"] == snapshot["start_event_id"])
+        });
+    let start = starts.next().ok_or_else(unsupported)?;
+    if starts.next().is_some() {
+        return Err(unsupported());
+    }
+    let fields = match &start["inputs"] {
+        Value::Null => &[][..],
+        Value::Array(names) => names.as_slice(),
+        _ => return Err(unsupported()),
+    };
+    let mut input = Map::new();
+    for field in fields {
+        let name = field.as_str().ok_or_else(unsupported)?;
+        if let Some(value) = original.get(name) {
+            input.insert(name.to_owned(), value.clone());
+        }
+    }
+    Ok(input)
 }
 
 async fn retry(
@@ -155,21 +166,27 @@ async fn retry(
         return Err(invalid("Invalid Process revision"));
     }
     let source: Source = sqlx::query_as(
-        "SELECT r.process_id,r.launcher_agent_id,r.status,r.input,r.launch_snapshot,r.parent_run_id,d.code
+        "SELECT r.process_id,r.launcher_agent_id,r.status,r.input,r.launch_snapshot,r.parent_run_id,d.code,
+          (r.error_code IS NOT DISTINCT FROM 'effect_outcome_unknown' OR EXISTS (
+              SELECT FROM process_node_runs n JOIN process_node_attempts a ON a.node_run_id=n.id
+              WHERE n.run_id=r.id AND (n.status='unknown' OR a.status='started'))) AS uncertain
          FROM public.process_runs r JOIN public.process_definitions d ON d.id=r.process_id
          WHERE r.id=$1 AND r.deleted_at IS NULL AND r.engine_code='galaris'
            AND d.deleted_at IS NULL AND d.code IS NOT NULL FOR SHARE OF r,d"
     ).bind(id).fetch_optional(&mut *tx).await?
         .ok_or_else(||ApiError::new(StatusCode::NOT_FOUND,"Internal run not found"))?;
     definition_access(&mut tx, &source.code, &actor, NATIVE_WRITE_ACL).await?;
-    if matches!(request.mode, Mode::Continue) {
-        // A safe checkpoint requires a failed code, REST or tool activity.
-        // None is executable by the deterministic profile. Never restart
-        // earlier activities as a substitute for a reviewed continuation.
-        return Err(invalid(
-            "This run no longer has a safe continuation on the reviewed revision",
-        ));
-    }
+    let (mode, review) = match request.mode {
+        Mode::Restart => ("restart", None),
+        Mode::Continue => (
+            "continue",
+            Some(Review {
+                run: id,
+                graph: &source.launch_snapshot["definition"]["graph"],
+                revision: request.revision.ok_or_else(unsafe_checkpoint)?,
+            }),
+        ),
+    };
     let input = source.inputs()?;
     let agent = source.launcher_agent_id;
     let (definition, row, archived) =
@@ -179,8 +196,8 @@ async fn retry(
     }
     let key = request
         .command_key
-        .map(|command| format!("retry:{id}:restart:{command}"));
-    let receipt = native_launch::admit(
+        .map(|command| format!("retry:{id}:{mode}:{command}"));
+    let receipt = native_launch::admit_in(
         &mut tx,
         &actor,
         agent,
@@ -191,6 +208,8 @@ async fn retry(
         source.launch_snapshot["start_event_id"].as_str(),
         Some(id),
         archived,
+        Some(&state),
+        review,
     )
     .await?;
     // The launcher may have waited for a concurrent command. A read grant
@@ -201,4 +220,64 @@ async fn retry(
         metrics::run_started(&source.code, "galaris");
     }
     Ok(receipt.response(&headers, &source.code).1)
+}
+
+pub(super) fn unsafe_checkpoint() -> ApiError {
+    invalid("This run no longer has a safe continuation on the reviewed revision")
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Review<'a> {
+    run: Uuid,
+    graph: &'a Value,
+    pub(super) revision: i64,
+}
+
+impl Review<'_> {
+    pub(super) async fn checkpoint(
+        self,
+        db: &mut sqlx::PgConnection,
+        current: &Value,
+    ) -> Result<Value, ApiError> {
+        use super::scheduled_run_router::retry::{checkpoint, linear_path};
+        // Lock the evidence until the new attempt and its receipt are committed.
+        sqlx::query("SELECT id FROM process_node_runs WHERE run_id=$1 FOR SHARE")
+            .bind(self.run)
+            .execute(&mut *db)
+            .await?;
+        sqlx::query("SELECT a.id FROM process_node_runs n JOIN process_node_attempts a ON a.node_run_id=n.id
+                     WHERE n.run_id=$1 FOR SHARE OF a")
+            .bind(self.run).execute(&mut *db).await?;
+        let proof = checkpoint(db, self.run, self.graph).await?;
+        let path = linear_path(current).ok_or_else(unsafe_checkpoint)?;
+        let index = path
+            .iter()
+            .position(|n| n["id"] == proof["node"])
+            .ok_or_else(unsafe_checkpoint)?;
+        let task = path[index];
+        if proof["revision"] != self.revision
+            || task["kind"] != "rest"
+            || (super::execution_plan::Plan::mixed(current).is_none()
+                && path[index..path.len() - 1]
+                    .iter()
+                    .any(|n| n["kind"] != "rest"))
+        {
+            return Err(unsafe_checkpoint());
+        }
+        let values: Value = sqlx::query_scalar("SELECT context->'values' FROM process_node_runs
+            WHERE run_id=$1 AND node_key=$2 AND status='error' AND octet_length(context::text)<=5000000")
+            .bind(self.run).bind(task["id"].as_str().ok_or_else(unsafe_checkpoint)?)
+            .fetch_optional(db).await?.ok_or_else(unsafe_checkpoint)?;
+        let results = values
+            .get("results")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+        if !results.is_object() || !values["data"].is_object() {
+            return Err(unsafe_checkpoint());
+        }
+        Ok(
+            serde_json::json!({"source_run":self.run,"node_key":task["id"],"revision":self.revision,
+            "data":values["data"],"results":results}),
+        )
+    }
 }

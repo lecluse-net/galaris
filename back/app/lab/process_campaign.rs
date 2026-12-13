@@ -17,9 +17,9 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use std::sync::LazyLock;
 use uuid::Uuid;
-mod generate;
+pub(super) mod generate;
 pub(super) use generate::{current, generate};
-mod start;
+pub(super) mod start;
 pub(super) mod worker;
 pub(super) use start::start;
 

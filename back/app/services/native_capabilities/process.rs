@@ -103,10 +103,15 @@ impl ProcessRead {
         tx: &mut Transaction<'_, Postgres>,
         agent: i32,
     ) -> Result<(i32, i32, String), InferenceError> {
-        lock_active_manager(tx, agent).await?;
-        lock_internal_execute(tx).await?;
-        let (service, connection) = lock_native_account(tx, agent, "process").await?;
-        require_enabled(tx, service, connection, self.tool()).await?;
+        self.offer(tx,agent,&mut ConversationApproval::default()).await
+    }
+    pub(crate) async fn offer(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        agent: i32,
+        approval: &mut ConversationApproval,
+    ) -> Result<(i32, i32, String), InferenceError> {
+        let (service, connection) = process_offer(tx,agent,self.tool(),approval).await?;
         let level = local_management_scope(tx, connection)
             .await?
             .unwrap_or_else(|| "usage".into());

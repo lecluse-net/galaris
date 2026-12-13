@@ -11,6 +11,7 @@ pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/project/{action}", post(call))
         .merge(super::relay::routes())
+        .merge(super::attachments::routes())
 }
 
 async fn call(

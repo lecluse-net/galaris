@@ -96,6 +96,7 @@ async fn qualify_queue(pool: sqlx::PgPool) {
         .with_state(provider.clone());
     let upstream = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
     let source = Source::seed(&pool, &upstream_url).await;
+    let contact = super::seed_chat_contact(&pool, &source).await;
     let low: i32 = sqlx::query_scalar(
         "INSERT INTO public.llms(llm_provider_id,code,llm_name,label,cost_per_input_token,cost_per_output_token)
          VALUES($1,$2,$3,'Synthetic queue dispatcher',1000,2000) RETURNING id",
@@ -174,16 +175,35 @@ async fn qualify_queue(pool: sqlx::PgPool) {
     // Fill the slot through the production Work API. Its real model response
     // is held until the Chat Work is durably acknowledged in the queue.
     let blocker = occupy_slot(client, &work_items_url, &work_owner, source.agent, &provider).await;
+    let topic = Uuid::new_v4();
+    sqlx::query("WITH topic AS (INSERT INTO topics(id,title) VALUES($1,'Synthetic origami') RETURNING id)
+        UPDATE messenger_rooms SET topic_id=topic.id FROM topic WHERE messenger_rooms.id=$2")
+        .bind(topic).bind(source.room).execute(&pool).await.unwrap();
 
     let command = json!({
         "client_message_id":Uuid::new_v4(),"text":format!("@work {WAITING}"),"text_format":"composer",
         "expected_deep":false,"language":"en",
     });
+    let conflicting = Uuid::new_v4();
+    sqlx::query("WITH item AS (
+        INSERT INTO public.memory_items(id,owner_agent_id,resource_id,content_hash,
+            source_managed,managed_source_kind,managed_source_ref,read_only)
+        VALUES($1,$2,$1::uuid::text,repeat('b',64),true,'messenger_contact',$1::uuid::text,true) RETURNING id)
+        INSERT INTO public.memory_contact_identities
+        (id,owner_agent_id,contact_item_id,identity_kind,namespace,external_id)
+        SELECT gen_random_uuid(),$2,id,'messenger','internal',$3 FROM item")
+        .bind(conflicting).bind(source.agent).bind(format!("user:{}",source.requester))
+        .execute(&pool).await.unwrap();
+    assert_eq!(send(client,&chat,&sender,&command).await.0, StatusCode::FORBIDDEN);
+    assert!(messages(&pool,source.room).await.is_empty());
+    sqlx::query("DELETE FROM public.memory_contact_identities WHERE contact_item_id=$1")
+        .bind(conflicting).execute(&pool).await.unwrap();
     let (status, inbound) = send(client, &chat, &sender, &command).await;
     assert_eq!(status, StatusCode::CREATED, "{inbound}");
     assert_eq!(inbound["text"], WAITING);
     let message: Uuid = serde_json::from_value(inbound["id"].clone()).unwrap();
     let queue = await_queued(&pool, message).await;
+    super::assert_chat_contact(&pool, queue.id, contact).await;
     assert_eq!(queue.status, "CREATE");
     assert_eq!(queue.requester, source.requester);
     assert!(close_cost(queue.cost, 0.013));
@@ -199,6 +219,14 @@ async fn qualify_queue(pool: sqlx::PgPool) {
     assert_eq!(visible_work["id"], json!(queue.id));
     assert_eq!(visible_work["status"], "CREATE");
     assert_eq!(visible_work["revision"], queue.revision);
+    assert_eq!(visible_work["topic_id"], json!(topic));
+    let pause = format!("{work_items_url}/{}/pause", queue.id);
+    let (status, held) = send(client, &pause, &work_owner, &json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{held}");
+    assert_eq!(held["paused"], true);
+    // Future messages may move to another topic while this Work is held.
+    sqlx::query("UPDATE messenger_rooms SET topic_id=NULL WHERE id=$1")
+        .bind(source.room).execute(&pool).await.unwrap();
     let (status, replay) = send(client, &chat, &sender, &command).await;
     assert_eq!(
         (status, &replay["id"]),
@@ -280,6 +308,13 @@ async fn qualify_queue(pool: sqlx::PgPool) {
         StatusCode::FORBIDDEN
     );
     provider.release.add_permits(1);
+    assert_eq!(await_terminal(&pool, blocker).await, "SUCCESS");
+    let held = queued(&pool, message).await.unwrap();
+    assert_eq!(held.attempts, 0);
+    let resume = format!("{work_items_url}/{}/resume", queue.id);
+    let (status, released) = send(client, &resume, &work_owner, &json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{released}");
+    assert_eq!(released["paused"], false);
     assert_eq!(await_terminal(&pool, queue.id).await, "SUCCESS");
     let mut transaction = pool.begin().await.unwrap();
     assert!(matches!(
@@ -320,6 +355,7 @@ async fn qualify_queue(pool: sqlx::PgPool) {
     )
     .await;
     assert_eq!(finished["status"], "SUCCESS", "{finished}");
+    assert_eq!(finished["topic_id"], json!(topic));
     assert_eq!(finished["execution_result"]["result"], ANSWER);
     assert!(close_cost(finished["cost"].as_f64().unwrap(), 0.039));
     assert_eq!(
@@ -359,6 +395,16 @@ async fn qualify_queue(pool: sqlx::PgPool) {
         ]
     );
     assert_eq!(all[4].text, ANSWER);
+    let linked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM public.messenger_messages WHERE messenger_room_id=$1 AND contact_memory_item_id=$2")
+        .bind(source.room).bind(contact).fetch_one(&pool).await.unwrap();
+    assert_eq!(linked, all.len() as i64);
+    let mut replay = pool.begin().await.unwrap();
+    assert_eq!(work_notifications::publish_terminal_work_in(&mut replay,queue.link).await.unwrap(),Some(delivery.notification));
+    sqlx::query("UPDATE public.messenger_messages SET contact_memory_item_id=$2 WHERE id=$1")
+        .bind(delivery.notification).bind(conflicting).execute(&mut *replay).await.unwrap();
+    assert_eq!(work_notifications::publish_terminal_work_in(&mut replay,queue.link).await.unwrap(),None);
+    replay.rollback().await.unwrap();
     assert!(work_operations(&pool, second_queue.id).await.is_empty());
     assert_eq!(
         physical_calls(&pool, second_queue.round, second_queue.id).await,
@@ -668,10 +714,12 @@ async fn model(
         )
     } else {
         assert_eq!(model, MODEL);
-        assert!(request["tools"].is_null() || request["tools"] == json!([]));
-        if prompt == BLOCKER {
+        if prompt.contains(BLOCKER) {
+            // The slot occupier runs as the owner with a Chat account.
             (Phase::Occupier, None)
         } else {
+            // The team requester must not inherit the owner's tools.
+            assert!(request["tools"].is_null() || request["tools"] == json!([]));
             assert!(
                 prompt.contains(WAITING) && prompt.contains(PREPARED_CONTEXT),
                 "{prompt}"

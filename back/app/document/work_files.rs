@@ -81,6 +81,56 @@ pub(crate) async fn sealed_text(
         .ok_or(InferenceError::Forbidden)
 }
 
+/// Confirm a current native text source without recording a content access.
+/// Pin both principals' sharing evidence before evaluating the ordinary
+/// file_info policy. Evidence-backed documents require a separate provider.
+pub(crate) async fn source_info(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    uri: &str,
+) -> Result<Value, InferenceError> {
+    let id = uuid(uri.strip_prefix("document://").ok_or(INVALID)?)?;
+    let manager: i32 = sqlx::query_scalar(
+        "WITH selected AS MATERIALIZED (
+            SELECT d.share_id,d.owner_user_id,d.owner_agent_id,a.user_id
+            FROM public.documents d JOIN public.share_configs s ON s.id=d.share_id
+            JOIN public.agents a ON a.id=$2 AND a.deleted_at IS NULL
+            JOIN public.users u ON u.id=a.user_id AND u.is_active AND NOT u.invitation_pending
+            WHERE d.id=$1 AND d.deleted_at IS NULL AND s.deleted_at IS NULL
+              AND s.resource_kind='document' AND d.document_format='text'
+              AND d.provider_code='native' AND d.storage_kind='text'
+              AND octet_length(d.content)<=8000000
+              AND d.content_hash=encode(sha256(convert_to(d.content,'UTF8')),'hex')
+              AND NOT (d.metadata ?| ARRAY['evidence_validator','source_evidence'])
+              AND NOT EXISTS (SELECT FROM public.document_sources r WHERE r.document_id=d.id
+                              AND r.metadata ?| ARRAY['evidence_validator','source_evidence'])
+              AND NOT EXISTS (SELECT FROM public.memory_items m WHERE m.id=d.id
+                              AND m.metadata ?| ARRAY['evidence_validator','source_evidence'])
+            FOR SHARE OF d,s,a,u
+         ), rights AS MATERIALIZED (
+            SELECT e.id FROM public.share_effective_access e JOIN selected d ON e.share_id=d.share_id
+            WHERE e.agent_id=$2 OR e.user_id=d.user_id ORDER BY e.id FOR SHARE OF e
+         )
+         SELECT user_id FROM selected CROSS JOIN (SELECT count(*) FROM rights) locked",
+    )
+    .bind(id)
+    .bind(agent)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| InferenceError::Storage)?
+    .ok_or(InferenceError::Forbidden)?;
+    read(
+        tx,
+        manager,
+        agent,
+        None,
+        "file_info",
+        json!({"uri":uri,"include_checksum":true}),
+        false,
+    )
+    .await
+}
+
 pub(crate) async fn read(
     tx: &mut Tx<'_>,
     requester: i32,
@@ -193,7 +243,7 @@ pub(crate) async fn read(
     Ok(result)
 }
 
-pub(super) fn page(
+pub(crate) fn page(
     body: &str,
     media: &str,
     profile: &str,

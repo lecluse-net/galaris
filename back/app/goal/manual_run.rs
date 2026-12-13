@@ -443,6 +443,19 @@ pub(crate) async fn serve_manual_runs(
     encryption: Arc<Encryption>,
     shutdown: CancellationToken,
 ) {
+    let state = crate::core::http::AppState {
+        pool: pool.clone(),
+        encryption: Some(encryption.clone()),
+        secure_cookies: false,
+        shutdown: shutdown.clone(),
+    };
+    tokio::join!(
+        super::mcp::question::external::serve(state),
+        run_scheduler(pool, encryption, shutdown)
+    );
+}
+
+async fn run_scheduler(pool: PgPool, encryption: Arc<Encryption>, shutdown: CancellationToken) {
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut agenda_cursor = None;
     let mut terminal_cursor = None;

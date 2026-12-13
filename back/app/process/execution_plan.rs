@@ -121,6 +121,7 @@ pub(super) fn scalar_reply(declaration: &Value, value: &Value, typed: bool) -> O
 #[serde(rename_all = "snake_case")]
 enum NodeKind {
     Start,
+    Rest,
     EventWait,
     Task,
     HumanTask,
@@ -290,7 +291,24 @@ impl Plan {
     }
 
     pub(crate) fn from_frozen(graph: &Value) -> Option<Self> {
-        Self::from_graph(graph, None)
+        Self::from_graph(graph, None, false)
+    }
+
+    /// Direct launches may alternate managed tasks and REST on a single path.
+    pub(super) fn mixed(graph: &Value) -> Option<Self> {
+        let path = super::scheduled_run_router::retry::linear_path(graph)?;
+        let [_, activities @ .., _] = path.as_slice() else { return None };
+        if !activities.iter().any(|node| node["kind"] == "rest")
+            || !activities.iter().any(|node| node["kind"] == "task")
+            || activities.iter().any(|node| node["kind"] != "task" && node["kind"] != "rest")
+        {
+            return None;
+        }
+        Self::from_graph(graph, None, true).filter(Self::managed_tasks)
+    }
+
+    pub(super) fn running(graph: &Value, run: Uuid) -> Option<Self> {
+        Self::from_frozen_with_files(graph, run).or_else(|| Self::mixed(graph))
     }
 
     /// Only reserved runs can bind File values. Calendar and direct launch
@@ -302,7 +320,7 @@ impl Plan {
     }
 
     pub(super) fn from_frozen_with_files(graph: &Value, run: Uuid) -> Option<Self> {
-        Self::from_graph(graph, Some(run))
+        Self::from_graph(graph, Some(run), false)
     }
 
     pub(super) fn has_files(&self) -> bool {
@@ -322,7 +340,7 @@ impl Plan {
             })
     }
 
-    fn from_graph(graph: &Value, run: Option<Uuid>) -> Option<Self> {
+    fn from_graph(graph: &Value, run: Option<Uuid>, mixed: bool) -> Option<Self> {
         if let Some(variables) = graph["variables"].as_array()
             && variables.iter().any(|v| v["type"] == "File")
             && !super::bpmn_linear_compiler::call_profile::declarations(variables)
@@ -375,6 +393,9 @@ impl Plan {
         let mut uses_python = false;
         let mut nodes = BTreeMap::new();
         for node in graph.nodes {
+            if node.kind == NodeKind::Rest && !mixed {
+                return None;
+            }
             if event_only
                 && !matches!(node.kind, NodeKind::Start | NodeKind::End)
                 && (legacy || node.kind != NodeKind::EventWait)
@@ -407,12 +428,12 @@ impl Plan {
             }
             if !matches!(
                 node.kind,
-                NodeKind::Start | NodeKind::Python | NodeKind::EventWait
+                NodeKind::Start | NodeKind::Python | NodeKind::EventWait | NodeKind::Rest
             ) && !human
                 && !model
                 && !assigned
                 && !node.inputs.is_empty()
-                || !matches!(node.kind, NodeKind::End | NodeKind::Python | NodeKind::Task | NodeKind::HumanTask)
+                || !matches!(node.kind, NodeKind::End | NodeKind::Python | NodeKind::Task | NodeKind::HumanTask | NodeKind::Rest)
                     && !node.outputs.is_empty()
                 || node
                     .inputs
@@ -472,7 +493,7 @@ impl Plan {
                     return None;
                 }
                 uses_python = true;
-            } else if !assigned
+            } else if !assigned && node.kind != NodeKind::Rest
                 && !(node.config.is_empty()
                     || matches!(node.kind, NodeKind::Start | NodeKind::End)
                         && node.config.len() == 1
@@ -511,7 +532,7 @@ impl Plan {
             let incoming = ingresses.get(key).copied().unwrap_or_default();
             match (node.kind, incoming, outgoing) {
                 (NodeKind::Start, 0, [flow]) if flow.condition.is_none() => (),
-                (NodeKind::Python | NodeKind::Task | NodeKind::HumanTask | NodeKind::EventWait, 1, [flow])
+                (NodeKind::Python | NodeKind::Task | NodeKind::HumanTask | NodeKind::EventWait | NodeKind::Rest, 1, [flow])
                     if flow.condition.is_none() =>
                 {
                     ()
@@ -908,7 +929,7 @@ impl Plan {
                     decision: Some(decision),
                 })
             }
-            NodeKind::EventWait => None, // Only the scheduler can consume the durable receipt.
+            NodeKind::Rest | NodeKind::EventWait => None,
             NodeKind::Task => Some(Transition::ModelDecision),
             NodeKind::HumanTask => Some(Transition::HumanDecision),
             NodeKind::Python => Some(Transition::Python),

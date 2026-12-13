@@ -69,6 +69,11 @@ fn active() -> bool {
     true
 }
 
+pub(super) fn goal_description(value: &str) -> Option<String> {
+    let (html, visible) = editorial::text_instruction(value)?;
+    (editorial::safe_text(&html) && editorial::safe_text(&visible)).then_some(html)
+}
+
 fn invalid(message: &'static str) -> ApiError {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message)
 }
@@ -104,18 +109,50 @@ pub(super) async fn create(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
     global: bool,
-    input: NewGoal,
+    mut input: NewGoal,
 ) -> Result<Uuid, ApiError> {
+    input.referrer.user_id = input.referrer.user_id.trim().to_owned();
     insert(tx, actor.user.id, global, input, Uuid::new_v4(), Some((actor,true))).await
+}
+
+/// Only an exact, automatically runnable process can be selected by an agent.
+/// The serialized selection is part of the approval and is resolved again at use.
+#[derive(serde::Serialize)]
+pub(super) struct ScheduledProcess {
+    agent: i32,
+    definition: i32,
+    revision: i32,
+    label: String,
+}
+
+impl ScheduledProcess {
+    pub(super) async fn resolve(
+        tx: &mut Transaction<'_, Postgres>,
+        agent: i32,
+        code: &str,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        Ok(crate::app::process::scheduled_admission::scheduled_target(tx, agent, code)
+            .await?
+            .map(|(definition, revision, label)| Self { agent, definition, revision, label }))
+    }
+
+    pub(super) fn definition(&self) -> i32 {
+        self.definition
+    }
 }
 
 pub(super) async fn create_as(
     tx: &mut Transaction<'_, Postgres>,
     operator: i32,
     global: bool,
-    input: NewGoal,
+    mut input: NewGoal,
     goal: Uuid,
+    process: Option<ScheduledProcess>,
 ) -> Result<Uuid, ApiError> {
+    if process.as_ref().is_some_and(|p| p.agent != input.agent_id) {
+        return Err(conflict("Process owner changed."));
+    }
+    input.process_definition_id = process.map(|p| p.definition);
     insert(tx, operator, global, input, goal, None).await
 }
 
@@ -151,10 +188,8 @@ async fn insert(
     if modes != 1 {
         return Err(invalid("A Goal requires exactly one trigger mode."));
     }
-    if shared.is_none() && (input.parent_goal_id.is_some() || input.process_definition_id.is_some()) {
-        return Err(conflict(
-            "Native Goal creation currently requires a delay or fixed recurrence for a Work cycle.",
-        ));
+    if shared.is_none() && input.parent_goal_id.is_some() {
+        return Err(conflict("Agent-created Goals require a delay or fixed recurrence."));
     }
     if input
         .recurrence
@@ -164,9 +199,8 @@ async fn insert(
     {
         return Err(invalid("Invalid Goal recurrence or schedule."));
     }
-    let description = editorial::editorial_html(&input.description)
-        .filter(|html| editorial::safe_text(html))
-        .ok_or_else(|| invalid("Goal HTML must contain supported editorial paragraphs."))?;
+    let description = goal_description(&input.description)
+        .ok_or_else(|| invalid("Provide a valid text-only Goal description."))?;
     if let Some(category) = input.category_id
         && sqlx::query_scalar::<_, i32>(
             "SELECT id FROM public.goal_categories WHERE id=$1 AND created_by=$2 AND deleted_at IS NULL FOR SHARE",
@@ -177,8 +211,8 @@ async fn insert(
     }
     lock_managed_agent(tx, input.agent_id, operator, global).await?;
     let (requester, platform) = if let Some((actor,native)) = shared {
-        validate_parent(tx, actor, global, goal, input.parent_goal_id, input.schedule_enabled).await?;
-        validate_process(tx, actor, input.agent_id, input.process_definition_id, true).await?;
+        validate_parent(tx, actor.into(), global, goal, input.parent_goal_id, input.schedule_enabled).await?;
+        validate_process(tx, actor.into(), input.agent_id, input.process_definition_id, true).await?;
         input.referrer.resolve(tx, input.agent_id, native).await?
     } else {
         shared::native_referrer(tx, input.agent_id, input.referrer.connection_id, &input.referrer.user_id).await?
@@ -308,11 +342,10 @@ async fn lock_goal(
 }
 
 impl LockedGoal {
-    pub(super) fn work_mode(&self) -> bool {
+    pub(super) fn managed_mode(&self) -> bool {
         !self.is_weekly_retrospective
             && (self.cycle_delay_seconds.is_some() || self.recurrence.is_some())
             && self.parent_goal_id.is_none()
-            && self.process_definition_id.is_none()
     }
 
     pub(super) fn review_mode(&self) -> bool {
@@ -357,7 +390,12 @@ impl LockedGoal {
             }
             match referrers::resolve(tx,self.agent_id,connection,identity).await {
                 Ok((Some(id),platform)) if id==requester &&
-                    self.referrer_platform.as_deref()==Some(platform.as_str())=>return Ok(Some(id)),
+                    self.referrer_platform.as_deref()==Some(platform.as_str())=>{
+                        return sqlx::query_scalar(
+                            "SELECT id FROM public.users WHERE id=$1 AND is_active
+                             AND NOT invitation_pending FOR SHARE",
+                        ).bind(id).fetch_optional(&mut **tx).await;
+                    },
                 Err(error) if error.status().is_server_error()=>return Err(sqlx::Error::Protocol(
                     "Goal referrer verification failed".into())),
                 _=>{}

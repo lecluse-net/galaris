@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
 use std::sync::LazyLock;
 mod generation;
+mod catalogue;
 type Tx<'a> = Transaction<'a, Postgres>;
 const DENIED: InferenceError = InferenceError::Forbidden;
 const INVALID: InferenceError =
@@ -35,6 +36,10 @@ pub(crate) fn schema(op: Op) -> Value {
     if let Op::Lab(change)=op{return crate::app::lab::mcp::change::schema(change);}
     if op == Op::DocumentShare {
         return crate::app::document::mcp_share::schema();
+    }
+    #[cfg(target_os = "linux")]
+    if op == Op::AudioMessage {
+        return crate::app::mcp::native::audio_message::schema();
     }
     if op==Op::GenerateImage{
         return json!({"additionalProperties":false,"properties":{"prompt":{"type":"string"},"attachments":{"anyOf":[{"type":"string"},{"items":{"type":"string"},"type":"array"},{"type":"null"}],"default":null},"destination":{"default":"","title":"Destination"},"width":{"anyOf":[{"description":"Preferred output dimension in pixels; native size is chosen best effort. Supply both width and height.","minimum":1,"type":"integer"},{"type":"null"}],"default":null},"height":{"anyOf":[{"description":"Preferred output dimension in pixels; native size is chosen best effort. Supply both width and height.","minimum":1,"type":"integer"},{"type":"null"}],"default":null}},"required":["prompt"],"type":"object"});
@@ -84,13 +89,14 @@ pub(crate) async fn grant(tx: &mut Tx<'_>, caller: i32, op: Op) -> Result<Grant,
     .fetch_one(&mut **tx)
     .await
     .map_err(storage)?;
-    let owner = matches!(op,Op::Generation(_) | Op::GenerateImage | Op::PdfPage | Op::File(_) | Op::Topic(_) | Op::Lab(_) | Op::Calendar(_))||matches!(op,Op::Process(change) if change.owner())||matches!(op,Op::Goal(caps::GoalChange::RunNow|caps::GoalChange::Tracking));
+    let owner = matches!(op,Op::AudioMessage | Op::Generation(_) | Op::GenerateImage | Op::PdfPage | Op::File(_) | Op::Topic(_) | Op::Lab(_) | Op::Calendar(_))||matches!(op,Op::Process(change) if change.owner())||matches!(op,Op::Goal(caps::GoalChange::RunNow|caps::GoalChange::Tracking));
     let privileges: &[&str] = match op {
+        Op::AudioMessage => &["CHAT_SEND"],
         Op::Generation(_) | Op::GenerateImage | Op::PdfPage=>&["FILE_EDIT"],
         Op::Goal(_)=> &["GOAL_EDIT"],
         Op::Calendar(_) => &["CALENDAR_EDIT"],
         Op::Topic(_)=>&["TOPIC_EDIT"],
-        Op::Lab(caps::LabChange::CancelCampaign|caps::LabChange::ProcessDataset)=>&["PROCESS_EVALUATION_EDIT"],
+        Op::Lab(caps::LabChange::GenerateDataset|caps::LabChange::StartCampaign|caps::LabChange::CancelCampaign|caps::LabChange::ProcessDataset)=>&["PROCESS_EVALUATION_EDIT"],
         Op::Lab(_)=>&crate::app::lab::mcp::change::EDIT,
         Op::Skill(change) if change.assignment() => &["SKILL_ASSIGN"],
         Op::Skill(_) => &["SKILL_EDIT"],
@@ -128,7 +134,7 @@ pub(crate) async fn grant(tx: &mut Tx<'_>, caller: i32, op: Op) -> Result<Grant,
     if op.account().is_none()
         && !matches!(
             op,
-            Op::TestAccount | Op::Process(_) | Op::Goal(_) | Op::Calendar(_) | Op::Topic(_) | Op::Lab(_) | Op::Skill(_) | Op::File(_) | Op::Generation(_) | Op::GenerateImage | Op::PdfPage | Op::DocumentShare | Op::AnalysisStart | Op::AnalysisCancel
+            Op::AudioMessage | Op::TestAccount | Op::RefreshCatalogue | Op::Process(_) | Op::Goal(_) | Op::Calendar(_) | Op::Topic(_) | Op::Lab(_) | Op::Skill(_) | Op::File(_) | Op::Generation(_) | Op::GenerateImage | Op::PdfPage | Op::DocumentShare | Op::AnalysisStart | Op::AnalysisCancel
         )
         && (level != "all"
             || !lock_any(tx, manager, None, &["SERVICE_EDIT"])
@@ -153,6 +159,15 @@ pub(crate) async fn grant(tx: &mut Tx<'_>, caller: i32, op: Op) -> Result<Grant,
         }
         let pair=caps::file_delivery_access(tx,caller).await?;
         authority.as_array_mut().ok_or(DENIED)?.push(json!(pair));
+    }
+    if op == Op::AudioMessage {
+        #[cfg(not(target_os = "linux"))]
+        return Err(DENIED);
+        #[cfg(target_os = "linux")]
+        {
+            let proof = crate::app::mcp::native::audio_message::scope(tx, caller, manager).await?;
+            authority.as_array_mut().ok_or(DENIED)?.push(proof);
+        }
     }
     if let Some(pair)=skill_account{authority.as_array_mut().ok_or(DENIED)?.push(json!(pair))}
     let hash=Sha256::digest(authority.to_string()).into();
@@ -210,6 +225,8 @@ impl Request {
                 Op::Add
                     | Op::TestAccount
                     | Op::TestService
+                    | Op::RefreshCatalogue
+                    | Op::AudioMessage
                     | Op::Process(_)
                     | Op::Goal(_) | Op::Calendar(_) | Op::Topic(_) | Op::Lab(_) | Op::Skill(_)
                     | Op::File(_) | Op::Generation(_) | Op::GenerateImage | Op::PdfPage | Op::DocumentShare | Op::AnalysisStart | Op::AnalysisCancel
@@ -266,12 +283,15 @@ impl Request {
         let details = match self.op {
             Op::File(change)=>return format!("{} · {}",change.tool().name,fields),
             Op::Topic(change)=>return format!("{} · {}",change.tool().name,fields),
+            Op::Lab(caps::LabChange::GenerateDataset)=>return format!("lab_process_dataset_generate · paid model call · {}",fields),
+            Op::Lab(caps::LabChange::StartCampaign)=>return format!("lab_process_campaign_start · {} · {}",fields["mode"].as_str().unwrap_or("live"),fields),
             Op::Lab(change)=>return format!("{} · {} · {}",change.tool().name,fields["mechanism"],fields),
             Op::Calendar(_) => return format!("{} · {}",self.op.tool().name,fields),
             Op::Goal(change)=>return crate::app::goal::mcp::preview(change,fields),
             Op::Skill(change) => return crate::app::skill::change::preview(change, fields),
             Op::DocumentShare => return format!("document_share · {}",fields),
             Op::Generation(_) => return generation::preview(self.op.tool().name, fields),
+            Op::AudioMessage => return format!("messenger_send_audio_message · Chat · {}",fields),
             Op::GenerateImage=>return format!("image_generate · {}",fields),
             Op::PdfPage=>return format!("image_from_pdf · {} · page {} → {}",fields["file"],fields["page"],fields["destination"]),
             Op::AnalysisStart => return format!("document_analyze · {} · {} · {} calls max", fields["uri"],fields["model_slot"],fields["max_calls"]),
@@ -310,6 +330,7 @@ impl Request {
                 return format!("{} · MCP · {}",self.op.tool().name,
                     super::mcp_preview::candidates::public_code(fields["candidate_reference"].as_str().unwrap_or_default()).unwrap_or_default());
             }
+            Op::RefreshCatalogue => return format!("{} · {}", self.op.tool().name, fields),
             Op::TestAccount | Op::TestService => {
                 return format!("{} · MCP", fields["service_code"]);
             }
@@ -394,6 +415,15 @@ impl Request {
         if permit.scope != scope || permit.hash != self.hash {
             return Err(DENIED);
         }
+        #[cfg(target_os = "linux")]
+        if self.op == Op::AudioMessage {
+            self.work.ok_or(DENIED)?;
+            let target = crate::app::mcp::native::audio_message::scope(tx, caller, permit.manager).await?;
+            if self.args["user"] != target["sender"] && self.args["user"] != format!("user:{}",permit.manager) {
+                return Err(DENIED);
+            }
+            return Ok(json!({"authority":self.hash,"reference_before":{"eligible":true,"target":target}}));
+        }
         if let Op::Generation(operation) = self.op {
             self.generation()?;
             let model = crate::app::multimedia::managed_model_in(
@@ -470,6 +500,10 @@ impl Request {
             .await?;
             return Ok(json!({"authority": self.hash, "reference_before": state}));
         }
+        if self.op == Op::RefreshCatalogue {
+            let state = catalogue::targets(tx, caller, &permit.level, &self.args).await?;
+            return Ok(json!({"authority": self.hash, "reference_before": state}));
+        }
         if self.op==Op::Process(caps::ProcessChange::Sync){
             let config=crate::app::process::mcp::change::discovery::Discovery::prepare(tx,key,&self.args).await?;
             return Ok(json!({"authority": self.hash,"reference_before":config.snapshot}));
@@ -480,7 +514,7 @@ impl Request {
                 caller,
                 &permit.level,
                 change,
-                &self.args, self.operation,
+                &self.args, self.operation, Some(key),
             ))
             .await?;
             return Ok(json!({"authority":self.hash,"reference_before":state}));
@@ -570,7 +604,7 @@ impl Request {
         key: &Encryption,
         work: Option<uuid::Uuid>,
     ) -> Result<Value, InferenceError> {
-        if matches!(self.op, Op::Generation(_)) {
+        if matches!(self.op, Op::Generation(_) | Op::AudioMessage) {
             // Generation admission requires the principal's bound ledger permit.
             return Err(DENIED);
         }
@@ -618,7 +652,7 @@ impl Request {
         if let Op::Process(change) = self.op {
             let manager = grant(tx, caller, self.op).await?.manager;
             return Box::pin(crate::app::process::mcp::change::apply(
-                tx, manager, change, &self.args, before, work, self.operation,
+                tx, manager, change, &self.args, before, work, self.operation, Some(key),
             ))
             .await;
         }

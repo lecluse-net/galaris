@@ -1,6 +1,6 @@
 # Suivi de la migration Rust
 
-- HEAD : `a644abdc`. Empreinte des entrées locales : `ebfc0a0607e0ac4ba54c1072bd223eaa75c5790135482dae899e3070d5dca0dd`.
+- HEAD : `12432118`. Empreinte des entrées locales : `bcdf8bf2d4cd4aad74ca9e9c9fa2f6c6f51df4e21f12c614ae2fdbf9b62a59a4`.
 - Portes du relevé : `inference` **non exécutée**, `dbadmin` **non exécutée**, `work` **non exécutée**, `memory` **non exécutée**, `document` **non exécutée**, `calendar` **non exécutée**, `auth` **non exécutée**, `console-admin` **non exécutée**.
 - **24 modules reçus à 100 %** dans le [registre de réception](project/plans/migration-progressive-rust.md). Ces preuves restent liées à leurs instantanés documentés.
 
@@ -10,10 +10,10 @@ Le registre couvre **76 modules déclarés côté Python**, dont **23 reçus à 
 
 `app.agent`, `app.harnesses`, `core.team`, `bridge.sunoapi`, `bridge.elevenlabs`, `bridge.calendar`, `bridge.azure_speech`, `bridge.xai`, `bridge.nvidia`, `bridge.ollama`, `bridge.deepseek`, `bridge.byteplus`, `bridge.fireworks`, `core.websocket` (hors liste), `bridge.together`, `bridge.cohere`, `bridge.mistral`, `bridge.perplexity`, `bridge.groq`, `bridge.models_dev`, `app.onboarding`, `app.webhook`, `bridge.cerebras`, `app.dashboard`.
 
-Le relevé couvre 58 périmètres fonctionnels.
-**1713 fichiers Rust / 1603 Python** hors tests, soit **51.7%** des fichiers de code dans ce périmètre.
+Le relevé couvre 59 périmètres fonctionnels.
+**1764 fichiers Rust / 1603 Python** hors tests, soit **52.4%** des fichiers de code dans ce périmètre.
 
-Le serveur Rust autonome expose **193 contrats**. Le registre en classe 48 comme partiels et 0 comme absents.
+Le serveur Rust autonome expose **212 contrats**. Le registre en classe 44 comme partiels et 5 comme absents.
 
 ## Routage de l’application
 
@@ -32,46 +32,46 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `app.agent` | oui | 31/75 | 29.2% | 3 | 11/45 | 2 | 10/10 (100.0%) | 0/10 (0.0%) | 100 % |
 | `app.audio` | oui | 4/10 | 28.6% | 2 | 1/3 | 0 | 0/1 (0.0%) | 0/1 (0.0%) | — |
-| `app.browser` | oui | 6/11 | 35.3% | 2 | 1/5 | 0 | N/D | N/D | — |
-| `app.calendar` | oui | 24/25 | 49.0% | 3 | 3/13 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
-| `app.chat` | oui | 58/20 | 74.4% | 3 | 55/14 | 4 | 7/8 (87.5%) | 0/8 (0.0%) | — |
-| `app.code` | oui | 15/11 | 57.7% | 3 | 5/1 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
+| `app.browser` | oui | 6/11 | 35.3% | 2 | 1/5 | 0 | 0/1 (0.0%) | 0/1 (0.0%) | — |
+| `app.calendar` | oui | 25/25 | 50.0% | 3 | 3/13 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
+| `app.chat` | oui | 60/20 | 75.0% | 3 | 55/14 | 4 | 8/9 (88.9%) | 0/9 (0.0%) | — |
+| `app.code` | oui | 16/11 | 59.3% | 3 | 5/1 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
 | `app.connection` | oui | 23/23 | 50.0% | 3 | 3/9 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
-| `app.console` | oui | 23/21 | 52.3% | 3 | 7/8 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
-| `app.contact` | oui | 28/17 | 62.2% | 3 | 8/9 | 1 | 3/4 (75.0%) | 0/4 (0.0%) | — |
-| `app.conversation` | oui | 60/42 | 58.8% | 3 | 36/23 | 6 | 2/4 (50.0%) | 0/4 (0.0%) | — |
+| `app.console` | oui | 23/21 | 52.3% | 3 | 7/8 | 0 | 1/4 (25.0%) | 0/4 (0.0%) | — |
+| `app.contact` | oui | 29/17 | 63.0% | 3 | 9/9 | 1 | 3/4 (75.0%) | 0/4 (0.0%) | — |
+| `app.conversation` | oui | 61/42 | 59.2% | 3 | 37/23 | 6 | 2/4 (50.0%) | 0/4 (0.0%) | — |
 | `app.dashboard` | oui | 5/5 | 50.0% | 2 | 1/2 | 1 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
 | `app.dataset` | oui | 10/30 | 25.0% | 2 | 1/10 | 3 | 3/4 (75.0%) | 0/4 (0.0%) | — |
 | `app.dispatch` | — | 3/0 | 100.0% | 0 | 1/0 | 0 | N/D | N/D | — |
-| `app.document` | oui | 95/128 | 42.6% | 3 | 36/40 | 31 | 25/27 (92.6%) | 0/27 (0.0%) | — |
-| `app.documentation` | oui | 8/8 | 50.0% | 2 | 3/1 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
-| `app.dream` | oui | 17/46 | 27.0% | 3 | 2/16 | 11 | N/D | N/D | — |
-| `app.file_share` | oui | 58/57 | 50.4% | 3 | 14/26 | 19 | 2/3 (66.7%) | 0/3 (0.0%) | — |
-| `app.goal` | oui | 30/29 | 50.8% | 3 | 12/17 | 2 | 3/4 (75.0%) | 0/4 (0.0%) | — |
-| `app.harness` | oui | 11/30 | 26.8% | 2 | 2/24 | 0 | 4/5 (80.0%) | 0/5 (0.0%) | — |
+| `app.document` | oui | 95/128 | 42.6% | 3 | 36/40 | 28 | 25/27 (92.6%) | 0/27 (0.0%) | — |
+| `app.documentation` | oui | 8/8 | 50.0% | 2 | 3/1 | 0 | 4/4 (100.0%) | 0/4 (0.0%) | — |
+| `app.dream` | oui | 24/46 | 34.3% | 3 | 7/16 | 20 | N/D | N/D | — |
+| `app.file_share` | oui | 64/57 | 52.9% | 3 | 17/26 | 19 | 2/3 (66.7%) | 0/3 (0.0%) | — |
+| `app.goal` | oui | 32/29 | 52.5% | 3 | 13/17 | 2 | 7/8 (87.5%) | 0/8 (0.0%) | — |
+| `app.harness` | oui | 12/30 | 28.6% | 2 | 2/24 | 0 | 4/5 (80.0%) | 0/5 (0.0%) | — |
 | `app.harnesses` | oui | 12/17 | 41.4% | 3 | 1/10 | 1 | 3/3 (100.0%) | 0/3 (0.0%) | 100 % |
 | `app.image` | oui | 10/9 | 52.6% | 1 | 3/3 | 0 | 0/1 (0.0%) | 0/1 (0.0%) | — |
 | `app.incident` | oui | 11/11 | 50.0% | 3 | 4/5 | 0 | 2/3 (66.7%) | 0/3 (0.0%) | — |
-| `app.lab` | oui | 98/60 | 62.0% | 4 | 34/19 | 18 | 5/6 (83.3%) | 0/6 (0.0%) | — |
-| `app.llm` | oui | 132/115 | 53.4% | 3 | 47/30 | 17 | 13/14 (92.9%) | 0/14 (0.0%) | — |
-| `app.mcp` | oui | 35/10 | 77.8% | 3 | 36/2 | 0 | 5/6 (83.3%) | 0/6 (0.0%) | — |
-| `app.memory` | oui | 80/81 | 49.7% | 4 | 47/60 | 47 | 16/19 (84.2%) | 0/19 (0.0%) | — |
-| `app.messenger` | oui | 58/45 | 56.3% | 3 | 14/25 | 15 | 1/3 (33.3%) | 0/3 (0.0%) | — |
+| `app.lab` | oui | 101/60 | 62.7% | 4 | 34/19 | 18 | 7/8 (87.5%) | 0/8 (0.0%) | — |
+| `app.llm` | oui | 137/115 | 54.4% | 3 | 48/30 | 17 | 13/14 (92.9%) | 0/14 (0.0%) | — |
+| `app.mcp` | oui | 39/10 | 79.6% | 3 | 36/2 | 0 | 5/6 (83.3%) | 0/6 (0.0%) | — |
+| `app.memory` | oui | 82/81 | 50.3% | 4 | 47/60 | 49 | 19/21 (90.5%) | 0/21 (0.0%) | — |
+| `app.messenger` | oui | 58/45 | 56.3% | 3 | 14/25 | 15 | 2/5 (40.0%) | 0/5 (0.0%) | — |
 | `app.multimedia` | oui | 21/15 | 58.3% | 3 | 3/4 | 0 | 1/3 (33.3%) | 0/3 (0.0%) | — |
 | `app.onboarding` | oui | 3/5 | 37.5% | 1 | 1/2 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
 | `app.plugin` | oui | 16/13 | 55.2% | 3 | 3/3 | 0 | 1/3 (33.3%) | 0/3 (0.0%) | — |
-| `app.process` | oui | 153/84 | 64.6% | 3 | 48/72 | 6 | 9/11 (81.8%) | 0/11 (0.0%) | — |
+| `app.process` | oui | 159/84 | 65.4% | 3 | 48/72 | 6 | 9/11 (81.8%) | 0/11 (0.0%) | — |
 | `app.progress_metrics` | — | 1/0 | 100.0% | 0 | 1/0 | 4 | N/D | N/D | — |
-| `app.project` | oui | 12/6 | 66.7% | 3 | 1/1 | 5 | N/D | N/D | — |
+| `app.project` | oui | 14/6 | 70.0% | 3 | 1/1 | 5 | N/D | N/D | — |
 | `app.realtime` | — | 2/0 | 100.0% | 0 | 0/0 | 0 | N/D | N/D | — |
-| `app.services` | oui | 104/81 | 56.2% | 5 | 24/39 | 9 | 3/4 (75.0%) | 0/4 (0.0%) | — |
-| `app.share` | oui | 3/8 | 27.3% | 2 | 0/5 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
-| `app.skill` | oui | 28/22 | 56.0% | 3 | 6/12 | 0 | 2/3 (66.7%) | 0/3 (0.0%) | — |
-| `app.topic` | oui | 11/17 | 39.3% | 3 | 2/8 | 3 | 4/6 (66.7%) | 0/6 (0.0%) | — |
+| `app.services` | oui | 106/81 | 56.7% | 5 | 24/39 | 9 | 4/5 (80.0%) | 0/5 (0.0%) | — |
+| `app.share` | oui | 4/8 | 33.3% | 2 | 0/5 | 3 | 1/2 (50.0%) | 0/2 (0.0%) | — |
+| `app.skill` | oui | 28/22 | 56.0% | 3 | 6/12 | 0 | 3/3 (100.0%) | 0/3 (0.0%) | — |
+| `app.topic` | oui | 12/17 | 41.4% | 3 | 2/8 | 3 | 4/6 (66.7%) | 0/6 (0.0%) | — |
 | `app.util` | — | 0/2 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
-| `app.voice` | oui | 23/28 | 45.1% | 3 | 11/12 | 5 | 2/3 (66.7%) | 0/3 (0.0%) | — |
+| `app.voice` | oui | 24/28 | 46.2% | 3 | 12/12 | 5 | 4/6 (66.7%) | 0/6 (0.0%) | — |
 | `app.webhook` | oui | 1/7 | 12.5% | 1 | 0/2 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
-| `app.work` | oui | 94/50 | 65.3% | 3 | 43/32 | 13 | 7/9 (77.8%) | 0/9 (0.0%) | — |
+| `app.work` | oui | 96/50 | 65.8% | 3 | 45/32 | 16 | 10/11 (90.9%) | 0/11 (0.0%) | — |
 | `bootstrap` | — | 3/7 | 30.0% | 0 | 3/0 | 0 | N/D | N/D | — |
 | `bridge.affine` | — | 1/2 | 33.3% | 0 | 0/0 | 0 | N/D | N/D | — |
 | `bridge.anthropic` | oui | 1/3 | 25.0% | 1 | 0/0 | 0 | N/D | N/D | — |
@@ -157,11 +157,13 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.agent/shared-catalogues` | Modifier fonctions et groupes sous droits globaux, conserver audit et profils des anciens membres | branché | `back/app/agent/preparation/catalogue.rs` | auth (non exécutée) |
 | `app.agent/team-memberships` | Lister les agents et gérer leur appartenance aux équipes avec droits courants, audit et projection Document | branché | `back/app/agent/team_membership.rs` | auth (non exécutée) |
 | `app.audio/file-transcription` | Matérialiser une ressource autorisée, la normaliser, transcrire et livrer verbatim et synthèse via MCP | partiel/non branché | `back/app/audio/transcription.rs` | — |
+| `app.browser/agent-browser-session` | Open, navigate, read, capture, interact with and close a browser session from agent tools | absent | — | — |
 | `app.calendar/agent-and-provider-parity` | Retrouver MCP, projections Memory, délégations et intégrations distantes de référence | partiel/non branché | `back/app/calendar/provider_codec.rs` | — |
 | `app.calendar/events-and-feeds` | Lire et modifier les événements et calendriers depuis les routes natives | branché | `back/app/calendar/router.rs` | — |
 | `app.calendar/scheduled-process` | Admettre une seule fois le processus d’un rappel et refuser le démarrage après révocation | branché | `back/app/calendar/dispatch.rs` | calendar (non exécutée) |
 | `app.calendar/sync-concurrency` | Synchroniser sans écraser les révisions en attente et refuser les baux périmés | branché | `back/app/calendar/sync.rs` | calendar (non exécutée) |
 | `app.chat/deep-controls` | Accéder au mode @deep et à ses commandes natives dans une salle | branché | `back/app/chat/deep_router.rs` | — |
+| `app.chat/desktop-screen-consent` | Bind a single screenshot to the consenting desktop and current request | branché | `back/app/chat/desktop_screen.rs` | — |
 | `app.chat/drafts-and-other-media` | Conserver brouillons, autres médias, voix et pièces jointes au-delà du pilote | partiel/non branché | `back/app/chat/message_router.rs` | — |
 | `app.chat/external-deep` | Attendre la fin du flux externe et recontrôler le salon avant de remettre une seule réponse | branché | `back/app/chat/message_router.rs` | — |
 | `app.chat/images` | Envoyer un PNG/JPEG publié et vérifier contenu, usage et refus d’accès du corpus | branché | `back/app/chat/message_router.rs` | inference (non exécutée) |
@@ -176,6 +178,8 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.connection/manage-and-policy` | Configurer des connexions et contrôler les héritages de fonctions dans le scénario Services/Connexions | branché | `back/app/connection/policy_router.rs` | calendar (non exécutée) |
 | `app.connection/other-oauth-and-mcp` | Ouvrir des connexions OAuth hors Agenda et les diagnostiquer depuis MCP | partiel/non branché | `back/app/connection/mcp_oauth.rs` | — |
 | `app.console/admin-transport` | Administrer et vérifier une connexion Console dans le scénario OpenSSH jetable | branché | `back/app/console/router.rs` | console-admin (non exécutée) |
+| `app.console/agent-command-execution` | Expose console_exec and console_start to authorized agents | absent | — | — |
+| `app.console/agent-session-controls` | Expose console_poll, console_write and console_stop for the requesting agent's running command | absent | — | — |
 | `app.console/terminal-and-lifecycle-parity` | Rejouer le cycle de vie, les droits et tous les parcours de console de référence | partiel/non branché | `back/app/console/manager.rs` | — |
 | `app.contact/directory-reads` | Lire la liste, une fiche, les valeurs par défaut et la découverte du carnet privé par le relais commun à Nginx et Vite | branché | `back/app/contact/router.rs` | — |
 | `app.contact/managed-contacts` | Créer, consulter et fusionner des contacts privés puis retirer les données gérées et les fichiers associés | branché | `back/app/contact/router.rs` | — |
@@ -219,14 +223,18 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.document/structured-summary` | Régénérer et lire le résumé structuré sans écraser la source ni accepter un droit révoqué | branché | `back/app/document/summary_http.rs` | — |
 | `app.documentation/native-hybrid-retrieval` | Rechercher lexicalement et par vecteurs, puis revérifier l’accès avant de livrer des extraits | branché | `back/app/documentation/search.rs` | — |
 | `app.documentation/packaged-corpus` | Contrôler et rafraîchir le corpus empaqueté avec une preuve de révision et sans dépendre d’un modèle | branché | `back/app/documentation/readiness.rs` | — |
-| `app.documentation/retrieval-tools` | Rechercher et relire le corpus avec les outils de référence et le classement lexical ou vectoriel configuré | partiel/non branché | `back/app/documentation/search.rs` | — |
+| `app.documentation/retrieval-tools` | Rechercher et relire le corpus avec les outils de référence et le classement lexical ou vectoriel configuré | branché | `back/app/documentation/search.rs` | — |
 | `app.documentation/supervised-vector-indexing` | Indexer par lots bornés sous verrou et reprendre après panne sans bloquer la recherche | branché | `back/app/documentation/indexing.rs` | — |
 | `app.file_share/console-browser` | Naviguer les fichiers Console à partir des routes natives | branché | `back/app/file_share/console_browser.rs` | — |
 | `app.file_share/managed-owner-download` | Télécharger un fichier indépendant avec streaming, plage d’octets, contrôle courant de l’agent et révocation | branché | `back/app/file_share/downloads.rs` | — |
 | `app.file_share/read-write-api-mcp` | Retrouver tous les protocoles, quotas et opérations HTTP et MCP File Share | partiel/non branché | `back/app/file_share/managed.rs` | — |
 | `app.goal/categories-and-cycle-history` | Administrer les catégories et lire l’historique des cycles sous droits | branché | `back/app/goal/router.rs` | — |
+| `app.goal/chat-referrer-reply` | Resume the waiting cycle once after a Chat reply to the question or its reminder | branché | `back/app/goal/mcp/question/wait.rs` | — |
 | `app.goal/creation-and-manual-intent` | Créer l’objectif et son suivi privé, puis enregistrer une demande explicite sans fabriquer un cycle tant que Work n’est pas admis | branché | `back/app/goal/router.rs` | — |
-| `app.goal/goal-runner-and-mcp` | Relier l’admission durable à la planification, l’exécution, la reprise des cycles et les outils Goal | partiel/non branché | `back/app/work/scheduled_admission.rs` | — |
+| `app.goal/external-referrer-admission` | Select a linked human in an enabled direct room and check the requester again at launch | branché | `back/app/goal/referrers.rs` | — |
+| `app.goal/goal-runner-and-mcp` | Relier l’admission durable à la planification, l’exécution, la reprise des cycles et les outils Goal | branché | `back/app/work/scheduled_admission.rs` | — |
+| `app.goal/matrix-referrer-reply` | Deliver a Matrix question and consume the explicit reply without starting another conversation | branché | `back/app/goal/mcp/question/external.rs` | — |
+| `app.goal/other-external-referrer-replies` | Deliver and resolve Goal questions through the remaining supported external Messenger channels | absent | — | — |
 | `app.goal/recurring-agenda-admission` | Projeter la cadence Goal et matérialiser son passage Agenda et son Work sans doublon sous droits actuels | branché | `back/app/goal/calendar.rs` | — |
 | `app.harness/durable-resume` | Relancer les tours en cours avec checkpoints compatibles, reçus et autorisations préservés | branché | `back/app/harness/checkpoint.rs` | — |
 | `app.harness/embedded-claude` | Exécuter un tour natif borné avec le CLI Claude embarqué | branché | `back/bridge/claude_agent/execution.rs` | — |
@@ -240,11 +248,13 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.incident/automatic-capture` | Capturer et classer les erreurs sous quotas sans modifier le résultat métier | partiel/non branché | `back/app/incident/mod.rs` | — |
 | `app.incident/deep-terminal-capture` | Journaliser un échec Deep terminal une seule fois sans exposer de secrets ni changer le résultat | branché | `back/app/conversation/execution.rs` | — |
 | `app.incident/journal-and-review` | Lire, annoter et purger le journal en séparant les droits de consultation et d’effacement | branché | `back/app/incident/router.rs` | — |
+| `app.lab/campaign-start-tool` | Start a process benchmark with lab_process_campaign_start under approval | branché | `back/app/lab/process_campaign/start/delegated.rs` | — |
 | `app.lab/evaluation-datasets` | Consulter les configurations et les cas, dupliquer un cas, archiver sans perdre les exécutions et limiter chaque opération au mécanisme autorisé | branché | `back/app/lab/datasets.rs` | auth (non exécutée) |
 | `app.lab/experiment-lifecycle` | Retrouver configuration, exécution, comparaison et révision des expériences | partiel/non branché | `back/app/lab/repeatability.rs` | — |
 | `app.lab/human-review` | Enregistrer la note humaine avant révélation du juge et calculer la calibration sur les seuls avis du lecteur | branché | `back/app/lab/datasets/reviews.rs` | auth (non exécutée) |
 | `app.lab/repeatability-read` | Lire les preuves historiques de répétabilité avec autorisation courante | branché | `back/app/lab/routes.rs` | — |
 | `app.lab/run-history` | Consulter les résultats et les campagnes, demander une annulation sans modifier les états terminaux et archiver les exécutions terminées | branché | `back/app/lab/datasets/runs.rs` | — |
+| `app.lab/synthetic-dataset-tool` | Generate synthetic process inputs with lab_process_dataset_generate | branché | `back/app/lab/mcp/change/generation.rs` | — |
 | `app.lab/work-selection` | Inscrire une référence au travail et consulter ses diagnostics sous les droits actuels sans copier son contenu | branché | `back/app/lab/work.rs` | auth (non exécutée) |
 | `app.llm/account-budgets` | Consulter les dépenses, configurer les plafonds et accorder les crédits une seule fois sous contrôle du responsable actuel | branché | `back/app/llm/budget_router.rs` | auth (non exécutée) |
 | `app.llm/call-supervision` | Consulter les traces autorisées et les coûts, demander l’arrêt et archiver les traces terminées en mode natif | branché | `back/app/llm/call_router/control.rs` | auth (non exécutée) |
@@ -266,6 +276,7 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.mcp/native-scoped-team-read` | Découvrir et appeler team_list avec un jeton de l’agent et les droits courants du service | branché | `back/app/mcp/transport.rs` | — |
 | `app.mcp/reference-tools-and-approvals` | Rétablir les outils natifs, ressources, sessions et accords différés autorisés derrière le transport de référence | partiel/non branché | `back/app/mcp/principal.rs` | — |
 | `app.mcp/scoped-contacts-read` | Consulter les contacts sous la politique Service et le périmètre actuel du carnet, sans réutiliser un droit révoqué | branché | `back/app/mcp/tools.rs` | — |
+| `app.memory/contextual-recall` | Apply contact isolation and topic ranking before returning private memory hits | branché | `back/app/memory/file_search.rs` | — |
 | `app.memory/exact-owned-reference` | Lire une référence locale exacte par l’API native, sous les droits actuels de l’agent | branché | `back/app/memory/router.rs` | — |
 | `app.memory/index-and-projections` | Maintenir index, classement, projections et données existantes | partiel/non branché | `back/app/memory/models.rs` | — |
 | `app.memory/library-and-tools` | Servir la bibliothèque, le graphe, l’agenda et les outils MCP de Memory | partiel/non branché | `back/app/memory/mod.rs` | — |
@@ -283,11 +294,14 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.memory/library-point-browse` | Paginer la bibliothèque sans texte avec l’union calendaire ponctuelle et les droits des sources natives | branché | `back/app/memory/browse.rs` | memory (non exécutée) |
 | `app.memory/mutations-and-revisions` | Créer, modifier et relire les souvenirs et leurs révisions persistées sous les droits courants | branché | `back/app/memory/item_router.rs` | — |
 | `app.memory/note-deduplication` | Décider du rattachement à une note personnelle existante avec revalidation avant appel et avant écriture | branché | `back/app/memory/deduplication.rs` | memory (non exécutée) |
-| `app.memory/owned-recall` | Exercer le rappel classé général avec isolation par agent et droits vivants sur les sources | partiel/non branché | `back/app/memory/recall.rs` | — |
+| `app.memory/owned-recall` | Exercer le rappel classé général avec isolation par agent et droits vivants sur les sources | branché | `back/app/memory/router.rs` | — |
+| `app.memory/private-file-recall` | Search and read authorized private memories by URI from Work and Conversation | branché | `back/app/mcp/native/memory_search.rs` | — |
 | `app.memory/semantic-indexing` | Indexer dans le serveur autonome les notes personnelles et les projections admises de Sujets, Contacts et Documents avec contrôle des versions | branché | `back/app/memory/indexing.rs` | memory (non exécutée) |
+| `app.messenger/audio-message-tool` | Send a voice message with messenger_send_audio_message | partiel/non branché | `back/app/mcp/native/audio_message.rs` | — |
 | `app.messenger/canonical-inbound-and-dispatch` | Recevoir, dédupliquer et router le journal entrant du modèle canonique pour les bridges | partiel/non branché | `back/app/messenger/external_ingress.rs` | — |
 | `app.messenger/chat-native-persistence` | Conserver les messages et réponses natifs du parcours Chat | branché | `back/app/messenger/native_reply.rs` | — |
 | `app.messenger/deferred-media-and-policy` | Conserver ressources, autorité et effets différés pour tous les canaux | partiel/non branché | `back/app/messenger/native_resources.rs` | — |
+| `app.messenger/room-tools` | List accessible Chat rooms, read their history and message an authorized participant | branché | `back/app/mcp/native.rs` | — |
 | `app.multimedia/callback-and-delivery` | Vérifier le callback du fournisseur et suivre les livraisons par les routes natives | branché | `back/app/multimedia/router.rs` | — |
 | `app.multimedia/full-provider-and-effects-parity` | Retrouver les capacités fournisseurs, l’autorité différée et la livraison sans effet double | partiel/non branché | `back/app/multimedia/provider.rs` | — |
 | `app.multimedia/native-generation-admission` | Relier l’admission native d’une génération autorisée au planificateur et au suivi durable | partiel/non branché | `back/app/multimedia/admission.rs` | — |
@@ -308,11 +322,12 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.process/native-run-step` | Exécuter exactement une occurrence d’un run local suspendu puis conserver la pause et le prochain point d’arrêt | branché | `back/app/process/run_router.rs` | — |
 | `app.services/agent-authorization-read` | Lire les autorisations de l’agent via le routeur natif | branché | `back/app/services/authorization_read_router.rs` | — |
 | `app.services/catalog-admin` | Administrer services et réglages avec maintien de l’autorité dans le scénario Services/Connexions | branché | `back/app/services/administration.rs` | calendar (non exécutée) |
+| `app.services/catalog-refresh-tool` | Refresh the selected service catalogue for authorized agents with service_catalog_refresh | branché | `back/app/services/service_change/catalogue.rs` | — |
 | `app.services/data-migrations` | Exécuter les migrations de noms et politiques enregistrées dans DbAdmin Rust | branché | `back/app/services/naming_migration.rs` | — |
 | `app.services/remote-mcp-and-catalog-parity` | Retrouver tout le catalogue administrable, les imports et le diagnostic ou la découverte MCP externe | partiel/non branché | `back/app/services/catalog_validation.rs` | — |
 | `app.share/document-folder-and-migration` | Conserver héritage, projections, droits et migration des partages Document, dossier et Données | partiel/non branché | `back/app/share/policy.rs` | — |
 | `app.share/process-definition-policy` | Administrer le partage d’une définition Process sans repartage indu ni résurrection d’un droit révoqué | branché | `back/app/share/policy.rs` | — |
-| `app.skill/archive-mutations-and-runtime` | Importer et modifier les compétences sans changer leur périmètre de droits et les charger dans le moteur natif | partiel/non branché | `back/app/skill/mod.rs` | — |
+| `app.skill/archive-mutations-and-runtime` | Importer et modifier les compétences sans changer leur périmètre de droits et les charger dans le moteur natif | branché | `back/app/skill/mod.rs` | — |
 | `app.skill/native-archive-management` | Créer, importer, éditer et réviser des paquets locaux dans la portée autorisée | branché | `back/app/skill/router.rs` | — |
 | `app.skill/native-catalogue` | Lister, lire et télécharger les compétences autorisées et leurs archives | branché | `back/app/skill/router.rs` | — |
 | `app.topic/catalogue-and-effects` | Administrer les sujets, maintenir les projections Memory et conserver les relations documentaires | partiel/non branché | `back/app/topic/mod.rs` | — |
@@ -321,13 +336,18 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.topic/references-and-detail` | Lire les références, sujets et dossiers avec les droits du consommateur natif | branché | `back/app/topic/router.rs` | — |
 | `app.topic/resource-classification` | Classer un Document ou un Jeu de données par version et reclasser un lot de documents atomiquement | branché | `back/app/topic/router/assignment.rs` | — |
 | `app.topic/topic-write-commands` | Créer, éditer, scinder, fusionner et supprimer un sujet avec les droits globaux et la projection Memory native | branché | `back/app/topic/edit.rs` | — |
+| `app.voice/call-list-and-stop` | List authorized live calls and end the selected call from Work or Chat | branché | `back/app/mcp/native.rs` | — |
 | `app.voice/conversation-history-read` | Lire la liste des appels, les transcriptions et le résultat d’un tour sous droits courants | branché | `back/app/voice/history.rs` | — |
 | `app.voice/conversation-turn-topic` | Affecter ou retirer le sujet d’un tour vocal sans modifier sa transcription ni son résultat | branché | `back/app/voice/history.rs` | — |
 | `app.voice/history-mutations-and-live-audio` | Exporter et purger l’historique, raccrocher un appel et rendre disponibles les opérations audio en direct | partiel/non branché | `back/app/voice/mod.rs` | — |
+| `app.voice/outbound-matrix-call` | Start an outgoing Matrix call from voice_call_start | absent | — | — |
+| `app.voice/outbound-talk-call` | Queue and claim a Nextcloud Talk call for an existing direct room and revalidate the destination | branché | `back/app/voice/listeners/outgoing.rs` | — |
 | `app.webhook/generic-webhook-retirement` | Refuser le webhook partagé historique sans créer de Work ni exposer de jeton | branché | `back/tests/webhook-retired.sh` | dbadmin (non exécutée) |
 | `app.work/archive-and-edit` | Modifier, supprimer logiquement et restaurer des travaux depuis /api/work | branché | `back/app/work/native_router.rs` | — |
-| `app.work/extended-commands-and-mcp` | Exposer recover-call et les outils MCP Work au-delà des commandes HTTP déjà branchées | partiel/non branché | `back/app/work/native_router.rs` | — |
+| `app.work/extended-commands-and-mcp` | Exposer recover-call et les outils MCP Work au-delà des commandes HTTP déjà branchées | branché | `back/app/work/native_router.rs` | — |
 | `app.work/force-terminate` | Révoquer un bail par l’API native et rejeter une réponse fournisseur tardive sans effacer les reçus de la tentative | branché | `back/app/work/native_router.rs` | work (non exécutée) |
+| `app.work/legacy-checkpoint-assessment` | Classify historical execution checkpoints before deciding whether work can resume | branché | `back/app/harness/checkpoint/pydantic.rs` | — |
+| `app.work/legacy-dispatch-recovery` | Recover signed pre-admission work and preserve uncertain effects without replay | branché | `back/app/work/legacy_recovery.rs` | — |
 | `app.work/lifecycle-and-effects` | Reprendre les appels et effets engagés avec checkpoint Python, pause et réponses tardives | partiel/non branché | `back/app/work/native_control.rs` | — |
 | `app.work/management-reads` | Relire travaux, enfants et tentatives existantes en respectant le périmètre agent | branché | `back/app/work/native_read.rs` | work (non exécutée) |
 | `app.work/native-text-execution` | Exécuter un travail texte via /api/work et le worker natif du corpus | branché | `back/app/work/native_text.rs` | work (non exécutée) |

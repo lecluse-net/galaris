@@ -15,6 +15,8 @@ const LEAF_RESULT: &str = "The synthetic lighthouse facts were reviewed in one t
 const SYNTHESIS: &str = "The coordinated synthetic lighthouse summary is ready.";
 const SUBMIT_DEMAND: &str = "Start a background Work to describe the synthetic shell.";
 const EXTRA: &str = "Include the synthetic specimen number.";
+const HELD_DEMAND: &str = "Revise the paused work item ";
+const HELD_EXTRA: &str = "Add the specimen weight in grams.";
 const REPLACE_DEMAND: &str = "Replace the latest synthetic shell Work with a second survey.";
 const REPLAY_DEMAND: &str = "Repeat the prior replacement for ";
 
@@ -38,6 +40,7 @@ enum Phase {
 }
 
 struct DispatcherFixture {
+    held: bool,
     peer: Mutex<Option<(i32, Uuid, bool)>>,
     started: Semaphore,
     release: Semaphore,
@@ -86,6 +89,12 @@ async fn postgres_chat_http_plain_work_run_queues_and_amends_once() {
 
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_chat_http_plain_work_run_amends_held_submission() {
+    serve_journey(Journey::Held).await
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_chat_http_plain_work_run_replaces_before_dispatch() {
     serve_journey(Journey::QueuedReplacement).await
 }
@@ -99,6 +108,7 @@ async fn postgres_chat_http_plain_work_run_blocks_changed_predecessor() {
 enum Journey {
     Direct,
     Submit,
+    Held,
     QueuedReplacement,
     ChangedPredecessor,
     Delegation,
@@ -122,6 +132,7 @@ async fn serve_journey(journey: Journey) {
         "rust_test"
     );
     let fixture = Arc::new(DispatcherFixture {
+        held: matches!(journey, Journey::Held),
         peer: Mutex::new(None),
         started: Semaphore::new(0),
         release: Semaphore::new(0),
@@ -134,6 +145,14 @@ async fn serve_journey(journey: Journey) {
         .with_state(fixture.clone());
     let upstream = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
     let source = Source::seed(&pool, &upstream_url).await;
+    if matches!(journey, Journey::Held) {
+        super::seed_chat_contact(&pool, &source).await;
+    }
+    if matches!(journey, Journey::Held | Journey::QueuedReplacement) {
+        sqlx::query("WITH topic AS (INSERT INTO topics(id,title) VALUES($1,'Synthetic shell survey') RETURNING id)
+            UPDATE messenger_rooms SET topic_id=topic.id FROM topic WHERE messenger_rooms.id=$2")
+            .bind(Uuid::new_v4()).bind(source.room).execute(&pool).await.unwrap();
+    }
     let low: i32 = sqlx::query_scalar(
         "INSERT INTO public.llms(llm_provider_id,code,llm_name,label,cost_per_input_token,cost_per_output_token)
          VALUES($1,$2,$3,'Synthetic Chat dispatcher',1000,2000) RETURNING id",
@@ -656,7 +675,7 @@ async fn submit_work(
 ) {
     let queued = matches!(
         journey,
-        Journey::QueuedReplacement | Journey::ChangedPredecessor
+        Journey::QueuedReplacement | Journey::ChangedPredecessor | Journey::Held
     );
     // A genuine Chat turn, without @work, publishes a single Work even if
     // the provider repeats the same tool action with a new call ID.
@@ -744,6 +763,59 @@ async fn submit_work(
         rows,
         vec![(EXTRA.to_owned(), "AMEND_QUEUED".to_owned(), true)]
     );
+    if matches!(journey, Journey::Held) {
+        let url = format!(
+            "{}/api/work/{original}",
+            endpoint.split_once("/api/chat/").unwrap().0
+        );
+        assert_eq!(
+            send(client, &format!("{url}/pause"), &sender, &json!({}))
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        sqlx::query("INSERT INTO role_privileges(role_id,privilege_id) SELECT $1,id FROM privileges WHERE code='WORK_EDIT'")
+            .bind(source.role).execute(&pool).await.unwrap();
+        let (status, paused) = send(client, &format!("{url}/pause"), &sender, &json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{paused}");
+        assert_eq!(paused["paused"], true);
+        let (_, again) = send(client, &format!("{url}/pause"), &sender, &json!({})).await;
+        assert_eq!(again["revision"], paused["revision"]);
+        slot.rollback().await.unwrap();
+        let update = json!({"client_message_id":Uuid::new_v4(),"text":format!("{HELD_DEMAND}{original}"),
+            "text_format":"composer","expected_deep":false,"language":"en"});
+        let (status, receipt) = send(client, &endpoint, &sender, &update).await;
+        assert_eq!(status, StatusCode::CREATED, "{receipt}");
+        tokio::time::timeout(Duration::from_secs(22),async {
+            loop {
+                let ready:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM public.work w
+                    JOIN public.work_amendments m ON m.work_id=w.id
+                    JOIN public.conversation_rounds r ON m.source_id='text:'||r.id::text
+                    WHERE w.id=$1 AND w.paused AND w.attempt_count=0 AND m.disposition='AMEND_CURRENT'
+                    AND m.instruction=$2 AND r.status='SUCCEEDED')")
+                    .bind(original).bind(HELD_EXTRA).fetch_one(&pool).await.unwrap();
+                if ready {break;}
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }).await.expect("the additional instruction stayed on the held submission");
+        let (status, resumed) = send(client, &format!("{url}/resume"), &sender, &json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{resumed}");
+        assert_eq!(resumed["paused"], false);
+        let finished = tokio::time::timeout(Duration::from_secs(22), async {
+            loop {
+                if let Some(result) = completed(&pool, input).await {
+                    break result;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the queue resumed the original Work");
+        assert_eq!(finished.work, original);
+        assert_eq!(finished.status, "SUCCESS");
+        assert_eq!(finished.execution.unwrap()["result"], ANSWER);
+        return;
+    }
     let before = fixture.calls.lock().unwrap().len();
     fixture.release.add_permits(1);
     let request = json!({"client_message_id":Uuid::new_v4(),"text":REPLACE_DEMAND,"text_format":"composer","expected_deep":false,"language":"en"});
@@ -915,7 +987,28 @@ async fn model(
     {
         let last = request["messages"].as_array().unwrap().last().unwrap();
         let last_id = last["tool_call_id"].as_str().unwrap_or_default();
-        if last_id.is_empty() && prompt.contains(REPLAY_DEMAND) {
+        if last_id.is_empty() && prompt.contains(HELD_DEMAND) {
+            let id = prompt.split_once(HELD_DEMAND).unwrap().1;
+            let held = Uuid::parse_str(&id[..36]).unwrap();
+            (
+                Phase::Inspect,
+                Some(json!({"work_id":format!("galaris://work/{held}")})),
+            )
+        } else if last_id == "held_read" {
+            let held: Value = serde_json::from_str(prompt).unwrap();
+            assert_eq!(held["amendable"], true);
+            assert_eq!(held["operational_state"], "PAUSED");
+            (
+                Phase::Amend,
+                Some(json!({"disposition":"AMEND_CURRENT","objective":HELD_EXTRA,
+                "target_work_id":held["resource_uri"],"expected_revision":held["revision"]})),
+            )
+        } else if last_id == "held_amend" {
+            let result: Value = serde_json::from_str(prompt).unwrap();
+            assert_eq!(result["action"], "AMEND_CURRENT");
+            assert_eq!(result["paused"], true);
+            (Phase::Confirm, None)
+        } else if last_id.is_empty() && prompt.contains(REPLAY_DEMAND) {
             let id = prompt.split_once(REPLAY_DEMAND).unwrap().1;
             let old = Uuid::parse_str(&id[..36]).unwrap();
             (
@@ -1114,6 +1207,10 @@ async fn model(
             assert!(request["tools"].is_null() || request["tools"] == json!([]));
         } else {
             assert_eq!(prompt.matches(EXTRA).count(), 1);
+            assert_eq!(
+                prompt.matches(HELD_EXTRA).count(),
+                usize::from(fixture.held)
+            );
         }
         if prompt.contains(LEAF_DEMAND) {
             (Phase::Leaf, None)
@@ -1150,6 +1247,8 @@ async fn model(
             None if phase == Phase::InspectLatest => "latest",
             None if phase == Phase::Directory => "peers",
             Some("peers") if phase == Phase::Delegate => "child",
+            None if phase == Phase::Inspect && prompt.contains(HELD_DEMAND) => "held_read",
+            Some("held_read") => "held_amend",
             None if phase == Phase::Inspect => "previous",
             Some("previous") => "replay",
             Some("latest") => "stale_replace",

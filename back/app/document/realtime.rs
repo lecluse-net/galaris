@@ -37,43 +37,10 @@ fn access<'a>(
         };
         let global = authorize::check_any(pool, actor, &["AGENT_MANAGE_ALL"]).await?;
         let process_admin = authorize::check_any(pool, actor, &["PROCESS_ADMIN"]).await?;
-        // Compute live grants, including inherited teams. The effective-access
-        // projection is repaired independently and is not a revocation oracle.
-        sqlx::query_scalar(
-            "WITH doc AS (
-                SELECT d.*, c.global_access, c.group_access,
-                  (d.document_format='process'
-                    AND NOT EXISTS (SELECT FROM public.agents a WHERE a.id=d.owner_agent_id AND a.deleted_at IS NULL)
-                    AND NOT EXISTS (SELECT FROM public.users u WHERE u.id=d.owner_user_id AND u.is_active)
-                  ) AS orphan_process
-                FROM public.documents d JOIN public.share_configs c ON c.id=d.share_id
-                WHERE d.id=$1 AND d.deleted_at IS NULL AND c.deleted_at IS NULL AND c.resource_kind='document'
-             ), scope AS (
-                 SELECT id FROM public.agents WHERE user_id=$2 AND deleted_at IS NULL
-             ), teams AS (
-                 SELECT t.id FROM doc d CROSS JOIN public.agent_groups t
-                 WHERE t.deleted_at IS NULL AND (
-                    EXISTS (SELECT FROM public.share_grants g WHERE g.share_id=d.share_id AND g.team_id=t.id)
-                    OR (d.group_access>0 AND (
-                         EXISTS (SELECT FROM public.team_users u WHERE u.team_id=t.id AND u.user_id=d.owner_user_id)
-                         OR EXISTS (SELECT FROM public.agent_teams a WHERE a.team_id=t.id AND a.agent_id=d.owner_agent_id)
-                    ))
-                 )
-             )
-             SELECT EXISTS (SELECT FROM doc d WHERE
-               (d.orphan_process AND $4)
-               OR (NOT d.orphan_process AND (
-                   d.owner_user_id=$2 OR d.global_access>0
-                   OR EXISTS (SELECT FROM public.share_grants g WHERE g.share_id=d.share_id AND g.user_id=$2)
-                   OR EXISTS (SELECT FROM teams t JOIN public.team_users u ON u.team_id=t.id WHERE u.user_id=$2)
-                   OR ($3 AND (d.owner_agent_id IS NOT NULL OR d.group_access>0
-                       OR EXISTS (SELECT FROM public.share_grants g WHERE g.share_id=d.share_id
-                             AND (g.agent_id IS NOT NULL OR g.team_id IS NOT NULL))))
-                   OR d.owner_agent_id IN (SELECT id FROM scope)
-                   OR EXISTS (SELECT FROM public.share_grants g JOIN scope a ON a.id=g.agent_id WHERE g.share_id=d.share_id)
-                   OR EXISTS (SELECT FROM teams t JOIN public.agent_teams m ON m.team_id=t.id JOIN scope a ON a.id=m.agent_id)
-               )))",
-        ).bind(document).bind(actor.user.id).bind(global).bind(process_admin).fetch_one(pool).await
+        sqlx::query_scalar(concat!(
+            include_str!("access.sql"), " SELECT EXISTS(SELECT FROM access WHERE allowed)"
+        )).bind(document).bind(actor.user.id).bind(None::<i32>).bind(process_admin)
+            .bind(global).bind(true).fetch_one(pool).await
     })
 }
 

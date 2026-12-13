@@ -17,6 +17,22 @@ pub(crate) struct Call {
 }
 
 impl Call {
+    pub(super) fn outgoing(
+        state: &AppState,
+        id: Uuid,
+        agent: i32,
+        language: String,
+        owner: Ownership,
+    ) -> Self {
+        Self {
+            state: state.clone(),
+            id,
+            agent,
+            language,
+            owner: Some(owner),
+        }
+    }
+
     pub(crate) async fn revoked(&mut self) {
         if let Some(owner) = self.owner.as_mut() {
             owner.revoked().await;
@@ -63,6 +79,12 @@ impl Call {
             .bind(scope.connection_id).bind(external)
             .bind(format!("{} audio — {room}",scope.protocol))
             .fetch_optional(&mut *tx).await.ok()??;
+        if scope.protocol=="nextcloud_talk" && sqlx::query_scalar::<_,bool>(
+            "SELECT EXISTS(SELECT FROM messenger_rooms source JOIN messenger_rooms audio
+             ON audio.connection_id=source.connection_id AND audio.external_id LIKE 'nextcloud_talk:call:out:'||source.id::text||':%'
+             JOIN voice_sessions v ON v.messenger_room_id=audio.id AND v.status IN ('DIALING','ACTIVE') AND v.deleted_at IS NULL
+             WHERE source.connection_id=$1 AND source.external_id=$2)")
+            .bind(scope.connection_id).bind(room).fetch_one(&mut *tx).await.ok()? {return None;}
         let mut users = [
             (local, name.as_str(), Some(scope.agent_id)),
             (remote, remote, None),
@@ -127,7 +149,7 @@ async fn close(pool: &PgPool, id: Uuid, failed: bool) -> Result<(), sqlx::Error>
         "UPDATE public.voice_sessions SET status=$2,finished_at=clock_timestamp(),updated_at=clock_timestamp(),
          error=$3 WHERE id=$1 AND status='ACTIVE' AND deleted_at IS NULL")
         .bind(id).bind(if failed{"ERROR"}else{"COMPLETED"})
-        .bind(failed.then_some("Incoming audio interrupted.")).execute(&mut *tx).await?;
+        .bind(failed.then_some("Audio interrupted.")).execute(&mut *tx).await?;
     if result.rows_affected() == 1 {
         history_notice::notify_update(&mut tx, id).await?;
     }
@@ -141,7 +163,7 @@ impl Drop for Call {
             let pool = self.state.pool.clone();
             tokio::spawn(async move {
                 if close(&pool, id, true).await.is_err() {
-                    tracing::warn!(%id,"Incoming call cleanup failed");
+                    tracing::warn!(%id,"Voice call cleanup failed");
                 }
                 drop(owner);
             });

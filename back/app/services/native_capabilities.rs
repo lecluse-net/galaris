@@ -133,7 +133,7 @@ impl DocumentRead {
         Self::Compare=>&Tool{name:"document_revision_compare",description:"Compare two saved native text document revisions by content hash. This reports whether the content changed.",default:State::Enabled,conversation:true},
         Self::Sharing=>&Tool{name:"document_sharing",description:"Inspect the current grants, lock_version and paginated recipients of an agent-owned document. Requires ownership or delegated write access.",default:State::Enabled,conversation:false},
         Self::Schemes=>&Tool{name:"file_schemes",description:"Discover native resource URIs and available file operations for this agent. No local paths or connected transports are advertised.",default:State::Enabled,conversation:true},
-        Self::Search=>&Tool{name:"file_search",description:"Search galaris:// or one of its listed collections, document:// or data:// by name or text. Search UTF-8 text files (2 MB maximum) by exact file://<uuid> or document://<uuid>/attachments/<uuid> URI. Check retrieval_mode for lexical fallback. Data passages include JSON pointers. Follow next_cursor with the same query.",default:State::Enabled,conversation:true},
+        Self::Search=>&Tool{name:"file_search",description:"Search galaris:// collections, document:// or data:// by name or text. Use memory:// for private recall only when listed by file_schemes. Search UTF-8 text files (2 MB maximum) by exact file://<uuid> or document://<uuid>/attachments/<uuid> URI. Check retrieval_mode for lexical fallback. Data passages include JSON pointers. Follow next_cursor with the same query.",default:State::Enabled,conversation:true},
         Self::Query=>&Tool{name:"dataset_query",description:"Query an accessible data:// UUID using RFC 6901 paths, filters, ordering and projection. Aggregates cover all matching rows. Use expected_revision to reject changes. Numeric totals are decimal strings.",default:State::Enabled,conversation:true},
         Self::Chart=>&Tool{name:"document_chart",description:"Prepare an editable bar, line or pie chart for a Text document or mind map node. Provide 1–20 labelled numeric values. Insert the returned HTML verbatim. This call does not save anything.",default:State::Enabled,conversation:true},
     }}
@@ -144,6 +144,37 @@ pub(crate) const ANALYSIS_GET: Tool = Tool {
     default: State::Enabled,
     conversation: false,
 };
+pub(crate) const VOICE_START: Tool = read("voice_call_start", "Start one outgoing voice call to an existing direct Nextcloud Talk room. Pass the exact provider room_id and service_code. Use account_email to distinguish accounts.");
+pub(crate) const VOICE_STOP: Tool = read("voice_call_stop", "End the current audio call when the caller asks to hang up. Chat always targets the current room. For Work use the exact call_id from voice_call_list or the provider room_id.");
+pub(crate) const VOICE_LIST: Tool = read("voice_call_list", "List active voice calls for this AI agent.");
+
+pub(crate) async fn voice_tools_enabled(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<bool, InferenceError> {
+    let policy = load_for_execution(tx, "internal").await.map_err(|error| match error {
+        ReadError::Database(_) => InferenceError::Storage,
+        ReadError::InvalidStoredPolicy => InferenceError::Forbidden,
+    })?;
+    Ok(!policy.disabled_capabilities.contains("voice_calling")
+        && !policy.disabled_capabilities.contains("execute"))
+}
+
+pub(crate) const SCREENSHOT: Tool = Tool {
+    name: "chat_screenshot",
+    description: "Ask the current Desktop participant to share one screenshot. Explain why. The human chooses a screen or window and approves each upload. Use the returned file:// URI to attach it. Call this tool alone.",
+    default: State::Ask,
+    conversation: true,
+};
+
+pub(crate) async fn screenshot_account(
+    db: &mut Transaction<'_, Postgres>, agent: i32,
+) -> Result<(i32, i32), InferenceError> {
+    let (service, connection) = room_account(db, agent, None).await?;
+    let current = policy(db, service, connection, SCREENSHOT.capability()).await?;
+    matches!(current.effective_state, State::Ask | State::Enabled)
+        .then_some((service, connection)).ok_or(InferenceError::Forbidden)
+}
+
 pub(crate) const REPOSITORY_SHOW: Tool = Tool {
     name: "chat_repository_show",
     description: "Present an existing galaris://code/<uuid> repository in the current Chat. Both participants need an explicit repository grant. An optional file must be relative to that repository. No editing or grant creation.",
@@ -161,11 +192,24 @@ pub(crate) async fn document_access(
     agent: i32,
     tool: &Tool,
 ) -> Result<(i32, i32, String), InferenceError> {
+    document_offer(tx, agent, tool, &mut ConversationApproval::default()).await
+}
+
+pub(crate) async fn document_offer(
+    tx: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    tool: &Tool,
+    approval: &mut ConversationApproval,
+) -> Result<(i32, i32, String), InferenceError> {
     lock_active_manager(tx, agent).await?;
     lock_internal_execute(tx).await?;
     let query = matches!(tool.name, "dataset_query" | "file_schemes" | "file_search");
     let (service, connection) = lock_native_account(tx, agent, if query { FILE_SHARING } else { "document" }).await?;
-    require_enabled(tx, service, connection, tool).await?;
+    if query {
+        require_enabled(tx, service, connection, tool).await?;
+    } else {
+        approval.check(tx,service,connection,tool).await?;
+    }
     if query || tool.name == DocumentRead::Chart.tool().name {
         return Ok((service, connection, "usage".into()));
     }
@@ -205,8 +249,9 @@ pub(crate) async fn media_access(
 pub(crate) async fn analysis_access(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,
+    approval: &mut ConversationApproval,
 ) -> Result<(i32, i32, i32, String), InferenceError> {
-    let (service, connection, scope) = document_access(tx, agent, &ANALYSIS_GET).await?;
+    let (service, connection, scope) = document_offer(tx, agent, &ANALYSIS_GET, approval).await?;
     let (files, file_account) = lock_native_account(tx, agent, FILE_SHARING).await?;
     require_enabled(tx, files, file_account, &FILE_INFO).await?;
     require_enabled(tx, files, file_account, &FILE_READ).await?;
@@ -298,6 +343,12 @@ pub(crate) const HISTORY: Tool = Tool {
 pub(crate) const ROOM_FILE:Tool=Tool{
     name:"messenger_room_send_file",description:"Send one data:// JSON file created by this Work to your requester's private internal room. Pass its exact URI as filename and the existing room_id.",
     default:State::Enabled,conversation:false,
+};
+pub(crate) const AUDIO_MESSAGE: Tool = Tool {
+    name: "messenger_send_audio_message",
+    description: "Synthesize an MP3 with your configured voice and send it to the requester's personal Chat. Use user:<ID> or their Chat UUID. Only internal Chat is supported.",
+    default: State::Ask,
+    conversation: false,
 };
 pub(crate) const DIRECT_FILE:Tool=Tool{
     name:"messenger_send_file_to_user",description:"Send one data:// JSON file created by this Work to your requester. Their exact user:<ID> or Chat UUID must identify a single personal room. Internal Chat only.",
@@ -410,15 +461,19 @@ pub(crate) const PROCESS_PREPARE:Tool=read("process_prepare","Collect scalar inp
 pub(crate) const PROCESS_CHAT_START:Tool=action("process_start_conversation","Release the exact ready dossier assessed by process_prepare for a single explicitly requested launch. Use the same workflow_id, omit input and occurrence. An activity response does not authorize launch.",true);
 pub(crate) const PROCESS_PENDING:Tool=read("process_pending","Read complete pending process requests and expected output variables for the current conversation participant. Use before interpreting a reply or a file attachment, and page through multiple requests when necessary. Returns no other participant's work.");
 pub(crate) async fn process_tool_access(tx:&mut Transaction<'_,Postgres>,agent:i32,tool:&'static Tool)->Result<(i32,i32),InferenceError>{
+    process_offer(tx,agent,tool,&mut ConversationApproval::default()).await
+}
+
+pub(crate) async fn process_offer(tx:&mut Transaction<'_,Postgres>,agent:i32,tool:&'static Tool,approval:&mut ConversationApproval)->Result<(i32,i32),InferenceError>{
     lock_active_manager(tx,agent).await?;
     lock_internal_execute(tx).await?;
     let (service,connection)=lock_native_account(tx,agent,"process").await?;
-    require_enabled(tx,service,connection,tool).await?;
+    approval.check(tx,service,connection,tool).await?;
     Ok((service,connection))
 }
 pub(crate) const PROCESS_START: Tool = action(
     "process_start",
-    "Start a local deterministic business process assigned to the current agent. Provide workflow_id, optional input, start_event_id and idempotency_key. Files, actor overrides and wait_for_completion are unavailable.",
+    "Start a business process assigned to the current agent, including a linear REST activity. Provide workflow_id, optional input, start_event_id and idempotency_key. Files, actor overrides and wait_for_completion are unavailable.",
     false,
 );
 pub(crate) const TEAM_LIST: Tool = read(
@@ -690,15 +745,15 @@ pub(crate) async fn file_creation(
 
 pub(crate) const FILE_READ: Tool = read(
     "file_read",
-    "Read an exact packaged Galaris documentation source with bounded character offsets. Requires documentation_catalog too.",
+    "Read an authorized resource by its exact URI. Use avatar_uri for agent photos. Packaged documentation also requires documentation_catalog.",
 );
 pub(crate) const FILE_INFO: Tool = read(
     "file_info",
-    "Read metadata for the supported Galaris root, documentation collection, or exact packaged documentation source. Documentation requires the catalogue grant.",
+    "Inspect metadata for an authorized resource or collection. Packaged documentation also requires documentation_catalog.",
 );
 pub(crate) const FILE_LIST: Tool = read(
     "file_list",
-    "Browse the supported Galaris root or a packaged documentation collection. Follow next_cursor to continue on the same corpus revision.",
+    "Browse galaris:// and its authorized collections. Follow next_cursor to continue in the same collection.",
 );
 
 #[derive(Clone, Copy)]
@@ -853,7 +908,7 @@ Self::Complete=> &Tool{name:"goal_complete",description:"Mark a Goal completed a
 Self::Update=> &Tool{name:"goal_update",description:"Update a Goal using the revision read from galaris://goal/<uuid>. Any omitted field is preserved. description must be a rich-text HTML fragment; title stays plain text. The owner assignment can only change before the first cycle; a supplied referrer is always a human Galaris user. An enabled schedule can only further restrict the global Goal time window. Use the exact native process_code to select a process available to the owner agent, or clear_process=true to return to ordinary WorkItems. Omit both to preserve the current choice.",default: State::Ask,conversation:false},
 Self::Tracking=> &Tool{name:"goal_update_suivi",description:"Replace the tracking HTML of one visible Goal using the revision returned by file_read on galaris://goal/<uuid>. By default only the current agent's Goals can be updated; an explicit goal scope permits the delegated agents' Goals.",default: State::Ask,conversation:false},
 Self::Delete=> &Tool{name:"goal_delete",description:"Soft-delete a Goal. A Goal with an unfinished execution cycle cannot be deleted; complete or wait for it first.",default: State::Ask,conversation:false},
-Self::Create=> &Tool{name:"goal_create",description:"Create a Work-based Goal for a managed agent. Use service_code chat and an active human referrer, without process_code or account_email.",default: State::Ask,conversation:false},
+Self::Create=> &Tool{name:"goal_create",description:"Create a Goal for a managed agent. Use service_code chat and an active human referrer. Supply the exact process_code for a process with automatic process_start enabled, or omit it for ordinary Work.",default: State::Ask,conversation:false},
 Self::Pause=> &Tool{name:"goal_pause",description:"Pause a Goal using the revision read from galaris://goal/<uuid>.",default: State::Ask,conversation:false},
 Self::Resume=> &Tool{name:"goal_resume",description:"Resume a paused or errored Goal, or restart a completed Goal while preserving its history, using the revision read from galaris://goal/<uuid>.",default: State::Ask,conversation:false},
 Self::RunNow=> &Tool{name:"goal_run_now",description:"Schedule a Goal cycle immediately, using the revision read from galaris://goal/<uuid>. This also reactivates a paused or errored Goal when its referrer is available. By default only the current agent's Goals can be launched. Delegated scope controls any wider access.",default: State::Ask,conversation:false},
@@ -894,6 +949,8 @@ pub(crate) enum ServiceChange {
     Process(ProcessChange),
     TestAccount,
     TestService,
+    RefreshCatalogue,
+    AudioMessage,
     Add,
     Edit,
     Remove,
@@ -914,6 +971,7 @@ impl ServiceChange {
             Self::Topic(_) => "topic",
             Self::File(_) => FILE_SHARING,
             Self::Lab(_) => "lab",
+            Self::AudioMessage => "chat",
             Self::Calendar(_) => "calendar",
             Self::Goal(_) => "goal",
             Self::Process(_) => "process",
@@ -922,7 +980,8 @@ impl ServiceChange {
             _ => super::service_catalogue::CODE,
         }
     }
-    pub(crate) const ALL: [Self; 92] = [
+    pub(crate) const ALL: [Self; 96] = [
+        Self::AudioMessage,
         Self::Generation(MediaOperation::SoundGenerate),
         Self::Generation(MediaOperation::MusicGenerate),
         Self::Generation(MediaOperation::VideoGenerate),
@@ -931,6 +990,8 @@ impl ServiceChange {
         Self::File(FileChange::Copy),
         Self::File(FileChange::Write),Self::File(FileChange::Edit),Self::File(FileChange::Append),Self::File(FileChange::Rename),
         Self::Lab(LabChange::CancelOperation),
+        Self::Lab(LabChange::GenerateDataset),
+        Self::Lab(LabChange::StartCampaign),
         Self::Lab(LabChange::CancelCampaign),
         Self::Lab(LabChange::ProcessDataset),
         Self::Topic(TopicChange::Move), Self::Topic(TopicChange::Split),
@@ -998,6 +1059,7 @@ impl ServiceChange {
         Self::Process(ProcessChange::Delete),
         Self::TestAccount,
         Self::TestService,
+        Self::RefreshCatalogue,
         Self::Add,
         Self::Edit,
         Self::Remove,
@@ -1015,6 +1077,8 @@ impl ServiceChange {
             Self::Add | Self::Edit | Self::Remove | Self::Global | Self::Defaults => return None,
             Self::TestAccount
             | Self::TestService
+            | Self::RefreshCatalogue
+            | Self::AudioMessage
             | Self::Calendar(_)
             | Self::Goal(_) | Self::Topic(_) | Self::Lab(_) | Self::Skill(_)
             | Self::Process(_)
@@ -1033,6 +1097,7 @@ impl ServiceChange {
             Self::Topic(op)=>op.tool(),
             Self::File(op)=>op.tool(),
             Self::Lab(op)=>op.tool(),
+            Self::AudioMessage => &AUDIO_MESSAGE,
             Self::Calendar(op) => op.tool(),
             Self::Skill(op) => op.tool(),
             Self::Process(op) => op.tool(),
@@ -1101,6 +1166,12 @@ impl ServiceChange {
             Self::TestAccount => &Tool {
                 name: "service_connection_test",
                 description: "Inspect the external MCP catalogue of your own active connection on a saved, unauthenticated, constant endpoint. Remote metadata is untrusted.",
+                default: State::Ask,
+                conversation: false,
+            },
+            Self::RefreshCatalogue => &Tool {
+                name: "service_catalog_refresh",
+                description: "Refresh tool catalogues and search for one service_code or a list of agent_ids within your scope. Retry failed_agent_ids and remaining_agent_ids after a partial refresh.",
                 default: State::Ask,
                 conversation: false,
             },
@@ -1443,17 +1514,6 @@ pub(crate) const PROJECT: &[Tool] = &[
         false,
     ),
     action(
-        "project_topic",
-        "Associate an authorized Topic with this task.",
-        false,
-    ),
-    action("project_untopic", "Remove a Topic association.", false),
-    action(
-        "project_work",
-        "Attach a visible Work to this task. Its outcome cannot close the task.",
-        false,
-    ),
-    action(
         "project_configure",
         "Create, rename, reorder or archive a shared catalogue value with configuration permission.",
         false,
@@ -1475,6 +1535,19 @@ pub(crate) async fn enabled_project_tools(
         }
     }
     Ok(tools)
+}
+
+pub(crate) async fn project_offer(
+    db: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    tool: &Tool,
+    approval: &mut ConversationApproval,
+) -> Result<(i32, i32), InferenceError> {
+    lock_active_manager(db, agent).await?;
+    lock_internal_execute(db).await?;
+    let pair = lock_native_account(db, agent, "project").await?;
+    approval.check(db, pair.0, pair.1, tool).await?;
+    Ok(pair)
 }
 
 pub(crate) async fn authorize_project(
@@ -1534,6 +1607,9 @@ pub(crate) fn for_service(
                 .map(Inspection::tool),
         )
         .chain((code=="topic").then_some(TOPIC_DIRECT).into_iter().flatten())
+        .chain((code == "document").then_some([
+            DocumentRead::List, DocumentRead::Compare, DocumentRead::Sharing, DocumentRead::Chart,
+        ]).into_iter().flatten().map(DocumentRead::tool))
         .chain((code == "document").then_some(&ANALYSIS_GET))
         .chain((code == "document").then_some(&DOCUMENT_SHOW))
         .chain(
@@ -1552,15 +1628,11 @@ pub(crate) fn for_service(
         )
         .chain((code == "work").then_some(&WORK_LIST))
         .chain((code == "work").then_some(&WORK_RUN))
-        .chain((code == "chat").then_some(&PEER_MESSAGE))
-        .chain((code == "chat").then_some(&CHAT_CHOICE))
-        .chain((code == "chat").then_some(&ROOMS))
-        .chain((code == "chat").then_some(&CHAT_DIRECTORY))
-        .chain((code == "chat").then_some(&HISTORY))
-        .chain((code == "chat").then_some(&ROOM_FILE))
-        .chain((code == "chat").then_some(&DIRECT_FILE))
-        .chain((code == "chat").then_some(&ROOM_MESSAGE))
-        .chain((code == "chat").then_some(&REPOSITORY_SHOW))
+        .chain((code == "chat").then_some([
+            &PEER_MESSAGE, &CHAT_CHOICE, &ROOMS, &CHAT_DIRECTORY, &HISTORY,
+            &ROOM_FILE, &DIRECT_FILE, &ROOM_MESSAGE, &REPOSITORY_SHOW,
+            &SCREENSHOT, &VOICE_LIST, &VOICE_STOP, &VOICE_START,
+        ]).into_iter().flatten())
         .chain((code == "work").then_some(&WORK_GET))
         .chain((code == "memory").then_some(&MEMORY_UPCOMING))
         .chain((code == "memory").then_some(&MEMORY_FORGET))
@@ -1896,6 +1968,24 @@ pub(crate) async fn documentation_file_navigation_access(
     let (service, connection) = lock_native_account(db, agent_id, FILE_SHARING).await?;
     require_enabled(db, service, connection, tool.declaration()).await?;
     Ok(catalogue)
+}
+
+/// Discovery can mark a binding as requiring a decision. This never grants
+/// permission to dispatch it. Other callers only accept enabled functions.
+#[derive(Default)]
+pub(crate) struct ConversationApproval {
+    pub available: bool,
+    pub required: bool,
+}
+impl ConversationApproval {
+    async fn check(&mut self, db: &mut Transaction<'_, Postgres>, service: i32,
+        connection: i32, tool: &Tool) -> Result<(), InferenceError> {
+        match policy(db, service, connection, tool.capability()).await?.effective_state {
+            State::Enabled => Ok(()),
+            State::Ask if self.available => { self.required = true; Ok(()) }
+            _ => Err(InferenceError::Forbidden),
+        }
+    }
 }
 
 pub(crate) async fn require_enabled(

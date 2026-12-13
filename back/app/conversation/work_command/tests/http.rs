@@ -78,7 +78,14 @@ async fn postgres_chat_http_explicit_work_accepts_literal_and_hidden_controls_on
     let upstream_url = format!("http://{}/v1", listener.local_addr().unwrap());
     let upstream = Router::new()
         .route("/v1/chat/completions", post(model))
-        .route("/v1/external/chat/completions", post(external))
+        .route("/v1/external/galaris/capabilities", axum::routing::get(|| async {
+            Json(json!({"authorization_protocol":"galaris.runtime-authorization/v1","resumable_runs":true}))
+        }))
+        .route("/v1/external/galaris/runs", post(external))
+        .route("/v1/external/galaris/runs/{actor}", axum::routing::get(
+            |axum::extract::Path(actor): axum::extract::Path<String>| async move {
+                Json(json!({"status":"completed","runtime_run_id":actor,"result":ANSWER}))
+            }))
         .with_state(provider.clone());
     let upstream = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
     let source = Source::seed(&pool, &upstream_url).await;
@@ -140,7 +147,7 @@ async fn postgres_chat_http_explicit_work_accepts_literal_and_hidden_controls_on
     ));
     let inference = tokio::spawn(worker::serve(
         pool.clone(),
-        Some(encryption),
+        Some(encryption.clone()),
         shutdown.clone(),
     ));
     let notifications = tokio::spawn(work_notifications::serve(pool.clone(), shutdown.clone()));
@@ -422,6 +429,8 @@ async fn postgres_chat_http_explicit_work_accepts_literal_and_hidden_controls_on
     );
     // The operator changes the executor while the user's Chat remains open.
     // Preparation still uses the configured local model, execution does not.
+    crate::app::mcp::system::ensure_system_token(&pool, source.agent, &encryption)
+        .await.unwrap();
     let catalogue = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO public.harnesses(id,name,provider_code,driver_code,enabled,model,base_url)
@@ -538,10 +547,11 @@ async fn postgres_chat_http_explicit_work_accepts_literal_and_hidden_controls_on
 
 async fn external(
     State(provider): State<Arc<Provider>>,
+    headers: axum::http::HeaderMap,
     Json(request): Json<Value>,
 ) -> Json<Value> {
     assert_eq!(request["model"], "synthetic-external");
-    assert_eq!(request["stream"], false);
+    use sha2::{Digest, Sha256};
     assert!(
         request["messages"][1]["content"]
             .as_str()
@@ -549,7 +559,7 @@ async fn external(
             .contains(PREPARED_CONTEXT)
     );
     provider.calls.lock().unwrap().push(Stage::External);
-    Json(json!({"choices":[{"message":{"role":"assistant","content":ANSWER}}]}))
+    Json(json!({"runtime_run_id":hex::encode(Sha256::digest(headers["x-galaris-run-context"].as_bytes()))}))
 }
 
 async fn delivered(pool: &PgPool, input: Uuid) -> Option<Delivery> {
@@ -620,15 +630,14 @@ async fn model(
         };
         if let Some(feedback) = feedback {
             assert_eq!(feedback["tool_call_id"], "chat_work_objective");
-            assert!(feedback["content"].to_string().contains("paragraph HTML"));
+            assert!(feedback["content"].to_string().contains("resource references"));
         } else {
             provider.started.add_permits(1);
             provider.release.acquire().await.unwrap().forget();
         }
-        // The first candidate matches the JSON schema but cannot be rendered
-        // by the native text Work. The model must receive a correction first.
+        // A schema-valid response with a resource reference needs correction.
         let context = if first {
-            "<table><tr><td>Unsupported synthetic layout</td></tr></table>".into()
+            "<p>document&#58;//synthetic</p>".into()
         } else {
             format!("<p>{PREPARED_CONTEXT}</p>")
         };
@@ -658,4 +667,28 @@ async fn model(
         [(CONTENT_TYPE, "text/event-stream")],
         format!("data: {chunk}\n\ndata: {end}\n\ndata: [DONE]\n\n"),
     )
+}
+
+async fn seed_chat_contact(pool: &PgPool, source: &Source) -> Uuid {
+    let contact = Uuid::new_v4();
+    sqlx::query("WITH item AS (
+        INSERT INTO public.memory_items(id,owner_agent_id,resource_id,content_hash,
+            source_managed,managed_source_kind,managed_source_ref,read_only)
+        VALUES($1,$2,$1::uuid::text,repeat('a',64),true,'messenger_contact',$1::uuid::text,true) RETURNING id)
+        INSERT INTO public.memory_contact_identities
+        (id,owner_agent_id,contact_item_id,identity_kind,namespace,external_id,galaris_user_id)
+        SELECT gen_random_uuid(),$2,id,'galaris_user','galaris',$3::integer::text,$3 FROM item")
+        .bind(contact).bind(source.agent).bind(source.requester).execute(pool).await.unwrap();
+    contact
+}
+
+async fn assert_chat_contact(pool: &PgPool, work: Uuid, contact: Uuid) {
+    let matches: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM public.work w
+        JOIN public.conversation_work_links l ON l.work_id=w.id
+        JOIN public.conversation_rounds r ON r.id=l.round_id
+        JOIN public.messenger_messages m ON m.id=w.messenger_message_id
+        WHERE w.id=$1 AND w.contact_memory_item_id=$2 AND r.contact_memory_item_id=$2
+          AND m.contact_memory_item_id=$2)")
+        .bind(work).bind(contact).fetch_one(pool).await.unwrap();
+    assert!(matches);
 }

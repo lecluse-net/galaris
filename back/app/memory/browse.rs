@@ -4,6 +4,8 @@ pub(super) mod agenda;
 pub(super) mod calendar_match;
 pub(super) mod chronology;
 pub(super) mod excerpt;
+#[path = "file_search.rs"]
+pub(super) mod file_search;
 pub(crate) mod federated;
 mod hybrid;
 pub(super) mod lexical;
@@ -65,6 +67,15 @@ fn invalid(headers: &HeaderMap) -> ApiError {
 }
 
 fn statement(input: &BrowseRequest, scan: bool) -> String {
+    let template = if scan {
+        include_str!("browse/scan.sql")
+    } else {
+        include_str!("browse/read.sql")
+    };
+    page_statement(input, scan, template)
+}
+
+fn page_statement(input: &BrowseRequest, scan: bool, template: &str) -> String {
     let order = match input.sort_by.as_ref().map(|sort| sort.as_str()) {
         Some("title") => "lower(f.item->>'title')",
         Some("owner") => "owner.name",
@@ -102,11 +113,6 @@ fn statement(input: &BrowseRequest, scan: bool) -> String {
         "{calendar_first} {order} {direction} {nulls_last},
                            (f.item->>'created_at')::timestamptz DESC, f.id"
     );
-    let template = if scan {
-        include_str!("browse/scan.sql")
-    } else {
-        include_str!("browse/read.sql")
-    };
     selection_statement(template)
         .replace(
             "/* owner order join */",

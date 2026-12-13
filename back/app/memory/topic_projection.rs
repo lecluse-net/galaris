@@ -7,6 +7,26 @@ use uuid::Uuid;
 
 use super::projection::{digest, fingerprint, snapshot_revision, stage_index, strip};
 
+/// Resolve only the live projection belonging to this Topic.
+pub(super) async fn current_item(
+    db: &mut PgConnection,
+    topic: Option<Uuid>,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let Some(topic) = topic else {
+        return Ok(None);
+    };
+    sqlx::query_scalar(
+        "SELECT m.id FROM public.topics t JOIN public.memory_items m ON m.id=t.memory_item_id
+         WHERE t.id=$1 AND t.deleted_at IS NULL AND m.deleted_at IS NULL
+           AND m.owner_agent_id IS NULL AND m.owner_user_id IS NULL
+           AND m.source_managed AND m.managed_source_kind='topic'
+           AND m.topic_id=t.id AND m.managed_source_ref='topic:'||t.id::text FOR SHARE OF t,m",
+    )
+    .bind(topic)
+    .fetch_optional(db)
+    .await
+}
+
 pub(crate) enum ProjectionError {
     Conflict,
     Storage(sqlx::Error),
@@ -120,10 +140,17 @@ pub(super) async fn persist_html(
     } = projection;
     if !matches!(
         (kind, owner, topic),
-        ("topic", None, Some(_)) | (
-            "agent" | "goal" | "goal_cycle" | "media_analysis" | "process_definition" | "process_run",
-            Some(_), None
-        )
+        ("topic", None, Some(_))
+            | (
+                "agent"
+                    | "goal"
+                    | "goal_cycle"
+                    | "media_analysis"
+                    | "process_definition"
+                    | "process_run",
+                Some(_),
+                None
+            )
     ) {
         return Err(ProjectionError::Conflict);
     }
@@ -144,7 +171,8 @@ pub(super) async fn persist_html(
     .bind(owner)
     .fetch_all(&mut *db)
     .await?;
-    if existing.len() > 1 || (kind=="media_analysis" && !existing.is_empty())
+    if existing.len() > 1
+        || (kind == "media_analysis" && !existing.is_empty())
         || existing
             .iter()
             .any(|row| !row.is_ours || !row.is_live || row.provider_code != "native")
@@ -154,7 +182,9 @@ pub(super) async fn persist_html(
 
     let mut source_metadata = metadata.clone();
     source_metadata["managed_projection"] = json!(true);
-    if !filename.is_empty(){metadata["memory_filename"] = json!(filename);}
+    if !filename.is_empty() {
+        metadata["memory_filename"] = json!(filename);
+    }
     let keywords = normalized_memory_keywords(keywords);
     let content_hash = digest(html);
     let semantic = fingerprint(&content_hash, title, &keywords.0, "text", "text/html", "");

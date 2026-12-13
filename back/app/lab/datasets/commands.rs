@@ -138,7 +138,7 @@ pub(in crate::app::lab) async fn apply(
                 .bind(data["purpose"].as_str().unwrap_or("work")).bind(preview["suffix"].as_str())
                 .bind(&preview["configuration"]).bind(&preview["parameters"]).fetch_one(&mut **tx).await.map_err(storage)?
         }
-        Op::SourceImport | Op::TopicImport | Op::CancelCampaign | Op::ProcessDataset => return Err(INVALID),
+        Op::SourceImport | Op::TopicImport | Op::GenerateDataset | Op::StartCampaign | Op::CancelCampaign | Op::ProcessDataset => return Err(INVALID),
         Op::Restore => {
             read = LabRead::CaseGet;
             let case = id(&args["case_id"])?;

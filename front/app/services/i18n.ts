@@ -361,6 +361,8 @@ catalogTitle: 'Catalogue', searchCatalog: 'Rechercher un service dans le catalog
       systemService: "Service système obligatoire",
       systemServiceHint: "Ce service système et sa connexion sont obligatoires. Ses fonctions restent configurables : bloquer une fonction peut empêcher le travail de l’agent.",
       builtins: {
+        project: { label: 'Gestion de projet' },
+        lab: { label: 'Laboratoire' },
         calendar: { label: 'Agenda', description: 'Rendez-vous et rappels personnels sans compte externe. Les rappels créent des travaux suivies. Les objectifs conservent le suivi durable et leurs propres cycles ; ne pas dupliquer une revue d’objectif dans l’agenda.' },
         agent: {
           label: "Agent",
@@ -908,6 +910,8 @@ catalogTitle: 'Catalog', searchCatalog: 'Search the service catalog', refreshCat
       systemService: "Mandatory system service",
       systemServiceHint: "This system service and its connection are mandatory. Function policies remain configurable: blocking a function may prevent the agent from working.",
       builtins: {
+        project: { label: 'Project management' },
+        lab: { label: 'Lab' },
         calendar: { label: 'Agenda', description: 'Personal appointments and reminders without an external account. Reminders create tracked Work. Goals retain durable outcome tracking and their own cycles; do not duplicate a Goal review in the agenda.' },
         agent: {
           label: "Agent",
@@ -1348,6 +1352,8 @@ catalogTitle: '服务目录', searchCatalog: '搜索服务目录', refreshCatalo
       systemService: "必需的系统服务",
       systemServiceHint: "此系统服务及其连接为必需。功能策略仍可配置：阻止功能可能导致智能体无法工作。",
       builtins: {
+        project: { label: '项目管理' },
+        lab: { label: '实验室' },
         calendar: { label: '个人日程', description: '无需外部账户即可管理个人预约和提醒。提醒会创建可跟踪的任务。目标保留长期结果跟踪及其自身周期；不要在日程中重复目标检查。' },
         agent: {
           label: "Agent",

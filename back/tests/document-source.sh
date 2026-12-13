@@ -91,8 +91,6 @@ test "$(document_http --fail "${document_reader[@]}" "$document_url")" = '<p>Cur
 document_detail=$(document_http --fail "${document_reader[@]}" "$document_detail_url")
 [[ "$document_detail" == *'"can_read":true'* && "$document_detail" == *'"can_write":false'* ]]
 document_sql -v share="$document_share" >/dev/null <<'SQL'
-INSERT INTO share_effective_access(share_id,user_id,can_write)
-SELECT :'share',id,false FROM users WHERE email='document-reader@example.com';
 DELETE FROM share_grants WHERE share_id=:'share';
 SQL
 test "$(document_status "${document_reader[@]}" "$document_url?revision=1")" = 403

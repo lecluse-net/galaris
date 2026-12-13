@@ -16,7 +16,7 @@ mod judge;
 mod publication;
 mod scoring;
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;
 
 const LEASE_SECONDS: i32 = 900;
 const HEARTBEAT: Duration = Duration::from_secs(30);

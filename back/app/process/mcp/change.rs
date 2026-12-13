@@ -67,6 +67,7 @@ pub(crate) async fn snapshot(
     op: Change,
     args: &Value,
     operation: Uuid,
+    encryption: Option<&crate::core::params::crypto::Encryption>,
 ) -> Result<Value, InferenceError> {
     if op==Change::Signal{return Box::pin(signal::snapshot(tx,agent,args)).await;}
     if op == Change::Sync {
@@ -76,13 +77,13 @@ pub(crate) async fn snapshot(
         return delete::snapshot(tx, level, args).await;
     }
     if matches!(op, Change::Retry | Change::AdminRetry) {
-        return retry::snapshot(tx, agent, level, op, args, operation).await;
+        return retry::snapshot(tx, agent, level, op, args, operation, encryption).await;
     }
     if matches!(op, Change::Analyze | Change::AdminAnalyze | Change::Refresh) {
         return analysis::snapshot(tx, agent, level, op, args).await;
     }
     if op.launch() {
-        return start::snapshot(tx, agent, level, op, args).await;
+        return start::snapshot(tx, agent, level, op, args, encryption).await;
     }
     if op.run() {
         return controls::snapshot(tx, agent, level, op, args).await;
@@ -202,9 +203,10 @@ pub(crate) async fn apply(
     before: &Value,
     work: Option<Uuid>,
     operation: Uuid,
+    encryption: Option<&crate::core::params::crypto::Encryption>,
 ) -> Result<Value, InferenceError> {
     if matches!(op, Change::Retry | Change::AdminRetry) {
-        return retry::apply(tx, op, args, before, work, operation).await;
+        return retry::apply(tx, op, args, before, work, operation, encryption).await;
     }
     if op.launch() {
         return start::apply(tx, args, before, work).await;

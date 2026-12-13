@@ -63,6 +63,8 @@ struct Context {
     recipient_external: String,
     recipient_name: String,
     anchor_remote: String,
+    contact_id: Option<Uuid>,
+    recipient_user: i32,
     topic_id: Option<Uuid>,
     topic_overridden: bool,
     channel_global: Option<String>,
@@ -112,7 +114,8 @@ pub(crate) async fn publish_reply(
                 sender.id AS sender_id, sender.external_id AS sender_external, sender.display_name AS sender_name,
                 recipient.id AS recipient_id, recipient.external_id AS recipient_external,
                 recipient.display_name AS recipient_name, anchor.remote_message_id AS anchor_remote,
-                anchor.topic_id, anchor.topic_overridden,
+                anchor.topic_id, anchor.topic_overridden, anchor.contact_memory_item_id AS contact_id,
+                recipient.galaris_user_id AS recipient_user,
                 s.global_params->'chat.channel_enabled'->>'value' AS channel_global,
                 s.global_params->'chat.channel_enabled'->>'forced' AS channel_forced,
                 s.connection_schema->'params'->'chat.channel_enabled'->>'default' AS channel_default
@@ -136,8 +139,7 @@ pub(crate) async fn publish_reply(
          WHERE r.id = $1 AND r.deleted_at IS NULL AND r.conversation_type = 'text' AND r.kind = 'direct'
            AND NOT EXISTS (
                SELECT 1 FROM public.messenger_room_users other_member
-               JOIN public.messenger_users other_user ON other_user.id = other_member.user_id
-               WHERE other_member.room_id = r.id AND other_user.is_ai AND other_user.id <> sender.id
+               WHERE other_member.room_id = r.id AND other_member.user_id NOT IN (sender.id, recipient.id)
            )
          FOR SHARE OF c, s, anchor, sender, sender_member, recipient, recipient_member",
     )
@@ -193,7 +195,6 @@ pub(crate) async fn publish_tool(
     if !matches!(reply.source, ReplySource::Tool { .. })
         || target.room_id != reply.room_id
         || target.agent_id != reply.agent_id
-        || target.topic_id.is_some()
     {
         return Err(InferenceError::Forbidden);
     }
@@ -209,7 +210,14 @@ pub(crate) async fn publish_tool(
         recipient_external: format!("user:{}", target.requester),
         recipient_name: human.into(),
         anchor_remote: String::new(),
-        topic_id: None,
+        recipient_user: target.requester,
+        contact_id: super::native_input::chat_contact(
+            transaction,
+            target.agent_id,
+            target.requester,
+        )
+        .await?,
+        topic_id: target.topic_id,
         topic_overridden: false,
         channel_global: None,
         channel_forced: None,
@@ -292,6 +300,25 @@ async fn commit_reply(
             (format!("standalone-process:{link_id}"), None, None)
         }
     };
+    if let (Some(round), Some(anchor)) = (contact_id, context.contact_id)
+        && round != anchor
+    {
+        return Err(InferenceError::Forbidden);
+    }
+    let contact_id = contact_id.or(context.contact_id);
+    if let Some(contact) = contact_id
+        && !matches!(reply.source, ReplySource::Tool { .. })
+        && !crate::app::contact::reference::matches_chat_identity(
+            transaction,
+            reply.agent_id,
+            context.recipient_user,
+            contact,
+        )
+        .await
+        .map_err(|_| InferenceError::Storage)?
+    {
+        return Err(InferenceError::Forbidden);
+    }
     let message: Option<Uuid> = if verify_only {
         None
     } else {
@@ -347,6 +374,7 @@ async fn commit_reply(
            AND platform = 'internal' AND service_id = $3 AND messenger_room_id = $4
            AND messenger_user_id = $5 AND sender_messenger_user_id = $6
            AND text = $7 AND reply_to IS NOT DISTINCT FROM $8
+           AND contact_memory_item_id IS NOT DISTINCT FROM $12
            AND (CASE WHEN $10 THEN metadata || jsonb_build_object(
                'conversation_work_link_id', coalesce(metadata->'conversation_work_link_id', metadata->'conversation_task_link_id'),
                'work_id', coalesce(metadata->'work_id', metadata->'task_id'),
@@ -367,6 +395,7 @@ async fn commit_reply(
     .bind(metadata)
     .bind(matches!(reply.source, ReplySource::Work { .. }))
     .bind(matches!(reply.source, ReplySource::Process { .. }))
+    .bind(contact_id)
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|_| InferenceError::Storage)?

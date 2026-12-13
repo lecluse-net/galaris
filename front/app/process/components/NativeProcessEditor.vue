@@ -489,7 +489,7 @@
     </div>
       <aside v-if="chatStarted && chatAvailable" v-show="chatOpen && !$q.screen.lt.md" class="process-editor-chat">
         <Teleport :to="mobileChatHost ?? 'body'" :disabled="!$q.screen.lt.md || !mobileChatHost">
-          <AgentConversationPanel :capture-process-context="captureProcessContext" :visible="chatOpen" :in-dialog="$q.screen.lt.md"
+          <AgentConversationPanel :object-uri="definition?.code ? 'galaris://processes/' + definition.code : null" :context-text="() => JSON.stringify(captureProcessContext())" :visible="chatOpen" :in-dialog="$q.screen.lt.md"
             @close="chatOpen = false" @open-document="openChatDocument">
             <template #context>
               <div class="process-chat-context q-px-sm q-py-xs text-caption">

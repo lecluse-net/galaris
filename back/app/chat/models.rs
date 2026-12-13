@@ -68,11 +68,14 @@ const CHAT_DOCUMENT_CONVERSATIONS: Model = Model {
     table: "chat_document_conversations",
     columns: &[
         C::required("id", "serial"),
-        C::required("document_id", "uuid"),
+        C::optional("document_id", "uuid"),
+        C::optional("object_uri", "varchar(512)"),
         C::required("user_id", "integer"),
         C::optional("room_id", "uuid"),
     ],
     constraints: &[
+        "CONSTRAINT ck_chat_conversation_object CHECK (num_nonnulls(document_id,object_uri)=1)",
+        "CONSTRAINT uq_chat_object_conversation_user UNIQUE (object_uri, user_id)",
         "CONSTRAINT uq_chat_document_conversation_user UNIQUE (document_id, user_id)",
         "PRIMARY KEY (id)",
     ],

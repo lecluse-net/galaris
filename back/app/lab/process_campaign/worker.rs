@@ -1,4 +1,4 @@
-//! Human campaigns only. Each transition and the corresponding Process
+//! Each transition and the corresponding Process
 //! admission share a transaction. The row lock disappears on interruption.
 use super::*;
 use crate::app::process;
@@ -43,13 +43,15 @@ struct Campaign {
     owner_agent_id: i32,
     process_code: String,
     simulation: bool,
+    delegated: bool,
     status: String,
 }
 
-pub(in crate::app::lab) async fn step(pool: &PgPool, id: Uuid) -> Result<(), ApiError> {
+pub(crate) async fn step(pool: &PgPool, id: Uuid) -> Result<(), ApiError> {
     let mut tx = pool.begin().await?;
     let Some(campaign) = sqlx::query_as::<_, Campaign>(
         "SELECT id,owner_user_id,owner_agent_id,process_code,status,
+          coalesce(execution_profile->>'delegated'='true',false) AS delegated,
           (execution_profile->>'http_role_id')::integer AS role_id,
           coalesce(execution_profile->>'mode'='simulation',false) AS simulation
          FROM lab_process_campaigns WHERE id=$1 AND deleted_at IS NULL AND owner_user_id IS NOT NULL
@@ -105,6 +107,22 @@ pub(in crate::app::lab) async fn step(pool: &PgPool, id: Uuid) -> Result<(), Api
     Ok(())
 }
 
+pub(super) async fn operator(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: i32,
+    role_id: Option<i32>,
+) -> Result<Actor, ApiError> {
+    Ok(Actor {
+        user: crate::core::user::profile(&mut **tx, owner).await?,
+        role_id,
+        web_session: false,
+        session_family: None,
+        auth_version: 0,
+        api_token_label: None,
+        api_token_hash: None,
+    })
+}
+
 async fn advance(tx: &mut Transaction<'_, Postgres>, campaign: &Campaign) -> Result<(), ApiError> {
     let owner = campaign.owner_user_id;
     for grants in [
@@ -118,15 +136,7 @@ async fn advance(tx: &mut Transaction<'_, Postgres>, campaign: &Campaign) -> Res
             ));
         }
     }
-    let actor = Actor {
-        user: crate::core::user::profile(&mut **tx, owner).await?,
-        role_id: campaign.role_id,
-        web_session: false,
-        session_family: None,
-        auth_version: 0,
-        api_token_label: None,
-        api_token_hash: None,
-    };
+    let actor = operator(tx, owner, campaign.role_id).await?;
     let agent = campaign.owner_agent_id;
     start::managed(tx, &actor, agent).await?;
     if campaign.status == "cancelling" {
@@ -152,6 +162,9 @@ async fn advance(tx: &mut Transaction<'_, Postgres>, campaign: &Campaign) -> Res
         return Ok(());
     };
     let code = &campaign.process_code;
+    if campaign.delegated && run.is_none() {
+        start::delegated::target(tx, agent, code).await?;
+    }
     let (state, run, evidence) = if let Some(run) = run {
         let mut receipt = Box::pin(process::lab_run_evidence(tx, &actor, agent, run)).await?;
         if matches!(
@@ -172,7 +185,9 @@ async fn advance(tx: &mut Transaction<'_, Postgres>, campaign: &Campaign) -> Res
             ("running".to_owned(), Some(run), case["evidence"].clone())
         }
     } else if campaign.simulation {
-        let receipt = Box::pin(process::simulate_lab_case(tx, &actor, code, &case)).await?;
+        let receipt = Box::pin(process::simulate_lab_case(
+            tx, &actor, code, &case, campaign.delegated.then_some(agent),
+        )).await?;
         let Some(status @ ("success" | "error")) = receipt["status"].as_str() else {
             return Err(ApiError::internal());
         };

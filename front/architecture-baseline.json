@@ -606,10 +606,6 @@
     },
     {
       "source": "app/project",
-      "target": "app/file_share"
-    },
-    {
-      "source": "app/project",
       "target": "app/share"
     },
     {

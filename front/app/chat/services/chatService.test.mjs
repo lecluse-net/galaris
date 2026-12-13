@@ -65,27 +65,26 @@ test('editor context is optional for both text and attachment messages', async (
   const process = { title: 'Draft', description: '', scope_path: [], diagram_format: 'graph', diagram: '{}' }
   for (const [documentId, editor] of [
     ['doc-a', undefined],
-    ['doc-a', { document_editor: true }],
-    [null, { process_editor_context: process }],
-    [null, { project_task_id: 41 }],
+    [null, { object_uri: 'document://doc-a', context_text: JSON.stringify(focus) }],
+    [null, { context_text: JSON.stringify(process) }],
+    [null, { object_uri: 'galaris://project_task/41' }],
     [null, undefined],
   ]) {
     await service.send('room-a', 'Look here', null, null, 'client-a', null, false, documentId, 'en', focus, null, [], undefined, editor)
     const body = requests.pop().args[1]
-    assert.equal(body.displayed_document_id, documentId ?? undefined)
+    const expected = documentId ? { object_uri: 'document://' + documentId, context_text: JSON.stringify(focus) } : editor
+    assert.equal(body.displayed_document_id, undefined)
     assert.equal(body.text, 'Look here')
-    assert.deepEqual(body.document_focus, documentId ? focus : undefined)
-    assert.equal(body.document_editor, editor?.document_editor)
-    assert.equal(body.project_task_id, editor?.project_task_id)
-    assert.deepEqual(body.process_editor_context, editor?.process_editor_context)
+    assert.equal(body.document_focus, undefined)
+    assert.equal(body.object_uri, expected?.object_uri)
+    assert.equal(body.context_text, expected?.context_text)
     await service.upload('room-a', [new File(['example'], 'example.txt')], 'Look here', null, null, 'client-b', null, false, documentId, 'en', focus, null, [], undefined, editor)
     const form = requests.pop().args[1]
-    assert.equal(form.get('displayed_document_id'), documentId)
+    assert.equal(form.get('displayed_document_id'), null)
     assert.equal(form.get('text'), 'Look here')
-    assert.equal(form.get('document_focus'), documentId ? JSON.stringify(focus) : null)
-    assert.equal(form.get('document_editor'), editor?.document_editor ? 'true' : null)
-    assert.equal(form.get('project_task_id'), editor?.project_task_id?.toString() ?? null)
-    assert.equal(form.get('process_editor_context'), editor?.process_editor_context ? JSON.stringify(process) : null)
+    assert.equal(form.get('document_focus'), null)
+    assert.equal(form.get('object_uri'), expected?.object_uri ?? null)
+    assert.equal(form.get('context_text'), expected?.context_text ?? null)
   }
 })
 

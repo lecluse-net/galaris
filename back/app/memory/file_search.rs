@@ -1,0 +1,848 @@
+//! Transaction-local recall and private text reads. Only fresh file_read
+//! calls record usage. Receipt checks never contact external providers.
+use super::{
+    BrowseRequest, Page, excerpt, hybrid, lexical, page_statement, recall_input, select_page,
+};
+use crate::{
+    app::{
+        harness::contracts::InferenceError,
+        memory::{privileges::READ, recall},
+    },
+    core::{authorize, params},
+};
+use axum::http::HeaderMap;
+use chrono::Utc;
+use serde_json::{Value, json};
+use sqlx::{Acquire, Postgres, Transaction};
+use uuid::Uuid;
+
+type Tx<'a> = Transaction<'a, Postgres>;
+const INVALID: InferenceError = InferenceError::InvalidRequest("Invalid Memory file search.");
+const DENIED: InferenceError = InferenceError::Forbidden;
+const STORAGE: InferenceError = InferenceError::Storage;
+
+/// The caller also checks the live File Sharing account and tool permissions.
+/// An administrator or a delegating agent cannot borrow a different agent's memories.
+pub(crate) async fn file_search_allowed(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    user: i32,
+    work: Option<Uuid>,
+) -> Result<bool, InferenceError> {
+    let own = sqlx::query_scalar::<_, bool>(
+        "SELECT true FROM public.agents
+         WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR SHARE",
+    )
+    .bind(agent)
+    .bind(user)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| STORAGE)?;
+    if own.is_none()
+        || !authorize::lock_any(tx, user, None, READ)
+            .await
+            .map_err(|_| STORAGE)?
+    {
+        return Ok(false);
+    }
+    if let Some(id) = work {
+        return sqlx::query_scalar::<_, bool>(
+            "SELECT true FROM public.work WHERE id=$3 AND agent_id=$1 AND deleted_at IS NULL
+             AND (requester_user_id IS NULL OR requester_user_id=$2)
+             AND (requester_agent_id IS NULL OR requester_agent_id=$1) FOR SHARE",
+        )
+        .bind(agent)
+        .bind(user)
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map(|row| row.is_some())
+        .map_err(|_| STORAGE);
+    }
+    Ok(true)
+}
+
+/// The native caller supplies the authorized run, never an argument from a tool.
+#[derive(Clone, Copy)]
+pub(crate) enum FileOrigin {
+    Personal,
+    Work(Uuid),
+    Round(Uuid),
+    Deep(Uuid),
+}
+
+impl From<Option<Uuid>> for FileOrigin {
+    fn from(work: Option<Uuid>) -> Self {
+        work.map_or(Self::Personal, Self::Work)
+    }
+}
+
+impl FileOrigin {
+    fn work(self) -> Option<Uuid> {
+        match self {
+            Self::Work(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub(crate) async fn contact(
+        self,
+        tx: &mut Tx<'_>,
+        agent: i32,
+        user: i32,
+    ) -> Result<Option<Uuid>, InferenceError> {
+        crate::app::services::service_reads::require_owner(tx, agent, Some(user)).await?;
+        self.scope(tx, agent, user).await.map(|scope| scope.0)
+    }
+
+    async fn scope(
+        self,
+        tx: &mut Tx<'_>,
+        agent: i32,
+        user: i32,
+    ) -> Result<(Option<Uuid>, Option<Uuid>), InferenceError> {
+        let (id, sql) = match self {
+            Self::Personal => return Ok((None, None)),
+            Self::Work(id) => (
+                id,
+                "SELECT contact_memory_item_id,topic_id FROM public.work
+                WHERE id=$1 AND agent_id=$2 AND (requester_user_id=$3 OR
+                    (requester_user_id IS NULL AND contact_memory_item_id IS NULL))
+                AND deleted_at IS NULL FOR SHARE",
+            ),
+            Self::Deep(id) => (
+                id,
+                "SELECT m.contact_memory_item_id,
+                    CASE WHEN m.topic_overridden THEN m.topic_id ELSE coalesce(r.topic_id,m.topic_id) END
+                FROM public.deep_submissions d
+                JOIN public.deep_sessions s ON s.id=d.session_id
+                JOIN public.messenger_messages m ON m.id=d.message_id AND m.messenger_room_id=s.room_id
+                JOIN public.messenger_rooms r ON r.id=s.room_id AND r.deleted_at IS NULL
+                WHERE d.id=$1 AND s.agent_id=$2 AND s.requester_user_id=$3
+                AND m.requester_user_id=$3 AND NOT d.stop_requested AND s.closed_at IS NULL AND m.deleted_at IS NULL
+                AND m.direction='inbound' AND m.platform='internal'
+                AND m.contact_memory_item_id IS NOT NULL FOR SHARE OF d,s,m,r",
+            ),
+            Self::Round(id) => (
+                id,
+                "SELECT r.contact_memory_item_id,r.topic_id FROM public.conversation_rounds r
+                JOIN public.messenger_rooms room ON room.id=r.room_id AND room.deleted_at IS NULL
+                JOIN public.connections c ON c.id=room.connection_id AND c.active AND c.agent_id=$2
+                WHERE r.id=$1 AND r.requester_user_id=$3 AND NOT r.contact_authorization_pending
+                AND room.kind='direct' AND room.conversation_type='text' FOR SHARE OF r,room,c",
+            ),
+        };
+        let (contact, topic) = sqlx::query_as::<_, (Option<Uuid>, Option<Uuid>)>(sql)
+            .bind(id)
+            .bind(agent)
+            .bind(user)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|_| STORAGE)?
+            .ok_or(DENIED)?;
+        if let Some(id) = contact
+            && !crate::app::contact::reference::matches_chat_identity(tx, agent, user, id)
+                .await
+                .map_err(|_| STORAGE)?
+        {
+            return Err(DENIED);
+        }
+        Ok((contact, topic))
+    }
+}
+
+// Exclude conflicting current and historical contact memberships before
+// ranking, counting, hydration and direct file access.
+const PRIVATE: &str = "
+    AND m.owner_agent_id=$1 AND m.owner_user_id IS NULL AND m.node_kind='memory'
+    AND NOT m.source_managed AND m.managed_source_kind IS NULL
+    AND NOT (m.metadata ?| ARRAY['evidence_validator','source_evidence'])
+    AND NOT EXISTS (SELECT FROM public.memory_sources s WHERE s.item_id=m.id
+                    AND s.metadata ?| ARRAY['evidence_validator','source_evidence'])
+    AND NOT EXISTS (SELECT FROM public.memory_contact_items d WHERE d.item_id=m.id
+        AND (d.owner_agent_id<>$1 OR d.contact_item_id IS DISTINCT FROM search.contact_context))
+    AND NOT EXISTS (SELECT FROM public.memory_topic_contact_items d
+        JOIN public.memory_topic_contact_scopes s ON s.id=d.scope_id WHERE d.item_id=m.id
+        AND (s.owner_agent_id<>$1 OR s.contact_item_id IS DISTINCT FROM search.contact_context))
+";
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileRequest {
+    uri: String,
+    include_checksum: Option<bool>,
+    offset: Option<usize>,
+    max_chars: Option<usize>,
+}
+
+/// File Sharing has authorized the exact tool. Resolve ownership again for
+/// every page, including calls made with a URI from a previous search.
+pub(crate) async fn read_file(
+    tx: &mut Tx<'_>,
+    user: i32,
+    agent: i32,
+    origin: impl Into<FileOrigin>,
+    name: &str,
+    args: Value,
+    record_access: bool,
+) -> Result<Value, InferenceError> {
+    let invalid = InferenceError::InvalidRequest("Invalid Memory file request.");
+    let request: FileRequest = serde_json::from_value(args).map_err(|_| invalid)?;
+    let info = match name {
+        "file_info" if request.offset.is_none() && request.max_chars.is_none() => true,
+        "file_read" if request.include_checksum.is_none() => false,
+        _ => return Err(invalid),
+    };
+    let raw = request.uri.strip_prefix("memory://").ok_or(invalid)?;
+    let id = Uuid::parse_str(raw).map_err(|_| invalid)?;
+    if id.to_string() != raw {
+        return Err(invalid);
+    }
+    let origin = origin.into();
+    let work = origin.work();
+    if !file_search_allowed(tx, agent, user, work).await? {
+        return Err(DENIED);
+    }
+    let (contact, _) = origin.scope(tx, agent, user).await?;
+    let lock = if record_access && !info {
+        "UPDATE"
+    } else {
+        "SHARE"
+    };
+    let sql = format!(
+        "SELECT coalesce(nullif(m.metadata->>'memory_filename',''),m.title),
+                m.media_type,m.revision,m.content_hash,to_jsonb(m.updated_at),
+                m.temporal,m.content
+         FROM public.memory_items m
+         CROSS JOIN (SELECT $3::uuid AS contact_context) search
+         WHERE m.id=$2 AND m.deleted_at IS NULL {PRIVATE}
+           AND m.provider_code='native' AND m.content_type='text'
+           AND m.metadata->>'memory_role' IS DISTINCT FROM 'topic'
+           AND (m.valid_from IS NULL OR m.valid_from<=statement_timestamp())
+           AND (m.valid_until IS NULL OR m.valid_until>statement_timestamp())
+           AND (m.media_type<>'text/html' OR m.content_profile_version=1)
+           AND octet_length(m.content)<=8000000 FOR {lock} OF m"
+    );
+    type Row = (
+        String,
+        String,
+        i32,
+        String,
+        Option<Value>,
+        Option<Value>,
+        String,
+    );
+    let (title, media, revision, hash, modified, temporal, body) = sqlx::query_as::<_, Row>(&sql)
+        .bind(agent)
+        .bind(id)
+        .bind(contact)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|_| STORAGE)?
+        .ok_or(DENIED)?;
+    if crate::app::memory::projection::digest(&body) != hash {
+        return Err(DENIED);
+    }
+    if info {
+        use crate::app::services::native_capabilities as caps;
+        let mut operations = vec!["info"];
+        match caps::file_delivery_access(tx, agent).await {
+            Ok(_) => operations.push("read"),
+            Err(InferenceError::Forbidden) => {}
+            Err(error) => return Err(error),
+        }
+        return Ok(
+            json!({"uri":request.uri,"name":title,"media_type":media,"size":body.len(),
+            "modified_at":modified,"revision":revision,"is_collection":false,
+            "checksum":request.include_checksum.unwrap_or(false).then_some(hash),
+            "capabilities":operations,"indexing_status":"excluded",
+            "metadata":{"node_kind":"memory","temporal":temporal,"document_format":"text",
+                "offset_unit":if media=="text/html" {"block"} else {"character"}}}),
+        );
+    }
+    let mut result = crate::app::document::work_files::page(
+        &body,
+        &media,
+        "rich-text",
+        request.offset.unwrap_or_default(),
+        request.max_chars.unwrap_or(20_000).clamp(1, 2_000_000),
+    )?;
+    result["uri"] = json!(request.uri);
+    result["revision"] = json!(revision);
+    if record_access {
+        sqlx::query(
+            "WITH accessed AS (
+                UPDATE public.memory_items SET access_count=access_count+1,last_accessed_at=clock_timestamp()
+                WHERE id=$1 RETURNING id
+             )
+             INSERT INTO public.memory_usages(id,item_id,agent_id,work_id,access_kind)
+             SELECT gen_random_uuid(),id,$2,$3,'read' FROM accessed
+             ON CONFLICT ON CONSTRAINT uq_memory_usage_work_item DO NOTHING",
+        )
+        .bind(id).bind(agent).bind(work)
+        .execute(&mut **tx).await.map_err(|_| STORAGE)?;
+    }
+    Ok(result)
+}
+
+pub(super) fn private_template(template: &str) -> String {
+    let (begin, end) = include_str!("browse/selection.sql")
+        .split_once("/* Memory candidates */")
+        .expect("Memory selection must contain its candidate scope");
+    let (prefix, suffix) = template
+        .split_once("/* browse selection */")
+        .expect("Memory query must contain its selection scope");
+    format!("{prefix}{begin}/* Memory candidates */\n{PRIVATE}{end}{suffix}")
+}
+
+async fn page(
+    tx: &mut Tx<'_>,
+    input: &BrowseRequest,
+    criteria: &Value,
+) -> Result<Page, InferenceError> {
+    let template = private_template(include_str!("browse/read.sql"));
+    let sql = page_statement(input, false, &template);
+    let mut page = select_page(tx, &sql, input, criteria, false, None, None)
+        .await
+        .map_err(|_| STORAGE)?;
+    // hydrate() reads long search_text separately. Pin the same, still eligible
+    // versions before fetching bytes in a READ COMMITTED caller transaction.
+    let mut versions = Vec::new();
+    for hit in page.hits.iter() {
+        let item = &hit.hit["item"];
+        if item["node_kind"] != "memory"
+            || item["owner_agent_id"] != input.agent_id
+            || item["source_managed"] != false
+            || hit.media_decision != 1
+        {
+            return Err(DENIED);
+        }
+        if hit.long_text {
+            versions.push(
+                json!({"id":hit.id,"revision":item["revision"],"lock_version":item["lock_version"],
+                "content_hash":item["content_hash"]}),
+            );
+        }
+    }
+    if !versions.is_empty() {
+        let sql = format!("SELECT m.id FROM public.memory_items m
+            JOIN jsonb_to_recordset($2::jsonb) v(id uuid,revision integer,lock_version integer,content_hash text)
+            USING (id,revision,lock_version,content_hash)
+            CROSS JOIN (SELECT $3::uuid AS contact_context) search
+            WHERE m.deleted_at IS NULL {PRIVATE} ORDER BY m.id FOR SHARE OF m");
+        let locked = sqlx::query_scalar::<_, Uuid>(&sql)
+            .bind(input.agent_id)
+            .bind(json!(versions))
+            .bind(input.contact_item_id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|_| STORAGE)?;
+        if locked.len() != versions.len() {
+            return Err(DENIED);
+        }
+        excerpt::hydrate(tx, &mut page.hits, &input.query)
+            .await
+            .map_err(|_| STORAGE)?;
+    }
+    Ok(page)
+}
+
+fn descriptor(hit: &Value, capabilities: &[&str]) -> Value {
+    let public = recall::public_item(hit);
+    let item = &hit["item"];
+    let name = item["filename"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| item["title"].as_str().unwrap_or_default());
+    let available: Vec<_> = capabilities
+        .iter()
+        .filter(|op| **op == "search" || (**op != "list" && item["content_type"] == "text"))
+        .collect();
+    json!({"resource":{"uri":public["uri"],"name":name,"media_type":item["media_type"],
+        "size":item["size_bytes"],"modified_at":item["updated_at"],"revision":item["revision"],
+        "checksum":item["content_hash"],"capabilities":available,"is_collection":false,
+        "metadata":{"document_format":item["document_format"],"temporal":item["temporal"],"chronology":public["chronology"]}},
+        "excerpt":hit["excerpt"],"score":hit["score"],"chronology":public["chronology"],
+        "retrieval_sources":["lexical"],"source_refs":hit["source_refs"],"conflicts":[],"passages":[]})
+}
+
+pub(crate) async fn file_search(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    user: i32,
+    origin: impl Into<FileOrigin>,
+    input: &Value,
+    capabilities: &[&str],
+) -> Result<String, InferenceError> {
+    ranked_files(tx, agent, user, origin, input, capabilities, None).await
+}
+
+fn criteria(query: &str, contact: Option<Uuid>) -> Value {
+    let exact = lexical::identity(query);
+    let folded = lexical::fold(query);
+    let personal = lexical::personal_subject(&folded);
+    json!({"private_files":true,"literal":query,"folded":folded,"exact_id":exact,"reference_ids":lexical::references(query),
+        "hybrid_identity":exact.is_some(),"now":Utc::now(),"kinds":["memory"],"strict_contact":personal,"contact_context":contact,
+        "direct_contact":false,"contact_self":false,"personal_subject":personal,"exclude_temporal":false,
+        "exclude_topic":true,"exclude_agent":true,"exclude_managed":true,"recall_only":true,"archive_accounts":[]})
+}
+
+/// Only prepare a remote query after the local search has authorized and
+/// validated the request. Exact references never need provider inference.
+pub(crate) async fn indexed_query(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    user: i32,
+    origin: FileOrigin,
+    query: &str,
+) -> Option<(String, String)> {
+    let (contact, _) = origin.scope(tx, agent, user).await.ok()?;
+    let scope = criteria(query.trim(), contact);
+    if scope["personal_subject"] == true || !scope["exact_id"].is_null() {
+        return None;
+    }
+    super::semantic::prepare(tx, agent, &scope, false, query)
+        .await
+        .ok()
+        .map(super::semantic::Prepared::into_query)
+}
+
+pub(crate) async fn ranked_files(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    user: i32,
+    origin: impl Into<FileOrigin>,
+    input: &Value,
+    capabilities: &[&str],
+    embedding: Option<(String, Vec<Vec<f64>>)>,
+) -> Result<String, InferenceError> {
+    if input["uri"] != "memory://" {
+        return Err(INVALID);
+    }
+    // Even name mode performs ranked recall with excerpts.
+    let origin = origin.into();
+    let work = origin.work();
+    if !capabilities.contains(&"read")
+        || !capabilities.contains(&"search")
+        || !file_search_allowed(tx, agent, user, work).await?
+    {
+        return Err(DENIED);
+    }
+    let mode = input["mode"].as_str().unwrap_or("name");
+    if !matches!(mode, "name" | "text" | "semantic") {
+        return Err(INVALID);
+    }
+    let query = input["query"]
+        .as_str()
+        .map(str::trim)
+        .filter(|q| !q.is_empty() && !q.contains('\0'))
+        .ok_or(INVALID)?;
+    let offset = match input["cursor"].as_str().unwrap_or_default() {
+        "" => 0,
+        raw => raw
+            .strip_prefix("index:")
+            .unwrap_or(raw)
+            .parse::<u16>()
+            .ok()
+            .filter(|n| *n < 500)
+            .ok_or(INVALID)?,
+    };
+    let limit = input["max_results"]
+        .as_u64()
+        .unwrap_or(50)
+        .clamp(1, 100)
+        .min(u64::from(500 - offset));
+    let (contact, topic) = origin.scope(tx, agent, user).await?;
+    let request = recall_input(
+        json!({"agent_id":agent,"query":query,"limit":limit,"offset":offset,
+        "work_id":work,"contact_item_id":contact,"node_kinds":["memory"],"exclude_source_managed":true}),
+    )
+    .ok_or(INVALID)?;
+    // Match the Memory browser's transaction-local policy for bounded pages.
+    sqlx::query("SET LOCAL jit = off")
+        .execute(&mut **tx)
+        .await
+        .map_err(|_| STORAGE)?;
+    let mut criteria = criteria(query, contact);
+    let mut exhausted = false;
+    let mut degradation = None;
+    let mut passages = std::collections::BTreeMap::new();
+    let mut hybrid = false;
+    if criteria["personal_subject"] == true && contact.is_none() {
+        criteria["ranked"] = json!([]);
+    } else if criteria["exact_id"].is_null() {
+        let setting = "MEMORY_RECALL_CANDIDATE_LIMIT";
+        let stored = params::stored_value_in(&mut **tx, setting)
+            .await
+            .map_err(|_| STORAGE)?;
+        let candidates = params::normalized_runtime_value(setting, stored.as_deref())
+            .and_then(|v| v.parse::<u16>().ok())
+            .ok_or(STORAGE)?
+            .clamp(1, 500);
+        criteria["candidate_limit"] = json!(candidates);
+        let (search, mut scope) = hybrid::lexical_request(&request, &criteria);
+        let seeds = page(tx, &search, &scope).await?;
+        exhausted = seeds.total > i64::from(candidates);
+        let probe = embedding
+            .ok_or("semantic_unavailable")
+            .and_then(|(key, rows)| super::semantic::Probe::from_query(key, rows));
+        let current = crate::app::memory::topic_projection::current_item(tx, topic)
+            .await
+            .map_err(|_| STORAGE)?;
+        let topic = match (current, &probe) {
+            (Some(id), _) => Some((id, 1.0)),
+            (None, Ok(probe)) => {
+                let mut savepoint = tx.begin().await.map_err(|_| STORAGE)?;
+                let inferred = probe
+                    .inferred_topic(&mut savepoint, agent, &criteria, false)
+                    .await;
+                savepoint.rollback().await.map_err(|_| STORAGE)?;
+                inferred.unwrap_or_default()
+            }
+            _ => None,
+        };
+        // A Topic supplies additional candidates, never permission to bypass
+        // contact isolation or a mandatory filter on the final result page.
+        let thematic = if let Some((id, affinity)) = topic {
+            scope["topic_context"] = json!(id);
+            let related = page(tx, &search, &scope).await?;
+            exhausted |= related.total > i64::from(candidates);
+            Some((id, affinity, related))
+        } else {
+            None
+        };
+        let recall = hybrid::recall(
+            tx,
+            &request,
+            &mut criteria,
+            false,
+            seeds,
+            thematic,
+            probe,
+            &HeaderMap::new(),
+        )
+        .await
+        .map_err(|_| STORAGE)?;
+        exhausted |= recall.truncated;
+        degradation = recall.degradation;
+        hybrid = matches!(degradation, None | Some("semantic_index_partial"));
+        passages = recall.passages;
+    }
+    criteria["now"] = json!(Utc::now());
+    let result = page(tx, &request, &criteria).await?;
+    let hits: Vec<_> = result
+        .hits
+        .iter()
+        .map(|candidate| {
+            let mut item = descriptor(&candidate.hit, capabilities);
+            if candidate.hit["score"]
+                .as_f64()
+                .is_some_and(|score| score > 0.0)
+                && let Some(text) = passages.get(&candidate.id)
+            {
+                item["excerpt"] = json!(text);
+                item["retrieval_sources"] = json!(["semantic"]);
+            }
+            item
+        })
+        .collect();
+    let next = usize::from(offset) + hits.len();
+    let remaining = (next as i64) < result.total;
+    let more = remaining && next < 500 && !hits.is_empty();
+    exhausted |= remaining && !more;
+    let cursor = more.then(|| {
+        if mode == "name" {
+            next.to_string()
+        } else {
+            format!("index:{next}")
+        }
+    });
+    Ok(json!({"uri":"memory://","query":query,"mode":mode,"hits":hits,"truncated":more,"next_cursor":cursor,
+        "retrieval_mode":if hybrid {"hybrid"} else {"lexical"},"degraded":degradation.is_some(),"degradation_reason":degradation,
+        "relevance_status":if hits.is_empty(){"no_sufficient_evidence"}else{"matched"},
+        "candidate_window_exhausted":exhausted && !more}).to_string())
+}
+
+#[cfg(test)]
+pub(crate) async fn seed_indexed_text(
+    db: &mut sqlx::PgConnection,
+    agent: i32,
+) -> Result<Uuid, sqlx::Error> {
+    let id = seed_private_text(db, agent, "<p>Quartzpetal</p>").await?;
+    let key = crate::app::llm::configured_embeddings::current(db)
+        .await?
+        .unwrap()
+        .key();
+    sqlx::query("WITH item AS (
+        UPDATE public.memory_items SET semantic_fingerprint=repeat('a',64)
+        WHERE id=$1 RETURNING id,semantic_fingerprint
+    ), manifest AS (
+        INSERT INTO public.memory_embedding_manifests
+            (item_id,source_fingerprint,model_key,index_version,dimensions,chunk_count,source_word_count,indexed_word_count)
+        SELECT id,semantic_fingerprint,$2,$3,2,1,1,1 FROM item RETURNING *
+    )
+    INSERT INTO public.memory_embedding_chunks
+        (item_id,source_fingerprint,model_key,model_code,dimensions,chunk_index,locator,text,embedding)
+    SELECT item_id,source_fingerprint,model_key,'fixture',2,0,'{}','Quartzpetal','[1,0]'::public.vector FROM manifest")
+        .bind(id).bind(key).bind(i32::from(crate::app::memory::projection::INDEX_VERSION))
+        .execute(db).await?;
+    Ok(id)
+}
+
+#[cfg(test)]
+pub(crate) async fn seed_private_text(
+    db: &mut sqlx::PgConnection,
+    agent: i32,
+    html: &str,
+) -> Result<Uuid, sqlx::Error> {
+    sqlx::query_scalar(
+        "INSERT INTO public.memory_items(id,owner_agent_id,resource_id,title,content,
+             search_text,content_hash,size_bytes,media_type,content_profile_version)
+         VALUES(gen_random_uuid(),$1,gen_random_uuid()::text,'Quartzpetal',$2,
+             'Quartzpetal',encode(sha256(convert_to($2,'UTF8')),'hex'),octet_length($2::text),
+             'text/html',1) RETURNING id",
+    )
+    .bind(agent)
+    .bind(html)
+    .fetch_one(db)
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        app::memory::router::tests::seed_agent,
+        core::{database, settings::Settings},
+    };
+
+    #[tokio::test]
+    #[ignore = "requires synchronized disposable PostgreSQL"]
+    async fn postgres_memory_file_search_limits_recall_to_owned_independent_items()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let settings = Settings::from_env()?;
+        assert_eq!(settings.app_env, "test");
+        assert_eq!(settings.database.name, "rust_test");
+        let pool = database::pool(&settings.database);
+        let mut tx = pool.begin().await?;
+        let (agent, user, _) = seed_agent(&mut tx).await?;
+        let (other, peer, _) = seed_agent(&mut tx).await?;
+        let role: i32 =
+            sqlx::query_scalar("INSERT INTO public.roles(code) VALUES($1) RETURNING id")
+                .bind(format!("memory-{}", Uuid::new_v4().simple()))
+                .fetch_one(&mut *tx)
+                .await?;
+        sqlx::query(
+            "INSERT INTO public.assignments(user_id,role_id,is_default) VALUES($1,$2,true)",
+        )
+        .bind(user)
+        .bind(role)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("INSERT INTO public.role_privileges(role_id,privilege_id) SELECT $1,id FROM public.privileges WHERE code='MEMORY_ACCESS'")
+            .bind(role).execute(&mut *tx).await?;
+        let own = Uuid::new_v4();
+        let scoped = Uuid::new_v4();
+        let managed = Uuid::new_v4();
+        let foreign = Uuid::new_v4();
+        for id in [own, scoped, managed, foreign] {
+            sqlx::query("INSERT INTO public.memory_items(id,owner_agent_id,resource_id,title,search_text,content_hash,
+                source_managed,read_only,managed_source_kind,managed_source_ref)
+                VALUES($1,$2,$1::uuid::text,'Sample note',repeat('sample ',180)||'quartzpetal',repeat('0',64),
+                $3,$3,CASE WHEN $3 THEN 'messenger_contact' END,CASE WHEN $3 THEN $1::uuid::text END)")
+                .bind(id).bind(if id==foreign {other}else{agent}).bind(id==managed).execute(&mut *tx).await?;
+        }
+        sqlx::query("INSERT INTO public.memory_contact_items(id,owner_agent_id,contact_item_id,item_id,source_kind,source_ref)
+            VALUES(gen_random_uuid(),$1,$2,$3,'synthetic','test')")
+            .bind(agent).bind(managed).bind(scoped).execute(&mut *tx).await?;
+        let request = json!({"uri":"memory://","query":"quartzpetal","mode":"name"});
+        let caps = &["search", "read"];
+        assert_eq!(
+            file_search(&mut tx, agent, user, None, &request, &["search"]).await,
+            Err(DENIED)
+        );
+        assert_eq!(
+            file_search(&mut tx, agent, peer, None, &request, caps).await,
+            Err(DENIED)
+        );
+        assert!(!file_search_allowed(&mut tx, other, user, None).await?);
+        let result: Value =
+            serde_json::from_str(&file_search(&mut tx, agent, user, None, &request, caps).await?)?;
+        assert_eq!(result["hits"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            result["hits"][0]["resource"]["uri"],
+            format!("memory://{own}")
+        );
+        assert!(
+            result["hits"][0]["excerpt"]
+                .as_str()
+                .unwrap()
+                .contains("quartzpetal")
+        );
+        assert_eq!(result["truncated"], false);
+        assert_eq!(result["degraded"], true);
+        for id in [scoped, managed, foreign] {
+            let request = json!({"uri":"memory://","query":format!("memory://{id}")});
+            let result: Value = serde_json::from_str(
+                &file_search(&mut tx, agent, user, None, &request, caps).await?,
+            )?;
+            assert_eq!(result["hits"], json!([]));
+        }
+        let work = Uuid::new_v4();
+        sqlx::query("INSERT INTO public.work(id,label,agent_id,requester_user_id,ai,cost) VALUES($1,'Synthetic search',$2,$3,false,0)")
+            .bind(work).bind(agent).bind(user).execute(&mut *tx).await?;
+        assert!(file_search_allowed(&mut tx, agent, user, Some(work)).await?);
+        let mut probe = tx.begin().await?;
+        let twin = Uuid::new_v4();
+        sqlx::query("INSERT INTO public.memory_items(id,owner_agent_id,resource_id,title,search_text,content_hash)
+            SELECT $2,owner_agent_id,$2::uuid::text,title,search_text,repeat('1',64)
+            FROM public.memory_items WHERE id=$1")
+            .bind(own).bind(twin).execute(&mut *probe).await?;
+        let before: Value = serde_json::from_str(
+            &file_search(&mut probe, agent, user, Some(work), &request, caps).await?,
+        )?;
+        let first = &before["hits"][0]["resource"]["uri"];
+        let second = &before["hits"][1]["resource"]["uri"];
+        let promote = if *first == format!("memory://{own}") {
+            twin
+        } else {
+            own
+        };
+        assert_eq!(*second, format!("memory://{promote}"));
+        let topic = Uuid::new_v4();
+        sqlx::query("INSERT INTO public.topics(id,title,created_by) VALUES($1,'Botany',$2)")
+            .bind(topic)
+            .bind(user)
+            .execute(&mut *probe)
+            .await?;
+        use crate::app::memory::topic_projection::{TopicProjection, sync_topic_projection};
+        let projection = sync_topic_projection(
+            &mut probe,
+            TopicProjection {
+                author: user,
+                topic,
+                current: None,
+                title: "Botany",
+                html: "<p>Botany</p>",
+                search_text: "Botany",
+                keywords: &[],
+                language: "en",
+            },
+        )
+        .await
+        .ok()
+        .unwrap();
+        sqlx::query("UPDATE public.topics SET memory_item_id=$2 WHERE id=$1")
+            .bind(topic)
+            .bind(projection)
+            .execute(&mut *probe)
+            .await?;
+        sqlx::query("UPDATE public.work SET topic_id=$2 WHERE id=$1")
+            .bind(work)
+            .bind(topic)
+            .execute(&mut *probe)
+            .await?;
+        sqlx::query("INSERT INTO public.memory_links(id,source_item_id,target_item_id,relation_type,suggested)
+            VALUES(gen_random_uuid(),$1,$2,'topic_contains',false)")
+            .bind(projection).bind(promote).execute(&mut *probe).await?;
+        let after: Value = serde_json::from_str(
+            &file_search(&mut probe, agent, user, Some(work), &request, caps).await?,
+        )?;
+        assert_eq!(&after["hits"][0]["resource"]["uri"], second);
+        assert_eq!(&after["hits"][1]["resource"]["uri"], first);
+        sqlx::query("UPDATE public.topics SET deleted_at=now() WHERE id=$1")
+            .bind(topic)
+            .execute(&mut *probe)
+            .await?;
+        let reverted: Value = serde_json::from_str(
+            &file_search(&mut probe, agent, user, Some(work), &request, caps).await?,
+        )?;
+        assert_eq!(&reverted["hits"][0]["resource"]["uri"], first);
+        probe.rollback().await?;
+        sqlx::query(
+            "INSERT INTO public.memory_contact_identities
+            (id,owner_agent_id,contact_item_id,identity_kind,namespace,external_id,galaris_user_id)
+            VALUES(gen_random_uuid(),$1,$2,'galaris_user','galaris',$3::integer::text,$3)",
+        )
+        .bind(agent)
+        .bind(managed)
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE public.work SET contact_memory_item_id=$2 WHERE id=$1")
+            .bind(work)
+            .bind(managed)
+            .execute(&mut *tx)
+            .await?;
+        let body = "<p>A private preference.</p>";
+        sqlx::query(
+            "UPDATE public.memory_items SET media_type='text/html',content_profile_version=1,
+            content=$2,content_hash=encode(sha256(convert_to($2,'UTF8')),'hex') WHERE id=$1",
+        )
+        .bind(scoped)
+        .bind(body)
+        .execute(&mut *tx)
+        .await?;
+        let matched: Value = serde_json::from_str(
+            &file_search(&mut tx, agent, user, Some(work), &request, caps).await?,
+        )?;
+        assert_eq!(matched["hits"].as_array().unwrap().len(), 2);
+        let uri = json!({"uri":format!("memory://{scoped}")});
+        assert_eq!(
+            read_file(&mut tx, user, agent, None, "file_read", uri.clone(), false).await,
+            Err(DENIED)
+        );
+        let read = read_file(
+            &mut tx,
+            user,
+            agent,
+            Some(work),
+            "file_read",
+            uri.clone(),
+            false,
+        )
+        .await?;
+        assert!(read.to_string().contains("A private preference."));
+        sqlx::query("DELETE FROM public.memory_contact_identities WHERE contact_item_id=$1")
+            .bind(managed)
+            .execute(&mut *tx)
+            .await?;
+        assert_eq!(
+            read_file(&mut tx, user, agent, Some(work), "file_read", uri, false).await,
+            Err(DENIED)
+        );
+        assert_eq!(
+            file_search(&mut tx, agent, user, Some(work), &request, caps).await,
+            Err(DENIED)
+        );
+        sqlx::query("UPDATE public.work SET requester_user_id=$2 WHERE id=$1")
+            .bind(work)
+            .bind(peer)
+            .execute(&mut *tx)
+            .await?;
+        assert!(!file_search_allowed(&mut tx, agent, user, Some(work)).await?);
+        sqlx::query(
+            "UPDATE public.memory_items SET valid_until=now()-interval '1 hour' WHERE id=$1",
+        )
+        .bind(own)
+        .execute(&mut *tx)
+        .await?;
+        let exact = json!({"uri":"memory://","query":format!("memory://{own}")});
+        let result: Value =
+            serde_json::from_str(&file_search(&mut tx, agent, user, None, &exact, caps).await?)?;
+        assert_eq!(result["hits"], json!([]));
+        assert!(sqlx::query_scalar::<_,bool>("SELECT access_count=0 AND last_accessed_at IS NULL
+            AND NOT EXISTS(SELECT FROM public.memory_usages WHERE item_id=$1) FROM public.memory_items WHERE id=$1")
+            .bind(own).fetch_one(&mut *tx).await?);
+        sqlx::query("DELETE FROM public.role_privileges WHERE role_id=$1")
+            .bind(role)
+            .execute(&mut *tx)
+            .await?;
+        assert_eq!(
+            file_search(&mut tx, agent, user, None, &request, caps).await,
+            Err(DENIED)
+        );
+        tx.rollback().await?;
+        Ok(())
+    }
+}

@@ -17,6 +17,7 @@ pub(super) struct Visibility {
     privileges: BTreeSet<String>,
     media: BTreeSet<&'static str>,
     avatar: bool,
+    voice_controls: bool,
     agent_admin: bool,
     global_agent_admin: bool,
     service_admin: bool,
@@ -69,6 +70,10 @@ impl Visibility {
             privileges,
             ..Self::default()
         };
+        if !worker.python && driver == "internal" && profile.privileges.contains("CHAT_CALL") {
+            profile.voice_controls = crate::app::services::native_capabilities::voice_tools_enabled(tx)
+                .await.map_err(|_| ApiError::internal())?;
+        }
         for (service, scope) in scopes {
             match service.as_str() {
                 "agent" => {
@@ -149,6 +154,9 @@ impl Visibility {
     }
 
     pub(crate) fn supported(&self, d: &Definition) -> bool {
+        if matches!(d.name.as_str(), "voice_call_list" | "voice_call_stop" | "voice_call_start") && self.voice_controls {
+            return true;
+        }
         d.requires
             .iter()
             .all(|cap| self.runtime.contains(cap.as_str()))

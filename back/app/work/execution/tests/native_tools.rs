@@ -6,6 +6,7 @@ use sqlx::Acquire;
 mod activity;
 mod control;
 mod memory;
+mod memory_search;
 mod messenger;
 mod portraits;
 mod search_approval;
@@ -203,10 +204,46 @@ async fn postgres_work_tools_fence_mutations_across_attempts()
         panic!()
     };
     let view: Value = serde_json::from_str(snapshot.as_str().unwrap())?;
+    assert_eq!(view["agent"]["id"], claim.agent_id);
+    assert_eq!(view["execution_context"]["effort"], "standard");
+    assert!(view["failure_source"].is_null());
     assert_eq!(view["work_plan_revision"], 1);
     assert_eq!(view["progress"]["current"], "Synthetic");
     assert_eq!(view["progress"]["done"], 0);
     verify_receipt(&mut tx, &ctx, reader, &query, &snapshot).await?;
+    {
+        let mut tree = tx.begin().await?;
+        let [root, group, done, current, other] = [(); 5].map(|_| Uuid::new_v4());
+        let plan = json!({"steps":[{"steps":[{"label":"Extract"},{"label":"Check"}]},
+            {"label":"Publish"}],"cursor":0,"brief":{"objective":" Verify inputs "}});
+        sqlx::query(r#"INSERT INTO public.work(id,agent_id,label,status,ai,cost,parent_id,data,plan) VALUES
+            ($1,$6,'Root','PLAN',true,0,NULL,'{"language":"fr"}',$7),
+            ($2,$6,'Group','PLAN',true,0,$1,'{"plan_step":0}',$8),
+            ($3,$6,'Extract','SUCCESS',true,0,$2,'{"plan_step":0}','null'),
+            ($4,$6,'Check','EXEC',true,0,$2,'{"plan_step":1}',NULL),
+            ($5,$6,'Separate request','SUCCESS',true,0,$1,'{"plan_step":1,"delegated":true}',NULL)"#)
+            .bind(root).bind(group).bind(done).bind(current).bind(other).bind(claim.agent_id)
+            .bind(&plan).bind(json!({"steps":plan["steps"][0]["steps"],"cursor":1}))
+            .execute(&mut *tree).await?;
+        let inspect = |id: Uuid| proposal("work_get", json!({"work_id":format!("galaris://work/{id}")}));
+        for id in [root, current] {
+            let Outcome::Completed(value) = invoke(&mut tree, &ctx, reader, &inspect(id)).await? else { panic!() };
+            let result: Value = serde_json::from_str(value.as_str().unwrap())?;
+            assert_eq!(result["progress"], json!({"root_id":root,"status":"PLAN","objective":"Verify inputs",
+                "done":1,"total":3,"percent":33,"current":"Check"}));
+        }
+        sqlx::query("UPDATE public.work SET status='ERROR' WHERE id IN ($1,$2)")
+            .bind(root).bind(current).execute(&mut *tree).await?;
+        sqlx::query("UPDATE public.work SET plan=plan||$2 WHERE id=$1")
+            .bind(group).bind(json!({"collection":{"key":"sample"},"inventory":{"item_count":1}}))
+            .execute(&mut *tree).await?;
+        let Outcome::Completed(value) = invoke(&mut tree, &ctx, reader, &inspect(group)).await? else { panic!() };
+        let result: Value = serde_json::from_str(value.as_str().unwrap())?;
+        assert_eq!(result["progress"]["current"], "Échec : Check");
+        assert_eq!(result["progress"]["total"], 4);
+        assert_eq!(result["progress"]["percent"], 25);
+        tree.rollback().await?;
+    }
     assert!(invoke(&mut tx, &ctx, progress, &update).await.is_err());
     let mut other = update.clone();
     other
@@ -235,6 +272,46 @@ async fn postgres_work_tools_fence_mutations_across_attempts()
         invoke(&mut foreign, &ctx, reader, &hidden).await?,
         Outcome::Rejected(_)
     ));
+    sqlx::query("UPDATE public.work SET requester_agent_id=$2,status='ERROR',lease_token=NULL,
+        lease_expires_at=NULL,execution_result=$3 WHERE id=$1")
+        .bind(stranger.work_id).bind(claim.agent_id).bind(json!({
+            "success":false,"tools_used":["file_read","file_read"],"metadata":{"driver_code":"internal","prompt":"never-return-this"},
+            "messages":[{"success":false,"type":"tool","tool_name":"file_read","content":"Missing file"},
+                        {"success":true,"content":"never-return-this"}]
+        })).execute(&mut *foreign).await?;
+    sqlx::query("UPDATE public.work_attempts SET status='ERROR',finished_at=now(),
+        error='The action returned a failed result.' WHERE id=$1")
+        .bind(stranger.attempt_id).execute(&mut *foreign).await?;
+    sqlx::query("INSERT INTO public.llm_calls(id,work_id,purpose,provider_name,requested_model,effective_model,status,
+        stream,request_messages,prompt,system_prompt,response_text,reasoning,tool_calls,usage,input_tokens,output_tokens,
+        total_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens,duration,started_at,completed_at,created_at,updated_at,cost,error,correlation_ref)
+        SELECT gen_random_uuid(),$1,'agent.exec','synthetic','test','test','failed',false,'[]','never-return-this','','','','[]','{}',
+            1,1,2,0,0,0,1,now()-age,now(),now(),now(),0.01,message,reference
+        FROM (VALUES (interval '2 seconds','Model stopped',NULL),(interval '1 second','never-return-this','other')) AS calls(age,message,reference)")
+        .bind(stranger.work_id).execute(&mut *foreign).await?;
+    let Outcome::Completed(failed) = invoke(&mut foreign, &ctx, reader, &hidden).await? else {panic!()};
+    assert!(!failed.to_string().contains("never-return-this"));
+    let failure: Value = serde_json::from_str(failed.as_str().unwrap())?;
+    assert_eq!(failure["failure_reason"], "Missing file");
+    assert_eq!(failure["failure_source"], "execution_tool:file_read");
+    assert_eq!(failure["latest_llm_call"]["error"], "Model stopped");
+    assert_eq!(failure["execution_context"]["tools_used"], json!(["file_read"]));
+    assert_eq!(failure["sender_agent"]["id"],claim.agent_id);
+    verify_receipt(&mut foreign,&ctx,reader,&hidden,&failed).await?;
+    sqlx::query("UPDATE public.work_attempts SET error='Deadline exceeded' WHERE id=$1")
+        .bind(stranger.attempt_id).execute(&mut *foreign).await?;
+    let Outcome::Completed(updated) = invoke(&mut foreign,&ctx,reader,&hidden).await? else {panic!()};
+    let updated: Value = serde_json::from_str(updated.as_str().unwrap())?;
+    assert_eq!(updated["failure_source"],"attempt");
+    assert_eq!(updated["failure_reason"],"Deadline exceeded");
+    let reason = format!("{} missing final input", "é".repeat(3800));
+    sqlx::query("UPDATE public.work SET status='SUCCESS',data=data || $2 WHERE id=$1")
+        .bind(stranger.work_id).bind(json!({"objective_blocker":format!("  {reason}  ")}))
+        .execute(&mut *foreign).await?;
+    let Outcome::Completed(blocked) = invoke(&mut foreign,&ctx,reader,&hidden).await? else {panic!()};
+    let blocked: Value = serde_json::from_str(blocked.as_str().unwrap())?;
+    assert_eq!(blocked["outcome"], "BLOCKED");
+    assert_eq!(blocked["objective_blocker"], reason);
     foreign.rollback().await?;
     sqlx::query("UPDATE public.connections SET active=false WHERE id=$1")
         .bind(connections[2])
@@ -864,6 +941,7 @@ async fn goal_directory_receipts(
             assert_eq!(body["next_cycle_at"], "2026-01-05T11:00:00Z");
         }
         let receipt = ToolReceipt {
+            memory_query: None,
             call,
             binding: def.binding.clone(),
             content,
@@ -938,7 +1016,9 @@ async fn postgres_work_documentation_reads_require_both_accounts_and_bound_sourc
             .await?,
         );
     }
-    assert!(catalogue(&mut tx, &context).await?.is_empty());
+    // Native discovery works without a documentation corpus or Document role.
+    let tools = catalogue(&mut tx, &context).await?;
+    assert_eq!(tools.iter().map(|def| def.name.as_str()).collect::<Vec<_>>(), ["file_schemes","file_search"]);
     with_documentation(corpus, async {
         let definitions = catalogue(&mut tx, &context).await?;
         let source = "galaris://documentation/docs/fr/README.md";
@@ -1005,6 +1085,7 @@ async fn postgres_work_documentation_reads_require_both_accounts_and_bound_sourc
                 ("file_read",json!({"uri":uri})),
                 ("file_read",json!({"uri":uri,"offset":2,"max_chars":4})),
                 ("file_read",json!({"uri":work_uri})),
+                ("file_search",json!({"uri":"galaris://work/","query":"Synthetic Work"})),
             ] {
                 let def=visible.iter().find(|def|def.name==name).unwrap();
                 let call=EffectCall{turn_id:Uuid::new_v4(),operation_id:Uuid::new_v4(),tool_call_id:name.into(),
@@ -1027,6 +1108,8 @@ async fn postgres_work_documentation_reads_require_both_accounts_and_bound_sourc
             let snapshot:Value=serde_json::from_str(page["content"].as_str().unwrap())?;
             assert_eq!(snapshot["resource_uri"],work_uri);
             assert_eq!(snapshot["label"],"Synthetic Work");
+            let (hits,search_binding,search_call,search_value)=&outputs[5];
+            assert!(hits["hits"].as_array().unwrap().iter().any(|hit|hit["resource"]["uri"]==work_uri));
             let mut revoked=probe.begin().await?;
             sqlx::query("UPDATE public.connections SET active=false WHERE id=$1")
                 .bind(accounts[1]).execute(&mut *revoked).await?;
@@ -1037,6 +1120,7 @@ async fn postgres_work_documentation_reads_require_both_accounts_and_bound_sourc
             // solely to its assigned agent. Never reuse the requester's receipt.
             sqlx::query("UPDATE public.work SET requester_agent_id=NULL WHERE id=$1")
                 .bind(other.work_id).execute(&mut *probe).await?;
+            assert!(verify_receipt(&mut probe,&context,search_binding,search_call,search_value).await.is_err());
             assert!(verify_receipt(&mut probe,&context,work_binding,work_call,work_value).await.is_err());
             assert!(matches!(invoke(&mut probe,&context,work_binding,work_call).await?,Outcome::Rejected(_)));
             verify_receipt(&mut probe,&context,binding,call,value).await?;
@@ -1051,6 +1135,26 @@ async fn postgres_work_documentation_reads_require_both_accounts_and_bound_sourc
         let role:i32=sqlx::query_scalar("INSERT INTO public.roles(code) VALUES ($1) RETURNING id")
             .bind(format!("docs-{}",Uuid::new_v4())).fetch_one(&mut *tx).await?;
         sqlx::query("INSERT INTO public.assignments (user_id,role_id,is_default) VALUES ($1,$2,true)").bind(owner).bind(role).execute(&mut *tx).await?;
+        {
+            let mut probe = tx.begin().await?;
+            sqlx::query("INSERT INTO public.role_privileges(role_id,privilege_id) SELECT $1,id FROM public.privileges WHERE code='MEMORY_ACCESS'")
+                .bind(role).execute(&mut *probe).await?;
+            let id = crate::app::memory::seed_private_text(&mut probe,agent,"<p>Quartzpetal</p>").await?;
+            let def = visible.iter().find(|def|def.name=="file_read").unwrap();
+            let call = EffectCall { turn_id:Uuid::new_v4(),operation_id:Uuid::new_v4(),
+                tool_call_id:"memory".into(),tool_name:def.name.clone(),policy:def.policy,
+                arguments:json!({"uri":format!("memory://{id}")}).as_object().unwrap().clone() };
+            let Outcome::Completed(value) = invoke(&mut probe,&context,&def.binding,&call).await? else {panic!("read memory")};
+            assert!(value.as_str().unwrap().contains("Quartzpetal"));
+            verify_receipt(&mut probe,&context,&def.binding,&call,&value).await?;
+            let usage: (i32,i64) = sqlx::query_as("SELECT access_count,(SELECT count(*) FROM public.memory_usages WHERE item_id=$1 AND work_id IS NOT NULL AND access_kind='read') FROM public.memory_items WHERE id=$1")
+                .bind(id).fetch_one(&mut *probe).await?;
+            assert_eq!(usage,(1,1));
+            sqlx::query("UPDATE public.memory_items SET deleted_at=now() WHERE id=$1")
+                .bind(id).execute(&mut *probe).await?;
+            assert!(verify_receipt(&mut probe,&context,&def.binding,&call,&value).await.is_err());
+            probe.rollback().await?;
+        }
         sqlx::query("INSERT INTO public.role_privileges(role_id,privilege_id) SELECT $1,id FROM public.privileges WHERE code='DOCUMENT_ACCESS'").bind(role).execute(&mut *tx).await?;
         {
             assert!(visible.iter().all(|d| d.name!="file_create"));

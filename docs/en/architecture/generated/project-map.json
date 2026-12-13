@@ -10098,7 +10098,7 @@
       {
         "file": "back-python/app/project/mcp.py",
         "handler": "project_configure",
-        "line": 579,
+        "line": 504,
         "module": "app.project",
         "name": "project_configure",
         "namespace": "project"
@@ -10177,14 +10177,6 @@
       },
       {
         "file": "back-python/app/project/mcp.py",
-        "handler": "project_topic",
-        "line": 505,
-        "module": "app.project",
-        "name": "project_topic",
-        "namespace": "project"
-      },
-      {
-        "file": "back-python/app/project/mcp.py",
         "handler": "project_transfer",
         "line": 291,
         "module": "app.project",
@@ -10205,22 +10197,6 @@
         "line": 478,
         "module": "app.project",
         "name": "project_unlink",
-        "namespace": "project"
-      },
-      {
-        "file": "back-python/app/project/mcp.py",
-        "handler": "project_untopic",
-        "line": 530,
-        "module": "app.project",
-        "name": "project_untopic",
-        "namespace": "project"
-      },
-      {
-        "file": "back-python/app/project/mcp.py",
-        "handler": "project_work",
-        "line": 555,
-        "module": "app.project",
-        "name": "project_work",
         "namespace": "project"
       },
       {
@@ -23111,7 +23087,7 @@
           "front/app/chat/components/ChatNotificationBootstrap.vue",
           "front/app/chat/components/ConversationDocumentsPanel.vue",
           "front/app/chat/components/ConversationProcessesPanel.vue",
-          "front/app/chat/components/DocumentConversationPanel.vue",
+          "front/app/chat/components/EmbeddedConversationPanel.vue",
           "front/app/chat/components/MessageResourcePreviews.vue",
           "front/app/chat/components/MessageTimeline.vue",
           "front/app/chat/pages/index.vue",
@@ -23132,7 +23108,7 @@
           "front/app/chat/components/AgentExecutionTrace.vue",
           "front/app/chat/components/AgentWorkItemsPanel.vue",
           "front/app/chat/components/ChatNotificationBootstrap.vue",
-          "front/app/chat/components/DocumentConversationPanel.vue",
+          "front/app/chat/components/EmbeddedConversationPanel.vue",
           "front/app/chat/components/MessageResourcePreviews.vue",
           "front/app/chat/navigation.ts",
           "front/app/chat/pages/index.vue",
@@ -23181,7 +23157,7 @@
           "front/app/chat/components/ConversationDocumentsPanel.vue",
           "front/app/chat/components/ConversationProcessDialog.vue",
           "front/app/chat/components/ConversationProcessesPanel.vue",
-          "front/app/chat/components/DocumentConversationPanel.vue",
+          "front/app/chat/components/EmbeddedConversationPanel.vue",
           "front/app/chat/components/InteractionChoice.vue",
           "front/app/chat/components/InternalParticipantAvatar.vue",
           "front/app/chat/components/MarkdownAttachmentPreview.vue",
@@ -23196,7 +23172,6 @@
           "front/app/chat/richContent.ts",
           "front/app/chat/services/chatService.ts",
           "front/app/chat/stores/chat.ts",
-          "front/app/chat/types.ts",
           "front/app/chat/useChatAvatar.ts"
         ],
         "source": "app/chat",
@@ -23208,7 +23183,7 @@
           "front/app/chat/components/AgentWorkItemsPanel.vue",
           "front/app/chat/components/ConversationDocumentsPanel.vue",
           "front/app/chat/components/ConversationProcessesPanel.vue",
-          "front/app/chat/components/DocumentConversationPanel.vue",
+          "front/app/chat/components/EmbeddedConversationPanel.vue",
           "front/app/chat/pages/index.vue",
           "front/app/chat/stores/chat.ts",
           "front/app/chat/stores/inbox.ts",
@@ -23256,7 +23231,8 @@
           "front/app/connection/components/AuthorizationManager.vue",
           "front/app/connection/components/ConnectionForm.vue",
           "front/app/connection/components/ConnectionList.vue",
-          "front/app/connection/services/connectionService.ts"
+          "front/app/connection/services/connectionService.ts",
+          "front/app/connection/services/permissionDashboardSources.ts"
         ],
         "source": "app/connection",
         "target": "app/services"
@@ -24548,18 +24524,10 @@
       },
       {
         "files": [
-          "front/app/project/components/TaskActivity.vue",
-          "front/app/project/components/TaskAttachment.vue"
+          "front/app/project/components/TaskActivity.vue"
         ],
         "source": "app/project",
         "target": "app/agent"
-      },
-      {
-        "files": [
-          "front/app/project/components/TaskAttachment.vue"
-        ],
-        "source": "app/project",
-        "target": "app/file_share"
       },
       {
         "files": [
@@ -24591,6 +24559,7 @@
       },
       {
         "files": [
+          "front/app/project/components/CategorySelect.vue",
           "front/app/project/components/TaskAttachment.vue",
           "front/app/project/components/TaskDialog.vue",
           "front/app/project/components/TaskLinks.vue",
@@ -24616,13 +24585,16 @@
       },
       {
         "files": [
-          "front/app/project/components/TaskActivity.vue"
+          "front/app/project/components/TaskActivity.vue",
+          "front/app/project/components/TaskProperties.vue"
         ],
         "source": "app/project",
         "target": "core/user"
       },
       {
         "files": [
+          "front/app/project/components/CategoryDialog.vue",
+          "front/app/project/components/CategorySelect.vue",
           "front/app/project/components/Kanban.vue",
           "front/app/project/components/ProjectCatalogEditor.vue",
           "front/app/project/components/ProjectDialog.vue",
@@ -24633,7 +24605,9 @@
           "front/app/project/components/TaskDialog.vue",
           "front/app/project/components/TaskLinks.vue",
           "front/app/project/components/TaskProperties.vue",
+          "front/app/project/components/TaskTracking.vue",
           "front/app/project/components/TaskWork.vue",
+          "front/app/project/components/TimeDialog.vue",
           "front/app/project/interface.ts",
           "front/app/project/pages/index.vue",
           "front/app/project/pages/projects.vue",
@@ -25383,7 +25357,7 @@
     ],
     "dependency_metrics": {
       "direct_cycles": [],
-      "domain_edges": 61,
+      "domain_edges": 60,
       "fan_in": [
         {
           "count": 16,
@@ -25532,13 +25506,6 @@
         },
         {
           "count": 1,
-          "module": "app/file_share",
-          "modules": [
-            "app/project"
-          ]
-        },
-        {
-          "count": 1,
           "module": "app/goal",
           "modules": [
             "app/calendar"
@@ -25646,16 +25613,6 @@
         },
         {
           "count": 4,
-          "module": "app/project",
-          "modules": [
-            "app/agent",
-            "app/file_share",
-            "app/share",
-            "app/topic"
-          ]
-        },
-        {
-          "count": 4,
           "module": "app/work",
           "modules": [
             "app/agent",
@@ -25689,6 +25646,15 @@
             "app/agent",
             "app/document",
             "app/share"
+          ]
+        },
+        {
+          "count": 3,
+          "module": "app/project",
+          "modules": [
+            "app/agent",
+            "app/share",
+            "app/topic"
           ]
         },
         {

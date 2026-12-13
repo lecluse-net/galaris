@@ -275,7 +275,7 @@ Profiles and voices refresh when **Models** opens. Administer harnesses under
 **Administer → Preferences → Harnesses** (`/params/harnesses`). Harness entries depend
 on the server catalog: use the displayed link without inventing an identifier.
 
-The Python backend embeds Pydantic AI and Claude Agent. The Rust backend uses Rig and Claude Agent. Independently operated OpenAI Messages endpoints remain available under **Administer → Preferences → Harnesses → External harnesses**.
+The Rust server uses Rig and Claude Agent. Independently operated OpenAI Messages endpoints remain available under **Administer → Preferences → Harnesses → External harnesses**.
 On the **Internal harness** tab, one form sets the limits shared by both embedded engines.
 
 Under **Models**, choose the **Primary profile** and, if needed, a

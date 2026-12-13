@@ -219,6 +219,7 @@ pub(crate) async fn simulate_lab_case(
     actor: &Actor,
     code: &str,
     case: &Value,
+    delegated: Option<i32>,
 ) -> Result<Value, ApiError> {
     if case["files"]
         .as_array()
@@ -228,6 +229,13 @@ pub(crate) async fn simulate_lab_case(
     }
     let (revision, graph) = current(tx, actor, code).await?;
     let mut definitions = current_call_graphs(tx, actor, code, &[&graph]).await?;
+    if let Some(agent) = delegated
+        && !definitions.is_empty()
+    {
+        let accessible = super::scheduled_definition::options(tx, agent, None).await?;
+        let codes: HashSet<_> = accessible.into_iter().filter_map(|row| row.code).collect();
+        definitions.retain(|name, _| codes.contains(name));
+    }
     definitions.insert(code.to_owned(), graph);
     let code = code.to_owned();
     let data = case.clone();

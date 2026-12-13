@@ -9,7 +9,20 @@ pub(super) struct SendOnce {
 }
 
 async fn allowed(tx: &mut Tx<'_>, row: &Activity) -> Result<bool, sqlx::Error> {
-    if row.requester.is_some() {
+    if row.snapshot["rest_then_work"] == true {
+        let Some(user) = row.requester else {
+            return Ok(false);
+        };
+        let Ok(role) = serde_json::from_value(row.snapshot["http_role_id"].clone()) else {
+            return Ok(false);
+        };
+        if row.snapshot["native_work_requester"] != user
+            || !native_launch::work_allowed(tx, row.agent, user, role).await?
+        {
+            return Ok(false);
+        }
+    }
+    if row.requester.is_some() && row.snapshot["mcp_rest"].is_null() {
         return native_launch::still_allowed(tx, row.run, &row.snapshot, false).await;
     }
     let Some(def) = visible_definition(
@@ -42,17 +55,42 @@ pub(super) async fn prepare(
         || !matches!(config["actor"].as_str(), None | Some("_launching_agent"))
         || row.receipt.as_object().is_none_or(|o| o.len() != 1)
         || !row.receipt["request"].is_object()
-        || row.receipt["request"] != config["request"]
+        || !request::matches(row, node)
         || !integration::supported(row, node)
         || !row.context["values"]["results"].is_object()
         || !legacy_graph::eligible(tx, row.run, row.attempt).await?
     {
         return Ok(Err("unsupported_rest_intent"));
     }
-    let prepared = if allowed(tx, row).await? {
-        rest::prepare(tx, key, row.agent, service, &row.receipt["request"]).await
-    } else {
+    let prepared = if !allowed(tx, row).await? {
         Err(rest::Error::Denied)
+    } else if row.snapshot["mcp_dispatch_runtime"] == "rust" {
+        let Some(key) = key else {
+            return Ok(Err("rest_admission_unavailable"));
+        };
+        let mut expected = row.snapshot["mcp_rest"].clone();
+        if let Some(accounts) = row.snapshot.get("mcp_rest_accounts") {
+            if !expected.is_object() {
+                return Ok(Err("invalid_rest_intent"));
+            }
+            expected["account"] = accounts[service].clone();
+        }
+        match Box::pin(crate::app::process::rest_start::agent_request(
+            tx,
+            key,
+            row.agent,
+            service,
+            &row.receipt["request"],
+            row.snapshot["mcp_retry_source"].is_string(),
+        ))
+        .await
+        {
+            Ok((binding, prepared)) if binding == expected => Ok(prepared),
+            Ok(_) => Err(rest::Error::Denied),
+            Err(error) => Err(error),
+        }
+    } else {
+        rest::prepare(tx, key, row.agent, service, &row.receipt["request"]).await
     };
     let request = match prepared {
         Ok(request) => request,

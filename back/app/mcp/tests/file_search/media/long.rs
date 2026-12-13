@@ -47,7 +47,13 @@ pub(super) async fn exercise(
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let endpoint = format!("http://{}/v1", socket.local_addr()?);
     let server = tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
-    let data = Command::new("/usr/bin/ffmpeg")
+    // The WAV muxer must seek back to finalize the RIFF and data lengths.
+    // A streaming header makes strict decoding reject the final packet.
+    let path = std::env::temp_dir().join(format!("meeting-{}.wav", Uuid::new_v4()));
+    let mut wav = std::fs::OpenOptions::new()
+        .create_new(true).read(true).write(true).open(&path)?;
+    std::fs::remove_file(path)?;
+    let status = Command::new("/usr/bin/ffmpeg")
         .args([
             "-nostdin",
             "-v",
@@ -60,11 +66,15 @@ pub(super) async fn exercise(
             "pcm_s16le",
             "-f",
             "wav",
-            "pipe:1",
+            "fd:",
         ])
-        .output()
+        .stdout(wav.try_clone()?)
+        .status()
         .await?;
-    assert!(data.status.success());
+    assert!(status.success());
+    std::io::Seek::rewind(&mut wav)?;
+    let mut data = Vec::new();
+    tokio::fs::File::from_std(wav).read_to_end(&mut data).await?;
     let root = crate::core::storage::configured_file_root().unwrap();
     let mut tx = pool.begin().await?;
     sqlx::query("INSERT INTO role_privileges(role_id,privilege_id) SELECT u.role_id,p.id FROM agents a
@@ -85,7 +95,7 @@ pub(super) async fn exercise(
             agent_id: agent,
             name: "meeting.wav",
             media_type: "audio/wav",
-            content: data.stdout,
+            content: data,
         },
     )
     .await

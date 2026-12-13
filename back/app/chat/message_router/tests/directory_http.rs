@@ -23,7 +23,17 @@ async fn model_turn(State(fixture): State<Arc<Provider>>, Json(request): Json<Va
     let document = input.strip_prefix("Display document ");
     let repository = input.strip_prefix("Show repository ");
     let contact = input.strip_prefix("Inspect contact ");
-    let tool = if repository.is_some() {
+    let stale = input.strip_prefix("Hang up despite stale ID ");
+    let dial = input.strip_prefix("Dial through ");
+    let tool = if dial.is_some() {
+        "voice_call_start"
+    } else if stale.is_some() {
+        "voice_call_stop"
+    } else if input == "List voice calls." {
+        "voice_call_list"
+    } else if input == "Share a window." {
+        "chat_screenshot"
+    } else if repository.is_some() {
         "chat_repository_show"
     } else if contact.is_some() {
         "contact_get"
@@ -38,7 +48,13 @@ async fn model_turn(State(fixture): State<Arc<Provider>>, Json(request): Json<Va
     } else {
         "team_list"
     };
-    let arguments = if let Some(uri) = repository {
+    let arguments = if let Some(code) = dial {
+        json!({"room_id":"test","service_code":code,"account_email":"local"}).to_string()
+    } else if let Some(other) = stale {
+        json!({"call_id":format!("voice-{other}"),"room_id":"other-room"}).to_string()
+    } else if tool == "chat_screenshot" {
+        json!({"reason":"Read the selected window."}).to_string()
+    } else if let Some(uri) = repository {
         json!({"repository":uri,"file":"src/main.rs","view":"files"}).to_string()
     } else if let Some(id) = contact {
         json!({"contact_id":id}).to_string()
@@ -169,6 +185,11 @@ async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
         RepositoryRevoked,
         ContactList,
         ContactRevoked,
+        Screenshot,
+        Decline,
+        VoiceList,
+        VoiceStop,
+        VoiceStart,
     }
     use Scenario::*;
     for scenario in [
@@ -190,7 +211,13 @@ async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
         RepositoryRevoked,
         ContactList,
         ContactRevoked,
+        Screenshot,
+        Decline,
+        VoiceList,
+        VoiceStop,
+        VoiceStart,
     ] {
+        let screen = matches!(scenario, Screenshot | Decline);
         let deep = matches!(scenario, DeepRead | DeepRevoked);
         let revoked = matches!(
             scenario,
@@ -213,7 +240,16 @@ async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
         let repository = matches!(scenario, Repository | RepositoryRevoked);
         let display = repository || matches!(scenario, Display | DisplayRevoked);
         let contact = matches!(scenario, ContactList | ContactRevoked);
-        let tool = if repository {
+        let voice = matches!(scenario, VoiceList | VoiceStop | VoiceStart);
+        let tool = if scenario == VoiceStart {
+            "voice_call_start"
+        } else if scenario == VoiceStop {
+            "voice_call_stop"
+        } else if scenario == VoiceList {
+            "voice_call_list"
+        } else if screen {
+            "chat_screenshot"
+        } else if repository {
             "chat_repository_show"
         } else if scenario == ContactList {
             "contact_list"
@@ -238,6 +274,38 @@ async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
             .await
             .unwrap();
         let (agent, chat, _, _) = create_room(&pool, room, user, &origin).await;
+        let voice_id = Uuid::new_v4();
+        let other_id = Uuid::new_v4();
+        if voice {
+            sqlx::query("INSERT INTO role_privileges (role_id,privilege_id) SELECT $1,id FROM privileges WHERE code='CHAT_CALL' ON CONFLICT DO NOTHING")
+                .bind(role).execute(&pool).await.unwrap();
+        }
+        let _owner = if matches!(scenario, VoiceList | VoiceStop) {
+            sqlx::query("INSERT INTO voice_sessions(id,messenger_room_id,requester_user_id,started_at)
+                VALUES ($1,$2,$3,now()),(gen_random_uuid(),$2,$3,now())")
+                .bind(voice_id).bind(room).bind(user).execute(&pool).await.unwrap();
+            Some(crate::app::voice::ownership::Ownership::acquire(&pool, voice_id).await.unwrap().unwrap())
+        } else {
+            None
+        };
+        if screen {
+            sqlx::query("UPDATE messenger_rooms SET external_id=$2 WHERE id=$1")
+                .bind(room).bind(format!("chat:direct:{agent}:{user}:{room}"))
+                .execute(&pool).await.unwrap();
+        }
+        let _other = if scenario == VoiceStop {
+            let other = Uuid::new_v4();
+            sqlx::query("INSERT INTO messenger_rooms(id,connection_id,external_id,label,kind,conversation_type)
+                VALUES($1,$2,'other-room','Other','direct','text')")
+                .bind(other).bind(chat).execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO messenger_room_users(room_id,user_id,role) SELECT $1,user_id,role FROM messenger_room_users WHERE room_id=$2")
+                .bind(other).bind(room).execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO voice_sessions(id,messenger_room_id,requester_user_id,started_at) VALUES($1,$2,$3,now())")
+                .bind(other_id).bind(other).bind(user).execute(&pool).await.unwrap();
+            Some(crate::app::voice::ownership::Ownership::acquire(&pool,other_id).await.unwrap().unwrap())
+        } else {
+            None
+        };
         let item = Uuid::new_v4();
         if contact {
             sqlx::query("INSERT INTO services(code,label,description,connection_schema) VALUES('contact','Contact','','{}') ON CONFLICT(code) DO NOTHING")
@@ -261,7 +329,8 @@ async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
                 .bind(json!({"result":"Y".repeat(6100)}))
                 .bind(json!({"working_set":{"resources":[
                     {"role":"output","label":"Synthetic","reference":"data://one","resource_type":"artifact","state":"active","metadata":{"private":"must not leak"}},
-                    {"role":"old","reference":"data://old","state":"discarded"}
+                    {"role":"old","reference":"data://old","resource_type":"artifact","state":"superseded"},
+                    {"role":"input","reference":"data://legacy","resource_type":"artifact"}
                 ]}}))
                 .bind(Uuid::new_v4().to_string()).execute(&pool).await.unwrap();
         }
@@ -307,7 +376,22 @@ async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
               .bind(connection).execute(&pool).await.unwrap();
         }
         let bearer = token(user, &email, role, &signing);
-        let body = if contact {
+        let desktop_token;
+        let mut restore = None;
+        let body = if scenario == VoiceStart {
+            let (_, _, source) = crate::app::voice::browser::tests::fixture(&pool).await;
+            sqlx::query("UPDATE agents SET voice=(SELECT a.voice FROM agents a JOIN connections c ON c.agent_id=a.id JOIN messenger_rooms r ON r.connection_id=c.id WHERE r.id=$1) WHERE id=$2")
+                .bind(source).bind(agent).execute(&pool).await.unwrap();
+            let (code, _, _, previous) = crate::app::voice::listeners::outgoing::tests::seed(&pool, agent, &key).await;
+            restore = Some(previous);
+            json!({"client_message_id":Uuid::new_v4(),"text":format!("Dial through {code}"),"expected_deep":false})
+        } else if scenario == VoiceStop {
+            json!({"client_message_id":Uuid::new_v4(),"text":format!("Hang up despite stale ID {other_id}"),"expected_deep":false})
+        } else if scenario == VoiceList {
+            json!({"client_message_id":Uuid::new_v4(),"text":"List voice calls.","expected_deep":false})
+        } else if screen {
+            json!({"client_message_id":Uuid::new_v4(),"text":"Share a window.","expected_deep":false})
+        } else if contact {
             let text = if scenario == ContactList {
                 "List personal contacts.".to_owned()
             } else {
@@ -340,13 +424,19 @@ async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
             };
             json!({"client_message_id":Uuid::new_v4(),"text":text,"expected_deep":false})
         };
-        let (status, result) = send(
-            client,
-            &format!("{base}/{room}/messages"),
-            Some(&bearer),
-            &body,
-        )
-        .await;
+        let endpoint = format!("{base}/{room}/messages");
+        let tab = if screen {
+            desktop_token = session_token(&pool, user, &email, role, &signing).await;
+            let root = base.trim_end_matches("/api/chat/rooms");
+            Some(desktop_http::Tab::register(client, root, &desktop_token).await)
+        } else {
+            None
+        };
+        let (status, result) = if let Some(tab) = &tab {
+            tab.send(&endpoint, &body).await
+        } else {
+            send(client, &endpoint, Some(&bearer), &body).await
+        };
         assert_eq!(status, StatusCode::CREATED, "{result:?}");
         let (round, id) = if deep {
             sqlx::query_as::<_,(Uuid,Uuid)>("SELECT d.id,d.lease_token FROM public.deep_submissions d JOIN public.deep_sessions s ON d.session_id=s.id WHERE s.room_id=$1 AND d.state='running'").bind(room).fetch_one(&pool).await.unwrap()
@@ -374,13 +464,17 @@ async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
             .unwrap()
             .unwrap();
         let tools = request["tools"].as_array().expect("native directory tools");
+        assert_eq!(tools.iter().any(|t| t["function"]["name"] == "chat_screenshot"), screen);
+        if let Some(tab) = &tab {
+            tab.respond(&pool, round, scenario == Screenshot).await;
+        }
         if contact {
             assert!(tools.iter().any(|t| t["function"]["name"] == tool));
             assert!(!tools.iter().any(|t| matches!(
                 t["function"]["name"].as_str(),
                 Some("contact_create" | "contact_update")
             )));
-        } else if display {
+        } else if display || screen || voice {
             assert!(
                 tools
                     .iter()
@@ -421,6 +515,45 @@ async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
             assert_eq!(output["tool_call_id"], "call_directory");
             let feedback = output["content"].as_str().unwrap();
             assert!(!feedback.is_empty());
+            if scenario == VoiceStart {
+                let session: Uuid = sqlx::query_scalar("SELECT id FROM voice_sessions WHERE created_by=$1 AND status='DIALING'")
+                    .bind(user).fetch_one(&pool).await.unwrap();
+                assert!(feedback.contains(&format!("voice-{session}, room_id=test.")), "{feedback}");
+            }
+            if scenario == VoiceStop {
+                assert!(feedback.starts_with("1 "), "{feedback}");
+                let closed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM voice_sessions WHERE id=$1 AND status='COMPLETED' AND finished_at IS NOT NULL)
+                    AND EXISTS(SELECT FROM voice_sessions WHERE id=$2 AND status='ACTIVE' AND finished_at IS NULL)")
+                    .bind(voice_id).bind(other_id).fetch_one(&pool).await.unwrap();
+                assert!(closed);
+                use crate::app::voice::ownership::{StopTarget, stop_calls};
+                let mut tx = pool.begin().await.unwrap();
+                let target = |connection| StopTarget::Work {
+                    connection: Some(connection),
+                    call: format!("voice-{other_id}"),
+                    room: String::new(),
+                };
+                for (pinned, expected) in [(connection, false), (chat, true), (chat, false)] {
+                    let reply = stop_calls(&mut tx, agent, user, target(pinned), false).await.unwrap();
+                    assert_eq!(reply == "Voice call stopped.", expected, "{reply}");
+                }
+                tx.rollback().await.unwrap();
+            }
+            if scenario == VoiceList {
+                assert_eq!(feedback, format!("- call_id=voice-{voice_id} room_id={room} transport=internal"));
+            }
+            if screen {
+                let ids: Vec<Uuid> = sqlx::query_scalar("SELECT file_id FROM file_owners WHERE agent_id=$1")
+                    .bind(agent).fetch_all(&pool).await.unwrap();
+                if scenario == Screenshot {
+                    assert_eq!(ids.len(), 1);
+                    let file: Value = serde_json::from_str(feedback).expect(feedback);
+                    assert_eq!(file, json!({"uri":format!("file://{}",ids[0]),"name":"screenshot.jpg","media_type":"image/jpeg"}));
+                } else {
+                    assert!(ids.is_empty());
+                    assert!(feedback.contains("did not authorize"), "{feedback}");
+                }
+            }
             if contact {
                 assert!(
                     feedback.contains("Synthetic Polaris") && feedback.contains(&item.to_string()),
@@ -455,7 +588,9 @@ async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
                 assert_eq!(row["revision"], 7);
                 assert_eq!(row["resource_uri"], format!("galaris://work/{item}"));
                 assert_eq!(row["objective_truncated"], true);
-                assert_eq!(row["working_set"].as_array().unwrap().len(), 1);
+                assert_eq!(row["working_set"].as_array().unwrap().len(), 2);
+                assert_eq!(row["working_set"][1], json!({"role":"input","reference":"data://legacy",
+                    "resource_type":"artifact","state":"active","label":"","revision":null}));
                 assert!(!feedback.contains("must not leak"));
                 assert!(row["operational_state"].is_string());
             }
@@ -556,7 +691,7 @@ async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
             }
             assert_eq!(
                 tools[0]["status"],
-                if scenario == BadArguments {
+                if matches!(scenario, BadArguments | Decline) {
                     "rejected"
                 } else {
                     "completed"
@@ -650,6 +785,10 @@ async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
                 assert_eq!(result["tools_used"], json!([tool]));
             }
             assert_eq!(result["usage"]["tool_calls"], action_count);
+        }
+        if let Some(previous) = restore {
+            sqlx::query("UPDATE params SET value=$1 WHERE name='MESSENGER_ENABLED_CHANNELS'")
+                .bind(previous).execute(&pool).await.unwrap();
         }
     }
     shutdown.cancel();

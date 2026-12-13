@@ -35,6 +35,11 @@ async fn untouched(pool: &PgPool, goal: Uuid, requester: i32, receipt: &Receipt)
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_goal_manual_admission_preserves_scope_capacity_and_recovers_atomically()
 -> Result<(), Box<dyn std::error::Error>> {
+    manual_admission(false).await?;
+    manual_admission(true).await
+}
+
+async fn manual_admission(external: bool) -> Result<(), Box<dyn std::error::Error>> {
     let pool = PgPoolOptions::new()
         .max_connections(12)
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?)
@@ -138,12 +143,62 @@ async fn postgres_goal_manual_admission_preserves_scope_capacity_and_recovers_at
     let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = Client::builder().no_proxy().build()?;
+    let channels = params::stored_value(&pool, "MESSENGER_ENABLED_CHANNELS").await?;
+    let (connection, identity) = if external {
+        let relay: i32 = sqlx::query_scalar(
+            "WITH service AS (
+                INSERT INTO services(code,label,description,connection_schema,messenger_config)
+                VALUES($1,$1,'','{}','{\"service\":\"matrix\"}') RETURNING id
+             ) INSERT INTO connections(agent_id,service_id,active) SELECT $2,id,true FROM service RETURNING id",
+        )
+        .bind(format!("relay_{fixture}"))
+        .bind(agent)
+        .fetch_one(&pool)
+        .await?;
+        let identity = "@reviewer:example.invalid";
+        sqlx::query(
+            "WITH room AS (
+                INSERT INTO messenger_rooms(id,connection_id,external_id,label,kind,conversation_type)
+                VALUES(gen_random_uuid(),$1,'review','Review','direct','text') RETURNING id
+             ), person AS (
+                INSERT INTO messenger_users(id,service_id,external_id,display_name,is_ai,galaris_user_id)
+                SELECT gen_random_uuid(),service_id,$2,'Remote reviewer',false,$3 FROM connections WHERE id=$1
+                RETURNING id
+             ) INSERT INTO messenger_room_users(room_id,user_id,role)
+                SELECT room.id,person.id,'member' FROM room,person",
+        )
+        .bind(relay)
+        .bind(identity)
+        .bind(requester)
+        .execute(&pool)
+        .await?;
+        let lookup = format!("{uri}/referrers/messenger?agent_id={agent}&q=remote%20reviewer");
+        sqlx::query("UPDATE params SET value='[\"internal\"]' WHERE name='MESSENGER_ENABLED_CHANNELS'")
+            .execute(&pool).await?;
+        assert_eq!(call(&client, Method::GET, &lookup, Some(&bearer), None).await.1, json!([]));
+        sqlx::query("UPDATE params SET value='[\"matrix\"]' WHERE name='MESSENGER_ENABLED_CHANNELS'")
+            .execute(&pool).await?;
+        let (status, options) = call(&client, Method::GET, &lookup, Some(&bearer), None).await;
+        assert_eq!(status, StatusCode::OK, "{options}");
+        assert_eq!(options[0]["connection_id"], relay);
+        assert_eq!(options[0]["user_id"], identity);
+        assert_eq!(options[0]["platform"], "matrix");
+        (relay, identity.to_owned())
+    } else {
+        (connection, format!("user:{requester}"))
+    };
+    let description = "<p>Verify the <strong>synthetic inventory</strong>.</p><ul><li>Count units</li><li>Report discrepancies</li></ul>";
     let (status, goal) = call(&client, Method::POST, &uri, Some(&bearer), Some(json!({
-        "title":"Synthetic manual launch","description":"<p>Verify the synthetic inventory.</p>",
+        "title":"Synthetic manual launch","description":description,
         "agent_id":agent,"referrer":{"type":"MESSENGER","connection_id":connection,
-           "user_id":format!("user:{requester}"),"display_name":"Synthetic requester"}
+           "user_id":identity,"display_name":"Synthetic requester"}
     }))).await;
     assert_eq!(status, StatusCode::CREATED, "{goal}");
+    assert_eq!(goal["requester_user_id"], requester);
+    if external {
+        assert_eq!(goal["referrer"]["platform"], "matrix");
+    }
+    assert_eq!(goal["description"], description);
     let goal_id = Uuid::parse_str(goal["id"].as_str().unwrap())?;
     let detail = format!("{uri}/{goal_id}");
     let launch = format!("{detail}/run-now");
@@ -221,6 +276,14 @@ async fn postgres_goal_manual_admission_preserves_scope_capacity_and_recovers_at
         .bind(connection)
         .execute(&pool)
         .await?;
+    if external {
+        sqlx::query("UPDATE users SET invitation_pending=true WHERE id=$1")
+            .bind(requester).execute(&pool).await?;
+        assert_eq!(attempt(&pool, &encryption, &receipt).await?, Admission::Deferred);
+        untouched(&pool, goal_id, requester, &receipt).await;
+        sqlx::query("UPDATE users SET invitation_pending=false WHERE id=$1")
+            .bind(requester).execute(&pool).await?;
+    }
 
     let settings: Option<String> =
         sqlx::query_scalar("SELECT value FROM params WHERE name='goal.runtime.settings'")
@@ -341,6 +404,11 @@ async fn postgres_goal_manual_admission_preserves_scope_capacity_and_recovers_at
     .fetch_one(&pool)
     .await?;
     assert_eq!(linked, (receipt.id, work, requester, 1, 1, 1, 0, true));
+    let original: String = sqlx::query_scalar("SELECT data->>'_original_demand' FROM work WHERE id=$1")
+        .bind(work)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(original, description);
     assert_eq!(
         call(
             &client,
@@ -357,6 +425,10 @@ async fn postgres_goal_manual_admission_preserves_scope_capacity_and_recovers_at
         .bind(settings)
         .execute(&pool)
         .await?;
+    if external {
+        sqlx::query("UPDATE params SET value=$1 WHERE name='MESSENGER_ENABLED_CHANNELS'")
+            .bind(channels).execute(&pool).await?;
+    }
     server.abort();
     Ok(())
 }

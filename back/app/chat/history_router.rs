@@ -98,6 +98,7 @@ async fn managed_room(
 struct RoomQuery {
     agent_id: Option<i32>,
     document_id: Option<Uuid>,
+    object_uri: Option<String>,
 }
 
 fn forbidden(headers: &HeaderMap) -> ApiError {
@@ -226,15 +227,14 @@ async fn read_room(
         room_id,
         query.agent_id,
         |db, membership, actor, _| {
+            let object_uri = query.object_uri.clone();
             Box::pin(async move {
-                if let Some(document) = query.document_id {
-                    let readers = crate::app::document::chat_readers(db, actor, document)
-                        .await
-                        .map_err(RoomReadError::Api)?;
+                if let Some(readers) = super::context::readers(db, actor, object_uri.as_deref(), query.document_id)
+                    .await.map_err(RoomReadError::Api)? {
                     if !readers.contains(&membership.agent_id) {
                         return Err(RoomReadError::Api(ApiError::new(
                             StatusCode::FORBIDDEN,
-                            "The conversation agent cannot read this document.",
+                            "Conversation access denied.",
                         )));
                     }
                 }

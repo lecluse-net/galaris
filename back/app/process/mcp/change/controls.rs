@@ -20,7 +20,7 @@ pub(super) async fn snapshot(
            AND (launch_snapshot->>'calendar_dispatch_runtime'='rust' OR launch_snapshot->>'mcp_dispatch_runtime'='rust')
            AND engine_metadata#>>'{native,execution_profile}'=$2 FOR UPDATE NOWAIT")
         .bind(id).bind(PROFILE).fetch_optional(&mut **tx).await.map_err(database)?.ok_or(DENIED)?;
-    if Plan::from_frozen(&graph)
+    if Plan::from_frozen(&graph).or_else(||Plan::mixed(&graph))
         .filter(|p| p.is_local() || p.managed_tasks())
         .is_none()
     {

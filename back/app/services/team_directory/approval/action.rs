@@ -86,6 +86,9 @@ impl Action {
             Self::Service(
                 ServiceChange::TestAccount
                     | ServiceChange::TestService
+                    | ServiceChange::RefreshCatalogue
+                    | ServiceChange::AudioMessage
+                    | ServiceChange::Lab(crate::app::services::native_capabilities::LabChange::GenerateDataset)
                     | ServiceChange::PdfPage
                     | ServiceChange::GenerateImage
                     | ServiceChange::Process(

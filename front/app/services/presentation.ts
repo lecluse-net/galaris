@@ -12,6 +12,8 @@ const BUILT_IN_TOOL_CODES = new Set([
   "agent",
   "goal",
   "skills",
+  "project",
+  "lab",
   "process",
   "topic",
   "browser",

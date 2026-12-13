@@ -1,3 +1,4 @@
+mod memory_search;
 mod approval_wait;
 mod claude_approval;
 mod claude_checkout;

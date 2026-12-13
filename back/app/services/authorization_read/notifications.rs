@@ -46,6 +46,7 @@ struct Lease {
     id: Uuid,
     agent: i32,
     reviewer: i32,
+    context_key: String,
     due: DateTime<Utc>,
     version: String,
 }
@@ -76,7 +77,7 @@ async fn claim(db: &mut Tx<'_>, id: Uuid) -> Result<Option<Lease>, sqlx::Error> 
          UPDATE public.service_action_authorizations a
          SET notification_due_at=clock_timestamp()+interval '60 seconds'
          FROM due WHERE a.id=due.id
-         RETURNING a.id,a.agent_id AS agent,a.approver_user_id AS reviewer,
+         RETURNING a.id,a.agent_id AS agent,a.approver_user_id AS reviewer,a.context_key,
                    a.notification_due_at AS due,a.xmin::text AS version"
     ).bind(id).fetch_optional(&mut **db).await
 }
@@ -193,8 +194,16 @@ async fn deliver(db: &mut Tx<'_>, key: &Encryption, lease: &Lease) -> Result<boo
         review.summary.preview,
         review.decision_scope.unwrap_or(once)
     );
+    // Keep an owner’s decision in the originating direct room. Other
+    // approvers receive the standard private delivery.
+    let room = if let Some((round, _)) = super::conversation_context(&lease.context_key) {
+        sqlx::query_scalar("SELECT room_id FROM conversation_rounds WHERE id=$1 AND requester_user_id=$2")
+            .bind(round).bind(user).fetch_optional(&mut **db).await.map_err(storage)?
+    } else {
+        None
+    };
     let interaction = recipient
-        .ask_authorization(db, lease.id, title, &body, &language, json!(options))
+        .ask_authorization(db, lease.id, title, &body, &language, json!(options), room)
         .await?;
     // A concurrent decision, expiration, or a worker that reclaimed this
     // lease must cause the entire Chat write to roll back.
@@ -210,6 +219,13 @@ async fn deliver(db: &mut Tx<'_>, key: &Encryption, lease: &Lease) -> Result<boo
     ).bind(lease.id).bind(interaction).bind(lease.due).bind(&lease.version)
      .execute(&mut **db).await.map_err(storage)?.rows_affected();
     Ok(linked == 1)
+}
+
+#[cfg(test)]
+pub(crate) async fn deliver_in_test(db: &mut Tx<'_>, key: &Encryption, id: Uuid) -> Result<(), InferenceError> {
+    let lease = claim(db, id).await.map_err(storage)?.ok_or(InferenceError::Forbidden)?;
+    assert!(Box::pin(deliver(db, key, &lease)).await?);
+    Ok(())
 }
 
 #[cfg(test)]

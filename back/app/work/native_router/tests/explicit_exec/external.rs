@@ -1063,6 +1063,13 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
         assert_eq!(record["id"], json!(target));
         if target == parent {
             assert_eq!(record["work_plan_revision"], 1);
+            assert_eq!(record["operational_state"], "WAITING");
+            assert_eq!(record["amendment_application"], "after_children");
+            assert_eq!(record["waits"], json!([{
+                "kind":"DELEGATED_WORK","status":"PENDING","coordination_work_id":child,
+                "target_agent_id":peer,"response_work_id":null,
+                "question":"Answer the synthetic explicit work."
+            }]));
         }
         assert_eq!(record["resource_uri"], format!("galaris://work/{target}"));
     }

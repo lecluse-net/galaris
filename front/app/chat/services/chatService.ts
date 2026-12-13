@@ -11,6 +11,13 @@ import type { ComposerTextFormat, DeepEvent, DeepRoom } from '../types'
 import type { ChatEditorContext, ActiveCall, ChatCommandCatalog, ChatIdentityMapping, ChatInboxSummary, ChatViewerAgent, ConversationActivityPage, ConversationActivityDetail, ConversationDocumentDetail, ConversationDocumentList, ConversationDocumentReference, ConversationDocumentUpdate, ConversationProcessList, ConversationWorkTree, DictationResult, FrequentEmojiList, MessagePage, MessageResourcePreview, MessageSpeechStatus, MessageTopicChangeScope, MessageTopicUpdateResult, MessengerMessage, MessengerRoom, MessengerStatus, Page, PushConfiguration, PushSubscriptionPayload, PushSubscriptionRead, ReasoningEffort, RecipientCatalog, VoiceCallStatus, WebRtcIceCandidate } from '../types'
 
 const base = '/chat'
+
+function messageContext(editor: ChatEditorContext | null, documentId: string | null, focus: DocumentFocus | null): ChatEditorContext | null {
+  return editor ?? (documentId ? {
+    object_uri: 'document://' + documentId,
+    context_text: focus ? JSON.stringify(focus) : undefined,
+  } : null)
+}
 const previewReads = createSessionReadCache<MessageResourcePreview[]>({
   sessionEvent: AUTH_TOKEN_CHANGED_EVENT, sessionKey: sessionGeneration,
   group: 'chat-preview-metadata', maxAgeMs: 30_000, maxEntries: 128,
@@ -67,11 +74,11 @@ export const chatService = {
   async draft(room: string): Promise<DraftSnapshot> { return (await api.get<DraftSnapshot>(`${base}/rooms/${room}/draft`)).data },
   async saveDraft(room: string, revision: number, mutationKey: string, content: DraftContent | null): Promise<DraftSnapshot> { return (await api.put<DraftSnapshot>(`${base}/rooms/${room}/draft`, { expected_revision: revision, mutation_key: mutationKey, content })).data },
   async uploadDraftFile(room: string, key: string, file: File): Promise<DraftFile> { const form = new FormData(); form.append('file', file); return (await api.post<DraftFile>(`${base}/rooms/${room}/draft/files/${key}`, form)).data },
-  async documentConversation(documentId: string): Promise<string | null> {
-    return (await api.get<{ room_id: string | null }>(`${base}/documents/${documentId}/conversation`)).data.room_id
+  async objectConversation(objectUri: string): Promise<string | null> {
+    return (await api.get<{ room_id: string | null }>(`${base}/objects/${encodeURIComponent(objectUri)}/conversation`)).data.room_id
   },
-  async setDocumentConversation(documentId: string, roomId: string | null): Promise<void> {
-    await api.put(`${base}/documents/${documentId}/conversation`, { room_id: roomId })
+  async setObjectConversation(objectUri: string, roomId: string | null): Promise<void> {
+    await api.put(`${base}/objects/${encodeURIComponent(objectUri)}/conversation`, { room_id: roomId })
   },
   async renameAttachment(roomId: string, fileId: string, name: string): Promise<void> {
     await api.patch(`${base}/rooms/${roomId}/files/${fileId}`, { name })
@@ -90,10 +97,10 @@ export const chatService = {
   async setIdentityMapping(toolId: number, externalId: string): Promise<ChatIdentityMapping> { return (await api.put<ChatIdentityMapping>(`${base}/identities/${toolId}`, { external_id: externalId })).data },
   async clearIdentityMapping(toolId: number): Promise<void> { await api.delete(`${base}/identities/${toolId}`) },
   async viewerAgents(): Promise<ChatViewerAgent[]> { return (await api.get<ChatViewerAgent[]>(`${base}/viewer-agents`)).data },
-  async recipients(search = '', documentId: string | null = null): Promise<RecipientCatalog> { return (await api.get<RecipientCatalog>(`${base}/recipients`, { params: { search, ...(documentId ? { document_id: documentId } : {}) } })).data },
+  async recipients(search = '', objectUri: string | null = null): Promise<RecipientCatalog> { return (await api.get<RecipientCatalog>(`${base}/recipients`, { params: { search, ...(objectUri ? { object_uri: objectUri } : {}) } })).data },
   recipientPage: agentDialogueService.page,
   agentAvatarBlob: agentDialogueService.avatarBlob,
-  async rooms(page = 1, pageSize = 50, search = '', agentId: number | null = null, includeExternal = false, includeArchived = false, recentDays: number | null = null, documentId: string | null = null, unreadOnly = false, participant?: string): Promise<Page<MessengerRoom>> { return (await api.get<Page<MessengerRoom>>(`${base}/rooms`, { params: { page, page_size: pageSize, search, agent_id: agentId, include_external: includeExternal, include_archived: includeArchived, ...(recentDays === null ? {} : { recent_days: recentDays }), ...(documentId ? { document_id: documentId } : {}), ...(unreadOnly ? { unread_only: true } : {}), ...(participant ? { participant } : {}) } })).data },
+  async rooms(page = 1, pageSize = 50, search = '', agentId: number | null = null, includeExternal = false, includeArchived = false, recentDays: number | null = null, objectUri: string | null = null, unreadOnly = false, participant?: string): Promise<Page<MessengerRoom>> { return (await api.get<Page<MessengerRoom>>(`${base}/rooms`, { params: { page, page_size: pageSize, search, agent_id: agentId, include_external: includeExternal, include_archived: includeArchived, ...(recentDays === null ? {} : { recent_days: recentDays }), ...(objectUri ? { object_uri: objectUri } : {}), ...(unreadOnly ? { unread_only: true } : {}), ...(participant ? { participant } : {}) } })).data },
   async participants(search: string, viewerAgentId: number | null, signal: AbortSignal): Promise<ChatParticipant[]> {
     return (await api.get<ChatParticipant[]>(`${base}/rooms/participants`, {
       params: { search, agent_id: viewerAgentId }, signal,
@@ -102,12 +109,12 @@ export const chatService = {
   async activeAgentIds(signal: AbortSignal): Promise<number[]> {
     return (await api.get<number[]>(`${base}/rooms/active-agents`, { signal })).data
   },
-  async room(roomId: string, agentId: number | null = null, documentId: string | null = null): Promise<MessengerRoom> { return (await api.get<MessengerRoom>(`${base}/rooms/${roomId}`, { params: { agent_id: agentId, ...(documentId ? { document_id: documentId } : {}) } })).data },
+  async room(roomId: string, agentId: number | null = null, objectUri: string | null = null): Promise<MessengerRoom> { return (await api.get<MessengerRoom>(`${base}/rooms/${roomId}`, { params: { agent_id: agentId, ...(objectUri ? { object_uri: objectUri } : {}) } })).data },
   async updateRoomPreferences(roomId: string, label: string, showLastMessage: boolean): Promise<MessengerRoom> { return (await api.patch<MessengerRoom>(`${base}/rooms/${roomId}`, { label, show_last_message: showLastMessage })).data },
   async setArchived(roomId: string, archived: boolean): Promise<MessengerRoom> { return (await api.patch<MessengerRoom>(`${base}/rooms/${roomId}/archive`, { archived })).data },
   async updateRoomTopic(roomId: string, topicId: string | null): Promise<MessengerRoom> { return (await api.patch<MessengerRoom>(`${base}/rooms/${roomId}/topic`, { topic_id: topicId })).data },
   async commands(roomId: string): Promise<ChatCommandCatalog> { return (await api.get<ChatCommandCatalog>(`${base}/rooms/${roomId}/commands`)).data },
-  async createRoom(agentId: number, label: string, topicId: string | null, showLastMessage: boolean, documentId: string | null = null): Promise<MessengerRoom> { return (await api.post<MessengerRoom>(`${base}/rooms`, { agent_id: agentId, label, topic_id: topicId, show_last_message: showLastMessage, ...(documentId ? { document_id: documentId } : {}) })).data },
+  async createRoom(agentId: number, label: string, topicId: string | null, showLastMessage: boolean, objectUri: string | null = null): Promise<MessengerRoom> { return (await api.post<MessengerRoom>(`${base}/rooms`, { agent_id: agentId, label, topic_id: topicId, show_last_message: showLastMessage, ...(objectUri ? { object_uri: objectUri } : {}) })).data },
   async messages(roomId: string, page = 1, pageSize = 50, agentId: number | null = null, historyCursor: string | null = null, signal?: AbortSignal): Promise<MessagePage<MessengerMessage>> {
     return (await api.get<MessagePage<MessengerMessage>>(`${base}/rooms/${roomId}/messages`, {
       params: { page, page_size: pageSize, agent_id: agentId, history_cursor: historyCursor },
@@ -151,7 +158,7 @@ export const chatService = {
   async send(roomId: string, text: string, replyToMessageId: string | null = null, topicId: string | null = null, clientMessageId: string = crypto.randomUUID(), reasoningEffortOverride: ReasoningEffort | null = null, workRequested = false, displayedDocumentId: string | null = null, language = '', documentFocus: DocumentFocus | null = null, displayedRepositoryId: string | null = null, resourceUris: readonly string[] = [], draft?: DraftSend, editor: ChatEditorContext | null = null, textFormat?: ComposerTextFormat, expectedDeep?: boolean): Promise<MessengerMessage> {
     const generation = sessionGeneration()
     try {
-      return (await api.post<MessengerMessage>(`${base}/rooms/${roomId}/messages`, { client_message_id: draft?.clientMessageId ?? clientMessageId, ...(draft ? { draft_revision: draft.revision, draft_file_keys: draft.fileKeys } : {}), text, ...(textFormat ? { text_format: textFormat } : {}), ...(expectedDeep === undefined ? {} : { expected_deep: expectedDeep }), language, ...(resourceUris.length ? { resource_uris: resourceUris } : {}), topic_id: topicId, reply_to_message_id: draft ? draft.replyToMessageId ?? replyToMessageId : replyToMessageId, reasoning_effort_override: reasoningEffortOverride, work_requested: workRequested, ...(displayedRepositoryId ? { displayed_repository_id: displayedRepositoryId } : {}), ...(displayedDocumentId ? { displayed_document_id: displayedDocumentId, ...(documentFocus ? { document_focus: documentFocus } : {}) } : {}), ...editor })).data
+      return (await api.post<MessengerMessage>(`${base}/rooms/${roomId}/messages`, { client_message_id: draft?.clientMessageId ?? clientMessageId, ...(draft ? { draft_revision: draft.revision, draft_file_keys: draft.fileKeys } : {}), text, ...(textFormat ? { text_format: textFormat } : {}), ...(expectedDeep === undefined ? {} : { expected_deep: expectedDeep }), language, ...(resourceUris.length ? { resource_uris: resourceUris } : {}), topic_id: topicId, reply_to_message_id: draft ? draft.replyToMessageId ?? replyToMessageId : replyToMessageId, reasoning_effort_override: reasoningEffortOverride, work_requested: workRequested, ...(displayedRepositoryId ? { displayed_repository_id: displayedRepositoryId } : {}), ...messageContext(editor, displayedDocumentId, documentFocus) })).data
     } catch (error) {
       if (!draft?.fallbackFiles?.length || !draftFileUnavailable(error) || generation !== sessionGeneration()) throw error
       return chatService.upload(roomId, draft.fallbackFiles, text, replyToMessageId, topicId, clientMessageId,
@@ -196,12 +203,9 @@ export const chatService = {
     if (reply) form.append('reply_to_message_id', reply)
     if (reasoningEffortOverride) form.append('reasoning_effort_override', reasoningEffortOverride)
     if (workRequested) form.append('work_requested', 'true')
-    if (displayedDocumentId) { form.append('displayed_document_id', displayedDocumentId); if (documentFocus) form.append('document_focus', JSON.stringify(documentFocus)) }
-    if (editor) {
-      if ('document_editor' in editor) form.append('document_editor', 'true')
-      else if ('project_task_id' in editor) form.append('project_task_id', String(editor.project_task_id))
-      else form.append('process_editor_context', JSON.stringify(editor.process_editor_context))
-    }
+    const context = messageContext(editor, displayedDocumentId, documentFocus)
+    if (context?.object_uri) form.append('object_uri', context.object_uri)
+    if (context?.context_text) form.append('context_text', context.context_text)
     try {
       return (await api.post<MessengerMessage>(`${base}/rooms/${roomId}/attachments`, form)).data
     } catch (error) {

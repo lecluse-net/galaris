@@ -175,6 +175,7 @@ pub(in crate::app::conversation) async fn dispatch(
     ).bind(claim.attempt_id).bind(round).bind(inputs.channel.worker).bind(claim.lease_token).bind(admission)
      .execute(&mut **tx).await.map_err(storage)?;
     let current = ConversationAuthority {
+        context_service: None,
         room_id: inputs.room,
         requester_user_id: inputs.requester,
         lease_until,

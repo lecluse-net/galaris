@@ -11,6 +11,8 @@ use sqlx::{Connection, PgConnection};
 #[cfg(test)]
 mod tests;
 
+pub(in crate::app::lab) mod delegated;
+
 const SYSTEM: &str = "Generate entirely invented initial JSON data matching the workflow profile. For galaris.bpmn/v2, honor the root graph's variables registry: supply only names selected in the root Start node's inputs, never all declared variables, each as a {type, value} envelope, including nested array/object elements. Defaults apply at launch; omitted variables without defaults stay uninitialized. Do not invent reference identities or accessible files. Expected outputs contain only initialized selected process outputs using the same typed contract. For v1 use ordinary JSON. Never use production data, secrets or real identities. Expected outputs are optional human-reviewable exact checks, never claims of truth. Do not invent API responses or mocks.";
 
 #[derive(Deserialize)]

@@ -64,15 +64,18 @@ fn failure(error: ApiError) -> InferenceError {
     }
 }
 
-async fn catalogue(
+async fn catalogue_for(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,
+    direct_owner: Option<i32>,
 ) -> Result<files::Catalogue, InferenceError> {
     // File Sharing authorizes the operation. Usage of assigned packages
     // remains possible without a Skills management connection.
     caps::skill_access(tx, agent).await?;
     let owners = caps::resource_owners(tx, agent, "skills").await?;
-    let mut library = files::catalogue(tx, agent).await.map_err(failure)?;
+    let mut library = files::catalogue(tx, agent, direct_owner)
+        .await
+        .map_err(failure)?;
     if let Some(scope) = owners {
         library
             .packages
@@ -170,13 +173,13 @@ pub(crate) async fn read(
         _ => return Err(INVALID),
     };
     let parts = route(&uri)?;
-    let library = catalogue(tx, agent).await?;
+    let library = catalogue_for(tx, agent, extra::direct_owner(&parts).map_err(failure)?).await?;
     tokio::task::spawn_blocking(move || {
         if let Some((offset, limit)) = range {
             return content(&uri, &parts, &library, offset, limit);
         }
         let (item, mut rows, ancestors) =
-            extra::skill_entries(library, agent, parts, window).map_err(failure)?;
+            extra::skill_entries(library, parts, window).map_err(failure)?;
         let Some((offset, limit)) = window else {
             return Ok(item);
         };

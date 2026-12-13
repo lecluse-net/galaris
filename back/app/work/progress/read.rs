@@ -1,6 +1,7 @@
 //! Bounded Work inspection for the authenticated executor. Receipt replay
 //! rechecks visibility without requiring the observed progress to stand still.
 use super::*;
+mod diagnostics;
 use crate::app::work::{native_read, project};
 
 pub(super) struct Row {
@@ -48,6 +49,11 @@ pub(super) async fn visible_for_agent(
     let (owner,payload):(i32,Value)=sqlx::query_as(
         "SELECT a.user_id,jsonb_build_object(
             'id',w.id,'resource_uri',$4::text,'label',left(w.label,500),'agent_id',w.agent_id,
+            'agent',jsonb_build_object('id',a.id,'first_name',a.first_name,'last_name',a.last_name,
+                'code',a.code,'job_title',a.job_title),
+            'requester_agent',(SELECT jsonb_build_object('id',r.id,'first_name',r.first_name,'last_name',r.last_name,
+                'code',r.code,'job_title',r.job_title) FROM public.agents r
+                WHERE r.id=w.requester_agent_id AND r.deleted_at IS NULL FOR SHARE),
             'requester_agent_id',w.requester_agent_id,'ai',w.ai,'status',w.status,'paused',w.paused,
             'objectives',left(w.objective,4000),'objectives_chars',coalesce(length(w.objective),0),
             'objectives_truncated',coalesce(length(w.objective)>4000,false),
@@ -57,7 +63,8 @@ pub(super) async fn visible_for_agent(
             'work_plan_revision',coalesce(w.data->'work_plan_revision','0'::jsonb),
             'work_plan',CASE WHEN pg_column_size(w.data->'work_plan')<=100000 THEN w.data->'work_plan' END,
             'data',jsonb_build_object('plan_skipped',w.data->'plan_skipped',
-                         'objective_blocker',left(w.data->>'objective_blocker',1000)))
+                         'objective_blocker',CASE WHEN jsonb_typeof(w.data->'objective_blocker')='string'
+                             THEN left(btrim(w.data->>'objective_blocker'),4000) END))
          FROM public.work w JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
          WHERE w.id=$1 AND w.deleted_at IS NULL AND (w.agent_id=$2 OR w.requester_agent_id=$2
            OR $3='all' OR ($3='team' AND EXISTS(
@@ -159,10 +166,14 @@ pub(super) async fn render(db: &mut Tx<'_>, row: Row) -> Result<Value, Inference
     }
     payload["latest_attempt"] = activity["latest_attempt"].clone();
     payload["activity"] = activity;
+    payload["sender_agent"] = payload["requester_agent"].clone();
+    diagnostics::append(db, id, &mut payload).await?;
     payload["outcome"] = json!(native_read::outcome(&payload));
-    if payload["outcome"] == "BLOCKED" {
-        payload["objective_blocker"] = payload["data"]["objective_blocker"].clone();
-    }
+    payload["objective_blocker"] = if payload["outcome"] == "BLOCKED" {
+        json!(payload["data"]["objective_blocker"].as_str().map(str::trim))
+    } else {
+        Value::Null
+    };
     payload
         .as_object_mut()
         .ok_or(InferenceError::Storage)?
@@ -176,35 +187,15 @@ pub(super) async fn render(db: &mut Tx<'_>, row: Row) -> Result<Value, Inference
     Ok(payload)
 }
 
-/// Native plans materialize a flat sequence, including expanded inventory.
-/// A delegated Work is a separate authority and cannot reveal its caller.
 pub(super) async fn plan_progress(
     db: &mut Tx<'_>,
     id: Uuid,
 ) -> Result<Option<Value>, InferenceError> {
-    let value:Option<Value>=sqlx::query_scalar(
-      "SELECT jsonb_build_object('root_id',root.id,'status',root.status,
-         'objective',NULLIF(left(btrim(root.plan#>>'{brief,objective}'),4000),''),
-         'done',stats.done,'total',jsonb_array_length(root.plan->'steps'),
-         'current',CASE
-             WHEN root.status='SUCCESS' THEN CASE WHEN root.data->>'language'='fr' THEN 'Terminé' ELSE 'Completed' END
-             WHEN root.status='ERROR' THEN CASE WHEN root.data->>'language'='fr' THEN 'Échec' ELSE 'Failed' END
-                 ||coalesce(' — '||coalesce(stats.failure,root.data#>>'{blocked_recovery,blocked_label}'),'')
-             ELSE stats.current_step END)
-       FROM public.work w JOIN public.work root ON root.id=coalesce(w.parent_id,w.id)
-         AND root.agent_id=w.agent_id AND root.deleted_at IS NULL AND root.parent_id IS NULL
-       CROSS JOIN LATERAL (
-         SELECT count(*) FILTER(WHERE c.status='SUCCESS' AND nullif(btrim(c.data->>'objective_blocker'),'') IS NULL) AS done,
-            max(left(c.label,500)) FILTER(WHERE c.data->'plan_step'=root.plan->'cursor') AS current_step,
-            (array_agg(left(c.label,500) ORDER BY c.data->'plan_step' DESC)
-                FILTER(WHERE c.status='ERROR' AND c.data->'plan_skipped' IS DISTINCT FROM 'true'::jsonb))[1] AS failure
-         FROM public.work c WHERE c.parent_id=root.id AND c.deleted_at IS NULL
-           AND c.agent_id=root.agent_id AND c.source_work_id IS NULL
-           AND jsonb_typeof(c.data->'plan_step')='number'
-       ) stats
-       WHERE w.id=$1 AND w.source_work_id IS NULL AND jsonb_typeof(root.plan->'steps')='array'
-         AND root.plan->'steps'!='[]'::jsonb")
-       .bind(id).fetch_optional(&mut **db).await.map_err(|_|InferenceError::Storage)?;
+    let value: Option<Value> = sqlx::query_scalar(include_str!("read/plan_progress.sql"))
+        .bind(id)
+        .fetch_optional(&mut **db)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
     Ok(value.and_then(|mut data| {
         let done = data["done"].as_u64()?;
         let total = data["total"].as_u64()?;

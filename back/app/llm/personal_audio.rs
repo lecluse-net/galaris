@@ -74,7 +74,7 @@ async fn transcription(
     .await?;
     // Audio and client filenames are never written to the journal.
     let trace = json!({"mime_type":input.format.mime(),"audio_bytes":input.bytes.len(),"language":input.language});
-    let (id, transcript) = run(state, &headers, &actor, tx, model, trace, |driver| {
+    let (id, transcript) = run(state, &headers, Origin::Direct(&actor), tx, model, trace, |driver| {
         driver.run(input)
     })
     .await?;
@@ -129,7 +129,7 @@ async fn speech(
     // Text is sent to the configured provider but not copied into the call journal.
     let trace =
         json!({"input_characters":text.chars().count(),"offset":input.offset,"next_offset":next});
-    let (id, speech) = run(state, &headers, &actor, tx, model, trace, |driver| {
+    let (id, speech) = run(state, &headers, Origin::Direct(&actor), tx, model, trace, |driver| {
         driver.run(text)
     })
     .await?;
@@ -256,10 +256,15 @@ async fn admit<D>(
     }
 }
 
+pub(super) enum Origin<'a> {
+    Direct(&'a Actor),
+    Work(super::store::specialist::avatar::WorkSource),
+}
+
 pub(super) async fn run<D, T, F>(
     state: AppState,
     headers: &HeaderMap,
-    actor: &Actor,
+    origin: Origin<'_>,
     mut tx: Transaction<'static, Postgres>,
     model: AdmittedAudio<D>,
     trace: Value,
@@ -271,14 +276,19 @@ where
     F: Future<Output = Result<T, InferenceError>> + Send + 'static,
 {
     let store = InferenceStore::new(state.pool);
+    let (api_token_label, work) = match origin {
+        Origin::Direct(actor) if actor.user.id == model.requester => (actor.api_token_label.clone(), None),
+        Origin::Work(source) => (None, Some(source)),
+        _ => return Err(ApiError::internal()),
+    };
     let authority = InferenceAuthority {
-        requester_user_id: Some(actor.user.id),
-        api_token_label: actor.api_token_label.clone(),
-        authenticated_direct: true,
+        requester_user_id: Some(model.requester),
+        api_token_label,
+        authenticated_direct: work.is_none(),
         ..Default::default()
     };
     let call = store
-        .start_personal_audio_call_in(&mut tx, &authority, &model, &trace)
+        .start_personal_audio_call_in(&mut tx, &authority, &model, &trace, work)
         .await
         .map_err(|error| map_store_error(error, headers))?;
     let id = call.id();

@@ -259,6 +259,7 @@ pub(super) async fn mutate(
     action: &str,
     p: &Value,
     receipt: &str,
+    files: Vec<attachments::Upload>,
 ) -> Result<Value> {
     let event: Uuid = required(&p["event_id"])?;
     let replay:Option<(i32,bool)>=sqlx::query_as(
@@ -397,6 +398,13 @@ pub(super) async fn mutate(
                         attach(db, a, id, Some(comment), &uri).await?;
                     }
                 }
+                attachments::publish(db, a, id, Some(comment), files).await?;
+            }
+            "attach" if !files.is_empty() => {
+                attachments::publish(db, a, id, None, files).await?;
+            }
+            "detach" | "rename_attachment" => {
+                attachments::change(db, a, id, action, p).await?;
             }
             "attach" => {
                 attach(

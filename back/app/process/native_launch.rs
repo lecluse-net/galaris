@@ -96,6 +96,7 @@ async fn launch(
         None,
         archived,
         Some(&state),
+        None,
     )
     .await?;
     tx.commit().await?;
@@ -144,6 +145,7 @@ async fn replay(
     key: Option<&str>,
     fingerprint: Option<&str>,
     retry: Option<Uuid>,
+    revision: Option<i64>,
 ) -> Result<Option<Receipt>, ApiError> {
     let window = if fingerprint.is_some() {
         const NAME: &str = "PROCESS_IDEMPOTENCY_WINDOW_SECONDS";
@@ -162,15 +164,17 @@ async fn replay(
         "SELECT id,status,engine_run_id,true AS deduplicated,launch_snapshot->>'start_event_id' AS start_event_id,
          coalesce(deleted_at IS NULL AND engine_code='galaris' AND requester_user_id=$3
            AND launch_snapshot->>'http_dispatch_runtime'='rust'
-           AND (launch_snapshot->>'http_retry_source') IS NOT DISTINCT FROM $7::text,false) AS owned
+           AND (launch_snapshot->>'http_retry_source') IS NOT DISTINCT FROM $7::text
+           AND (launch_snapshot#>>'{retry_checkpoint,revision}') IS NOT DISTINCT FROM $8::text,false) AS owned
          FROM public.process_runs WHERE launcher_agent_id=$1 AND process_id=$2
            AND (idempotency_key=$4 OR (content_fingerprint=$5 AND deleted_at IS NULL AND requester_user_id=$3
                  AND NOT starts_with(coalesce(idempotency_key,''),'lab-process-case:')
                  AND (launch_snapshot->>'http_retry_source') IS NOT DISTINCT FROM $7::text
+                 AND (launch_snapshot#>>'{retry_checkpoint,revision}') IS NOT DISTINCT FROM $8::text
                  AND created_at>=clock_timestamp()-$6::integer*interval '1 second'))
          ORDER BY created_at DESC,id DESC LIMIT 1 FOR SHARE"
     ).bind(agent).bind(definition).bind(user).bind(key).bind(fingerprint).bind(window)
-        .bind(retry.map(|id|id.to_string())).fetch_optional(&mut **tx).await?;
+        .bind(retry.map(|id|id.to_string())).bind(revision.map(|n|n.to_string())).fetch_optional(&mut **tx).await?;
     if prior.as_ref().is_some_and(|receipt| !receipt.owned) {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -193,12 +197,12 @@ pub(super) async fn admit(
     archived: bool,
 ) -> Result<Receipt, ApiError> {
     admit_in(
-        tx, actor, agent, definition, row, input, key, start, retry, archived, None,
+        tx, actor, agent, definition, row, input, key, start, retry, archived, None, None,
     )
     .await
 }
 
-async fn admit_in(
+pub(super) async fn admit_in(
     tx: &mut Tx<'_>,
     actor: &Actor,
     agent: i32,
@@ -210,6 +214,7 @@ async fn admit_in(
     retry: Option<Uuid>,
     archived: bool,
     http: Option<&AppState>,
+    review: Option<super::native_retry::Review<'_>>,
 ) -> Result<Receipt, ApiError> {
     if key.is_some_and(|s| s.chars().count() > 255 || s.contains('\0'))
         || start.is_some_and(|s| !(1..=255).contains(&s.chars().count()))
@@ -234,9 +239,19 @@ async fn admit_in(
         .bind(format!("galaris-process-admit:{agent}:{definition}"))
         .execute(&mut **tx)
         .await?;
+    let revision = review.map(|r| r.revision);
     if key.is_some()
-        && let Some(receipt) =
-            replay(tx, actor.user.id, agent, definition, key, None, retry).await?
+        && let Some(receipt) = replay(
+            tx,
+            actor.user.id,
+            agent,
+            definition,
+            key,
+            None,
+            retry,
+            revision,
+        )
+        .await?
     {
         if start.is_some() && start != receipt.start_event_id.as_deref() {
             return Err(invalid(
@@ -259,7 +274,16 @@ async fn admit_in(
     let compiled =
         super::bpmn_linear_compiler::compile_for_execution(xml).ok_or_else(unsupported)?;
     let graph = serde_json::to_value(compiled).map_err(|_| unsupported())?;
-    let plan = Plan::from_frozen(&graph);
+    let checkpoint = if let Some(review) = review {
+        Some(review.checkpoint(tx, &graph).await?)
+    } else {
+        None
+    };
+    let plan = if checkpoint.is_some() {
+        None
+    } else {
+        Plan::from_frozen(&graph)
+    };
     let (selected, supplied) = if let Some(plan) = &plan {
         if key.is_some_and(|k| k.starts_with("lab-process-case:"))
             && plan.human_assignees().next().is_some()
@@ -268,7 +292,11 @@ async fn admit_in(
         }
         (plan.start.as_str(), plan.input(input).map_err(invalid)?)
     } else if http.is_some() {
-        super::rest_start::inputs(&graph, input).ok_or_else(unsupported)?
+        if let Some(tail) = Plan::mixed(&graph) {
+            check_plan(tx, actor, agent, &tail).await?;
+        }
+        super::rest_start::inputs(&graph, input, true, checkpoint.is_some())
+            .ok_or_else(unsupported)?
     } else {
         return Err(unsupported());
     };
@@ -276,6 +304,9 @@ async fn admit_in(
         return Err(invalid("Invalid Process Start Event"));
     }
     let mut data = json!({"process_id":definition,"input":supplied,"files":[]});
+    if let Some(checkpoint) = &checkpoint {
+        data["retry_checkpoint"] = checkpoint.clone();
+    }
     if let Some(start) = start {
         data["start_event_id"] = json!(start);
     }
@@ -290,6 +321,7 @@ async fn admit_in(
             None,
             Some(&fingerprint),
             retry,
+            revision,
         )
         .await?
     {
@@ -300,6 +332,9 @@ async fn admit_in(
     if let Some(source) = retry {
         origin["http_retry_source"] = json!(source);
     }
+    if let Some(checkpoint) = checkpoint {
+        origin["retry_checkpoint"] = checkpoint;
+    }
     let human = Human {
         user: actor.user.id,
         provided: input,
@@ -308,7 +343,6 @@ async fn admit_in(
     let Some(plan) = plan else {
         let id = super::rest_start::admit(
             tx,
-            http.ok_or_else(unsupported)?.encryption.as_deref(),
             agent,
             definition,
             row,
@@ -316,7 +350,10 @@ async fn admit_in(
             supplied,
             key,
             origin,
-            human,
+            super::rest_start::Launcher::Http(
+                human,
+                http.ok_or_else(unsupported)?.encryption.as_deref(),
+            ),
         )
         .await?;
         return Ok(Receipt {

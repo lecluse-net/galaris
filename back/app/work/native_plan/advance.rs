@@ -509,7 +509,7 @@ pub(super) async fn terminal_leaf_in(
            AND t.plan IS NULL AND t.messages IS NULL AND t.execution_result IS NOT NULL
            AND (t.data->'organization'=$11 OR (t.data->>'organization'='tracked' AND t.data ? 'work_plan')) AND t.effort=$12 AND t.objective_media_type='text/html' AND t.objective IS NOT NULL
            AND NOT EXISTS (SELECT FROM public.work_amendments m WHERE m.work_id=t.id OR
-                 (m.work_id=t.parent_id AND (m.source_kind<>'conversation_round' OR m.disposition<>'AMEND_QUEUED'
+                 (m.work_id=t.parent_id AND (m.source_kind<>'conversation_round' OR m.disposition NOT IN ('AMEND_QUEUED','AMEND_CURRENT')
                      OR m.applied_at IS NULL OR NOT EXISTS (
                        SELECT FROM jsonb_array_elements($5::jsonb->'requirements') requirement
                        WHERE requirement->>'instruction'=m.instruction AND requirement->>'source_reference'=

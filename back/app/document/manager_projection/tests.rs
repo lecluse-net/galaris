@@ -488,7 +488,7 @@ async fn postgres_document_archive_revokes_only_derived_access_and_preserves_his
     ).fetch_one(&mut *db).await.unwrap();
     sqlx::query(
         "INSERT INTO public.share_effective_access(share_id,agent_id,can_write)
-         VALUES($1,$4,true),($1,$5,true),($2,$4,false),($3,$4,true)",
+         VALUES($1,$4,true),($1,$5,true),($2,$4,false),($3,$4,true) ON CONFLICT DO NOTHING",
     )
     .bind(public_share)
     .bind(archived_share)
@@ -514,12 +514,6 @@ async fn postgres_document_archive_revokes_only_derived_access_and_preserves_his
         )
         .bind(agent)
     };
-    let excluded_projection =
-        |share: Uuid| {
-            sqlx::query_scalar::<_, bool>(
-            "SELECT can_write FROM public.share_effective_access WHERE share_id=$1 AND agent_id=$2",
-        ).bind(share).bind(*agent)
-        };
     let live_agent = |doc: Uuid| {
         sqlx::query_scalar::<_, bool>(concat!(
             include_str!("../access.sql"),
@@ -567,12 +561,9 @@ async fn postgres_document_archive_revokes_only_derived_access_and_preserves_his
     project_agent_archive(&mut db, *agent).await.unwrap();
     assert_eq!(count(*agent).fetch_one(&mut *db).await.unwrap(), 0);
     assert_eq!(count(*survivor).fetch_one(&mut *db).await.unwrap(), 1);
-    assert!(
-        excluded_projection(process_share)
-            .fetch_one(&mut *db)
-            .await
-            .unwrap()
-    );
+    assert!(!sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM public.share_effective_access WHERE share_id=$1 AND agent_id=$2)",
+    ).bind(process_share).bind(*agent).fetch_one(&mut *db).await.unwrap());
     assert!(!live_agent(public_doc).fetch_one(&mut *db).await.unwrap());
     assert_eq!(
         sqlx::query_scalar::<_, i64>(

@@ -228,27 +228,19 @@ pub(super) async fn content(
         }
         "agent" => {
             let target = id.parse::<i32>().map_err(|_| invalid())?;
-            let profile = profile::resource(tx, agent, target)
-                .await
-                .map_err(|_| missing())?;
             if reference.avatar {
-                let bytes:Vec<u8>=sqlx::query_scalar("SELECT avatar FROM public.agents WHERE id=$1 AND deleted_at IS NULL AND avatar IS NOT NULL")
-                    .bind(target).fetch_optional(&mut **tx).await?.ok_or_else(missing)?;
-                let (mime, ext) = if bytes.starts_with(b"\x89PNG") {
-                    ("image/png", "png")
-                } else if bytes.starts_with(b"GIF8") {
-                    ("image/gif", "gif")
-                } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-                    ("image/webp", "webp")
-                } else {
-                    ("image/jpeg", "jpg")
-                };
+                let (mime, ext, bytes) = profile::avatar(tx, agent, target)
+                    .await
+                    .map_err(|_| missing())?;
                 descriptor["uri"] = json!(format!("galaris://agent/{id}/avatar"));
                 descriptor["name"] = json!(format!("agent-{id}.{ext}"));
                 descriptor["media_type"] = json!(mime);
                 descriptor["entry_name"] = json!("avatar");
                 return Ok(Bytes::from(bytes));
             }
+            let profile = profile::resource(tx, agent, target)
+                .await
+                .map_err(|_| missing())?;
             *row = serde_json::to_value(profile).map_err(|_| ApiError::internal())?;
         }
         "voice" | "text" => {

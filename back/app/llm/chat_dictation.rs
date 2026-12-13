@@ -8,7 +8,7 @@ use super::{
     audio_transport::{AudioFormat, Dictation, primary_language},
     inference_router::map_store_error,
     model_admission::{AdmissionError, personal_audio::admit_chat_dictation_in},
-    personal_audio::run,
+    personal_audio::{Origin, run},
     store::StoreError,
 };
 use crate::{
@@ -52,7 +52,7 @@ pub(crate) async fn transcribe(
         format,
         language: primary_language(&language),
     };
-    let (_, transcript) = run(state.clone(), &headers, actor, tx, model, trace, |driver| {
+    let (_, transcript) = run(state.clone(), &headers, Origin::Direct(actor), tx, model, trace, |driver| {
         driver.run_segment(input)
     })
     .await?;

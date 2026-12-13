@@ -205,6 +205,7 @@ pub(in crate::app::conversation::execution) async fn authorize(
         return Err(DENIED);
     }
     Ok(ConversationAuthority {
+        context_service: None,
         requester_user_id: inputs.requester,
         room_id: inputs.room,
         lease_until: lease,

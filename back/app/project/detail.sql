@@ -17,7 +17,10 @@ SELECT jsonb_build_object(
  'total_minutes',coalesce((SELECT sum(duration_minutes) FROM times),0),
  'time_entries',coalesce((SELECT jsonb_agg(t ORDER BY spent_on DESC) FROM times t WHERE task_id=$4),'[]'),
  'comments',coalesce((SELECT jsonb_agg(c ORDER BY created_at) FROM project_task_comments c WHERE task_id=$4 AND deleted_at IS NULL),'[]'),
- 'attachments',coalesce((SELECT jsonb_agg(a ORDER BY created_at) FROM project_task_attachments a WHERE task_id=$4 AND deleted_at IS NULL),'[]'),
+ 'attachments',coalesce((SELECT jsonb_agg(to_jsonb(a) || CASE WHEN f.id IS NULL THEN '{}'::jsonb ELSE
+   jsonb_build_object('name',f.name,'media_type',f.media_type,'size_bytes',f.size_bytes) END ORDER BY a.created_at)
+   FROM project_task_attachments a LEFT JOIN files f ON f.id=a.id AND f.deleted_at IS NULL AND a.resource_uri='file://'||f.id
+   WHERE a.task_id=$4 AND a.deleted_at IS NULL),'[]'),
  'events',coalesce((SELECT jsonb_agg(to_jsonb(e) #- '{changes,_receipt}' ORDER BY occurred_at DESC) FROM project_task_events e WHERE task_id=$4),'[]'),
  'topics',coalesce((SELECT jsonb_agg(jsonb_build_object('id',o.id,'title',o.title) ORDER BY o.title)
     FROM project_task_topics l JOIN topics o ON o.id=l.topic_id AND o.deleted_at IS NULL WHERE l.task_id=$4 AND $5::boolean),'[]')

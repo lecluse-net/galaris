@@ -228,7 +228,7 @@ impl Session {
     }
 }
 
-async fn close(
+pub(super) async fn close(
     db: &mut PgConnection,
     id: Uuid,
     room: Uuid,

@@ -223,3 +223,15 @@ fn update_error(error: UpdateError) -> ApiError {
 
 #[cfg(test)]
 pub(super) mod tests;
+
+pub(crate) async fn chat_readers(
+    db: &mut PgConnection,
+    actor: &Actor,
+    code: &str,
+) -> Result<Vec<i32>, ApiError> {
+    if !authorize::check_any_in(&mut *db, actor, READ).await? {
+        return Err(permission_denied());
+    }
+    let definition = definition_access(db, code, actor, NATIVE_ACL).await?;
+    Ok(crate::app::share::agent_readers(db, definition.share_id).await?)
+}

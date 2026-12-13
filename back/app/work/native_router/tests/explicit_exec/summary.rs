@@ -31,13 +31,18 @@ pub(super) async fn journey(
         .bind(sender).bind(service).bind(owner).bind(format!("user:{owner}")).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO messenger_users(id,service_id,agent_id,external_id,display_name,is_ai) VALUES($1,$2,$3,$4,'Assistant',true)")
         .bind(assistant).bind(service).bind(agent).bind(format!("agent:{agent}")).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO messenger_rooms(id,connection_id,external_id,label,kind,conversation_type) VALUES($1,$2,$3,'Fixture','direct','text')")
-        .bind(room).bind(connection).bind(format!("archive-{room}")).execute(pool).await.unwrap();
+    let topic = Uuid::new_v4();
+    let manual = Uuid::new_v4();
+    sqlx::query("INSERT INTO topics(id,title) VALUES($1,'Synthetic preferences'),($2,'Synthetic colours')")
+        .bind(topic).bind(manual).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO messenger_rooms(id,connection_id,external_id,label,kind,conversation_type,topic_id)
+        VALUES($1,$2,$3,'Fixture','direct','text',$4)")
+        .bind(room).bind(connection).bind(format!("archive-{room}")).bind(topic).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO messenger_room_users(room_id,user_id,role) VALUES($1,$2,'owner'),($1,$3,'member')")
         .bind(room).bind(sender).bind(assistant).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO messenger_messages(id,connection_id,service_id,messenger_room_id,platform,remote_message_id,direction,status,requester_user_id,sender_messenger_user_id,text)
-        VALUES(gen_random_uuid(),$1,$2,$3,'internal',gen_random_uuid()::text,'inbound','admitted',$4,$5,'Retain my preference for cyan.')")
-        .bind(connection).bind(service).bind(room).bind(owner).bind(sender).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO messenger_messages(id,connection_id,service_id,messenger_room_id,platform,remote_message_id,direction,status,requester_user_id,sender_messenger_user_id,text,topic_id,topic_overridden)
+        VALUES(gen_random_uuid(),$1,$2,$3,'internal',gen_random_uuid()::text,'inbound','admitted',$4,$5,'Retain my preference for cyan.',$6,true)")
+        .bind(connection).bind(service).bind(room).bind(owner).bind(sender).bind(manual).execute(pool).await.unwrap();
 
     sqlx::query("INSERT INTO messenger_messages(id,connection_id,service_id,messenger_room_id,platform,remote_message_id,direction,status,requester_user_id,sender_messenger_user_id,text,created_at)
         VALUES(gen_random_uuid(),$1,$2,$3,'internal',gen_random_uuid()::text,'outbound','sent',$4,$5,'Which colour?',now()-interval '30 seconds')")
@@ -119,6 +124,11 @@ pub(super) async fn journey(
                 AND sender_messenger_user_id=$3 AND messenger_user_id=$4 AND text=$5")
             .bind(room).bind(work.to_string()).bind(assistant).bind(sender).bind(PROGRESS).fetch_one(pool).await.unwrap();
         assert_eq!(progress, if revoke { 0 } else { 1 });
+        let classified: i64 = sqlx::query_scalar("SELECT count(*) FROM messenger_messages
+            WHERE messenger_room_id=$1 AND metadata->>'work_id'=$2 AND direction='outbound'
+            AND topic_id=$3 AND NOT topic_overridden")
+            .bind(room).bind(work.to_string()).bind(topic).fetch_one(pool).await.unwrap();
+        assert_eq!(classified, if revoke { 0 } else { 2 });
         if revoke {
             sqlx::query(
                 "INSERT INTO messenger_room_users(room_id,user_id,role) VALUES($1,$2,'owner')",
@@ -151,11 +161,57 @@ pub(super) async fn journey(
                     .await
                     .unwrap()
             );
+            Box::pin(contact_summary(&mut tx,agent,owner,connection,room)).await.unwrap();
             tx.rollback().await.unwrap();
         }
     }
     Box::pin(console_status(pool, base, token, agent, key)).await;
     Box::pin(mail_reads(pool, base, token, agent, key, attachment)).await;
+}
+
+async fn contact_summary(
+    tx: &mut sqlx::Transaction<'_,sqlx::Postgres>,
+    agent:i32, owner:i32, connection:i32, room:Uuid,
+) -> Result<(),Box<dyn std::error::Error>> {
+    use crate::app::{work::inference::tool_effects::room_access,
+        messenger::native_history::summary::load,memory::acquisition::summary::apply};
+    let contact=Uuid::new_v4();
+    let other=Uuid::new_v4();
+    for id in [contact,other] {
+        sqlx::query("INSERT INTO public.memory_items(id,owner_agent_id,resource_id,content_hash,
+            source_managed,managed_source_kind,managed_source_ref,read_only)
+            VALUES($1,$2,$1::uuid::text,repeat('a',64),true,'messenger_contact',$1::uuid::text,true)")
+            .bind(id).bind(agent).execute(&mut **tx).await?;
+    }
+    let work=Uuid::new_v4();
+    sqlx::query("INSERT INTO public.work(id,label,agent_id,requester_user_id,ai,cost,contact_memory_item_id)
+        VALUES($1,'Synthetic summary',$2,$3,false,0,$4)")
+        .bind(work).bind(agent).bind(owner).bind(contact).execute(&mut **tx).await?;
+    assert!(room_access(tx,work,agent,owner,connection,true).await.is_err());
+    sqlx::query("INSERT INTO public.memory_contact_identities
+        (id,owner_agent_id,contact_item_id,identity_kind,namespace,external_id,galaris_user_id)
+        VALUES(gen_random_uuid(),$1,$2,'galaris_user','galaris',$3,$4)")
+        .bind(agent).bind(contact).bind(owner.to_string()).bind(owner).execute(&mut **tx).await?;
+    assert!(room_access(tx,work,agent,owner,connection,false).await.is_err());
+    let bound=room_access(tx,work,agent,owner,connection,true).await?;
+    assert_eq!(bound,Some(contact));
+    let reader=(owner,connection,bound);
+    let args=json!({"room_id":format!("archive-{room}")});
+    let source=load(tx,agent,reader,work,args.clone(),false).await?;
+    let result=apply(tx,agent,work,&source,false,&[],&json!({"facts":[{"predicate":"preferred_colour","value":"cyan"}]})).await?;
+    let item:Uuid=serde_json::from_value(result["memory_id"].clone())?;
+    let linked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM public.memory_contact_items c
+        JOIN public.memory_sources s ON s.item_id=c.item_id AND s.work_id=$3
+        WHERE c.item_id=$1 AND c.contact_item_id=$2 AND c.owner_agent_id=$4)")
+        .bind(item).bind(contact).bind(work).bind(agent).fetch_one(&mut **tx).await?;
+    assert!(linked);
+    sqlx::query("UPDATE public.messenger_messages SET contact_memory_item_id=$2 WHERE messenger_room_id=$1 AND direction='inbound'")
+        .bind(room).bind(other).execute(&mut **tx).await?;
+    assert!(load(tx,agent,reader,work,args,false).await.is_err());
+    sqlx::query("UPDATE public.memory_contact_identities SET contact_item_id=$2 WHERE contact_item_id=$1")
+        .bind(contact).bind(other).execute(&mut **tx).await?;
+    assert!(room_access(tx,work,agent,owner,connection,true).await.is_err());
+    Ok(())
 }
 
 const CONSOLE_STATUS: &str = "Check the configured synthetic console";

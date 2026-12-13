@@ -135,7 +135,7 @@ struct WorkDraft {
     owned_native: bool,
 }
 
-/// Claim and freeze a new, directly authored text Work under its normal identity.
+/// Release a queued Chat Work or claim a directly authored text Work.
 /// A pre-existing Work attempt is owned by its scheduler and cannot be adopted.
 pub(crate) async fn launch(
     pool: &PgPool,
@@ -143,15 +143,20 @@ pub(crate) async fn launch(
     actor_id: i32,
     role_id: Option<i32>,
     encryption: Option<&Encryption>,
-) -> Result<Uuid, LaunchError> {
+) -> Result<(), LaunchError> {
     let mut tx = pool.begin().await?;
     if !authorize::lock_any(&mut tx, actor_id, role_id, &["WORK_EDIT"]).await? {
         return Err(LaunchError::Forbidden);
     }
     let manage_all = authorize::lock_any(&mut tx, actor_id, role_id, &["AGENT_MANAGE_ALL"]).await?;
     initial::adopt(&mut tx, work_id, actor_id).await?;
-    native_control::prepare_human_resume(&mut tx, super::native_read::Scope{user:actor_id,global:manage_all},work_id).await?;
-    let id = launch_draft_in(
+    let scope = super::native_read::Scope { user: actor_id, global: manage_all };
+    native_control::prepare_human_resume(&mut tx, scope, work_id).await?;
+    if native_control::queued_chat_hold(&mut tx, scope, work_id, false).await? {
+        tx.commit().await?;
+        return Ok(());
+    }
+    launch_draft_in(
         pool,
         &mut tx,
         work_id,
@@ -162,7 +167,7 @@ pub(crate) async fn launch(
     )
     .await?;
     tx.commit().await?;
-    Ok(id)
+    Ok(())
 }
 
 pub(super) async fn launch_draft_in(
@@ -1570,8 +1575,7 @@ pub(super) fn text_metadata(data: &Value) -> bool {
     })
 }
 
-/// Editorial paragraphs and line breaks carry text. Other markup can carry
-/// resources or presentation that this execution path cannot preserve.
+
 pub(super) fn plain_objective(objective: &str, media_type: &str) -> Option<String> {
     let text = match media_type {
         "text/html" => objective
@@ -1584,6 +1588,10 @@ pub(super) fn plain_objective(objective: &str, media_type: &str) -> Option<Strin
         _ => return None,
     };
     let text = text.trim();
+    // Keep the original paragraph spacing for persisted prompts and retries.
+    if media_type == "text/html" && text.contains('<') {
+        return crate::core::editorial::instruction_text(objective);
+    }
     if text.is_empty()
         || text.chars().count() > 100_000
         || text.contains(['<', '\0'])

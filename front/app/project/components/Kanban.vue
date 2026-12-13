@@ -62,8 +62,7 @@ const blockers = (task: ProjectTask) => task.relations.filter(r => r.relation_ty
 function canMove(task: ProjectTask, status: TaskStatus) {
   if (!task.can_write || task.has_children || task.status === status) return false
   if (catalog.statuses.find(item => item.code === status)?.archived_at) return false
-  if (status === 'CLOSED') return task.status === 'DONE' && task.can_manage
-  return task.status !== 'CLOSED' || status !== 'NEW'
+  return status !== 'CLOSED' || task.can_manage
 }
 function drop(status: TaskStatus) {
   if (dragged.value) requestMove(dragged.value, status)

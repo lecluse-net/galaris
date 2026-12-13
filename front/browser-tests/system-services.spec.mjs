@@ -951,6 +951,8 @@ for (const mobile of [false, true]) {
         ...tools[5], id: 100 + index, code: `synthetic_${index}`, label: `Synthetic tool ${index}`,
       })),
       { ...tools[5], id: 200, code: 'remote_archive', label: 'Équipe distante', description: 'Synthetic archive connector.' },
+      { ...tools[0], id: 201, code: 'project', label: 'Project management' },
+      { ...tools[0], id: 202, code: 'lab', label: 'Lab' },
     ]
     await jsonRoute(page, '**/api/services', catalogue)
     const locale = mobile ? 'fr' : 'en'
@@ -958,8 +960,13 @@ for (const mobile of [false, true]) {
     await page.getByRole('tab', { name: mobile ? 'Services internes à Galaris' : 'Galaris built-in services', exact: true }).click()
     const rows = page.getByRole('article')
     const search = page.getByRole('textbox', { name: mobile ? 'Rechercher un service' : 'Search services', exact: true })
-    await expect(rows).toHaveCount(4)
+    await expect(rows).toHaveCount(6)
     await expect(rows.filter({ hasText: 'Optional Service' })).toHaveCount(0)
+    for (const name of mobile ? ['Gestion de projet', 'Laboratoire'] : ['Project management', 'Lab']) {
+      await search.fill(name)
+      await expect(page.getByRole('article', { name, exact: true })).toBeVisible()
+    }
+    await search.clear()
     const customTab = page.getByRole('tab', { name: mobile ? 'Services personnalisés' : 'Custom services', exact: true })
     const galarisTab = page.getByRole('tab', { name: mobile ? 'Services internes à Galaris' : 'Galaris built-in services', exact: true })
     await customTab.click()

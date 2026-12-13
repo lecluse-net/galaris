@@ -25,7 +25,7 @@ use crate::core::{
 
 mod files;
 mod operational;
-mod retry;
+pub(super) mod retry;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

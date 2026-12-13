@@ -57,7 +57,7 @@ impl ReviewOperation {
 
 pub(crate) const ASK_REFERRER: Tool = Tool {
     name: "goal_ask_referrer",
-    description: "Ask the current Goal's configured human referrer a single question. Use only if an answer is required. Ask once, with this tool alone. The cycle waits for a reply in private Chat.",
+    description: "Ask the current Goal's configured human referrer a single question. Use only if an answer is required. Ask once, with this tool alone. The cycle waits for a private reply.",
     default: State::Enabled,
     conversation: false,
 };

@@ -123,6 +123,8 @@ pub(super) fn parse(call: &EffectCall) -> Option<Request> {
 
 #[derive(FromRow)]
 pub(crate) struct Source {
+    topic_id: Option<Uuid>,
+    contact: Option<Uuid>,
     pub(super) input: Uuid,
     pub(crate) room: Uuid,
     pub(super) language: String,
@@ -135,7 +137,15 @@ impl Source {
         claim: &RoundClaim,
         requester: i32,
     ) -> Result<[u8; 32], InferenceError> {
-        Ok(Sha256::digest(
+        let mut digest = Sha256::new();
+        if let Some(contact) = self.contact {
+            digest.update(b"contact:");
+            digest.update(contact.as_bytes());
+        }
+        if let Some(topic) = self.topic_id {
+            digest.update(topic.as_bytes());
+        }
+        digest.update(
             serde_json::to_vec(&(
                 claim,
                 requester,
@@ -145,8 +155,8 @@ impl Source {
                 &self.text,
             ))
             .map_err(|_| InferenceError::Storage)?,
-        )
-        .into())
+        );
+        Ok(digest.finalize().into())
     }
 
     pub(super) fn draft<'a>(
@@ -187,11 +197,12 @@ pub(crate) async fn source(
     requester: i32,
 ) -> Result<Source, InferenceError> {
     let input=sqlx::query_as::<_,Source>(
-        "SELECT r.room_id room,r.language,m.id input,m.text
+        "SELECT r.topic_id,r.contact_memory_item_id contact,r.room_id room,r.language,m.id input,m.text
         FROM public.conversation_rounds r
         JOIN public.conversation_round_messages i ON i.round_id=r.id AND i.role='input' AND i.sequence=1
         JOIN public.messenger_messages m ON m.id=i.message_id AND m.messenger_room_id=r.room_id
-        WHERE r.id=$1 AND r.requester_user_id=$2 AND r.topic_id IS NULL AND r.driver_code='internal'
+        WHERE r.id=$1 AND r.requester_user_id=$2 AND r.driver_code='internal'
+        AND m.contact_memory_item_id IS NOT DISTINCT FROM r.contact_memory_item_id
         AND m.requester_user_id=$2 AND m.deleted_at IS NULL AND m.status='admitted'
         AND m.platform='internal' AND m.direction='inbound' AND m.text IS NOT NULL AND m.reply_to IS NULL
         AND m.attachments='[]'::jsonb AND COALESCE(m.metadata->'resource_uris','[]')='[]'::jsonb
@@ -254,7 +265,7 @@ pub(crate) async fn submit(
     let req = parse(call).ok_or(InferenceError::InvalidRequest("Invalid work submission"))?;
     let target = native_input::lock_target(db, source.room, requester)
         .await?
-        .filter(|t| t.agent_id == claim.agent_id)
+        .filter(|t| t.agent_id == claim.agent_id && t.topic_id == source.topic_id)
         .ok_or(InferenceError::Forbidden)?;
     let mut existing=sqlx::query_scalar::<_,Uuid>("SELECT work_id FROM public.conversation_work_links WHERE round_id=$1 AND action_key=$2 FOR SHARE")
     .bind(claim.round_id).bind(&req.action).fetch_optional(&mut **db).await.map_err(storage)?;

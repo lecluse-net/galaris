@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
+mod attachments;
 mod dbadmin;
 mod journal;
 pub(crate) mod mcp;
@@ -24,7 +25,7 @@ mod router;
 mod tests;
 mod write;
 
-pub(crate) use read::{can_edit, conversation_access};
+pub(crate) use read::{can_edit, chat_readers};
 pub(crate) use router::{EVENTS, routes};
 pub(crate) const MODULE: crate::modules::Module = crate::modules::Module {
     models: models::MODELS,
@@ -150,9 +151,20 @@ fn is_read(action: &str) -> bool {
 async fn run(
     db: &mut Tx<'_>,
     encryption: Option<&crate::core::params::crypto::Encryption>,
+    actor: Caller,
+    action: &str,
+    payload: Value,
+) -> Result<Value> {
+    run_with_files(db, encryption, actor, action, payload, vec![]).await
+}
+
+async fn run_with_files(
+    db: &mut Tx<'_>,
+    encryption: Option<&crate::core::params::crypto::Encryption>,
     mut actor: Caller,
     action: &str,
     payload: Value,
+    files: Vec<attachments::Upload>,
 ) -> Result<Value> {
     if !payload.is_object() {
         return Err(invalid());
@@ -192,6 +204,9 @@ async fn run(
             if let Some(fields) = command.as_object_mut() {
                 fields.remove("expected_lock_version");
             }
+            if !files.is_empty() {
+                command = json!([command, files.iter().map(attachments::Upload::signature).collect::<Vec<_>>()]);
+            }
             let bytes = serde_json::to_vec(&command).map_err(|_| invalid())?;
             let receipt = match encryption {
                 Some(key) => hex::encode(key.authenticate(b"project-event-v1\0", &bytes)),
@@ -200,7 +215,7 @@ async fn run(
                     hex::encode(sha2::Sha256::digest(&bytes))
                 }
             };
-            write::mutate(db, &actor, action, &payload, &receipt).await?
+            write::mutate(db, &actor, action, &payload, &receipt, files).await?
         }
     };
     // PostgreSQL delivers transactional NOTIFY only after successful COMMIT.

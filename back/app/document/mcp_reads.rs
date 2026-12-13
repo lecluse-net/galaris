@@ -52,6 +52,9 @@ pub(crate) struct Permit {
     pub(super) agent: i32,
     pub(super) user: i32,
     pub(super) work: Option<Uuid>,
+    pub(super) documents: bool,
+    pub(super) private_memory: bool,
+    pub(crate) memory_origin: crate::app::memory::FileOrigin,
     scope: String,
     op: DocumentRead,
 }
@@ -62,8 +65,19 @@ pub(crate) async fn authorize(
     work: Option<Uuid>,
     op: DocumentRead,
 ) -> Result<Permit, InferenceError> {
+    offer(tx,agent,user,work,op,&mut Default::default()).await
+}
+
+pub(crate) async fn offer(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    user: Option<i32>,
+    work: Option<Uuid>,
+    op: DocumentRead,
+    approval: &mut native_capabilities::ConversationApproval,
+) -> Result<Permit, InferenceError> {
     let (service, connection, scope) =
-        native_capabilities::document_access(tx, agent, op.tool()).await?;
+        native_capabilities::document_offer(tx, agent, op.tool(), approval).await?;
     let user = match user {
         Some(id) => id,
         None => sqlx::query_scalar(
@@ -74,17 +88,34 @@ pub(crate) async fn authorize(
         .await
         .map_err(storage)?,
     };
-    if op != DocumentRead::Chart
-        && !crate::core::authorize::lock_any(
+    let documents = op != DocumentRead::Chart
+        && crate::core::authorize::lock_any(
             tx,
             user,
             None,
             &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"],
         )
         .await
-        .map_err(storage)?
+        .map_err(storage)?;
+    // File Sharing also serves providers with independent live permissions.
+    // Keep the Document grant in the permit for URI dispatch and replay.
+    if !documents
+        && !matches!(
+            op,
+            DocumentRead::Chart | DocumentRead::Search | DocumentRead::Schemes
+        )
     {
         return Err(DENIED);
+    }
+    if !documents && op != DocumentRead::Chart {
+        sqlx::query_scalar::<_, i32>(
+            "SELECT id FROM public.users WHERE id=$1 AND is_active AND NOT invitation_pending FOR SHARE",
+        )
+        .bind(user)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(storage)?
+        .ok_or(DENIED)?;
     }
     Ok(Permit {
         service,
@@ -93,14 +124,26 @@ pub(crate) async fn authorize(
         work,
         agent,
         user,
+        documents,
+        private_memory: false,
+        memory_origin: work.into(),
         op,
     })
 }
 
 impl Permit {
+    pub(crate) fn with_private_memory(mut self, allowed: bool) -> Self {
+        self.private_memory =
+            allowed && matches!(self.op, DocumentRead::Search | DocumentRead::Schemes);
+        self
+    }
+
     pub(crate) fn signature(&self) -> [u8; 32] {
-        Sha256::digest(json!([self.user, self.agent, self.scope, self.op.tool().name]).to_string())
-            .into()
+        let mut identity = json!([self.user, self.agent, self.scope, self.op.tool().name]);
+        if matches!(self.op, DocumentRead::Search | DocumentRead::Schemes) {
+            identity = json!([identity, self.documents, self.private_memory]);
+        }
+        Sha256::digest(identity.to_string()).into()
     }
     pub(crate) async fn read(
         &self,

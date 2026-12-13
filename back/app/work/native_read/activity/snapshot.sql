@@ -2,7 +2,7 @@ WITH visible AS (SELECT w.id, w.revision, w.status, w.paused,
         w.lease_token IS NOT NULL AS leased, w.parent_id, w.source_work_id,
         w.messenger_message_id, w.next_attempt_at, w.data, w.label, w.lifecycle_timing,
         w.last_error, w.feedback,w.lease_owner,w.lease_expires_at,w.cancel_requested,
-        w.objective,w.agent_id,w.requester_agent_id,w.plan IS NOT NULL AS planned
+        w.objective,w.agent_id,w.requester_agent_id,w.requester_user_id,w.plan IS NOT NULL AS planned
         FROM public.work w JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
         WHERE w.deleted_at IS NULL AND (a.user_id=$3 OR $2) AND w.id=ANY($1))
         SELECT jsonb_build_object(
@@ -65,14 +65,29 @@ WITH visible AS (SELECT w.id, w.revision, w.status, w.paused,
                    'MailSubscriptionAccessError')>0))
         FROM visible w
         LEFT JOIN LATERAL (
-          SELECT jsonb_agg(jsonb_build_object('id',c.id,'agent_id',c.agent_id,
+          SELECT jsonb_agg(CASE WHEN $2 OR peer.user_id=$3 THEN
+                jsonb_build_object('id',c.id,'agent_id',c.agent_id,
                   'planned', c.plan IS NOT NULL,'delegated',c.data->'delegated',
                   'marker', c.data->'awaiting_reply','resolved_by',COALESCE(c.data->'resolved_by_work_id',c.data->'resolved_by_task_id'),
                   'objective',CASE WHEN c.data ? 'awaiting_reply' OR c.data ? 'delegated' THEN c.objective END)
+                -- A remote peer's own questions and edited objective stay private.
+                -- Only the original request belongs to the delegating parent.
+                ELSE jsonb_build_object('id',c.id,'agent_id',c.agent_id,'delegated',true,
+                  'objective',c.data#>>'{delegation,objective}') END
                   ORDER BY c.created_at,c.id) AS active
           FROM public.work c JOIN public.agents peer ON peer.id=c.agent_id AND peer.deleted_at IS NULL
           WHERE c.parent_id=w.id AND c.deleted_at IS NULL AND c.status NOT IN ('SUCCESS','ERROR')
-            AND ($2 OR peer.user_id=$3)
+            AND ($2 OR peer.user_id=$3 OR (
+                w.requester_user_id=$3 AND c.requester_user_id=$3 AND c.requester_agent_id=w.agent_id
+                AND c.source_work_id=w.id AND c.data->'delegated'='true'::jsonb
+                AND c.data#>'{delegation,parent}'=to_jsonb(w.id)
+                AND c.data#>'{delegation,child}'=to_jsonb(c.id)
+                AND c.data#>'{delegation,caller}'=to_jsonb(w.agent_id)
+                AND c.data#>'{delegation,target}'=to_jsonb(c.agent_id)
+                AND c.data#>'{delegation,owner}'=to_jsonb(peer.user_id)
+                AND EXISTS (SELECT FROM public.work_attempts a WHERE a.work_id=c.id AND a.attempt_number=1
+                    AND a.data->'native_delegation'=c.data->'delegation')
+            ))
         ) children ON true
         LEFT JOIN public.work_attempts initial ON initial.work_id=w.id AND initial.attempt_number=1
         LEFT JOIN LATERAL (

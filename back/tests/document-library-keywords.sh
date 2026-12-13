@@ -49,10 +49,9 @@ document_sql -q -c "UPDATE documents SET read_only=false WHERE id='$keyword_data
 # A revoked writable grant cannot be resurrected by the projection.
 document_sql -q -v reader="$reader_id" -v first="$keyword_text" -v second="$keyword_data" <<'SQL' >/dev/null
 INSERT INTO public.share_grants(id,share_id,user_id,can_write)
-SELECT gen_random_uuid(),share_id,:'reader',true FROM documents WHERE id=:'first';
-INSERT INTO public.share_effective_access(share_id,user_id,can_write)
-SELECT share_id,:'reader',true FROM documents WHERE id=:'second'
+SELECT gen_random_uuid(),share_id,:'reader',true FROM documents WHERE id IN (:'first',:'second')
 ON CONFLICT (user_id,share_id) DO UPDATE SET can_write=true;
+DELETE FROM public.share_grants WHERE user_id=:'reader' AND share_id=(SELECT share_id FROM documents WHERE id=:'second');
 SQL
 test "$(keyword_status "$keyword_request" "${document_reader[@]}")" = 404
 test "$(keyword_versions)" = "$keyword_original"

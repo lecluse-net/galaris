@@ -56,6 +56,7 @@ pub(super) async fn snapshot(
                     ProcessChange::Cancel,
                     &json!({"run_id":run}),
                     *case,
+                    None,
                 ))
                 .await?;
                 if proof["launcher"] != agent || proof["eligible"] != true {
@@ -97,6 +98,7 @@ pub(super) async fn cancel(
                 ProcessChange::Cancel,
                 &input,
                 case,
+                None,
             ))
             .await?;
             if proof["launcher"] != agent || proof["eligible"] != true {
@@ -110,6 +112,7 @@ pub(super) async fn cancel(
                 &proof,
                 None,
                 case,
+                None,
             ))
             .await?;
             if result["status"] != "cancelled" {

@@ -93,10 +93,17 @@ use crate::app::services::native_capabilities::ServiceChange;
 enum Probe {
     Diagnostic(Diagnostic),
     Catalogue(Discovery),
+    Refresh(Vec<i32>),
 }
 #[cfg(target_os="linux")]
 mod pdf;
+use crate::app::lab::mcp::change::generation as lab_generation;
+#[cfg(target_os = "linux")]
+mod audio_message;
 enum Preparation {
+    #[cfg(target_os = "linux")]
+    AudioMessage,
+    LabDataset(lab_generation::Job),
     ServiceSkill,
     Search(search::Plan),
     #[cfg(target_os="linux")]
@@ -213,6 +220,22 @@ pub(crate) async fn start(
             Preparation::Probe(Probe::Catalogue(
                 Discovery::prepare(&mut tx, key, &change.args).await?,
             ))
+        }
+        #[cfg(target_os = "linux")]
+        DirectoryApprovalInput::Service(change) if change.op == ServiceChange::AudioMessage => {
+            effect.as_ref().ok_or(DENY)?;
+            Preparation::AudioMessage
+        }
+        DirectoryApprovalInput::Service(change) if change.op == ServiceChange::Lab(
+            crate::app::services::native_capabilities::LabChange::GenerateDataset
+        ) => Preparation::LabDataset(Box::pin(lab_generation::reserve(
+            &mut tx, proposal.agent_id, original.owner.user_id, change.work, &change.args, id,
+        )).await?),
+        DirectoryApprovalInput::Service(change) if change.op == ServiceChange::RefreshCatalogue => {
+            let state = change.snapshot(&mut tx, proposal.agent_id, proposal.scope, key).await?;
+            let ids = serde_json::from_value(state["reference_before"]["agents"].clone())
+                .map_err(|_| DENY)?;
+            Preparation::Probe(Probe::Refresh(ids))
         }
         DirectoryApprovalInput::Service(change) => Preparation::Probe(Probe::Diagnostic(
             Diagnostic::resolve(&mut tx, key, proposal.agent_id, change.op, &change.args).await?,
@@ -349,6 +372,88 @@ impl Claim {
         self.record(tx, key, value, after).await
     }
 
+    async fn refresh_catalogues(
+        &self,
+        pool: &PgPool,
+        key: &Encryption,
+        shutdown: CancellationToken,
+        ids: Vec<i32>,
+    ) -> Result<Value, InferenceError> {
+        use tokio::time::{Duration, Instant, timeout_at};
+        let state = crate::core::http::AppState {
+            pool: pool.clone(),
+            encryption: Some(std::sync::Arc::new(key.clone())),
+            secure_cookies: false,
+            shutdown,
+        };
+        let mut batch = crate::app::connection::CatalogueRefresh::default();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        for (index, &id) in ids.iter().enumerate() {
+            let attempt = async {
+                let mut tx = pool.begin().await.map_err(storage)?;
+                self.recheck(&mut tx, key).await?;
+                tx.commit().await.map_err(storage)?;
+                Ok::<_, InferenceError>(batch.agent(&state, id).await)
+            };
+            match timeout_at(deadline, attempt).await {
+                Ok(Ok(Ok(()))) => (),
+                Ok(Err(error)) => return Err(error),
+                Ok(Ok(Err(_))) => return Ok(batch.outcome(&ids[index..], Some("catalog_refresh_failed"))),
+                Err(_) => return Ok(batch.outcome(&ids[index..], Some("catalog_refresh_timeout"))),
+            }
+        }
+        Ok(batch.outcome(&[], None))
+    }
+
+    // The inference worker can dispatch tools itself. Erase the recursive
+    // future at the boundary between approved tools and model execution.
+    fn lab_dataset<'a>(
+        &'a self,
+        pool: &'a PgPool,
+        key: &'a Encryption,
+        shutdown: CancellationToken,
+        job: lab_generation::Job,
+    ) -> futures_util::future::BoxFuture<'a, Result<Value, InferenceError>> {
+        Box::pin(self.generate_dataset(pool, key, shutdown, job))
+    }
+
+    async fn generate_dataset(
+        &self,
+        pool: &PgPool,
+        key: &Encryption,
+        shutdown: CancellationToken,
+        job: lab_generation::Job,
+    ) -> Result<Value, InferenceError> {
+        let DirectoryApprovalInput::Service(change) = &self.proposal.arguments else {
+            return Err(DENY);
+        };
+        let mut tx = pool.begin().await.map_err(storage)?;
+        self.recheck(&mut tx, key).await?;
+        let agent = self.proposal.agent_id;
+        let result = match job {
+            lab_generation::Job::Replay(value) => value,
+            lab_generation::Job::Generate(plan) => {
+                tx.commit().await.map_err(storage)?;
+                let state = crate::core::http::AppState {
+                    pool: pool.clone(),
+                    encryption: Some(std::sync::Arc::new(key.clone())),
+                    secure_cookies: false,
+                    shutdown: shutdown.clone(),
+                };
+                let cases = tokio::select! {
+                    biased;
+                    _ = shutdown.cancelled() => return Err(DENY),
+                    result = Box::pin(plan.execute(&state, self.id)) => result?,
+                };
+                tx = pool.begin().await.map_err(storage)?;
+                self.recheck(&mut tx, key).await?;
+                lab_generation::publish(&mut tx, agent, change.work, &change.args, self.id, cases).await?
+            }
+        };
+        let after = change.snapshot(&mut tx, agent, self.proposal.scope, key).await?;
+        self.record(tx, key, result, after).await
+    }
+
     async fn diagnose(
         &self,
         pool: &PgPool,
@@ -360,10 +465,12 @@ impl Claim {
         self.recheck(&mut tx, key).await?;
         tx.commit().await.map_err(storage)?;
         let structured = matches!(job, Probe::Catalogue(_));
+        let cancellation = shutdown.clone();
         let execute = async move {
             match job {
                 Probe::Diagnostic(test) => Ok(test.execute(pool).await),
                 Probe::Catalogue(sync) => sync.execute().await,
+                Probe::Refresh(ids) => Box::pin(self.refresh_catalogues(pool, key, cancellation, ids)).await,
             }
         };
         let value =
@@ -531,6 +638,9 @@ impl Job {
             Preparation::PdfPage=>Box::pin(claim.pdf_page(pool,key,shutdown)).await,
             Preparation::SkillFiles => claim.files(pool, key).await,
             Preparation::Portrait(image) => claim.run(pool, key, shutdown, image).await,
+            #[cfg(target_os = "linux")]
+            Preparation::AudioMessage => Box::pin(claim.send_audio(pool, key, shutdown)).await,
+            Preparation::LabDataset(job) => claim.lab_dataset(pool, key, shutdown, job).await,
             Preparation::Probe(test) => claim.diagnose(pool, key, shutdown, test).await,
         };
         if result.is_err() {

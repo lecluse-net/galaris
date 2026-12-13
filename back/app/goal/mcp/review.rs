@@ -149,10 +149,18 @@ impl Review {
             expected_revision,
             tracking_content,
         } = serde_json::from_value(json!(args)).map_err(|_| INVALID)?;
-        if expected_revision < 1 || tracking_content.chars().count() > 8000 {
+        if expected_revision < 1
+            || tracking_content.is_empty()
+            || tracking_content.chars().count() > 8000
+        {
             return Err(INVALID);
         }
-        let html = crate::core::editorial::editorial_html(&tracking_content).ok_or(INVALID)?;
+        use crate::core::editorial::fragment::{Profile, normalize_fragment};
+        let html =
+            normalize_fragment(&tracking_content, Profile::RichText, false).map_err(|_| INVALID)?;
+        if html.is_empty() {
+            return Err(INVALID);
+        }
         let current =
             document::load_goal_tracking_for_judgement(tx, self.goal, self.agent, self.document)
                 .await
@@ -172,7 +180,7 @@ impl Review {
                 self.goal,
                 self.document,
                 None,
-                Some(&html),
+                Some(&tracking_content),
             )
             .await
             .map_err(rejected)?;

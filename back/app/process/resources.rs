@@ -35,8 +35,7 @@ async fn delegation(tx: &mut Tx<'_>, agent: i32) -> Result<Option<Vec<i32>>, Inf
     Ok(if team { scope } else { Some(Vec::new()) })
 }
 
-/// Lock both sides of any live group access and the exact grants before
-/// rechecking visibility. Revocation then waits for this read to finish.
+/// Keep cached permission rows stable until the read finishes.
 async fn lock_sharing(
     tx: &mut Tx<'_>,
     agent: i32,
@@ -46,26 +45,10 @@ async fn lock_sharing(
         return Ok(());
     }
     sqlx::query(
-        "WITH selected AS MATERIALIZED (
-            SELECT d.agent_id,d.owner_user_id,d.share_id FROM public.process_definitions d
-            WHERE d.id=ANY($1) ORDER BY d.id FOR SHARE OF d
-         ), configs AS MATERIALIZED (
-            SELECT id FROM public.share_configs WHERE id IN (SELECT share_id FROM selected)
-            ORDER BY id FOR SHARE
-         ), groups AS MATERIALIZED (
-            SELECT t.id FROM public.agent_groups t JOIN public.agent_teams a ON a.team_id=t.id
-            WHERE a.agent_id=$2 AND t.deleted_at IS NULL ORDER BY t.id FOR SHARE OF t,a
-         )
-         SELECT
-           (SELECT count(*) FROM (SELECT id FROM public.agents WHERE id IN (SELECT agent_id FROM selected) FOR SHARE) owners),
-           (SELECT count(*) FROM (SELECT id FROM public.users WHERE id IN (SELECT owner_user_id FROM selected) FOR SHARE) owners),
-           (SELECT count(*) FROM (SELECT id FROM public.share_grants WHERE share_id IN (SELECT id FROM configs)
-               AND (agent_id=$2 OR team_id IN (SELECT id FROM groups)) FOR SHARE) grants),
-           (SELECT count(*) FROM (SELECT team_id FROM public.agent_teams WHERE team_id IN (SELECT id FROM groups)
-               AND agent_id IN (SELECT agent_id FROM selected) FOR SHARE) peers),
-           (SELECT count(*) FROM (SELECT team_id FROM public.team_users WHERE team_id IN (SELECT id FROM groups)
-               AND user_id IN (SELECT owner_user_id FROM selected) FOR SHARE) peers),
-           (SELECT count(*) FROM configs)"
+        "SELECT e.id FROM public.process_definitions d
+         JOIN public.share_effective_access e ON e.share_id=d.share_id
+         WHERE d.id=ANY($1) AND e.agent_id=$2
+         ORDER BY d.id FOR SHARE OF d,e"
     ).bind(definitions).bind(agent).execute(&mut **tx).await.map_err(storage)?;
     Ok(())
 }

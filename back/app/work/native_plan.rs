@@ -247,7 +247,7 @@ async fn lock_plan_source(
              AND EXISTS (SELECT FROM public.conversation_work_links replacement
                WHERE replacement.work_id=t.id AND starts_with(replacement.action_key,'replace:')
                AND t.data->'_replacement'->>'action_key'=replacement.action_key)))
-           AND t.topic_id IS NULL AND t.requester_agent_id IS NULL
+           AND ((t.topic_id IS NULL AND t.contact_memory_item_id IS NULL) OR a.data ? 'native_chat_work_link') AND t.requester_agent_id IS NULL
            AND t.requester_user_id IS NOT NULL AND t.execution_result IS NULL
            AND ((t.ai AND t.message_platform='openai' AND t.data ? 'native_openai')
                 OR (t.messages IS NULL AND
@@ -256,7 +256,6 @@ async fn lock_plan_source(
                     AND t.message_platform IS NULL AND t.message_group_id IS NULL
                     AND t.data->>'origin' IS DISTINCT FROM 'conversation'
                     AND NOT EXISTS (SELECT FROM public.conversation_work_links l WHERE l.work_id=t.id)))))
-           AND t.contact_memory_item_id IS NULL
            AND a.data IS NOT NULL
            AND ((NOT $5 AND a.attempt_number+
                     CASE WHEN a.data->'native_plan_recovery'=t.data->'blocked_recovery'

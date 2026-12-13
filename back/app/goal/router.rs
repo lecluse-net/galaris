@@ -660,7 +660,7 @@ async fn update_goal<const NATIVE: bool>(
     Json(input): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
     let (mut db, global) = shared_edit(&state, &actor, &headers).await?;
-    commands::update_shared(&mut db, &actor, global, goal, input, NATIVE).await?;
+    commands::update_shared(&mut db, (&actor).into(), global, goal, input, NATIVE, None).await?;
     if NATIVE {
         return finish_native_update(db, &actor, global, goal).await;
     }

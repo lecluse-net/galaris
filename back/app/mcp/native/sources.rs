@@ -33,14 +33,14 @@ impl Read {
     pub(super) fn description(self) -> &'static str {
         match self {
             Self::Documentation(Operation::ReadSource) => {
-                "Read an exact galaris://documentation/... source, JSON at an exact galaris:// URI returned by file_list, or shared document://<uuid> text. Pass revision for a saved Document version. For native process runs, selector accepts /nodes/<page> or /events/<cursor>. For HTML offset counts whole blocks and max_chars bounds serialized content."
+                "Read a galaris:// resource returned by file_list, a packaged documentation source or shared document://<uuid> text. Use an exact memory://<uuid> for a private text memory when available. Use avatar_uri from an agent profile for base64 images up to 1 MiB. Pass revision for a saved Document version. For native process runs, selector accepts /nodes/<page> or /events/<cursor>. For HTML offset counts whole blocks and max_chars bounds serialized content."
             }
             Self::Documentation(op) => op.description(),
             Self::Navigation(navigation::Tool::List) => {
                 "List galaris:// to discover agents, goals, Work, contacts, code, conversations, project tasks, calendars, topics, processes, skills and documentation. List document://folders/<uuid>/ shared with both the requester and the agent. Use document://folders/ for discovery and next_cursor to continue."
             }
             Self::Navigation(navigation::Tool::Info) => {
-                "Inspect an exact galaris://, document://<uuid> or document://folders/<uuid>/ URI."
+                "Inspect an exact galaris://, memory://<uuid>, document://<uuid> or document://folders/<uuid>/ URI."
             }
         }
     }
@@ -51,7 +51,7 @@ impl Read {
                 let mut schema = Operation::ReadSource.schema();
                 schema["properties"]["revision"] = serde_json::json!({"type":["integer","null"],"minimum":1,"description":"Saved content revision for a document:// URI."});
                 schema["properties"]["uri"]["description"] = Value::String(
-                    "Exact Galaris resource or shared Document URI returned by file_list or documentation_search.".into(),
+                    "Exact URI from file_list, documentation_search or the avatar_uri field of an agent profile.".into(),
                 );
                 schema
             }

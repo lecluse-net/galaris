@@ -1,54 +1,114 @@
 <template>
-  <div class="row items-center q-col-gutter-sm">
-    <q-input v-model="uri" class="col" outlined dense :label="t('project.detail.file')" maxlength="4096" @keydown.enter.prevent="add(uri)" />
-    <div v-if="canBrowse">
-      <q-btn flat round icon="folder_open" :aria-label="t('project.detail.browse')" :disable="busy" @click="open = true" />
-    </div>
-    <div>
-      <q-btn color="primary" icon="attach_file" :label="t('project.detail.attach')" :disable="busy || !uri" @click="add(uri)" />
-    </div>
-    <q-dialog v-model="open" :aria-label="t('project.detail.browse')" @hide="selection = []">
-      <q-card class="column no-wrap" style="width: 960px; max-width: 95vw; height: 80vh">
-        <DialogHeader :title="t('project.detail.browse')" />
-        <q-card-section class="galaris-dialog-body column no-wrap col">
-          <AgentSelect v-model="agent" outlined dense :label="t('agent.selectPlaceholder')" @update:model-value="selection = []" />
-          <AgentFileBrowser v-if="agent" :key="agent" v-model:selected="selection" class="col" :agent-id="agent" selection
-            @confirm="choose" />
-        </q-card-section>
-        <q-card-actions align="right" class="galaris-dialog-actions">
-          <q-btn v-close-popup color="primary" :label="t('common.cancel')" />
-          <q-btn color="primary" :label="t('project.detail.attach')" :disable="selection.length !== 1 || busy" @click="choose" />
-        </q-card-actions>
-      </q-card>
-    </q-dialog>
+  <div @paste="paste">
+    <ResourceAttachments :resource-id="task.resource_uri" :attachments="attachments" :resource-source="source"
+      :removal-message="name => t('project.detail.removeFile', { name })"
+      :editable="editable" :show-heading="!commentId" compact :inert="busy && !pending || undefined">
+      <template v-if="editable && canBrowse" #actions>
+        <q-btn flat round dense color="primary" icon="folder_shared" :disable="busy || pending"
+          :aria-label="t('documents.internalAttachments.add')" @click="open = true">
+          <q-tooltip>{{ t('documents.internalAttachments.add') }}</q-tooltip>
+        </q-btn>
+      </template>
+    </ResourceAttachments>
+    <router-link v-for="file in links" :key="file.id" class="block" :to="{ path: '/files', query: { uri: file.resource_uri } }">
+      {{ file.resource_uri }}
+    </router-link>
+    <DocumentResourceReferences v-if="open" v-model:picker-open="open" :agent-id="null"
+      :editable="editable && !busy" resources-only @resources-picked="choose" />
+    <q-input v-if="editable && (!canBrowse || uri)" v-model="uri" outlined dense maxlength="4096"
+      :label="t('project.detail.file')" :disable="busy || pending" @keydown.enter.stop.prevent="addUri">
+      <template #append>
+        <q-btn flat round dense color="primary" icon="attach_file" :aria-label="t('project.detail.attach')" @click="addUri" />
+      </template>
+    </q-input>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AgentSelect } from '@/app/agent'
-import type { FileEntry } from '@/app/file_share/interface'
-import { DialogHeader } from '@/core/util'
+import { DocumentResourceReferences, ResourceAttachments, type AttachmentSource, type ResourceAttachment } from '@/core/util'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
+import { projectService, type ProjectDetail } from '../service'
+import type { TaskMutation } from '../detailTypes'
 
-const AgentFileBrowser = defineAsyncComponent(async () => (await import('@/app/file_share/interface')).AgentFileBrowser)
-const { busy, attach } = defineProps<{ busy: boolean; attach: (uri: string) => Promise<boolean> }>()
+const { task, busy, mutate, editable = false, draft = false, commentId = null } = defineProps<{
+  task: ProjectDetail; busy: boolean; mutate: TaskMutation; editable?: boolean; draft?: boolean; commentId?: string | null
+}>()
+const emit = defineEmits<{ link: [uri: string] }>()
 const { t } = useI18n()
 const access = usePrivilegeStore()
 const canBrowse = computed(() => access.hasAnyPrivilege([privileges.FILE_ACCESS, privileges.FILE_EDIT]))
-const uri = ref(''), open = ref(false)
-const agent = ref<number | null>(null)
-const selection = ref<FileEntry[]>([])
+const open = ref(false), pending = ref(false), uri = ref('')
+const staged = shallowRef(new Map<string, File>())
+const files = computed(() => [...staged.value.values()])
+const saved = computed(() => draft ? [] : task.attachments.filter(file => file.comment_id === commentId))
+const links = computed(() => saved.value.filter(file => !file.name))
+const describe = (id: string, file: File) => ({
+  id, name: file.name, size_bytes: file.size, media_type: file.type || 'application/octet-stream',
+})
+const attachments = computed<ResourceAttachment[]>(() => draft
+  ? [...staged.value].map(([id, file]) => describe(id, file))
+  : saved.value.flatMap(file => file.name ? [{ ...file, name: file.name, media_type: file.media_type!,
+      size_bytes: file.size_bytes!, uri: file.resource_uri }] : []))
+let disposed = false
+onBeforeUnmount(() => { disposed = true })
+defineExpose({ files, pending,
+  clear: () => { staged.value = new Map() } })
 
-function choose() {
-  if (selection.value.length !== 1 || busy) return
-  uri.value = selection.value[0].uri
-  open.value = false
-  void add(uri.value)
+const source: AttachmentSource = {
+  async content(item, _preview, signal) {
+    const file = staged.value.get(item.id)
+    if (file) return file
+    const blob = await projectService.attachment(task.id, item.id, signal)
+    return blob.slice(0, blob.size, item.media_type)
+  },
+  async add(file, signal, progress) {
+    if (busy || pending.value || !editable) throw new Error(t('project.saveError'))
+    const id = crypto.randomUUID()
+    if (draft) staged.value = new Map(staged.value).set(id, file)
+    else {
+      pending.value = true
+      try {
+        if (!await mutate('attach', {}, { files: [file], signal, progress })) throw new Error(t('project.saveError'))
+      } finally { pending.value = false }
+    }
+    return describe(id, file)
+  },
+  async remove(item) {
+    if (draft) {
+      const next = new Map(staged.value)
+      next.delete(item.id)
+      staged.value = next
+    } else if (!await mutate('detach', { attachment_id: item.id })) throw new Error(t('project.saveError'))
+  },
+  canRename: () => editable && !draft,
+  async rename(item, name) {
+    if (!await mutate('rename_attachment', { attachment_id: item.id, name })) throw new Error(t('project.saveError'))
+    return { ...item, name }
+  },
 }
 
-async function add(value: string) {
-  if (value && !busy && await attach(value) && value === uri.value) uri.value = ''
+function paste(event: ClipboardEvent) {
+  if (!editable || busy || pending.value || event.target instanceof HTMLInputElement) return
+  const text = event.clipboardData?.getData('text/plain').trim()
+  if (text?.includes('://')) { event.preventDefault(); uri.value = text }
+}
+
+async function addUri() {
+  if (uri.value.trim() && await choose([{ uri: uri.value.trim() }])) uri.value = ''
+}
+
+async function choose(entries: { uri: string }[]) {
+  if (busy || pending.value || !editable) return false
+  pending.value = true
+  try {
+    for (const resource of new Set(entries.map(entry => entry.uri))) {
+      if (disposed) return false
+      if (draft) emit('link', resource)
+      else if (!await mutate('attach', { resource_uri: resource })) return false
+    }
+    return true
+  } finally { pending.value = false }
 }
 </script>

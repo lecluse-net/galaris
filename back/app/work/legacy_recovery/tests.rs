@@ -91,6 +91,58 @@ impl Fixture {
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL after DbAdmin"]
+async fn postgres_work_legacy_recovery_preserves_unconfirmed_effects_without_replay()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = Fixture::new().await?;
+    let identity = json!({"_agent_run_identity":{"request_run_id":Uuid::new_v4(),"driver_code":"remote"}});
+    let result = json!({"success":false,"tools_used":["external_write"],"result":"Partial"});
+    let checkpoint = |journal: Value| json!({"_agent_run_checkpoint":{
+        "driver_code":"internal","runtime_run_id":Uuid::new_v4(),"status":"interrupted","data":journal
+    }});
+    let write = json!({"tool_name":"file_create","effect_policy":"non_idempotent",
+        "operation_id":Uuid::new_v4(),"status":"outcome_unknown","mcp_receipt":true});
+    for (data, execution, close) in [
+        (identity.clone(), Value::Null, true),
+        (json!({}), result.clone(), true),
+        (json!({"_delivery_receipt":{"status":"started"}}), Value::Null, true),
+        (json!({}), json!({"tools_used":["thinking","approval","budget_guard","final_result"]}), false),
+        (json!({"_agent_run_checkpoint":{"status":"interrupted"}}), result.clone(), false),
+        (checkpoint(json!({"version":5,"resume_safe":true,"effects":[write]})), Value::Null, true),
+        (checkpoint(json!({"version":5,"resume_reconcilable":true,"effects":[write]})), result.clone(), false),
+        (checkpoint(json!({"version":5,"resume_reconcilable":true,"effects":[write,
+            {"tool_name":"other","status":"started"}]})), Value::Null, true),
+        (checkpoint(json!({"version":2,"resume_safe":true})), result.clone(), false),
+        (checkpoint(json!({"version":6,"effects":[write]})), result.clone(), false),
+        (json!({"workflow_operation":{"id":"fixture"}}), result.clone(), false),
+    ] {
+        let id = Uuid::new_v4();
+        sqlx::query("INSERT INTO public.work(id,label,agent_id,status,ai,cost,data,execution_result)
+            VALUES($1,'Interrupted Work',$2,'EXEC',true,1.25,$3,$4)")
+            .bind(id).bind(f.agent).bind(&data).bind(&execution).execute(&f.pool).await?;
+        if close {
+            for guard in ["paused=true", "deleted_at=now()", "lease_owner='rust-task-text'",
+                "cancel_requested=true", "lease_token=gen_random_uuid()"] {
+                sqlx::query(&format!("UPDATE public.work SET {guard} WHERE id=$1"))
+                    .bind(id).execute(&f.pool).await?;
+                assert!(!recover(&f.pool,id,None).await?, "{guard}");
+                sqlx::query("UPDATE public.work SET paused=false,deleted_at=NULL,lease_owner=NULL,
+                    cancel_requested=false,lease_token=NULL WHERE id=$1").bind(id).execute(&f.pool).await?;
+            }
+        }
+        let (a,b) = tokio::try_join!(recover(&f.pool,id,None),recover(&f.pool,id,None))?;
+        assert_eq!(usize::from(a)+usize::from(b),usize::from(close));
+        assert!(sqlx::query_scalar::<_,bool>("SELECT data=$2 AND execution_result=$3 AND cost=1.25
+            AND next_attempt_at IS NULL AND attempt_count=0 AND lease_token IS NULL
+            AND CASE WHEN $4 THEN status='ERROR' AND last_error=feedback AND last_error IS NOT NULL
+                     ELSE status='EXEC' AND last_error IS NULL END
+            FROM public.work WHERE id=$1")
+            .bind(id).bind(data).bind(execution).bind(close).fetch_one(&f.pool).await?);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL after DbAdmin"]
 async fn postgres_work_legacy_recovery_only_requeues_signed_pre_admission_claims()
 -> Result<(), Box<dyn std::error::Error>> {
     let f = Fixture::new().await?;
@@ -171,5 +223,32 @@ async fn postgres_work_legacy_recovery_only_requeues_signed_pre_admission_claims
         AND a.cost=1.5 AND w.feedback='Complete' AND w.lease_token IS NULL AND w.next_attempt_at IS NULL
         FROM public.work w JOIN public.work_attempts a ON a.work_id=w.id AND a.attempt_number=2 WHERE w.id=$1")
         .bind(completed).fetch_one(pool).await?);
+    for (paused, reasons, status) in [
+        (false, json!([]), "SUCCESS"),
+        (true, json!(["user"]), "SUCCESS"),
+        (true, json!(["child"]), "WAITING_CHILDREN"),
+        (true, json!(["await","approval"]), "WAITING_APPROVAL"),
+    ] {
+        let id = f.seed(true).await?;
+        let result = json!({"success":true,"result":"Already committed","tools_used":["file_create"]});
+        sqlx::query("UPDATE public.work SET status='SUCCESS',execution_result=$2,cost=1.25,
+            paused=$3,cancel_requested=true,data=jsonb_build_object('pause_reasons',$4::jsonb),
+            last_error='Previous failure',consecutive_failures=1 WHERE id=$1")
+            .bind(id).bind(&result).bind(paused).bind(&reasons).execute(pool).await?;
+        sqlx::query("UPDATE public.work_attempts SET data=data||$2 WHERE work_id=$1 AND attempt_number=2")
+            .bind(id).bind(json!({"base_cost":0.25})).execute(pool).await?;
+        let (a,b) = tokio::try_join!(recover(pool,id,None),recover(pool,id,None))?;
+        assert_ne!(a,b);
+        assert!(sqlx::query_scalar::<_,bool>("SELECT w.status='SUCCESS' AND w.execution_result=$2
+            AND w.paused=$3 AND NOT w.cancel_requested AND w.lease_token IS NULL
+            AND w.lease_expires_at IS NULL AND w.lease_owner IS NULL AND w.next_attempt_at IS NULL
+            AND w.consecutive_failures=0 AND w.last_error IS NULL AND w.cost=1.25
+            AND a.status=$4 AND a.cost=1 AND a.finished_at IS NOT NULL AND NOT a.retryable
+            AND ($4='SUCCESS' OR a.data->'pause_reasons'=$5)
+            AND (SELECT count(*) FROM public.work_attempts WHERE work_id=w.id)=2
+            FROM public.work w JOIN public.work_attempts a ON a.work_id=w.id
+            WHERE w.id=$1 AND a.attempt_number=2")
+            .bind(id).bind(result).bind(paused).bind(status).bind(reasons).fetch_one(pool).await?);
+    }
     Ok(())
 }

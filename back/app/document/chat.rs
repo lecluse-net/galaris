@@ -27,28 +27,22 @@ pub(crate) async fn chat_readers(
     // Enumerate all permitted recipients for this Document. The global flag
     // below applies only to the caller's management test. Chat independently
     // intersects recipients with its own dialogue and membership policies.
-    let access = super::live_acl::candidate_rights_subquery();
-    let row = sqlx::query_as::<_, (bool, Vec<i32>)>(&format!(
+    let row = sqlx::query_as::<_, (bool, Vec<i32>)>(
         "WITH candidate AS (
-             SELECT d.id,d.document_format,d.owner_agent_id,d.owner_user_id,d.share_id,
-                    d.read_only,s.global_access,s.group_access,false AS orphan_process
-             FROM public.documents d JOIN public.share_configs s ON s.id=d.share_id
-              AND s.resource_kind='document' AND s.deleted_at IS NULL
-             WHERE d.id=$1 AND d.document_format IN ('text','html','data') AND d.deleted_at IS NULL
-             FOR SHARE OF d,s
+            SELECT d.share_id FROM public.documents d
+            WHERE d.id=$1 AND d.document_format IN ('text','html','data') AND d.deleted_at IS NULL
+            FOR SHARE OF d
          )
-         SELECT acl.human_read OR EXISTS (
-             SELECT FROM public.agents a WHERE a.id=ANY(acl.agent_ids)
-               AND a.deleted_at IS NULL AND (a.user_id=$2 OR $7)
-         ), acl.agent_ids
-         FROM candidate CROSS JOIN LATERAL ({access}) acl"
-    ))
+         SELECT EXISTS (
+             SELECT FROM public.share_effective_access e
+             LEFT JOIN public.agents a ON a.id=e.agent_id AND a.deleted_at IS NULL
+             WHERE e.share_id=c.share_id AND (e.user_id=$2 OR (a.id IS NOT NULL AND (a.user_id=$2 OR $3)))
+         ), ARRAY(SELECT agent_id FROM public.share_effective_access
+                  WHERE share_id=c.share_id AND agent_id IS NOT NULL)
+         FROM candidate c",
+    )
     .bind(document)
     .bind(actor.user.id)
-    .bind(None::<i32>)
-    .bind(false)
-    .bind(true)
-    .bind(true)
     .bind(global)
     .fetch_optional(&mut **db)
     .await?;

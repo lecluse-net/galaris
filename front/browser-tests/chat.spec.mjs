@@ -17,10 +17,17 @@ for (const width of [390, 1280]) {
     await input.pressSequentially('Second line')
     await expect(input).toHaveValue('First line\nSecond line')
     expect(await events(page, 'send')).toEqual([])
+    await page.evaluate(() => {
+      window.testApp.setProps({ beforeSend: () => new Promise(resolve => { window.finishPreparation = resolve }) })
+    })
     await input.press('Enter')
+    await page.waitForFunction(() => typeof window.finishPreparation === 'function')
+    await expect(input).toBeFocused()
+    await page.evaluate(() => window.finishPreparation(true))
     await expect.poll(() => events(page, 'send')).toEqual([['First line\nSecond line', undefined, undefined, false]])
     await acknowledgeSend(page)
     await expect(input).toHaveValue('')
+    await expect(input).toBeFocused()
   })
 }
 

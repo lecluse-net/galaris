@@ -1,7 +1,8 @@
 //! A retry launches the latest saved local definition. Only explicit start
 //! variables from the old frozen graph are eligible as caller inputs.
 use super::*;
-use crate::app::process::{execution_plan::Plan, scheduled_admission};
+use crate::app::process::{execution_plan::Plan, native_retry, scheduled_admission};
+use crate::core::params::crypto::Encryption;
 use sha2::{Digest, Sha256};
 
 async fn resolve(
@@ -11,6 +12,7 @@ async fn resolve(
     op: Change,
     args: &Value,
     operation: Uuid,
+    encryption: Option<&Encryption>,
 ) -> Result<(Value, Value), InferenceError> {
     let id = run_id(&args["run_id"])?;
     let admin = op == Change::AdminRetry;
@@ -22,7 +24,13 @@ async fn resolve(
           AND (r.status IN ('error','cancelled') OR (NOT $2 AND r.status='success'))
           AND d.deleted_at IS NULL AND d.agent_id=r.launcher_agent_id AND NOT d.archived
           AND (r.launch_snapshot->>'mcp_dispatch_runtime'='rust' OR r.launch_snapshot->>'calendar_dispatch_runtime'='rust')
-          AND r.engine_metadata#>>'{native,execution_profile}'=$3 FOR UPDATE OF r NOWAIT")
+          AND (r.engine_metadata#>>'{native,execution_profile}'=$3 OR
+               (NOT $2 AND r.launch_snapshot->>'mcp_dispatch_runtime'='rust'
+                AND jsonb_typeof(r.launch_snapshot->'mcp_rest')='object' AND r.finished_at IS NOT NULL))
+          AND r.error_code IS DISTINCT FROM 'effect_outcome_unknown'
+          AND NOT EXISTS (SELECT FROM process_node_runs n JOIN process_node_attempts a ON a.node_run_id=n.id
+                          WHERE n.run_id=r.id AND (n.status='unknown' OR a.status='started'))
+          FOR UPDATE OF r NOWAIT")
         .bind(id).bind(admin).bind(scheduled_admission::PROFILE).fetch_optional(&mut **tx).await.map_err(database)?.ok_or(DENIED)?;
     if (!admin && agent != launcher)
         || frozen["input"] != input
@@ -43,13 +51,18 @@ async fn resolve(
     {
         return Err(DENIED);
     }
-    let previous = Plan::from_frozen(&frozen["definition"]["graph"])
-        .filter(Plan::is_local)
-        .ok_or(DENIED)?;
-    let mut launch_input = Map::new();
-    for key in previous.selected_inputs() {
-        launch_input.insert(key.clone(), input.get(key).ok_or(DENIED)?.clone());
-    }
+    let launch_input = if frozen["mcp_rest"].is_object() {
+        native_retry::restart_inputs(&frozen, &input).map_err(|_| DENIED)?
+    } else {
+        let previous = Plan::from_frozen(&frozen["definition"]["graph"])
+            .filter(Plan::is_local)
+            .ok_or(DENIED)?;
+        let mut selected = Map::new();
+        for key in previous.selected_inputs() {
+            selected.insert(key.clone(), input.get(key).ok_or(DENIED)?.clone());
+        }
+        selected
+    };
     let key = if admin {
         format!("retry:{id}:{}", operation.simple())
     } else {
@@ -64,9 +77,10 @@ async fn resolve(
         if admin {
             Change::AdminStart
         } else {
-            Change::Start
+            Change::Retry
         },
         &launch,
+        encryption,
     )
     .await?;
     if state["definition"] != definition {
@@ -83,8 +97,11 @@ pub(super) async fn snapshot(
     op: Change,
     args: &Value,
     operation: Uuid,
+    encryption: Option<&Encryption>,
 ) -> Result<Value, InferenceError> {
-    Ok(resolve(tx, agent, level, op, args, operation).await?.1)
+    Ok(resolve(tx, agent, level, op, args, operation, encryption)
+        .await?
+        .1)
 }
 
 pub(super) async fn apply(
@@ -94,6 +111,7 @@ pub(super) async fn apply(
     before: &Value,
     work: Option<Uuid>,
     operation: Uuid,
+    encryption: Option<&Encryption>,
 ) -> Result<Value, InferenceError> {
     let (launch, current) = resolve(
         tx,
@@ -102,6 +120,7 @@ pub(super) async fn apply(
         op,
         args,
         operation,
+        encryption,
     )
     .await?;
     if &current != before {

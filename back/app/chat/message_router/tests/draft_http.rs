@@ -35,7 +35,7 @@ pub(super) async fn prepare(
         fixture.endpoint.strip_suffix("/messages").unwrap()
     );
     let first = json!({"expected_revision":0, "mutation_key":Uuid::new_v4(),
-        "content":{"client_message_id":fixture.client_id,"text":" Bonjour synthétique. "}});
+        "content":{"client_message_id":fixture.client_id,"text":" Sample greeting. "}});
     for unauthorized in [fixture.reader, fixture.outsider] {
         assert_eq!(
             request(client, &endpoint, unauthorized, None).await.0,
@@ -69,7 +69,7 @@ pub(super) async fn prepare(
         json!({"revision":0,"content":null})
     );
 
-    let rejected_send = json!({"client_message_id":fixture.client_id, "text":"Bonjour synthétique.",
+    let rejected_send = json!({"client_message_id":fixture.client_id, "text":"Sample greeting.",
         "draft_revision":1,"reply_to_message_id":Uuid::new_v4()});
     assert_eq!(
         send(client, fixture.endpoint, Some(&primary), &rejected_send)

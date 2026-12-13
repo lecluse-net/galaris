@@ -196,7 +196,7 @@ async fn execute_embedding<T: Send + 'static>(
         encoding,
         retrieval,
     }
-    .execute(state, headers, transaction, project)
+    .execute(&state.pool, &state.shutdown, headers, transaction, project)
     .await
 }
 
@@ -284,13 +284,23 @@ impl Accepted {
         state: &AppState,
         tx: sqlx::Transaction<'static, sqlx::Postgres>,
     ) -> Result<(Uuid, Vec<Vec<f64>>), ApiError> {
-        self.execute(state, &HeaderMap::new(), tx, |v, _| Ok(v))
+        self.search_in_worker(&state.pool, &state.shutdown, tx).await
+    }
+
+    pub(crate) async fn search_in_worker(
+        self,
+        pool: &sqlx::PgPool,
+        shutdown: &CancellationToken,
+        tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    ) -> Result<(Uuid, Vec<Vec<f64>>), ApiError> {
+        self.execute(pool, shutdown, &HeaderMap::new(), tx, |v, _| Ok(v))
             .await
     }
 
     async fn execute<T: Send + 'static>(
         self,
-        state: &AppState,
+        pool: &sqlx::PgPool,
+        shutdown: &CancellationToken,
         headers: &HeaderMap,
         mut transaction: sqlx::Transaction<'static, sqlx::Postgres>,
         project: impl FnOnce(Vec<Vec<f64>>, Option<Map<String, Value>>) -> Result<T, InferenceError>
@@ -305,8 +315,8 @@ impl Accepted {
             encoding,
             retrieval,
         } = self;
-        let store = InferenceStore::new(state.pool.clone());
-        let shutdown = state.shutdown.clone();
+        let store = InferenceStore::new(pool.clone());
+        let shutdown = shutdown.clone();
         let mut trace = json!({"correlation_ref": selector, "input_count": batch.len(),
             "dimensions": batch.dimensions(), "encoding_format": encoding.name()});
         if retrieval {

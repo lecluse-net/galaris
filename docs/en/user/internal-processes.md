@@ -379,6 +379,8 @@ draft with test failures, you can confirm the save or return to the editor.
 
 Open **Conversation** below the editor title and select a discussion or start one with
 an agent. The panel opens on the right on desktop and in a dedicated window on mobile.
+For a saved process, you can select agents who can read it. The panel restores your
+last conversation for that process if it is still available.
 Each message includes the process as displayed, including in-progress changes and
 the selected node or flow. For example, select an activity and ask the agent to complete
 its instructions. With permission to edit processes, you can ask the agent to validate

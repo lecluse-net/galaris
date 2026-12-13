@@ -1,9 +1,10 @@
 <template>
   <div
     class="composer-shell q-pa-sm"
-    :inert="preparingSend && !isMobileDevice"
     :aria-busy="preparingSend"
     @beforeinput.capture="blockPreparingInteraction"
+    @paste.capture="blockPreparingInteraction"
+    @drop.capture="blockPreparingInteraction"
     @keydown.capture="blockPreparingInteraction"
     @pointerdown.capture="blockPreparingInteraction"
     @click.capture="blockPreparingInteraction"
@@ -331,7 +332,7 @@ const emit = defineEmits<{
   'cancel-reply': []
   'update:topicId': [value: string | null]
 }>()
-defineExpose({ pasteAttachments })
+defineExpose({ pasteAttachments, focusInput, submit })
 const text = ref('')
 const emojiPickerOpen = ref(false)
 const { locale, t } = useI18n()
@@ -891,9 +892,13 @@ function handleActionClick(event: Event): void {
   runComposerAction()
 }
 
+function focusInput(): void {
+  messageInput.value?.getNativeElement().focus({ preventScroll: true })
+}
+
 function runComposerAction(): void {
+  focusInput()
   if (showNewLineAction.value) {
-    messageInput.value?.getNativeElement().focus({ preventScroll: true })
     insertTextAtSelection('\n')
   } else {
     void submit()
@@ -902,8 +907,7 @@ function runComposerAction(): void {
 
 function blockPreparingInteraction(event: Event): void {
   if (!preparingSend.value) return
-  // Making the mobile input inert or readonly would dismiss its software keyboard.
-  // Freeze preparation-time edits and actions while keeping the input focused.
+  // Inert would blur the textarea while the editor prepares the message.
   event.preventDefault()
   event.stopPropagation()
 }

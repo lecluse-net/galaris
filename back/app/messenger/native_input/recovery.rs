@@ -163,6 +163,7 @@ async fn retry(db: &mut Tx<'_>, store: &InferenceStore, id: Uuid) -> Result<bool
             "repository_context",
             "process_editor_context",
             "project_task_id",
+            "chat_context_hash",
             "editor_tool_surface",
             "inbound_admission",
         ]

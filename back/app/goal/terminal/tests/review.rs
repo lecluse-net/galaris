@@ -31,7 +31,7 @@ async fn provider(
             assert!(request["messages"].to_string().contains("goal_revision"));
             (
                 "goal_retrospective_record",
-                json!({"expected_revision":2,"tracking_content":"<p>Cycle complete.</p>"}),
+                json!({"expected_revision":2,"tracking_content":"<p>Cycle <strong>complete</strong>.</p><ul><li>Inventory checked</li></ul>"}),
             )
         };
         (
@@ -140,6 +140,9 @@ async fn postgres_goal_weekly_cycle_reaches_its_private_tracking_document()
     advance(&pool, Some(&key), &mut None).await?;
     let (verdict,content):(String,String)=sqlx::query_as("SELECT c.verdict::text,d.content FROM goal_cycles c JOIN goals g ON g.id=c.goal_id JOIN documents d ON d.id=g.tracking_document_id WHERE c.goal_id=$1").bind(goal).fetch_one(&pool).await?;
     assert_eq!(verdict, "CONTINUE");
-    assert_eq!(content, "<p>Cycle complete.</p>");
+    assert_eq!(
+        content,
+        "<p>Cycle <strong>complete</strong>.</p><ul><li>Inventory checked</li></ul>"
+    );
     Ok(())
 }

@@ -65,7 +65,7 @@ async fn scheduled(
         .as_str()
         .filter(|v| !v.is_empty() && v.chars().count() <= 255)
         .ok_or(INVALID)?;
-    crate::app::process::scheduled_admission::calendar_target(tx, agent, code)
+    crate::app::process::scheduled_admission::scheduled_target(tx, agent, code)
         .await
         .map_err(storage)?
         .map(Some)

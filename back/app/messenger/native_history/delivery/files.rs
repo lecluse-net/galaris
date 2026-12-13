@@ -40,9 +40,46 @@ impl Send {
             source,
         )
         .await?;
+        self.attach(tx, room, name, Some(source), note, verify, french, &content, None).await
+    }
+
+    pub(crate) async fn voice_message(
+        &self,
+        tx: &mut Tx<'_>,
+        room: Uuid,
+        french: bool,
+        audio: &[u8],
+        receipt: Option<&Value>,
+    ) -> Result<(Value, Option<Pending>), InferenceError> {
+        self.attach(tx, room.to_string(), "voice-message.mp3".into(), None, String::new(),
+            receipt.is_some(), french, audio, receipt).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn attach(
+        &self,
+        tx: &mut Tx<'_>,
+        room: String,
+        name: String,
+        source: Option<&str>,
+        note: String,
+        verify: bool,
+        french: bool,
+        content: &[u8],
+        receipt: Option<&Value>,
+    ) -> Result<(Value, Option<Pending>), InferenceError> {
         let root = configured_file_root().ok_or(DENIED)?;
-        let size = content.len() as i64;
-        let digest: [u8; 32] = Sha256::digest(&content).into();
+        let (mime, kind) = if source.is_some() {
+            ("application/json", "other")
+        } else {
+            ("audio/mpeg", "audio")
+        };
+        let (size, digest): (i64, [u8; 32]) = if let Some(value) = receipt {
+            let hash = hex::decode(value["sha256"].as_str().ok_or(DENIED)?).map_err(|_| DENIED)?;
+            (value["size"].as_i64().filter(|n| *n > 0).ok_or(DENIED)?, hash.try_into().map_err(|_| DENIED)?)
+        } else {
+            (content.len() as i64, Sha256::digest(content).into())
+        };
         let file = Uuid::new_v5(
             &self.operation,
             format!("chat-copy:{}:{}", self.attempt, self.work).as_bytes(),
@@ -74,10 +111,10 @@ impl Send {
             if item.name != name
                 || item.size != size
                 || item.sha256 != hex::encode(digest)
-                || item.mime_type != "application/json"
+                || item.mime_type != mime
                 || bound != Some(true)
                 || !disk
-                    .verify(file, content.len(), digest)
+                    .verify(file, size as usize, digest)
                     .await
                     .map_err(|_| DENIED)?
             {
@@ -94,13 +131,13 @@ impl Send {
                 return Err(InferenceError::BudgetExhausted);
             }
             let mut stage = disk.stage(size as u64).await.map_err(|_| STORAGE)?;
-            stage.write(&content).await.map_err(|_| STORAGE)?;
+            stage.write(content).await.map_err(|_| STORAGE)?;
             let disk = DiskIdentity::select(tx, &root).await.map_err(|_| STORAGE)?;
             sqlx::query("INSERT INTO public.files(id,name,original_name,media_type,size_bytes,sha256,backend,storage_key)
-                VALUES($1,$2,$2,'application/json',$3,$4,'disk',$5)").bind(file).bind(&name).bind(size).bind(stage.sha256()).bind(file_key(file))
+                VALUES($1,$2,$2,$6,$3,$4,'disk',$5)").bind(file).bind(&name).bind(size).bind(stage.sha256()).bind(file_key(file)).bind(mime)
                 .execute(&mut **tx).await.map_err(|_|STORAGE)?;
             sqlx::query("INSERT INTO public.messenger_files(id,connection_id,name,mime_type,size_bytes,kind)
-                VALUES($1,$2,$3,'application/json',$4,'other')").bind(file).bind(self.connection).bind(&name).bind(size)
+                VALUES($1,$2,$3,$5,$4,$6)").bind(file).bind(self.connection).bind(&name).bind(size).bind(mime).bind(kind)
                 .execute(&mut **tx).await.map_err(|_|STORAGE)?;
             sqlx::query("INSERT INTO public.messenger_message_files(message_id,position,file_id) VALUES($1,0,$2)")
                 .bind(message).bind(file).execute(&mut **tx).await.map_err(|_|STORAGE)?;
@@ -119,9 +156,12 @@ impl Send {
         } else {
             format!("Sent {name} ({size} bytes) · {uri}")
         };
-        Ok((
-            json!({"message":message,"name":name,"size":size,"uri":uri,"source_uri":source}),
-            pending,
-        ))
+        let mut result = json!({"message":message,"name":name,"size":size,"uri":uri});
+        if let Some(source) = source {
+            result["source_uri"] = json!(source);
+        } else {
+            result["sha256"] = json!(hex::encode(digest));
+        }
+        Ok((result, pending))
     }
 }

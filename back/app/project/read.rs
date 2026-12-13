@@ -1,36 +1,6 @@
 use super::*;
 use crate::app::{agent::share_directory::directory, share, work};
 
-pub(crate) async fn conversation_access(
-    db: &mut Tx<'_>,
-    user: i32,
-    role: Option<i32>,
-    agent: i32,
-    task: i32,
-) -> Result<bool, sqlx::Error> {
-    if !authorize::lock_any(db, user, role, ACCESS).await? {
-        return Ok(false);
-    }
-    // Check each reader separately. Combining their grants would allow either
-    // participant to disclose a private task to the other.
-    for (user_id, agent_id) in [(Some(user), None), (None, Some(agent))] {
-        let visible: bool = sqlx::query_scalar(concat!(
-            include_str!("acl.sql"),
-            " SELECT EXISTS(SELECT FROM visible WHERE id=$4)"
-        ))
-        .bind(user_id)
-        .bind(agent_id)
-        .bind(false)
-        .bind(task)
-        .fetch_one(&mut **db)
-        .await?;
-        if !visible {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 pub(crate) async fn can_edit(
     db: &mut PgConnection,
     user: Option<i32>,
@@ -141,4 +111,20 @@ pub(super) async fn catalog(db: &mut PgConnection) -> Result<Value> {
     ).fetch_one(&mut *db).await?;
     data["principals"] = json!(directory(db).await?);
     Ok(data)
+}
+
+pub(crate) async fn chat_readers(
+    db: &mut Tx<'_>,
+    actor: &crate::core::user::Actor,
+    task: i32,
+) -> Result<Vec<i32>> {
+    if !authorize::lock_any(db, actor.user.id, actor.role_id, ACCESS).await? {
+        return Err(denied());
+    }
+    let share: Uuid = sqlx::query_scalar(
+        "SELECT p.share_id FROM project_tasks t JOIN projects p ON p.id=t.project_id
+         JOIN share_effective_access e ON e.share_id=p.share_id AND e.user_id=$2
+         WHERE t.id=$1 AND t.deleted_at IS NULL AND p.deleted_at IS NULL",
+    ).bind(task).bind(actor.user.id).fetch_optional(&mut **db).await?.ok_or_else(missing)?;
+    Ok(share::agent_readers(db, share).await?)
 }

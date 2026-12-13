@@ -106,6 +106,7 @@ impl Subject {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 enum Identity {
+    CampaignDataset(Uuid),
     Operation {
         id: Uuid,
         lease: Uuid,
@@ -126,6 +127,16 @@ pub(in crate::app::lab::worker) struct Request {
 }
 
 impl Request {
+    pub(super) fn delegated(id: Uuid, source: (i32, i32, i32)) -> Self {
+        Self {
+            subject: Subject::Process(source),
+            identity: Identity::CampaignDataset(id),
+            role: None,
+            expires: chrono::Utc::now()
+                + chrono::TimeDelta::seconds(super::super::LEASE_SECONDS.into()),
+        }
+    }
+
     pub(super) fn operation(id: Uuid, lease: Uuid, subject: Subject) -> Self {
         Self {
             subject,
@@ -210,6 +221,11 @@ impl Request {
         }
         let live:bool=match &self.identity {
             Identity::Operation { .. } => false,
+            Identity::CampaignDataset(approval) => {
+                let Subject::Process((id, _, agent)) = self.subject else { return Ok(false); };
+                crate::app::lab::process_campaign::generate::delegated::visible(&mut tx, agent, id).await?
+                    && crate::app::lab::mcp::change::generation::authorized(&mut tx, agent, user, *approval).await?
+            }
             Identity::Web{version,family}=>sqlx::query_scalar(
                 "SELECT EXISTS(SELECT FROM public.users u WHERE id=$1 AND auth_version=$2
                  AND NOT invitation_pending AND ($3::text IS NULL OR EXISTS(

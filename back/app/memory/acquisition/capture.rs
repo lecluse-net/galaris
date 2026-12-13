@@ -7,7 +7,6 @@ use serde_json::Map;
 pub(super) struct Context {
     pub key: String,
     pub language: String,
-    pub contact: Option<Uuid>,
     pub contradiction: Option<Uuid>,
     pub metadata: Map<String, Value>,
 }
@@ -81,7 +80,7 @@ async fn prior(
 ) -> Result<Option<(Uuid, i32)>, InferenceError> {
     let mut fact = json!(draft.fact);
     fact["version"] = json!(1);
-    let matches: Vec<(Uuid, i32)> = sqlx::query_as(
+    let matches: Vec<(Uuid, i32)> = sqlx::query_as(concat!(
         "SELECT m.id,m.revision FROM public.memory_items m
          WHERE m.owner_agent_id=$1 AND m.node_kind='memory'
            AND NOT m.source_managed AND m.deleted_at IS NULL
@@ -89,13 +88,10 @@ async fn prior(
            AND m.metadata->'atomic_fact'->>'subject_ref'=$2
            AND m.metadata->'atomic_fact'->>'predicate'=$3
            AND m.metadata->'atomic_fact'<>$4
-           AND NOT EXISTS(SELECT FROM public.memory_contact_items c WHERE c.item_id=m.id
-               AND (c.owner_agent_id<>$1 OR c.contact_item_id IS DISTINCT FROM $5))
-           AND NOT EXISTS(SELECT FROM public.memory_topic_contact_items c
-               JOIN public.memory_topic_contact_scopes s ON c.scope_id=s.id WHERE c.item_id=m.id
-               AND (s.owner_agent_id<>$1 OR s.contact_item_id IS DISTINCT FROM $5))
-         ORDER BY m.id LIMIT 2 FOR UPDATE",
-    )
+           ",
+        contact_scope!("$5"),
+        " ORDER BY m.id LIMIT 2 FOR UPDATE"
+    ))
     .bind(agent)
     .bind(fact["subject_ref"].as_str())
     .bind(&draft.fact.predicate)
@@ -142,6 +138,8 @@ pub(super) async fn apply(
     } else {
         "Work outcome"
     };
+    let origin = WorkSource { work, contact };
+    let mut results = Vec::new();
     for (index, raw) in facts.iter().enumerate() {
         let draft = draft(agent, contact, raw.clone())?;
         let serialized = serde_json::to_string(&draft.fact).map_err(|_| INVALID)?;
@@ -187,20 +185,17 @@ pub(super) async fn apply(
         for field in ["tools_used", "message_platform", "message_group_id"] {
             metadata.insert(field.into(), payload[field].clone());
         }
-        if let Some(contact) = contact {
-            metadata.insert("scope_mode".into(), json!("contact"));
-            metadata.insert("contact_item_id".into(), json!(contact));
-        }
         let context = Context {
             key,
             language: payload["language"].as_str().ok_or(INVALID)?.to_owned(),
-            contact,
             contradiction: previous.map(|p| p.0),
             metadata,
         };
-        store_scoped(tx, agent, work, draft, french, None, Some(&context))
+        let result = store_scoped(tx, agent, origin, draft, french, None, Some(&context))
             .await
             .map_err(|_| InferenceError::Storage)?;
+        results.push(result);
     }
+    associate_work(tx, agent, origin, &mut results).await?;
     Ok(())
 }

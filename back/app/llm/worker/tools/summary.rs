@@ -118,13 +118,14 @@ impl Proof {
 
     async fn input(&self, tx: &mut Tx<'_>) -> Result<Input, InferenceError> {
         let agent = self.claim.agent_id;
-        let requester =
-            native::summary_requester(tx, &self.context(), &self.binding, &self.call).await?;
+        let (requester, chat, contact) =
+            native::summary_reader(tx, &self.context(), &self.binding, &self.call).await?;
         let french = tool_effects::french(tx, &self.claim).await?;
         let source = history::load(
             tx,
             agent,
-            requester,
+            (requester, chat, contact),
+            self.claim.work_id,
             Value::Object(self.call.arguments.clone()),
             french,
         )

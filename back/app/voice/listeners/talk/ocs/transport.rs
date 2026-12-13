@@ -165,6 +165,15 @@ impl Ocs {
     }
 
     async fn send(&self, method: Method, path: &str) -> Result<Response, ()> {
+        self.send_form(method, path, None).await
+    }
+
+    async fn send_form(
+        &self,
+        method: Method,
+        path: &str,
+        form: Option<&'static str>,
+    ) -> Result<Response, ()> {
         let mut request = self
             .client
             .request(
@@ -177,10 +186,10 @@ impl Ocs {
         if !self.web {
             request = request.basic_auth(&self.login, Some(&self.password));
         }
-        if method == Method::POST && path.contains("/call/") {
+        if let Some(form) = form {
             request = request
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body("flags=3&silent=true&recordingConsent=false");
+                .body(form);
         }
         self.session(request)?.send().await.map_err(|_| ())
     }
@@ -213,6 +222,33 @@ impl Ocs {
     }
 
     pub(super) async fn call(&self, method: Method, room: &str) -> Result<Value, ()> {
+        self.call_request(method, room, "", None).await
+    }
+
+    pub(super) async fn enter(&self, room: &str, outgoing: bool) -> Result<(), ()> {
+        let form = if outgoing {
+            "flags=3&silent=false&recordingConsent=false"
+        } else {
+            "flags=3&silent=true&recordingConsent=false"
+        };
+        self.call_request(Method::POST, room, "", Some(form))
+            .await
+            .map(drop)
+    }
+
+    pub(super) async fn ring(&self, room: &str, attendee: u64) -> Result<(), ()> {
+        self.call_request(Method::POST, room, &format!("/ring/{attendee}"), Some(""))
+            .await
+            .map(drop)
+    }
+
+    async fn call_request(
+        &self,
+        method: Method,
+        room: &str,
+        path: &str,
+        form: Option<&'static str>,
+    ) -> Result<Value, ()> {
         let suffix = if method == Method::DELETE {
             "?all=false"
         } else {
@@ -220,7 +256,11 @@ impl Ocs {
         };
         for version in [4, 3, 1] {
             let response = self
-                .send(method.clone(), &format!("v{version}/call/{room}{suffix}"))
+                .send_form(
+                    method.clone(),
+                    &format!("v{version}/call/{room}{path}{suffix}"),
+                    form,
+                )
                 .await?;
             if response.status() != StatusCode::NOT_FOUND {
                 return data(response).await;

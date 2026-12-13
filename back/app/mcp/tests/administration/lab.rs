@@ -488,13 +488,56 @@ pub(super) async fn commands(
     approvals: &str,
 ) -> Result<(), sqlx::Error> {
     let account:i32=sqlx::query_scalar("INSERT INTO connections(agent_id,service_id,active) SELECT $1,id,true FROM services WHERE code='lab' RETURNING id").bind(agent).fetch_one(pool).await?;
-    let inserted:Vec<i32>=sqlx::query_scalar("INSERT INTO role_privileges(role_id,privilege_id) SELECT $1,id FROM privileges WHERE code IN ('PROCESS_EVALUATION_EDIT','WORK_EXECUTOR_EVALUATION_EDIT','GOAL_TRACKING_EVALUATION_EDIT','TOPIC_CLASSIFICATION_EVALUATION_EDIT','DISPATCHER_EVALUATION_EDIT','EVALUATION_EDIT') ON CONFLICT DO NOTHING RETURNING privilege_id").bind(role).fetch_all(pool).await?;
+    let inserted:Vec<i32>=sqlx::query_scalar("INSERT INTO role_privileges(role_id,privilege_id) SELECT $1,id FROM privileges WHERE code IN ('PROCESS_READ','PROCESS_LAUNCH','PROCESS_EVALUATION_EDIT','WORK_EXECUTOR_EVALUATION_EDIT','GOAL_TRACKING_EVALUATION_EDIT','TOPIC_CLASSIFICATION_EVALUATION_EDIT','DISPATCHER_EVALUATION_EDIT','EVALUATION_EDIT') ON CONFLICT DO NOTHING RETURNING privilege_id").bind(role).fetch_all(pool).await?;
     let forbidden=response(legacy(client,url,token,"tools/call",
         json!({"name":"lab_dataset_create","arguments":{"mechanism":"planner","invocation_key":"unauthorized","data":{"name":"Forbidden"}}})),StatusCode::OK).await;
     assert_eq!(forbidden["result"]["isError"], true, "{forbidden}");
     assert!(forbidden["result"]["_meta"]["galaris.authorization/v1"].is_null());
     let (created, source) = sources_fixture(pool, agent, "Synthetic source").await?;
     let mut synthetic = Uuid::nil();
+    let process_account:i32 = sqlx::query_scalar("INSERT INTO connections(agent_id,service_id,active)
+        SELECT $1,id,true FROM services WHERE code='process' RETURNING id")
+        .bind(agent).fetch_one(pool).await?;
+    let code = format!("lab_{}", Uuid::new_v4().simple());
+    let xml = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+        xmlns:g="https://galaris.ai/bpmn/v1"><process id="Benchmark" isExecutable="true">
+        <extensionElements><g:workflow>{"schema_version":"galaris.bpmn/v2","token_semantics":"bpmn",
+          "variables":[{"name":"amount","type":"int","nullable":false,"default":{"type":"int","value":12}}]}
+        </g:workflow></extensionElements>
+        <startEvent id="Start"><extensionElements><g:variables>{"inputs":["amount"],"outputs":[]}</g:variables>
+          <g:config>{"actor":"_launching_agent"}</g:config></extensionElements></startEvent>
+        <endEvent id="End"><extensionElements><g:variables>{"inputs":[],"outputs":["amount"]}</g:variables>
+          <g:config>{"actor":"_launching_agent"}</g:config></extensionElements></endEvent>
+        <sequenceFlow id="Next" sourceRef="Start" targetRef="End"/>
+        </process></definitions>"#;
+    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", upstream.local_addr().unwrap());
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
+    let mock = axum::Router::new().route("/v1/chat/completions",
+        axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move {
+                crate::app::lab::worker::tests::chunks(&body, json!({"cases":[{"input":{"amount":{"type":"int","value":27}}}]}))
+            }
+        }));
+    let provider = tokio::spawn(async move { axum::serve(upstream, mock).await.unwrap() });
+    let old_profile:Option<i32> = sqlx::query_scalar("SELECT profile_id FROM agents WHERE id=$1")
+        .bind(agent).fetch_one(pool).await?;
+    sqlx::query("WITH p AS (INSERT INTO llm_providers(name,base_url,is_active) VALUES($1,$2,true) RETURNING id),
+        m AS (INSERT INTO llms(llm_provider_id,code,llm_name,label,cost_per_input_token,cost_per_output_token,pricing_updated_at)
+        SELECT id,$1,'synthetic-process',$1,1000,2000,now() FROM p RETURNING id),
+        profile AS (INSERT INTO llm_profiles(code,label,created_at,updated_at,text_high_llm_id)
+        SELECT $1,'Process generation',now(),now(),id FROM m RETURNING id)
+        UPDATE agents SET profile_id=profile.id FROM profile WHERE agents.id=$3")
+        .bind(&code).bind(&endpoint).bind(agent).execute(pool).await?;
+    let mut generated = Uuid::nil();
+    let definition:i32 = sqlx::query_scalar("WITH share AS (INSERT INTO share_configs(id,resource_kind)
+        VALUES(gen_random_uuid(),'process') RETURNING id)
+        INSERT INTO process_definitions(agent_id,service_id,engine_process_id,label,code,bpmn_xml,share_id,share_kind)
+        SELECT $1,s.id,$2,'Benchmark',$2,$3,share.id,'process' FROM services s CROSS JOIN share
+        WHERE s.code='galaris' RETURNING id")
+        .bind(agent).bind(&code).bind(xml).fetch_one(pool).await?;
     let archive = Uuid::new_v4();
     let series = Uuid::new_v4();
     sqlx::query("INSERT INTO share_configs(id,resource_kind) VALUES($1,'dataset')")
@@ -550,6 +593,8 @@ pub(super) async fn commands(
     let campaign = Uuid::new_v4();
     for name in [
         "lab_process_dataset_create",
+        "lab_process_dataset_generate",
+        "lab_process_campaign_start",
         "lab_process_campaign_cancel",
         "dispatch_compare",
         "dispatch_confirm",
@@ -600,6 +645,8 @@ pub(super) async fn commands(
             "lab_process_dataset_create" => {
                 json!({"title":"Synthetic cases","cases":[{"input":{"city":"Québec"},"expected":{"ok":true}}]})
             }
+            "lab_process_dataset_generate" => json!({"code":code,"title":"Generated","count":1}),
+            "lab_process_campaign_start" => json!({"code":code,"title":"Benchmark","dataset_document_id":generated,"mode":"simulation"}),
             "lab_process_campaign_cancel" => json!({"campaign_id":series}),
             "lab_case_import" => {
                 json!({"dataset_id":topic,"data":{"source_kind":"messenger_message","source_id":message}})
@@ -696,7 +743,21 @@ pub(super) async fn commands(
                 json!({"name":name,"arguments":args,"_meta":meta}),
             )
         };
+        if name == "lab_process_campaign_start" {
+            let denied = response(call(json!({})), StatusCode::OK).await;
+            assert_eq!(denied["result"]["isError"], true, "{denied}");
+            assert!(denied["result"]["_meta"]["galaris.authorization/v1"].is_null());
+            sqlx::query("INSERT INTO connection_function_state(connection_id,function_name,enabled,state)
+                VALUES($1,'process_start',true,'enabled')")
+                .bind(process_account).execute(pool).await?;
+        }
         let pending = response(call(json!({})), StatusCode::OK).await;
+        if name == "lab_process_campaign_start" {
+            assert!(!sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM lab_process_campaigns WHERE dataset_document_id=$1)")
+                .bind(generated).fetch_one(pool).await?);
+        } else if name == "lab_process_dataset_generate" {
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        }
         let meta = &pending["result"]["_meta"];
         let ticket = meta["galaris.authorization/v1"]["request_id"]
             .as_str()
@@ -750,6 +811,25 @@ pub(super) async fn commands(
                 assert_eq!(cases["synthetic"], true);
                 assert_eq!(cases["cases"][0]["input"]["city"], "Québec");
                 assert_eq!(cases["cases"][0]["responses"], json!({}));
+            }
+            "lab_process_dataset_generate" => {
+                generated = serde_json::from_value(value["dataset_id"].clone()).unwrap();
+                let cases:Value = sqlx::query_scalar("SELECT content::jsonb FROM documents WHERE id=$1 AND owner_agent_id=$2 AND owner_user_id IS NULL")
+                    .bind(generated).bind(agent).fetch_one(pool).await?;
+                assert_eq!(cases["cases"][0]["input"]["amount"]["value"], 27);
+            }
+            "lab_process_campaign_start" => {
+                let id:Uuid = serde_json::from_value(value["id"].clone()).unwrap();
+                assert_eq!(value["mode"], "simulation");
+                assert_eq!(value["total"], 1);
+                assert_eq!(value["items"][0]["status"], "queued");
+                crate::app::lab::step_campaign(pool,id).await.unwrap();
+                let result:(String,Option<Uuid>,Value) = sqlx::query_as(
+                    "SELECT status,run_id,evidence FROM lab_process_cases WHERE campaign_id=$1")
+                    .bind(id).fetch_one(pool).await?;
+                assert_eq!(result.0,"success","{result:?}");
+                assert_eq!(result.2["output"]["amount"]["value"], 27);
+                assert!(result.1.is_none());
             }
             "lab_process_campaign_cancel" => {
                 assert_eq!(value["status"], "cancelled");
@@ -883,7 +963,38 @@ pub(super) async fn commands(
         .bind(agent)
         .execute(pool)
         .await?;
-    assert_eq!(count.rows_affected(), 24);
+    assert_eq!(count.rows_affected(), 26);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    provider.abort();
+    sqlx::query("UPDATE agents SET profile_id=$1 WHERE id=$2").bind(old_profile).bind(agent).execute(pool).await?;
+    let inference: Uuid = sqlx::query_scalar(
+        "SELECT a.inference_id FROM llm_inference_attempts a
+         JOIN llm_calls c ON c.inference_attempt_id=a.id JOIN llms m ON m.id=c.llm_id
+         WHERE m.code=$1",
+    ).bind(&code).fetch_one(pool).await?;
+    for statement in [
+        "DELETE FROM llm_calls WHERE inference_attempt_id IN (SELECT id FROM llm_inference_attempts WHERE inference_id=$1)",
+        "DELETE FROM llm_inference_attempts WHERE inference_id=$1",
+        "DELETE FROM llm_inferences WHERE id=$1",
+    ] {
+        assert_eq!(sqlx::query(statement).bind(inference).execute(pool).await?.rows_affected(), 1);
+    }
+    for statement in [
+        "DELETE FROM llm_profiles WHERE code=$1",
+        "DELETE FROM llms WHERE code=$1",
+        "DELETE FROM llm_providers WHERE name=$1",
+    ] {
+        sqlx::query(statement).bind(&code).execute(pool).await?;
+    }
+    assert_eq!(sqlx::query("DELETE FROM lab_process_campaigns WHERE dataset_document_id=$1")
+        .bind(generated).execute(pool).await?.rows_affected(),1);
+    sqlx::query("WITH removed AS (DELETE FROM documents WHERE id=$1 RETURNING share_id)
+        DELETE FROM share_configs WHERE id IN (SELECT share_id FROM removed)")
+        .bind(generated).execute(pool).await?;
+    sqlx::query("WITH removed AS (DELETE FROM process_definitions WHERE id=$1 RETURNING share_id)
+        DELETE FROM share_configs WHERE id IN (SELECT share_id FROM removed)")
+        .bind(definition).execute(pool).await?;
+    sqlx::query("DELETE FROM connections WHERE id=$1").bind(process_account).execute(pool).await?;
     let share: Uuid = sqlx::query_scalar("DELETE FROM documents WHERE id=$1 RETURNING share_id")
         .bind(synthetic)
         .fetch_one(pool)

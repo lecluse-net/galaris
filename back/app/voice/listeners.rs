@@ -1,5 +1,6 @@
-//! Incoming, opt-in audio calls. Recheck account authority independently of
+//! Incoming and outgoing audio calls. Recheck account authority independently of
 //! protocol traffic so silence and blocked remote servers cannot hide revocation.
+pub(crate) mod outgoing;
 mod session;
 mod talk;
 
@@ -116,11 +117,15 @@ struct Worker {
 }
 
 pub(crate) async fn serve(state: AppState) {
+    let mut calls = tokio::task::JoinSet::new();
     let mut workers = HashMap::<i32, Worker>::new();
     let mut timer = interval(Duration::from_secs(2));
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         tokio::select! {biased;_=state.shutdown.cancelled()=>break,_=timer.tick()=>{}}
+        if let Err(error) = outgoing::poll(&state, &mut calls).await {
+            tracing::warn!(%error, "Outbound voice queue unavailable");
+        }
         workers.retain(|_, worker| !worker.task.is_finished());
         let query = sqlx::query_as::<_, Binding>(ELIGIBLE)
             .bind(None::<i32>)
@@ -159,6 +164,7 @@ pub(crate) async fn serve(state: AppState) {
             }
         }
     }
+    while calls.join_next().await.is_some() {}
     for worker in workers.into_values() {
         worker.stop.cancel();
         let _ = worker.task.await;

@@ -158,11 +158,8 @@ async fn folders(
     let fields = if details {
         "d.metadata->'document_path',
          (d.visibility='public' OR v.global_access>0 OR (
-            SELECT count(*) FROM (
-                SELECT d.owner_agent_id AS agent_id WHERE d.owner_agent_id IS NOT NULL
-                UNION SELECT g.agent_id FROM public.share_grants g
-                WHERE g.share_id=d.share_id AND g.agent_id IS NOT NULL
-            ) readers
+            SELECT count(*) FROM public.share_effective_access e
+            WHERE e.share_id=d.share_id AND e.agent_id IS NOT NULL
          )>1)"
     } else {
         "d.metadata->'document_path',false"

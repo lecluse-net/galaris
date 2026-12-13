@@ -39,6 +39,10 @@ pub(super) const OUTPUT_RETRIES: u32 = 2;
 pub(super) struct WorkObjectiveSeal {
     pub(super) kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) topic_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) contact: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) external_target: Option<crate::app::harnesses::external::Target>,
     pub(super) round: RoundClaim,
     pub(super) input_id: Uuid,
@@ -218,6 +222,7 @@ pub(super) async fn accepted_anchor_in(
          JOIN public.messenger_messages input ON input.id=i.message_id AND input.messenger_room_id=r.room_id
          WHERE r.id=$1 AND a.id=$2 AND a.lease_token=$3 AND i.message_id=$4 AND r.room_id=$5
            AND r.requester_user_id=$6 AND r.topic_id IS NOT DISTINCT FROM $7
+           AND r.contact_memory_item_id IS NOT DISTINCT FROM $11 AND input.contact_memory_item_id IS NOT DISTINCT FROM $11
            AND r.driver_code='internal' AND NOT r.response_only AND r.voice_session_id IS NULL
            AND r.resolved_by_round_id IS NULL AND r.control_action IS NULL
            AND r.status='SUCCEEDED' AND r.delivery_state='DELIVERED' AND r.effect_started
@@ -239,6 +244,7 @@ pub(super) async fn accepted_anchor_in(
     .bind(PREPARATION_WORKER)
     .bind(round_admission(round))
     .bind(completed_at)
+    .bind(seal.contact)
     .fetch_optional(&mut **db)
     .await
     .map_err(|_| InferenceError::Storage)?
@@ -332,6 +338,7 @@ async fn accepted_receipt_in(
         .ok_or(InferenceError::Forbidden)?;
     let (seal, request) = decode_frozen(inference_id, &frozen, &authority)?;
     if state != InferenceState::Completed
+        || seal.topic_id != scope.topic_id
         || seal.round.agent_id != scope.agent_id
         || authority.requester_user_id != Some(scope.requester)
         || !result.success
@@ -515,6 +522,9 @@ async fn load_source(
     completed_at: Option<DateTime<Utc>>,
     already_accepted: bool,
 ) -> Result<Source, InferenceError> {
+    if seal.topic_id != scope.topic_id {
+        return Err(InferenceError::Forbidden);
+    }
     let round = &seal.round;
     let source = sqlx::query_as::<_, Source>(
         r#"SELECT m.text AS source_text, r.language, a.inference_admission AS admission,
@@ -530,6 +540,7 @@ async fn load_source(
            JOIN public.messenger_users sender ON sender.id=m.sender_messenger_user_id AND sender.id=m.messenger_user_id
            WHERE r.id=$1 AND a.id=$2 AND a.lease_token=$3 AND l.message_id=$4 AND l.sequence=1
              AND r.room_id=$5 AND r.requester_user_id=$6 AND c.agent_id=$7
+             AND r.contact_memory_item_id IS NOT DISTINCT FROM $12 AND m.contact_memory_item_id IS NOT DISTINCT FROM $12
              AND r.topic_id IS NOT DISTINCT FROM $8 AND a.worker_id=$9 AND r.driver_code='internal'
              AND a.started_at<=COALESCE($10::timestamptz,clock_timestamp()) AND a.inference_admission IS NOT NULL
              AND NOT r.response_only AND NOT r.contact_authorization_pending
@@ -572,6 +583,7 @@ async fn load_source(
     .bind(PREPARATION_WORKER)
     .bind(completed_at)
     .bind(already_accepted)
+    .bind(seal.contact)
     .fetch_optional(&mut **db)
     .await
     .map_err(|_| InferenceError::Storage)?
@@ -806,6 +818,8 @@ mod tests {
     #[test]
     fn frozen_effort_accepts_existing_explicit_values_and_requires_a_field_for_auto() {
         let seal = WorkObjectiveSeal {
+            topic_id: None,
+            contact: None,
             external_target: None,
             kind: "work_objective".into(),
             round: RoundClaim {

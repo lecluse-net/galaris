@@ -5,6 +5,53 @@
   indépendant dans `back/`. La première tranche porte sur la configuration,
   l’accès PostgreSQL, les sondes de santé et les tests isolés.
 
+## Point de reprise du 13 décembre 2026
+
+Le serveur actif est Rust dans `back/`. Le répertoire `back-python/` sert à
+comparer les comportements historiques. Pour le détail courant, lancer
+`make rust-migration-status` et consulter les contrats de
+[`tooling/rust-migration/contracts.txt`](../../tooling/rust-migration/contracts.txt).
+
+Le relevé du 13 décembre distingue 212 contrats branchés, 44 partiels et
+5 absents. Vingt parcours ont été ajoutés au registre, dont neuf écarts
+qui n’étaient pas comptés séparément. Ces chiffres décrivent le branchement
+du code et ne constituent pas une recette de tous les modules.
+
+- **Objectifs et travail.** Le test PostgreSQL
+  `postgres_goal_referrer_waits_reminds_and_resumes_once` exerce le Chat,
+  la réponse à une relance par un membre de l’équipe et une question Matrix
+  en salon direct avec serveur simulé. Le rejeu du message Matrix ne crée
+  ni second tour de conversation ni seconde reprise. Le compte doit être lié
+  et avoir déjà échangé avec l’agent. Les autres canaux restent à porter.
+- **Outils agentiques.** Les commandes de travail, la recherche en mémoire
+  privée, les compétences, les captures d’écran avec consentement et les
+  appels sortants Nextcloud Talk ont des parcours natifs. Restent à exposer
+  les sessions navigateur, l’exécution et le contrôle de commandes Console.
+- **Messages vocaux.** `messenger_send_audio_message` utilise la voix de
+  l’agent pour envoyer un MP3 au demandeur du travail dans son Chat privé.
+  La politique par défaut demande une approbation. La sélection du dernier
+  salon externe et la livraison audio via les passerelles restent à porter.
+- **Lab.** `lab_process_campaign_start` passe par le planificateur Rust.
+  Le lancement exige l’approbation humaine, l’accès de l’agent au document
+  et la capacité automatique `process_start`. Le test PostgreSQL
+  `postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope`
+  enchaîne `lab_process_dataset_generate` et une campagne simulée.
+  Il vérifie la création d’un document privé, le refus sans capacité de
+  lancement, la valeur obtenue en sortie et un unique appel au fournisseur
+  simulé malgré le rejeu. Aucun effet réel ni fournisseur payant n’a été
+  sollicité. Après une interruption de la génération, la clé reste réservée
+  pour éviter une seconde facturation. Les entrées de fichiers en mode réel
+  restent indisponibles.
+- **Catalogue de services.** `service_catalog_refresh` utilise le même index
+  que l’administration des connexions. Le test PostgreSQL
+  `postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope`
+  vérifie la sélection par service et par agents, le refus hors périmètre,
+  l’approbation humaine et le rejeu sans nouvelle indexation.
+- **Parcours à terminer.** Les appels Matrix sortants restent absents.
+  Les processus externes, les reprises de travaux historiques et les effets
+  différés des fournisseurs restent à qualifier sur les parcours concernés.
+  Les rubriques historiques plus bas conservent leurs résultats d’origine.
+
 ## Cible de réception
 
 Le travail se poursuit dans l’artefact `dbadmin-rust2`. Le résultat attendu est le
@@ -1104,7 +1151,7 @@ les processus externes, les médias et les anciens travaux interrompus.
 
 `make rust-migration-status` génère un tableau du checkout courant, modifications locales
 et sources non ignorées incluses. Les composants appelés directement
-au démarrage sans déclaration dans `back/modules.py`, comme
+au démarrage sans déclaration dans `back-python/modules.py`, comme
 `core.websocket`, restent recensés et peuvent être reçus. Ils ne gonflent
 pas le nombre de modules déclarés côté Python. Le relevé sépare trois mesures :
 

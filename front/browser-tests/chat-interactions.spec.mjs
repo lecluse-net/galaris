@@ -125,6 +125,17 @@ test('a rich approval body keeps its editorial structure and response controls',
   await expect(detail).toBeHidden()
   await expect(approval.getByRole('link', { name: document.title })).toBeFocused()
   await expect(approval.getByRole('button', { name: 'Autoriser cette action' })).toBeEnabled()
+
+  // The same pending decision must remain actionable from an embedded task.
+  await jsonRoute(page, '**/api/chat/objects/*/conversation', { room_id: room.id })
+  await jsonRoute(page, '**/api/chat/rooms/room-1?*', room)
+  await mount(page, 'app/chat/components/EmbeddedConversationPanel.vue', {
+    props: { objectUri: 'galaris://project_task/42', compact: true },
+    privileges: ['CHAT_ACCESS', 'CHAT_SEND', 'DOCUMENT_ACCESS'], locale: 'fr', shell: true,
+  })
+  await expect(approval.getByRole('heading', { name: 'Créer un agent' })).toBeVisible()
+  await expect(approval.getByRole('button', { name: 'Autoriser cette action' })).toBeEnabled()
+  await expect(approval.getByRole('button', { name: 'Refuser cette action' })).toBeEnabled()
 })
 
 for (const [locale, expected] of [

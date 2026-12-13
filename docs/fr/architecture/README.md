@@ -17,6 +17,7 @@ couplage Python documentent l’archive de référence, absente du serveur dépl
 | Comprendre les règles non négociables | [Invariants](invariants.md) |
 | Suivre un travail et son driver | [Exécution agentique](flows/agent-execution.md) |
 | Suivre un message et son bridge | [Messagerie](flows/messaging.md) |
+| Intégrer une conversation et ses outils | [Conversations intégrées](flows/conversations.md) |
 | Auditer le Messenger interne | [Validation architecture et données](chat-validation.md) |
 | Comprendre session, rappel et consolidation | [Mémoire](flows/memory.md) |
 | Comprendre l’entretien opportuniste en arrière-plan | [Dream](flows/dream.md) |

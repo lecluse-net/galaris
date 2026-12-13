@@ -201,6 +201,8 @@ impl Source {
                 resource_uris: &[],
                 displayed_repository: None,
                 project_task_id: None,
+                context_hash: None,
+                context_service: None,
             },
             None,
         )
@@ -330,6 +332,8 @@ async fn postgres_chat_prepared_work_admission_replays_acknowledgement_and_termi
             resource_uris: &[],
             displayed_repository: None,
             project_task_id: None,
+            context_hash: None,
+            context_service: None,
         },
         None,
     )
@@ -643,6 +647,8 @@ async fn reserve_preparation(
         source_id: Some(format!("round:{round}:attempt:{inference}")),
         origin_claim: Some(
             serde_json::to_value(WorkObjectiveSeal {
+                topic_id: None,
+                contact: None,
                 external_target: None,
                 kind: "work_objective".into(),
                 round: round_claim,

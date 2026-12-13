@@ -72,10 +72,12 @@
                 </q-list>
               </q-menu>
             </q-btn><q-btn v-if="canCustomizeSelectedRoom" flat round icon="settings" :aria-label="t('chat.roomPreferences.open')" @click="preferencesDialog=true" /><VoiceCallPanel v-if="store.viewerAgentId === null && store.selectedRoom.agent_active && canCall && store.callAvailable" :room-id="store.selectedRoom.id" :language="locale" :active-call-id="store.activeCall?.call_id" :stopping-call-id="store.stoppingCallId" :ended-call-id="store.endedCallId" :mobile="$q.screen.lt.md" @error="reportError" @starting="store.prepareCallStart" @stopping="store.markCallStopping" @ended="refreshAfterCallEnded" /></q-toolbar>
-          <div class="message-scroll-zone">
-            <q-scroll-area ref="messageScrollArea" class="message-scroll" @scroll="onMessageScroll" @wheel.passive="beginConversationHistoryNavigation" @touchstart.passive="beginConversationHistoryNavigation"><div v-if="store.loadingOlderMessages" class="history-loader"><q-spinner color="primary" size="20px" /></div><MessageTimeline ref="messageTimeline" :room-id="store.selectedRoom.id" :messages="store.messages" :activity="store.activity" :live-round="store.liveRound" :pending-transcriptions="store.pendingVoiceTranscriptions" :deep-submissions="deepRoom?.submissions" :deep-events="deepEvents" :can-fork-deep="canCreateRoom" :forking-deep="forkingDeep" @deep-fork="forkDeep" @deep-stop="stopDeep" @deep-inspect="deep.openActivity" :agent-id="store.selectedRoom.agent_id" :agent-name="store.selectedRoom.agent_name" :loading="store.loadingSelectedRoom" :viewer-agent-id="store.viewerAgentId" :show-agent-avatars="!store.selectedRoom.source" :allow-reply="canWriteSelectedRoom" @controlled="store.refreshSelected" :can-insert-mcp-table="canInsertMcpTable" @insert-mcp-table="insertMcpTable" :can-read-documents="canReadDocuments" :can-edit-documents="canEditDocuments" @open-document="openConversationDocument" @open-repository="openRepository" @open-directory="openDirectory" @reply="message => replyingTo = message" @topic-changed="refreshMessageTopics" @history-navigation="beginConversationHistoryNavigation" @block-rendered="scrollRenderedConversationToBottom" @layout-changed="keepConversationAtBottom" @message-visible="markVisibleMessageRead" /></q-scroll-area>
-            <ScrollToBottomButton :visible="showScrollToBottom" @click="scrollConversationToBottom" />
-          </div>
+          <ConversationMessages ref="messageTimeline" :store="store" :deep="deep" :visible="conversationSurfaceVisible"
+            :allow-reply="canWriteSelectedRoom" :can-fork-deep="canCreateRoom" :forking-deep="forkingDeep"
+            :can-insert-mcp-table="canInsertMcpTable" :can-read-documents="canReadDocuments" :can-edit-documents="canEditDocuments"
+            @deep-fork="forkDeep" @insert-mcp-table="insertMcpTable" @open-document="openConversationDocument"
+            @open-repository="openRepository" @open-directory="openDirectory" @reply="replyingTo = $event"
+            @topic-changed="refreshMessageTopics" @error="reportError" />
           <template v-if="canWriteSelectedRoom"><q-separator /><Composer ref="composer" :before-send="prepareMessage" :room-id="store.selectedRoom.id" :agent-id="store.selectedRoom.agent_id" :sending="store.sending" :commands="composerCommands" :deep-mode="deepRoom?.enabled" :reply-to="replyingTo" :topic-id="selectedTopicId" :can-select-topic="canSelectTopic" :max-attachment-bytes="store.status?.max_attachment_bytes ?? 0" @send="sendMessage" @cancel-reply="replyingTo=null" @update:topic-id="selectedTopicId=$event" @error="reportError" /></template>
         </template>
       </main>
@@ -225,10 +227,9 @@ import { apiErrorDetail, sessionGeneration } from '@/core/api'
 import { websocket } from '@/core/websocket'
 import { privileges } from '@/core/authorize'
 import { usePrivilegeStore } from '@/core/authorize/facade'
-import RoomList from '../components/RoomList.vue'; import MessageTimeline from '../components/MessageTimeline.vue'; import Composer from '../components/Composer.vue'; import AgentWorkItemsPanel from '../components/AgentWorkItemsPanel.vue'; import VoiceCallPanel from '../components/VoiceCallPanel.vue'; import InternalAgentAvatar from '../components/InternalAgentAvatar.vue'
+import RoomList from '../components/RoomList.vue'; import ConversationMessages from '../components/ConversationMessages.vue'; import Composer from '../components/Composer.vue'; import AgentWorkItemsPanel from '../components/AgentWorkItemsPanel.vue'; import VoiceCallPanel from '../components/VoiceCallPanel.vue'; import InternalAgentAvatar from '../components/InternalAgentAvatar.vue'
 import { defineAsyncView } from '@/core/util/facade'
 const RoomPreferencesDialog = defineAsyncView(() => import('../components/RoomPreferencesDialog.vue'))
-import ScrollToBottomButton from '../components/ScrollToBottomButton.vue'
 import { useDeepConversation } from '../useDeepConversation'
 const RoomCreateDialog = defineAsyncView(() => import('../components/RoomCreateDialog.vue'))
 import ChatWelcome from '../components/ChatWelcome.vue'
@@ -245,7 +246,6 @@ import type { ChatParticipant, ConversationDocumentReference } from '../types'
 import { useChatInboxStore } from '../stores/inbox'
 import { sourceTranslationKey } from '../sourcePresentation'
 import { useChatStore } from '../stores/chat'; import { chatService as service } from '../services/chatService'; import type { ChatViewerAgent, MessageTopicChange, MessengerMessage, MessengerRoom, ReasoningEffort, RecipientCatalog } from '../types'
-import { useConversationVisibility } from '../useConversationVisibility'
 
 const $q=useQuasar(); const {t,locale}=useI18n(); const route=useRoute(); const store=useChatStore(); const inboxStore=useChatInboxStore(); const privilegeStore=usePrivilegeStore(); const mobileView=ref<'conversation'|'details'>('details'); const createDialog=ref(false); const creatingRoom=ref(false); const preferencesDialog=ref(false); const savingRoomPreferences=ref(false); const archivingRoom=ref(false); const conversationsExpanded=ref(false); const workItemsExpanded=ref(false); const documentsExpanded=ref(false); const processesExpanded=ref(false); const recipients=ref<RecipientCatalog>({agents:[]}); const viewerAgents=ref<ChatViewerAgent[]>([]); const roomSearch=ref(''); const replyingTo=ref<MessengerMessage|null>(null); const selectedTopicId=ref<string|null>(null)
 const roomFiltersVisible = ref(false)
@@ -253,13 +253,13 @@ const deep = useDeepConversation(() => {
   const room = store.selectedRoom
   return room && room.source === null && room.kind === 'direct' && store.viewerAgentId === null ? room.id : null
 })
-const { room: deepRoom, events: deepEvents, error: deepError } = deep
+const { room: deepRoom, error: deepError } = deep
 const forkingDeep = ref<string | null>(null)
 const composerCommands = computed(() => deepRoom.value?.enabled
   && deepRoom.value.submissions.some(submission => submission.can_steer)
   ? [...store.commands, 'steer' as const] : store.commands)
 const deepFilter = ref('all')
-const messageTimeline = ref<InstanceType<typeof MessageTimeline> | null>(null)
+const messageTimeline = ref<InstanceType<typeof ConversationMessages> | null>(null)
 const deepInputLabels = computed(() => Object.fromEntries(store.messages.map(item => [item.id, item.text])))
 const deepActivityItems = computed(() => [...(deepRoom.value?.submissions ?? [])].reverse().filter(item => {
   if (deepFilter.value === 'running') return ['running', 'queued', 'steering'].includes(item.state)
@@ -271,7 +271,7 @@ async function goToDeep(messageId: string, submissionId: string): Promise<void> 
   const roomId = store.selectedRoom?.id
   deep.openActivity(submissionId)
   mobileView.value = 'conversation'
-  beginConversationHistoryNavigation()
+  messageTimeline.value?.beginNavigation()
   while (store.hasOlderMessages) {
     await nextTick()
     if (store.selectedRoom?.id !== roomId) return
@@ -287,14 +287,6 @@ async function goToDeep(messageId: string, submissionId: string): Promise<void> 
   }
 }
 
-async function stopDeep(submissionId: string): Promise<void> {
-  const roomId = store.selectedRoom?.id
-  if (!roomId) return
-  await report(async () => {
-    await service.stopDeep(roomId, submissionId)
-    if (store.selectedRoom?.id === roomId) deep.scheduleRefresh()
-  })
-}
 async function forkDeep(submissionId: string): Promise<void> {
   const roomId = store.selectedRoom?.id
   if (!roomId || !canCreateRoom.value || forkingDeep.value) return
@@ -650,31 +642,14 @@ function pasteIntoConversation(event: ClipboardEvent): void {
   composer.value?.pasteAttachments(event)
 }
 
-const { markVisibleMessageRead } = useConversationVisibility({
-  roomId: () => store.selectedRoom?.id ?? null,
-  visible: () => conversationSurfaceVisible.value,
-  canRead: () => !store.loadingSelectedRoom && store.viewerAgentId === null,
-  markRead: id => store.markSelectedRoomRead(id),
-  setDisplayedRoom: id => store.setDisplayedRoom(id),
-})
-type MessageScrollArea = { getScroll: () => { verticalSize: number }; setScrollPosition: (axis: 'vertical', offset: number, duration?: number) => void; setScrollPercentage: (axis: 'vertical', offset: number, duration?: number) => void }
-type MessageScrollInfo = { verticalPosition: number; verticalSize: number; verticalContainerSize: number }
 type BottomScrollablePanelHandle = { scrollToBottom: () => void }
-const messageScrollArea=ref<MessageScrollArea|null>(null)
 const agentWorkItemsPanel=ref<BottomScrollablePanelHandle|null>(null)
 const conversationProcessesPanel=ref<BottomScrollablePanelHandle|null>(null)
 const conversationDocumentsPanel=ref<(BottomScrollablePanelHandle & { openCreateDocument: () => void; removeDocument: (documentId: string) => void })|null>(null)
 const messengerGrid=ref<HTMLElement|null>(null)
 const conversationRatio=ref(68)
 const resizingColumns=ref(false)
-const showScrollToBottom=ref(false)
 let resizingPointerId:number|null=null
-let historyScrollEnabled=false
-let restoringHistoryPosition=false
-let followingConversationBottom=false
-let historyNavigationRequested=false
-let conversationScrollRevision=0
-const conversationBottomThreshold=24
 function chatPageStyle(offset:number,height:number):{height:string;minHeight:string}{const availableHeight=Math.max(0,height-offset);return{height:`${availableHeight}px`,minHeight:`${availableHeight}px`}}
 const messengerGridStyle=computed(()=>store.selectedRoom ? {'--conversation-width':`clamp(420px, calc(${conversationRatio.value}% - ${8*conversationRatio.value/100}px), calc(100% - 328px))`} : undefined)
 const visibleFromMessageId=computed(()=>store.messages.find(message=>!message.id.startsWith('pending:'))?.id ?? null)
@@ -748,13 +723,7 @@ function reportError(error:unknown){$q.notify({type:'negative',message:apiErrorD
 async function copyRoomId():Promise<void>{const roomId=store.selectedRoom?.id;if(!roomId)return;try{await copyToClipboard(roomId);$q.notify({type:'positive',icon:'content_copy',message:t('chat.roomIdCopied'),timeout:1600})}catch{$q.notify({type:'negative',message:t('chat.copyRoomIdError')})}}
 function refreshAfterCallEnded(){void store.refreshSelected().catch(()=>undefined)}
 function refreshMessageTopics(change:MessageTopicChange){store.applyMessageTopicChange(change);void report(()=>store.refreshSelected())}
-function nextAnimationFrame():Promise<void>{return new Promise<void>(resolve=>window.requestAnimationFrame(()=>resolve()))}
-async function scrollInitialConversationToBottom(revision:number):Promise<void>{await nextTick();for(let attempt=0;attempt<3;attempt+=1){await nextAnimationFrame();if(revision!==conversationScrollRevision)return;const scroll=messageScrollArea.value;if(!scroll)return;scroll.setScrollPosition('vertical',scroll.getScroll().verticalSize,0)}}
-function scrollConversationToBottom():void{conversationScrollRevision+=1;followingConversationBottom=true;historyNavigationRequested=false;showScrollToBottom.value=false;const scroll=messageScrollArea.value;if(scroll)scroll.setScrollPosition('vertical',scroll.getScroll().verticalSize,0)}
-function beginConversationHistoryNavigation():void{conversationScrollRevision+=1;followingConversationBottom=false;historyScrollEnabled=true;historyNavigationRequested=true}
-function keepConversationAtBottom():void{if(!followingConversationBottom)return;window.requestAnimationFrame(()=>{if(followingConversationBottom)messageScrollArea.value?.setScrollPercentage('vertical',1,0)})}
-async function scrollRenderedConversationToBottom():Promise<void>{const revision=++conversationScrollRevision;followingConversationBottom=true;historyScrollEnabled=false;historyNavigationRequested=false;showScrollToBottom.value=false;await scrollInitialConversationToBottom(revision);await nextAnimationFrame();if(revision!==conversationScrollRevision)return;historyScrollEnabled=true}
-async function scrollInitialChatZonesToBottom():Promise<void>{await scrollRenderedConversationToBottom();agentWorkItemsPanel.value?.scrollToBottom();conversationProcessesPanel.value?.scrollToBottom();conversationDocumentsPanel.value?.scrollToBottom()}
+async function scrollInitialChatZonesToBottom():Promise<void>{await nextTick();await messageTimeline.value?.scrollToBottom();agentWorkItemsPanel.value?.scrollToBottom();conversationProcessesPanel.value?.scrollToBottom();conversationDocumentsPanel.value?.scrollToBottom()}
 async function searchRooms(value:string){roomSearch.value=value;await report(()=>store.loadRooms(value))}
 async function toggleExternalRooms(value:boolean){await report(()=>store.loadRooms(roomSearch.value,value))}
 async function toggleArchivedRooms(value:boolean){await report(()=>store.loadRooms(roomSearch.value,store.includeExternalRooms,value))}
@@ -789,9 +758,6 @@ async function selectRequestedRoom(initial = false): Promise<boolean> {
     return false
   }
   if (documentPageDisposed || request !== roomSelectionRequest || requestedRoomId(route.query.room) !== roomId) return false
-  followingConversationBottom = true
-  historyScrollEnabled = false
-  showScrollToBottom.value = false
   replyingTo.value = null
   selectedTopicId.value = null
   mobileView.value = room ? 'conversation' : 'details'
@@ -822,7 +788,6 @@ async function sendMessage(text:string,files:File[]|undefined,reasoningEffortOve
   }
   finally { acknowledge(accepted) }
 }
-async function onMessageScroll(info:MessageScrollInfo){const atBottom=info.verticalSize-info.verticalContainerSize-info.verticalPosition<=conversationBottomThreshold;showScrollToBottom.value=historyScrollEnabled&&!atBottom;if(!historyScrollEnabled||restoringHistoryPosition)return;if(atBottom&&(info.verticalPosition>120||!store.hasOlderMessages))void store.loadRecentMessages().catch(()=>undefined);if(!historyNavigationRequested||info.verticalPosition>120||store.loadingOlderMessages||!store.hasOlderMessages)return;restoringHistoryPosition=true;const roomId=store.selectedRoom?.id;const previousSize=info.verticalSize;const previousPosition=info.verticalPosition;try{await store.loadOlderMessages();await nextTick();if(store.selectedRoom?.id!==roomId)return;const currentSize=messageScrollArea.value?.getScroll().verticalSize ?? previousSize;messageScrollArea.value?.setScrollPosition('vertical',previousPosition+currentSize-previousSize);await nextAnimationFrame();await nextAnimationFrame()}finally{restoringHistoryPosition=false}}
 async function openCreate(agentId?:number){if(!canCreateRoom.value)return;await report(async()=>{const result=agentId === undefined ? await service.recipients() : {agents:homeAgents.value};if(!canCreateRoom.value)return;recipients.value=result;initialAgentId.value=result.agents.some(agent=>agent.agent_id===agentId)?agentId??null:null;createDialog.value=true})}
 async function createRoom(agentId:number,label:string,topicId:string|null,showLastMessage:boolean){creatingRoom.value=true;try{await report(async()=>{const room=await service.createRoom(agentId,label,topicId,showLastMessage);createDialog.value=false;await store.loadRooms();await selectRoom(room)})}finally{creatingRoom.value=false}}
 async function saveRoomPreferences(label:string,showLastMessage:boolean,topicId:string|null){savingRoomPreferences.value=true;try{await store.updateRoomPreferences(label,showLastMessage);if(canEditConversationTopic.value&&topicId!==store.selectedRoom?.topic_id)await store.updateRoomTopic(topicId);preferencesDialog.value=false}catch(error){reportError(error)}finally{savingRoomPreferences.value=false}}
@@ -986,13 +951,6 @@ function onObservedEvent(event: { data?: { room_id?: string; document_id?: strin
 .room-id-copy :deep(.q-icon) { font-size: 13px; }
 .room-id-copy:hover,
 .room-id-copy:focus-visible { color: var(--q-primary); }
-.message-scroll-zone { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; }
-.message-scroll { width: 100%; height: 100%; min-width: 0; min-height: 0; }
-.message-scroll :deep(.q-scrollarea__container) { overflow-x: hidden; overflow-anchor: none; }
-.message-scroll :deep(.q-scrollarea__content) { width: 100%; min-width: 0 !important; max-width: 100%; }
-.message-scroll :deep(.q-scrollarea__bar--h),
-.message-scroll :deep(.q-scrollarea__thumb--h) { display: none; }
-.history-loader { display: flex; justify-content: center; padding: 7px; background: var(--chat-page-bg); }
 .sidebar-mobile-toolbar { flex: 0 0 auto; min-height: 48px; background: var(--chat-surface); border-bottom: 1px solid var(--chat-border); }
 .sidebar-mobile-toolbar .q-toolbar__title { font-size: .9rem; font-weight: 600; }
 .sidebar-home-toolbar { flex: 0 0 auto; }

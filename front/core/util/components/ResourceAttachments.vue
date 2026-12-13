@@ -187,7 +187,7 @@
   <q-dialog data-confirmation v-model="removeOpen">
     <q-card class="document-attachments__confirm galaris-dialog-card">
       <DialogHeader :title="t('documents.removeAttachmentTitle')" :close-label="t('common.close')" />
-      <q-card-section class="galaris-dialog-body">{{ t('documents.removeAttachmentConfirm', { name: removalAttachment?.name }) }}<p v-if="removalInUse" class="text-warning q-mt-sm">{{ t('documents.attachmentInUse') }}</p></q-card-section>
+      <q-card-section class="galaris-dialog-body">{{ removalMessage?.(removalAttachment?.name ?? '') ?? t('documents.removeAttachmentConfirm', { name: removalAttachment?.name }) }}<p v-if="removalInUse" class="text-warning q-mt-sm">{{ t('documents.attachmentInUse') }}</p></q-card-section>
       <q-separator />
       <q-card-actions class="galaris-dialog-actions" align="right">
         <q-btn outline color="primary" v-close-popup  :label="t('memory.cancel')" />
@@ -215,11 +215,12 @@ import type { ContextAction } from '../contextActions'
 import RenameFileButton from './RenameFileButton.vue'
 import FileContextMenu from './FileContextMenu.vue'
 
-const { resourceId, agentId = null, attachments, editable = false, loading = false, content = '', allowInsertion = false, previewOnly = false, showHeading = true, compact = false, resourceSource, emptyLabel, heading, dragHtml } = defineProps<{
+const { resourceId, agentId = null, attachments, editable = false, loading = false, content = '', allowInsertion = false, previewOnly = false, showHeading = true, compact = false, resourceSource, emptyLabel, heading, dragHtml, removalMessage } = defineProps<{
   compact?: boolean
   dragHtml?: (attachment: T) => string
   emptyLabel?: string
   heading?: string
+  removalMessage?: (name: string) => string
   resourceSource: AttachmentSource<T>
   previewOnly?: boolean
   showHeading?: boolean

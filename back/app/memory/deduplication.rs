@@ -101,21 +101,18 @@ async fn live(
     let Some(head) = items::head(tx, candidate.memory_id, Some(agent), false).await? else {
         return Ok(projection(tx, agent, candidate).await?.is_some());
     };
-    if !head.can_replace_content || head.revision != candidate.revision {
+    if head.temporal.is_some() || !head.can_replace_content || head.revision != candidate.revision {
         return Ok(false);
     }
-    let Some(body) = head
-        .content
-        .as_deref()
-        .and_then(crate::core::editorial::paragraph)
-    else {
+    use crate::core::editorial::fragment::{Profile, parse_fragment};
+    let Some(body) = head.content.as_deref().and_then(|html| {
+        parse_fragment(html, Profile::RichText, true)
+            .and_then(|fragment| fragment.visible_text())
+            .ok()
+    }) else {
         return Ok(false);
     };
-    let text = body
-        .visible
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let text = body.split_whitespace().collect::<Vec<_>>().join(" ");
     let excerpt = candidate
         .excerpt
         .split_whitespace()

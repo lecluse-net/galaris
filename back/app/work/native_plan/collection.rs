@@ -250,7 +250,7 @@ async fn freeze(
             && r["metadata"]["produced"] == true
     });
     let entry = created.next().ok_or(InferenceError::Forbidden)?;
-    if created.next().is_some() || entry["reference"] != uri || entry["state"] != "active" {
+    if created.next().is_some() || entry["reference"] != uri || !crate::app::work::file_links::active(entry) {
         return Err(InferenceError::Forbidden);
     }
     let operation = Uuid::deserialize(&entry["metadata"]["operation_id"])

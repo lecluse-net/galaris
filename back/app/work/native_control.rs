@@ -68,6 +68,9 @@ pub(super) async fn hold_waiting(
     scope: Scope,
     id: Uuid,
 ) -> Result<(), LaunchError> {
+    if queued_chat_hold(tx, scope, id, true).await? {
+        return Ok(());
+    }
     let (paused, standalone): (bool, bool) = sqlx::query_as(
         "SELECT w.paused, COALESCE(w.lease_owner=$4 AND w.lease_token IS NULL AND NOT w.cancel_requested AND (
             (w.status='CREATE' AND w.attempt_count=0 AND w.parent_id IS NULL
@@ -93,6 +96,7 @@ pub(super) async fn hold_waiting(
         sqlx::query("UPDATE public.work SET paused=true,updated_at=clock_timestamp(),updated_by=$2,
            revision=revision+1,data=COALESCE(data,'{}') || '{\"pause_reasons\":[\"user\"]}'::jsonb WHERE id=$1")
            .bind(id).bind(scope.user).execute(&mut **tx).await?;
+        crate::core::websocket::notify(tx, "task.update", None, serde_json::json!({"id":id})).await?;
     }
     Ok(())
 }
@@ -105,17 +109,18 @@ async fn waiting_hold(
     user: i32,
     hold: bool,
 ) -> Result<Option<Uuid>, LaunchError> {
-    Ok(sqlx::query_scalar(
-        r#"UPDATE public.work w SET data=jsonb_set(w.data,'{pause_reasons}',
-                CASE WHEN $4 THEN jsonb_build_array(w.data#>'{pause_reasons,0}','user'::text)
-                     ELSE jsonb_build_array(w.data#>'{pause_reasons,0}') END),
-              next_attempt_at=NULL, updated_by=$3,updated_at=clock_timestamp(),revision=revision+1
-           FROM public.work_attempts a
+    // The caller holds the Work lock. A replay must not invalidate an
+    // outstanding revision or publish a second update.
+    let waiting: Option<(Uuid, bool)> = sqlx::query_as(
+        r#"SELECT CASE WHEN a.data ? 'native_external' THEN a.id
+                       ELSE (a.data#>>'{native_text,inference_id}')::uuid END,
+                  (w.data->'pause_reasons') ? 'user'
+           FROM public.work w JOIN public.work_attempts a ON a.work_id=w.id
            WHERE w.id=$1 AND w.status='DISPATCH' AND w.paused AND w.lease_owner=$2
              AND NOT w.cancel_requested AND w.deleted_at IS NULL AND w.lease_token IS NULL
              AND (w.data->'pause_reasons' IN ('["approval","user"]'::jsonb,'["child","user"]'::jsonb)
-                  OR ($4 AND w.data->'pause_reasons' IN ('["approval"]'::jsonb,'["child"]'::jsonb)))
-             AND a.work_id=w.id AND a.attempt_number=w.attempt_count AND a.worker_id=$2
+                  OR ($3 AND w.data->'pause_reasons' IN ('["approval"]'::jsonb,'["child"]'::jsonb)))
+             AND a.attempt_number=w.attempt_count AND a.worker_id=$2
              AND a.finished_at IS NOT NULL AND a.phase='DISPATCH'
              AND ((w.data#>>'{pause_reasons,0}'='approval' AND a.status='WAITING_APPROVAL' AND (
                   (w.data#>'{native_retry,previous_attempt}'=to_jsonb(a.id)
@@ -126,15 +131,32 @@ async fn waiting_hold(
                OR (w.data#>>'{pause_reasons,0}'='child' AND a.status='WAITING_CHILDREN'
                    AND (a.data ? 'native_external' OR a.data ? 'native_text') AND a.data ? 'native_children'
                    AND w.execution_result=a.data->'native_child_result'))
-           RETURNING CASE WHEN a.data ? 'native_external' THEN a.id
-                      ELSE (a.data#>>'{native_text,inference_id}')::uuid END"#,
+           FOR SHARE OF a"#,
     )
     .bind(id)
     .bind(WORKER)
-    .bind(user)
     .bind(hold)
     .fetch_optional(&mut **tx)
-    .await?)
+    .await?;
+    let Some((inference, held)) = waiting else {
+        return Ok(None);
+    };
+    if held != hold {
+        sqlx::query(
+            "UPDATE public.work SET data=jsonb_set(data,'{pause_reasons}',
+                CASE WHEN $3 THEN jsonb_build_array(data#>'{pause_reasons,0}','user'::text)
+                     ELSE jsonb_build_array(data#>'{pause_reasons,0}') END),
+              next_attempt_at=NULL, updated_by=$2,updated_at=clock_timestamp(),revision=revision+1
+             WHERE id=$1",
+        )
+        .bind(id)
+        .bind(user)
+        .bind(hold)
+        .execute(&mut **tx)
+        .await?;
+        crate::core::websocket::notify(tx, "task.update", None, serde_json::json!({"id":id})).await?;
+    }
+    Ok(Some(inference))
 }
 
 /// Return the already recorded decision, waking only its pending successor.
@@ -241,6 +263,7 @@ pub(super) const QUEUED_CHAT_LINK: &str = r#"
       AND t.requester_agent_id IS NULL AND t.requester_user_id=r.requester_user_id
       AND NOT EXISTS (SELECT FROM public.work_attempts p WHERE p.work_id=t.id)
       AND t.messenger_connection_id=c.id AND t.message_platform='internal' AND t.message_group_id=room.id::text
+      AND t.topic_id IS NOT DISTINCT FROM r.topic_id
       AND t.data->>'origin'='conversation' AND t.data->'conversation_round_id'=to_jsonb(r.id)
       AND t.data->'message_id'=to_jsonb(input.id)
       AND room.kind='direct' AND room.conversation_type='text' AND r.voice_session_id IS NULL
@@ -275,6 +298,49 @@ pub(super) const QUEUED_CHAT_LINK: &str = r#"
           AND t.forced_effort IS NOT DISTINCT FROM (CASE WHEN t.forced_route='PLAN' THEN 'high' END)
       ))
 "#;
+
+/// Keep admission with the Chat queue. A manual hold changes neither the
+/// accepted submission nor the link that owns the eventual notification.
+pub(super) async fn queued_chat_hold(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: Scope,
+    id: Uuid,
+    hold: bool,
+) -> Result<bool, LaunchError> {
+    let paused: Option<bool> = sqlx::query_scalar(&format!(
+        "SELECT t.paused FROM public.work t
+         JOIN public.agents a ON a.id=t.agent_id AND a.deleted_at IS NULL
+         WHERE t.id=$1 AND t.deleted_at IS NULL AND (a.user_id=$2 OR $3)
+           AND t.status='CREATE' AND t.messenger_connection_id IS NOT NULL
+           AND t.next_attempt_at IS NULL AND EXISTS ({QUEUED_CHAT_LINK})
+           AND ((NOT t.paused AND NOT (t.data ? 'pause_reasons'))
+             OR (t.paused AND t.data->'pause_reasons'='[\"user\"]'::jsonb))
+         FOR NO KEY UPDATE OF t FOR SHARE OF a"
+    ))
+    .bind(id)
+    .bind(scope.user)
+    .bind(scope.global)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(paused) = paused else {
+        return Ok(false);
+    };
+    if paused != hold {
+        sqlx::query(
+            "UPDATE public.work SET paused=$2,revision=revision+1,updated_by=$3,
+             updated_at=clock_timestamp(),data=CASE WHEN $2
+               THEN jsonb_set(data,'{pause_reasons}','[\"user\"]'::jsonb)
+               ELSE data-'pause_reasons' END WHERE id=$1",
+        )
+        .bind(id)
+        .bind(hold)
+        .bind(scope.user)
+        .execute(&mut **tx)
+        .await?;
+        crate::core::websocket::notify(tx, "task.update", None, serde_json::json!({"id":id})).await?;
+    }
+    Ok(true)
+}
 
 /// Record the public cancellation while the current native attempt still owns
 /// the work, or before an admitted Chat Work has acquired its first lease.

@@ -143,6 +143,14 @@ pub(super) async fn check(
         panic!("empty choices")
     };
     assert_eq!(empty["items"], json!([]));
+    sqlx::query("INSERT INTO connection_function_state(connection_id,function_name,enabled,state)
+        VALUES($1,'process_pending',true,'ask')").bind(account).execute(&mut *probe).await?;
+    let offered = native::catalogue(&mut probe, ctx).await?;
+    let pending = offered.iter().find(|entry| entry.name == "process_pending").unwrap();
+    assert!(native::conversation_approval::required(ctx, &pending.binding));
+    assert!(native::invoke(&mut probe, ctx, &pending.binding, &action).await.is_err());
+    sqlx::query("DELETE FROM connection_function_state WHERE connection_id=$1 AND function_name='process_pending'")
+        .bind(account).execute(&mut *probe).await?;
     sqlx::query("UPDATE public.connections SET active=false WHERE id=$1")
         .bind(account)
         .execute(&mut *probe)

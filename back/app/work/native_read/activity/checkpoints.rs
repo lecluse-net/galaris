@@ -7,6 +7,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::{Scope, redact};
+use crate::app::harness::checkpoint::pydantic;
 
 const UNSAFE: &str = "The driver cannot safely amend the current execution checkpoint.";
 
@@ -33,7 +34,7 @@ pub(super) fn blocker(ops: &Value, leased: bool) -> Option<&'static str> {
     }
     let data = &checkpoint["data"];
     let can_rebase = match checkpoint["driver_code"].as_str() {
-        Some("internal") => internal_rebase(data),
+        Some("internal") => pydantic::assess_journal(data) != pydantic::Recovery::Unsafe,
         Some("claude_embedded") => {
             data["format"] == "galaris.claude-effects/v1"
                 && data["effects"]
@@ -43,86 +44,6 @@ pub(super) fn blocker(ops: &Value, leased: bool) -> Option<&'static str> {
         _ => false,
     };
     (!can_rebase).then_some(UNSAFE)
-}
-
-fn uuid(value: &Value) -> bool {
-    value.as_str().is_some_and(|s| Uuid::parse_str(s).is_ok())
-}
-
-fn internal_rebase(data: &Value) -> bool {
-    let Some(version @ 1..=5) = data["version"].as_u64() else {
-        return false;
-    };
-    let mut unresolved = false;
-    let marked = data["resume_reconcilable"] == true;
-    let Some(effects) = data["effects"].as_array() else {
-        return false;
-    };
-    for effect in effects {
-        let policy = effect
-            .get("effect_policy")
-            .map_or(Some("non_idempotent"), Value::as_str);
-        let non_idempotent = match policy {
-            Some("non_idempotent") => true,
-            Some("read" | "idempotent") => false,
-            _ => return false,
-        };
-        let operation = uuid(&effect["operation_id"]) && effect["tool_name"].is_string();
-        let mcp = operation && uuid(&effect["mcp_dispatch_attempt"]);
-        let rejected = effect["outcome"] == "rejected";
-        let document = operation
-            && effect["native_document_creation"] == true
-            && effect["tool_name"] == "file_create"
-            && matches!(
-                effect["arguments"]["path"].as_str(),
-                Some("document://" | "data://")
-            );
-        let ambiguous = match effect["status"].as_str() {
-            Some("started" | "outcome_unknown") => true,
-            Some("failed") => !rejected,
-            Some("completed") => false,
-            Some("interrupted") if !non_idempotent => false,
-            Some("not_dispatched") if version == 5 && mcp && rejected => false,
-            Some("error_reported")
-                if version >= 4
-                    && (rejected || effect["outcome"] == "unknown")
-                    && effect["result"]["schema"] == "galaris.tool-error/v1"
-                    && effect["result"]["status"] == "error"
-                    && effect["result"]["outcome"] == effect["outcome"] =>
-            {
-                document && !rejected
-            }
-            Some("waiting_for_authorization")
-                if version == 5
-                    && rejected
-                    && effect["authorization_request_id"]
-                        .as_str()
-                        .is_some_and(|s| !s.is_empty()) =>
-            {
-                false
-            }
-            _ => return false,
-        };
-        if !non_idempotent || !ambiguous {
-            continue;
-        }
-        unresolved = true;
-        let console = marked
-            && matches!(
-                effect["tool_name"].as_str(),
-                Some("console_exec" | "console_start")
-            )
-            && ["operation_id", "recovery_scope"]
-                .iter()
-                .all(|key| effect[*key].as_str().is_some_and(|s| !s.is_empty()));
-        let receipt = version == 5
-            && ((document && (marked || effect["status"] == "error_reported"))
-                || marked && (mcp || operation && effect["mcp_receipt"] == true));
-        if version < 3 || !(console || receipt) {
-            return false;
-        }
-    }
-    unresolved || data["resume_safe"] == true
 }
 
 fn bound(value: Value, depth: usize) -> Value {

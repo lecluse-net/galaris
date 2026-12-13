@@ -40,8 +40,11 @@ pub(crate) async fn apply(
         .as_array()
         .filter(|list| list.len() <= 12)
         .ok_or(INVALID)?;
+    let origin = WorkSource {
+        work,
+        contact: source.contact,
+    };
     let mut results = Vec::new();
-    let mut ids = Vec::new();
     for fact in facts {
         let draft = Draft::parse(&json!({"fact":fact}), agent)?;
         if !draft.documents.is_empty()
@@ -60,24 +63,20 @@ pub(crate) async fn apply(
             results.push(json!({"status":"rejected","memory_id":null,"created":false,"rejection_reason":"contact_coordinates"}));
             continue;
         }
-        let result = store(db, agent, work, draft, french, Some(source))
+        let result = store_scoped(db, agent, origin, draft, french, Some(source), None)
             .await
             .map_err(|_| InferenceError::Storage)?;
-        if let Some(item) = result["memory_id"].as_str() {
-            let id = Uuid::parse_str(item).map_err(|_| InferenceError::Storage)?;
-            sqlx::query("INSERT INTO public.memory_sources(id,item_id,work_id,source_kind,source_ref,excerpt,metadata)
-                VALUES(gen_random_uuid(),$1,$2,'work',$3,'','{\"projection_deferred_until_topic\":true}')
-                ON CONFLICT(item_id,source_kind,source_ref) DO NOTHING")
-                .bind(id).bind(work).bind(format!("work:{work}")).execute(&mut *db).await.map_err(|_|InferenceError::Storage)?;
-            ids.push(id);
-        }
         results.push(result);
     }
+    let ids = associate_work(db, agent, origin, &mut results).await?;
+    let pending = results
+        .iter()
+        .any(|r| r["topic_projection_pending"] == true);
     let linked = !ids.is_empty();
     Ok(
         json!({"acquisition_id":results.first().map(|r|&r["acquisition_id"]),"created":results.iter().any(|r|r["created"]==true),
         "status":if linked{"stored"}else if results.is_empty(){"ignored"}else{"rejected"},
         "memory_id":ids.first(),"memory_ids":ids,"facts":results,"source_associated":linked,"source_kind":linked.then_some("work"),
-        "work_associated":linked,"links_created":0,"topic_projection_pending":linked}),
+        "work_associated":linked,"links_created":0,"topic_projection_pending":pending}),
     )
 }

@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::goal::mcp::question;
+mod matrix;
 
 async fn provider(
     State(calls): State<Arc<AtomicUsize>>,
@@ -33,6 +34,16 @@ async fn provider(
 #[ignore = "requires synchronized disposable PostgreSQL rust_test and local HTTP"]
 async fn postgres_goal_referrer_waits_reminds_and_resumes_once()
 -> Result<(), Box<dyn std::error::Error>> {
+    for (delegated, external) in [(false, false), (true, false), (true, true)] {
+        exercise_referrer(delegated, external).await?;
+    }
+    Ok(())
+}
+
+async fn exercise_referrer(
+    delegated: bool,
+    external: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let pool = PgPoolOptions::new()
         .max_connections(12)
@@ -45,16 +56,35 @@ async fn postgres_goal_referrer_waits_reminds_and_resumes_once()
         "rust_test"
     );
     let (owner, token) = user(&pool, &["GOAL_EDIT", "CHAT_ACCESS", "CHAT_SEND"]).await;
+    let (reviewer, answer_token) = if delegated {
+        user(&pool, &["CHAT_ACCESS", "CHAT_SEND"]).await
+    } else {
+        (owner, token.clone())
+    };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let calls = Arc::new(AtomicUsize::new(0));
     let (agent, _, _) = agent_fixture(
         &pool,
         owner,
-        owner,
+        reviewer,
         format!("http://{}/v1", listener.local_addr()?),
     )
     .await?;
+    if delegated {
+        let team: i32 = sqlx::query_scalar(
+            "INSERT INTO agent_groups(name,description) VALUES($1,'Synthetic review') RETURNING id",
+        )
+        .bind(format!("Review {}", Uuid::new_v4()))
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query("INSERT INTO agent_teams(agent_id,team_id) VALUES($1,$2)")
+            .bind(agent).bind(team).execute(&pool).await?;
+        sqlx::query("INSERT INTO team_users(team_id,user_id) VALUES($1,$2)")
+            .bind(team).bind(reviewer).execute(&pool).await?;
+    }
+    let homeserver = format!("http://{}", listener.local_addr()?);
     let upstream = Router::new()
+        .fallback(matrix::upstream)
         .route("/v1/chat/completions", post(provider))
         .with_state(calls.clone());
     let model = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
@@ -77,8 +107,17 @@ async fn postgres_goal_referrer_waits_reminds_and_resumes_once()
     sqlx::query("INSERT INTO services(code,label,description,connection_schema) VALUES('goal','Goal','','{}'),('chat','Chat','','{}') ON CONFLICT(code) DO NOTHING").execute(&pool).await?;
     let account:i32=sqlx::query_scalar("INSERT INTO connections(service_id,agent_id,active) SELECT id,$1,true FROM services WHERE code='goal' RETURNING id").bind(agent).fetch_one(&pool).await?;
     let chat:i32=sqlx::query_scalar("INSERT INTO connections(service_id,agent_id,active) SELECT id,$1,true FROM services WHERE code='chat' RETURNING id").bind(agent).fetch_one(&pool).await?;
+    let previous = crate::core::params::stored_value(&pool, "MESSENGER_ENABLED_CHANNELS").await?;
+    let channel = if external {
+        Some(matrix::setup(&pool, &key, agent, reviewer, &homeserver).await?)
+    } else {
+        None
+    };
+    let (connection, peer) = channel.map_or((chat, format!("user:{reviewer}")), |c| {
+        (c.connection_id, "@human:test".to_owned())
+    });
     let (status,result)=call(&client,Method::POST,&format!("{base}/goals"),Some(&token),Some(json!({"title":"Confirm option","agent_id":agent,"description":"<p>Verify the selected option.</p>","referrer_max_reminders":1,
-    "referrer":{"type":"MESSENGER","connection_id":chat,"user_id":format!("user:{owner}"),"display_name":"Owner"}}))).await;
+    "referrer":{"type":"MESSENGER","connection_id":connection,"user_id":peer,"display_name":"Reviewer"}}))).await;
     assert_eq!(status, StatusCode::CREATED, "{result}");
     let goal = Uuid::parse_str(result["id"].as_str().unwrap())?;
     let (status, result) = call(
@@ -106,48 +145,83 @@ async fn postgres_goal_referrer_waits_reminds_and_resumes_once()
    }
  }).await;
     let (work, child, room) = pending.expect("missing private Goal question");
-    for _ in 0..2 {
-        sqlx::query("UPDATE public.work SET data=jsonb_set(data,'{awaiting_reply,next_action_at}',to_jsonb(clock_timestamp()-interval '1 minute')) WHERE id=$1").bind(child).execute(&pool).await?;
-        question::advance(&pool).await?;
+    if let Some(channel) = channel {
+        matrix::reply(&pool, channel, &room).await?;
+    } else {
+        for _ in 0..2 {
+            sqlx::query("UPDATE public.work SET data=jsonb_set(data,'{awaiting_reply,next_action_at}',to_jsonb(clock_timestamp()-interval '1 minute')) WHERE id=$1").bind(child).execute(&pool).await?;
+            question::advance(&pool).await?;
+        }
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM messenger_messages WHERE messenger_room_id::text=$1 AND direction='outbound'").bind(&room).fetch_one(&pool).await?;
+        assert_eq!(count, 2);
+        let state: String = sqlx::query_scalar("SELECT status::text FROM goals WHERE id=$1")
+            .bind(goal)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(state, "PAUSED");
+        let path = format!("{base}/chat/rooms/{room}/messages");
+        let mut answer =
+            json!({"client_message_id":Uuid::new_v4(),"text":"Option Amber","expected_deep":false});
+        if delegated {
+            let reminder: Uuid = sqlx::query_scalar(
+                "SELECT r.id FROM messenger_messages r JOIN messenger_messages p
+               ON p.messenger_room_id=r.messenger_room_id AND p.remote_message_id=r.reply_to
+             WHERE r.messenger_room_id::text=$1 AND r.direction='outbound'
+               AND r.metadata->'interaction_reminder_prompt'=to_jsonb(p.id)",
+            )
+            .bind(&room)
+            .fetch_one(&pool)
+            .await?;
+            answer["reply_to_message_id"] = json!(reminder);
+            let (status, _) = call(
+                &client,
+                Method::POST,
+                &path,
+                Some(&token),
+                Some(answer.clone()),
+            )
+            .await;
+            assert!(matches!(
+                status,
+                StatusCode::NOT_FOUND | StatusCode::FORBIDDEN
+            ));
+        }
+        sqlx::query("UPDATE connections SET active=false WHERE id=$1")
+            .bind(account)
+            .execute(&pool)
+            .await?;
+        let (status, result) = call(
+            &client,
+            Method::POST,
+            &path,
+            Some(&answer_token),
+            Some(answer.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{result}");
+        sqlx::query("UPDATE connections SET active=true WHERE id=$1")
+            .bind(account)
+            .execute(&pool)
+            .await?;
+        let (status, result) = call(
+            &client,
+            Method::POST,
+            &path,
+            Some(&answer_token),
+            Some(answer.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{result}");
+        let (status, _) = call(
+            &client,
+            Method::POST,
+            &path,
+            Some(&answer_token),
+            Some(answer),
+        )
+        .await;
+        assert!(status.is_success());
     }
-    let count:i64=sqlx::query_scalar("SELECT count(*) FROM messenger_messages WHERE messenger_room_id::text=$1 AND direction='outbound'").bind(&room).fetch_one(&pool).await?;
-    assert_eq!(count, 2);
-    let state: String = sqlx::query_scalar("SELECT status::text FROM goals WHERE id=$1")
-        .bind(goal)
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(state, "PAUSED");
-    let path = format!("{base}/chat/rooms/{room}/messages");
-    let answer =
-        json!({"client_message_id":Uuid::new_v4(),"text":"Option Amber","expected_deep":false});
-    sqlx::query("UPDATE connections SET active=false WHERE id=$1")
-        .bind(account)
-        .execute(&pool)
-        .await?;
-    let (status, result) = call(
-        &client,
-        Method::POST,
-        &path,
-        Some(&token),
-        Some(answer.clone()),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{result}");
-    sqlx::query("UPDATE connections SET active=true WHERE id=$1")
-        .bind(account)
-        .execute(&pool)
-        .await?;
-    let (status, result) = call(
-        &client,
-        Method::POST,
-        &path,
-        Some(&token),
-        Some(answer.clone()),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{result}");
-    let (status, _) = call(&client, Method::POST, &path, Some(&token), Some(answer)).await;
-    assert!(status.is_success());
     let state = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let status: String = sqlx::query_scalar("SELECT status::text FROM work WHERE id=$1")
@@ -168,6 +242,12 @@ async fn postgres_goal_referrer_waits_reminds_and_resumes_once()
     worker.await?;
     model.abort();
     server.abort();
+    if external {
+        sqlx::query("UPDATE params SET value=$1 WHERE name='MESSENGER_ENABLED_CHANNELS'")
+            .bind(previous)
+            .execute(&pool)
+            .await?;
+    }
     assert_eq!(state, "SUCCESS");
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     Ok(())

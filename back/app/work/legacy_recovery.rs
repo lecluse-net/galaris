@@ -1,5 +1,5 @@
-//! Recover only Python leases that never crossed execution admission. This
-//! worker cannot reserve a model, call an effect or transfer lease ownership.
+//! Finalize committed successes and requeue only Python leases that never
+//! crossed execution admission. This worker cannot reserve a model or call a tool.
 //! The dispatcher independently authorizes any subsequent reservation.
 use super::{native_create, native_text::initial::coexist};
 use crate::core::{
@@ -18,11 +18,18 @@ mod tests;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 const EXPIRED: &str = "TimeoutError: Scheduler lease expired before the action completed.";
-const PENDING:&str="NOT w.paused AND NOT w.cancel_requested AND w.deleted_at IS NULL
+const PENDING:&str="w.deleted_at IS NULL
+ AND (w.status='SUCCESS' OR (NOT w.paused AND NOT w.cancel_requested))
  AND ((w.status='EXEC' AND w.lease_token IS NULL AND w.lease_owner IS NULL AND w.lease_expires_at IS NULL)
     OR (w.status IN ('CREATE','DISPATCH','EXEC','SUCCESS') AND w.lease_token IS NOT NULL
        AND w.lease_owner ~ '^[^:]+:[0-9]+:[0-9a-f]{8}$' AND w.lease_expires_at<=clock_timestamp()))
- AND (w.status='SUCCESS' OR w.data#>'{native_initial,coexist}' IS NOT NULL)";
+ AND (w.status='SUCCESS' OR w.data#>'{native_initial,coexist}' IS NOT NULL
+    OR (w.status='EXEC' AND w.lease_token IS NULL
+        AND (w.data#>>'{_agent_run_checkpoint,driver_code}'='internal'
+          OR jsonb_typeof(w.data->'_agent_run_identity')='object'
+          OR w.data#>>'{_delivery_receipt,status}'='started'
+          OR w.execution_result#>>'{failure,retry}' IN ('never','reconcile')
+          OR jsonb_typeof(w.execution_result->'tools_used')='array')))";
 
 pub(crate) async fn serve(pool: PgPool, key: Option<Arc<Encryption>>, shutdown: CancellationToken) {
     let mut timer = tokio::time::interval(Duration::from_secs(15));
@@ -182,23 +189,47 @@ async fn recover(pool: &PgPool, id: Uuid, key: Option<&Encryption>) -> Result<bo
         let Some(current) = claim else {
             return Ok(false);
         };
-        let base = current
-            .data
-            .as_ref()
-            .and_then(|d| d["base_cost"].as_f64())
-            .unwrap_or_default();
-        if !base.is_finite() || base < 0.0 || base > w.cost {
+        let base = match current.data.as_ref().and_then(|d| d.get("base_cost")) {
+            None | Some(Value::Null) => 0.0,
+            Some(value) => {
+                let Some(cost) = value.as_f64().or_else(|| value.as_str()?.parse().ok()) else {
+                    return Ok(false);
+                };
+                cost
+            }
+        };
+        if !base.is_finite() || base < 0.0 {
             return Ok(false);
         }
-        sqlx::query("UPDATE public.work_attempts SET status='SUCCESS',finished_at=clock_timestamp(),cost=$2 WHERE id=$1")
-            .bind(current.id).bind(w.cost-base).execute(&mut *tx).await?;
+        // A late pause or cancellation cannot invalidate a committed result.
+        // Preserve the scheduler's wait evidence without rescheduling the Work.
+        sqlx::query("UPDATE public.work_attempts a SET
+            status=CASE WHEN reasons ? 'approval' THEN 'WAITING_APPROVAL'
+                        WHEN paused AND reasons ?| ARRAY['child','await'] THEN 'WAITING_CHILDREN'
+                        ELSE 'SUCCESS' END,
+            data=CASE WHEN reasons ? 'approval' OR (paused AND reasons ?| ARRAY['child','await'])
+                      THEN coalesce(nullif(a.data,'null'::jsonb),'{}'::jsonb)
+                          || jsonb_build_object('pause_reasons',reasons)
+                      ELSE a.data END,
+            finished_at=clock_timestamp(),cost=$2
+            FROM (SELECT id,paused,CASE WHEN jsonb_typeof(data->'pause_reasons')='array'
+                  THEN data->'pause_reasons' END AS reasons FROM public.work WHERE id=$3) w
+            WHERE a.id=$1 AND a.work_id=w.id")
+            .bind(current.id).bind((w.cost-base).max(0.0)).bind(id).execute(&mut *tx).await?;
         sqlx::query(
             "UPDATE public.work SET lease_token=NULL,lease_owner=NULL,lease_expires_at=NULL,
-              next_attempt_at=NULL,last_error=NULL,consecutive_failures=0 WHERE id=$1",
+              cancel_requested=false,next_attempt_at=NULL,last_error=NULL,consecutive_failures=0 WHERE id=$1",
         )
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    } else if w.status == "EXEC" && w.lease_token.is_none()
+        && let Some(revision) = unsafe_orphan(&mut tx, id, w.data.as_ref()).await?
+    {
+        websocket::notify(&mut tx, "task.update", None, json!({"id":id})).await?;
+        tx.commit().await?;
+        super::collaboration::apply_terminal(pool, id, revision).await?;
+        return Ok(true);
     } else {
         if !w.direct || w.attempt_count != attempts.len() as i32 || !attempts.iter().all(pristine) {
             return Ok(false);
@@ -247,10 +278,38 @@ async fn recover(pool: &PgPool, id: Uuid, key: Option<&Encryption>) -> Result<bo
             .execute(&mut *tx)
             .await?;
         }
-        websocket::notify(&mut tx, "task.update", None, json!({"id":id})).await?;
     }
+    websocket::notify(&mut tx, "task.update", None, json!({"id":id})).await?;
     tx.commit().await?;
     Ok(true)
+}
+
+/// The caller holds the Work lock. A lost tool response is not permission
+/// to run the operation again. Keep the original result and effect journals.
+async fn unsafe_orphan(
+    tx: &mut Tx<'_>,
+    id: Uuid,
+    data: Option<&Value>,
+) -> Result<Option<i32>, sqlx::Error> {
+    use crate::app::harness::checkpoint::pydantic::{self, Recovery};
+    let unsafe_checkpoint = match data.and_then(|d| d.get("_agent_run_checkpoint")) {
+        None | Some(Value::Null) => false,
+        Some(checkpoint) => match pydantic::assess(checkpoint) {
+            Some(Recovery::Unsafe) => true,
+            Some(Recovery::Safe | Recovery::Reconcile) | None => return Ok(None),
+        },
+    };
+    let reason = match data.and_then(|d| d["language"].as_str()) {
+        Some("fr") => "La tâche interrompue n’a pas été relancée car une action a pu être exécutée.",
+        Some("zh") => "此工作事项可能已执行操作，因此不会自动重放。",
+        _ => "The interrupted work was not replayed because an action may already have run.",
+    };
+    sqlx::query_scalar(include_str!("legacy_recovery/orphan.sql"))
+        .bind(id)
+        .bind(reason)
+        .bind(unsafe_checkpoint)
+        .fetch_optional(&mut **tx)
+        .await
 }
 
 async fn expired(

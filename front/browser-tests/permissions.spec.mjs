@@ -41,7 +41,7 @@ for (const editable of [true, false]) test(`management scopes remain visible and
     })
   } })
   const panel = page.getByRole('region', { name: names.functions })
-  const select = panel.getByRole('group', { name: 'Scope for Synthetic topics (services.management_scope)', exact: true })
+  const select = panel.getByRole('group', { name: 'Scope for Topics (services.management_scope)', exact: true })
   await expect(select).toBeVisible()
   await expect(select.getByRole('button', { name: 'Default: Team', exact: true })).toHaveAttribute('aria-pressed', 'true')
   if (!editable) { for (const button of await select.getByRole('button').all()) await expect(button).toBeDisabled(); expect(writes).toEqual([]); return }
@@ -158,7 +158,7 @@ for (const width of [390, 1440]) test(`one searchable dashboard manages inherite
   await pendingFilter.click()
   await expect(pendingFilter).toHaveAttribute('aria-pressed', 'false')
   await expect(functionsPanel.getByText('other_ask', { exact: true })).toBeVisible()
-  await toolList.getByRole('button', { name: 'Synthetic topics', exact: true }).focus()
+  await toolList.getByRole('button', { name: 'Topics', exact: true }).focus()
   await page.keyboard.press('Enter')
   const search = page.getByRole('textbox', { name: 'Search functions, tools, contacts or policies', exact: true })
   await search.fill('needle')
@@ -337,12 +337,12 @@ test('custom settings filter before pagination and reset restores inherited righ
   const queries = []
   await setup(page, { routes: async () => {
     await jsonRoute(page, '**/api/services/agents/7/permissions', { ...empty, capabilities: functions, connections: [connection,
-      { ...connection, service_id: 17, connection_id: 10, service_label: 'Scoped synthetic Service', management_scope: {
+      { ...connection, service_id: 17, service_code: 'scoped', connection_id: 10, service_label: 'Scoped synthetic Service', management_scope: {
         configured: 'all', value: 'all', default: 'team', description: '', options: [{ value: 'team', label: '' }, { value: 'all', label: '' }],
       } },
-      { ...connection, service_id: 18, connection_id: 11, service_label: 'Disabled synthetic Service', active: false,
+      { ...connection, service_id: 18, service_code: 'disabled', connection_id: 11, service_label: 'Disabled synthetic Service', active: false,
         parameters: { public_access_mode: 'ask' }, parameter_sources: { public_access_mode: 'tool' } },
-      { ...connection, service_id: 19, connection_id: 12, service_label: 'Global synthetic Service' },
+      { ...connection, service_id: 19, service_code: 'global', connection_id: 12, service_label: 'Global synthetic Service' },
     ] })
     await jsonRoute(page, '**/api/services/action-authorizations?*', { items: [{ id: 'pending-action', agent_id: 7,
       source: 'mcp', status: 'pending', preview: 'Pending synthetic action', can_answer: false }], total: 1 })
@@ -378,7 +378,7 @@ test('custom settings filter before pagination and reset restores inherited righ
   await expect(disabledTool.getByRole('button', { name: 'Inactive', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(disabledTool.getByText('inactive_local_0', { exact: true })).toHaveCount(0)
   await expect(disabledTool).not.toContainText('Public sites')
-  await toolList.getByRole('button', { name: 'Synthetic topics', exact: true }).click()
+  await toolList.getByRole('button', { name: 'Topics', exact: true }).click()
   await expect(tools.getByText('local_allowed', { exact: true })).toBeVisible()
   await expect(tools.getByText('software_override', { exact: true })).toBeVisible()
   await expect(tools.getByText('same_as_global', { exact: true })).toHaveCount(0)
@@ -391,7 +391,7 @@ test('custom settings filter before pagination and reset restores inherited righ
   await tools.getByRole('complementary', { name: 'Service', exact: true }).getByRole('button', { name: 'Scoped synthetic Service', exact: true }).click()
   await expect(tools.getByRole('group', { name: 'Scope for Scoped synthetic Service (services.management_scope)', exact: true })
     .getByRole('button', { name: 'All', exact: true })).toHaveAttribute('aria-pressed', 'true')
-  await tools.getByRole('complementary', { name: 'Service', exact: true }).getByRole('button', { name: 'Synthetic topics', exact: true }).click()
+  await tools.getByRole('complementary', { name: 'Service', exact: true }).getByRole('button', { name: 'Topics', exact: true }).click()
   await filters.getByRole('button', { name: 'Allowed', exact: true }).click()
   await expect(tools.getByText('local_allowed', { exact: true })).toBeVisible()
   await expect(customSettings.getByText('6', { exact: true })).toBeVisible()

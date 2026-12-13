@@ -180,7 +180,27 @@ impl StoredApproval {
         db: &mut Tx<'_>,
         key: &Encryption,
     ) -> Result<Option<external::Review>, InferenceError> {
-        if self.runtime_action {
+        if let Some((round, attempt)) = conversation_context(&self.context_key) && !self.runtime_action {
+            let Some((code, version, fields, fingerprint, signature)) = sqlx::query_as::<_, (String,i32,String,String,String)>(
+                "SELECT s.code,q.policy_version,q.preview,q.fingerprint,q.configuration_fingerprint
+                 FROM service_action_authorizations q JOIN services s ON s.id=q.service_id
+                 JOIN conversation_rounds r ON r.id=$2
+                 JOIN conversation_round_attempts a ON a.round_id=r.id AND a.id=$3
+                 WHERE q.id=$1 AND r.status IN ('CLAIMED','RUNNING') AND r.control_action IS NULL
+                   AND r.lease_token=a.lease_token AND a.status='CLAIMED' AND r.lease_expires_at>clock_timestamp()
+                   AND q.expires_at>clock_timestamp() FOR SHARE OF r,a")
+                .bind(self.id).bind(round).bind(attempt)
+                .fetch_optional(&mut **db).await.map_err(storage)? else {return Ok(None)};
+            let expected = hex::encode(key.authenticate(b"conversation-review/v1:",
+                serde_json::json!([self.context_key,self.approver_user_id,version,self.service_id,self.connection_id,
+                    self.capability_name,fields,fingerprint]).to_string().as_bytes()));
+            let Some(tool) = super::native_capabilities::for_configuration(&code,false)
+                .find(|t|t.name==self.capability_name) else {return Ok(None)};
+            let policy = super::native_capabilities::policy(db,self.service_id,self.connection_id,tool.capability()).await?;
+            if signature != expected || policy.effective_state != crate::app::connection::capabilities::State::Ask
+                || policy.policy_source()!=self.policy_source {return Ok(None)}
+            Ok(Some(external::Review::runtime(self.id,self.approver_user_id,self.capability_name.clone(),fields)))
+        } else if self.runtime_action {
             super::runtime_authorizations::review(db, key, self.agent_id, self.id).await
         } else {
             external::review(db, key, self.agent_id, self.id).await
@@ -435,6 +455,11 @@ impl StoredApproval {
     }
 }
 
+fn conversation_context(key: &str) -> Option<(Uuid, Uuid)> {
+    let (round, attempt) = key.strip_prefix("conversation:")?.split_once(':')?;
+    Some((round.parse().ok()?, attempt.parse().ok()?))
+}
+
 fn deep_context(key: &str) -> Option<(Uuid, Uuid)> {
     let (session, submission) = key.strip_prefix("deep:")?.split_once(":submission:")?;
     let (session, submission): (Uuid, Uuid) = (session.parse().ok()?, submission.parse().ok()?);
@@ -443,7 +468,7 @@ fn deep_context(key: &str) -> Option<(Uuid, Uuid)> {
 
 // Select only fields needed by the public DTO and the current binding checks.
 // Private previews, encrypted arguments, receipts and fingerprints are not loaded.
-const TEAM_APPROVALS: &str = "SELECT request.id, request.agent_id, request.approver_user_id,(request.dispatch_expected OR request.source='runtime') AS external,request.source='runtime' AS runtime_action,
+const TEAM_APPROVALS: &str = "SELECT request.id, request.agent_id, request.approver_user_id,(request.dispatch_expected OR request.source='runtime' OR request.context_key LIKE 'conversation:%') AS external,request.source='runtime' AS runtime_action,
        coalesce(request.service_id,0) AS service_id,coalesce(request.connection_id,0) AS connection_id, request.context_key, request.capability_kind, request.capability_name, request.policy_source,
        request.status, request.decision_source, (request.mode <> 'ask' OR request.runtime_permission_id IS NOT NULL) AS remembered,
        (request.status='invalidated' AND request.cancelled_at IS NOT NULL) AS cancelled,
@@ -466,7 +491,8 @@ const TEAM_APPROVALS: &str = "SELECT request.id, request.agent_id, request.appro
          AND connection.agent_id=agent.id AND connection.active
     WHERE ((request.source='runtime' AND request.capability_kind='tool' AND request.runtime='openai_messages' AND request.runtime_grant_id IS NOT NULL AND request.status IN ('pending','approved') AND request.mode='ask' AND request.service_id IS NULL AND request.connection_id IS NULL)
     OR (connection.id IS NOT NULL AND request.source='mcp' AND (request.capability_kind='tool' OR (request.dispatch_expected AND request.capability_kind IN ('resource','prompt'))) AND
-         ((request.dispatch_expected AND service.can_disable AND service.mcp_config->>'type' IN ('http','sse')
+         ((NOT request.dispatch_expected AND request.context_key LIKE 'conversation:%' AND request.capability_kind='tool')
+         OR (request.dispatch_expected AND service.can_disable AND service.mcp_config->>'type' IN ('http','sse')
            AND request.context_key LIKE 'principal:%' AND request.mode='ask' AND request.status IN ('pending','approved'))
          OR (NOT request.dispatch_expected AND (service.code || ':' || request.capability_name)=ANY($1::text[])
              AND (request.context_key LIKE 'work:%' OR request.context_key LIKE 'principal:%'))
@@ -476,7 +502,7 @@ const TEAM_APPROVALS: &str = "SELECT request.id, request.agent_id, request.appro
          OR (NOT request.dispatch_expected AND service.code='file_sharing' AND request.capability_name='file_create' AND request.context_key LIKE 'work:%')
          OR (NOT request.dispatch_expected AND service.code='agent' AND (request.capability_name IN ('team_list','team_members','agent_list') OR ((request.capability_name IN ('agent_harness_set','agent_harness_reset')) AND (request.context_key LIKE 'work:%' OR request.context_key LIKE 'principal:%')))))
       AND request.runtime='internal' AND (request.context_key LIKE 'deep:%:submission:%' OR
-           ((request.context_key LIKE 'work:%' OR request.context_key LIKE 'principal:%') AND request.mode='ask' AND request.status IN ('pending','approved')))
+           ((request.context_key LIKE 'work:%' OR request.context_key LIKE 'principal:%' OR request.context_key LIKE 'conversation:%') AND request.mode='ask' AND request.status IN ('pending','approved')))
       AND (request.mode='ask' OR (
            request.policy_source='connection' AND request.decision_source='human' AND request.decided_at IS NOT NULL
            AND ((request.mode='enabled' AND (request.status IN ('approved','completed')

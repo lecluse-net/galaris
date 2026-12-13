@@ -285,6 +285,11 @@ immutable. Consult the `galaris-process-services` skill.
 
 ## Code conventions
 
+Use English throughout the codebase for identifiers, file names, domain terms,
+comments, diagnostics, test names, and synthetic fixtures. Keep localized UI text
+in the translation catalogs. Tests that exercise a specific language may use
+that language for the content under test.
+
 ### Backend
 
 - Use Axum, SQLx and the existing Rust domain interfaces. Keep PostgreSQL changes

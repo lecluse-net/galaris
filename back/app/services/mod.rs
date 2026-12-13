@@ -1,7 +1,7 @@
 use crate::{core::dbadmin::schema_projection::SchemaProjection, modules::Module};
 
 /// Local Process management can extend native run access to a launcher's
-/// team or all agents. `membership` contains the live actor's active teams.
+/// team or all agents. Bind the acting agent as $1.
 pub(crate) fn process_administration_sql() -> &'static str {
     include_str!("process_administration.sql")
 }

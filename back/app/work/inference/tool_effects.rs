@@ -196,7 +196,7 @@ pub(crate) async fn record_file(
         }
         if entry["producer_work_id"] != json!(work)
             || entry["metadata"]["produced"] != true
-            || entry["state"] != "active"
+            || !crate::app::work::file_links::active(entry)
         {
             return Err(InferenceError::Forbidden);
         }
@@ -242,23 +242,51 @@ pub(crate) async fn room_reader(
     user: i32,
     connection: i32,
 ) -> Result<(), InferenceError> {
-    let found=sqlx::query_scalar::<_,bool>("SELECT true FROM public.work w
+    room_access(tx, claim.work_id, claim.agent_id, user, connection, false).await.map(|_| ())
+}
+
+/// Only the summary tool can carry a private contact into a room read.
+/// Its transcript and the address book identity are checked again on replay.
+pub(crate) async fn room_access(
+    tx: &mut Transaction<'_, Postgres>,
+    work: Uuid,
+    agent: i32,
+    user: i32,
+    connection: i32,
+    summary: bool,
+) -> Result<Option<Uuid>, InferenceError> {
+    let found=sqlx::query_scalar::<_,Option<Uuid>>("SELECT w.contact_memory_item_id FROM public.work w
         JOIN public.agents a ON a.id=w.agent_id AND a.user_id=w.requester_user_id
         WHERE w.id=$1 AND w.agent_id=$2 AND w.requester_user_id=$3 AND w.requester_agent_id IS NULL
           AND w.parent_id IS NULL AND w.source_work_id IS NULL AND w.goal_id IS NULL
-          AND w.project_task_id IS NULL AND w.plan IS NULL AND w.topic_id IS NULL AND w.contact_memory_item_id IS NULL
+          AND w.project_task_id IS NULL AND w.plan IS NULL AND w.deleted_at IS NULL
+          AND (w.contact_memory_item_id IS NULL OR $5)
+          AND ((w.topic_id IS NULL AND (w.contact_memory_item_id IS NULL OR
+              (w.message_group_id IS NULL AND w.messenger_message_id IS NULL AND w.message_platform IS NULL))) OR EXISTS(
+              SELECT FROM public.conversation_work_links l
+              JOIN public.conversation_rounds r ON r.id=l.round_id
+              JOIN public.messenger_rooms room ON room.id=r.room_id
+              WHERE l.work_id=w.id AND r.topic_id IS NOT DISTINCT FROM w.topic_id AND r.requester_user_id=$3
+                AND r.contact_memory_item_id IS NOT DISTINCT FROM w.contact_memory_item_id
+                AND w.messenger_connection_id=$4 AND room.connection_id=$4
+                AND w.message_group_id=room.id::text AND w.message_platform='internal'
+                AND room.deleted_at IS NULL AND w.data->'conversation_round_id'=to_jsonb(r.id)
+              FOR SHARE OF l,r,room))
           AND (w.messenger_connection_id IS NULL OR w.messenger_connection_id=$4)
           AND coalesce(w.data->>'messenger_connection_id',$4::integer::text)=$4::integer::text
           AND coalesce(w.data->>'connection_id',$4::integer::text)=$4::integer::text
           AND coalesce(w.message_platform,w.data->>'message_platform',w.data->>'goal_referrer_platform','internal') IN ('internal','chat')
           AND (w.messenger_message_id IS NULL OR w.messenger_connection_id=$4)
           FOR SHARE OF w,a")
-        .bind(claim.work_id).bind(claim.agent_id).bind(user).bind(connection)
-        .fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
-    if found != Some(true) {
+        .bind(work).bind(agent).bind(user).bind(connection).bind(summary)
+        .fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?
+        .ok_or(InferenceError::Forbidden)?;
+    if let Some(contact) = found
+        && !crate::app::contact::reference::matches_chat_identity(tx, agent, user, contact)
+            .await.map_err(|_| InferenceError::Storage)? {
         return Err(InferenceError::Forbidden);
     }
-    Ok(())
+    Ok(found)
 }
 
 /// Resolve a direct Work's reader under the attempt locks acquired by the

@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use crate::core::params::crypto::Encryption;
 
 pub(crate) mod effects;
+pub(crate) mod pydantic;
 mod rig;
 
 pub(crate) use rig::{RigCheckpoint, RigProgress, RigRecovery};

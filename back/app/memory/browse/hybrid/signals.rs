@@ -107,7 +107,12 @@ pub(super) async fn apply(
     }
     let mut scoped = semantic::scope(criteria);
     scoped["topic_context"] = Value::Null;
-    let sql = selection_statement(include_str!("signals.sql"));
+    let template = include_str!("signals.sql");
+    let sql = if criteria["private_files"] == true {
+        selection_statement(&super::super::file_search::private_template(template))
+    } else {
+        selection_statement(template)
+    };
     let signals = sqlx::query_as::<_, Signal>(&sql)
         .bind(agent)
         .bind(&scoped)

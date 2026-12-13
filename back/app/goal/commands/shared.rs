@@ -1,4 +1,4 @@
-//! Human Goal edits shared by both runtimes and Python scheduler admission.
+//! Revision-checked Goal edits for human and agent callers.
 use super::*;
 use crate::core::authorize;
 
@@ -40,10 +40,12 @@ pub(super) async fn native_referrer(
     connection: i32,
     identity: &str,
 ) -> Result<(Option<i32>, String), ApiError> {
-    let user = referrers::lock_requester(tx, agent, connection, identity)
+    if let Some(user) = referrers::lock_requester(tx, agent, connection, identity).await? {
+        return Ok((Some(user), referrers::PLATFORM.to_owned()));
+    }
+    referrers::external_requester(tx, agent, connection, identity)
         .await?
-        .ok_or_else(|| conflict("The selected Chat referrer or connection is not available."))?;
-    Ok((Some(user), referrers::PLATFORM.to_owned()))
+        .ok_or_else(|| conflict("The selected Messenger referrer or connection is not available."))
 }
 
 impl Referrer {
@@ -72,7 +74,7 @@ impl Referrer {
 
 pub(super) async fn validate_process(
     tx: &mut Tx<'_>,
-    actor: &Actor,
+    actor: manual_run::Operator,
     agent: i32,
     definition: Option<i32>,
     changed: bool,
@@ -81,8 +83,8 @@ pub(super) async fn validate_process(
         if changed
             && !authorize::lock_any(
                 tx,
-                actor.user.id,
-                actor.role_id,
+                actor.user,
+                actor.role,
                 &["PROCESS_LAUNCH", "PROCESS_ADMIN"],
             )
             .await?
@@ -104,7 +106,7 @@ pub(super) async fn validate_process(
 
 pub(super) async fn validate_parent(
     tx: &mut Tx<'_>,
-    actor: &Actor,
+    actor: manual_run::Operator,
     global: bool,
     goal: Uuid,
     parent: Option<Uuid>,
@@ -123,7 +125,7 @@ pub(super) async fn validate_parent(
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(missing)?;
-    lock_managed_agent(tx, agent, actor.user.id, global).await?;
+    lock_managed_agent(tx, agent, actor.user, global).await?;
     let cyclic: bool = sqlx::query_scalar(
         "WITH RECURSIVE ancestors AS (
             SELECT id,parent_goal_id FROM public.goals WHERE id=$1 AND deleted_at IS NULL
@@ -257,11 +259,12 @@ struct Update {
 
 pub(in crate::app::goal) async fn update_shared(
     tx: &mut Tx<'_>,
-    actor: &Actor,
+    actor: manual_run::Operator,
     global: bool,
     id: Uuid,
     body: Value,
     native: bool,
+    process: Option<ScheduledProcess>,
 ) -> Result<(), ApiError> {
     let bad = || invalid("Invalid Goal update.");
     let input: Update = serde_json::from_value(body.clone()).map_err(|_| bad())?;
@@ -287,7 +290,7 @@ pub(in crate::app::goal) async fn update_shared(
     {
         return Err(bad());
     }
-    let operator = actor.user.id;
+    let operator = actor.user;
     if let Some(category) = input.category_id {
         sqlx::query("SELECT id FROM public.goal_categories WHERE id=$1 AND created_by=$2 AND deleted_at IS NULL FOR SHARE")
             .bind(category).bind(operator).fetch_optional(&mut **tx).await?.ok_or_else(missing)?;
@@ -388,12 +391,18 @@ pub(in crate::app::goal) async fn update_shared(
         }
     }
     if sent("process_definition_id") || transfer {
+        let selected_by_agent = process.as_ref().is_some_and(|p| {
+            p.agent == agent && Some(p.definition) == definition
+        });
+        if process.is_some() && !selected_by_agent {
+            return Err(conflict("Process selection changed."));
+        }
         validate_process(
             tx,
             actor,
             agent,
             definition,
-            transfer || definition != row.process_definition_id,
+            !selected_by_agent && (transfer || definition != row.process_definition_id),
         )
         .await?;
     }
@@ -432,11 +441,7 @@ pub(in crate::app::goal) async fn update_shared(
     let description = input
         .description
         .as_deref()
-        .map(|text| {
-            editorial::editorial_html(text)
-                .filter(|html| editorial::safe_text(html))
-                .ok_or_else(bad)
-        })
+        .map(|text| goal_description(text).ok_or_else(bad))
         .transpose()?;
     if title.is_some() {
         snapshot_cycle_titles(tx, id).await?;

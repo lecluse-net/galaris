@@ -59,8 +59,9 @@ async fn postgres_mcp_documentation_navigation_checks_both_grants_and_refreshes_
              VALUES ($1,'synthetic',true) RETURNING id
          ), title AS (
              INSERT INTO public.titles (label,gender) VALUES ('Synthetic Navigator','N') RETURNING id
-         ) INSERT INTO public.agents (code,user_id,title_id,first_name,last_name)
-           SELECT $2,manager.id,title.id,'Synthetic','Navigator' FROM manager CROSS JOIN title
+         ) INSERT INTO public.agents (code,user_id,title_id,first_name,last_name,avatar)
+           SELECT $2,manager.id,title.id,'Synthetic','Navigator',decode('474946383961','hex')
+           FROM manager CROSS JOIN title
            RETURNING id",
     )
     .bind(format!("doc-nav-{tag}@example.invalid"))
@@ -123,7 +124,7 @@ async fn postgres_mcp_documentation_navigation_checks_both_grants_and_refreshes_
     )
     .await;
     let tools = registry["result"]["tools"].as_array().unwrap();
-    for name in ["file_list", "file_info"] {
+    for name in ["file_list", "file_info", "file_schemes", "file_search"] {
         let definition = tools.iter().find(|tool| tool["name"] == name).unwrap();
         assert_eq!(definition["annotations"]["readOnlyHint"], true);
     }
@@ -145,6 +146,99 @@ async fn postgres_mcp_documentation_navigation_checks_both_grants_and_refreshes_
     }
     process_navigation(&pool, &client, &url, &token, agent, files).await?;
     let topic_uri = format!("galaris://topic/{topic}");
+    // This manager has no Document privileges. Resource discovery follows
+    // the live File Sharing grant and the target provider's own authority.
+    let catalogue_page = output(call("file_schemes", json!({})).await);
+    let schemes = catalogue_page["schemes"].as_array().unwrap();
+    assert!(schemes.iter().any(|entry| entry["scheme"] == "galaris"));
+    assert!(
+        !schemes
+            .iter()
+            .any(|entry| matches!(entry["scheme"].as_str(), Some("document" | "data")))
+    );
+    for uri in ["document://", "data://", "memory://"] {
+        failed(
+            call("file_search", json!({"uri":uri,"query":tag.to_string()})).await,
+            "Tool not available",
+        );
+    }
+    let role: i32 = sqlx::query_scalar(
+        "WITH role AS (INSERT INTO public.roles(code) VALUES($1) RETURNING id),
+         assigned AS (INSERT INTO public.assignments(user_id,role_id,is_default)
+         SELECT user_id,role.id,true FROM public.agents,role WHERE agents.id=$2)
+         INSERT INTO public.role_privileges(role_id,privilege_id)
+         SELECT role.id,p.id FROM role,public.privileges p WHERE p.code='MEMORY_ACCESS'
+         RETURNING role_id",
+    )
+    .bind(format!("memory-{tag}"))
+    .bind(agent)
+    .fetch_one(&pool)
+    .await?;
+    let page = output(call("file_schemes", json!({})).await);
+    assert!(
+        page["schemes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["scheme"] == "memory")
+    );
+    let recall = json!({"uri":"memory://","query":"Synthetic recall"});
+    let page = output(call("file_search", recall.clone()).await);
+    assert_eq!(page["hits"], json!([]));
+    let html = "<p>Quartzpetal</p><p>Été</p>";
+    let memory =
+        crate::app::memory::seed_private_text(&mut *pool.acquire().await?, agent, html).await?;
+    let hits = output(
+        call(
+            "file_search",
+            json!({"uri":"memory://","query":"quartzpetal"}),
+        )
+        .await,
+    );
+    let found = &hits["hits"][0]["resource"];
+    let memory_uri = format!("memory://{memory}");
+    assert_eq!(found["uri"], memory_uri);
+    let info = output(
+        call(
+            "file_info",
+            json!({"uri":memory_uri,"include_checksum":true}),
+        )
+        .await,
+    );
+    assert_eq!(
+        info["checksum"],
+        hex::encode(Sha256::digest(html.as_bytes()))
+    );
+    assert_eq!(info["size"], html.len());
+    let args = json!({"uri":memory_uri,"offset":1});
+    let text = output(call("file_read", args.clone()).await);
+    assert_eq!(text["content"], "<p>Été</p>");
+    assert_eq!(text["offset_unit"], "block");
+    assert_eq!(text["total"], 2);
+    policy(&pool, files, "file_read", "disabled").await?;
+    failed(call("file_read", args.clone()).await, "Tool not available");
+    let info = output(call("file_info", json!({"uri":memory_uri})).await);
+    assert_eq!(info["capabilities"], json!(["info"]));
+    policy(&pool, files, "file_read", "enabled").await?;
+    sqlx::query("DELETE FROM public.role_privileges WHERE role_id=$1")
+        .bind(role)
+        .execute(&pool)
+        .await?;
+    failed(call("file_search", recall).await, "Tool not available");
+    failed(call("file_read", args).await, "Tool not available");
+    failed(
+        call("file_info", json!({"uri":memory_uri})).await,
+        "Tool not available",
+    );
+    let search = json!({"uri":"galaris://topic/","query":tag.to_string()});
+    let matches = output(call("file_search", search.clone()).await);
+    assert_eq!(matches["hits"][0]["resource"]["uri"], topic_uri);
+    policy(&pool, files, "file_search", "disabled").await?;
+    failed(
+        call("file_search", search.clone()).await,
+        "Tool not available",
+    );
+    policy(&pool, files, "file_search", "enabled").await?;
     let topics = output(call("file_list", json!({"uri":"galaris://topic/"})).await);
     assert!(
         topics["entries"]
@@ -172,6 +266,8 @@ async fn postgres_mcp_documentation_navigation_checks_both_grants_and_refreshes_
     );
     let empty = output(call("file_list", json!({"uri":"galaris://topic/"})).await);
     assert_eq!(empty["entries"], json!([]));
+    let empty = output(call("file_search", search).await);
+    assert_eq!(empty["hits"], json!([]));
     failed(
         call("file_info", json!({"uri": SOURCE})).await,
         "documentation_catalog",
@@ -186,7 +282,19 @@ async fn postgres_mcp_documentation_navigation_checks_both_grants_and_refreshes_
     let read = output(call("file_read", json!({"uri":profile_uri})).await);
     let body = read["content"].as_str().unwrap();
     assert_eq!(info["size"], body.len());
-    assert_eq!(serde_json::from_str::<Value>(body)?["id"], agent);
+    let profile = serde_json::from_str::<Value>(body)?;
+    assert_eq!(profile["id"], agent);
+    let avatar = &profile["avatar_uri"];
+    assert_eq!(avatar, &json!(format!("{profile_uri}/avatar")));
+    let image = output(call("file_info", json!({"uri":avatar})).await);
+    assert_eq!(image["name"], format!("agent-{agent}-avatar.gif"));
+    assert_eq!(image["media_type"], "image/gif");
+    assert_eq!(image["size"], 6);
+    assert_eq!(image["checksum"], hex::encode(Sha256::digest(b"GIF89a")));
+    let bytes = output(call("file_read", json!({"uri":avatar})).await);
+    assert_eq!(bytes["encoding"], "base64");
+    assert_eq!(bytes["content"], "R0lGODlh");
+    assert_eq!(bytes["total"], 6);
     let goal_uri = format!("galaris://goal/{goal}");
     let cycle_uri = format!("galaris://goal_cycle/{cycle}");
     let folder = format!("{goal_uri}/");
@@ -213,6 +321,10 @@ async fn postgres_mcp_documentation_navigation_checks_both_grants_and_refreshes_
     assert_eq!(snapshot["resource_uri"], work_uri);
     policy(&pool, files, "file_read", "disabled").await?;
     failed(
+        call("file_read", json!({"uri":avatar})).await,
+        "Tool not available",
+    );
+    failed(
         call("file_read", json!({"uri":work_uri})).await,
         "Tool not available",
     );
@@ -225,6 +337,23 @@ async fn postgres_mcp_documentation_navigation_checks_both_grants_and_refreshes_
         true
     );
     policy(&pool, files, "file_read", "enabled").await?;
+    sqlx::query("UPDATE public.agents SET avatar=repeat('x',1048577)::bytea WHERE id=$1")
+        .bind(agent)
+        .execute(&pool)
+        .await?;
+    let oversized = output(call("file_info", json!({"uri":avatar})).await);
+    assert_eq!(oversized["size"], 1_048_577);
+    assert_eq!(
+        call("file_read", json!({"uri":avatar})).await["isError"],
+        true
+    );
+    sqlx::query("UPDATE public.agents SET avatar=NULL WHERE id=$1")
+        .bind(agent)
+        .execute(&pool)
+        .await?;
+    for tool in ["file_info", "file_read"] {
+        assert_eq!(call(tool, json!({"uri":avatar})).await["isError"], true);
+    }
     sqlx::query("UPDATE public.work SET deleted_at=now() WHERE id=$1")
         .bind(work)
         .execute(&pool)

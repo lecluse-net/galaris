@@ -10,6 +10,9 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 struct Fixture {
+    outgoing: bool,
+    answered: bool,
+    notified: usize,
     entered: usize,
     dropped: usize,
     closed: usize,
@@ -64,9 +67,24 @@ async fn mock(
     let payload = match (method, path) {
         (Method::GET, "v4/room") => json!([room(),{"token":"inactive","hasCall":false},
            {"token":"blocked","hasCall":true,"permissions":1},{"token":"../untrusted","hasCall":true}]),
-        (Method::GET, "v4/room/test") => room(),
+        (Method::GET, "v4/room/test") => {
+            let mut data = room();
+            data["hasCall"] = json!(!state.outgoing);
+            data
+        }
+        (Method::GET, "v4/room/test/participants") => {
+            let remote = if state.stranger { "stranger" } else { "human" };
+            json!([{"actorId":"local","attendeeId":123},{"actorId":remote,"attendeeId":"234"}])
+        }
+        (Method::POST, "v4/call/test/ring/234") => {
+            assert!(body.is_empty());
+            state.notified += 1;
+            json!([])
+        }
         (Method::GET, "v4/call/test") => {
-            if state.stranger {
+            if state.outgoing && !state.answered {
+                json!([{"actorId":"local"}])
+            } else if state.stranger {
                 json!([{"actorId":"human"},{"actorId":"stranger"}])
             } else {
                 json!([{"actorId":"local"},{"actorId":"human","actorType":"users","sessionId":"private-session"}])
@@ -83,7 +101,10 @@ async fn mock(
         }
         (Method::GET, "v3/signaling/settings?token=test") => json!({"server":"wss://example.test"}),
         (Method::POST, "v4/call/test") => {
-            assert_eq!(body, "flags=3&silent=true&recordingConsent=false");
+            assert_eq!(
+                body,
+                format!("flags=3&silent={}&recordingConsent=false", !state.outgoing)
+            );
             state.entered += 1;
             json!([])
         }
@@ -128,28 +149,78 @@ async fn talk_ocs_rechecks_peer_and_permission_and_closes_partial_sessions() {
     assert_eq!(ring.local, "local");
     assert!(!ring.external.contains("private-session"));
     assert_eq!(ring.external, poll(&api()).await.unwrap()[0].external);
-    let joined = open(api(), &ring.room, &ring.remote).await.unwrap();
+    let mut joined = open(api(), &ring.room, &ring.remote, Direction::Incoming)
+        .await
+        .unwrap();
     assert_eq!(joined.session, "active");
     assert_eq!(joined.settings["server"], "wss://example.test");
-    enter(&joined).await.unwrap();
+    enter(&mut joined).await.unwrap();
     state.lock().unwrap().stranger = true;
     assert!(ping(&joined).await.is_err());
-    assert!(enter(&joined).await.is_err());
+    assert!(enter(&mut joined).await.is_err());
     leave(&joined).await;
-    assert!(open(api(), "test", "human").await.is_err());
+    assert!(
+        open(api(), "test", "human", Direction::Incoming)
+            .await
+            .is_err()
+    );
     state.lock().unwrap().stranger = false;
     state.lock().unwrap().denied = true;
-    assert!(open(api(), "test", "human").await.is_err());
+    assert!(
+        open(api(), "test", "human", Direction::Incoming)
+            .await
+            .is_err()
+    );
     state.lock().unwrap().partial = true;
-    assert!(open(api(), "test", "human").await.is_err());
+    assert!(
+        open(api(), "test", "human", Direction::Incoming)
+            .await
+            .is_err()
+    );
     assert_eq!(state.lock().unwrap().closed, 4);
     state.lock().unwrap().partial = false;
     state.lock().unwrap().conflict = true;
-    assert!(open(api(), "test", "human").await.is_err());
+    assert!(
+        open(api(), "test", "human", Direction::Incoming)
+            .await
+            .is_err()
+    );
+    {
+        let mut server = state.lock().unwrap();
+        server.conflict = false;
+        server.partial = false;
+        server.denied = false;
+    }
+    assert!(
+        open(api(), "test", "human", Direction::Outgoing)
+            .await
+            .is_err()
+    );
+    state.lock().unwrap().outgoing = true;
+    let mut dial = open(api(), "test", "human", Direction::Outgoing)
+        .await
+        .unwrap();
+    state.lock().unwrap().stranger = true;
+    assert!(enter(&mut dial).await.is_err());
+    leave(&dial).await;
+    assert_eq!(state.lock().unwrap().dropped, 1);
+    state.lock().unwrap().stranger = false;
+    let mut dial = open(api(), "test", "human", Direction::Outgoing)
+        .await
+        .unwrap();
+    enter(&mut dial).await.unwrap();
+    assert!(enter(&mut dial).await.is_err());
+    assert!(notify_if_waiting(&dial).await.unwrap());
+    state.lock().unwrap().answered = true;
+    notify_until_answer(&dial).await.unwrap();
+    state.lock().unwrap().stranger = true;
+    assert!(notify_if_waiting(&dial).await.is_err());
+    leave(&dial).await;
+    assert_eq!(state.lock().unwrap().notified, 1);
     task.abort();
     let summary = state.lock().unwrap();
     assert_eq!(
         (summary.entered, summary.dropped, summary.closed),
-        (1, 1, 4)
+        (2, 2, 6)
     );
 }

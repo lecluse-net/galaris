@@ -2,10 +2,7 @@
 //! catalogue before opening a file beneath its pinned package directory.
 mod generated;
 use super::runtime;
-use crate::{
-    app::{agent::directory, services::native_capabilities as caps},
-    core::http::ApiError,
-};
+use crate::{app::services::native_capabilities as caps, core::http::ApiError};
 use axum::http::StatusCode;
 pub(crate) use generated::{
     authorize_service_skill, stage_service_skill, validate_service_skill, verify_service_skill,
@@ -38,12 +35,13 @@ fn unavailable() -> ApiError {
 
 pub(crate) struct Catalogue {
     pub(crate) packages: Vec<Package>,
-    pub(crate) personal_owner: Option<String>,
+    pub(crate) personal_owner: Option<(i32, String)>,
 }
 
 pub(crate) async fn catalogue(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,
+    direct_owner: Option<i32>,
 ) -> Result<Catalogue, ApiError> {
     if !runtime::try_read_catalogue(tx).await? {
         return Err(ApiError::new(
@@ -68,16 +66,28 @@ pub(crate) async fn catalogue(
     let admin = matches!(scope.as_str(), "team" | "all");
     let owners = match scope.as_str() {
         "personal" => vec![agent],
-        "team" => directory::active_team_agent_ids(tx, agent).await?,
+        "team" => caps::resource_owners(tx, agent, "skills")
+            .await
+            .map_err(|_| unavailable())?
+            .ok_or_else(unavailable)?,
         _ => Vec::new(),
     };
     let docs = caps::documentation_source_access(tx, agent).await.is_ok();
     let ids = runtime::eligible_ids(tx, agent, docs).await?;
-    let personal_owner = if admin {
-        None
-    } else {
-        sqlx::query_scalar::<_,String>("SELECT trim(concat_ws(' ',first_name,last_name)) FROM public.agents WHERE id=$1 AND deleted_at IS NULL")
-            .bind(agent).fetch_optional(&mut **tx).await?
+    // Managed owners without packages are directly addressable, but must
+    // never turn a listing of personal packages into an agent directory.
+    let personal_owner = match direct_owner.or_else(|| (!admin).then_some(agent)) {
+        Some(owner) if owner == agent || scope == "all" || owners.contains(&owner) => {
+            sqlx::query_as(
+                "SELECT id,trim(concat_ws(' ',first_name,last_name)) FROM public.agents
+                 WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
+            )
+            .bind(owner)
+            .fetch_optional(&mut **tx)
+            .await?
+        }
+        Some(_) => return Err(unavailable()),
+        None => None,
     };
     let mut packages:Vec<Package>=sqlx::query_as("SELECT s.id,s.code,s.label,s.owner_agent_id AS owner,s.revision,s.system,s.enabled,
         coalesce(s.updated_at,s.created_at) AS modified_at,

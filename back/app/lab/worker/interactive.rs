@@ -330,6 +330,25 @@ pub(in crate::app::lab) async fn analyze_work(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(in crate::app::lab) async fn delegated_process(
+    state: &AppState,
+    user: i32,
+    approval: Uuid,
+    model: &Value,
+    effort: &Value,
+    source: (i32, i32, i32),
+    system: &str,
+    prompt: &str,
+    schema: &Value,
+    validate: impl Fn(Value) -> Result<Value, String>,
+) -> Result<Value, ApiError> {
+    let mut job = job_for(user, "process", model, Request::delegated(approval, source))?;
+    job.case_snapshot = Some(json!({"reasoning_effort":effort}));
+    inference::structured_with(state, &job, system, prompt, schema, validate)
+        .await.output.map_err(|_| invalid())
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(in crate::app::lab) async fn generate_process(
     state: &AppState,
     actor: &Actor,

@@ -109,6 +109,7 @@ impl DeepClaim {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ConversationAuthority {
+    pub context_service: Option<String>,
     pub requester_user_id: Option<i32>,
     pub room_id: Uuid,
     pub lease_until: DateTime<Utc>,
@@ -334,14 +335,18 @@ async fn check_round(
     {
         return Err(InferenceError::Forbidden);
     }
-    let inputs = sqlx::query_scalar::<_, Uuid>(
-        "SELECT message_id FROM public.conversation_round_messages
-         WHERE round_id = $1 AND role = 'input' ORDER BY sequence FOR SHARE",
+    let inputs = sqlx::query_as::<_, (Uuid, Option<String>)>(
+        "SELECT i.message_id, m.metadata->>'chat_context_service'
+         FROM public.conversation_round_messages i JOIN public.messenger_messages m ON m.id=i.message_id
+         WHERE i.round_id = $1 AND i.role = 'input' ORDER BY i.sequence FOR SHARE OF i",
     )
     .bind(claim.round_id)
     .fetch_all(&mut **transaction)
     .await
     .map_err(|_| InferenceError::Storage)?;
+    // Only the latest input selects a service, including when a paused round resumes.
+    let context_service = inputs.last().and_then(|(_, service)| service.clone());
+    let inputs: Vec<_> = inputs.into_iter().map(|(id, _)| id).collect();
     let senders = lock_native_senders(
         transaction,
         &inputs,
@@ -359,6 +364,7 @@ async fn check_round(
     }
     check_lease(transaction, active.lease_until, terminal_at).await?;
     Ok(ConversationAuthority {
+        context_service,
         requester_user_id: active.requester_user_id,
         room_id: active.room_id,
         lease_until: active.lease_until,
@@ -397,6 +403,7 @@ async fn live_deep_authority(
     let lease_until = active.lease_until.ok_or(InferenceError::Forbidden)?;
     check_lease(transaction, lease_until, terminal_at).await?;
     Ok(ConversationAuthority {
+        context_service: None,
         requester_user_id: Some(active.requester_user_id),
         room_id: active.room_id,
         lease_until,

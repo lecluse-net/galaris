@@ -125,6 +125,25 @@ fn valid_data(registry: &BTreeMap<&str, &Value>, data: &Patch) -> bool {
     }) && serde_json::to_vec(data).is_ok_and(|bytes| bytes.len() + data.len() * 5 <= 2_000_000)
 }
 
+pub(in crate::app::process) fn valid_path(graph: &Value, tasks: &[&Value]) -> bool {
+    let Some(vars) = graph["variables"].as_array() else {
+        return false;
+    };
+    let mut declarations = Patch::new();
+    for var in vars {
+        let Some(name) = var["name"].as_str() else {
+            return false;
+        };
+        declarations.insert(name.to_owned(), json!({"value":null}));
+    }
+    !tasks.is_empty()
+        && tasks.iter().all(|task| {
+            crate::app::process::legacy_graph::rest_config(task).is_some()
+                && mapping(graph, task).is_some()
+                && super::intent(task, &declarations).is_some()
+        })
+}
+
 pub(super) fn supported(row: &Activity, node: &Value) -> bool {
     let Some(map) = mapping(row.graph(), node) else {
         return false;

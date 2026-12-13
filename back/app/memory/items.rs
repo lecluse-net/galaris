@@ -1,4 +1,4 @@
-//! Transactions for Memory reads and native paragraph writes.
+//! Transactions for Memory reads and native rich-text writes.
 
 use crate::core::http::ApiError;
 use axum::http::StatusCode;
@@ -20,6 +20,7 @@ pub(super) struct Draft {
     pub html: String,
     pub visible: String,
     pub keywords: Option<Vec<String>>,
+    pub temporal: Option<Value>,
 }
 
 #[derive(FromRow)]
@@ -30,6 +31,7 @@ pub(super) struct Head {
     pub read_only: bool,
     pub content: Option<String>,
     pub keywords: Value,
+    pub temporal: Option<Value>,
     pub content_hash: String,
     pub can_replace_content: bool,
 }
@@ -53,8 +55,8 @@ pub(super) async fn head(
     let lock = if lock_write { "UPDATE" } else { "SHARE" };
     sqlx::query_as(&format!(
         "SELECT m.id,m.revision,m.lock_version,m.read_only,m.content,
-                m.keywords,m.content_hash,
-                (m.temporal IS NULL AND NOT (m.metadata ? 'atomic_fact')) AS can_replace_content
+                m.keywords,m.content_hash,m.temporal,
+                (NOT (m.metadata ? 'atomic_fact')) AS can_replace_content
          FROM public.memory_items m JOIN public.agents a ON a.id=m.owner_agent_id AND a.deleted_at IS NULL
          WHERE m.id=$1 AND ($2::integer IS NULL OR a.id=$2) AND {INDEPENDENT}
          FOR {lock} OF m FOR SHARE OF a"
@@ -110,16 +112,18 @@ pub(super) async fn exact_duplicate(
     db: &mut PgConnection,
     agent: i32,
     hash: &str,
+    temporal: Option<&Value>,
 ) -> Result<Option<Uuid>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT m.id FROM public.memory_items m
          WHERE m.owner_agent_id=$1 AND m.content_hash=$2 AND m.deleted_at IS NULL
-           AND m.node_kind='memory' AND NOT m.source_managed AND m.temporal IS NULL
+           AND m.node_kind='memory' AND NOT m.source_managed AND m.temporal IS NOT DISTINCT FROM $3::jsonb
            AND m.valid_from IS NULL AND m.valid_until IS NULL
          ORDER BY m.created_at,m.id LIMIT 1 FOR UPDATE",
     )
     .bind(agent)
     .bind(hash)
+    .bind(temporal)
     .fetch_optional(db)
     .await
 }
@@ -140,8 +144,8 @@ pub(super) async fn create(
         "INSERT INTO public.memory_items
            (id,owner_agent_id,resource_id,content,title,content_type,media_type,
             content_profile_version,content_hash,semantic_fingerprint,search_text,
-            size_bytes,keywords,read_only,created_by,updated_by)
-         VALUES($1,$2,$3,$4,$5,'text','text/html',1,$6,$7,$8,$9,$10,$11,$12,$12)",
+            size_bytes,keywords,read_only,created_by,updated_by,temporal)
+         VALUES($1,$2,$3,$4,$5,'text','text/html',1,$6,$7,$8,$9,$10,$11,$12,$12,$13)",
     )
     .bind(id)
     .bind(agent)
@@ -155,6 +159,7 @@ pub(super) async fn create(
     .bind(json!(keywords))
     .bind(read_only)
     .bind(user)
+    .bind(draft.temporal.as_ref())
     .execute(&mut *db)
     .await?;
     snapshot_revision(db, id, Some(agent)).await?;
@@ -178,7 +183,7 @@ pub(super) async fn manual_acquisition(
     let mut source_metadata = json!({
         "visibility":"private","read_only":read_only,"valid_from":null,"valid_until":null,
         "provider_code":"native","content_type":"text","media_type":"text/html","filename":null,
-        "item_metadata":{},"requested_by":"memory_admin","temporal":null,
+        "item_metadata":{},"requested_by":"memory_admin","temporal":draft.temporal,
     });
     use super::deduplication::Provenance;
     let provenance = decision
@@ -188,6 +193,18 @@ pub(super) async fn manual_acquisition(
     acquisition_metadata["resolution"] = json!("automatic");
     acquisition_metadata["result_memory_id"] = json!(item);
     acquisition_metadata["result_source_backed"] = json!(provenance != Provenance::Personal);
+    let mut key = format!(
+        "{agent}\x1fcreate\x1f\x1fmanual\x1f{source_ref}\x1f{}",
+        draft.html
+    );
+    if let Some(anchor) = &draft.temporal {
+        key.push('\x1f');
+        key.push_str(
+            &super::canonical_anchor(anchor).ok_or_else(|| {
+                sqlx::Error::Protocol("Invalid Memory calendar components".into())
+            })?,
+        );
+    }
     sqlx::query(
         "INSERT INTO public.memory_candidates
            (id,agent_id,action,target_item_id,title,content,keywords,source_kind,source_ref,
@@ -202,10 +219,7 @@ pub(super) async fn manual_acquisition(
     .bind(json!(draft.keywords.as_deref().unwrap_or_default()))
     .bind(&source_ref)
     .bind(if merged { "merged" } else { "accepted" })
-    .bind(digest(&format!(
-        "{agent}\x1fcreate\x1f\x1fmanual\x1f{source_ref}\x1f{}",
-        draft.html
-    )))
+    .bind(digest(&key))
     .bind(acquisition_metadata)
     .execute(&mut *db)
     .await?;
@@ -243,7 +257,8 @@ pub(super) async fn replace(
         None => serde_json::from_value(head.keywords.clone())
             .map_err(|error| sqlx::Error::Decode(error.into()))?,
     };
-    if hash == head.content_hash && json!(keywords) == head.keywords {
+    let reindex = hash != head.content_hash || json!(keywords) != head.keywords;
+    if !reindex && draft.temporal == head.temporal {
         return Ok(());
     }
     let title: String = draft.visible.chars().take(120).collect();
@@ -251,8 +266,11 @@ pub(super) async fn replace(
     sqlx::query(
         "UPDATE public.memory_items SET
            revision=revision+1,lock_version=lock_version+1,resource_id=CASE WHEN content_hash<>$6
-             THEN $2 ELSE resource_id END,content=$3,title=$4,search_text=$5,content_hash=$6,
-           semantic_fingerprint=$7,size_bytes=$8,keywords=$9,updated_by=$10,
+             THEN $2 ELSE resource_id END,content=$3,
+           title=CASE WHEN $12 THEN $4 ELSE title END,
+           search_text=CASE WHEN $12 THEN $5 ELSE search_text END,content_hash=$6,
+           semantic_fingerprint=CASE WHEN $12 THEN $7 ELSE semantic_fingerprint END,
+           size_bytes=$8,keywords=$9,updated_by=$10,temporal=$11,
            updated_at=statement_timestamp(),old_at=NULL,old_reason=NULL
          WHERE id=$1",
     )
@@ -266,6 +284,8 @@ pub(super) async fn replace(
     .bind(draft.html.len() as i64)
     .bind(json!(keywords))
     .bind(user)
+    .bind(draft.temporal.as_ref())
+    .bind(reindex)
     .execute(&mut *db)
     .await?;
     sqlx::query(
@@ -276,7 +296,9 @@ pub(super) async fn replace(
     .execute(&mut *db)
     .await?;
     snapshot_revision(db, head.id, author_agent).await?;
-    stage_index(db, head.id, &semantic).await?;
+    if reindex {
+        stage_index(db, head.id, &semantic).await?;
+    }
     Ok(())
 }
 

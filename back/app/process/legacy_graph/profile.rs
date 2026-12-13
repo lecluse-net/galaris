@@ -5,6 +5,7 @@ use crate::app::process::{bpmn_linear_compiler::call_profile, execution_plan::sc
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Profile<'a> {
+    pub next: Option<&'a Value>,
     pub end: &'a str,
     pub flow: &'a str,
     pub outputs: Vec<&'a str>,
@@ -31,7 +32,7 @@ fn id(value: &Value) -> Option<&str> {
             .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c)))
     .then_some(name)
 }
-pub(super) fn profile(row: &Current) -> Option<Profile<'_>> {
+pub(super) fn profile<'a>(row: &'a Current) -> Option<Profile<'a>> {
     let graph = &row.graph;
     fields(
         graph,
@@ -51,8 +52,7 @@ pub(super) fn profile(row: &Current) -> Option<Profile<'_>> {
         || graph
             .get("token_semantics")
             .is_some_and(|v| !matches!(v.as_str(), Some("galaris" | "bpmn")))
-        || graph["nodes"].as_array()?.len() != 3
-        || graph["flows"].as_array()?.len() != 2
+        || graph["nodes"].as_array()?.len() > 500
     {
         return None;
     }
@@ -93,8 +93,34 @@ pub(super) fn profile(row: &Current) -> Option<Profile<'_>> {
         }
     }
     let mut ids = BTreeSet::new();
-    let mut nodes = BTreeMap::new();
-    for node in graph["nodes"].as_array()? {
+    let path = crate::app::process::scheduled_run_router::retry::linear_path(graph)?;
+    let first = *path.first()?;
+    let last = *path.last()?;
+    let offset = match &row.resume_key {
+        Some(key) => path.iter().position(|node| node["id"] == *key)?,
+        None => 0,
+    };
+    let index = offset + row.prior.len();
+    let activity = *path.get(index)?;
+    let successor = *path.get(index + 1)?;
+    if first["kind"] != "start"
+        || last["kind"] != "end"
+        || activity["kind"] != "rest"
+        || path[offset..index]
+            .iter()
+            .zip(&row.prior)
+            .any(|(node, key)| node["id"] != *key)
+        || if row.work_tail {
+            crate::app::process::execution_plan::Plan::mixed(graph).is_none()
+        } else {
+            path[offset.max(1)..path.len() - 1]
+                .iter()
+                .any(|node| node["kind"] != "rest")
+        }
+    {
+        return None;
+    }
+    for &node in std::iter::once(&first).chain(&path[offset.max(1)..]) {
         fields(
             node,
             &[
@@ -115,27 +141,10 @@ pub(super) fn profile(row: &Current) -> Option<Profile<'_>> {
             return None;
         }
         let kind = node["kind"].as_str()?;
-        if nodes.insert(kind, node).is_some() {
-            return None;
-        }
         if kind == "rest" {
-            let config = &node["config"];
-            fields(
-                config,
-                &[
-                    "service_code",
-                    "request",
-                    "external_output",
-                    "external_output_typed",
-                    "actor",
-                ],
-            )?;
-            if config["service_code"].as_str()?.trim().is_empty()
-                || !config["request"].is_object()
-                || config.get("actor").is_some_and(|a| a != "_launching_agent")
-            {
-                return None;
-            }
+            rest_config(node)?;
+        } else if row.work_tail && kind == "task" {
+            // The scheduler validated the task assignment and prompt above.
         } else if let Some(config) = node.get("config") {
             fields(config, &[])?;
         }
@@ -149,10 +158,9 @@ pub(super) fn profile(row: &Current) -> Option<Profile<'_>> {
             }
         }
     }
-    let start = id(nodes.get("start")?)?;
-    let rest = id(nodes.get("rest")?)?;
-    let end = id(nodes.get("end")?)?;
-    if start != row.start_key || rest != row.node_key {
+    let rest = id(activity)?;
+    let end = id(last)?;
+    if rest != row.node_key {
         return None;
     }
     let mut edges = BTreeMap::new();
@@ -179,7 +187,9 @@ pub(super) fn profile(row: &Current) -> Option<Profile<'_>> {
             return None;
         }
     }
-    if row.context["incoming_flow"].as_str()? != *edges.get(&(start, rest))? {
+    if let Some(previous) = row.prior.last()
+        && row.context["incoming_flow"].as_str()? != *edges.get(&(previous.as_str(), rest))?
+    {
         return None;
     }
     for key in ["body_path", "forks", "input_files", "output_files"] {
@@ -201,16 +211,41 @@ pub(super) fn profile(row: &Current) -> Option<Profile<'_>> {
     {
         return None;
     }
-    let names = |kind: &str| {
-        array(nodes.get(kind)?, "outputs")?
-            .iter()
-            .map(Value::as_str)
-            .collect::<Option<Vec<_>>>()
-    };
+    let names = |values: &'a [Value]| values.iter().map(Value::as_str).collect::<Option<Vec<_>>>();
     Some(Profile {
+        next: (successor["kind"] != "end").then_some(successor),
         end,
-        flow: *edges.get(&(rest, end))?,
-        outputs: names("end")?,
-        writes: names("rest")?,
+        flow: *edges.get(&(rest, id(successor)?))?,
+        outputs: names(array(
+            successor,
+            if successor["kind"] != "end" {
+                "inputs"
+            } else {
+                "outputs"
+            },
+        )?)?,
+        writes: names(array(activity, "outputs")?)?,
     })
+}
+
+pub(in crate::app::process) fn rest_config(node: &Value) -> Option<()> {
+    let config = &node["config"];
+    fields(
+        config,
+        &[
+            "service_code",
+            "request",
+            "external_output",
+            "external_output_typed",
+            "actor",
+        ],
+    )?;
+    if config["service_code"].as_str()?.trim().is_empty()
+        || !config["request"].is_object()
+        || config.get("actor").is_some_and(|a| a != "_launching_agent")
+    {
+        return None;
+    }
+
+    Some(())
 }

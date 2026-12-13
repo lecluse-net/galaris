@@ -163,7 +163,7 @@ impl Participant {
 enum Purpose {
     Process,
     Goal,
-    Approval(Uuid, Value),
+    Approval(Uuid, Value, Option<Uuid>),
     Remembered(Value),
 }
 
@@ -276,7 +276,7 @@ impl Recipient {
             title,
             &body,
             serde_json::json!({"native_decision":true,"authorization_request_id":request}),
-            Purpose::Approval(request, super::choices::options()),
+            Purpose::Approval(request, super::choices::options(), None),
         )
         .await?;
         Ok(id)
@@ -292,6 +292,7 @@ impl Recipient {
         body: &str,
         language: &str,
         options: Value,
+        room: Option<Uuid>,
     ) -> Result<Uuid, InferenceError> {
         let (_, service, connection) = self.identity();
         if !super::native_input::connection_channel_enabled(tx, service, connection)
@@ -330,7 +331,7 @@ impl Recipient {
             body,
             serde_json::json!({"authorization_request_id":request,
                 "language":language,"interpretation_required":false}),
-            Purpose::Approval(request, options),
+            Purpose::Approval(request, options, room),
         )
         .await?;
         Ok(id)
@@ -365,7 +366,7 @@ impl Recipient {
                 "native_permission",
                 format!("permission:{id}"),
             )
-        } else if let Purpose::Approval(request, _) = &purpose {
+        } else if let Purpose::Approval(request, _, _) = &purpose {
             (
                 "tool_action_authorization",
                 "native_decision",
@@ -385,7 +386,9 @@ impl Recipient {
             )
         };
         let reference = id.simple().to_string()[..12].to_ascii_uppercase();
-        let existing = if matches!(purpose, Purpose::Remembered(_)) {
+        let existing = if let Purpose::Approval(_, _, Some(room)) = &purpose {
+            Some(*room)
+        } else if matches!(purpose, Purpose::Remembered(_)) {
             sqlx::query_scalar::<_, Uuid>(
                 "SELECT r.id FROM public.messenger_rooms r
                  JOIN public.messenger_room_users m ON m.room_id=r.id
@@ -428,7 +431,7 @@ impl Recipient {
         }
         let choice = decision || matches!(purpose, Purpose::Approval(..) | Purpose::Remembered(_));
         let options = match purpose {
-            Purpose::Remembered(options) | Purpose::Approval(_, options) => options,
+            Purpose::Remembered(options) | Purpose::Approval(_, options, _) => options,
             Purpose::Process if decision => {
                 let (yes,no) = match metadata["language"].as_str(){
                     Some("fr")=>("Oui","Non"),Some("zh")=>("是","否"),_=>("Yes","No")
@@ -486,14 +489,22 @@ pub(crate) async fn remind(
 ) -> Result<(), InferenceError> {
     let (room,message):(Uuid,Uuid)=sqlx::query_as("INSERT INTO public.messenger_messages(
       id,connection_id,service_id,platform,remote_message_id,direction,messenger_room_id,
-      messenger_user_id,sender_messenger_user_id,room_id,user_id,text,status,metadata)
+      messenger_user_id,sender_messenger_user_id,room_id,user_id,text,status,metadata,reply_to,
+      topic_id,topic_overridden,contact_memory_item_id)
       SELECT gen_random_uuid(),connection_id,service_id,platform,$3,direction,messenger_room_id,messenger_user_id,
-      sender_messenger_user_id,room_id,user_id,text,status,metadata||jsonb_build_object('reminder_number',$4::integer)
+      sender_messenger_user_id,room_id,user_id,text,status,
+      metadata||jsonb_build_object('reminder_number',$4::integer,'interaction_reminder_prompt',id),
+      remote_message_id,topic_id,topic_overridden,contact_memory_item_id
       FROM public.messenger_messages WHERE id=$1 AND metadata->'native_goal_question'=to_jsonb($2::uuid)
           AND direction='outbound' AND status='accepted' AND deleted_at IS NULL
       RETURNING messenger_room_id,id")
       .bind(prompt).bind(interaction).bind(format!("goal-referrer:{interaction}:{number}")).bind(number)
       .fetch_optional(&mut **tx).await.map_err(db)?.ok_or(DENIED)?;
+    sqlx::query("UPDATE public.messenger_rooms SET updated_at=clock_timestamp() WHERE id=$1")
+        .bind(room)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
     super::notify_message(tx, room, message, true)
         .await
         .map_err(db)?;

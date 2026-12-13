@@ -41,6 +41,7 @@ struct RoomCreate {
     label: Option<String>,
     topic_id: Option<Uuid>,
     document_id: Option<Uuid>,
+    object_uri: Option<String>,
     #[serde(default = "show_last_message")]
     show_last_message: serde_json::Value,
 }
@@ -89,14 +90,11 @@ async fn create(
     if !lock_human_dialogue_for_role(&mut db, body.agent_id, actor.user.id, actor.role_id).await? {
         return Err(not_found(&headers));
     }
-    if let Some(document) = body.document_id {
-        if !crate::app::document::chat_readers(&mut db, &actor, document)
-            .await?
-            .contains(&body.agent_id)
-        {
+    if let Some(readers) = super::context::readers(&mut db, &actor, body.object_uri.as_deref(), body.document_id).await? {
+        if !readers.contains(&body.agent_id) {
             return Err(ApiError::new(
                 StatusCode::FORBIDDEN,
-                "The conversation agent cannot read this document.",
+                "Conversation access denied.",
             ));
         }
     }

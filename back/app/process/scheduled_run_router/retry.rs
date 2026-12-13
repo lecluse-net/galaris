@@ -1,5 +1,4 @@
-//! Read-only retry preview. Admission still rechecks the revision and the
-//! durable evidence when a user actually requests a continuation.
+//! Shared retry preview and admission evidence.
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
@@ -47,7 +46,7 @@ fn activity_names(graph: &Value) -> HashMap<String, String> {
     names
 }
 
-fn linear_path(graph: &Value) -> Option<Vec<&Value>> {
+pub(in crate::app::process) fn linear_path(graph: &Value) -> Option<Vec<&Value>> {
     if graph["schema_version"] != "galaris.bpmn/v2" || !graph["io_specification"].is_null() {
         return None;
     }
@@ -170,7 +169,11 @@ fn compatible(old: &Value, path: &[&Value], index: usize, current: &Value) -> bo
             .all(|(a, b)| same_step(a, b))
 }
 
-async fn checkpoint(db: &mut PgConnection, run: Uuid, graph: &Value) -> Result<Value, sqlx::Error> {
+pub(in crate::app::process) async fn checkpoint(
+    db: &mut PgConnection,
+    run: Uuid,
+    graph: &Value,
+) -> Result<Value, sqlx::Error> {
     let Some(path) = linear_path(graph).filter(|path| path.len() <= 500) else {
         return Ok(Value::Null);
     };

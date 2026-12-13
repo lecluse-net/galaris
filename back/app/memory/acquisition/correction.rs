@@ -9,6 +9,7 @@ impl Target {
     pub(super) async fn lock(
         db: &mut PgConnection,
         agent: i32,
+        contact: Option<Uuid>,
         args: &Value,
     ) -> Result<Option<Self>, InferenceError> {
         if args["contradicts_memory_id"].is_null() {
@@ -22,12 +23,10 @@ impl Target {
             .as_i64()
             .and_then(|v| i32::try_from(v).ok())
             .ok_or(INVALID)?;
-        let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM public.memory_items m
+        let valid:bool=sqlx::query_scalar(concat!("SELECT EXISTS(SELECT FROM public.memory_items m
             WHERE m.id=$1 AND m.owner_agent_id=$2 AND m.revision=$3 AND m.deleted_at IS NULL
             AND m.node_kind='memory' AND NOT m.source_managed AND m.metadata->>'evidence_validator' IS NULL
-            AND NOT EXISTS(SELECT FROM public.memory_contact_items c WHERE c.item_id=m.id)
-            AND NOT EXISTS(SELECT FROM public.memory_topic_contact_items c WHERE c.item_id=m.id)
-            FOR UPDATE)").bind(id).bind(agent).bind(revision).fetch_one(db).await.map_err(|_|InferenceError::Storage)?;
+            ",contact_scope!("$4")," FOR UPDATE)") ).bind(id).bind(agent).bind(revision).bind(contact).fetch_one(db).await.map_err(|_|InferenceError::Storage)?;
         if !valid {
             return Err(INVALID);
         }

@@ -554,7 +554,7 @@ const descriptionTool = ref<Service | null>(null)
 function toolDescription(tool: Service): string {
   if (!tool.description?.trim()) return ''
   const key = toolMessageKey(tool.code, 'description')
-  return key && (!tool.can_edit || tool.description === t(key, {}, { locale: 'en' })) ? t(key) : tool.description
+  return key && te(key) && (!tool.can_edit || tool.description === t(key, {}, { locale: 'en' })) ? t(key) : tool.description
 }
 function openDescription(tool: Service): void {
   if (!toolDescription(tool)) return

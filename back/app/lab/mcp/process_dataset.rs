@@ -68,6 +68,19 @@ pub(super) async fn snapshot(
     args: &Value,
     prior: Option<&Value>,
 ) -> Result<Value, InferenceError> {
+    let proof = destination(tx, agent, args, prior).await?;
+    if prior.is_none() {
+        content(args)?;
+    }
+    Ok(proof)
+}
+
+pub(super) async fn destination(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    args: &Value,
+    prior: Option<&Value>,
+) -> Result<Value, InferenceError> {
     let creation = key(agent, args)?;
     let saved:Option<(Uuid,i32,bool)>=sqlx::query_as("SELECT id,revision,coalesce(owner_agent_id=$2 AND owner_user_id IS NULL AND deleted_at IS NULL AND document_format='data',false) FROM documents WHERE creation_key=$1 FOR SHARE")
         .bind(&creation).bind(agent).fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
@@ -81,7 +94,6 @@ pub(super) async fn snapshot(
             if args["title"].as_str().is_none_or(|s| s.trim().is_empty()) {
                 return Err(INVALID);
             }
-            content(args)?;
             Ok(json!({"eligible":true}))
         }
         _ => Err(InferenceError::Forbidden),

@@ -54,14 +54,14 @@ fn graph_references_sql(source_check: &str) -> String {
 }
 
 pub(super) fn agent_access() -> String {
-    let (teams, rest) = candidate_helpers()
+    let (_, rest) = include_str!("access.sql")
         .split_once("), candidates AS (")
         .expect("Document ACL must supply its candidate selectors");
     let (_, permissions) = rest
         .split_once("), permissions AS (")
         .expect("Document ACL must supply its permission evaluator");
     let exact_agent_helpers = format!(
-        "{teams}), candidates AS (
+        "
             SELECT a.id AS agent_id, NULL::integer AS user_id, false AS orphan_admin
             FROM public.agents a WHERE a.id = $1 AND a.deleted_at IS NULL
         ), permissions AS ({permissions}"
@@ -75,8 +75,8 @@ pub(super) fn agent_access() -> String {
 
 fn candidate_helpers() -> &'static str {
     include_str!("access.sql")
-        .split_once("), teams AS (")
-        .expect("Document ACL must supply its live-grant CTEs")
+        .split_once("), candidates AS (")
+        .expect("Document ACL must supply its cached permission CTEs")
         .1
 }
 
@@ -90,7 +90,7 @@ fn project_candidate(helpers: &str, output: &str) -> String {
            SELECT candidate.id, candidate.document_format, candidate.owner_user_id,
                   candidate.owner_agent_id, candidate.share_id, candidate.read_only,
                   candidate.global_access, candidate.group_access, candidate.orphan_process
-        ), teams AS ({helpers}
+        ), candidates AS ({helpers}
         {output}"
     )
 }
@@ -113,13 +113,13 @@ pub(super) fn work_sharing_subquery() -> String {
 }
 
 fn work_access(projection: &str) -> String {
-    let (teams, rest) = candidate_helpers()
+    let (_, rest) = include_str!("access.sql")
         .split_once("), candidates AS (")
         .expect("candidate ACL");
     let (_, permissions) = rest
         .split_once("), permissions AS (")
         .expect("permission ACL");
-    let helpers=format!("{teams}), candidates AS (
+    let helpers=format!("
         SELECT NULL::integer AS agent_id,u.id AS user_id,false AS orphan_admin FROM public.users u WHERE u.id=$2 AND u.is_active
         UNION ALL SELECT a.id,NULL::integer,false FROM public.agents a WHERE a.id=$3 AND a.deleted_at IS NULL
     ), permissions AS ({permissions}");

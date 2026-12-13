@@ -2,9 +2,10 @@ SELECT w.id, a.user_id, jsonb_build_object(
     'id',w.id,'resource_uri','galaris://work/'||w.id::text,
     'label',w.label,'status',w.status,'paused',w.paused,'revision',w.revision,
     '_can_amend',coalesce(w.agent_id=$1 AND w.requester_user_id=a.user_id
+        AND EXISTS (SELECT FROM public.messenger_rooms room WHERE room.id=$3 AND room.topic_id IS NOT DISTINCT FROM w.topic_id)
         AND w.message_group_id=$3::uuid::text AND w.message_platform='internal'
         AND w.parent_id IS NULL AND w.plan IS NULL AND w.lease_owner='rust-task-text'
-        AND w.status='CREATE' AND NOT w.paused AND NOT w.cancel_requested
+        AND w.status='CREATE' AND (NOT w.paused OR w.data->'pause_reasons'='["user"]'::jsonb) AND NOT w.cancel_requested
         AND w.lease_token IS NULL AND w.attempt_count=0 AND w.data->>'origin'='conversation'
         AND EXISTS(SELECT FROM public.conversation_work_links l WHERE l.work_id=w.id
               AND l.action_key=w.data->>'conversation_action_key'
@@ -21,10 +22,10 @@ SELECT w.id, a.user_id, jsonb_build_object(
     'working_set',coalesce((
         SELECT jsonb_agg(item) FROM (
             SELECT jsonb_build_object('resource_type',r->'resource_type','role',r->'role',
-                'reference',r->'reference','label',r->'label','revision',r->'revision','state','active') AS item
+                'reference',r->'reference','label',coalesce(r->>'label',''),'revision',r->'revision','state','active') AS item
             FROM jsonb_array_elements(CASE WHEN jsonb_typeof(w.data#>'{working_set,resources}')='array'
                 THEN w.data#>'{working_set,resources}' ELSE '[]'::jsonb END) r
-            WHERE r->>'state'='active' AND jsonb_typeof(r->'reference')='string'
+            WHERE (NOT (r ? 'state') OR r->>'state'='active') AND jsonb_typeof(r->'reference')='string'
             LIMIT $8
         ) links
     ),'[]'::jsonb)

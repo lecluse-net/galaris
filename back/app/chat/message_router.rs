@@ -86,6 +86,8 @@ struct MessageCreate {
     displayed_document_id: Option<Uuid>,
     displayed_repository_id: Option<Uuid>,
     project_task_id: Option<i32>,
+    object_uri: Option<String>,
+    context_text: Option<String>,
     document_focus: Option<Value>,
     process_editor_context: Option<Value>,
     #[serde(default)]
@@ -94,6 +96,17 @@ struct MessageCreate {
 
 impl MessageCreate {
     fn prompt<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        if self.object_uri.is_some() || self.context_text.is_some() {
+            let mut prompt = text.to_owned();
+            if let Some(uri) = &self.object_uri {
+                prompt.push_str(&format!("\n\n[Current object: {uri}]"));
+            }
+            if let Some(context) = &self.context_text {
+                prompt.push_str("\n\n");
+                prompt.push_str(context);
+            }
+            return prompt.into();
+        }
         match self.project_task_id {
             Some(id) => format!("{text}\n\n[Project task: galaris://project_task/{id}]").into(),
             None => text.into(),
@@ -116,6 +129,12 @@ impl MessageCreate {
             || self.draft_revision.is_some_and(|r| r >= i32::MAX as u32)
         {
             return Err(Rejection::Invalid("A valid text message is required."));
+        }
+        if self.object_uri.as_ref().is_some_and(|uri| uri.len() > 512 || uri.chars().any(char::is_control))
+            || self.context_text.as_ref().is_some_and(|text| text.len() > 200_000 || text.contains('\0'))
+            || (self.project_task_id.is_some() && (self.object_uri.is_some() || self.context_text.is_some()))
+        {
+            return Err(Rejection::Invalid("Invalid conversation context."));
         }
         if self.project_task_id.is_some_and(|id| id <= 0 || self.displayed_repository_id.is_some()) {
             return Err(Rejection::Invalid("Invalid project task context."));
@@ -171,7 +190,6 @@ fn contains_directive(text: &str) -> bool {
 #[derive(Debug)]
 enum Rejection {
     Denied,
-    ProjectTaskDenied,
     Disabled,
     Invalid(&'static str),
     Unsupported,
@@ -209,10 +227,6 @@ impl IntoResponse for Rejection {
     fn into_response(self) -> Response {
         let (status, detail) =
             match self {
-                Self::ProjectTaskDenied => return (
-                    StatusCode::FORBIDDEN,
-                    Json(json!({"detail":{"code":"project_task_denied"}})),
-                ).into_response(),
                 Self::Denied | Self::Inference(InferenceError::Forbidden) => {
                     (StatusCode::FORBIDDEN, "Chat room access denied.")
                 }
@@ -313,14 +327,6 @@ async fn submit(
     if !journal::target_enabled(&mut db, &target).await? {
         return Err(Rejection::Unavailable);
     }
-    if let Some(id) = body.project_task_id
-        && !crate::app::project::conversation_access(
-            &mut db, actor.user.id, actor.role_id, target.agent_id, id,
-        )
-        .await?
-    {
-        return Err(Rejection::ProjectTaskDenied);
-    }
     let reply = match body.reply_to_message_id {
         Some(id) => Some(journal::resolve_reply(&mut db, &target, id).await?.ok_or(
             Rejection::Invalid("The replied-to message is inaccessible."),
@@ -380,6 +386,11 @@ async fn submit(
         (Some(_), _, Some(row)) => vec![row.draft_uri().ok_or(Rejection::IdConflict)?.to_owned()],
         _ => body.resource_uris.clone(),
     };
+    // Bind retries to the same context without copying editor text into the journal.
+    let context_hash = (body.object_uri.is_some() || body.context_text.is_some()).then(|| {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(json!([body.object_uri, body.context_text]).to_string()))
+    });
     let raw = TextInput {
         client_id: body.client_message_id,
         text: &body.text,
@@ -390,6 +401,9 @@ async fn submit(
         resource_uris: &resources,
         displayed_repository: body.displayed_repository_id,
         project_task_id: body.project_task_id,
+        context_hash: context_hash.as_deref(),
+        context_service: body.object_uri.as_deref().and_then(super::context::service)
+            .or(body.project_task_id.map(|_| "project")),
     };
     let standard = TextInput {
         text: if body.text_format.is_some() {
@@ -485,7 +499,7 @@ async fn submit(
     };
     let source = super::desktop_screen::live_source(&mut db, actor, desktop).await?;
     let message_id = journal::insert_with_work(&mut db, &target, input, image.as_ref(), work, source)
-        .await?
+        .await.map_err(Rejection::Inference)?
         .ok_or(Rejection::IdConflict)?;
     if let (Some(source), Some(id), Some(binding)) = (attachment, claimed, image.as_ref()) {
         journal::publish_image(&mut db, &target, message_id, source, id).await?;

@@ -57,7 +57,7 @@ async fn complete(
     chunks(&request, output)
 }
 
-pub(in crate::app::lab) fn chunks(
+pub(crate) fn chunks(
     request: &Value,
     output: Value,
 ) -> ([(axum::http::HeaderName, &'static str); 1], String) {

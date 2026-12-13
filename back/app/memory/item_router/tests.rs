@@ -55,16 +55,16 @@ async fn unpack(
 }
 
 #[test]
-fn paragraph_subset_checks_visible_content_and_does_not_flatten_unported_input() {
+fn rich_text_preserves_formatting_and_checks_visible_content() {
     let build = |text| Payload {
         text: Some(text),
         base64: None,
     };
     let draft = prepare(
-        build("<p>Le groupe préfère le thé.</p><p>Un retour<br>est prévu.</p>".into()),
+        &build("<p>Le groupe préfère le thé.</p><p>Un retour<br>est prévu.</p>".into()),
         Some("text/html"),
         None,
-        Some(vec![" Plan ".into(), "plan".into()]),
+        Some(&[" Plan ".into(), "plan".into()]),
     )
     .unwrap();
     assert_eq!(
@@ -73,14 +73,12 @@ fn paragraph_subset_checks_visible_content_and_does_not_flatten_unported_input()
     );
     assert_eq!(draft.keywords, Some(vec!["Plan".into()]));
     for html in [
-        "<p>Début <strong>fin</strong></p>",
-        "<p>Adresse : lieu synthétique</p>",
-        "<p>Telegram : identifiant-synthétique</p>",
-        "<p>Voir t.me/identifiant_synthetique</p>",
-        "<p>fiche@example.invalid</p>",
+        "<p><strong>Token</strong>: Synthetic Only</p>",
+        "<script>alert(1)</script>",
+        "<p>Open <strong><a href=\"https://example.invalid\">source</a></strong></p>",
         "<p>Token: Synthetic Only</p>",
     ] {
-        assert!(prepare(build(html.into()), Some("text/html"), None, None).is_err());
+        assert!(prepare(&build(html.into()), Some("text/html"), None, None).is_err());
     }
 }
 
@@ -143,10 +141,10 @@ async fn postgres_memory_lifecycle_preserves_receipts_scope_and_historical_conte
             request
         }
     };
-    let old_text = "<p>Le groupe préfère le thé.</p>";
-    let new_text = "<p>Le groupe préfère le café.</p>";
+    let old_text = "<p>Bring 2 cups in 2026.</p>";
+    let new_text = "<p>Bring <strong>3 cups</strong> in 2027.</p>";
     let input = json!({"owner_agent_id":agent,"media_type":"text/html","node_kind":"memory",
-                       "temporal":null,"keywords":["Plan","plan"],"payload":{"text":old_text}});
+                       "temporal":{"month":2,"day":29},"keywords":["Plan 2","plan 2"],"payload":{"text":old_text}});
     assert_eq!(
         send(Method::POST, &endpoint, &edit_token, &input, false)
             .send()
@@ -161,6 +159,28 @@ async fn postgres_memory_lifecycle_preserves_receipts_scope_and_historical_conte
             .status(),
         StatusCode::FORBIDDEN,
     );
+    for fields in [
+        json!({"payload":{"text":"<p>guest<strong>@example.invalid</strong></p>"}}),
+        json!({"title":"guest@example.invalid"}),
+        json!({"keywords":["guest@example.invalid"]}),
+        json!({"payload":{"text":"<p>Telegram: test_account</p>"}}),
+        json!({"payload":{"text":"<p>See t.me/test_account</p>"}}),
+        json!({"payload":{"text":"<p>Call +1 202 555 0142</p>"}}),
+        json!({"payload":{"text":"<p>Address: 42 Example Street</p>"}}),
+    ] {
+        let mut rejected = input.clone();
+        rejected
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        unpack(
+            send(Method::POST, &endpoint, &edit_token, &rejected, true)
+                .send()
+                .await?,
+            StatusCode::CONFLICT,
+        )
+        .await?;
+    }
     let created = unpack(
         send(Method::POST, &endpoint, &edit_token, &input, true)
             .send()
@@ -171,8 +191,58 @@ async fn postgres_memory_lifecycle_preserves_receipts_scope_and_historical_conte
     let id = Uuid::parse_str(created["id"].as_str().unwrap())?;
     assert_eq!(created["revision"], 1);
     assert_eq!(created["lock_version"], 1);
-    assert_eq!(created["title"], "Le groupe préfère le thé.");
-    assert_eq!(created["keywords"], json!(["Plan"]));
+    assert_eq!(created["title"], "Bring 2 cups in 2026.");
+    assert_eq!(created["keywords"], json!(["Plan 2"]));
+    assert_eq!(created["temporal"]["day"], 29);
+    let mut other = input.clone();
+    other["temporal"]["year"] = json!(2027);
+    unpack(
+        send(Method::POST, &endpoint, &edit_token, &other, true)
+            .send()
+            .await?,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await?;
+    other["temporal"]["year"] = json!(2028);
+    let dated = unpack(
+        send(Method::POST, &endpoint, &edit_token, &other, true)
+            .send()
+            .await?,
+        StatusCode::CREATED,
+    )
+    .await?;
+    assert_ne!(dated["id"], created["id"]);
+    // Older notes can have a custom title independent of the body.
+    sqlx::query("UPDATE public.memory_items SET title='Calendar note' WHERE id=$1")
+        .bind(Uuid::parse_str(dated["id"].as_str().unwrap())?)
+        .execute(&pool)
+        .await?;
+    let dated_url = format!(
+        "{endpoint}/{}?actor_agent_id={agent}",
+        dated["id"].as_str().unwrap()
+    );
+    let mut reschedule = json!({"expected_revision":1,"payload":{"text":old_text},"temporal":{"weekday":2,"hour":9}});
+    let moved = unpack(
+        send(Method::PUT, &dated_url, &edit_token, &reschedule, true)
+            .send()
+            .await?,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(moved["revision"], 2);
+    assert_eq!(moved["title"], "Calendar note");
+    assert_eq!(moved["temporal"]["weekday"], 2);
+    reschedule.as_object_mut().unwrap().remove("temporal");
+    reschedule["expected_revision"] = json!(2);
+    let replay = unpack(
+        send(Method::PUT, &dated_url, &edit_token, &reschedule, true)
+            .send()
+            .await?,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(replay["revision"], 2);
+    assert_eq!(replay["temporal"], moved["temporal"]);
     let duplicate = unpack(
         send(Method::POST, &endpoint, &edit_token, &input, true)
             .send()
@@ -215,7 +285,7 @@ async fn postgres_memory_lifecycle_preserves_receipts_scope_and_historical_conte
     .await?;
     assert_eq!(updated["revision"], 2);
     assert_eq!(updated["lock_version"], 2);
-    assert_eq!(updated["keywords"], json!(["Plan"]));
+    assert_eq!(updated["keywords"], json!(["Plan 2"]));
     assert_eq!(
         send(Method::PUT, &write_url, &edit_token, &change, true)
             .send()
@@ -230,6 +300,8 @@ async fn postgres_memory_lifecycle_preserves_receipts_scope_and_historical_conte
     .await?;
     let current = unpack(read(&item_url).send().await?, StatusCode::OK).await?;
     assert_eq!(historical["payload"]["text"], old_text);
+    assert_eq!(historical["temporal"], created["temporal"]);
+    assert!(current["temporal"].is_null());
     assert_eq!(historical["content_hash"], created["content_hash"]);
     assert_eq!(current["payload"]["text"], new_text);
     assert_eq!(

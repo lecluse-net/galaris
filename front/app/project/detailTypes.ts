@@ -30,7 +30,7 @@ export interface DetailFields {
   ancestors: { id: number; title: string }[]
   sharing: SharingState | null
   comments: (Entry & { content: string })[]
-  attachments: { id: string; resource_uri: string; comment_id: string | null }[]
+  attachments: { id: string; resource_uri: string; comment_id: string | null; name?: string; media_type?: string; size_bytes?: number }[]
   time_entries: (Entry & { spent_on: string; duration_minutes: number; comment: string | null })[]
   minutes: number
   total_minutes: number
@@ -56,6 +56,7 @@ export interface DetailFields {
   }
 }
 
-export type TaskAction = 'create' | 'edit' | 'transition' | 'share'
-  | 'comment' | 'attach' | 'time' | 'link' | 'unlink' | 'topic' | 'untopic'
-export type TaskMutation = (action: TaskAction, changes: Record<string, unknown>) => Promise<boolean>
+export type TaskAction = 'create' | 'edit' | 'transition' | 'transfer' | 'share'
+  | 'comment' | 'attach' | 'detach' | 'rename_attachment' | 'time' | 'link' | 'unlink' | 'topic' | 'untopic'
+export interface TaskUpload { files: File[]; signal?: AbortSignal; progress?: (value: number) => void }
+export type TaskMutation = (action: TaskAction, changes: Record<string, unknown>, upload?: TaskUpload) => Promise<boolean>

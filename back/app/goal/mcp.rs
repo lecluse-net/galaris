@@ -50,6 +50,8 @@ pub(crate) fn preview(change: Change, args: &Value) -> String {
         "referrer_user_id",
         "title",
         "cycle_delay_seconds",
+        "process_code",
+        "clear_process",
         "active",
     ] {
         if !args[key].is_null() {
@@ -58,15 +60,20 @@ pub(crate) fn preview(change: Change, args: &Value) -> String {
     }
     fields.join(" · ")
 }
-fn payload(args: &Value, connection: i32) -> Result<commands::NewGoal, InferenceError> {
-    if args["service_code"] != "chat"
-        || !args["account_email"].is_null()
-        || !args["process_code"].is_null()
+fn referrer(args: &Value, connection: i32) -> Result<Value, InferenceError> {
+    let display = args["referrer_display_name"].as_str().ok_or(INVALID)?.trim();
+    if args["service_code"] != "chat" || !args["account_email"].is_null()
+        || display.is_empty() || display.chars().count() > 500 || display.contains('\0')
     {
         return Err(INVALID);
     }
+    Ok(json!({"type":"MESSENGER","connection_id":connection,
+        "user_id":args["referrer_user_id"].as_str().ok_or(INVALID)?, "display_name":display}))
+}
+
+fn payload(args: &Value, connection: i32) -> Result<commands::NewGoal, InferenceError> {
     let mut input = json!({"agent_id":args["agent_id"],"title":args["title"],"description":args["description"],
-        "referrer":{"type":"MESSENGER","connection_id":connection,"user_id":args["referrer_user_id"],"display_name":args["referrer_display_name"]}});
+        "referrer":referrer(args, connection)?});
     for key in [
         "active",
         "cycle_delay_seconds",
@@ -80,6 +87,33 @@ fn payload(args: &Value, connection: i32) -> Result<commands::NewGoal, Inference
     }
     serde_json::from_value(input).map_err(|_| INVALID)
 }
+async fn selection(
+    tx: &mut Tx<'_>,
+    change: Change,
+    agent: i32,
+    args: &Value,
+) -> Result<Option<commands::ScheduledProcess>, InferenceError> {
+    if args.get("process_definition_id").is_some() {
+        return Err(INVALID);
+    }
+    if let Some(clear) = args.get("clear_process")
+        && (change != Change::Update || !clear.is_boolean())
+    {
+        return Err(INVALID);
+    }
+    if args["process_code"].is_null() {
+        return Ok(None);
+    }
+    if !matches!(change, Change::Create | Change::Update) || args["clear_process"] == true {
+        return Err(INVALID);
+    }
+    let code = args["process_code"].as_str()
+        .filter(|s| !s.is_empty() && s.chars().count() <= 255)
+        .ok_or(INVALID)?;
+    commands::ScheduledProcess::resolve(tx, agent, code)
+        .await.map_err(storage)?.map(Some).ok_or(DENIED)
+}
+
 pub(crate) async fn snapshot(
     tx: &mut Tx<'_>,
     caller: i32,
@@ -114,34 +148,48 @@ pub(crate) async fn snapshot(
     } else {
         current.as_ref().ok_or(DENIED)?.agent_id
     };
-    if agent != caller {
-        match scope {
-            "team" => {
-                crate::app::agent::directory::management::lock_shared_team(tx, caller, agent)
-                    .await?
+    let owner = if change == Change::Update && !args["agent_id"].is_null() {
+        integer(&args["agent_id"])?
+    } else {
+        agent
+    };
+    for managed in std::iter::once(agent).chain((owner != agent).then_some(owner)) {
+        if managed != caller {
+            match scope {
+                "team" => {
+                    crate::app::agent::directory::management::lock_shared_team(tx, caller, managed)
+                        .await?
+                }
+                "all" => {}
+                _ => return Err(DENIED),
             }
-            "all" => {}
-            _ => return Err(DENIED),
         }
+        commands::lock_managed_agent(tx, managed, user, global)
+            .await
+            .map_err(rejected)?;
     }
-    commands::lock_managed_agent(tx, agent, user, global)
-        .await
-        .map_err(rejected)?;
     if let Some(state) = deleted {
         return Ok(
             json!({"id":id,"operator":user,"auth":auth,"global":global,"agent":agent,"signature":state,"eligible":false}),
         );
     }
-    let connection = if change == Change::Create {
-        let channel = crate::app::messenger::native_room::lock_connection(tx, agent)
+    let reroute = change == Change::Update && [
+        "service_code", "referrer_user_id", "referrer_display_name", "account_email",
+    ].iter().any(|key| !args[*key].is_null());
+    let connection = if change == Change::Create || reroute {
+        let channel = crate::app::messenger::native_room::lock_connection(tx, owner)
             .await
             .map_err(storage)?
             .ok_or(DENIED)?;
         let connection = channel.connection_id();
-        payload(args, connection)?;
+        if change == Change::Create {
+            payload(args, connection)?;
+        } else {
+            referrer(args, connection)?;
+        }
         referrers::lock_requester(
             tx,
-            agent,
+            owner,
             connection,
             args["referrer_user_id"].as_str().ok_or(INVALID)?,
         )
@@ -153,7 +201,7 @@ pub(crate) async fn snapshot(
         None
     };
     let (eligible, signature) = if let Some(row) = current {
-        if row.agent_id != agent || !row.work_mode() {
+        if row.agent_id != agent || !row.managed_mode() {
             return Err(DENIED);
         }
         let tracking = crate::app::document::load_goal_tracking_for_judgement(
@@ -190,9 +238,14 @@ pub(crate) async fn snapshot(
     } else {
         (change == Change::Create, None)
     };
-    Ok(
-        json!({"id":id,"operator":user,"auth":auth,"global":global,"agent":agent,"connection":connection,"signature":signature,"eligible":eligible}),
-    )
+    let mut state = json!({"id":id,"operator":user,"auth":auth,"global":global,"agent":agent,"connection":connection,"signature":signature,"eligible":eligible});
+    if owner != agent {
+        state["owner"] = json!(owner);
+    }
+    if let Some(process) = selection(tx, change, owner, args).await? {
+        state["process"] = json!(process);
+    }
+    Ok(state)
 }
 pub(crate) async fn apply(
     tx: &mut Tx<'_>,
@@ -206,16 +259,21 @@ pub(crate) async fn apply(
     let id = serde_json::from_value(state["id"].clone()).map_err(|_| DENIED)?;
     let user = integer(&state["operator"])?;
     let global = state["global"] == true;
+    let owner = integer(state.get("owner").unwrap_or(&state["agent"]))?;
+    let process = selection(tx, change, owner, args).await?;
+    if state["process"] != json!(process) {
+        return Err(DENIED);
+    }
     if change == Change::Delete {
         return delete::apply(tx, id, user).await;
     }
     if change == Change::Create {
         let input = payload(args, integer(&state["connection"])?)?;
-        commands::create_as(tx, user, global, input, id)
+        commands::create_as(tx, user, global, input, id, process)
             .await
             .map_err(rejected)?;
     } else if matches!(change, Change::Update | Change::Tracking) {
-        update::apply(tx, user, global, id, change, args).await?;
+        update::apply(tx, id, change, args, state, process).await?;
     } else {
         let action = match change {
             Change::Pause => commands::Action::Pause,
@@ -250,9 +308,18 @@ pub(crate) async fn apply(
         fields.remove("manual_run_requested_at");
     }
     if let Some(data) = detail["referrer"].as_object_mut()
-        && data.remove("connection_id").is_some()
+        && let Some(connection) = data.remove("connection_id").filter(|id| !id.is_null())
     {
-        data.insert("service_code".into(), json!("chat"));
+        let code: Option<String> = sqlx::query_scalar(
+            "SELECT s.code FROM connections c JOIN services s ON s.id=c.service_id
+             WHERE c.id=$1 AND c.agent_id=$2",
+        )
+        .bind(integer(&connection)?)
+        .bind(owner)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(storage)?;
+        data.insert("service_code".into(), json!(code));
     }
     if detail.to_string().len() > 900_000 {
         return Err(DENIED);
