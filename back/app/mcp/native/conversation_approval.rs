@@ -1,5 +1,5 @@
-//! One decision per provider call. The authenticated journal, domain effect
-//! and conversation receipt are finalized in the same transaction.
+//! Live decisions for native calls. The authenticated journal, domain effect
+//! and receipt are finalized in the same transaction.
 use super::*;
 use crate::app::services::team_directory::approval::lock_approval_owner;
 use serde_json::json;
@@ -11,7 +11,10 @@ fn storage(_: sqlx::Error) -> InferenceError {
 }
 
 pub(crate) fn required(context: &Context, binding: &Binding) -> bool {
-    matches!(context, Context::Conversation { .. }) && binding.ask
+    // Work operations with a durable proposal must keep their checkpoint,
+    // including the original account proof, across a worker restart.
+    binding.ask && (!matches!(context, Context::Work { .. })
+        || crate::app::services::team_directory::approval::Action::from_name(&binding.name).is_none())
 }
 
 fn signature(
@@ -35,7 +38,7 @@ pub(crate) async fn request(
     call: &EffectCall,
 ) -> Result<(), InferenceError> {
     let scope = scope(context)?;
-    if !binding.ask {
+    if !required(context, binding) {
         return Err(DENIED);
     }
     lock_approval_owner(tx, binding.agent).await?;
@@ -118,6 +121,9 @@ pub(crate) async fn authorized(
     if !required(context, binding) {
         return Err(DENIED);
     }
+    if remembered_refusal(tx, context, key, binding, call).await? {
+        return Ok(false);
+    }
     Box::pin(verify(tx, context, binding, call)).await?;
     let fingerprint = signature(key, binding, call)?;
     let approved = sqlx::query_scalar::<_, bool>(
@@ -156,7 +162,7 @@ pub(crate) async fn execute(
     binding: &Binding,
     call: &EffectCall,
 ) -> Result<Outcome, InferenceError> {
-    if !matches!(context, Context::Conversation { .. }) {
+    if !matches!(context, Context::Conversation { .. }) && !required(context, binding) {
         return Err(DENIED);
     }
     if binding.ask && !authorized(tx, context, key, binding, call).await? {
@@ -169,7 +175,7 @@ pub(crate) async fn execute(
             let inputs = Box::pin(prepare_inputs(tx, context, binding, call)).await?;
             Outcome::Completed(Box::pin(inputs.start(tx)).await?)
         }
-        _ => Box::pin(dispatch(tx, context, binding, call, Some(key), true)).await?,
+        _ => Box::pin(invoke_admitted(tx, context, binding, call, Some(key))).await?,
     };
     if binding.ask {
         finish(tx, key, call, &outcome).await?;
@@ -196,13 +202,40 @@ pub(crate) async fn finish(
 }
 
 fn scope(context: &Context) -> Result<String, InferenceError> {
-    let Context::Conversation { claim, .. } = context else {
+    Ok(match context {
+        Context::Conversation { claim, .. } => format!("conversation:{}:{}", claim.round_id, claim.attempt_id),
+        Context::Work { claim, .. } => format!("native-work:{}:{}", claim.work_id, claim.attempt_id),
+        Context::Deep { claim, .. } => format!("native-deep:{}:{}", claim.session_id, claim.submission_id),
+    })
+}
+
+// A permanent denial removes the tool from the catalogue. Only its signed
+// refusal can still be returned, never data or an executable permit.
+pub(super) async fn remembered_refusal(
+    tx: &mut Tx<'_>, context: &Context, key: &Encryption, binding: &Binding, call: &EffectCall,
+) -> Result<bool, InferenceError> {
+    let denied = sqlx::query_scalar::<_, bool>(
+        "SELECT true FROM service_action_authorizations WHERE id=$1 AND context_key=$2
+         AND fingerprint=$3 AND mode='disabled' AND status='denied' AND decision_source='human'")
+        .bind(call.operation_id).bind(scope(context)?).bind(signature(key, binding, call)?)
+        .fetch_optional(&mut **tx).await.map_err(storage)?.is_some();
+    if denied && context.lock(tx).await?.identity != (binding.agent, binding.run) {
         return Err(DENIED);
-    };
-    Ok(format!(
-        "conversation:{}:{}",
-        claim.round_id, claim.attempt_id
-    ))
+    }
+    Ok(denied)
+}
+
+pub(super) async fn remembered_grant(
+    tx: &mut Tx<'_>, context: &Context, binding: &Binding, call: &EffectCall,
+) -> Result<bool, InferenceError> {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT true FROM service_action_authorizations WHERE id=$1 AND context_key=$2
+         AND connection_id=$3 AND service_id=$4 AND agent_id=$5 AND capability_name=$6
+         AND policy_source='connection' AND mode='enabled' AND decision_source='human'
+         AND status IN ('approved','completed','failed')")
+        .bind(call.operation_id).bind(scope(context)?).bind(binding.connection)
+        .bind(binding.service).bind(binding.agent).bind(&binding.name)
+        .fetch_optional(&mut **tx).await.map_err(storage).map(|row| row.is_some())
 }
 
 pub(super) async fn verify_result(
@@ -215,7 +248,7 @@ pub(super) async fn verify_result(
     let (status, receipt): (String, Option<String>) = sqlx::query_as(
         "SELECT status,encrypted_receipt FROM service_action_authorizations
          WHERE id=$1 AND fingerprint=$2 AND agent_id=$3 AND capability_name=$4 AND connection_id=$5
-           AND service_id=$6 AND context_key LIKE 'conversation:%' FOR SHARE",
+           AND service_id=$6 AND context_key LIKE ANY(ARRAY['conversation:%','native-work:%','native-deep:%']) FOR SHARE",
     )
     .bind(call.operation_id)
     .bind(signature(key, binding, call)?)

@@ -1234,7 +1234,7 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
                 )
                 .await;
                 assert_eq!(detail["can_answer"], true, "{detail}");
-                assert_eq!(detail["can_remember"], false);
+                assert_eq!(detail["can_remember"], true);
                 assert_eq!(physical_calls(&pool, work).await, 1);
                 let held = attempts(&pool, work).await;
                 let paused = held.last().unwrap();

@@ -126,7 +126,7 @@ async fn deliver(db: &mut Tx<'_>, key: &Encryption, lease: &Lease) -> Result<boo
             "Autoriser une fois",
             "Refuser une fois",
             "Toujours autoriser",
-            "Toujours refuser",
+            "Toujours interdire",
             "Cette décision concerne uniquement cette action.",
             "Le choix permanent s’applique à cette fonction sur cette connexion.",
             "Le choix permanent s’applique à cet agent et à cette action tant que la configuration du harnais reste identique.",

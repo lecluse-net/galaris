@@ -37,7 +37,7 @@ pub(crate) async fn answer(
         return Err(InferenceError::Forbidden);
     }
     if remember.is_some() {
-        if !matches!(proposal.context, super::ApprovalContext::Deep(_)) {
+        if !super::remember::supports_remember(proposal) {
             return Err(InferenceError::Forbidden);
         }
         // Same order as parking and consumption. Take the Service writer lock

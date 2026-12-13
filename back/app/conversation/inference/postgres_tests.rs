@@ -1045,7 +1045,12 @@ async fn assert_directory_boundaries(
         change.policy = edit.policy;
         change.arguments = serde_json::from_value(json!({"id":id,"expected_lock_version":version,
             "fields":{"description":"<p>Approved change</p>"}}))?;
-        for allow in [false, true] {
+        for option in ["deny", "deny_always", "allow_always", "allow"] {
+            let allow = option.starts_with("allow");
+            let remember = option.ends_with("_always");
+            if remember {
+                sqlx::query("SAVEPOINT remembered_choice").execute(&mut *reads).await?;
+            }
             change.operation_id = Uuid::new_v4();
             assert!(
                 native::invoke(&mut reads, &ctx, &edit.binding, &change)
@@ -1068,7 +1073,6 @@ async fn assert_directory_boundaries(
             .bind(room.to_string())
             .fetch_one(&mut *reads)
             .await?;
-            let option = if allow { "allow" } else { "deny" };
             Box::pin(interaction_answer::capture(
                 &mut reads,
                 Some(&encryption),
@@ -1108,6 +1112,14 @@ async fn assert_directory_boundaries(
             let saved:bool=sqlx::query_scalar("SELECT coalesce(description,'') LIKE '%Approved change%' FROM project_tasks WHERE id=$1")
                 .bind(id).fetch_one(&mut *reads).await?;
             assert_eq!(saved, allow);
+            let next = native::catalogue(&mut reads, &ctx).await?;
+            let offered = next.iter().find(|entry| entry.name == edit.name);
+            assert_eq!(offered.is_some(), !remember || allow);
+            if let Some(entry) = offered {
+                assert_eq!(decision::required(&ctx, &entry.binding), !remember);
+            }
+            assert!(next.iter().any(|entry| entry.name == "project_transition"
+                && decision::required(&ctx, &entry.binding)));
             native::verify_receipt(&mut reads, &ctx, &get.binding, &lookup, &before).await?;
             if allow {
                 assert!(
@@ -1115,6 +1127,9 @@ async fn assert_directory_boundaries(
                         .await
                         .is_err()
                 );
+            }
+            if remember {
+                sqlx::query("ROLLBACK TO SAVEPOINT remembered_choice").execute(&mut *reads).await?;
             }
         }
         sqlx::query(
@@ -1326,10 +1341,10 @@ async fn assert_directory_boundaries(
     sqlx::query("INSERT INTO public.connection_function_state(connection_id,function_name,enabled,state) VALUES($1,'team_list',true,'ask')")
         .bind(account.unwrap()).execute(&mut *changed).await?;
     assert!(
-        !native::catalogue_with_approval(&mut changed, &ctx)
+        native::catalogue_with_approval(&mut changed, &ctx)
             .await?
             .iter()
-            .any(|d| d.name == "team_list")
+            .any(|d| d.name == "team_list" && native::conversation_approval::required(&ctx, &d.binding))
     );
     assert!(
         native::invoke_with_approval(&mut changed, &ctx, permit, &call, &encryption)

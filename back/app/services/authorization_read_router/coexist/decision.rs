@@ -17,7 +17,7 @@ async fn native(
     id: Uuid,
     key: Option<&Encryption>,
 ) -> Result<Option<bool>, sqlx::Error> {
-    let row:Option<(bool,Option<String>,String)>=sqlx::query_as(&format!("SELECT (r.dispatch_expected OR
+    let row:Option<(bool,Option<String>,String)>=sqlx::query_as(&format!("SELECT (r.dispatch_expected OR (r.status IN ('pending','approved') AND r.runtime='internal' AND r.source='mcp' AND r.context_key LIKE ANY(ARRAY['conversation:%','native-work:%','native-deep:%'])) OR
         EXISTS(SELECT FROM messenger_interactions i WHERE i.id=r.interaction_id AND i.metadata->'native_decision'='true'::jsonb)
         OR EXISTS(SELECT FROM deep_sessions d WHERE r.context_key LIKE 'deep:'||d.id::text||':submission:%'
             AND d.target#>'{{metadata,rust_native_text}}'='true'::jsonb)

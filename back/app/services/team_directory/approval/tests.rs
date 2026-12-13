@@ -527,6 +527,38 @@ async fn postgres_team_list_approval_reuses_the_exact_receipt_and_fences_cancell
     ).bind(waiting.id).fetch_one(&mut *db).await?;
     assert!(denied_without_dispatch);
 
+    // Decisions in either context must change only the selected account's
+    // function, without invalidating the pending call that prompted them.
+    for context in [proposal.context, ApprovalContext::Work {
+        work_id: Uuid::new_v4(),
+        run_id: Uuid::new_v4(),
+        turn_id: Uuid::new_v4(),
+        call_hash: [17; 32],
+        requester_user_id: owner,
+    }] {
+        for allow in [true, false] {
+            let mut action = proposal.clone();
+            action.operation_id = Uuid::new_v4();
+            action.context = context;
+            action.arguments = DirectoryApprovalInput::List(serde_json::from_value(
+                json!({"search": action.operation_id.to_string()}),
+            )?);
+            let pending = reserve(&mut db, &encryption, &action).await?;
+            let proof = pending.proof.expect("approval proof");
+            assert!(can_remember(&mut db, &encryption, &action, pending.id, proof).await?);
+            assert!(answer(&mut db, &encryption, &action, pending.id, &actor, allow, Some(proof)).await?);
+            let (scope, mode, source) = lock_policy_for(&mut db, agent_id, Action::List).await?;
+            assert_eq!(scope, action.scope);
+            assert_eq!(source, PolicySource::Connection);
+            assert_eq!(mode, if allow { PolicyMode::Enabled } else { PolicyMode::Disabled });
+            let result = complete(&mut db, &encryption, &action, pending.id).await?;
+            assert!(matches!((allow, result), (true, ApprovalOutcome::Completed(_)) | (false, ApprovalOutcome::Closed)));
+            sqlx::query("UPDATE connection_function_state SET state='ask',enabled=false
+                WHERE connection_id=$1 AND function_name='team_list'")
+                .bind(connection_id).execute(&mut *db).await?;
+        }
+    }
+
     db.rollback().await?;
     Ok(())
 }

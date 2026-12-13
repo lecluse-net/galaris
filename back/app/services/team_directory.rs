@@ -319,11 +319,21 @@ pub(crate) async fn authorize_read(
     agent_id: i32,
     read: DirectoryRead,
 ) -> Result<Binding, InferenceError> {
-    lock_active_manager(db, agent_id).await?;
-    lock_internal_execute(db).await?;
-    let (scope, mode, _) = lock_policy_for(db, agent_id, read).await?;
-    if mode != PolicyMode::Enabled {
-        return Err(InferenceError::Forbidden);
+    let mut approval = native_capabilities::ConversationApproval { available: false, required: false };
+    offer_read(db, agent_id, read, &mut approval).await
+}
+
+pub(crate) async fn offer_read(
+    db: &mut Transaction<'_, Postgres>,
+    agent_id: i32,
+    read: DirectoryRead,
+    approval: &mut native_capabilities::ConversationApproval,
+) -> Result<Binding, InferenceError> {
+    let (scope, mode, _) = work_directory_policy(db, agent_id, read).await?;
+    match mode {
+        PolicyMode::Enabled => (),
+        PolicyMode::Ask if approval.available => approval.required = true,
+        _ => return Err(InferenceError::Forbidden),
     }
     Ok(Binding {
         service_id: scope.service_id,
@@ -347,15 +357,23 @@ pub(crate) async fn lock_work_proposal_scope(
     agent_id: i32,
     read: DirectoryRead,
 ) -> Result<PolicyScope, InferenceError> {
+    let (scope, mode, _) = work_directory_policy(db, agent_id, read).await?;
+    (mode == PolicyMode::Ask)
+        .then_some(scope)
+        .ok_or(InferenceError::Forbidden)
+}
+
+pub(crate) async fn work_directory_policy(
+    db: &mut Transaction<'_, Postgres>,
+    agent_id: i32,
+    read: DirectoryRead,
+) -> Result<(PolicyScope, PolicyMode, PolicySource), InferenceError> {
     if !DirectoryRead::WORK_APPROVAL_TOOLS.contains(&read) {
         return Err(InferenceError::Forbidden);
     }
     lock_active_manager(db, agent_id).await?;
     lock_internal_execute(db).await?;
-    let (scope, mode, _) = lock_policy_for(db, agent_id, read).await?;
-    (mode == PolicyMode::Ask)
-        .then_some(scope)
-        .ok_or(InferenceError::Forbidden)
+    lock_policy_for(db, agent_id, read).await
 }
 
 #[derive(FromRow)]

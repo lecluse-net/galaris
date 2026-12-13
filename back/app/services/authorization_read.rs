@@ -29,6 +29,7 @@ use super::team_directory::{
 };
 
 use super::external_mcp::approval as external;
+use crate::app::connection::capabilities::{self, State};
 type Tx<'a> = Transaction<'a, Postgres>;
 
 pub(crate) struct Scope {
@@ -175,21 +176,60 @@ struct StoredApproval {
 }
 
 impl StoredApproval {
+    fn native_call(&self) -> bool {
+        !self.runtime_action && live_context(&self.context_key).is_some()
+    }
+
+    async fn remember_call(&self, db: &mut Tx<'_>, approved: bool) -> Result<(), InferenceError> {
+        let code: String = sqlx::query_scalar("SELECT code FROM services WHERE id=$1")
+            .bind(self.service_id).fetch_one(&mut **db).await.map_err(storage)?;
+        let tool = super::native_capabilities::for_configuration(&code, false)
+            .find(|tool| tool.name == self.capability_name).ok_or(InferenceError::Forbidden)?;
+        let state = if approved { State::Enabled } else { State::Disabled };
+        capabilities::write(db, self.connection_id, self.service_id, tool.capability(),
+            capabilities::Level::Connection, state).await.map_err(|error| match error {
+                capabilities::Error::Storage(_) => InferenceError::Storage,
+                _ => InferenceError::Forbidden,
+            })?;
+        let changed = sqlx::query("UPDATE service_action_authorizations SET policy_source='connection',
+            mode=CASE WHEN $2 THEN 'enabled' ELSE 'disabled' END
+            WHERE id=$1 AND mode='ask' AND decision_source='human' AND status=CASE WHEN $2 THEN 'approved' ELSE 'denied' END")
+            .bind(self.id).bind(approved).execute(&mut **db).await.map_err(storage)?;
+        if changed.rows_affected() != 1 { return Err(InferenceError::Forbidden); }
+        Ok(())
+    }
+
     async fn review(
         &self,
         db: &mut Tx<'_>,
         key: &Encryption,
     ) -> Result<Option<external::Review>, InferenceError> {
-        if let Some((round, attempt)) = conversation_context(&self.context_key) && !self.runtime_action {
+        if let Some((origin, parent, attempt)) = live_context(&self.context_key) && !self.runtime_action {
+            let query = match origin {
+                "conversation" => "SELECT true FROM conversation_rounds r
+                    JOIN conversation_round_attempts a ON a.round_id=r.id
+                     JOIN messenger_rooms m ON m.id=r.room_id JOIN connections c ON c.id=m.connection_id
+                    WHERE r.id=$1 AND a.id=$2 AND c.agent_id=$3 AND r.status IN ('CLAIMED','RUNNING')
+                    AND r.control_action IS NULL AND r.lease_token=a.lease_token AND a.status='CLAIMED'
+                    AND r.lease_expires_at>clock_timestamp() FOR SHARE OF r,a",
+                "native-work" => "SELECT true FROM work w JOIN work_attempts a ON a.work_id=w.id
+                    WHERE w.id=$1 AND a.id=$2 AND w.agent_id=$3 AND NOT w.paused AND NOT w.cancel_requested
+                    AND w.lease_token=a.lease_token AND a.finished_at IS NULL
+                    AND w.lease_expires_at>clock_timestamp() FOR SHARE OF w,a",
+                "native-deep" => "SELECT true FROM deep_sessions s JOIN deep_submissions d ON d.session_id=s.id
+                    WHERE s.id=$1 AND d.id=$2 AND s.agent_id=$3 AND s.closed_at IS NULL
+                    AND d.state='running' AND NOT d.stop_requested AND d.lease_until>clock_timestamp() FOR SHARE OF s,d",
+                _ => return Ok(None),
+            };
+            if sqlx::query_scalar::<_, bool>(query).bind(parent).bind(attempt).bind(self.agent_id)
+                .fetch_optional(&mut **db).await.map_err(storage)?.is_none() { return Ok(None); }
             let Some((code, version, fields, fingerprint, signature)) = sqlx::query_as::<_, (String,i32,String,String,String)>(
                 "SELECT s.code,q.policy_version,q.preview,q.fingerprint,q.configuration_fingerprint
                  FROM service_action_authorizations q JOIN services s ON s.id=q.service_id
-                 JOIN conversation_rounds r ON r.id=$2
-                 JOIN conversation_round_attempts a ON a.round_id=r.id AND a.id=$3
-                 WHERE q.id=$1 AND r.status IN ('CLAIMED','RUNNING') AND r.control_action IS NULL
-                   AND r.lease_token=a.lease_token AND a.status='CLAIMED' AND r.lease_expires_at>clock_timestamp()
-                   AND q.expires_at>clock_timestamp() FOR SHARE OF r,a")
-                .bind(self.id).bind(round).bind(attempt)
+                 JOIN agents a ON a.id=q.agent_id AND a.user_id=q.approver_user_id AND a.authorization_version=q.policy_version
+                 JOIN connections c ON c.id=q.connection_id AND c.active AND c.agent_id=a.id AND c.service_id=s.id
+                 WHERE q.id=$1 AND a.deleted_at IS NULL AND q.expires_at>clock_timestamp()")
+                .bind(self.id)
                 .fetch_optional(&mut **db).await.map_err(storage)? else {return Ok(None)};
             let expected = hex::encode(key.authenticate(b"conversation-review/v1:",
                 serde_json::json!([self.context_key,self.approver_user_id,version,self.service_id,self.connection_id,
@@ -197,7 +237,8 @@ impl StoredApproval {
             let Some(tool) = super::native_capabilities::for_configuration(&code,false)
                 .find(|t|t.name==self.capability_name) else {return Ok(None)};
             let policy = super::native_capabilities::policy(db,self.service_id,self.connection_id,tool.capability()).await?;
-            if signature != expected || policy.effective_state != crate::app::connection::capabilities::State::Ask
+            let state = if self.remembered { State::Enabled } else { State::Ask };
+            if signature != expected || policy.effective_state != state
                 || policy.policy_source()!=self.policy_source {return Ok(None)}
             Ok(Some(external::Review::runtime(self.id,self.approver_user_id,self.capability_name.clone(),fields)))
         } else if self.runtime_action {
@@ -460,6 +501,13 @@ fn conversation_context(key: &str) -> Option<(Uuid, Uuid)> {
     Some((round.parse().ok()?, attempt.parse().ok()?))
 }
 
+fn live_context(key: &str) -> Option<(&str, Uuid, Uuid)> {
+    let (origin, rest) = key.split_once(':')?;
+    if !matches!(origin, "conversation" | "native-work" | "native-deep") { return None; }
+    let (parent, attempt) = rest.split_once(':')?;
+    Some((origin, parent.parse().ok()?, attempt.parse().ok()?))
+}
+
 fn deep_context(key: &str) -> Option<(Uuid, Uuid)> {
     let (session, submission) = key.strip_prefix("deep:")?.split_once(":submission:")?;
     let (session, submission): (Uuid, Uuid) = (session.parse().ok()?, submission.parse().ok()?);
@@ -468,7 +516,7 @@ fn deep_context(key: &str) -> Option<(Uuid, Uuid)> {
 
 // Select only fields needed by the public DTO and the current binding checks.
 // Private previews, encrypted arguments, receipts and fingerprints are not loaded.
-const TEAM_APPROVALS: &str = "SELECT request.id, request.agent_id, request.approver_user_id,(request.dispatch_expected OR request.source='runtime' OR request.context_key LIKE 'conversation:%') AS external,request.source='runtime' AS runtime_action,
+const TEAM_APPROVALS: &str = "SELECT request.id, request.agent_id, request.approver_user_id,(request.dispatch_expected OR request.source='runtime' OR request.context_key LIKE ANY(ARRAY['conversation:%','native-work:%','native-deep:%'])) AS external,request.source='runtime' AS runtime_action,
        coalesce(request.service_id,0) AS service_id,coalesce(request.connection_id,0) AS connection_id, request.context_key, request.capability_kind, request.capability_name, request.policy_source,
        request.status, request.decision_source, (request.mode <> 'ask' OR request.runtime_permission_id IS NOT NULL) AS remembered,
        (request.status='invalidated' AND request.cancelled_at IS NOT NULL) AS cancelled,
@@ -491,7 +539,7 @@ const TEAM_APPROVALS: &str = "SELECT request.id, request.agent_id, request.appro
          AND connection.agent_id=agent.id AND connection.active
     WHERE ((request.source='runtime' AND request.capability_kind='tool' AND request.runtime='openai_messages' AND request.runtime_grant_id IS NOT NULL AND request.status IN ('pending','approved') AND request.mode='ask' AND request.service_id IS NULL AND request.connection_id IS NULL)
     OR (connection.id IS NOT NULL AND request.source='mcp' AND (request.capability_kind='tool' OR (request.dispatch_expected AND request.capability_kind IN ('resource','prompt'))) AND
-         ((NOT request.dispatch_expected AND request.context_key LIKE 'conversation:%' AND request.capability_kind='tool')
+         ((NOT request.dispatch_expected AND request.context_key LIKE ANY(ARRAY['conversation:%','native-work:%','native-deep:%']) AND request.capability_kind='tool')
          OR (request.dispatch_expected AND service.can_disable AND service.mcp_config->>'type' IN ('http','sse')
            AND request.context_key LIKE 'principal:%' AND request.mode='ask' AND request.status IN ('pending','approved'))
          OR (NOT request.dispatch_expected AND (service.code || ':' || request.capability_name)=ANY($1::text[])
@@ -502,7 +550,8 @@ const TEAM_APPROVALS: &str = "SELECT request.id, request.agent_id, request.appro
          OR (NOT request.dispatch_expected AND service.code='file_sharing' AND request.capability_name='file_create' AND request.context_key LIKE 'work:%')
          OR (NOT request.dispatch_expected AND service.code='agent' AND (request.capability_name IN ('team_list','team_members','agent_list') OR ((request.capability_name IN ('agent_harness_set','agent_harness_reset')) AND (request.context_key LIKE 'work:%' OR request.context_key LIKE 'principal:%')))))
       AND request.runtime='internal' AND (request.context_key LIKE 'deep:%:submission:%' OR
-           ((request.context_key LIKE 'work:%' OR request.context_key LIKE 'principal:%' OR request.context_key LIKE 'conversation:%') AND request.mode='ask' AND request.status IN ('pending','approved')))
+           (request.context_key LIKE ANY(ARRAY['conversation:%','native-work:%','native-deep:%']) AND request.status IN ('pending','approved')) OR
+           ((request.context_key LIKE 'work:%' OR request.context_key LIKE 'principal:%' ) AND request.mode='ask' AND request.status IN ('pending','approved')))
       AND (request.mode='ask' OR (
            request.policy_source='connection' AND request.decision_source='human' AND request.decided_at IS NOT NULL
            AND ((request.mode='enabled' AND (request.status IN ('approved','completed')
@@ -655,15 +704,18 @@ pub(super) async fn detail(
             && request.status == "pending";
         let can_cancel = can_revoke && request.managed_by(&scope);
         let runtime_action = request.runtime_action;
+        let native_call = request.native_call();
         return Ok(Some(Detail {
             summary: request.remote_summary(&review),
             can_answer,
             can_approve: can_answer,
             can_deny: can_answer,
-            can_remember: can_answer && runtime_action,
+            can_remember: can_answer && (runtime_action || native_call),
             can_cancel,
             decision_scope: if runtime_action && can_answer {
                 runtime_scope
+            } else if native_call && can_answer {
+                remembered_scope.or(decision_scope)
             } else {
                 decision_scope.filter(|_| can_answer)
             },
@@ -698,8 +750,7 @@ pub(super) async fn detail(
         scope.viewer == request.approver_user_id && request.status == "pending" && request.unexpired
     });
     let can_answer = decision_scope.is_some();
-    let can_remember = if !single_use
-        && can_answer
+    let can_remember = if can_answer
         && let Some((proposal, Some(proof))) = &parked
     {
         approval::can_remember(db, encryption, proposal, request.id, *proof).await?
@@ -760,12 +811,22 @@ pub(crate) async fn answer(
         return Ok(None);
     };
     if request.external {
-        if remember && !request.runtime_action {
+        if remember && !request.runtime_action && !request.native_call() {
             return Ok(Some(false));
         }
         let Some(review) = request.review(db, encryption).await? else {
             return Ok(None);
         };
+        if remember && request.native_call() {
+            approval::lock_approval_owner(db, request.agent_id).await?;
+            if !capabilities::lock_service(db, request.service_id).await.map_err(storage)?
+                || request.review(db, encryption).await?.is_none() {
+                return Ok(Some(false));
+            }
+            if !review.decide(db, actor, Some(approved)).await? { return Ok(Some(false)); }
+            request.remember_call(db, approved).await?;
+            return Ok(Some(true));
+        }
         let accepted = review.decide(db, actor, Some(approved)).await?;
         if accepted && remember {
             if !super::runtime_permissions::set(
@@ -794,13 +855,19 @@ pub(crate) async fn answer(
         return Ok(Some(accepted));
     }
     if request.single_use() {
-        if remember {
-            return Ok(Some(false));
-        }
-        let Some((proposal, _)) = request.single_proposal(db, encryption, true).await? else {
+        let Some((proposal, proof)) = request.single_proposal(db, encryption, true).await? else {
             return Ok(None);
         };
-        return approval::answer(db, encryption, &proposal, request.id, actor, approved, None)
+        let remembered = if remember {
+            let Some(proof) = proof else { return Ok(Some(false)) };
+            if !approval::can_remember(db, encryption, &proposal, request.id, proof).await? {
+                return Ok(Some(false));
+            }
+            Some(proof)
+        } else {
+            None
+        };
+        return approval::answer(db, encryption, &proposal, request.id, actor, approved, remembered)
             .await
             .map(Some);
     }

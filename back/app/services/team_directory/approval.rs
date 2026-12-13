@@ -473,8 +473,7 @@ impl Snapshot {
             "reason": reason,
         });
         let mut reminder = snapshot.clone();
-        // Work never supports remembered grants. Its second configuration
-        // fingerprint is used only for the 24-hour denial check. Keep the
+        // The second fingerprint also supports the 24-hour denial check. Keep the
         // requester, Work and run stable across provider call IDs. The exact
         // turn and call hash remain mandatory on every grant and receipt.
         reminder["context"] = match context {

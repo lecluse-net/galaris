@@ -268,7 +268,7 @@ impl Recipient {
         let id = Uuid::new_v4();
         let reference = id.simple().to_string()[..12].to_ascii_uppercase();
         let body = format!(
-            "{detail}\nAllow once or deny by replying exactly: allow #{reference} / deny #{reference}"
+            "{detail}\nPermanent choices apply to this function on this connection. For a one-time decision, reply exactly: allow #{reference} / deny #{reference}"
         );
         self.send_inner(
             tx,

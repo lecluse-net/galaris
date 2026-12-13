@@ -180,7 +180,7 @@ fn markdown(content: &str, section: &str) -> Option<String> {
 pub(crate) fn sensitive_context(definitions: &[Definition]) -> Vec<Binding> {
     definitions
         .iter()
-        .filter(|d| d.name == "project_list" || d.binding.skill.is_some())
+        .filter(|d| (d.name == "project_list" && !d.binding.ask) || d.binding.skill.is_some())
         .map(|d| {
             let mut b = d.binding.clone();
             let mut hasher = Sha256::new();

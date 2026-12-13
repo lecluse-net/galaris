@@ -29,7 +29,8 @@ fn db(_: sqlx::Error) -> InferenceError {
 }
 
 pub(super) fn options() -> Value {
-    json!([{"id":"allow","label":"Allow once"},{"id":"deny","label":"Deny once"}])
+    json!([{"id":"allow","label":"Allow once"},{"id":"deny","label":"Deny once"},
+        {"id":"allow_always","label":"Always allow"},{"id":"deny_always","label":"Always deny"}])
 }
 async fn channel(tx: &mut Tx<'_>, agent: i32, user: i32) -> Result<Recipient, InferenceError> {
     let recipient = Recipient::admit(tx, agent, user).await?;
@@ -262,7 +263,8 @@ impl Ticket {
              JOIN public.messenger_users u ON u.id=m.sender_messenger_user_id AND u.external_id=i.user_id AND u.service_id=i.service_id
              JOIN public.messenger_messages p ON p.id::text=i.prompt_message_id AND p.messenger_room_id=$5 AND p.deleted_at IS NULL
              WHERE i.id=$1 AND i.reference=$7 AND i.room_id=$5::uuid::text AND i.connection_id=$6 AND i.service_id=$8 AND i.agent_id=$9
-             AND i.user_id='user:'||$10::int::text AND i.kind='tool_action_authorization' AND NOT i.free_text AND i.options=$11
+             AND i.user_id='user:'||$10::int::text AND i.kind='tool_action_authorization' AND NOT i.free_text
+             AND (i.options=$11 OR i.options=($11::jsonb - 3 - 2))
              AND i.metadata->'native_decision'='true'::jsonb AND i.metadata->>'authorization_request_id'=a.id::text
              AND p.metadata->'native_decision'=to_jsonb(i.id) AND p.direction='outbound' AND p.journal_position<m.journal_position
              AND a.approver_user_id=$10 AND a.fingerprint=$12 AND a.source='mcp' AND a.mode='ask' AND a.runtime='internal'

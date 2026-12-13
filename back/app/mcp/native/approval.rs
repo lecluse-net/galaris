@@ -486,16 +486,13 @@ pub(super) async fn proposal(
         } else {
             crate::app::document::work_files::data::validate_creation(tx, input.clone()).await?;
         }
-    } else if proposal.read().administration().is_none()
-        && team_directory::lock_work_proposal_scope(
-            tx,
-            claim.agent_id,
-            proposal.read().directory()?,
-        )
-        .await?
-            != proposal.scope
-    {
-        return Err(InferenceError::Forbidden);
+    } else if proposal.read().administration().is_none() {
+        // The exact parked request can now carry a local allow or deny rule.
+        // reserve/inspect checks that rule against the sealed decision.
+        let read = proposal.read().directory()?;
+        if team_directory::work_directory_policy(tx, claim.agent_id, read).await?.0 != proposal.scope {
+            return Err(InferenceError::Forbidden);
+        }
     }
     Ok(proposal)
 }

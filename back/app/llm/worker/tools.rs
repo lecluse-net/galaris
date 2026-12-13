@@ -518,9 +518,10 @@ impl Turn {
                 }
             }
             let outcome = match (&self.context, call.tool_name.as_str()) {
-                (Context::Conversation { .. }, name)
-                    if native::conversation_approval::required(&self.context, &binding)
-                        || matches!(name, "document_show" | "process_start_conversation" | "process_respond") => {
+                _ if native::conversation_approval::required(&self.context, &binding) => {
+                    Box::pin(native::conversation_approval::execute(tx, &self.context, key, &binding, &call)).await?
+                }
+                (Context::Conversation { .. }, "document_show" | "process_start_conversation" | "process_respond") => {
                     Box::pin(native::conversation_approval::execute(tx, &self.context, key, &binding, &call)).await?
                 }
                 (Context::Conversation { .. }, "chat_choice_resolve") => Outcome::Completed(Box::pin(native::resolve_choice(tx,&self.context,&binding,&call,key,true)).await?),

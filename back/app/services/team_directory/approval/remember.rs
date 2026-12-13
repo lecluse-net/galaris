@@ -21,6 +21,11 @@ pub(crate) async fn lock_remember_service(
     .ok_or(InferenceError::Forbidden)
 }
 
+pub(super) fn supports_remember(proposal: &DirectoryApprovalProposal) -> bool {
+    matches!(proposal.context, super::ApprovalContext::Deep(_) | super::ApprovalContext::Work { .. })
+        && proposal.read().directory().is_ok()
+}
+
 /// The review projection checks the live policy without taking decision locks.
 pub(crate) async fn can_remember(
     db: &mut Tx<'_>,
@@ -29,7 +34,7 @@ pub(crate) async fn can_remember(
     request: Uuid,
     proof: ApprovalProof,
 ) -> Result<bool, InferenceError> {
-    if !matches!(proposal.context, super::ApprovalContext::Deep(_)) {
+    if !supports_remember(proposal) {
         return Ok(false);
     }
     let identity = proposal.identity(encryption)?;

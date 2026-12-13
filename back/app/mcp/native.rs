@@ -692,7 +692,8 @@ impl Tool {
             return Err(InferenceError::Forbidden);
         }
         let mut approval = caps::ConversationApproval {
-            available: matches!(context, Context::Conversation { .. }),
+            // Work directory requests use the durable checkpoint below.
+            available: !matches!((context, self), (Context::Work { .. }, Self::Directory(_))),
             required: false,
         };
         let (service, connection, description, schema, contacts, permit) = match self {
@@ -1463,7 +1464,7 @@ impl Tool {
                 )
             }
             Self::Directory(read) => {
-                let permit = team_directory::authorize_read(tx, agent, read).await?;
+                let permit = team_directory::offer_read(tx, agent, read, &mut approval).await?;
                 let scope = permit.scope();
                 (
                     scope.service_id,
@@ -1698,7 +1699,7 @@ pub(crate) async fn catalogue(
         }
         match access.bind(tx, candidate, context).await {
             Ok((mut definition, _)) => {
-                if tool.name == "project_list" {
+                if tool.name == "project_list" && !definition.binding.ask {
                     definition.description = task_description(tx, context, tool).await?;
                 }
                 definitions.push(definition);
@@ -1792,13 +1793,23 @@ async fn admit(
     {
         return Err(InferenceError::Forbidden);
     }
-    let current = Box::pin(access.bind(tx, tool, context)).await?;
+    let mut current = Box::pin(access.bind(tx, tool, context)).await?;
     if let Permit::CreateServiceSkill(path) = &current.1
         && call.arguments.get("path").and_then(Value::as_str) != Some(path.as_str())
     {
         return Err(InferenceError::Forbidden);
     }
     access.verify_permit(&current.0, &current.1)?;
+    // The pending call still needs its exact signed approval after its own
+    // decision has switched future calls from Ask to Enabled.
+    if conversation_approval::required(context, binding)
+        && conversation_approval::remembered_grant(tx, context, binding, call).await?
+    {
+        if current.0.binding.ask {
+            return Err(InferenceError::Forbidden);
+        }
+        current.0.binding.ask = true;
+    }
     if current.0.binding != *binding {
         return Err(InferenceError::Forbidden);
     }
@@ -1861,6 +1872,16 @@ async fn invoke_with_key(
     if binding.ask {
         return Err(InferenceError::Forbidden);
     }
+    invoke_admitted(tx, context, binding, call, encryption).await
+}
+
+async fn invoke_admitted(
+    tx: &mut Tx<'_>,
+    context: &Context,
+    binding: &Binding,
+    call: &EffectCall,
+    encryption: Option<&Encryption>,
+) -> Result<Outcome, InferenceError> {
     if call.policy == EffectPolicy::Read {
         return Box::pin(dispatch(tx, context, binding, call, encryption, true)).await;
     }
@@ -1921,7 +1942,12 @@ pub(crate) async fn verify_receipt_with_key(
     result: &Value,
     encryption: Option<&Encryption>,
 ) -> Result<(), InferenceError> {
-    if binding.ask && matches!(context, Context::Conversation { .. }) {
+    if conversation_approval::required(context, binding) {
+        if result.as_str() == Some(conversation_approval::REFUSED)
+            && conversation_approval::remembered_refusal(tx, context, encryption.ok_or(InferenceError::Forbidden)?, binding, call).await?
+        {
+            return Ok(());
+        }
         verify(tx, context, binding, call).await?;
         if conversation_approval::verify_result(tx, encryption.ok_or(InferenceError::Forbidden)?, binding, call, result).await? {
             return Ok(());
