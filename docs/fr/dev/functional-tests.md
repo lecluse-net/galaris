@@ -33,7 +33,7 @@ Le catalogue de services et le YAML autonome sont couverts par
 `app/services/tests/test_service_catalog.py` : icônes SVG/PNG/GIF, ancien YAML, absence de
 secrets distribués, compatibilité et actualisation atomique avec repli hors ligne.
 `app/services/tests/test_naming_migration.py` vérifie les identités, les connexions, les
-secrets et les droits. `backend/tests/dbadmin/service-naming.sh` couvre la convergence
+secrets et les droits. `back/tests/dbadmin/service-naming.sh` couvre la convergence
 native, les échecs et le rejeu. Le test de configuration de la messagerie vérifie que changer
 le driver n'actualise pas le catalogue des Services.
 `front/browser-tests/service-catalog.spec.mjs` couvre la copie, la reprise après échec de
@@ -1310,7 +1310,7 @@ Ce corpus exige 100 % au premier rang et zéro fuite ; il ne mesure pas la laten
 l'infaillibilité sur toute formulation. Les recherches simples de coordonnées déjà identifiées
 vérifient aussi qu'aucun modèle d'embeddings n'est appelé.
 
-`make tests ARGS='app/memory/tests/test_turn_relevance_benchmark.py -q -s'` mesure les
+`make tests-python ARGS='app/memory/tests/test_turn_relevance_benchmark.py -q -s'` mesure les
 éléments effectivement transmis au modèle sur 17 tours synthétiques français et anglais.
 Le rapport distingue souvenirs et documents de continuité et donne la précision sur tous les
 éléments émis, le rappel, le rang réciproque moyen et la proportion de demandes sans preuve
@@ -3068,7 +3068,7 @@ installation existante après actualisation du WebAPK.
 | i18n / navigation / API | Catalogues cohérents, navigation selon les droits, réponses du bon compte et de la bonne requête | `make typecheck`, `front/core/api.test.mjs`, `front/browser-tests/lab-access.spec.mjs`, `e2e/specs/session-races.spec.mjs` |
 | Contenu / aperçu / fichiers | Éditer, relire, imprimer sans altération ni exécution indue ; adapter automatiquement la largeur de page au conteneur, y compris en plein écran et en lecture seule, sans perdre le contenu ni le choix manuel ; libérer les pièces jointes | `back-python/core/util/tests/test_rich_text.py`, `back-python/core/preview/tests/test_conversion.py`, `front/browser-tests/rich-text.spec.mjs`, `document-print.spec.mjs`, `document-layout.spec.mjs`, `model3d.spec.mjs` |
 | Raccourcis documentaires | Qualification dans Chromium, Firefox et WebKit : titres, alignements, exposants/indices, annuler/rétablir, listes, tableaux et caractères insécables ; distinguer Ctrl+Alt, AltGr et les caractères Option simulés ; préserver sélection, liens, navigation, focus et plein écran ; ouvrir l’aide et imprimer en lecture seule sans modifier le contenu ; faire défiler l’aide sans recouvrir le titre ; préserver les champs enrichis et Source ; enregistrer puis rouvrir le contenu. Les dispositions natives Windows/macOS restent hors du runner Linux | `front/browser-tests/document-shortcuts.spec.mjs`, `e2e/specs/editorial-html.spec.mjs` |
-| PWA / livraison | Recharger automatiquement les onglets après un déploiement échoué en conservant la session et la conversation ; qualifier les images, sauvegardes et restaurations | `e2e/specs/pwa.spec.mjs`, `backend/src/core/release/tests.rs`, `make tests-release`, `make tests-restore` |
+| PWA / livraison | Recharger automatiquement les onglets après un déploiement échoué en conservant la session et la conversation ; qualifier les images, sauvegardes et restaurations | `e2e/specs/pwa.spec.mjs`, `back/src/core/release/tests.rs`, `make tests-release`, `make tests-restore` |
 | Outillage documentaire hors ligne | Générer les cartes FR/EN depuis le checkout courant sans accès aux secrets, aux volumes applicatifs ni au réseau ; refuser lectures interdites, écritures des sources et connexion depuis le code exécuté ; ne publier que les sorties attendues et préserver le checkout en cas d'échec | `bin/test-documentation.sh`, `bin/test-documentation-confinement.sh`, `make tests-documentation` |
 
 ## Bridges : tester l’adaptation une fois par protocole

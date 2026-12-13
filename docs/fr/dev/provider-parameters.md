@@ -105,7 +105,7 @@ Pour ajouter un paramètre :
 3. Ajouter son exemple et les autorisations justifiées dans la fixture indépendante. Toute la
    matrice l’exercera automatiquement ; ajouter un cas spécifique pour ses contraintes croisées.
 4. Exécuter `make tests-providers`, puis les contrôles habituels. Cette suite est aussi collectée
-   par `make tests`, `make tests-coverage` et les jobs backend des CI GitHub/GitLab.
+   par `make tests-python`, `make tests-coverage` et les jobs backend des CI GitHub/GitLab.
 
 Cette fermeture remplace l’ancien passage libre d’extensions natives non déclarées sur le
 gateway texte. Une extension légitime doit désormais recevoir un contrat et un scénario.

@@ -67,7 +67,7 @@ réconciliation des liens à une seule mémoire, utiliser `ARGS="--item-id UUID"
 | Cible | Rôle |
 |---|---|
 | `sync-db` | Synchroniser schéma et datasets sans redémarrage, uniquement avec `APP_ENV=dev`. |
-| `upgrade-deps-back` | Actualiser `backend/Cargo.lock` avec la version de Cargo utilisée pour construire le serveur. |
+| `upgrade-deps-back` | Actualiser `back/Cargo.lock` avec la version de Cargo utilisée pour construire le serveur. |
 | `upgrade-deps-front` | Actualiser et installer les dépendances npm. |
 | `desktop-deps` | Actualiser le verrou npm du client desktop dans Docker. |
 | `desktop-build` | Vérifier les types et construire le lanceur et les points d’entrée Electron dans Docker. |
@@ -96,11 +96,12 @@ Voir [Tester les comportements](testing.md).
 
 | Cible | Rôle |
 |---|---|
-| `typecheck` | Pyright, vue-tsc, tests unitaires frontend et parité i18n. |
-| `lint` | Ruff backend et lint frontend. |
-| `format-check` | Contrôler le formatage du périmètre défini par le script dédié. |
-| `tests-rust` | Construire le serveur Rust et tester ses sondes HTTP sur PostgreSQL jetable. |
-| `tests` | Tests Python avec PostgreSQL éphémère ; sélection via `ARGS`. |
+| `typecheck` | Cargo check, vue-tsc, tests unitaires frontend et parité i18n. |
+| `lint` | Clippy pour Rust et lint frontend. |
+| `format-check` | Vérifier le formatage Rust avec rustfmt. |
+| `tests`, `tests-rust` | Construire le serveur Rust et tester ses sondes HTTP sur PostgreSQL jetable. |
+| `typecheck-python`, `lint-python`, `format-check-python` | Vérifier les types, le lint et le formatage de l’archive Python. |
+| `tests-python` | Tests Python avec PostgreSQL éphémère ; sélection via `ARGS`. |
 | `tests-recovery` | Sélection de tests de reprise, reçus durables, retries et propriété des tentatives. |
 | `tests-harness-contracts` | Contrats de harnais, adaptateurs et intégration travail. |
 | `tests-providers` | Contrats fournisseurs sans appels API externes. |

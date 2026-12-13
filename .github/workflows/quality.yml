@@ -54,7 +54,7 @@ jobs:
 
       - name: Check the native Rust backend
         run: |
-          docker build --target builder --tag galaris-native-quality backend
+          docker build --target builder --tag galaris-native-quality back
           docker run --rm --network none galaris-native-quality cargo check --locked --offline
 
       - name: Generated maps, documentation and architecture contracts
@@ -147,7 +147,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n "$BASE" ]] && git cat-file -e "${BASE}^{commit}" && git diff --quiet "$BASE" HEAD -- \
-            .github/workflows/quality.yml compose.release-build.yaml backend back-python/Dockerfile back-python/pyproject.toml back-python/uv.lock \
+            .github/workflows/quality.yml compose.release-build.yaml back back-python/Dockerfile back-python/pyproject.toml back-python/uv.lock \
             back-python/app/agent back-python/app/conversation back-python/app/file_share back-python/app/harness back-python/app/llm back-python/app/mcp \
             back-python/app/services back-python/app/task back-python/core back-python/scripts/qualify_embedded_harness_image.py \
             bin/test-embedded-harness-image.sh; then

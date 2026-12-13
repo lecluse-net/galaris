@@ -52,7 +52,7 @@ and an older response must not erase an already known durable link.
 ```sh
 make tests-e2e ARGS='--grep reconnect'
 make tests-e2e ARGS='--repeat-each=5'
-make tests ARGS='tests/test_conversation_concurrency.py tests/test_driver_conformance.py'
+make tests-python ARGS='tests/test_conversation_concurrency.py tests/test_driver_conformance.py'
 ```
 
 ## Backend concurrency and contracts

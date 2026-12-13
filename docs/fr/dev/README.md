@@ -58,7 +58,7 @@ applicatif dérivé est `is_dev = (APP_ENV == "dev")` : `pp`, `test`, `demo` et 
 autre valeur appliquent les mêmes protections et comportements que `prod`.
 
 Après `make install`, configurez `.env` et les montages, puis lancez `make start`.
-Le serveur Rust de `backend/` est l’unique backend de Galaris. Le frontend envoie
+Le serveur Rust de `back/` est l’unique backend de Galaris. Le frontend envoie
 toutes les requêtes d’API et les connexions WebSocket au service `rust-backend`.
 Le répertoire `back-python/` conserve la référence Python et les données de test synthétiques.
 Les exemples Python de ce guide décrivent cette implémentation de référence.
@@ -83,7 +83,6 @@ la révision Git. En cas d’installation incomplète ou mixte, il s’arrête p
 make install
 # Configurer .env, notamment APP_ENV=dev, APP_HOST et TZ.
 make start
-make tests-rust
 make typecheck
 make tests
 ```
@@ -107,8 +106,8 @@ LangGraph et Alembic ne font pas partie de l’architecture.
 
 ### Santé et supervision du runtime
 
-Le serveur déclare ses tâches de fond dans `backend/src/main.rs`. Le superviseur
-de `backend/src/core/health.rs` suit les tâches critiques et les redémarrages.
+Le serveur déclare ses tâches de fond dans `back/src/main.rs`. Le superviseur
+de `back/src/core/health.rs` suit les tâches critiques et les redémarrages.
 Les domaines restent responsables de leurs baux, transitions et clés d’idempotence.
 
 - `/api/health` et `/api/health/live` vérifient que le processus répond.
@@ -120,7 +119,7 @@ frontend doit rester séparé afin qu’une panne du proxy ne falsifie pas la sa
 
 ### Socle Rust en développement
 
-`make tests-rust` construit `backend/` et vérifie ses sondes HTTP sur un PostgreSQL
+`make tests-rust` construit `back/` et vérifie ses sondes HTTP sur un PostgreSQL
 jetable dans une pile Docker isolée de l’installation.
 `make tests-rust-auth` couvre les comptes, les autorisations, SMTP et la
 reprise et révocation de sessions et jetons historiques par le serveur Rust.
@@ -159,7 +158,7 @@ la fin de la migration d’une installation historique.
 
 Pour un lot qualifié, gardez le dossier `RELEASE_DIR` complet à son emplacement
 initial et les images qualifiées. La CLI Rust `galaris-backend release` de
-`backend/src/core/release.rs` produit et vérifie les preuves de livraison.
+`back/src/core/release.rs` produit et vérifie les preuves de livraison.
 L’image Python de référence reste sur la machine de qualification pour les tests.
 Le lot conserve son identifiant dans `REFERENCE_IMAGE_ID`. Voir le
 [parcours de qualification](reliability-operations.md).
@@ -206,7 +205,7 @@ les actions conditionnelles et la sauvegarde JSON.
 ## 2. Couches et modules
 
 ```text
-backend/src/              serveur Rust
+back/src/              serveur Rust
 ├── main.rs               serveur HTTP, commandes et tâches de fond
 ├── modules.rs            registre des modules
 ├── core/                 infrastructure, accès et DbAdmin
@@ -235,8 +234,8 @@ front/
 bridge/
 ```
 
-Le registre actif est `backend/src/modules.rs`. Le serveur compose les routes et
-les traitements de fond dans `backend/src/main.rs`. La description Python
+Le registre actif est `back/src/modules.rs`. Le serveur compose les routes et
+les traitements de fond dans `back/src/main.rs`. La description Python
 ci-dessous concerne l’archive `back-python/modules.py` et ses tests.
 
 Les traitements périodiques des domaines reçoivent le contrat
@@ -263,7 +262,7 @@ Règles de dépendance :
 - `core` ne dépend pas de `app` ;
 - un domaine `app` utilise les façades publiques d’un autre domaine, pas ses détails ORM ;
 - un `bridge` adapte un système externe aux contrats Galaris ;
-- un `front/bridge` expose la configuration et le guide de son `backend/src/bridge`, sans dupliquer
+- un `front/bridge` expose la configuration et le guide de son `back/src/bridge`, sans dupliquer
   le workflow métier du domaine ;
 - les imports de bootstrap peuvent assembler les modules, mais la logique métier ne doit
   pas s’appuyer sur leur ordre d’import implicite.
@@ -1659,19 +1658,19 @@ de DbAdmin, du budget et de la machine d’états travail, avec un seuil bloquan
 ```bash
 make typecheck
 make tests
-make tests ARGS='app/agent/tests/test_registry.py'
+make tests-python ARGS='app/agent/tests/test_registry.py'
 make tests-browser
 make quality
 ```
 
-`make typecheck` exécute Pyright strict sur le backend de production, `vue-tsc` sur le
+`make typecheck` exécute `cargo check` sur le serveur Rust, `vue-tsc` sur le
 frontend, puis le contrôle de parité des catalogues frontend. Celui-ci vérifie les clés, les
 types de valeurs et les paramètres nommés entre l’anglais et le français, ainsi que les
 catalogues chinois simplifié. Les tests Python
 utilisent beaucoup de mocks et monkeypatch dynamiques : ils sont validés par pytest, tandis
 que le runtime reste strictement typé.
 
-`make tests` démarre une base PostgreSQL pgvector éphémère, exécute le même DbAdmin que la
+`make tests-python` démarre une base PostgreSQL pgvector éphémère, exécute le même DbAdmin que la
 production puis lance pytest dans un conteneur one-shot. Son Compose autonome utilise un seul
 réseau par défaut, propre au projet de test, puis le supprime systématiquement à la fin de
 l'exécution ; il ne charge aucun réseau de la stack applicative.

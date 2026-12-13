@@ -100,7 +100,7 @@ To add a parameter:
 3. Add its example and justified permissions to the independent fixture. The entire matrix
    will automatically exercise it; add a specific scenario for interactions with other fields.
 4. Run `make tests-providers`, then the usual checks. This suite is also collected by
-   `make tests`, `make tests-coverage` and the GitHub/GitLab backend CI jobs.
+   `make tests-python`, `make tests-coverage` and the GitHub/GitLab backend CI jobs.
 
 This closed vocabulary replaces unrestricted forwarding of undeclared native extensions on
 the text gateway. Legitimate extensions now require a contract and a scenario.

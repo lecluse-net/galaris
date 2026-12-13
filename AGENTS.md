@@ -9,7 +9,7 @@ for any agent modifying the repository.
 When sources disagree, use this order of authority:
 
 1. Contracts, models, implementation, and tests in the repository.
-2. `.env.example`, `backend/src/core/settings.rs`, and module declarations.
+2. `.env.example`, `back/src/core/settings.rs`, and module declarations.
 3. `docs/fr/dev/README.md` and accepted decisions in `project/decisions/`.
 4. `docs/fr/architecture/generated/project-map.md`, regenerated from the code.
 5. Files in `project/plans/`, which describe intent and whose status is indexed in
@@ -158,10 +158,10 @@ or PostgreSQL on the host.
 ```bash
 APP_ENV=dev make start
 make logs-back
-make tests-rust             # Server probes with disposable PostgreSQL
+make tests                  # Server probes with disposable PostgreSQL
 make tests-rust-agent       # Rust agent and Chat workflows
-make tests                  # Archived Python reference tests
-make tests ARGS='app/agent/tests/test_registry.py'
+make tests-python           # Archived Python reference tests
+make tests-python ARGS='app/agent/tests/test_registry.py'
 make typecheck
 make architecture-check
 make project-context        # Regenerate the deterministic project map
@@ -187,7 +187,7 @@ make restore FILE=...       # Verified offline restore; keep services stopped af
   no Atlas, Alembic, or deployment mode selector.
 - `make clean` deletes volumes and is never a routine diagnostic step.
 
-The installed server is Rust, Axum and SQLx in `backend/`, with PostgreSQL 17 and
+The installed server is Rust, Axum and SQLx in `back/`, with PostgreSQL 17 and
 pgvector. The frontend uses Vue 3, Quasar 2, Pinia 4, Vue Router 5, vue-i18n 11 and
 TypeScript. Docker Compose runs `rust-backend` as the sole API, WebSocket and
 background worker service. Keep all deployed routes on this server.
@@ -199,14 +199,14 @@ verify compatibility on real consumer workflows before claiming parity.
 
 ## Repository architecture
 
-The active module lists are `backend/src/modules.rs` and `front/modules.ts`.
+The active module lists are `back/src/modules.rs` and `front/modules.ts`.
 `back-python/modules.py` describes the historical reference only.
 
 | Layer | Responsibility | Dependency rule |
 |---|---|---|
-| `backend/src/core` | Reusable infrastructure: DB, API, auth, RBAC, i18n, websocket | Never depends on `app` or `bridge` |
-| `backend/src/app` | Galaris business domains | Consumes other domains' public interfaces |
-| `backend/src/bridge` | External system adapters | Translates external protocols into Galaris contracts |
+| `back/src/core` | Reusable infrastructure: DB, API, auth, RBAC, i18n, websocket | Never depends on `app` or `bridge` |
+| `back/src/app` | Galaris business domains | Consumes other domains' public interfaces |
+| `back/src/bridge` | External system adapters | Translates external protocols into Galaris contracts |
 | `front/core` | Shell, API, auth, navigation, i18n | Contains no application business logic |
 | `front/app` | Domain pages and state | Declared modules and file-based routes |
 | `front/bridge` | External system configuration and guides | Contributes to generic screens without duplicating business domains |

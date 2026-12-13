@@ -4,7 +4,7 @@
 
 ## DbAdmin Rust
 
-Le pilote PostgreSQL se trouve dans `backend/src/core/dbadmin/driver/postgresql/`.
+Le pilote PostgreSQL se trouve dans `back/src/core/dbadmin/driver/postgresql/`.
 Il gère la connexion SQLx, les requêtes de catalogue, le format des lignes et
 l’échappement SQL. Les managers de tables, de données et de DDL l’utilisent.
 PostgreSQL est le seul pilote livré.
@@ -73,7 +73,7 @@ et de l’énumération d’état. La synchronisation réelle adapte les référ
 les privilèges installés. Si le nom cible est déjà occupé, DbAdmin arrête la mise à niveau
 sans fusionner les tables. Voir la [décision Work](../../../project/decisions/0336-work-domain.md).
 
-Le registre `backend/src/modules.rs` reprend les modules déclarés côté Python.
+Le registre `back/src/modules.rs` reprend les modules déclarés côté Python.
 Chaque module déclare ses tables, ses ENUM et ses codes de privilèges lorsqu’il
 en possède. DbAdmin enregistre ces codes et les associe au rôle administrateur.
 Les modèles applicatifs et les bridges peuvent ainsi préparer leur stockage avant

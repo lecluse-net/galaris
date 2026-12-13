@@ -196,7 +196,7 @@ if [[ -n "${UPGRADE_EVIDENCE_DIR:-}" ]]; then
   if [[ -n "$previous_rust_id" ]]; then
     previous_rust_evidence=(--previous-rust "$previous_rust_id")
   fi
-  tests_sha256=$(sha256sum back-python/tests/restore_probe.py bin/test-upgrade.sh backend/src/core/release.rs backend/src/core/release/*.rs \
+  tests_sha256=$(sha256sum back-python/tests/restore_probe.py bin/test-upgrade.sh back/src/core/release.rs back/src/core/release/*.rs \
     compose.test.yaml compose.test-dbadmin.yaml | sha256sum | cut -d ' ' -f1)
   [[ "$candidate_rust_id" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 2
   docker run --rm --pull never --network none --read-only --user "$(id -u):$(id -g)" \

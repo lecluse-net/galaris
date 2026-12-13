@@ -105,8 +105,8 @@ test "$(auth_status -X PUT "${admin[@]}" "${json[@]}" -d "{\"user_id\":$other_id
 test "$(auth_status -X PUT "${admin[@]}" "${json[@]}" -d '{"present":true}' "$member_path")" = 204
 [[ "$(auth_http --fail "${admin[@]}" "$auth_origin/teams/$team/humans")" == *'"label":"Synthetic Update"'* ]]
 [[ "$(auth_http --fail "${other_bearer[@]}" "$auth_origin/teams/human-selection")" == "[{\"id\":$other_id,\"teams\":[{\"id\":$team,"*'"name":"Synthetic team"'* ]]
-source backend/tests/auth_budget.sh
-source backend/tests/auth_chatgpt.sh
+source back/tests/auth_budget.sh
+source back/tests/auth_chatgpt.sh
 test "$(auth_status -X PUT "${admin[@]}" "${json[@]}" -d "{\"user_id\":$other_id}" "$auth_origin/teams/$team/manager")" = 204
 [[ "$(auth_http --fail "${admin[@]}" "$auth_origin/teams?user_id=$other_id")" == *'"human_count":1'*'"manager":{'*'"label":"Synthetic Update"'* ]]
 test "$(auth_status -X PUT "${admin[@]}" "${json[@]}" -d '{"present":false}' "$member_path")" = 409

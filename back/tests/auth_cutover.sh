@@ -44,7 +44,7 @@ cutover_id=$(auth_id <<<"$cutover_profile")
 (
     auth_http() { cutover_http "$@"; }
     auth_db() { cutover_db "$@"; }
-    source backend/tests/auth_security.sh
+    source back/tests/auth_security.sh
     exercise_auth_security Python "$cutover_auth" "$cutover_access"
 )
 
@@ -56,9 +56,9 @@ cutover_id=$(auth_id <<<"$cutover_profile")
     test -n "$rust_legacy_admin"
     "${compose[@]}" exec -T -e AUTH_LEGACY_BASE=http://backend:8000 -e AUTH_LEGACY_RUNTIME=Rust \
         -e POSTGRES_DB=rust_test -e "AUTH_LEGACY_ADMIN_ACCESS=$rust_legacy_admin" \
-        python-reference python - < backend/tests/auth_legacy_access.py
+        python-reference python - < back/tests/auth_legacy_access.py
     "${compose[@]}" exec -T -e "AUTH_LEGACY_ADMIN_ACCESS=$cutover_access" \
-        python-reference python - < backend/tests/auth_legacy_access.py
+        python-reference python - < back/tests/auth_legacy_access.py
 )
 
 cutover_token=$(cutover_http --fail "${cutover_bearer[@]}" "${json[@]}" -d '{"label":"Synthetic Python client"}' "$cutover_auth/me/tokens")

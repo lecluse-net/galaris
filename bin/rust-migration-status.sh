@@ -23,7 +23,7 @@ done
 
 inputs() {
     git ls-files --cached --others --exclude-standard -z -- \
-        back-python backend tooling/agent-inference-parity tooling/rust-migration galaris-exec code-executor ssh-executor \
+        back-python back tooling/agent-inference-parity tooling/rust-migration galaris-exec code-executor ssh-executor \
         front/backendProxy.ts front/nginx.conf front/vite.config.ts front/Dockerfile \
         pilot-rust bin/test-rust-deployment.sh bin/test-back-rust.sh bin/test-agent-inference-parity.sh bin/rust-migration-status.sh \
         bin/start.sh bin/start-rust-only.sh bin/update-source.sh bin/test-update-rust-only.sh \
@@ -86,7 +86,7 @@ report=$(
         ' back-python/modules.py
         while IFS= read -r -d '' path; do
             case $path in
-                back-python/*.py|backend/src/*.rs|backend/src/*.sql|backend/tests/*.sh|backend/tests/*.rs|backend/tests/*.py)
+                back-python/*.py|back/src/*.rs|back/src/*.sql|back/tests/*.sh|back/tests/*.rs|back/tests/*.py)
                     [[ $path != *'|'* && $path != *$'\n'* ]] || exit 2
                     printf 'file|%s\n' "$path" ;;
             esac

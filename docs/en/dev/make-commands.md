@@ -67,7 +67,7 @@ reconciliation to one memory item.
 | Target | Purpose |
 |---|---|
 | `sync-db` | Synchronize schema and datasets without restarting, only with `APP_ENV=dev`. |
-| `upgrade-deps-back` | Update `backend/Cargo.lock` with the Cargo version used to build the server. |
+| `upgrade-deps-back` | Update `back/Cargo.lock` with the Cargo version used to build the server. |
 | `upgrade-deps-front` | Update and install npm dependencies. |
 | `desktop-deps` | Update the desktop npm lock in Docker. |
 | `desktop-build` | Check types and build the launcher and Electron entrypoints in Docker. |
@@ -96,11 +96,12 @@ See [Testing behavior](testing.md).
 
 | Target | Purpose |
 |---|---|
-| `typecheck` | Pyright, vue-tsc, frontend unit tests and i18n parity. |
-| `lint` | Backend Ruff and frontend lint. |
-| `format-check` | Check formatting within the dedicated script's scope. |
-| `tests-rust` | Build the Rust server and test HTTP probes on disposable PostgreSQL. |
-| `tests` | Python tests with ephemeral PostgreSQL; selection through `ARGS`. |
+| `typecheck` | Cargo check, vue-tsc, frontend unit tests and i18n parity. |
+| `lint` | Rust Clippy and frontend lint. |
+| `format-check` | Check Rust formatting with rustfmt. |
+| `tests`, `tests-rust` | Build the Rust server and test HTTP probes on disposable PostgreSQL. |
+| `typecheck-python`, `lint-python`, `format-check-python` | Check types, lint and formatting of the Python archive. |
+| `tests-python` | Python tests with ephemeral PostgreSQL; selection through `ARGS`. |
 | `tests-recovery` | Selected recovery, durable receipt, retry and attempt ownership tests. |
 | `tests-harness-contracts` | Harness contracts, adapters and Work integration. |
 | `tests-providers` | Provider contracts without external API calls. |

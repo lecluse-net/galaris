@@ -91,7 +91,7 @@ créent leurs propres bases ; ne pas lancer pytest dans le backend de développe
 
 | Besoin | Commande | Preuve apportée |
 |---|---|---|
-| Backend ciblé | `make tests ARGS='app/messenger/tests/test_interactions.py'` | Contrat et persistance des scénarios sélectionnés |
+| Backend ciblé | `make tests-python ARGS='app/messenger/tests/test_interactions.py'` | Contrat et persistance des scénarios sélectionnés |
 | Compatibilité fournisseurs et admission | `make tests-providers` | Composition SDK → proxy → HTTP simulé, validation des sorties et persistance travail ; obligatoire en CI et dans `make validate` |
 | Backend complet et couverture critique | `make tests-coverage` | Suite complète exécutée une fois avec mesure des lignes et branches configurées |
 | Typage, unités frontend et catalogues | `make typecheck` | Pyright, vue-tsc, tests Node rapides, cohérence i18n |

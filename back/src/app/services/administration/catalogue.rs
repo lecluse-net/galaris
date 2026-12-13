@@ -268,7 +268,7 @@ async fn download() -> Result<Value, ()> {
     .map_err(|_| ())?;
     let sha = head["sha"].as_str().filter(|sha| revision(sha)).ok_or(())?;
     let base = format!(
-        "https://raw.githubusercontent.com/lecluse-net/galaris/{sha}/backend/assets/service_catalog"
+        "https://raw.githubusercontent.com/lecluse-net/galaris/{sha}/back/assets/service_catalog"
     );
     let names = filenames(&fetch(&client, &format!("{base}/index.yaml")).await?)?;
     let mut results = stream::iter(names)

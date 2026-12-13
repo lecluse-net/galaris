@@ -4853,7 +4853,7 @@ These functions additionally require Admin inspection permissions.
 
 ### How this catalogue is established
 
-The review cross-checks `backend/src/modules.rs`, `back-python/modules.py`, `front/modules.ts`, generated maps, HTTP/WebSocket routers,
+The review cross-checks `back/src/modules.rs`, `back-python/modules.py`, `front/modules.ts`, generated maps, HTTP/WebSocket routers,
 schemas/contracts, MCP declarations, workflow services, business tests, UI catalogues and guides.
 Compatibility routes and tables do not artificially become new features: capabilities are grouped
 by user intent and mechanism. Inventories reveal missing domains but names alone do not replace

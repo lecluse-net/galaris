@@ -22,7 +22,7 @@ before running `make start`, `make restart` or `make update`.
 make start
 ```
 
-The Rust server in `backend/` runs as the Compose service `rust-backend`.
+The Rust server in `back/` runs as the Compose service `rust-backend`.
 It handles all API traffic, WebSocket connections and background
 jobs. Use a new Compose project, empty storage and an empty database for
 a fresh installation. Rust DbAdmin prepares storage, initializes PostgreSQL

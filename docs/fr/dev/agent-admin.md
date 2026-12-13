@@ -149,7 +149,7 @@ création, génération, remplacement, réouverture par navigation Vue sans rech
 civilité renommée et refus après révocation.
 Ces tests ne mesurent pas la qualité photographique d’un fournisseur réel.
 
-Commandes : `make tests ARGS='app/agent/tests app/connection/tests app/harnesses/tests app/services/tests app/image/tests app/process/tests core/team/tests'`,
+Commandes : `make tests-python ARGS='app/agent/tests app/connection/tests app/harnesses/tests app/services/tests app/image/tests app/process/tests core/team/tests'`,
 `make tests-e2e ARGS='agent-admin.spec.mjs --project=chromium'`, `make typecheck`,
 `make docs-prepare`, `make architecture-check`. DbAdmin supprime l'ancienne colonne de
 révision d'avatar avec `make sync-db` en développement.

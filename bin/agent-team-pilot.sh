@@ -84,7 +84,7 @@ printf 'Pilot %s / %s / %s\nEvidence: %s\n' "$action" "$TEAM_PILOT_CASE" "$TEAM_
 git rev-parse HEAD > "$TEAM_PILOT_ARTIFACTS/source-commit.txt"
 git diff --binary | sha256sum > "$TEAM_PILOT_ARTIFACTS/worktree-diff.sha256"
 source_hashes() {
-  find backend back-python front e2e -type d \( -name target -o -name node_modules -o -name .venv -o -name __pycache__ -o -name dist -o -name test-results \) -prune -o \
+  find back back-python front e2e -type d \( -name target -o -name node_modules -o -name .venv -o -name __pycache__ -o -name dist -o -name test-results \) -prune -o \
     -type f \( -name '*.rs' -o -name '*.sql' -o -name Dockerfile -o -name '*.py' -o -name '*.json' -o -name '*.mjs' -o -name '*.md' -o -name '*.vue' -o -name '*.ts' -o -name '*.toml' -o -name '*.lock' -o -name '*.css' -o -name '*.scss' \) -print0 \
     | sort -z | xargs -0 sha256sum
   sha256sum Makefile bin/agent-team-pilot*.sh compose.agent-team.yaml compose.test-dbadmin.yaml

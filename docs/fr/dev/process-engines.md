@@ -5,7 +5,7 @@
 Les exemples Python de ce guide décrivent le contrat historique de
 `back-python/app/process/`. Ils servent aux tests et aux comparaisons de migration.
 Pour le serveur installé, vérifiez les capacités et les tests de
-`backend/src/app/process/`. Seule une intégration Rust peut y activer un moteur.
+`back/src/app/process/`. Seule une intégration Rust peut y activer un moteur.
 
 ## 1. Choisir le parcours
 
@@ -460,7 +460,7 @@ synthétique complet avec le logiciel réel : fichier source, sortie, reprise et
 Un test de santé ou un transport simulé ne valide pas cette intégration réelle.
 
 ```bash
-make tests ARGS='bridge/n8n/tests app/process/tests'
+make tests-python ARGS='bridge/n8n/tests app/process/tests'
 make typecheck
 make architecture-check
 APP_ENV=dev make docs-prepare

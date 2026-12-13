@@ -4,7 +4,7 @@
 
 The Python examples in this guide describe the historical contract in
 `back-python/app/process/` for tests and migration comparisons. For the installed
-server, check the capabilities and tests in `backend/src/app/process/`.
+server, check the capabilities and tests in `back/src/app/process/`.
 Only a Rust integration can activate an engine on that server.
 
 ## 1. Choose the integration path
@@ -459,7 +459,7 @@ with the actual software: source file, output, recovery and cancellation.
 A health check or simulated transport does not validate that real integration.
 
 ```bash
-make tests ARGS='bridge/n8n/tests app/process/tests'
+make tests-python ARGS='bridge/n8n/tests app/process/tests'
 make typecheck
 make architecture-check
 APP_ENV=dev make docs-prepare

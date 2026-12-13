@@ -334,7 +334,7 @@ ou aux exemples. La clé privée reste dans l’environnement de signature de l�
 Voir le [guide des compétences](../user/skills.md) pour les droits.
 
 ```bash
-make tests ARGS='app/plugin/tests app/document/tests/test_sample_drawing.py app/document/tests/test_formats.py'
+make tests-python ARGS='app/plugin/tests app/document/tests/test_sample_drawing.py app/document/tests/test_formats.py'
 make tests-front-components ARGS='document-formats.spec.mjs plugins.spec.mjs --project chromium'
 make typecheck
 make docs-prepare

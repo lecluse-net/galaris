@@ -10,4 +10,4 @@
 
 # Preserve the upstream BPMN schema bytes, including whitespace and CRLF.
 /back-python/bpmn-schemas/*.xsd -text -whitespace
-/backend/bpmn-schemas/*.xsd -text -whitespace
+/back/bpmn-schemas/*.xsd -text -whitespace

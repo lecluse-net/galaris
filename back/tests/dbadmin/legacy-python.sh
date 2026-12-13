@@ -36,7 +36,7 @@ INSERT INTO public.user_tokens (user_id,token_encrypted,token_hash,enabled)
 SELECT id,'synthetic',encode(sha256(convert_to('ut_legacy_params_fixture','UTF8')),'hex'),true
 FROM public.users WHERE email='legacy-dbadmin@example.invalid';
 SQL
-source backend/tests/dbadmin/chat-legacy.sh
+source back/tests/dbadmin/chat-legacy.sh
 prepare_legacy_chat
 chat_transfer_action='"key":"app.chat.merge_legacy_conversation","phase":"after_expand"'
 legacy_work_id=00000000-0000-4000-8000-000000003498

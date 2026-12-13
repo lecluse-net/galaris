@@ -217,7 +217,7 @@ La production et la vérification des preuves se font entièrement en Rust.
 | `qualify` | Après les essais du serveur autonome, les parcours navigateur et les contrôles d’images, `make tests-release` lie `QUALIFICATION.json` aux images testées et à l’empreinte de la preuve de migration. |
 | `promote` | Le déploiement, la sauvegarde et la restauration vérifient les preuves, les images installées et la configuration Compose effective. |
 
-Les tests de `backend/src/core/release/tests.rs` couvrent notamment le rejet
+Les tests de `back/src/core/release/tests.rs` couvrent notamment le rejet
 d’une preuve modifiée après qualification, d’une image remplacée et d’une
 configuration Compose incohérente. Le diagnostic indique le nom du réglage
 en cause sans en afficher la valeur.
@@ -526,7 +526,7 @@ séparément que les gardes de transition sont détectées lorsqu'elles sont aff
 
 ## Mesures reproductibles de croissance et de volumétrie
 
-`make tests ARGS='app/llm/tests/test_retention_growth.py'` simule 84 jours de création,
+`make tests-python ARGS='app/llm/tests/test_retention_growth.py'` simule 84 jours de création,
 consommation et purge. Il mesure chaque semaine les lignes brutes, leurs octets logiques,
 les octets des extraits archivés, les motifs de conservation et la taille physique PostgreSQL.
 Le volume des traces brutes se stabilise et les extraits archivés continuent de s’accumuler.
@@ -534,7 +534,7 @@ PostgreSQL réutilise les pages MVCC. Après consommation, la purge
 conserve les identités, tokens, coûts et résultats métier. Rapport :
 `artifacts/llm-retention-growth.json`.
 
-`make tests ARGS='app/memory/tests/test_library_performance.py'` compare une page de
+`make tests-python ARGS='app/memory/tests/test_library_performance.py'` compare une page de
 50 documents sur 100 puis 1 000 documents, avec respectivement 10 000 et 100 000 révisions.
 Le test borne les requêtes SQL, les allocations Python et le temps, vérifie les ACL et
 interdit le chargement des révisions pendant la projection. Rapport :

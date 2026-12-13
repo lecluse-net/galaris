@@ -26,7 +26,7 @@ front/app/chat
        -> app.voice (browser CallTransport)
 ```
 
-The bootstrap declares the modules in `backend/src/modules.rs` and `front/modules.ts`, imports the provider before Messenger resolution, registers the WebSocket policy, and schedules storage reconciliation. The integrated `chat` Service exposes no MCP tools, auto-connects every active agent, and never reactivates a disabled connection during a later synchronization.
+The bootstrap declares the modules in `back/src/modules.rs` and `front/modules.ts`, imports the provider before Messenger resolution, registers the WebSocket policy, and schedules storage reconciliation. The integrated `chat` Service exposes no MCP tools, auto-connects every active agent, and never reactivates a disabled connection during a later synchronization.
 
 Each route is protected by a global privilege. Routes carrying a room UUID add `ChatRoomAccessAssertion`; internal mutations retain `InternalRoomAccessAssertion`. Human identity comes from the session and the exact `messenger_users.galaris_user_id` match for each external Service. Authorization parameter merging applies path parameters last, so a body or query cannot mask `room_id` or `file_id`. Services recheck membership under lock before mutations. Decorator policy (required privileges, fallback and ownership) remains authoritative over client input; assertions use the same identity source as handlers.
 

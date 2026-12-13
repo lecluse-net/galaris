@@ -200,7 +200,7 @@ disabled. Rust handles all evidence generation and verification.
 | `qualify` | After standalone server checks, browser workflows and image checks, `make tests-release` binds `QUALIFICATION.json` to the tested images and the digest of the upgrade evidence. |
 | `promote` | Deployment, backup and restore verify the evidence, installed images and effective Compose configuration. |
 
-Tests in `backend/src/core/release/tests.rs` cover rejection of evidence changed
+Tests in `back/src/core/release/tests.rs` cover rejection of evidence changed
 after qualification, replaced images and inconsistent Compose settings.
 Diagnostics identify the affected setting without revealing its value.
 
@@ -470,14 +470,14 @@ coverage. Missing branches remain visible in `artifacts/coverage.xml`.
 
 ## Reproducible growth and volume measurements
 
-`make tests ARGS='app/llm/tests/test_retention_growth.py'` simulates 84 days of creation,
+`make tests-python ARGS='app/llm/tests/test_retention_growth.py'` simulates 84 days of creation,
 consumption and pruning. Weekly measurements include raw rows and logical bytes, archived
 prompt bytes, retention reasons and PostgreSQL physical size. Raw trace volume stabilizes
 while archived excerpts continue to accumulate. PostgreSQL reuses MVCC pages.
 After consumption, pruning preserves identities,
 tokens, costs and business results. Report: `artifacts/llm-retention-growth.json`.
 
-`make tests ARGS='app/memory/tests/test_library_performance.py'` compares a 50-document
+`make tests-python ARGS='app/memory/tests/test_library_performance.py'` compares a 50-document
 page over 100 and 1,000 documents, with 10,000 and 100,000 revisions respectively. It bounds
 SQL queries, Python allocations and time, checks ACLs and prevents revision loading during
 projection. Report: `artifacts/memory-library-benchmark.json`. Python allocations are not

@@ -24,13 +24,13 @@ services:
       target: base
   rust-backend:
     build:
-      context: "$PWD/backend"
+      context: "$PWD/back"
       target: runtime
       additional_contexts:
         galaris_exec_source: "$PWD/galaris-exec"
         code_executor: "$PWD/code-executor"
-        skills_source: "$PWD/backend/assets/system_skills"
-        service_catalog_source: "$PWD/backend/assets/service_catalog"
+        skills_source: "$PWD/back/assets/system_skills"
+        service_catalog_source: "$PWD/back/assets/service_catalog"
         product_docs: "$PWD/docs"
         project_docs: "$PWD/project"
 EOF

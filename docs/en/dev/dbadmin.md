@@ -4,7 +4,7 @@
 
 ## DbAdmin Rust
 
-The PostgreSQL driver lives in `backend/src/core/dbadmin/driver/postgresql/`.
+The PostgreSQL driver lives in `back/src/core/dbadmin/driver/postgresql/`.
 It handles the SQLx connection, catalogue queries, row formatting, and SQL
 quoting. The table, dataset, and DDL managers use this driver. PostgreSQL is
 the sole driver shipped.
@@ -68,7 +68,7 @@ and the state enum. Actual synchronization updates structured references and ins
 If the destination name is already in use, DbAdmin stops the upgrade without merging the
 tables. See the [Work decision](../../../project/decisions/0336-work-domain.md).
 
-The registry in `backend/src/modules.rs` mirrors the modules declared in Python.
+The registry in `back/src/modules.rs` mirrors the modules declared in Python.
 Each module owns any tables, ENUM types and privilege codes it declares. DbAdmin
 registers these codes and grants them to the administrator role. Application and
 bridge modules can prepare their storage ahead of the API and reference data ports.

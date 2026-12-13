@@ -197,7 +197,7 @@ Les tests locaux utilisent une base éphémère, des webhooks signés synthétiq
 Meta simulé :
 
 ```bash
-make tests ARGS='bridge/whatsapp/tests app/conversation/tests/test_contact_authorization.py'
+make tests-python ARGS='bridge/whatsapp/tests app/conversation/tests/test_contact_authorization.py'
 ```
 
 Ils couvrent la réception, les doublons, l’accord ou le refus du manager, les réponses et les
@@ -322,7 +322,7 @@ récupérables. Les fichiers et notes vocales ne font pas partie des capacités 
 ### 3. Vérifier localement
 
 ```bash
-make tests ARGS='bridge/one_bot/tests app/conversation/tests/test_contact_authorization.py'
+make tests-python ARGS='bridge/one_bot/tests app/conversation/tests/test_contact_authorization.py'
 ```
 
 Le parcours commun utilise un adaptateur synthétique sur un vrai WebSocket local de l’API

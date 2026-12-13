@@ -6,7 +6,7 @@ This directory complements the [developer guide](../dev/README.md) with two form
 knowledge: invariants explained by humans and a map automatically reconstructed from the code.
 
 The installed server is `rust-backend`. Its modules are declared in
-`backend/src/modules.rs`. Links into `back-python/` and Python coupling reports
+`back/src/modules.rs`. Links into `back-python/` and Python coupling reports
 describe the archived reference, which runs outside the deployed application.
 
 ## Recommended Path

@@ -315,7 +315,7 @@ stays in the publisher's signing environment. See the [Skills guide](../user/ski
 and assignment permissions.
 
 ```bash
-make tests ARGS='app/plugin/tests app/document/tests/test_sample_drawing.py app/document/tests/test_formats.py'
+make tests-python ARGS='app/plugin/tests app/document/tests/test_sample_drawing.py app/document/tests/test_formats.py'
 make tests-front-components ARGS='document-formats.spec.mjs plugins.spec.mjs --project chromium'
 make typecheck
 make docs-prepare

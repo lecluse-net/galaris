@@ -49,7 +49,7 @@ services:
 
     smtp:
         build:
-            context: ./backend/tests
+            context: ./back/tests
             dockerfile: smtp.Dockerfile
         command: ["/fixture-venv/bin/python", "-u", "/fixture/smtp_fixture.py"]
         read_only: true
@@ -57,7 +57,7 @@ services:
             - /smtp-private:mode=0700
         volumes:
             - smtp_artifacts:/smtp-artifacts
-            - ./backend/tests/smtp_fixture.py:/fixture/smtp_fixture.py:ro
+            - ./back/tests/smtp_fixture.py:/fixture/smtp_fixture.py:ro
         networks:
             default:
                 aliases: [smtp-other, smtp.fixture.test, smtp-other.fixture.test]

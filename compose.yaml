@@ -99,13 +99,13 @@ services:
             code-secrets:
                 condition: service_completed_successfully
         build:
-            context: ./backend
+            context: ./back
             target: runtime
             additional_contexts:
                 galaris_exec_source: ./galaris-exec
                 code_executor: ./code-executor
-                skills_source: ./backend/assets/system_skills
-                service_catalog_source: ./backend/assets/service_catalog
+                skills_source: ./back/assets/system_skills
+                service_catalog_source: ./back/assets/service_catalog
                 product_docs: ./docs
                 project_docs: ./project
             args:

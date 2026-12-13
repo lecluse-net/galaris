@@ -2,7 +2,7 @@
 
 Status: Accepted
 
-Galaris develops the new backend in `backend/` as an independent Rust application
+Galaris develops the new backend in `back/` as an independent Rust application
 using Axum and Tower. The Python backend remains the reference for external behavior
 while Rust reaches parity by independently testable journeys. Modules retain the
 `core`, `app` and `bridge` layers. Each module owns its Rust data models, privileges,
@@ -31,7 +31,7 @@ Fresh source installations use `make start` after configuration.
 The installer checks for an empty database, fresh storage and a new Compose
 project. Rust DbAdmin prepares storage and verifies internal credentials
 before opening the application. The Rust build reads its bundled skills
-and service catalogue from `backend/assets/`.
+and service catalogue from `back/assets/`.
 
 On an existing source installation, `make start` detects coexistence and
 initiates the switch. The override removes the Python API service and
@@ -63,7 +63,7 @@ arbitrary Python checkpoints or replay effects whose outcome is unknown.
 
 The standalone server publishes the public OpenAPI contract and Swagger UI
 without a running Python application. The contract in
-`backend/src/core/http/openapi/public.json` starts from the reference API
+`back/src/core/http/openapi/public.json` starts from the reference API
 at `7bd5bef2`. Changes to request or response formats must update this file
 and the relevant consumer tests. At startup the server matches each operation
 against the assembled router without invoking its handler. It removes missing

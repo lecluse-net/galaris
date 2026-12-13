@@ -140,7 +140,7 @@ Persistence tests also exercise real URI materialization behind a synthetic prov
 temporary cleanup and the Harness MCP journey with blocking work items.
 These tests do not measure a real provider’s photographic quality.
 
-Commands: `make tests ARGS='app/agent/tests app/connection/tests app/harnesses/tests app/services/tests app/image/tests app/process/tests core/team/tests'`,
+Commands: `make tests-python ARGS='app/agent/tests app/connection/tests app/harnesses/tests app/services/tests app/image/tests app/process/tests core/team/tests'`,
 `make tests-e2e ARGS='agent-admin.spec.mjs --project=chromium'`, `make typecheck`,
 `make docs-prepare`, `make architecture-check`. DbAdmin removes the former avatar revision
 column through `make sync-db` in development.

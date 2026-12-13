@@ -87,7 +87,7 @@ never run pytest in the development backend.
 
 | Need | Command | Evidence |
 |---|---|---|
-| Targeted backend | `make tests ARGS='app/messenger/tests/test_interactions.py'` | Selected contracts and persistence |
+| Targeted backend | `make tests-python ARGS='app/messenger/tests/test_interactions.py'` | Selected contracts and persistence |
 | Provider compatibility and admission | `make tests-providers` | SDK → proxy → simulated HTTP composition, output validation and Work persistence; required by CI and `make validate` |
 | Full backend with critical coverage | `make tests-coverage` | One full execution with configured line and branch coverage |
 | Types, frontend units and translations | `make typecheck` | Pyright, vue-tsc, fast Node tests and catalog consistency |

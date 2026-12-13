@@ -93,4 +93,4 @@ smtp_setting HOST smtp
 smtp_setting PORT 2525
 smtp_setting AUTHENTICATION none
 echo 'SMTP none, password, CRAM-MD5, auto, NTLM, GSSAPI, TLS and STARTTLS passed.'
-source backend/tests/auth_invitations.sh
+source back/tests/auth_invitations.sh

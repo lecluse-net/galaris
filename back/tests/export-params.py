@@ -15,7 +15,7 @@ from types import ModuleType
 
 ROOT = Path(__file__).resolve().parents[2]
 REFERENCE = ROOT / "back-python/core/params"
-OUTPUT = ROOT / "backend/src/core/params/catalogue.json"
+OUTPUT = ROOT / "back/src/core/params/catalogue.json"
 
 
 def reference_contract():

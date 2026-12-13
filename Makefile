@@ -353,10 +353,10 @@ rebuild-memory-links: ## Reconcile derived memory links (ARGS='--item-id UUID|--
 
 
 upgrade-deps-back: ## Update the Rust backend lockfile with the pinned build toolchain
-	@image=$$(awk '$$1 == "FROM" && $$4 == "builder" {print $$2; exit}' backend/Dockerfile); \
+	@image=$$(awk '$$1 == "FROM" && $$4 == "builder" {print $$2; exit}' back/Dockerfile); \
 	test -n "$$image" || { echo "Missing Rust builder image."; exit 2; }; \
 	docker run --rm --user "$$(id -u):$$(id -g)" -e CARGO_HOME=/tmp/cargo \
-		-v "$$PWD/backend:/build" -w /build "$$image" cargo update
+		-v "$$PWD/back:/build" -w /build "$$image" cargo update
 .PHONY: upgrade-deps-back
 
 
@@ -427,20 +427,23 @@ architecture-baseline: ## Update reviewed backend/frontend architecture debt bas
 architecture-check: project-context-check ## Check project boundaries and documentation drift
 	@echo "🏛️  Checking architecture contracts..."
 	@bash bin/documentation.sh architecture-check
-	@$(MAKE) tests ARGS='app/agent/tests/test_architecture.py tests/test_architecture_tooling.py tests/test_frontend_architecture_tooling.py'
+	@$(MAKE) tests-python ARGS='app/agent/tests/test_architecture.py tests/test_architecture_tooling.py tests/test_frontend_architecture_tooling.py'
 .PHONY: architecture-check
 
-# Support 'make tests path/to/test'
-ifeq (tests,$(firstword $(MAKECMDGOALS)))
-  # Use the rest as arguments for "tests"
-  TEST_ARGS := $(wordlist 2,$(words $(MAKECMDGOALS)),$(MAKECMDGOALS))
-  # ...and turn them into do-nothing targets
-  $(eval $(TEST_ARGS):;@:)
+# Keep positional pytest paths on the explicit reference command.
+ifeq (tests-python,$(firstword $(MAKECMDGOALS)))
+  PYTHON_TEST_PATHS := $(filter %.py app/% core/% bridge/% tests/%,$(wordlist 2,$(words $(MAKECMDGOALS)),$(MAKECMDGOALS)))
+  ifneq ($(strip $(PYTHON_TEST_PATHS)),)
+    $(eval $(PYTHON_TEST_PATHS):;@:)
+  endif
 endif
 
-typecheck: ## Run strict backend and frontend type checking
-	@echo "🔎 Backend type checking (Pyright strict)..."
+typecheck-python: ## Check the historical Python reference with Pyright
 	docker compose $(COMPOSE_REFERENCE) run --rm --no-deps -T --entrypoint sh backend -c 'python -m pyright'
+.PHONY: typecheck-python
+
+typecheck: ## Check Rust and frontend types, frontend tests and translations
+	@bash bin/check-rust.sh check
 	@echo "🔎 Frontend type checking (vue-tsc)..."
 	docker compose $(COMPOSE_FILES) exec frontend npm run type-check
 	@echo "🧪 Frontend unit tests..."
@@ -451,14 +454,16 @@ typecheck: ## Run strict backend and frontend type checking
 
 
 
-tests: ## Run backend tests in an isolated, ephemeral PostgreSQL environment
-	@echo "🧪 Backend tests (isolated database)..."
-	@bash bin/test-back.sh $(TEST_ARGS_BACK) $(ARGS)
+tests-python: ## Test the historical Python reference in isolated PostgreSQL (ARGS or pytest paths)
+	@bash bin/test-back.sh $(TEST_ARGS_BACK) $(PYTHON_TEST_PATHS) $(ARGS)
+.PHONY: tests-python
+
+tests: tests-rust ## Run the Rust backend tests (ARGS accepts a test name or suite flag)
 .PHONY: tests
 
 # Load the whole runner before the tests start so concurrent edits cannot move Bash's file position.
 tests-rust: ## Test the Rust backend with an independent, disposable PostgreSQL instance
-	@bash -c 'source "$$0"' bin/test-back-rust.sh
+	@bash -c 'source "$$0"' bin/test-back-rust.sh "$$ARGS"
 .PHONY: tests-rust
 
 tests-rust-dbadmin: ## Test Rust DbAdmin and its integration with the backend on disposable PostgreSQL
@@ -496,9 +501,9 @@ tests-rust-calendar: ## Test the Rust Calendar, its connections and its synchron
 
 tests-rust-console: ## Qualify the Rust Console transport against an isolated OpenSSH server
 	docker build --target console-tests \
-		--build-context skills_source=./backend/assets/system_skills \
-		--build-context service_catalog_source=./backend/assets/service_catalog \
-		--build-context galaris_exec_source=./galaris-exec -f backend/Dockerfile backend
+		--build-context skills_source=./back/assets/system_skills \
+		--build-context service_catalog_source=./back/assets/service_catalog \
+		--build-context galaris_exec_source=./galaris-exec -f back/Dockerfile back
 .PHONY: tests-rust-console
 tests-rust-console-admin: ## Qualify Rust Console administration with isolated PostgreSQL and the SSH executor
 	@bash -c 'source "$$0"' bin/test-back-rust.sh --console-admin
@@ -535,7 +540,7 @@ PROCESS_TEST_PATHS := app/process/tests app/lab/tests bridge/n8n/tests \
 	app/goal/tests/test_goal_runner.py app/work/tests/test_operational_state.py
 
 tests-processes: ## Run the Process, Lab, launch and editor qualification suites
-	@$(MAKE) tests TEST_ARGS_BACK= ARGS='$(PROCESS_TEST_PATHS)'
+	@$(MAKE) tests-python TEST_ARGS_BACK= ARGS='$(PROCESS_TEST_PATHS)'
 	@$(MAKE) tests-front-components ARGS='native-processes.spec.mjs process-loading.spec.mjs process-references.spec.mjs'
 .PHONY: tests-processes
 
@@ -557,11 +562,11 @@ tests-samba: ## Verify the SMB bridge against an isolated Samba server and Postg
 .PHONY: tests-samba
 
 tests-recovery: ## Verify durable tool receipts, SSH crash recovery, retries and attempt ownership
-	@$(MAKE) tests TEST_ARGS_BACK= ARGS='app/harness/tests app/console/tests app/work/tests/test_agent_run_trace.py app/work/tests/test_work_service.py app/work/tests/test_scheduler.py app/agent/tests/test_facade.py app/agent/tests/test_action_guard.py app/services/tests'
+	@$(MAKE) tests-python TEST_ARGS_BACK= ARGS='app/harness/tests app/console/tests app/work/tests/test_agent_run_trace.py app/work/tests/test_work_service.py app/work/tests/test_scheduler.py app/agent/tests/test_facade.py app/agent/tests/test_action_guard.py app/services/tests'
 .PHONY: tests-recovery
 
 tests-harness-contracts: ## Qualify the Harness boundary, concrete adapters and durable Work integration
-	@$(MAKE) tests TEST_ARGS_BACK= ARGS='app/agent/tests app/harness/tests app/harnesses/tests app/services/tests app/image/tests/test_image_mcp.py app/work/tests/test_scheduler.py app/work/tests/test_agent_run_trace.py app/work/tests/test_work_service.py tests/test_harness_boundaries.py tests/test_driver_conformance.py'
+	@$(MAKE) tests-python TEST_ARGS_BACK= ARGS='app/agent/tests app/harness/tests app/harnesses/tests app/services/tests app/image/tests/test_image_mcp.py app/work/tests/test_scheduler.py app/work/tests/test_agent_run_trace.py app/work/tests/test_work_service.py tests/test_harness_boundaries.py tests/test_driver_conformance.py'
 .PHONY: tests-harness-contracts
 
 tests-embedded-harness-image: ## Run Claude, Pydantic and a routing rollback on an exact local backend image
@@ -569,11 +574,11 @@ tests-embedded-harness-image: ## Run Claude, Pydantic and a routing rollback on 
 .PHONY: tests-embedded-harness-image
 
 tests-providers: ## Verify provider parameter contracts without external subscriptions or API calls
-	@PYTEST_ADDOPTS= $(MAKE) tests TEST_ARGS_BACK= ARGS='tests/test_provider_parameters.py tests/test_provider_catalog.py tests/test_pydantic_ai_internal_model.py tests/test_codex_provider.py tests/test_llm_call_trace.py app/llm/tests/test_structured_service.py app/conversation/tests/test_work_objective.py app/conversation/tests/test_work_admission.py app/conversation/tests/test_service.py --junitxml=/repo/artifacts/provider-contracts.xml'
+	@PYTEST_ADDOPTS= $(MAKE) tests-python TEST_ARGS_BACK= ARGS='tests/test_provider_parameters.py tests/test_provider_catalog.py tests/test_pydantic_ai_internal_model.py tests/test_codex_provider.py tests/test_llm_call_trace.py app/llm/tests/test_structured_service.py app/conversation/tests/test_work_objective.py app/conversation/tests/test_work_admission.py app/conversation/tests/test_service.py --junitxml=/repo/artifacts/provider-contracts.xml'
 .PHONY: tests-providers
 
 tests-load: ## Exercise mixed local WebRTC, HTTP and file load with a sustained lease heartbeat
-	MIXED_LOAD_SECONDS=60 $(MAKE) tests ARGS='tests/test_durable_concurrency.py -k buffered_saturation -s'
+	MIXED_LOAD_SECONDS=60 $(MAKE) tests-python ARGS='tests/test_durable_concurrency.py -k buffered_saturation -s'
 .PHONY: tests-load
 
 
@@ -606,7 +611,7 @@ tests-front-components: ## Exercise actual Vue/Quasar components in an isolated 
 .PHONY: tests-front-components
 
 tests-document-formats: ## Qualify document formats, common workflows, imports, previews and exports
-	@$(MAKE) tests ARGS='app/document/tests app/dataset/tests app/file_share/tests/test_pdf_export.py app/file_share/tests/test_document_import_http.py app/file_share/tests/test_resource_service.py app/file_share/tests/test_mcp_paths.py app/file_share/tests/test_managed_http.py app/process/tests/test_typed_values.py app/process/tests/test_input_preparation_contract.py'
+	@$(MAKE) tests-python ARGS='app/document/tests app/dataset/tests app/file_share/tests/test_pdf_export.py app/file_share/tests/test_document_import_http.py app/file_share/tests/test_resource_service.py app/file_share/tests/test_mcp_paths.py app/file_share/tests/test_managed_http.py app/process/tests/test_typed_values.py app/process/tests/test_input_preparation_contract.py'
 	@$(MAKE) tests-front-components ARGS='document-formats.spec.mjs typed-documents.spec.mjs dataset-documents.spec.mjs document-print.spec.mjs attachment-previews.spec.mjs --project chromium'
 .PHONY: tests-document-formats
 
@@ -638,7 +643,7 @@ tests-e2e-orchestration: ## Prove browser stacks stay isolated and propagate fai
 	@bash bin/test-e2e-orchestration.sh
 .PHONY: tests-e2e-orchestration
 
-quality: typecheck lint format-check tests-front-tooling tests-focus-gates tests-front-components tests-browser tests-executor tests-code tests-code-browser architecture-check tests-providers tests-coverage tests-mutations tests-e2e ## Run the complete local quality gate
+quality: typecheck lint format-check typecheck-python lint-python format-check-python tests-front-tooling tests-focus-gates tests-front-components tests-browser tests-executor tests-code tests-code-browser architecture-check tests-providers tests-coverage tests-mutations tests-e2e ## Run the complete local quality gate
 	@$(MAKE) regression-check
 .PHONY: quality
 
@@ -687,18 +692,26 @@ tests-release: ## Qualify the exact production images in RELEASE_DIR before prom
 	@bash bin/test-release.sh
 .PHONY: tests-release
 
-lint: ## Check high-confidence Python errors in the development container
+lint-python: ## Run Ruff on the historical Python reference
 	docker compose $(COMPOSE_REFERENCE) run --rm --no-deps -T --entrypoint uv backend run --frozen ruff check app core bridge scripts main.py
+.PHONY: lint-python
+
+lint: ## Check the Rust backend with Clippy and lint the frontend
+	@bash bin/check-rust.sh clippy
 	docker compose $(COMPOSE_FILES) exec -T frontend npm run lint
 .PHONY: lint
 
-format-check: ## Check formatting of the newly extracted reliability modules
+format-check-python: ## Check formatting of the historical Python reliability modules
 	docker compose $(COMPOSE_REFERENCE) run --rm --no-deps -T --entrypoint python backend scripts/check_format.py --check
+.PHONY: format-check-python
+
+format-check: ## Check Rust formatting without changing sources
+	@bash bin/check-rust.sh fmt
 .PHONY: format-check
 
 tests-coverage: ## Measure all backend sources once and enforce the existing critical floors
 	@mkdir -p artifacts
-	$(MAKE) tests ARGS='$(COVERAGE_TEST_ARGS) --cov --cov-config=coverage-all.ini --cov-branch --cov-report=term --cov-report=xml:/repo/artifacts/coverage-full.xml --junitxml=/repo/artifacts/backend-junit.xml'
+	$(MAKE) tests-python ARGS='$(COVERAGE_TEST_ARGS) --cov --cov-config=coverage-all.ini --cov-branch --cov-report=term --cov-report=xml:/repo/artifacts/coverage-full.xml --junitxml=/repo/artifacts/backend-junit.xml'
 	docker compose -f compose.test.yaml run --rm --no-deps backend python -m scripts.report_full_coverage
 	$(MAKE) coverage-check
 .PHONY: tests-coverage

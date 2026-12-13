@@ -124,7 +124,7 @@ test "$(auth_status "${other_bearer[@]}" "$auth_origin/auth/users")" = 403
 test "$(auth_status "${other_bearer[@]}" "$auth_origin/authorize/users/$admin_id/assignments")" = 403
 test "$(auth_status -X PUT "${other_bearer[@]}" "$auth_origin/authorize/assignments/$admin_assignment/default")" = 403
 test "$(auth_status -X PUT "${other_bearer[@]}" "${json[@]}" -d '{"display_name":"Synthetic Update","language":"fr"}' "$auth_origin/auth/me")" = 200
-source backend/tests/auth_parity.sh
+source back/tests/auth_parity.sh
 
 api=$(auth_http --fail "${other_bearer[@]}" "${json[@]}" -d '{"label":"Synthetic API token"}' "$auth_origin/auth/me/tokens")
 api_token=$(auth_value token <<<"$api")
@@ -160,7 +160,7 @@ test "$(auth_status -X PUT "${other_bearer[@]}" "${json[@]}" -d '{"enabled":fals
 test "$(auth_status "${api_bearer[@]}" "$auth_origin/auth/me")" = 401
 test "$(auth_status -X DELETE "${other_bearer[@]}" "$auth_origin/auth/me/tokens/$api_id")" = 204
 
-source backend/tests/auth_security.sh
+source back/tests/auth_security.sh
 exercise_auth_security Rust "$auth_origin/auth" "$admin_access"
 
 test "$(auth_status -X PUT "${admin[@]}" "${json[@]}" -d '{"password":"Synthetic!Changed68"}' "$auth_origin/auth/users/$other_id")" = 200
@@ -188,7 +188,7 @@ auth_db -c "UPDATE users SET locked_until=clock_timestamp()-interval '1 second' 
 test "$(auth_status "${legacy_client[@]}" "${json[@]}" -d "$legacy_json" "$auth_origin/auth/login-json")" = 200
 test "$(auth_db -c "SELECT failed_login_attempts FROM users WHERE email='legacy@example.com'")" = 0
 
-source backend/tests/auth_smtp.sh
+source back/tests/auth_smtp.sh
 
 test "$(auth_status -X POST -H 'Origin: https://unrelated.example.com' -b "galaris_refresh=$admin_cookie" "$auth_origin/auth/refresh")" = 403
 rotated=$(auth_http --fail -i -X POST -b "galaris_refresh=$admin_cookie" "$auth_origin/auth/refresh")

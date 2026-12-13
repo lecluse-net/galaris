@@ -19,7 +19,7 @@ if [[ "${FULL_FUNCTIONAL:-false}" == true ]]; then
   docker run --rm "$tag-back" python scripts/check_critical_coverage.py --check-inventory --config coverage-all-domains.json
   docker run --rm "$tag-back" python scripts/check_format.py --check
 fi
-docker build --target builder -t "$tag-back" backend
+docker build --target builder -t "$tag-back" back
 docker run --rm --network none "$tag-back" cargo check --locked --offline
 bash bin/test-documentation.sh
 bash bin/documentation.sh check

@@ -66,12 +66,12 @@ services:
       - e2e-data:/data
       - ./e2e/fixtures/browser-token:/run/galaris-browser/token:ro
     build:
-      context: ./backend
+      context: ./back
       additional_contexts:
         galaris_exec_source: ./galaris-exec
         code_executor: ./code-executor
-        skills_source: ./backend/assets/system_skills
-        service_catalog_source: ./backend/assets/service_catalog
+        skills_source: ./back/assets/system_skills
+        service_catalog_source: ./back/assets/service_catalog
         product_docs: ./docs
         project_docs: ./project
       target: runtime

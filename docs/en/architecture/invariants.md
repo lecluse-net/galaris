@@ -7,7 +7,7 @@ These invariants reduce the ambiguities that are most costly during diagnosis or
 | ID | Invariant | Primary authority |
 |---|---|---|
 | INV-01 | PostgreSQL is the durable source of work items, goals, processes, and business logs. | SQLAlchemy models and services |
-| INV-02 | `backend/src/core` never depends on `app` or `bridge`. | `architecture_check.py` |
+| INV-02 | `back/src/core` never depends on `app` or `bridge`. | `architecture_check.py` |
 | INV-03 | Domains communicate through a public package, `contracts`, `facade`, `interface`, or port. | AST tests and reviews |
 | INV-04 | `app.agent` orchestrates; `app.work` persists and schedules, with no direct reverse dependency. | `AgentWorkPort` and agent tests |
 | INV-05 | The driver, policy, and model of a run are fixed before the runtime call. | `app.agent` contracts |
