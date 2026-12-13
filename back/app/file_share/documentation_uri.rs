@@ -45,6 +45,25 @@ pub(super) fn parse(uri: &str) -> Result<Option<Location>, ()> {
     if !scheme.eq_ignore_ascii_case(SCHEME) || locator.contains(['?', '#']) {
         return Err(());
     }
+    let decoded = decode(&locator)?;
+    let mut segments = decoded.split('/').filter(|part| !matches!(*part, "" | "."));
+    match segments.next() {
+        None => return Ok(None),
+        Some(COLLECTION) => (),
+        Some(_) => return Err(()),
+    }
+    let parts: Vec<_> = segments.collect();
+    if parts.contains(&"..") {
+        return Err(());
+    }
+    // An exact corpus-manifest key. Never open a path derived from this value.
+    Ok(Some(Location {
+        path: parts.join("/"),
+        collection: locator.ends_with('/'),
+    }))
+}
+
+pub(super) fn decode(locator: &str) -> Result<String, ()> {
     let raw = locator.as_bytes();
     let mut decoded = Vec::with_capacity(raw.len());
     let mut position = 0;
@@ -66,19 +85,5 @@ pub(super) fn parse(uri: &str) -> Result<Option<Location>, ()> {
         return Err(());
     }
     let decoded = String::from_utf8(decoded).map_err(|_| ())?;
-    let mut segments = decoded.split('/').filter(|part| !matches!(*part, "" | "."));
-    match segments.next() {
-        None => return Ok(None),
-        Some(COLLECTION) => (),
-        Some(_) => return Err(()),
-    }
-    let parts: Vec<_> = segments.collect();
-    if parts.contains(&"..") {
-        return Err(());
-    }
-    // An exact corpus-manifest key. Never open a path derived from this value.
-    Ok(Some(Location {
-        path: parts.join("/"),
-        collection: locator.ends_with('/'),
-    }))
+    Ok(decoded)
 }

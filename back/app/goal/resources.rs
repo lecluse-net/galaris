@@ -2,7 +2,7 @@
 //! the caller's transaction, including during receipt revalidation.
 use super::read;
 use crate::app::{
-    harness::contracts::InferenceError, services::native_capabilities::local_management_scope,
+    harness::contracts::InferenceError, services::native_capabilities::resource_owners,
 };
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
@@ -15,55 +15,6 @@ fn storage(_: sqlx::Error) -> InferenceError {
     InferenceError::Storage
 }
 
-/// None denotes explicit global delegation. A missing, ambiguous or disabled
-/// connection never removes the caller's own read access or extends it.
-async fn owners(tx: &mut Tx<'_>, agent: i32) -> Result<Option<Vec<i32>>> {
-    sqlx::query(
-        "SELECT a.id FROM public.agents a
-         JOIN public.users u ON u.id=a.user_id AND u.is_active AND NOT u.invitation_pending
-         WHERE a.id=$1 AND a.deleted_at IS NULL FOR SHARE OF a,u",
-    )
-    .bind(agent)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(storage)?
-    .ok_or(InferenceError::Forbidden)?;
-    let connections: Vec<i32> = sqlx::query_scalar(
-        "SELECT c.id FROM public.connections c JOIN public.services s ON s.id=c.service_id
-         WHERE c.agent_id=$1 AND c.active AND s.code='goal' LIMIT 2 FOR SHARE OF c,s",
-    )
-    .bind(agent)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(storage)?;
-    let [connection] = connections.as_slice() else {
-        return Ok(Some(vec![agent]));
-    };
-    match local_management_scope(tx, *connection).await?.as_deref() {
-        Some("all") => Ok(None),
-        Some("team") => {
-            // Lock both ends of each membership, including the shared group.
-            let mut ids: Vec<i32> = sqlx::query_scalar(
-                "SELECT peer.agent_id FROM public.agent_teams mine
-                 JOIN public.agent_groups team ON team.id=mine.team_id AND team.deleted_at IS NULL
-                 JOIN public.agent_teams peer ON peer.team_id=team.id
-                 JOIN public.agents a ON a.id=peer.agent_id AND a.deleted_at IS NULL
-                 WHERE mine.agent_id=$1 ORDER BY team.id,a.id
-                 FOR SHARE OF team,mine,peer,a",
-            )
-            .bind(agent)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(storage)?;
-            ids.push(agent);
-            ids.sort_unstable();
-            ids.dedup();
-            Ok(Some(ids))
-        }
-        _ => Ok(Some(vec![agent])),
-    }
-}
-
 pub(crate) async fn fetch(
     tx: &mut Tx<'_>,
     agent: i32,
@@ -71,7 +22,7 @@ pub(crate) async fn fetch(
     id: Uuid,
     turn: Option<Uuid>,
 ) -> Result<Value> {
-    let scope = owners(tx, agent).await?;
+    let scope = resource_owners(tx, agent, "goal").await?;
     match kind {
         "goal" => goal(tx, scope.as_deref(), agent, id, turn).await,
         "goal_cycle" => cycles(tx, scope.as_deref(), None, Some(id), false, 0, 1)
@@ -89,10 +40,70 @@ pub(crate) async fn list(
     offset: i64,
     limit: i64,
 ) -> Result<Vec<Value>> {
-    let scope = owners(tx, agent).await?;
+    let scope = resource_owners(tx, agent, "goal").await?;
     if let Some(goal) = goal {
         return cycles(tx, scope.as_deref(), Some(goal), None, false, offset, limit).await;
     }
+    goals(tx, scope.as_deref(), None, offset, limit).await
+}
+
+/// Search returns only descriptive fields. The tracking document can match
+/// a term but its content is available only through the exact read path.
+pub(crate) async fn matching(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    cycles: bool,
+    goal: Option<Uuid>,
+    query: &str,
+    offset: i64,
+    limit: i64,
+) -> Result<Vec<Value>> {
+    let scope = resource_owners(tx, agent, "goal").await?;
+    if !cycles {
+        if goal.is_some() {
+            return Err(InferenceError::Forbidden);
+        }
+        return goals(tx, scope.as_deref(), Some(query), offset, limit).await;
+    }
+
+    if let Some(id) = goal {
+        lock_parent(tx, scope.as_deref(), Some(id), None).await?;
+    }
+    let query = query.trim();
+    let sequence = if query.bytes().all(|b| b.is_ascii_digit()) {
+        query.parse::<i32>().ok()
+    } else {
+        None
+    };
+    sqlx::query_scalar(
+        "SELECT jsonb_build_object(
+            'id',c.id,'sequence',c.sequence,'goal_id',g.id,'goal_title',g.title,'status',c.status,
+            'work_id',c.work_id,'work_label',w.label,'reason',c.reason,'progress_summary',c.progress_summary,
+            'updated_at',c.updated_at,'resource_uri','galaris://goal_cycle/'||c.id::text)
+         FROM public.goal_cycles c
+         JOIN public.goals g ON g.id=c.goal_id AND g.deleted_at IS NULL
+         JOIN public.agents a ON a.id=g.agent_id AND a.deleted_at IS NULL
+         LEFT JOIN public.work w ON w.id=c.work_id AND w.deleted_at IS NULL
+         WHERE ($1::int[] IS NULL OR g.agent_id=ANY($1))
+           AND ($2::uuid IS NULL OR g.id=$2)
+           AND (c.sequence=$3 OR strpos(lower(g.title),lower($4))>0
+                OR strpos(lower(c.reason),lower($4))>0 OR strpos(lower(c.progress_summary),lower($4))>0
+                OR strpos(lower(w.label),lower($4))>0 OR strpos(c.id::text,lower($4))>0)
+         ORDER BY c.created_at DESC,c.id DESC OFFSET $5 LIMIT $6 FOR SHARE OF g,a,c",
+    )
+    .bind(scope).bind(goal).bind(sequence).bind(query)
+    .bind(offset.max(0)).bind(limit.clamp(1,501))
+    .fetch_all(&mut **tx).await.map_err(storage)
+}
+
+async fn goals(
+    tx: &mut Tx<'_>,
+    scope: Option<&[i32]>,
+    query: Option<&str>,
+    offset: i64,
+    limit: i64,
+) -> Result<Vec<Value>> {
+    let terms = query.map(|text| text.split_whitespace().collect::<Vec<_>>());
     // This directory has no human category scope. Order visible branches by
     // title and keep children next to their parent before applying pagination.
     sqlx::query_scalar(
@@ -110,16 +121,29 @@ pub(crate) async fn list(
             UNION ALL
             SELECT c.id,t.path||c.position FROM visible c JOIN tree t ON t.id=c.parent_goal_id
          )
-         SELECT jsonb_build_object('id',g.id,'title',g.title) FROM visible v
+         SELECT jsonb_build_object('id',g.id,'title',g.title) ||
+            CASE WHEN $4::text[] IS NULL THEN '{}'::jsonb ELSE jsonb_build_object(
+                'description',g.description,'revision',g.revision,'agent_id',g.agent_id,'status',g.status,
+                'updated_at',g.updated_at,'resource_uri','galaris://goal/'||g.id::text) END
+         FROM visible v
          LEFT JOIN tree t ON t.id=v.id
          JOIN public.goals g ON g.id=v.id AND g.deleted_at IS NULL
          JOIN public.agents a ON a.id=g.agent_id AND a.deleted_at IS NULL
+         LEFT JOIN public.agents r ON r.id=g.referrer_agent_id AND r.deleted_at IS NULL
          JOIN public.documents d ON d.id=g.tracking_document_id AND d.owner_agent_id=g.agent_id
             AND d.deletion_protected AND d.deleted_at IS NULL AND d.content IS NOT NULL AND d.media_type='text/html'
          WHERE ($1::int[] IS NULL OR (g.agent_id=ANY($1) AND (g.referrer_agent_id IS NULL OR g.referrer_agent_id=ANY($1))))
+           AND NOT EXISTS (
+               SELECT FROM unnest($4::text[]) term WHERE NOT EXISTS (
+                   SELECT FROM unnest(ARRAY[g.title,g.description,d.title,d.search_text,
+                       a.first_name,a.last_name,a.code,a.job_title,g.referrer_display_name,
+                       g.referrer_platform,r.first_name,r.last_name,r.code,r.job_title]::text[]) field
+                   WHERE strpos(lower(field),lower(term))>0
+               )
+           )
          ORDER BY t.path NULLS LAST,v.id OFFSET $2 LIMIT $3 FOR SHARE OF g,a,d",
     )
-    .bind(scope.as_deref()).bind(offset.max(0)).bind(limit.clamp(1,501))
+    .bind(scope).bind(offset.max(0)).bind(limit.clamp(1,501)).bind(terms)
     .fetch_all(&mut **tx).await.map_err(storage)
 }
 
@@ -130,7 +154,7 @@ pub(crate) async fn recent_cycles(
     offset: i64,
     limit: i64,
 ) -> Result<Vec<Value>> {
-    let scope = owners(tx, agent).await?;
+    let scope = resource_owners(tx, agent, "goal").await?;
     cycles(tx, scope.as_deref(), Some(goal), None, true, offset, limit).await
 }
 
@@ -184,6 +208,23 @@ async fn goal(
     Ok(row)
 }
 
+async fn lock_parent(
+    tx: &mut Tx<'_>,
+    scope: Option<&[i32]>,
+    goal: Option<Uuid>,
+    cycle: Option<Uuid>,
+) -> Result<Uuid> {
+    // Resolve the parent under lock even for empty cycle directories.
+    sqlx::query_scalar(
+        "SELECT g.id FROM public.goals g JOIN public.agents a ON a.id=g.agent_id AND a.deleted_at IS NULL
+         WHERE g.id=coalesce($1::uuid,(SELECT goal_id FROM public.goal_cycles WHERE id=$2))
+           AND g.deleted_at IS NULL AND ($3::int[] IS NULL OR g.agent_id=ANY($3))
+         FOR SHARE OF g,a",
+    )
+    .bind(goal).bind(cycle).bind(scope)
+    .fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(InferenceError::Forbidden)
+}
+
 async fn cycles(
     tx: &mut Tx<'_>,
     scope: Option<&[i32]>,
@@ -193,15 +234,7 @@ async fn cycles(
     offset: i64,
     limit: i64,
 ) -> Result<Vec<Value>> {
-    // Resolve the parent under lock even for empty cycle directories.
-    let parent: Uuid = sqlx::query_scalar(
-        "SELECT g.id FROM public.goals g JOIN public.agents a ON a.id=g.agent_id AND a.deleted_at IS NULL
-         WHERE g.id=coalesce($1::uuid,(SELECT goal_id FROM public.goal_cycles WHERE id=$2))
-           AND g.deleted_at IS NULL AND ($3::int[] IS NULL OR g.agent_id=ANY($3))
-         FOR SHARE OF g,a",
-    )
-    .bind(goal).bind(cycle).bind(scope)
-    .fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(InferenceError::Forbidden)?;
+    let parent = lock_parent(tx, scope, goal, cycle).await?;
     sqlx::query_scalar(
         "SELECT jsonb_build_object(
             'id',c.id,'memory_item_id',c.memory_item_id,'goal_id',c.goal_id,'sequence',c.sequence,

@@ -132,8 +132,8 @@ impl DocumentRead {
         Self::List=>&Tool{name:"document_revision_list",description:"List saved document versions newest first, with their exact revision numbers.",default:State::Enabled,conversation:true},
         Self::Compare=>&Tool{name:"document_revision_compare",description:"Compare two saved native text document revisions by content hash. This reports whether the content changed.",default:State::Enabled,conversation:true},
         Self::Sharing=>&Tool{name:"document_sharing",description:"Inspect the current grants, lock_version and paginated recipients of an agent-owned document. Requires ownership or delegated write access.",default:State::Enabled,conversation:false},
-        Self::Schemes=>&Tool{name:"file_schemes",description:"Discover native document URIs and available file operations for this agent. No local paths or connected transports are advertised.",default:State::Enabled,conversation:true},
-        Self::Search=>&Tool{name:"file_search",description:"Search document:// or data:// by name or text. Search UTF-8 text files (2 MB maximum) by exact file://<uuid> or document://<uuid>/attachments/<uuid> URI. Check retrieval_mode for lexical fallback. Data passages include JSON pointers. Follow next_cursor with the same query.",default:State::Enabled,conversation:true},
+        Self::Schemes=>&Tool{name:"file_schemes",description:"Discover native resource URIs and available file operations for this agent. No local paths or connected transports are advertised.",default:State::Enabled,conversation:true},
+        Self::Search=>&Tool{name:"file_search",description:"Search galaris:// or one of its listed collections, document:// or data:// by name or text. Search UTF-8 text files (2 MB maximum) by exact file://<uuid> or document://<uuid>/attachments/<uuid> URI. Check retrieval_mode for lexical fallback. Data passages include JSON pointers. Follow next_cursor with the same query.",default:State::Enabled,conversation:true},
         Self::Query=>&Tool{name:"dataset_query",description:"Query an accessible data:// UUID using RFC 6901 paths, filters, ordering and projection. Aggregates cover all matching rows. Use expected_revision to reject changes. Numeric totals are decimal strings.",default:State::Enabled,conversation:true},
         Self::Chart=>&Tool{name:"document_chart",description:"Prepare an editable bar, line or pie chart for a Text document or mind map node. Provide 1–20 labelled numeric values. Insert the returned HTML verbatim. This call does not save anything.",default:State::Enabled,conversation:true},
     }}
@@ -1741,6 +1741,60 @@ pub(crate) async fn contact_delegation(
         Some("team") => Ok((service, connection, ContactDelegation::Team)),
         Some("all") => Ok((service, connection, ContactDelegation::All)),
         Some(_) => Err(InferenceError::Forbidden),
+    }
+}
+
+/// None denotes explicit global delegation. A missing, ambiguous or disabled
+/// connection never removes the caller's own read access or extends it.
+pub(crate) async fn resource_owners(
+    tx: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    service: &str,
+) -> Result<Option<Vec<i32>>, InferenceError> {
+    sqlx::query(
+        "SELECT a.id FROM public.agents a
+         JOIN public.users u ON u.id=a.user_id AND u.is_active AND NOT u.invitation_pending
+         WHERE a.id=$1 AND a.deleted_at IS NULL FOR SHARE OF a,u",
+    )
+    .bind(agent)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| InferenceError::Storage)?
+    .ok_or(InferenceError::Forbidden)?;
+    let connections: Vec<i32> = sqlx::query_scalar(
+        "SELECT c.id FROM public.connections c JOIN public.services s ON s.id=c.service_id
+         WHERE c.agent_id=$1 AND c.active AND s.code=$2 LIMIT 2 FOR SHARE OF c,s",
+    )
+    .bind(agent)
+    .bind(service)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|_| InferenceError::Storage)?;
+    let [connection] = connections.as_slice() else {
+        return Ok(Some(vec![agent]));
+    };
+    match local_management_scope(tx, *connection).await?.as_deref() {
+        Some("all") => Ok(None),
+        Some("team") => {
+            // Lock both ends of each membership, including the shared group.
+            let mut ids: Vec<i32> = sqlx::query_scalar(
+                "SELECT peer.agent_id FROM public.agent_teams mine
+                 JOIN public.agent_groups team ON team.id=mine.team_id AND team.deleted_at IS NULL
+                 JOIN public.agent_teams peer ON peer.team_id=team.id
+                 JOIN public.agents a ON a.id=peer.agent_id AND a.deleted_at IS NULL
+                 WHERE mine.agent_id=$1 ORDER BY team.id,a.id
+                 FOR SHARE OF team,mine,peer,a",
+            )
+            .bind(agent)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|_| InferenceError::Storage)?;
+            ids.push(agent);
+            ids.sort_unstable();
+            ids.dedup();
+            Ok(Some(ids))
+        }
+        _ => Ok(Some(vec![agent])),
     }
 }
 

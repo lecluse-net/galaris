@@ -58,6 +58,12 @@ pub(super) async fn schemes(tx: &mut Tx<'_>, permit: &Permit) -> Result<String, 
             "recommended_listing_limit":null,"file_indexing_mode":"excluded"}),
         );
     }
+    if !caps.is_empty() {
+        schemes.push(json!({"scheme":"galaris","label":"Galaris","label_code":"scheme_galaris",
+            "example":"galaris://work/","capabilities":caps,"native":true,
+            "root_listable":caps.contains(&"list"),"recommended_listing_limit":100,
+            "file_indexing_mode":"excluded"}));
+    }
     Ok(json!({"schemes":schemes,"document_formats":formats::catalogue()}).to_string())
 }
 
@@ -67,6 +73,10 @@ pub(super) async fn search(
     input: &Value,
 ) -> Result<String, InferenceError> {
     let uri = input["uri"].as_str().ok_or(INVALID)?;
+    if uri.starts_with("galaris://") {
+        let caps = capabilities(tx, permit).await?;
+        return crate::app::file_share::directory_search::search(tx, permit.agent, input, &caps).await;
+    }
     #[cfg(target_os = "linux")]
     if let Some(id) = crate::app::file_share::managed::source_id(uri) {
         let caps = capabilities(tx, permit).await?;

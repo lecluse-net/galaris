@@ -38,6 +38,8 @@ SELECT a.id,jsonb_build_object(
     WHERE l.round_id=r.id AND p.deleted_at IS NULL AND p.launcher_agent_id=a.id),'[]'))
 FROM public.conversation_rounds r JOIN public.messenger_rooms m ON m.id=r.room_id
 JOIN public.connections c ON c.id=m.connection_id JOIN public.agents a ON c.agent_id=a.id
-WHERE r.id=$1 AND r.voice_session_id IS NULL AND m.deleted_at IS NULL AND a.deleted_at IS NULL
+WHERE r.id=$1 AND (r.voice_session_id IS NOT NULL)=$4 AND m.deleted_at IS NULL AND a.deleted_at IS NULL
+AND (r.voice_session_id IS NULL OR EXISTS (SELECT FROM public.voice_sessions s
+    WHERE s.id=r.voice_session_id AND s.messenger_room_id=m.id AND s.deleted_at IS NULL FOR SHARE))
 AND ($2::integer IS NULL OR a.user_id=$2) AND ($3::integer[] IS NULL OR a.id=ANY($3))
 FOR SHARE OF r,m,c,a

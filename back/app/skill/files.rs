@@ -1,17 +1,19 @@
 //! Skill package browser. A reference is resolved against the live Agent
 //! catalogue before opening a file beneath its pinned package directory.
 mod generated;
-pub(crate) use generated::{
-    authorize_service_skill, stage_service_skill, validate_service_skill, verify_service_skill,
-};
 use super::runtime;
 use crate::{
     app::{agent::directory, services::native_capabilities as caps},
     core::http::ApiError,
 };
 use axum::http::StatusCode;
+pub(crate) use generated::{
+    authorize_service_skill, stage_service_skill, validate_service_skill, verify_service_skill,
+};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
+
+pub(crate) const MAX_FILE_SIZE: u64 = super::storage::MAX_UPLOAD;
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct Package {
@@ -25,6 +27,7 @@ pub(crate) struct Package {
     pub(crate) category: Option<i32>,
     pub(crate) category_label: Option<String>,
     pub(crate) revision: i32,
+    modified_at: chrono::DateTime<chrono::Utc>,
     system: bool,
     enabled: bool,
 }
@@ -77,6 +80,7 @@ pub(crate) async fn catalogue(
             .bind(agent).fetch_optional(&mut **tx).await?
     };
     let mut packages:Vec<Package>=sqlx::query_as("SELECT s.id,s.code,s.label,s.owner_agent_id AS owner,s.revision,s.system,s.enabled,
+        coalesce(s.updated_at,s.created_at) AS modified_at,
         c.id AS category,c.label AS category_label,CASE WHEN a.id IS NOT NULL THEN trim(concat_ws(' ',a.first_name,a.last_name)) END AS owner_name
         FROM public.skills s LEFT JOIN public.skill_categories c ON c.id=s.category_id AND c.deleted_at IS NULL
         LEFT JOIN public.agents a ON a.id=s.owner_agent_id AND a.deleted_at IS NULL
@@ -106,26 +110,46 @@ pub(crate) async fn catalogue(
     })
 }
 
+pub(crate) fn valid_code(code: &str) -> bool {
+    super::storage::valid_code(code)
+}
+
 impl Package {
     pub(crate) fn metadata(&self) -> Value {
         let inspect = self.library.inspect(&self.code, self.owner);
         json!({"id":self.id,"code":self.code,"label":self.label,"owner_agent_id":self.owner,
+            "kind":if self.owner.is_some(){"personal"}else{"generic"},"modified_at":self.modified_at,
             "category_id":self.category,"revision":self.revision,"system":self.system,"enabled":self.enabled,
             "description":inspect.description,"available":inspect.available,"valid":inspect.valid,
             "file_count":inspect.file_count,"total_size":inspect.total_size})
     }
-    pub(crate) fn files(&self) -> Result<Vec<(String, u64)>, ApiError> {
-        let files = self
-            .library
-            .package(&self.code, self.owner)
-            .and_then(|p| p.list())
-            .map_err(|_| unavailable())?;
-        Ok(files.into_iter().map(|f| (f.path, f.size)).collect())
-    }
-    pub(crate) fn read(&self, path: &str) -> Result<Vec<u8>, ApiError> {
+    fn entries(&self) -> Result<Vec<super::storage::Entry>, ApiError> {
         self.library
             .package(&self.code, self.owner)
-            .and_then(|p| p.read_limit(path, 64 * 1024 * 1024))
+            .and_then(|p| p.list())
+            .map_err(|_| unavailable())
+    }
+    pub(crate) fn files(&self) -> Result<Vec<(String, u64)>, ApiError> {
+        Ok(self
+            .entries()?
+            .into_iter()
+            .map(|f| (f.path, f.size))
+            .collect())
+    }
+    pub(crate) fn files_with_types(&self) -> Result<Vec<(String, u64, bool)>, ApiError> {
+        Ok(self
+            .entries()?
+            .into_iter()
+            .map(|f| (f.path, f.size, f.text))
+            .collect())
+    }
+    pub(crate) fn read(&self, path: &str) -> Result<Vec<u8>, ApiError> {
+        self.read_limit(path, 64 * 1024 * 1024)
+    }
+    pub(crate) fn read_limit(&self, path: &str, limit: u64) -> Result<Vec<u8>, ApiError> {
+        self.library
+            .package(&self.code, self.owner)
+            .and_then(|p| p.read_limit(path, limit.min(64 * 1024 * 1024)))
             .map_err(|_| unavailable())
     }
 }

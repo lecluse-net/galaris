@@ -18,6 +18,7 @@ mod projects;
 mod read;
 mod relations;
 mod relay;
+pub(crate) mod resources;
 mod router;
 #[cfg(test)]
 mod tests;
@@ -232,11 +233,22 @@ pub(crate) async fn browse_tasks(
     offset: usize,
     limit: usize,
 ) -> Result<Vec<Value>> {
-    let mut caller = Caller {
+    let caller = Caller {
         user: Some(actor.user.id),
         role: actor.role_id,
         ..Default::default()
     };
+    resource_tasks(db, caller, id, query, offset, limit).await
+}
+
+async fn resource_tasks(
+    db: &mut Tx<'_>,
+    mut caller: Caller,
+    id: Option<i32>,
+    query: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<Vec<Value>> {
     caller.authorize(db, if id.is_some() { "get" } else { "list" }, false).await?;
     if let Some(id) = id {
         return Ok(vec![read::tasks(db, &caller, &json!({"id":id}), true).await?]);

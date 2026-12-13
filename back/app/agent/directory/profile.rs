@@ -161,17 +161,24 @@ pub(crate) async fn resource(
 pub(crate) async fn resources(
     tx: &mut Transaction<'_, Postgres>,
     actor: i32,
+    query: &str,
     offset: i64,
     limit: i64,
-) -> Result<Vec<(i32, String)>, InferenceError> {
+) -> Result<Vec<(i32, String, Option<String>)>, InferenceError> {
+    // Search only the professional display name. strpos keeps '%' and '_'
+    // literal and applies the same live directory scope before pagination.
     sqlx::query_as(
-        "SELECT a.id, a.first_name || ' ' || a.last_name
+        "SELECT a.id, a.first_name || ' ' || a.last_name,
+                CASE WHEN $4 <> '' THEN left(a.job_title,240) END
          FROM public.agents a JOIN public.agents actor ON actor.id=$1 AND actor.deleted_at IS NULL
-         WHERE a.deleted_at IS NULL ORDER BY a.id OFFSET $2 LIMIT $3 FOR SHARE OF a,actor",
+         WHERE a.deleted_at IS NULL
+           AND ($4 = '' OR strpos(lower(a.first_name || ' ' || a.last_name),lower($4)) > 0)
+         ORDER BY a.id OFFSET $2 LIMIT $3 FOR SHARE OF a,actor",
     )
     .bind(actor)
-    .bind(offset)
-    .bind(limit)
+    .bind(offset.max(0))
+    .bind(limit.clamp(0, 501))
+    .bind(query)
     .fetch_all(&mut **tx)
     .await
     .map_err(|_| InferenceError::Storage)

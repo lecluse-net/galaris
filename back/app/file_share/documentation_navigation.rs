@@ -165,7 +165,7 @@ impl Request {
         self.location.is_some()
     }
 
-    pub(crate) fn execute(self, corpus: Option<&Corpus>) -> Result<String, Error> {
+    pub(crate) fn execute(self, corpus: Option<&Corpus>, include_agent_resources: bool) -> Result<String, Error> {
         let output = match (self.operation, self.location) {
             (Operation::Info, None) => root_descriptor(),
             (Operation::List { cursor, limit }, None) => {
@@ -179,6 +179,11 @@ impl Request {
                     ));
                 }
                 entries.push(super::goal_directory::collection());
+                if include_agent_resources {
+                    entries.extend(super::resource_directory::collections());
+                    entries.push(super::process_directory::collection());
+                    entries.push(super::skill_directory::collection());
+                }
                 let more = entries.len().saturating_sub(position) > limit;
                 listing(
                     ROOT,
@@ -320,6 +325,21 @@ pub(super) fn root_descriptor() -> Value {
         "application/vnd.galaris.collection+json",
         json!({}),
     )
+}
+
+pub(super) fn encode_resource(mut row: Value) -> Result<String, InferenceError> {
+    fn omit_nulls(value: &mut Value) {
+        match value {
+            Value::Object(object) => {
+                object.retain(|_, v| !v.is_null());
+                object.values_mut().for_each(omit_nulls);
+            }
+            Value::Array(values) => values.iter_mut().for_each(omit_nulls),
+            _ => {}
+        }
+    }
+    omit_nulls(&mut row);
+    serde_json::to_string_pretty(&row).map_err(|_| InferenceError::Storage)
 }
 
 pub(super) fn json_page(uri: &str, media: &str, source: &str, offset: usize, limit: usize) -> Value {

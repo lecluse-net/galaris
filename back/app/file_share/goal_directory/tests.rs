@@ -85,6 +85,29 @@ async fn postgres_goal_directory_pages_cycles_and_rechecks_private_tracking_acce
     assert_eq!(root["entries"][0]["is_collection"], true);
     let hidden = call(&mut tx, peer, "file_list", json!({"uri":"galaris://goal/"})).await?;
     assert_eq!(hidden["entries"], json!([]));
+    for (location, query, expected) in [
+        ("galaris://goal/", "Publish report", &folder),
+        (folder.as_str(), "10000", &cycles[0]),
+    ] {
+        let input = json!({"uri":location,"query":query});
+        let result = crate::app::file_share::directory_search::search(
+            &mut tx,
+            owner,
+            &input,
+            &["info", "read", "list"],
+        )
+        .await?;
+        let page: Value = serde_json::from_str(&result)?;
+        assert_eq!(page["hits"].as_array().unwrap().len(), 1);
+        assert_eq!(page["hits"][0]["resource"]["uri"], expected.as_str());
+        assert!(!result.contains("Progress recorded."));
+    }
+    let input = json!({"uri":"galaris://","query":"Synthetic goal"});
+    let denied: Value = serde_json::from_str(
+        &crate::app::file_share::directory_search::search(&mut tx, peer, &input, &["info", "read"])
+            .await?,
+    )?;
+    assert_eq!(denied["hits"], json!([]));
     let info = call(&mut tx, owner, "file_info", json!({"uri":uri})).await?;
     assert_eq!(info["revision"], 7);
     let file = call(&mut tx, owner, "file_read", json!({"uri":uri})).await?;

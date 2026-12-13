@@ -2205,6 +2205,10 @@ async fn dispatch(
                         .is_some_and(crate::app::file_share::goal_directory::handles)
                     {
                         "Goal resource unavailable."
+                    } else if call.arguments.get("uri").and_then(Value::as_str)
+                        .is_some_and(super::file_directory::requires_agent_scope)
+                    {
+                        "Galaris resource unavailable."
                     } else {
                         "Agent profile unavailable."
                     };

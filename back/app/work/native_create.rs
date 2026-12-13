@@ -367,7 +367,7 @@ async fn admit_project(
 
 mod admission;
 mod scope;
-pub(super) use admission::{Draft, admit_draft};
+pub(super) use admission::{Draft, admit_draft, normalize_messages};
 pub(super) use scope::inherited;
 
 pub(super) fn root_scope(

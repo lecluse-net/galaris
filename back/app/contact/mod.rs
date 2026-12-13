@@ -4,6 +4,7 @@ pub(crate) mod acquisition;
 mod comparison;
 mod coordinates;
 mod directory;
+pub(crate) mod directory_resources;
 mod discovery;
 mod edits;
 pub(crate) use edits::messenger::{canonical_contact_user_id, observe_messenger};

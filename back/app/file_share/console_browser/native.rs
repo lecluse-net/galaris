@@ -21,7 +21,7 @@ use crate::{
 };
 
 mod data;
-mod extra;
+pub(in crate::app::file_share) mod extra;
 #[cfg(test)]
 mod tests;
 
@@ -168,7 +168,7 @@ async fn goal_folder(
     Ok((collection, describe("goal", &row)))
 }
 
-fn folder(kind: &str) -> Value {
+pub(in crate::app::file_share) fn folder(kind: &str) -> Value {
     let (uri, title, label) = match kind {
         "" => (
             "galaris://".to_owned(),

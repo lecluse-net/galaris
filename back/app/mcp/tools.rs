@@ -608,6 +608,11 @@ pub(super) async fn list(
                 )
             {
                 let description = "List galaris://agent/, galaris://goal/ or galaris://goal_cycle/ and use exact returned URIs for file_info and file_read. Documentation requires documentation_catalog. Use document://folders/ for listing and exact document:// or data:// URIs with both user and agent access. Work can also read its own Data creations.";
+                let description = if principal.managed {
+                    description.to_owned()
+                } else {
+                    format!("{description} List galaris:// for Work, contacts, code, conversations, project tasks, calendars, topics, processes and skills. Use exact returned URIs. For native process runs, file_read accepts selector /nodes/<page> or /events/<cursor>.")
+                };
                 definition["description"] = json!(description);
                 definition["inputSchema"]["properties"]["uri"]["description"] = json!(description);
             }
@@ -797,6 +802,12 @@ pub(super) async fn dispatch(
             .as_str()
             .is_some_and(super::file_directory::handles)
     {
+        // Managed runs use dedicated tools scoped to the current run.
+        if principal.managed && params["arguments"]["uri"].as_str()
+            .is_some_and(super::file_directory::requires_agent_scope)
+        {
+            return Ok(Dispatch::Complete(tool_error(NOT_AVAILABLE)));
+        }
         if tool.authorize(tx, principal).await?.is_none() {
             return Ok(Dispatch::Complete(tool_error(NOT_AVAILABLE)));
         }
@@ -1144,7 +1155,7 @@ async fn call_ordinary(
                     } else {
                         None
                     };
-                    request.execute(corpus)
+                    request.execute(corpus, !principal.managed)
                 }
                 Err(error) => Err(error),
             };

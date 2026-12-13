@@ -30,7 +30,7 @@ mod https;
 #[cfg(target_os = "linux")]
 pub(crate) use https::youtube_thumbnail;
 mod mail;
-mod native;
+pub(super) mod native;
 pub(super) mod reads;
 pub(super) mod uri;
 

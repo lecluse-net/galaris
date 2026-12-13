@@ -992,6 +992,9 @@ async fn postgres_work_documentation_reads_require_both_accounts_and_bound_sourc
         {
             let mut probe=tx.begin().await?;
             let (other,_) = seed_work(&mut probe,WorkDriver::Internal).await?;
+            sqlx::query("UPDATE public.work SET requester_agent_id=$1 WHERE id=$2")
+                .bind(agent).bind(other.work_id).execute(&mut *probe).await?;
+            let work_uri=format!("galaris://work/{}",other.work_id);
             sqlx::query("UPDATE public.agents SET job_description='<p>Été</p>' WHERE id=$1")
                 .bind(other.agent_id).execute(&mut *probe).await?;
             let uri=format!("galaris://agent/{}",other.agent_id);
@@ -1001,6 +1004,7 @@ async fn postgres_work_documentation_reads_require_both_accounts_and_bound_sourc
                 ("file_info",json!({"uri":uri})),
                 ("file_read",json!({"uri":uri})),
                 ("file_read",json!({"uri":uri,"offset":2,"max_chars":4})),
+                ("file_read",json!({"uri":work_uri})),
             ] {
                 let def=visible.iter().find(|def|def.name==name).unwrap();
                 let call=EffectCall{turn_id:Uuid::new_v4(),operation_id:Uuid::new_v4(),tool_call_id:name.into(),
@@ -1019,11 +1023,23 @@ async fn postgres_work_documentation_reads_require_both_accounts_and_bound_sourc
             assert!(payload.get("user_id").is_none());
             assert_eq!(outputs[3].0["content"],body.chars().skip(2).take(4).collect::<String>());
             assert_eq!(outputs[3].0["next_offset"],6);
+            let (page,work_binding,work_call,work_value)=&outputs[4];
+            let snapshot:Value=serde_json::from_str(page["content"].as_str().unwrap())?;
+            assert_eq!(snapshot["resource_uri"],work_uri);
+            assert_eq!(snapshot["label"],"Synthetic Work");
             let mut revoked=probe.begin().await?;
             sqlx::query("UPDATE public.connections SET active=false WHERE id=$1")
                 .bind(accounts[1]).execute(&mut *revoked).await?;
             assert!(verify_receipt(&mut revoked,&context,binding,call,value).await.is_err());
+            assert!(verify_receipt(&mut revoked,&context,work_binding,work_call,work_value).await.is_err());
             revoked.rollback().await?;
+            // The caller can still read agent profiles, but the Work now belongs
+            // solely to its assigned agent. Never reuse the requester's receipt.
+            sqlx::query("UPDATE public.work SET requester_agent_id=NULL WHERE id=$1")
+                .bind(other.work_id).execute(&mut *probe).await?;
+            assert!(verify_receipt(&mut probe,&context,work_binding,work_call,work_value).await.is_err());
+            assert!(matches!(invoke(&mut probe,&context,work_binding,work_call).await?,Outcome::Rejected(_)));
+            verify_receipt(&mut probe,&context,binding,call,value).await?;
             sqlx::query("UPDATE public.agents SET deleted_at=now() WHERE id=$1")
                 .bind(other.agent_id).execute(&mut *probe).await?;
             assert!(verify_receipt(&mut probe,&context,binding,call,value).await.is_err());
@@ -1174,7 +1190,7 @@ async fn postgres_work_documentation_reads_require_both_accounts_and_bound_sourc
         }
         sqlx::query("UPDATE public.documents SET search_text='Été Second' WHERE id=$1").bind(document).execute(&mut *tx).await?;
         let discover=catalogue(&mut tx,&context).await?;
-        for (name,args) in [("file_schemes",json!({})),("file_search",json!({"uri":"document://","query":"calendrier"})),("file_search",json!({"uri":uri,"query":"Été","mode":"text"}))]{
+        for (name,args) in [("file_schemes",json!({})),("file_search",json!({"uri":"galaris://work/","query":"synthetic work"})),("file_search",json!({"uri":"document://","query":"calendrier"})),("file_search",json!({"uri":uri,"query":"Été","mode":"text"}))]{
             let def=discover.iter().find(|def|def.name==name).expect(name);
             let call=EffectCall{turn_id:Uuid::new_v4(),operation_id:Uuid::new_v4(),tool_call_id:name.into(),tool_name:name.into(),policy:def.policy,arguments:args.as_object().unwrap().clone()};
             let Outcome::Completed(value)=invoke(&mut tx,&context,&def.binding,&call).await? else{panic!("{name}")};
@@ -1182,7 +1198,13 @@ async fn postgres_work_documentation_reads_require_both_accounts_and_bound_sourc
             verify_receipt(&mut tx,&context,&def.binding,&call,&value).await?;
             if name=="file_schemes"{
                 assert_eq!(page["schemes"][0]["scheme"],"document");
+                assert!(page["schemes"].as_array().unwrap().iter().any(|s|s["scheme"]=="galaris"));
                 assert!(!value.to_string().contains("console://"));
+                continue;
+            }
+            if args["uri"]=="galaris://work/" {
+                assert_eq!(page["hits"][0]["resource"]["metadata"]["label"],"Synthetic Work");
+                assert_eq!(page["hits"][0]["resource"]["metadata"]["agent_id"],agent);
                 continue;
             }
             assert_eq!(page["hits"][0]["resource"]["uri"],uri);

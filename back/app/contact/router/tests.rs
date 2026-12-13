@@ -1,4 +1,5 @@
 mod acquisition;
+mod directory_resources;
 mod messenger;
 
 use std::sync::Arc;

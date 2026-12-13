@@ -18,6 +18,7 @@ mod rounds;
 pub(crate) use rounds::delete_round_in;
 pub(crate) use monitoring::routes;
 mod privileges;
+pub(crate) mod resources;
 pub(crate) mod round_control;
 pub(crate) mod routing;
 pub(crate) mod work_command;

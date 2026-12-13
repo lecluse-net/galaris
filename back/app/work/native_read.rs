@@ -74,7 +74,7 @@ pub(crate) async fn harness_blockers(
 const VISIBLE: &str = " FROM public.work w
     JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
     WHERE w.deleted_at IS NULL AND (";
-const PROJECTION: &str = "w.id, w.revision, w.label, w.objective, w.objective_media_type,
+pub(super) const PROJECTION: &str = "w.id, w.revision, w.label, w.objective, w.objective_media_type,
     'rich-text' AS content_profile, 1 AS content_profile_version,
     w.status, w.paused, w.ai, w.feedback, w.cost, w.effort, w.forced_route,
     w.forced_effort, w.reasoning_effort_override, w.auto_approve, w.agent_id, w.goal_id,
@@ -399,7 +399,7 @@ pub(super) fn outcome(work: &Value) -> &str {
     }
 }
 
-fn public(mut work: Value) -> Value {
+pub(super) fn public(mut work: Value) -> Value {
     work["outcome"] = outcome(&work).into();
     // The browser correlates its live events with the run ID. It never needs the
     // runtime's lease, complete execution target, or raw checkpoint.
@@ -446,7 +446,7 @@ fn redact_messages(messages: &mut [Value]) {
     }
 }
 
-fn redact(value: &mut Value) {
+pub(super) fn redact(value: &mut Value) {
     match value {
         Value::Object(object) => {
             for (key, value) in object {

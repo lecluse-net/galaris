@@ -34,6 +34,26 @@ fn identifier(uri: &str) -> Result<i32, InferenceError> {
         .ok_or(INVALID)
 }
 
+pub(super) async fn matching(
+    tx: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    query: &str,
+    offset: i64,
+    limit: i64,
+) -> Result<Vec<(Value, Value)>, InferenceError> {
+    Ok(profile::resources(tx, agent, query, offset, limit)
+        .await?
+        .into_iter()
+        .map(|(id, title, job_title)| {
+            let item = descriptor(id, &title);
+            let summary = json!({
+                "id": id, "title": title, "job_title": job_title, "resource_uri": item["uri"]
+            });
+            (item, summary)
+        })
+        .collect())
+}
+
 pub(crate) async fn read(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,
@@ -71,6 +91,7 @@ pub(crate) async fn read(
             let rows = profile::resources(
                 tx,
                 agent,
+                "",
                 i64::try_from(offset).map_err(|_| INVALID)?,
                 limit as i64 + 1,
             )
@@ -79,7 +100,7 @@ pub(crate) async fn read(
             let entries = rows
                 .into_iter()
                 .take(limit)
-                .map(|(id, title)| descriptor(id, &title))
+                .map(|(id, title, _)| descriptor(id, &title))
                 .collect();
             Ok(nav::listing(
                 ROOT,

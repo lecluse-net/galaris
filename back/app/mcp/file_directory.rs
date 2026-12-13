@@ -1,14 +1,22 @@
 //! Both MCP transports reach this point after File Sharing admission. Keep
 //! directory reads transactional so receipt verification sees the live view.
 use crate::app::{
-    file_share::{agent_directory, goal_directory},
+    file_share::{
+        agent_directory, goal_directory, process_directory, resource_directory, skill_directory,
+    },
     harness::contracts::InferenceError,
 };
 use serde_json::{Map, Value};
 use sqlx::{Postgres, Transaction};
 
 pub(super) fn handles(uri: &str) -> bool {
-    uri.starts_with("galaris://agent/") || goal_directory::handles(uri)
+    uri.starts_with("galaris://agent/") || goal_directory::handles(uri) || requires_agent_scope(uri)
+}
+
+pub(super) fn requires_agent_scope(uri: &str) -> bool {
+    resource_directory::handles(uri)
+        || process_directory::handles(uri)
+        || uri.starts_with("galaris://skill/")
 }
 
 pub(super) async fn read(
@@ -24,6 +32,12 @@ pub(super) async fn read(
         .ok_or(InferenceError::Forbidden)?;
     if goal_directory::handles(uri) {
         goal_directory::read(tx, agent, name, args, turn).await
+    } else if process_directory::handles(uri) {
+        Box::pin(process_directory::read(tx, agent, name, args)).await
+    } else if uri.starts_with("galaris://skill/") {
+        Box::pin(skill_directory::read(tx, agent, name, args)).await
+    } else if resource_directory::handles(uri) {
+        resource_directory::read(tx, agent, name, args).await
     } else if uri.starts_with("galaris://agent/") {
         agent_directory::read(tx, agent, name, args).await
     } else {
@@ -38,11 +52,10 @@ pub(crate) async fn seed_goal(
 ) -> Result<(uuid::Uuid, uuid::Uuid), sqlx::Error> {
     let goal = uuid::Uuid::new_v4();
     let cycle = uuid::Uuid::new_v4();
-    let tracking = crate::app::document::create_goal_tracking_as(
-        tx, None, goal, agent, "Synthetic objective",
-    )
-    .await
-    .unwrap();
+    let tracking =
+        crate::app::document::create_goal_tracking_as(tx, None, goal, agent, "Synthetic objective")
+            .await
+            .unwrap();
     sqlx::query(
         "INSERT INTO public.goals(id,agent_id,title,description,tracking_document_id)
          VALUES ($1,$2,'Synthetic objective','<p>Inspect inventory</p>',$3)",

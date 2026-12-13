@@ -15,6 +15,7 @@ pub(crate) async fn has_active_work(db: &mut sqlx::PgConnection) -> Result<bool,
 pub(crate) mod goal_outcome;
 pub(crate) mod realtime;
 pub(crate) mod replacement_worker;
+pub(crate) mod resources;
 pub(crate) mod scheduled_admission;
 pub(crate) mod scheduled_status;
 pub(crate) mod service_deleted;

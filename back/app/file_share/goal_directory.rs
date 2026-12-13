@@ -103,21 +103,6 @@ fn descriptor(kind: &str, row: &Value) -> Result<Value, InferenceError> {
     Ok(item)
 }
 
-fn encode(mut row: Value) -> Result<String, InferenceError> {
-    fn omit_nulls(value: &mut Value) {
-        match value {
-            Value::Object(object) => {
-                object.retain(|_, v| !v.is_null());
-                object.values_mut().for_each(omit_nulls);
-            }
-            Value::Array(values) => values.iter_mut().for_each(omit_nulls),
-            _ => {}
-        }
-    }
-    omit_nulls(&mut row);
-    serde_json::to_string_pretty(&row).map_err(|_| InferenceError::Storage)
-}
-
 pub(crate) async fn read(
     tx: &mut Tx<'_>,
     agent: i32,
@@ -133,7 +118,7 @@ pub(crate) async fn read(
         };
         let row = resources::fetch(tx, agent, kind, id, turn).await?;
         let revision = row["revision"].as_i64();
-        let source = encode(row)?;
+        let source = nav::encode_resource(row)?;
         let mut page = nav::json_page(
             &uri,
             &format!("application/vnd.galaris.{kind}+json"),
@@ -176,7 +161,7 @@ pub(crate) async fn read(
                 if kind == "goal" {
                     item["name"] = json!(format!("goal-{id}.json"));
                 }
-                item["size"] = json!(encode(row)?.len());
+                item["size"] = json!(nav::encode_resource(row)?.len());
                 Ok(item)
             }
         },
@@ -230,4 +215,31 @@ pub(crate) async fn read(
             Ok(page)
         }
     }
+}
+
+pub(super) async fn matching(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    uri: &str,
+    query: &str,
+    offset: i64,
+    limit: i64,
+) -> Result<Vec<(Value, Value)>, InferenceError> {
+    let (cycles, goal) = match route(uri)? {
+        Route::Goals => (uri == CYCLES, None),
+        Route::Folder(id) | Route::Recent(id) => (true, Some(id)),
+        Route::Item(..) => return Err(INVALID),
+    };
+    resources::matching(tx, agent, cycles, goal, query, offset, limit)
+        .await?
+        .into_iter()
+        .map(|row| {
+            let item = if cycles {
+                descriptor("goal_cycle", &row)?
+            } else {
+                folder(&row)?
+            };
+            Ok((item, row))
+        })
+        .collect()
 }

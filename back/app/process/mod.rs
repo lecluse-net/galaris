@@ -20,6 +20,7 @@ mod collaborations;
 pub(crate) mod message_flows;
 mod people;
 mod resource_options;
+pub(crate) mod resources;
 pub(crate) use decisions::authorize_decision;
 mod execution_plan;
 mod legacy_graph;

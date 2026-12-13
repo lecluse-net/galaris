@@ -178,6 +178,31 @@ async fn postgres_agent_list_filters_before_pagination_and_rechecks_prior_member
         .execute(&mut *db)
         .await?;
     assert!(!receipt_visible(&mut db, filter.as_object().unwrap(), &payload).await?);
+
+    // File Sharing uses the professional directory without team membership.
+    // Include a wildcard lookalike, a job-only match and a deleted match.
+    sqlx::query(
+        "UPDATE public.agents SET first_name=$2,
+            last_name=CASE WHEN id=$3 THEN 'AXY' ELSE 'A%_' END
+         WHERE id=ANY($1)",
+    )
+    .bind(&ids)
+    .bind(format!("Synthetic-{fixture}"))
+    .bind(ids[2])
+    .execute(&mut *db)
+    .await?;
+    let query = format!("{} a%_", fixture.to_uppercase());
+    sqlx::query("UPDATE public.agents SET job_title=$2 WHERE id=$1")
+        .bind(ids[2])
+        .bind(&query)
+        .execute(&mut *db)
+        .await?;
+    let hits = profile::resources(&mut db, ids[2], &query, 0, 3).await?;
+    assert_eq!(hits.iter().map(|hit| hit.0).collect::<Vec<_>>(), &ids[..2]);
+    assert_eq!(hits[0].2.as_deref(), Some("Research"));
+    let next = profile::resources(&mut db, ids[2], &query, 1, 1).await?;
+    assert_eq!(next, hits[1..]);
+    assert!(profile::resources(&mut db, ids[3], &query, 0, 3).await?.is_empty());
     db.rollback().await?;
     Ok(())
 }

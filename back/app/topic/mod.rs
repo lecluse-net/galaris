@@ -10,6 +10,7 @@ mod edit;
 mod models;
 mod privileges;
 mod read;
+pub(crate) mod resources;
 mod router;
 pub(crate) mod tools;
 

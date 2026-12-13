@@ -222,7 +222,7 @@ fn snapshot(source: &Value) -> Result<Snapshot, LaunchError> {
     Ok(message)
 }
 
-pub(super) fn normalize(messages: &[Value]) -> Result<Value, LaunchError> {
+pub(in crate::app::work) fn normalize(messages: &[Value]) -> Result<Value, LaunchError> {
     let rows = messages
         .iter()
         .map(snapshot)

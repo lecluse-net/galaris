@@ -65,11 +65,11 @@ pub(crate) fn schema() -> Value {
     json!({
         "type": "object", "required": ["uri"], "additionalProperties": false,
         "properties": {
-            "uri": {"type": "string", "description": "Exact URI returned by documentation_search or file_list, including galaris://goal/<uuid> and galaris://goal_cycle/<uuid>."},
+            "uri": {"type": "string", "description": "Exact URI returned by documentation_search or file_list. Use galaris:// for discovery."},
             "offset": {"type": "integer", "default": 0},
             "max_chars": {"type": "integer", "default": DEFAULT_MAX_CHARS},
             "revision": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}], "default": null},
-            "selector": {"anyOf": [{"type": "string", "minLength": 1, "maxLength": 1024}, {"type": "null"}], "default": null}
+            "selector": {"description":"Native process runs support /nodes/<page> starting at 1 and /events/<cursor> starting at 0.", "anyOf": [{"type": "string", "minLength": 1, "maxLength": 1024}, {"type": "null"}], "default": null}
         }
     })
 }

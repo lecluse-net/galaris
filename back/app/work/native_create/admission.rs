@@ -10,6 +10,7 @@ use super::{
 };
 
 mod message;
+pub(in crate::app::work) use message::normalize as normalize_messages;
 
 #[derive(Deserialize)]
 pub(in crate::app::work) struct Draft {

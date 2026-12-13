@@ -229,6 +229,9 @@ async fn postgres_mcp_managed_runtime_is_serialized_and_revocable()
             .any(|d| d["name"] == "file_read"),
         "{menu}"
     );
+    let unrelated = json!(format!("galaris://work/{other_work}"));
+    let denied = response(read(&unrelated), StatusCode::OK).await;
+    assert_eq!(denied["result"]["isError"], true, "{denied}");
     let file = response(read(&uris[0]), StatusCode::OK).await;
     assert_eq!(file["result"]["isError"], false, "{file}");
     assert!(

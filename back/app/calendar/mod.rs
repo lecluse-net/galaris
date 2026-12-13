@@ -18,6 +18,7 @@ pub(crate) mod mcp;
 mod models;
 mod privileges;
 pub(crate) mod provider_codec;
+pub(crate) mod resources;
 mod router;
 mod sync;
 

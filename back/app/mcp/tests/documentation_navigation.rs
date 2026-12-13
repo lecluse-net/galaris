@@ -88,6 +88,28 @@ async fn postgres_mcp_documentation_navigation_checks_both_grants_and_refreshes_
         .fetch_one(&mut *tx)
         .await?;
     let (goal, cycle) = crate::app::mcp::seed_goal(&mut tx, agent).await?;
+    let topic_account: i32 = sqlx::query_scalar(connect)
+        .bind(agent)
+        .bind("topic")
+        .fetch_one(&mut *tx)
+        .await?;
+    let topic = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.topics(id,title,description) VALUES ($1,$2,'A synthetic topic')",
+    )
+    .bind(topic)
+    .bind(format!("Topic {tag}"))
+    .execute(&mut *tx)
+    .await?;
+    let work = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.work (id,agent_id,label,status,ai,cost)
+         VALUES ($1,$2,'Synthetic inventory report','SUCCESS',true,0)",
+    )
+    .bind(work)
+    .bind(agent)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     policy(&pool, catalogue, "documentation_catalog", "disabled").await?;
 
@@ -109,10 +131,47 @@ async fn postgres_mcp_documentation_navigation_checks_both_grants_and_refreshes_
     assert_eq!(root["uri"], ROOT);
     assert_eq!(root["entry_name"], "galaris");
     assert_eq!(root["capabilities"], json!(["info", "list"]));
-    assert_eq!(
-        output(call("file_list", json!({"uri": ROOT})).await)["entries"][0]["uri"],
-        "galaris://agent/"
+    let public_root = output(call("file_list", json!({"uri": ROOT})).await);
+    assert_eq!(public_root["entries"][0]["uri"], "galaris://agent/");
+    assert_eq!(public_root["entries"][2]["uri"], "galaris://work/");
+    for uri in ["galaris://skill/", "galaris://processes/"] {
+        assert!(
+            public_root["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["uri"] == uri)
+        );
+    }
+    process_navigation(&pool, &client, &url, &token, agent, files).await?;
+    let topic_uri = format!("galaris://topic/{topic}");
+    let topics = output(call("file_list", json!({"uri":"galaris://topic/"})).await);
+    assert!(
+        topics["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["uri"] == topic_uri)
     );
+    let info = output(call("file_info", json!({"uri":topic_uri})).await);
+    let page = output(call("file_read", json!({"uri":topic_uri})).await);
+    let topic_source = page["content"].as_str().unwrap();
+    assert_eq!(info["revision"], page["revision"]);
+    assert_eq!(info["size"], topic_source.len());
+    assert_eq!(
+        serde_json::from_str::<Value>(topic_source)?["id"],
+        json!(topic)
+    );
+    sqlx::query("UPDATE public.connections SET active=false WHERE id=$1")
+        .bind(topic_account)
+        .execute(&pool)
+        .await?;
+    failed(
+        call("file_read", json!({"uri":topic_uri})).await,
+        "Tool not available",
+    );
+    let empty = output(call("file_list", json!({"uri":"galaris://topic/"})).await);
+    assert_eq!(empty["entries"], json!([]));
     failed(
         call("file_info", json!({"uri": SOURCE})).await,
         "documentation_catalog",
@@ -141,9 +200,22 @@ async fn postgres_mcp_documentation_navigation_checks_both_grants_and_refreshes_
         let read = output(call("file_read", json!({"uri":uri})).await);
         let body = read["content"].as_str().unwrap();
         assert_eq!(info["size"], body.len());
-        assert_eq!(serde_json::from_str::<Value>(body)?["resource_uri"], uri.as_str());
+        assert_eq!(
+            serde_json::from_str::<Value>(body)?["resource_uri"],
+            uri.as_str()
+        );
     }
+    let work_uri = format!("galaris://work/{work}");
+    let work_read = output(call("file_read", json!({"uri":work_uri})).await);
+    assert_eq!(work_read["uri"], work_uri);
+    let snapshot: Value = serde_json::from_str(work_read["content"].as_str().unwrap())?;
+    assert_eq!(snapshot["label"], "Synthetic inventory report");
+    assert_eq!(snapshot["resource_uri"], work_uri);
     policy(&pool, files, "file_read", "disabled").await?;
+    failed(
+        call("file_read", json!({"uri":work_uri})).await,
+        "Tool not available",
+    );
     failed(
         call("file_read", json!({"uri":cycle_uri})).await,
         "Tool not available",
@@ -153,12 +225,41 @@ async fn postgres_mcp_documentation_navigation_checks_both_grants_and_refreshes_
         true
     );
     policy(&pool, files, "file_read", "enabled").await?;
+    sqlx::query("UPDATE public.work SET deleted_at=now() WHERE id=$1")
+        .bind(work)
+        .execute(&pool)
+        .await?;
+    failed(
+        call("file_read", json!({"uri":work_uri})).await,
+        "Tool not available",
+    );
     policy(&pool, catalogue, "documentation_catalog", "enabled").await?;
     let discover = output(call("file_list", json!({"uri": ROOT})).await);
-    assert_eq!(discover["entries"].as_array().unwrap().len(), 3);
+    for kind in [
+        "calendar",
+        "contact",
+        "code",
+        "project_task",
+        "topic",
+        "voice",
+        "text",
+    ] {
+        let uri = format!("galaris://{kind}/");
+        assert!(
+            discover["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["uri"] == uri)
+        );
+        let info = output(call("file_info", json!({"uri":uri})).await);
+        assert_eq!(info["is_collection"], true);
+        assert_eq!(info["entry_name"], kind);
+    }
     assert_eq!(discover["entries"][0]["uri"], "galaris://agent/");
     assert_eq!(discover["entries"][1]["uri"], DOCS);
     assert_eq!(discover["entries"][2]["uri"], "galaris://goal/");
+    assert_eq!(discover["entries"][3]["uri"], "galaris://work/");
     assert_eq!(
         discover["entries"][0]["capabilities"],
         json!(["info", "list"])
@@ -262,10 +363,8 @@ async fn postgres_mcp_documentation_navigation_checks_both_grants_and_refreshes_
         call("file_list", json!({"uri": DOCS})).await,
         "documentation_catalog",
     );
-    assert_eq!(
-        output(call("file_list", json!({"uri": ROOT})).await)["entries"][0]["uri"],
-        "galaris://agent/"
-    );
+    let restricted_root = output(call("file_list", json!({"uri": ROOT})).await);
+    assert_eq!(restricted_root, public_root);
     server.abort();
     Ok(())
 }
@@ -314,5 +413,180 @@ async fn policy(
          ON CONFLICT (connection_id,capability_kind,function_name) DO UPDATE SET state=EXCLUDED.state",
     )
     .bind(connection).bind(tool).bind(state).execute(pool).await?;
+    Ok(())
+}
+
+async fn process_navigation(
+    pool: &PgPool,
+    client: &Client,
+    url: &str,
+    token: &str,
+    agent: i32,
+    files: i32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let share = Uuid::new_v4();
+    let run = Uuid::new_v4();
+    let code = format!("garden_{}", share.simple());
+    let xml = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="urn:garden"><process id="garden" isExecutable="true"><startEvent id="start"/><endEvent id="end"/><sequenceFlow id="link" sourceRef="start" targetRef="end"/></process></definitions>"#;
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO public.services(code,label,description,connection_schema)
+        VALUES ('process','Process','','{}') ON CONFLICT(code) DO NOTHING",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO public.connections(agent_id,service_id,active)
+        SELECT $1,id,true FROM public.services WHERE code='process'",
+    )
+    .bind(agent)
+    .execute(&mut *tx)
+    .await?;
+    let definition:i32=sqlx::query_scalar(
+        "WITH config AS (INSERT INTO public.share_configs(id,resource_kind)
+            VALUES($1,'process') RETURNING id)
+         INSERT INTO public.process_definitions(agent_id,service_id,engine_process_id,label,code,bpmn_xml,share_id,share_kind)
+         SELECT $2,s.id,$3,'Garden opening',$3,$4,config.id,'process'
+         FROM config,public.services s WHERE s.code='galaris' RETURNING id")
+         .bind(share).bind(agent).bind(&code).bind(xml).fetch_one(&mut *tx).await?;
+    sqlx::query("INSERT INTO public.process_definition_revisions(id,process_id,revision,bpmn_xml,author_agent_id)
+        VALUES(gen_random_uuid(),$1,1,$2,$3)")
+        .bind(definition).bind(xml).bind(agent).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO public.process_runs(id,process_id,launcher_agent_id,engine_code,correlation_id,
+            callback_token,status,launch_snapshot,raw_snapshot)
+        VALUES($1,$2,$3,'galaris',$4,'private-synthetic-callback','success',$5,$6)")
+        .bind(run).bind(definition).bind(agent).bind(run.to_string())
+        .bind(json!({"process_label":"Garden opening","definition":{"revision":1,"graph":{
+            "nodes":[{"id":"start","kind":"start"},{"id":"end","kind":"end"}],
+            "flows":[{"id":"link","source":"start","target":"end"}]}}}))
+        .bind(json!({"private":"private-synthetic-engine"}))
+        .execute(&mut *tx).await?;
+    sqlx::query(
+        "INSERT INTO public.process_node_runs(id,run_id,node_key,occurrence,status)
+        VALUES(gen_random_uuid(),$1,'start','one','success')",
+    )
+    .bind(run)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO public.process_run_events(run_id,source,event_type,payload)
+        VALUES($1,'native','run.inputs.provenance',$2),($1,'native','finished','{}')",
+    )
+    .bind(run)
+    .bind(json!({"hidden":"private-synthetic-evidence"}))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let call = |name, args| invoke(client, url, token, name, args);
+    let definition_uri = format!("galaris://processes/{code}");
+    let first = output(
+        call(
+            "file_list",
+            json!({"uri":"galaris://processes/","max_entries":1}),
+        )
+        .await,
+    );
+    assert_eq!(first["entries"][0]["uri"], "galaris://processes/runs/");
+    let next = output(
+        call(
+            "file_list",
+            json!({"uri":"galaris://processes/","cursor":first["next_cursor"]}),
+        )
+        .await,
+    );
+    assert!(
+        next["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["uri"] == definition_uri)
+    );
+    let run_uri = format!("galaris://processes/runs/{run}");
+    for (folder, uri) in [
+        ("galaris://processes/", &definition_uri),
+        ("galaris://processes/runs/", &run_uri),
+    ] {
+        let listing = output(call("file_list", json!({"uri":folder})).await);
+        assert!(
+            listing["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["uri"] == uri.as_str()),
+            "{listing}"
+        );
+        let info = output(call("file_info", json!({"uri":uri})).await);
+        assert_eq!(info["uri"], uri.as_str());
+        assert_eq!(info["is_collection"], false);
+    }
+    let read = |args| call("file_read", args);
+    let content = |page: Value| {
+        let page = output(page);
+        let text = page["content"].as_str().unwrap();
+        assert!(!text.contains("private-synthetic"));
+        serde_json::from_str::<Value>(text).unwrap()
+    };
+    let detail = content(read(json!({"uri":definition_uri})).await);
+    assert_eq!(detail["native_code"], code);
+    assert_eq!(detail["definition_id"], definition);
+    let snapshot = content(read(json!({"uri":run_uri})).await);
+    let data = output(read(json!({"uri":format!("{run_uri}/data")})).await);
+    assert_eq!(data["revision"], snapshot["data_revision"]);
+    assert_eq!(
+        serde_json::from_str::<Value>(data["content"].as_str().unwrap())?,
+        json!({})
+    );
+    assert_eq!(
+        read(json!({"uri":run_uri,"selector":"/nodes/0"})).await["isError"],
+        true
+    );
+    assert_eq!(snapshot["id"], json!(run));
+    let nodes = content(read(json!({"uri":run_uri,"selector":"/nodes/1"})).await);
+    assert_eq!(nodes["nodes"], snapshot["nodes"]);
+    assert_eq!(nodes["nodes"][0]["node_key"], "start");
+    assert!(nodes.get("events").is_none());
+    let events = content(read(json!({"uri":run_uri,"selector":"/events/0"})).await);
+    assert_eq!(events["events"], snapshot["events"]);
+    assert_eq!(events["events"][0]["type"], "finished");
+    assert!(events.get("nodes").is_none());
+    policy(pool, files, "file_read", "disabled").await?;
+    failed(
+        read(json!({"uri":run_uri,"selector":"/nodes/1"})).await,
+        "Tool not available",
+    );
+    policy(pool, files, "file_read", "enabled").await?;
+
+    // Once transferred, even the original launcher needs a current grant.
+    sqlx::query("WITH peer AS (
+        INSERT INTO public.agents(user_id,title_id,code,first_name,last_name)
+        SELECT user_id,title_id,$1,'Synthetic','Gardener' FROM public.agents WHERE id=$2 RETURNING id)
+        UPDATE public.process_definitions SET agent_id=peer.id FROM peer WHERE process_definitions.id=$3")
+        .bind(format!("peer-{}",share.simple())).bind(agent).bind(definition).execute(pool).await?;
+    sqlx::query(
+        "INSERT INTO public.share_grants(id,share_id,agent_id) VALUES(gen_random_uuid(),$1,$2)",
+    )
+    .bind(share)
+    .bind(agent)
+    .execute(pool)
+    .await?;
+    assert_eq!(
+        content(read(json!({"uri":run_uri})).await)["id"],
+        json!(run)
+    );
+    sqlx::query("DELETE FROM public.share_grants WHERE share_id=$1 AND agent_id=$2")
+        .bind(share)
+        .bind(agent)
+        .execute(pool)
+        .await?;
+    for args in [
+        json!({"uri":definition_uri}),
+        json!({"uri":run_uri,"selector":"/nodes/1"}),
+        json!({"uri":run_uri,"selector":"/events/0"}),
+    ] {
+        let denied = read(args).await;
+        assert_eq!(denied["isError"], true, "{denied}");
+        assert!(denied.get("structuredContent").is_none());
+    }
     Ok(())
 }

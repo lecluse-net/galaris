@@ -3,6 +3,10 @@ use crate::modules::Module;
 mod access;
 pub(crate) mod agent_directory;
 pub(crate) mod goal_directory;
+pub(crate) mod resource_directory;
+pub(crate) mod process_directory;
+pub(crate) mod skill_directory;
+pub(crate) mod directory_search;
 mod catalogue_binding;
 mod catalogue_resources;
 #[cfg(target_os = "linux")]

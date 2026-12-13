@@ -9,6 +9,7 @@ pub(crate) use editor_configuration::{invalidate_editor_sessions, lock_editor_ru
 mod models;
 mod privileges;
 mod repositories;
+pub(crate) mod resources;
 pub(crate) mod presentation;
 pub(crate) use repositories::{coexist_routes, routes};
 

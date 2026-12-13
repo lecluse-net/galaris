@@ -8,7 +8,7 @@ use crate::app::{
 };
 use std::collections::BTreeMap;
 
-fn parse_path(raw: &str) -> Result<(&str, Vec<String>), ApiError> {
+pub(in crate::app::file_share) fn parse_path(raw: &str) -> Result<(&str, Vec<String>), ApiError> {
     let (kind, rest) = raw
         .strip_prefix("galaris://")
         .and_then(|s| s.split_once('/'))
@@ -29,7 +29,7 @@ fn parse_path(raw: &str) -> Result<(&str, Vec<String>), ApiError> {
     Ok((kind, parts))
 }
 
-fn positive(id: &str) -> Result<i32, ApiError> {
+pub(in crate::app::file_share) fn positive(id: &str) -> Result<i32, ApiError> {
     id.parse::<i32>()
         .ok()
         .filter(|v| *v > 0 && v.to_string() == id)
@@ -381,7 +381,7 @@ async fn respond(
     }))
 }
 
-fn package_descriptor(package: &files::Package) -> Value {
+pub(in crate::app::file_share) fn package_descriptor(package: &files::Package) -> Value {
     let code = uri::encode(&package.code, b"");
     let path = match package.owner {
         Some(owner) => format!("galaris://skill/personnal/{owner}/{code}/"),
@@ -394,7 +394,12 @@ fn package_descriptor(package: &files::Package) -> Value {
     item
 }
 
-fn skill_file(package: &files::Package, descriptor: &Value, path: &str, size: u64) -> Value {
+pub(in crate::app::file_share) fn skill_file(
+    package: &files::Package,
+    descriptor: &Value,
+    path: &str,
+    size: u64,
+) -> Value {
     let encoded = uri::encode(path, b"/");
     let name = path.rsplit('/').next().unwrap_or(path);
     let mut metadata = descriptor["metadata"].clone();
@@ -409,6 +414,24 @@ fn skill_file(package: &files::Package, descriptor: &Value, path: &str, size: u6
     json!({"uri":format!("{}{encoded}",descriptor["uri"].as_str().unwrap_or_default()),
         "entry_name":name,"name":name,"size":size,"revision":package.revision,"metadata":metadata,
         "is_collection":false,"media_type":media,"capabilities":capabilities,"indexing_status":"excluded"})
+}
+
+/// The agent adapter supplies a catalogue narrowed to its live authority.
+/// Keep virtual folders, owner labels and paging identical to the browser.
+pub(in crate::app::file_share) fn skill_entries(
+    catalogue: files::Catalogue,
+    agent: i32,
+    parts: Vec<String>,
+    window: Option<(usize, usize)>,
+) -> Result<(Value, Vec<Value>, Vec<Value>), ApiError> {
+    let page = window.map(|(offset, limit)| Page {
+        offset,
+        limit,
+        query: None,
+        file: 0,
+    });
+    let resource = skills(catalogue, agent, parts, page, false)?;
+    Ok((resource.item, resource.rows, resource.ancestors))
 }
 
 fn skills(
