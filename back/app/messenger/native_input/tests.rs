@@ -90,6 +90,7 @@ async fn postgres_work_message_controls_and_receipt_replay_survive_the_rename()
         language: "en",
         resource_uris: &[],
         displayed_repository: None,
+        project_task_id: None,
     };
     let controls = WorkInput {
         requested: true,
@@ -99,6 +100,8 @@ async fn postgres_work_message_controls_and_receipt_replay_survive_the_rename()
     let stored = existing(&mut db, &target, input.client_id).await?.unwrap();
     assert_eq!(stored.id, message);
     assert!(stored.matches(&target, &input, controls));
+    let another_context = TextInput { project_task_id: Some(42), ..input };
+    assert!(!stored.matches(&target, &another_context, controls));
     let different_controls = WorkInput {
         reasoning_effort_override: Some("high"),
         ..controls

@@ -1,6 +1,36 @@
 use super::*;
 use crate::app::{agent::share_directory::directory, share, work};
 
+pub(crate) async fn conversation_access(
+    db: &mut Tx<'_>,
+    user: i32,
+    role: Option<i32>,
+    agent: i32,
+    task: i32,
+) -> Result<bool, sqlx::Error> {
+    if !authorize::lock_any(db, user, role, ACCESS).await? {
+        return Ok(false);
+    }
+    // Check each reader separately. Combining their grants would allow either
+    // participant to disclose a private task to the other.
+    for (user_id, agent_id) in [(Some(user), None), (None, Some(agent))] {
+        let visible: bool = sqlx::query_scalar(concat!(
+            include_str!("acl.sql"),
+            " SELECT EXISTS(SELECT FROM visible WHERE id=$4)"
+        ))
+        .bind(user_id)
+        .bind(agent_id)
+        .bind(false)
+        .bind(task)
+        .fetch_one(&mut **db)
+        .await?;
+        if !visible {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub(crate) async fn can_edit(
     db: &mut PgConnection,
     user: Option<i32>,

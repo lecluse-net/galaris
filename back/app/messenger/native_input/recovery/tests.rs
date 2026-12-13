@@ -20,8 +20,8 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
             INSERT INTO public.llms(llm_provider_id,code,llm_name,label)
             SELECT id,$1,'synthetic-model','Synthetic Chat' FROM provider RETURNING id
         ), profile AS (
-            INSERT INTO public.llm_profiles(code,label,created_at,updated_at,text_low_llm_id)
-            SELECT $1,'Synthetic Chat',now(),now(),id FROM model RETURNING id
+            INSERT INTO public.llm_profiles(code,label,created_at,updated_at,text_low_llm_id,text_standard_llm_id)
+            SELECT $1,'Synthetic Chat',now(),now(),id,id FROM model RETURNING id
         ) UPDATE public.agents SET profile_id=profile.id,agent_driver='internal'
           FROM profile WHERE agents.id=$2",
     )
@@ -43,6 +43,7 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
         language: "fr",
         resource_uris: &[],
         displayed_repository: None,
+        project_task_id: None,
     };
     let id = insert_with_work(&mut db, &target, &input, None, WorkInput::default(), None)
         .await?
@@ -106,6 +107,93 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
     .await?;
     assert!(archived);
     old.rollback().await?;
+    // Both a leading command and a confirmed Deep composer must enqueue
+    // exactly one Deep request, even if the journal receipt is lost.
+    for (enabled, text) in [
+        (false, " @DeEp\r\nSynthetic deep request"),
+        (true, "Synthetic deep request"),
+    ] {
+        let mut branch = db.begin().await?;
+        if enabled {
+            sqlx::query("INSERT INTO public.deep_room_modes(room_id,enabled) VALUES($1,true)
+                         ON CONFLICT(room_id) DO UPDATE SET enabled=true")
+                .bind(target.room_id)
+                .execute(&mut *branch)
+                .await?;
+        }
+        sqlx::query("UPDATE public.messenger_messages SET text=$2,
+            metadata=metadata || jsonb_build_object('chat_expected_deep',$3::bool) WHERE id=$1")
+            .bind(id)
+            .bind(text)
+            .bind(enabled)
+            .execute(&mut *branch)
+            .await?;
+        assert!(recover(&mut branch, &store, id).await?);
+        sqlx::query("UPDATE public.messenger_messages SET status='failed' WHERE id=$1")
+            .bind(id)
+            .execute(&mut *branch)
+            .await?;
+        assert!(recover(&mut branch, &store, id).await?);
+        let requests: Vec<String> = sqlx::query_scalar(
+            "SELECT i.request->>'prompt' FROM public.deep_submissions d
+             JOIN public.deep_sessions s ON s.id=d.session_id
+             JOIN public.llm_inferences i ON i.request->>'run_id'=d.id::text
+             WHERE d.message_id=$1 AND s.room_id=$2 AND s.requester_user_id=$3 AND s.agent_id=$4
+             AND i.request->>'purpose'='conversation.deep'",
+        )
+        .bind(id)
+        .bind(target.room_id)
+        .bind(target.requester)
+        .bind(target.agent_id)
+        .fetch_all(&mut *branch)
+        .await?;
+        assert_eq!(requests, ["Synthetic deep request"]);
+        assert!(deep::mode_enabled(&mut branch, target.room_id).await?);
+        branch.rollback().await?;
+    }
+    let mut toggle = db.begin().await?;
+    sqlx::query("UPDATE public.messenger_messages SET text='@deep' WHERE id=$1")
+        .bind(id)
+        .execute(&mut *toggle)
+        .await?;
+    let mut delayed = toggle.begin().await?;
+    let newer = insert_with_work(
+        &mut delayed,
+        &target,
+        &TextInput {
+            client_id: Uuid::new_v4(),
+            text: "@deep",
+            expected_deep: Some(true),
+            ..input
+        },
+        None,
+        WorkInput::default(),
+        None,
+    )
+    .await?
+    .unwrap();
+    deep::toggle(&mut delayed, &target, newer, false, "fr", None)
+        .await
+        .unwrap();
+    // The later toggle still owns the mode after the visible message is removed.
+    sqlx::query("UPDATE public.messenger_messages SET deleted_at=now() WHERE id=$1")
+        .bind(newer)
+        .execute(&mut *delayed)
+        .await?;
+    assert!(!recover(&mut delayed, &store, id).await?);
+    assert!(!deep::mode_enabled(&mut delayed, target.room_id).await?);
+    delayed.rollback().await?;
+    assert!(recover(&mut toggle, &store, id).await?);
+    assert!(!recover(&mut toggle, &store, id).await?);
+    assert!(deep::mode_enabled(&mut toggle, target.room_id).await?);
+    let state: String = sqlx::query_scalar(
+        "SELECT state FROM public.deep_submissions WHERE message_id=$1 AND session_id IS NULL",
+    )
+    .bind(id)
+    .fetch_one(&mut *toggle)
+    .await?;
+    assert_eq!(state, "toggle");
+    toggle.rollback().await?;
     assert!(recover(&mut db, &store, id).await?);
     assert!(!recover(&mut db, &store, id).await?);
     // A prior admission with only the final journal update missing must not

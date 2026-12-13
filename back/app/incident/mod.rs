@@ -13,7 +13,7 @@ mod sanitizer;
 
 pub(crate) use agent_run::{AgentRunFailure, RunOrigin};
 pub(crate) use capture::{
-    ConversationRecovery, FailureEvent, Kind, mark_conversation_recovered, record,
+    ConversationRecovery, FailureEvent, Kind, mark_conversation_recovered, mark_work_recovered, record,
 };
 pub(crate) use observation::observe;
 pub(crate) use retention::serve as serve_retention;

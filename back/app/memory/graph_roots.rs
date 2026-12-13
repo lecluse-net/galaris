@@ -240,7 +240,7 @@ pub(super) async fn page(
             )
             .replace(
                 "/* graph filters */",
-                include_str!("graph_state/filters.sql"),
+                concat!(include_str!("graph_state/filters.sql"), "\n", include_str!("process_visibility.sql")),
             )
             .replace("/* page selection */", selection),
         input,

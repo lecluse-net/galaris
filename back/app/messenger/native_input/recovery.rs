@@ -119,16 +119,14 @@ async fn retry(db: &mut Tx<'_>, store: &InferenceStore, id: Uuid) -> Result<bool
          JOIN public.privileges p ON p.id=rp.privilege_id AND p.code='CHAT_SEND'
          WHERE a.user_id=$1 AND a.deleted_at IS NULL ORDER BY a.id FOR SHARE OF a,rp,p")
         .bind(requester).fetch_all(&mut **db).await?;
-    let mut granted = false;
+    let mut granted = None;
     for role in roles {
         if lock_human_dialogue_for_role(db, target.agent_id, requester, Some(role)).await? {
-            granted = true;
+            granted = Some(role);
             break;
         }
     }
-    if !granted {
-        return Err(denied());
-    }
+    let role = granted.ok_or_else(denied)?;
     if pending_interaction(db, &target).await?.is_some() {
         return Err(TextRejection::Busy);
     }
@@ -171,33 +169,58 @@ async fn retry(db: &mut Tx<'_>, store: &InferenceStore, id: Uuid) -> Result<bool
         .iter()
         .any(|key| metadata.get(*key).is_some())
         || !metadata["resource_uris"].is_null() && metadata["resource_uris"] != json!([])
-        || crate::app::dispatch::directives(&text).any(|(_, directive)| {
-            matches!(
-                directive.to_ascii_lowercase().as_str(),
-                "deep"
-                    | "work"
-                    | "exec"
-                    | "plan"
-                    | "standard"
-                    | "high"
-                    | "eff"
-                    | "effort"
-                    | "approve"
-                    | "topic"
-            )
-        })
-        || !matches!(
-            deep::mode(
-                db,
-                room,
-                &text,
-                metadata["chat_expected_deep"].as_bool(),
-                false
-            )
-            .await?,
-            deep::Mode::Standard
-        )
     {
+        return Err(TextRejection::Unsupported);
+    }
+    let expected = metadata["chat_expected_deep"].as_bool();
+    let mode = deep::mode(db, room, &text, expected, false).await?;
+    // Never reinterpret a previously normalized standard message, or move a
+    // pending input to a different runtime after an operator changed drivers.
+    // Only the internal text driver can resume without a live credential.
+    if !matches!(mode, deep::Mode::Standard) {
+        let internal: bool = sqlx::query_scalar(
+            "SELECT agent_driver='internal'
+                AND NOT EXISTS (
+                    SELECT FROM public.deep_sessions s WHERE s.room_id=$2 AND s.closed_at IS NULL
+                      AND (s.driver_code<>'internal' OR s.agent_id<>$1 OR s.requester_user_id<>$3
+                           OR s.workspace_bound OR s.workspace_id IS NOT NULL))
+                AND NOT EXISTS (
+                    SELECT FROM public.deep_submissions d
+                    JOIN public.messenger_messages newer ON newer.id=d.message_id
+                    JOIN public.messenger_messages source ON source.id=$4
+                    WHERE newer.messenger_room_id=$2 AND newer.journal_position>source.journal_position)
+             FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
+        )
+        .bind(target.agent_id)
+        .bind(room)
+        .bind(requester)
+        .bind(id)
+        .fetch_one(&mut **db)
+        .await?;
+        if !internal || metadata["chat_composer_text_format"] == "standard" {
+            return Err(TextRejection::Unsupported);
+        }
+    }
+    let prompt = match mode {
+        deep::Mode::Standard => &text[..],
+        // A bare toggle has no safe direction without the composer's
+        // confirmed setting. mode() already checked it against the room.
+        deep::Mode::Toggle { enabled } if expected.is_some() && reply.is_none() => {
+            deep::toggle(db, &target, id, enabled, language, None).await?;
+            return Ok(true);
+        }
+        // A leading @deep explicitly names the route. Otherwise require
+        // the stored confirmation rather than relying on today's room mode.
+        deep::Mode::Deep { prompt } if expected == Some(true) || prompt != text.as_str() => prompt,
+        _ => return Err(TextRejection::Unsupported),
+    };
+    if crate::app::dispatch::directives(prompt).any(|(_, directive)| {
+        matches!(
+            directive.to_ascii_lowercase().as_str(),
+            "deep" | "work" | "exec" | "plan" | "standard" | "high" | "eff"
+                | "effort" | "approve" | "topic"
+        )
+    }) {
         return Err(TextRejection::Unsupported);
     }
     let reply = if let Some(remote) = reply {
@@ -222,21 +245,19 @@ async fn retry(db: &mut Tx<'_>, store: &InferenceStore, id: Uuid) -> Result<bool
     } else {
         None
     };
-    let plan = text_admission::prepare(db, store, &target, language).await?;
-    text_admission::admit(
-        db,
-        store,
-        &target,
-        plan,
-        Turn {
-            message_id: id,
-            text: &text,
-            language,
-            reply: reply.as_ref(),
-            image_uri: None,
-        },
-    )
-    .await?;
+    let turn = Turn {
+        message_id: id,
+        text: prompt,
+        language,
+        reply: reply.as_ref(),
+        image_uri: None,
+    };
+    if matches!(mode, deep::Mode::Deep { .. }) {
+        deep::admit_for_requester_role(db, store, &target, turn, None, None, Some(role)).await?;
+    } else {
+        let plan = text_admission::prepare(db, store, &target, language).await?;
+        text_admission::admit(db, store, &target, plan, turn).await?;
+    }
     Ok(true)
 }
 

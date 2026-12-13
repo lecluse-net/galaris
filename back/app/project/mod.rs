@@ -23,7 +23,7 @@ mod router;
 mod tests;
 mod write;
 
-pub(crate) use read::can_edit;
+pub(crate) use read::{can_edit, conversation_access};
 pub(crate) use router::{EVENTS, routes};
 pub(crate) const MODULE: crate::modules::Module = crate::modules::Module {
     models: models::MODELS,

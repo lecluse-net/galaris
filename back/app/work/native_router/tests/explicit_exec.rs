@@ -1749,6 +1749,45 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
             if scenario == BadArguments {
                 assert_eq!(effects[1]["rejected"], false);
             }
+            if matches!(scenario, Read | BadArguments | Ask(_)) {
+                let incidents: Vec<Value> = sqlx::query_scalar(
+                    "SELECT jsonb_build_object(
+                        'linked', i.work_attempt_id=c.work_attempt_id AND i.run_uuid=c.agent_run_id,
+                        'recovered', i.recovered_at>=i.occurred_at, 'driver',i.driver_code,
+                        'call',i.llm_call_id,'tool',i.tool_name,'external',i.tool_call_external_id,
+                        'category',i.category,'code',i.error_code,'trace',t.payload)
+                     FROM public.failure_incidents i
+                     LEFT JOIN public.llm_calls c ON c.id=i.llm_call_id
+                     LEFT JOIN public.failure_incident_traces t ON t.incident_id=i.id
+                     WHERE i.work_id=$1 AND i.kind='tool' AND i.phase='tool_execution'",
+                )
+                .bind(work)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                assert_eq!(incidents.len(), usize::from(scenario != Read));
+                if let Some(incident) = incidents.first() {
+                    let rejected = usize::from(ask == Some(true));
+                    assert_eq!(incident["linked"], true);
+                    assert_eq!(incident["recovered"], true);
+                    assert_eq!(incident["driver"], "internal");
+                    assert_eq!(incident["call"], calls[0]);
+                    assert_eq!(incident["tool"], expected);
+                    assert!(incident["external"].is_null());
+                    assert_eq!(
+                        incident["trace"],
+                        json!({"source":"agent_driver.tool_event",
+                               "operation_id":reports[0][rejected]["id"]})
+                    );
+                    if scenario == BadArguments {
+                        assert_eq!(incident["category"], "validation");
+                        assert_eq!(incident["code"], "invalid_arguments");
+                    } else {
+                        assert_eq!(incident["category"], "permission");
+                        assert_eq!(incident["code"], "permission_denied");
+                    }
+                }
+            }
             if restart {
                 assert_eq!(effects[1]["tool_name"], "team_list");
                 assert_eq!(effects[1]["request_id"], decisions[0]);

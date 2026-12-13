@@ -53,6 +53,8 @@ mod internal_files;
 #[cfg(target_os = "linux")]
 mod variable_content;
 mod export;
+mod memory_output;
+pub(crate) use memory_output::memory_output;
 mod external_edits;
 mod external_callback;
 mod external_admission;

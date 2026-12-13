@@ -46,6 +46,7 @@ pub(crate) async fn publish_attachment(
             language: "en",
             resource_uris: &[],
             displayed_repository: None,
+            project_task_id: None,
         },
         None,
     )

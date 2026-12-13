@@ -123,8 +123,13 @@ pub(super) async fn publish(
     let key = Uuid::new_v4();
     let client_id = Uuid::new_v4();
     let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, PNG).unwrap();
+    let declared = if selection == Selection::Snapshot {
+        "image/x-png"
+    } else {
+        "image/png"
+    };
     let file = Part::bytes(bytes.clone())
-        .mime_str("image/png")
+        .mime_str(declared)
         .unwrap()
         .file_name("private.png");
     let file = client
@@ -139,6 +144,7 @@ pub(super) async fn publish(
         .json::<Value>()
         .await
         .unwrap();
+    assert_eq!(file["mime"], "image/png");
     // The first browser adopts the cleared legacy draft from the preceding send.
     let previous = draft_http::request(client, url, &owner, None).await;
     let revision = if selection == Selection::Explicit { 2 } else { 0 };
@@ -290,9 +296,9 @@ pub(super) async fn fallback(
     assert_eq!(missing.1["detail"]["code"], "draft_file_unavailable");
     assert_eq!(draft_http::request(client, url, &owner, None).await, saved);
     let endpoint = format!("{}/attachments", url.strip_suffix("/draft").unwrap());
-    let upload = |token: &str, data: Vec<u8>| {
+    let upload = |token: &str, data: Vec<u8>, declared: &str| {
         let file = Part::bytes(data)
-            .mime_str("image/png")
+            .mime_str(declared)
             .unwrap()
             .file_name(name.clone());
         let form = Form::new()
@@ -314,20 +320,24 @@ pub(super) async fn fallback(
             .fetch_one(pool)
     };
     assert_eq!(
-        upload(fixture.reader, bytes.clone())
+        upload(fixture.reader, bytes.clone(), "image/png")
             .await
             .unwrap()
             .status(),
         StatusCode::FORBIDDEN
     );
     assert_eq!(count().await.unwrap(), 0);
-    let response = upload(&owner, bytes.clone()).await.unwrap();
+    let mismatch = upload(&owner, bytes.clone(), "image/pjpeg").await.unwrap();
+    assert_eq!(mismatch.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(count().await.unwrap(), 0);
+    assert_eq!(draft_http::request(client, url, &owner, None).await, saved);
+    let response = upload(&owner, bytes.clone(), "image/x-png").await.unwrap();
     let status = response.status();
     let receipt = response.json::<Value>().await.unwrap();
     assert_eq!(status, StatusCode::CREATED, "{receipt}");
     assert_eq!(receipt["files"][0]["name"], name);
     assert_eq!(
-        upload(&owner, bytes.clone())
+        upload(&owner, bytes.clone(), "image/png")
             .await
             .unwrap()
             .json::<Value>()
@@ -338,7 +348,7 @@ pub(super) async fn fallback(
     let mut changed = bytes;
     changed.push(0);
     assert_eq!(
-        upload(&owner, changed).await.unwrap().status(),
+        upload(&owner, changed, "image/png").await.unwrap().status(),
         StatusCode::CONFLICT
     );
     assert_eq!(count().await.unwrap(), 1);

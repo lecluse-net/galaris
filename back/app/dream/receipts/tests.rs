@@ -161,6 +161,57 @@ async fn postgres_dream_receipts_http_filters_previews_and_live_grants()
         .bind(publisher)
         .execute(&pool)
         .await?;
+    // Run the actual standalone observer with the scheduler slot held elsewhere.
+    // The overview request must be served even when the worker cannot claim.
+    let mut other = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('galaris:dream:scheduler',0))")
+        .execute(&mut *other)
+        .await?;
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(super::super::serve(pool.clone(), stop.clone()));
+    let _stop_on_failure = stop.clone().drop_guard();
+    let native: Uuid = tokio::time::timeout(Duration::from_secs(6), async {
+        loop {
+            if let Some(id) =
+                sqlx::query_scalar("SELECT publisher FROM public.dream_monitoring WHERE id=1")
+                    .fetch_optional(&pool)
+                    .await?
+            {
+                return Ok::<Uuid, sqlx::Error>(id);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await??;
+    let (a, b) = tokio::join!(monitor("overview").send(), monitor("overview").send());
+    for response in [a?, b?] {
+        let body: Value = response.error_for_status()?.json().await?;
+        assert_eq!(body["runtime"]["worker_running"], true);
+        assert_eq!(body["mechanisms"][0]["mechanism_key"], "contact.reconcile");
+        assert!(
+            body["mechanisms"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["pending"].as_u64().is_some()
+                    && row["mechanism_key"] != "memory.document_structure")
+        );
+    }
+    stop.cancel();
+    tokio::time::timeout(Duration::from_secs(4), task).await??;
+    let stopped: Value = monitor("runtime")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(stopped["worker_running"], false);
+    assert_eq!(stopped["status"], "stopped");
+    sqlx::query("DELETE FROM public.dream_monitoring WHERE publisher=$1")
+        .bind(native)
+        .execute(&pool)
+        .await?;
+    other.rollback().await?;
     for invalid in ["&page_size=501", "&status=done", "&active=maybe", "&page=0"] {
         assert_eq!(
             read(invalid).send().await?.status(),

@@ -120,7 +120,10 @@ pub(super) async fn persist_html(
     } = projection;
     if !matches!(
         (kind, owner, topic),
-        ("topic", None, Some(_)) | ("agent" | "goal" | "goal_cycle" | "media_analysis", Some(_), None)
+        ("topic", None, Some(_)) | (
+            "agent" | "goal" | "goal_cycle" | "media_analysis" | "process_definition" | "process_run",
+            Some(_), None
+        )
     ) {
         return Err(ProjectionError::Conflict);
     }

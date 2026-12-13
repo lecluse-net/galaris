@@ -40,6 +40,7 @@ async fn postgres_conversation_process_notifications_publish_once_to_the_origina
             language: "fr",
             resource_uris: &[],
             displayed_repository: None,
+            project_task_id: None,
         },
         None,
     )

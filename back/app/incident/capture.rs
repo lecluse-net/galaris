@@ -289,6 +289,31 @@ async fn mark_run_recovered(db: &mut PgConnection, run: Uuid) -> Result<u64, sql
     .rows_affected())
 }
 
+/// Approval continuations span attempts. A manual retry starts a different run.
+pub(crate) async fn mark_work_recovered(
+    db: &mut PgConnection,
+    work: Uuid,
+    run: Uuid,
+    agent: i32,
+) {
+    super::observe(db, run, async |db| {
+        sqlx::query(
+            "UPDATE public.failure_incidents i SET recovered_at=w.updated_at
+             FROM public.work w
+             WHERE w.id=$1 AND w.status='SUCCESS' AND i.work_id=w.id
+               AND i.run_uuid=$2 AND i.agent_id=$3 AND i.recovered_at IS NULL
+               AND i.occurred_at<=w.updated_at",
+        )
+        .bind(work)
+        .bind(run)
+        .bind(agent)
+        .execute(db)
+        .await?;
+        Ok(())
+    })
+    .await;
+}
+
 pub(crate) enum ConversationRecovery {
     Round(Uuid),
     Deep(Uuid),

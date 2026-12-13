@@ -260,6 +260,7 @@ pub(crate) struct TextInput<'a> {
     pub language: &'a str,
     pub resource_uris: &'a [String],
     pub displayed_repository: Option<Uuid>,
+    pub project_task_id: Option<i32>,
 }
 
 const WORK_REQUESTED: &str = "work_requested";
@@ -368,6 +369,7 @@ impl JournalEntry {
             && self.metadata["chat_composer_text_format"].as_str() == input.format
             && self.metadata["chat_expected_deep"].as_bool() == input.expected_deep
             && self.metadata["rust_chat_displayed_repository"] == json!(input.displayed_repository)
+            && self.metadata["project_task_id"] == json!(input.project_task_id)
             && work.matches(&self.metadata)
             && (self.metadata["resource_uris"] == json!(input.resource_uris)
                 || input.resource_uris.is_empty() && self.metadata["resource_uris"].is_null())
@@ -506,6 +508,9 @@ pub(crate) async fn insert_with_work(
     }
     if let Some(expected) = input.expected_deep {
         metadata["chat_expected_deep"] = json!(expected);
+    }
+    if let Some(task) = input.project_task_id {
+        metadata["project_task_id"] = json!(task);
     }
     if let Some(workspace) = input.displayed_repository {
         metadata["rust_chat_displayed_repository"] = json!(workspace);

@@ -83,6 +83,24 @@ pub(super) async fn rebuild(
     Ok(serde_json::json!(counts))
 }
 
+pub(super) async fn lock(db: &mut PgConnection) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(6412907331::bigint)")
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Only rebuild Process links. Caller holds the reconciliation lock before
+/// changing either endpoint, in the same order as the global sweep.
+pub(super) async fn process(db: &mut PgConnection, item: Uuid) -> Result<(), sqlx::Error> {
+    let mut counts = Counts { scope_item_id: Some(item), ..Default::default() };
+    write_links(db, None, &mut counts, Family::Process).await?;
+    if counts.created + counts.updated + counts.removed > 0 {
+        super::realtime::projection_updated(db, item).await?;
+    }
+    Ok(())
+}
+
 async fn scoped(
     tx: &mut Transaction<'_, Postgres>,
     user: Option<i32>,
@@ -90,9 +108,7 @@ async fn scoped(
     item: Option<Uuid>,
     with_suggestions: bool,
 ) -> Result<Counts, sqlx::Error> {
-    sqlx::query("SELECT pg_advisory_xact_lock(6412907331::bigint)")
-        .execute(&mut **tx)
-        .await?;
+    lock(tx).await?;
     if let Some(id) = item {
         sqlx::query(
             "SELECT id FROM public.memory_items WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
@@ -138,6 +154,7 @@ async fn scoped(
 
 enum Family<'a> {
     Canonical,
+    Process,
     TopicContact,
     Suggestions(&'a [Suggestion]),
 }
@@ -156,7 +173,9 @@ async fn write_links(
         counts.scope_item_id
     };
     let (desired,managed,suggestions):(&str,&[&str],Option<&[Suggestion]>)=match family {
-        Family::Canonical=>(include_str!("link_reconciliation/canonical.sql"),&[
+        Family::Process=>(include_str!("link_reconciliation/process.sql"),&["process.result_membership"],None),
+        Family::Canonical=>(concat!(include_str!("link_reconciliation/canonical.sql")," UNION ALL ",
+            include_str!("link_reconciliation/process.sql")),&[
             "memory.topic_membership","memory.contact_membership","goal.cycle_membership","process.result_membership"
         ],None),
         Family::TopicContact=>(

@@ -11,6 +11,8 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
 
+mod incident;
+
 type Tx<'a> = Transaction<'a, Postgres>;
 async fn allowance(tx: &mut Tx<'_>, request: &Value) -> Result<usize, InferenceError> {
     match request.get("native_tool_limit") {
@@ -533,10 +535,10 @@ impl Turn {
         if receipts.iter().any(|receipt| receipt.call.turn_id != turn) {
             return Err(InferenceError::Forbidden);
         }
-        let (agent, run) = match &self.context {
-            Context::Work { claim, .. } => (claim.agent_id, claim.run_id),
-            Context::Conversation { claim, .. } => (claim.agent_id, claim.round_id),
-            Context::Deep { claim, .. } => (claim.agent_id, claim.submission_id),
+        let (agent, run, driver) = match &self.context {
+            Context::Work { claim, .. } => (claim.agent_id, claim.run_id, claim.driver.code()),
+            Context::Conversation { claim, .. } => (claim.agent_id, claim.round_id, "internal"),
+            Context::Deep { claim, .. } => (claim.agent_id, claim.submission_id, claim.driver.code()),
         };
         let tools: Vec<Value> = receipts.iter().map(|receipt| json!({
             "id": receipt.call.operation_id, "type":"function", "name":receipt.call.tool_name,
@@ -557,6 +559,9 @@ impl Turn {
         .map_err(|_| InferenceError::Storage)?;
         if changed.rows_affected() != 1 {
             return Err(InferenceError::Forbidden);
+        }
+        if receipts.iter().any(|receipt| receipt.rejected) {
+            Box::pin(incident::capture(tx, turn, agent, run, driver, receipts)).await;
         }
         Ok(())
     }

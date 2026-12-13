@@ -200,6 +200,7 @@ impl Source {
                 language: "en",
                 resource_uris: &[],
                 displayed_repository: None,
+                project_task_id: None,
             },
             None,
         )
@@ -328,6 +329,7 @@ async fn postgres_chat_prepared_work_admission_replays_acknowledgement_and_termi
             language: "en",
             resource_uris: &[],
             displayed_repository: None,
+            project_task_id: None,
         },
         None,
     )

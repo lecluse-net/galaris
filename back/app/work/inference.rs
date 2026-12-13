@@ -78,7 +78,7 @@ pub(crate) enum WorkDriver {
 }
 
 impl WorkDriver {
-    pub(super) fn code(self) -> &'static str {
+    pub(crate) fn code(self) -> &'static str {
         match self {
             Self::Internal => "internal",
             Self::ClaudeEmbedded => "claude_embedded",

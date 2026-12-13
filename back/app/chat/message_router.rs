@@ -85,6 +85,7 @@ struct MessageCreate {
     resource_uris: Vec<String>,
     displayed_document_id: Option<Uuid>,
     displayed_repository_id: Option<Uuid>,
+    project_task_id: Option<i32>,
     document_focus: Option<Value>,
     process_editor_context: Option<Value>,
     #[serde(default)]
@@ -92,6 +93,13 @@ struct MessageCreate {
 }
 
 impl MessageCreate {
+    fn prompt<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        match self.project_task_id {
+            Some(id) => format!("{text}\n\n[Project task: galaris://project_task/{id}]").into(),
+            None => text.into(),
+        }
+    }
+
     fn draft_key(&self) -> Option<Uuid> {
         self.draft_file_keys.as_ref()?.first().copied()
     }
@@ -108,6 +116,9 @@ impl MessageCreate {
             || self.draft_revision.is_some_and(|r| r >= i32::MAX as u32)
         {
             return Err(Rejection::Invalid("A valid text message is required."));
+        }
+        if self.project_task_id.is_some_and(|id| id <= 0 || self.displayed_repository_id.is_some()) {
+            return Err(Rejection::Invalid("Invalid project task context."));
         }
         if self.topic_id.is_some()
             || self.resource_uris.len() > 1
@@ -160,6 +171,7 @@ fn contains_directive(text: &str) -> bool {
 #[derive(Debug)]
 enum Rejection {
     Denied,
+    ProjectTaskDenied,
     Disabled,
     Invalid(&'static str),
     Unsupported,
@@ -197,6 +209,10 @@ impl IntoResponse for Rejection {
     fn into_response(self) -> Response {
         let (status, detail) =
             match self {
+                Self::ProjectTaskDenied => return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({"detail":{"code":"project_task_denied"}})),
+                ).into_response(),
                 Self::Denied | Self::Inference(InferenceError::Forbidden) => {
                     (StatusCode::FORBIDDEN, "Chat room access denied.")
                 }
@@ -297,6 +313,14 @@ async fn submit(
     if !journal::target_enabled(&mut db, &target).await? {
         return Err(Rejection::Unavailable);
     }
+    if let Some(id) = body.project_task_id
+        && !crate::app::project::conversation_access(
+            &mut db, actor.user.id, actor.role_id, target.agent_id, id,
+        )
+        .await?
+    {
+        return Err(Rejection::ProjectTaskDenied);
+    }
     let reply = match body.reply_to_message_id {
         Some(id) => Some(journal::resolve_reply(&mut db, &target, id).await?.ok_or(
             Rejection::Invalid("The replied-to message is inaccessible."),
@@ -365,6 +389,7 @@ async fn submit(
         language,
         resource_uris: &resources,
         displayed_repository: body.displayed_repository_id,
+        project_task_id: body.project_task_id,
     };
     let standard = TextInput {
         text: if body.text_format.is_some() {
@@ -529,7 +554,7 @@ async fn submit(
                 work_admission::Command {
                     message_id,
                     raw: input.text,
-                    demand: &demand,
+                    demand: &body.prompt(&demand),
                     language,
                     effort,
                     reasoning_effort_override: work.reasoning_effort_override,
@@ -548,7 +573,7 @@ async fn submit(
                 plan,
                 Turn {
                     message_id,
-                    text: input.text,
+                    text: &body.prompt(input.text),
                     language,
                     reply: reply.as_ref(),
                     image_uri: input.resource_uris.first().map(String::as_str),
@@ -570,7 +595,7 @@ async fn submit(
                 &target,
                 Turn {
                     message_id,
-                    text: prompt,
+                    text: &body.prompt(prompt),
                     language,
                     reply: reply.as_ref(),
                     image_uri: input.resource_uris.first().map(String::as_str),
@@ -586,7 +611,7 @@ async fn submit(
                 &mut db,
                 &target,
                 message_id,
-                prompt,
+                &body.prompt(prompt),
                 reply.as_ref(),
                 language,
                 encryption,

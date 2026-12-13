@@ -20,9 +20,16 @@ SELECT p.id,p.temporal,
        ARRAY(SELECT jsonb_build_object('uri','memory://'||a.id::text,'revision',a.item->'revision',
           'recorded_at',a.item->'created_at','source_refs',ARRAY(SELECT s.source_ref FROM public.memory_sources s WHERE s.item_id=a.id ORDER BY s.created_at,s.id LIMIT 3),
           'excerpt',left(a.search_text,400))
-          FROM public.memory_links l JOIN admitted a ON a.id=CASE WHEN l.source_item_id=p.id THEN l.target_item_id ELSE l.source_item_id END
-          WHERE l.relation_type='contradicts' AND NOT l.suggested AND l.deleted_at IS NULL
-          AND p.id IN (l.source_item_id,l.target_item_id) AND a.item->>'node_kind'='memory'
+          FROM (
+              -- Opposite links describe one conflict. Keep its earliest edge for ordering.
+              SELECT DISTINCT ON (counterpart) edge.id,
+                  CASE WHEN edge.source_item_id=p.id THEN edge.target_item_id ELSE edge.source_item_id END AS counterpart
+              FROM public.memory_links edge
+              WHERE edge.relation_type='contradicts' AND NOT edge.suggested AND edge.deleted_at IS NULL
+                AND p.id IN (edge.source_item_id,edge.target_item_id)
+              ORDER BY counterpart,edge.id
+          ) l JOIN admitted a ON a.id=l.counterpart
+          WHERE a.item->>'node_kind'='memory'
           ORDER BY l.id LIMIT 3) AS conflicts
 FROM admitted p
 WHERE jsonb_typeof(p.temporal)='object'

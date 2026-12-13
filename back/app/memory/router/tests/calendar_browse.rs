@@ -106,3 +106,94 @@ async fn postgres_memory_browse_counts_calendar_ranges_before_offset_and_keeps_c
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_memory_upcoming_filters_before_paging_and_rechecks_distinct_conflicts()
+-> TestResult<()> {
+    use crate::app::memory::upcoming::call;
+
+    let settings = Settings::from_env()?;
+    assert_eq!(settings.app_env, "test");
+    assert_eq!(settings.database.name, "rust_test");
+    let pool = database::pool(&settings.database);
+    let mut tx = pool.begin().await?;
+    let (agent, _, _) = seed_agent(&mut tx).await?;
+    let (foreign, _, _) = seed_agent(&mut tx).await?;
+    let anchor = seed_memory(&mut tx, agent).await?;
+    let topic = seed_memory(&mut tx, agent).await?;
+    let private = seed_memory(&mut tx, foreign).await?;
+    sqlx::query("UPDATE public.params SET value='2' WHERE name='MEMORY_TEMPORAL_LOOKAHEAD_HOURS'")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "UPDATE public.memory_items SET temporal='{\"minute\":15}',
+            metadata=CASE WHEN id=$2 THEN '{\"memory_role\":\"topic\"}'::jsonb ELSE metadata END
+         WHERE id IN ($1,$2,$3)",
+    )
+    .bind(anchor)
+    .bind(topic)
+    .bind(private)
+    .execute(&mut *tx)
+    .await?;
+
+    let first = seed_memory(&mut tx, agent).await?;
+    let second = seed_memory(&mut tx, agent).await?;
+    let third = seed_memory(&mut tx, agent).await?;
+    // The first conflict has both directions. Neither that duplicate nor an
+    // ineligible reference should consume any of the three slots.
+    let mut edges = [(); 6].map(|_| Uuid::new_v4());
+    edges.sort();
+    for (edge, (source, target)) in edges.into_iter().zip([
+        (anchor, topic),
+        (anchor, private),
+        (anchor, first),
+        (first, anchor),
+        (anchor, second),
+        (third, anchor),
+    ]) {
+        sqlx::query(
+            "INSERT INTO public.memory_links(id,source_item_id,target_item_id,relation_type)
+             VALUES($1,$2,$3,'contradicts')",
+        )
+        .bind(edge)
+        .bind(source)
+        .bind(target)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let master = std::env::var("ENCRYPTION_MASTER_KEY")?;
+    let key = Encryption::from_master_key(Some(&master), false).unwrap();
+    let args = json!({"limit":1});
+    let receipt = call(&mut tx, &key, agent, args.clone(), None)
+        .await
+        .unwrap();
+    let page: Value = serde_json::from_str(receipt.as_str().unwrap())?;
+    assert_eq!(page["has_more"], false);
+    assert!(page["next_offset"].is_null());
+    assert_eq!(page["items"][0]["item"]["id"], json!(anchor));
+    let conflicts = |page: &Value| {
+        page["items"][0]["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["uri"].clone())
+            .collect::<Vec<_>>()
+    };
+    let uri = |id| Value::String(format!("memory://{id}"));
+    assert_eq!(conflicts(&page), [uri(first), uri(second), uri(third)]);
+
+    sqlx::query("UPDATE public.memory_items SET valid_until='2000-01-01' WHERE id=$1")
+        .bind(second)
+        .execute(&mut *tx)
+        .await?;
+    let replay = call(&mut tx, &key, agent, args, Some(&receipt))
+        .await
+        .unwrap();
+    let refreshed: Value = serde_json::from_str(replay.as_str().unwrap())?;
+    assert_eq!(refreshed["calculated_at"], page["calculated_at"]);
+    assert_eq!(conflicts(&refreshed), [uri(first), uri(third)]);
+    tx.rollback().await?;
+    Ok(())
+}

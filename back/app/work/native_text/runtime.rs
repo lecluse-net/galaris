@@ -18,7 +18,7 @@ use crate::{
         },
         dispatch::{DispatchDecision, Effort, Language, Organization, Route},
         harness::claude_execution::ClaudeExecution,
-        incident::{AgentRunFailure, RunOrigin},
+        incident::{AgentRunFailure, RunOrigin, mark_work_recovered},
         llm::store::{InferenceAuthority, InferenceState, InferenceStore},
         work::{
             execution,
@@ -1344,7 +1344,9 @@ async fn complete(
     crate::core::websocket::notify(tx, "task.update", None, json!({"id":work.work_id}))
         .await
         .map_err(storage)?;
-    if is_incident_failure(result) {
+    if result.success {
+        mark_work_recovered(tx, work.work_id, run.claim.run_id, run.claim.agent_id).await;
+    } else if is_incident_failure(result) {
         let claim = &run.claim;
         AgentRunFailure {
             run_id: claim.run_id,

@@ -109,7 +109,20 @@ fn media(name: &str, declared: &str, bytes: &[u8]) -> Result<String, Error> {
         }
         .into());
     }
-    Ok(declared)
+    // Older clients use alternate labels for PNG and JPEG. Keep the original
+    // bytes and use the same canonical MIME for private and direct uploads.
+    let expected = match declared.as_str() {
+        "image/jpg" | "image/pjpeg" => image::ImageFormat::Jpeg,
+        "image/x-png" => image::ImageFormat::Png,
+        _ => return Ok(declared),
+    };
+    if image::guess_format(bytes).ok() != Some(expected) {
+        return Err(rejection(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "The attachment does not match its declared image type.",
+        ));
+    }
+    Ok(expected.to_mime_type().to_owned())
 }
 
 async fn capacity(db: &mut Tx<'_>) -> Result<(u64, u64), Error> {
@@ -404,7 +417,8 @@ pub(super) async fn direct(
                         .map_err(|_| Rejection::Invalid("Invalid composer text."))?,
                 ),
             ),
-            "expected_deep" | "work_requested" | "draft_revision" | "document_editor" => (
+            "expected_deep" | "work_requested" | "draft_revision" | "document_editor"
+            | "project_task_id" => (
                 name.as_str(),
                 serde_json::from_str(&text)
                     .map_err(|_| Rejection::Invalid("Invalid attachment field."))?,
@@ -430,4 +444,24 @@ pub(super) async fn direct(
     )
     .await?;
     Ok((StatusCode::CREATED, Json(receipt)).into_response())
+}
+
+#[test]
+fn chat_image_aliases_require_matching_bytes() {
+    let jpeg = b"\xff\xd8\xff\xe0";
+    let png = b"\x89PNG\r\n\x1a\n";
+    for (alias, bytes, canonical) in [
+        ("IMAGE/JPG; name=portrait", jpeg.as_slice(), "image/jpeg"),
+        ("image/pjpeg", jpeg.as_slice(), "image/jpeg"),
+        ("image/x-png", png.as_slice(), "image/png"),
+    ] {
+        assert_eq!(
+            media("picture", alias, bytes).ok().as_deref(),
+            Some(canonical)
+        );
+        assert!(media("picture.svg", alias, bytes).is_err());
+        assert!(media("picture", alias, b"GIF89a").is_err());
+    }
+    assert!(media("picture.png", "image/x-png", jpeg).is_err());
+    assert!(media("picture.jpg", "image/jpg", png).is_err());
 }

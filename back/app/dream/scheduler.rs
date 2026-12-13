@@ -1,5 +1,5 @@
 //! Standalone Dream polling. A monitoring count request never authorizes execution.
-//! Only the deterministic structure mechanism is owned by this selector.
+//! Structure repairs and Process projections share one lease at a time.
 use crate::{
     app::{voice, work},
     core::{http::ApiError, params, websocket},
@@ -7,15 +7,21 @@ use crate::{
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use std::time::Duration;
+use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+mod process;
+mod publisher;
+use publisher::{Outcome, Snapshot};
 
 #[cfg(test)]
 mod tests;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 const KEY: &str = "memory.document_structure";
+const MECHANISMS: [&str; 2] = [KEY, process::KEY];
 
 struct Settings {
     enabled: bool,
@@ -60,6 +66,7 @@ async fn idle(db: &mut PgConnection) -> Result<bool, sqlx::Error> {
 struct Claim {
     id: Uuid,
     lease_token: Uuid,
+    mechanism_key: String,
     subject_kind: String,
     subject_id: String,
     prepared_payload: Option<Value>,
@@ -86,7 +93,7 @@ impl Claim {
 
 async fn recover(db: &mut PgConnection, attempts: i32) -> Result<(), sqlx::Error> {
     sqlx::query("WITH expired AS (
-    SELECT id FROM public.dream_receipts WHERE mechanism_key=$1 AND
+    SELECT id FROM public.dream_receipts WHERE mechanism_key=ANY($1) AND
       ((status='running' AND lease_expires_at<=statement_timestamp()) OR (status='retry' AND attempts>=$2))
     ORDER BY available_at,id LIMIT 100 FOR UPDATE SKIP LOCKED)
     UPDATE public.dream_receipts SET
@@ -95,23 +102,27 @@ async fn recover(db: &mut PgConnection, attempts: i32) -> Result<(), sqlx::Error
       updated_at=statement_timestamp(), last_error=CASE WHEN attempts>=$2
       THEN 'Dream attempt budget exhausted after lease recovery.'
       ELSE 'Recovered after an expired Dream lease.' END WHERE id IN (SELECT id FROM expired)")
-    .bind(KEY).bind(attempts).execute(db).await?;
+    .bind(MECHANISMS.as_slice()).bind(attempts).execute(db).await?;
     Ok(())
 }
 
-async fn claim(db: &mut PgConnection, config: &Settings) -> Result<Option<Claim>, sqlx::Error> {
+async fn claim(
+    db: &mut PgConnection,
+    config: &Settings,
+    process_first: bool,
+) -> Result<Option<Claim>, sqlx::Error> {
     let token = Uuid::new_v4();
     let retry = sqlx::query_as::<_, Claim>(
         "UPDATE public.dream_receipts SET
      status='running',attempts=attempts+1,lease_token=$2,lease_owner='rust:dream',
      lease_expires_at=clock_timestamp()+make_interval(secs=>$3::integer),
      updated_at=clock_timestamp(),last_error=NULL
-     WHERE id=(SELECT id FROM public.dream_receipts WHERE mechanism_key=$1
+     WHERE id=(SELECT id FROM public.dream_receipts WHERE mechanism_key=ANY($1)
       AND status='retry' AND attempts<$4 AND available_at<=statement_timestamp()
       ORDER BY available_at,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
-     RETURNING id,lease_token,subject_kind,subject_id,prepared_payload",
+     RETURNING id,lease_token,mechanism_key,subject_kind,subject_id,prepared_payload",
     )
-    .bind(KEY)
+    .bind(MECHANISMS.as_slice())
     .bind(token)
     .bind(config.lease)
     .bind(config.attempts)
@@ -119,6 +130,9 @@ async fn claim(db: &mut PgConnection, config: &Settings) -> Result<Option<Claim>
     .await?;
     if retry.is_some() {
         return Ok(retry);
+    }
+    if process_first && let Some(row) = process::claim(db, token, config.lease).await? {
+        return Ok(Some(row));
     }
     for (kind, table, stamp, filter) in [
         (
@@ -143,7 +157,7 @@ async fn claim(db: &mut PgConnection, config: &Settings) -> Result<Option<Claim>
       SELECT gen_random_uuid(),$1,'{kind}',subject,1,$2,'rust:dream',
         clock_timestamp()+make_interval(secs=>$3::integer),jsonb_build_object('identity',id)
       FROM candidate ON CONFLICT DO NOTHING
-      RETURNING id,lease_token,subject_kind,subject_id,prepared_payload");
+      RETURNING id,lease_token,mechanism_key,subject_kind,subject_id,prepared_payload");
         if let Some(row) = sqlx::query_as::<_, Claim>(&sql)
             .bind(KEY)
             .bind(token)
@@ -154,7 +168,11 @@ async fn claim(db: &mut PgConnection, config: &Settings) -> Result<Option<Claim>
             return Ok(Some(row));
         }
     }
-    Ok(None)
+    if process_first {
+        Ok(None)
+    } else {
+        process::claim(db, token, config.lease).await
+    }
 }
 
 async fn notify(db: &mut PgConnection, id: Uuid) -> Result<(), sqlx::Error> {
@@ -179,7 +197,7 @@ async fn settle(
       ELSE make_interval(secs=>power(2::float8,least(attempts+4,9))) END,
     attempts=CASE WHEN $4 THEN greatest(0,attempts-1) ELSE attempts END,
     lease_token=NULL,lease_owner=NULL,lease_expires_at=NULL,updated_at=clock_timestamp(),
-    last_error=CASE WHEN $4 THEN 'Dream operation interrupted.' ELSE 'Document structure reconciliation failed.' END
+    last_error=CASE WHEN $4 THEN 'Dream operation interrupted.' ELSE 'Dream reconciliation failed.' END
     WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_expires_at>clock_timestamp()")
     .bind(row.id).bind(row.lease_token).bind(attempts).bind(interrupted).execute(&mut *db).await?;
     if changed.rows_affected() == 1 {
@@ -189,19 +207,26 @@ async fn settle(
 }
 
 async fn apply(tx: &mut Tx<'_>, row: &Claim) -> Result<bool, ApiError> {
-    let id = row.identity().ok_or(sqlx::Error::RowNotFound)?;
     if !settings(tx).await?.enabled || !idle(tx).await? {
         return Ok(false);
     }
     let owned:Option<Uuid>=sqlx::query_scalar("SELECT id FROM public.dream_receipts
      WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_expires_at>clock_timestamp()
       AND mechanism_key=$3 AND subject_kind=$4 AND subject_id=$5 AND prepared_payload IS NOT DISTINCT FROM $6
-     FOR UPDATE").bind(row.id).bind(row.lease_token).bind(KEY).bind(&row.subject_kind)
+     FOR UPDATE").bind(row.id).bind(row.lease_token).bind(&row.mechanism_key).bind(&row.subject_kind)
      .bind(&row.subject_id).bind(&row.prepared_payload).fetch_optional(&mut **tx).await?;
     if owned.is_none() {
         return Ok(false);
     }
-    let count = super::structure::scheduled(tx, &row.subject_kind, id).await?;
+    let (count, payload) = match row.mechanism_key.as_str() {
+        process::KEY => process::apply(tx, row).await?,
+        KEY => {
+            let id = row.identity().ok_or(sqlx::Error::RowNotFound)?;
+            let count = super::structure::scheduled(tx, &row.subject_kind, id).await?;
+            (count as i32, json!({"identity":id}))
+        }
+        _ => return Ok(false),
+    };
     if voice::has_active_voice_calls(tx).await? {
         return Ok(false);
     }
@@ -213,8 +238,8 @@ async fn apply(tx: &mut Tx<'_>, row: &Claim) -> Result<bool, ApiError> {
     )
     .bind(row.id)
     .bind(row.lease_token)
-    .bind(count as i32)
-    .bind(json!({"identity":id}))
+    .bind(count)
+    .bind(payload)
     .execute(&mut **tx)
     .await?;
     if result.rows_affected() != 1 {
@@ -224,57 +249,76 @@ async fn apply(tx: &mut Tx<'_>, row: &Claim) -> Result<bool, ApiError> {
     Ok(true)
 }
 
-async fn select(tx: &mut Tx<'_>, config: &Settings) -> Result<(Option<Claim>, bool), sqlx::Error> {
+async fn select(
+    tx: &mut Tx<'_>,
+    config: &Settings,
+    runtime: &watch::Sender<Snapshot>,
+) -> Result<(Option<Claim>, Outcome), sqlx::Error> {
     if !sqlx::query_scalar::<_, bool>(
         "SELECT pg_try_advisory_xact_lock(hashtextextended('galaris:dream:scheduler',0))",
     )
     .fetch_one(&mut **tx)
     .await?
     {
-        return Ok((None, false));
+        return Ok((None, Outcome::Busy));
     }
     recover(tx, config.attempts).await?;
-    if !config.enabled
-        || !idle(tx).await?
-        || sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT FROM public.dream_receipts
-       WHERE mechanism_key=$1 AND status='running' AND lease_expires_at>statement_timestamp())",
-        )
-        .bind(KEY)
-        .fetch_one(&mut **tx)
-        .await?
-    {
-        return Ok((None, false));
+    if !config.enabled {
+        return Ok((None, Outcome::Disabled));
     }
-    let row = claim(tx, config).await?;
-    let empty = row.is_none();
-    Ok((row, empty))
+    if voice::has_active_voice_calls(tx).await? {
+        return Ok((None, Outcome::Voice));
+    }
+    if work::has_active_work(tx).await? {
+        return Ok((None, Outcome::Work));
+    }
+    runtime.send_modify(Snapshot::claiming);
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM public.dream_receipts
+       WHERE mechanism_key=ANY($1) AND status='running' AND lease_expires_at>statement_timestamp())",
+    )
+    .bind(MECHANISMS.as_slice())
+    .fetch_one(&mut **tx)
+    .await?
+    {
+        return Ok((None, Outcome::Busy));
+    }
+    let process_first = runtime.borrow().process_first();
+    let row = claim(tx, config, process_first).await?;
+    let result = if row.is_none() {
+        Outcome::Empty
+    } else {
+        Outcome::Complete
+    };
+    Ok((row, result))
 }
 
 async fn cycle(
     pool: &PgPool,
     shutdown: &CancellationToken,
-) -> Result<(Duration, bool), sqlx::Error> {
+    runtime: &watch::Sender<Snapshot>,
+) -> Result<(Duration, Outcome), sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET LOCAL statement_timeout = '10s'")
         .execute(&mut *tx)
         .await?;
     let config = settings(&mut tx).await?;
-    let (row, empty) = tokio::select! {
+    let (row, outcome) = tokio::select! {
         biased;
-        _=shutdown.cancelled()=>return Ok((config.poll,false)),
-        result=timeout(config.timeout,select(&mut tx,&config))=> {
+        _=shutdown.cancelled()=>return Ok((config.poll,Outcome::Busy)),
+        result=timeout(config.timeout,select(&mut tx,&config,runtime))=> {
             match result {
                 Ok(result)=>result?,
                 Err(_)=>{
                     tracing::warn!("Dream selection exceeded the claim deadline");
-                    return Ok((config.poll,false));
+                    return Ok((config.poll,Outcome::Failed("ClaimTimeout")));
                 }
             }
         }
     };
     tx.commit().await?;
     if let Some(row) = row {
+        runtime.send_modify(|s| s.applying(&row));
         let operation = async {
             let mut tx = pool.begin().await?;
             sqlx::query("SELECT set_config('statement_timeout',$1,true)")
@@ -287,36 +331,47 @@ async fn cycle(
             tx.commit().await?;
             Ok(true)
         };
-        let interrupted = tokio::select! {
+        let failure = tokio::select! {
           biased;
-          _=shutdown.cancelled()=>true,
+          _=shutdown.cancelled()=>None,
           result=timeout(config.timeout,operation)=> match result {
-            Ok(Ok(true))=>return Ok((config.poll,false)),
-            Ok(Ok(false))=>true,
-            _=>false,
+            Ok(Ok(true))=>return Ok((config.poll,Outcome::Complete)),
+            Ok(Ok(false))=>None,
+            Ok(Err(_))=>Some("ApplicationError"),
+            Err(_)=>Some("ClaimTimeout"),
           }
         };
         let mut tx = pool.begin().await?;
         sqlx::query("SET LOCAL statement_timeout = '5s'")
             .execute(&mut *tx)
             .await?;
-        settle(&mut tx, &row, config.attempts, interrupted).await?;
+        settle(&mut tx, &row, config.attempts, failure.is_none()).await?;
         tx.commit().await?;
+        return Ok((config.poll, failure.map_or(Outcome::Busy, Outcome::Failed)));
     }
-    Ok((config.poll, empty))
+    Ok((config.poll, outcome))
 }
 
 pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
+    let (runtime, observations) = watch::channel(Snapshot::starting());
+    tokio::join!(
+        publisher::run(&pool, observations),
+        schedule(&pool, &shutdown, runtime)
+    );
+}
+
+async fn schedule(pool: &PgPool, shutdown: &CancellationToken, runtime: watch::Sender<Snapshot>) {
     let mut empty_cycles = 0;
     while !shutdown.is_cancelled() {
-        let (base, empty) = match cycle(&pool, &shutdown).await {
+        runtime.send_modify(Snapshot::begin);
+        let (base, outcome) = match cycle(pool, shutdown, &runtime).await {
             Ok(result) => result,
             Err(_) => {
                 tracing::warn!("Dream scheduler iteration failed");
-                (Duration::from_secs(5), false)
+                (Duration::from_secs(5), Outcome::Failed("DatabaseError"))
             }
         };
-        let delay = if empty {
+        let delay = if outcome == Outcome::Empty {
             let delay = (base * (1u32 << empty_cycles)).min(base.max(Duration::from_secs(15)));
             empty_cycles = (empty_cycles + 1).min(4);
             delay
@@ -324,6 +379,8 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
             empty_cycles = 0;
             base
         };
-        tokio::select! {_=shutdown.cancelled()=>return,_=sleep(delay)=>{}}
+        runtime.send_modify(|s| s.finish(outcome, delay));
+        tokio::select! {_=shutdown.cancelled()=>break,_=sleep(delay)=>{}}
     }
+    runtime.send_modify(Snapshot::stop);
 }

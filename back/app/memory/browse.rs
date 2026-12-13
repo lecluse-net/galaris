@@ -122,7 +122,7 @@ fn selection_statement(template: &str) -> String {
 pub(super) fn selection_with_catalogue(template: &str, catalogue: &str) -> String {
     let evidence = dream::evidence_source_sql();
     let memory =
-        include_str!("browse/memory_candidates.sql").replace("/* source admission */", &evidence);
+        concat!(include_str!("browse/memory_candidates.sql"), "\n", include_str!("process_visibility.sql")).replace("/* source admission */", &evidence);
     // Apply Memory's exact Unicode folding and field weights to live Document
     // fields. Its graph companion can lag behind the current revision.
     let folded_vector = include_str!("search_vector_folded.sql")

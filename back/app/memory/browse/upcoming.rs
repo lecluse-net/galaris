@@ -92,7 +92,7 @@ pub(crate) async fn call(
     let mut rows = sqlx::query_as::<_, Item>(&sql)
         .bind(agent)
         .bind(json!({"now":now,"kinds":[],"personal_subject":false,
-          "archive_accounts":accounts,"exclude_temporal":false,"exclude_topic":false,
+          "archive_accounts":accounts,"exclude_temporal":false,"exclude_topic":true,
           "exclude_agent":true,"exclude_managed":false}))
         .bind(start.with_timezone(&zone).year())
         .bind(end.with_timezone(&zone).year())

@@ -98,7 +98,7 @@ async fn candidates(
     let sql = include_str!("graph_state/candidates.sql")
         .replace(
             "/* graph filters */",
-            include_str!("graph_state/filters.sql"),
+            concat!(include_str!("graph_state/filters.sql"), "\n", include_str!("process_visibility.sql")),
         )
         .replace(
             "/* document rights */",

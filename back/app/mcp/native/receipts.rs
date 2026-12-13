@@ -10,6 +10,23 @@ pub(crate) struct ToolReceipt {
 }
 
 impl ToolReceipt {
+    pub(crate) fn rejection_code(&self) -> Option<&'static str> {
+        if !self.rejected {
+            return None;
+        }
+        match self.content.as_str()? {
+            INVALID_TOOL_ARGUMENTS => Some("invalid_arguments"),
+            text if self.binding.ask && text == approval::invalid_message(&self.binding) => {
+                Some("invalid_arguments")
+            }
+            text if self.binding.ask && text == approval::refused(&self.binding) => {
+                Some("permission_denied")
+            }
+            team_directory::TEAM_NOT_FOUND_MESSAGE => Some("not_found"),
+            _ => None,
+        }
+    }
+
     pub(crate) async fn verify(
         &self,
         tx: &mut Transaction<'_, Postgres>,

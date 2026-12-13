@@ -337,3 +337,42 @@ pub(super) fn cycle(owner: i32, goal: &Value, v: &Value) -> Result<Draft, Projec
         metadata: json!({"projection_version":2,"source_kind":"goal_cycle","goal_cycle_id":v["id"],"goal_id":goal["id"],"agent_id":owner,"sequence":v["sequence"],"status":v["status"],"verdict":v["verdict"],"work_id":v["work_id"]}),
     })
 }
+
+pub(super) fn procedure(id: i32, label: &str, description: &str) -> Result<Draft, ProjectionError> {
+    let mut body = Html::new(
+        label.trim(),
+        "The canonical Process definition governs this procedure.",
+    );
+    if !description.trim().is_empty() {
+        body.heading("Description");
+        body.0.push_str(&format!("<p>{}</p>", escape(description.trim()).replace('\n', "<br>")));
+    }
+    Ok(Draft {
+        title: format!("Procedure · {label}"),
+        content: body.finish()?,
+        keywords: vec!["process".into(), "procedure".into(), id.to_string(), label.into()],
+        metadata: json!({"projection_version":1,"process_definition_id":id}),
+    })
+}
+
+pub(super) fn result(
+    id: uuid::Uuid,
+    definition: i32,
+    label: &str,
+    output: &Value,
+) -> Result<Draft, ProjectionError> {
+    let mut body = Html::new(
+        &format!("Process result · {label}"),
+        "Private result from a successful Process run.",
+    );
+    body.0.push_str(&format!("<p>Run <code>{id}</code></p>"));
+    body.heading("Output");
+    let safe = crate::app::process::memory_output(output);
+    body.0.push_str(&format!("<pre><code class=\"language-json\">{}</code></pre>", escape(&safe)));
+    Ok(Draft {
+        title: format!("Process result · {label}"),
+        content: body.finish()?,
+        keywords: vec!["process".into(), "result".into(), "success".into(), label.into(), definition.to_string()],
+        metadata: json!({"projection_version":1,"process_definition_id":definition,"process_run_id":id}),
+    })
+}

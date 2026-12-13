@@ -19,7 +19,16 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
     sqlx::query("UPDATE public.voice_sessions SET status='COMPLETED' WHERE status='ACTIVE'")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("UPDATE public.dream_receipts SET status='error' WHERE mechanism_key=$1 AND status IN ('running','retry')").bind(KEY).execute(&mut *tx).await?;
+    sqlx::query("UPDATE public.dream_receipts SET status='error' WHERE mechanism_key=ANY($1) AND status IN ('running','retry')").bind(MECHANISMS.as_slice()).execute(&mut *tx).await?;
+    sqlx::query(concat!(
+        "INSERT INTO public.dream_receipts(id,mechanism_key,subject_kind,subject_id,status)
+         SELECT gen_random_uuid(),$1,'process_projection',subject,'success' FROM (",
+        include_str!("process/pending.sql"),
+        ") pending"
+    ))
+    .bind(process::KEY)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("UPDATE public.memory_items SET deleted_at=now() WHERE node_kind='document' AND deleted_at IS NULL").execute(&mut *tx).await?;
     sqlx::query("UPDATE public.document_tags SET deleted_at=now() WHERE deleted_at IS NULL")
         .execute(&mut *tx)
@@ -61,21 +70,27 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
     .execute(&mut *tx)
     .await?;
     let mut config = settings(&mut tx).await?;
+    let (runtime, _observations) = watch::channel(Snapshot::starting());
     assert!(config.enabled);
-    assert!(select(&mut tx, &config).await?.0.is_none());
+    assert!(select(&mut tx, &config, &runtime).await?.0.is_none());
     sqlx::query("UPDATE public.work SET next_attempt_at=now()+interval '1 hour' WHERE id=$1")
         .bind(source)
         .execute(&mut *tx)
         .await?;
     assert!(idle(&mut tx).await?);
     config.enabled = false;
-    assert!(select(&mut tx, &config).await?.0.is_none());
+    assert!(select(&mut tx, &config, &runtime).await?.0.is_none());
     config.enabled = true;
-    let first = select(&mut tx, &config).await?.0.unwrap();
+    let first = select(&mut tx, &config, &runtime).await?.0.unwrap();
     assert_eq!(first.identity(), Some(source));
-    assert!(select(&mut tx, &config).await?.0.is_none());
+    assert!(select(&mut tx, &config, &runtime).await?.0.is_none());
     let mut competitor = pool.begin().await?;
-    assert!(select(&mut competitor, &config).await?.0.is_none());
+    assert!(
+        select(&mut competitor, &config, &runtime)
+            .await?
+            .0
+            .is_none()
+    );
     competitor.rollback().await?;
     sqlx::query("WITH s AS (INSERT INTO public.services(code,label,description,connection_schema)
      VALUES($1,'Synthetic voice','','{}') RETURNING id),
@@ -87,12 +102,12 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
     .bind(format!("voice-{}",source.simple())).bind(agent).bind(source).execute(&mut *tx).await?;
     assert!(!apply(&mut tx, &first).await.unwrap());
     settle(&mut tx, &first, config.attempts, true).await?;
-    assert!(select(&mut tx, &config).await?.0.is_none());
+    assert!(select(&mut tx, &config, &runtime).await?.0.is_none());
     sqlx::query("UPDATE public.voice_sessions SET status='COMPLETED' WHERE id=$1")
         .bind(source)
         .execute(&mut *tx)
         .await?;
-    let resumed = select(&mut tx, &config).await?.0.unwrap();
+    let resumed = select(&mut tx, &config, &runtime).await?.0.unwrap();
     assert_eq!(resumed.id, first.id);
     assert_ne!(resumed.lease_token, first.lease_token);
     assert!(!apply(&mut tx, &first).await.unwrap());
@@ -102,7 +117,7 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
     .bind(first.id)
     .execute(&mut *tx)
     .await?;
-    let recovered = select(&mut tx, &config).await?.0.unwrap();
+    let recovered = select(&mut tx, &config, &runtime).await?.0.unwrap();
     assert_eq!(recovered.id, first.id);
     assert!(apply(&mut tx, &recovered).await.unwrap());
     settle(&mut tx, &resumed, config.attempts, false).await?;
@@ -113,18 +128,18 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
     .fetch_one(&mut *tx)
     .await?;
     assert_eq!(receipt, ("success".into(), 2, 1, None));
-    let next = select(&mut tx, &config).await?.0.unwrap();
+    let next = select(&mut tx, &config, &runtime).await?.0.unwrap();
     assert_eq!(next.identity(), Some(folder));
     assert!(apply(&mut tx, &next).await.unwrap());
     assert!(sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM public.document_tags t JOIN public.memory_items m
     ON m.id=t.memory_item_id WHERE t.id=$1 AND m.owner_user_id=$2 AND m.node_kind='folder' AND m.deleted_at IS NULL)")
     .bind(folder).bind(user).fetch_one(&mut *tx).await?);
-    assert!(select(&mut tx, &config).await?.1);
+    assert!(select(&mut tx, &config, &runtime).await?.1 == Outcome::Empty);
     sqlx::query("UPDATE public.memory_items SET lock_version=lock_version+1 WHERE id=$1")
         .bind(source)
         .execute(&mut *tx)
         .await?;
-    let changed = select(&mut tx, &config).await?.0.unwrap();
+    let changed = select(&mut tx, &config, &runtime).await?.0.unwrap();
     assert_ne!(first.id, changed.id);
     sqlx::query("UPDATE public.dream_receipts SET prepared_payload=$2 WHERE id=$1")
         .bind(changed.id)
@@ -133,13 +148,13 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
         .await?;
     assert!(!apply(&mut tx, &changed).await.unwrap());
     settle(&mut tx, &changed, config.attempts, false).await?;
-    assert!(select(&mut tx, &config).await?.1);
+    assert!(select(&mut tx, &config, &runtime).await?.1 == Outcome::Empty);
     sqlx::query("UPDATE public.dream_receipts SET attempts=$2 WHERE id=$1")
         .bind(changed.id)
         .bind(config.attempts)
         .execute(&mut *tx)
         .await?;
-    assert!(select(&mut tx, &config).await?.1);
+    assert!(select(&mut tx, &config, &runtime).await?.1 == Outcome::Empty);
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT status FROM public.dream_receipts WHERE id=$1")
             .bind(changed.id)
@@ -147,6 +162,60 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
             .await?,
         "error"
     );
+    publisher::attachments::verify(&mut tx, source).await?;
+    let definition: i32 = sqlx::query_scalar(
+        "WITH config AS (
+           INSERT INTO public.share_configs(id,resource_kind)
+           VALUES(gen_random_uuid(),'process') RETURNING id
+         )
+         INSERT INTO public.process_definitions(agent_id,service_id,engine_process_id,label,share_id,share_kind)
+         SELECT $1,s.id,$2,'Synthetic procedure',config.id,'process'
+         FROM config,public.services s WHERE s.code='process' RETURNING id",
+    )
+    .bind(agent)
+    .bind(source.to_string())
+    .fetch_one(&mut *tx)
+    .await?;
+    assert_eq!(process::count(&mut tx).await?, 1);
+    runtime.send_modify(Snapshot::begin);
+    let projection = select(&mut tx, &config, &runtime).await?.0.unwrap();
+    assert_eq!(projection.mechanism_key, process::KEY);
+    assert_eq!(
+        projection.subject_id,
+        format!("definition:{definition}:-:-")
+    );
+    assert_eq!(process::count(&mut tx).await?, 0);
+    settle(&mut tx, &projection, config.attempts, true).await?;
+    let retry = select(&mut tx, &config, &runtime).await?.0.unwrap();
+    assert_eq!(retry.id, projection.id);
+    assert!(!apply(&mut tx, &projection).await.unwrap());
+    assert!(apply(&mut tx, &retry).await.unwrap());
+    assert!(!apply(&mut tx, &retry).await.unwrap());
+    let result: (i32, Value) = sqlx::query_as(
+        "SELECT result_count,prepared_payload FROM public.dream_receipts WHERE id=$1 AND status='success'",
+    )
+    .bind(retry.id)
+    .fetch_one(&mut *tx)
+    .await?;
+    assert_eq!(
+        result,
+        (
+            1,
+            json!({"source_kind":"definition","source_id":definition.to_string()})
+        )
+    );
+    sqlx::query("UPDATE public.process_definitions SET deleted_at=clock_timestamp() WHERE id=$1")
+        .bind(definition)
+        .execute(&mut *tx)
+        .await?;
+    let archive = select(&mut tx, &config, &runtime).await?.0.unwrap();
+    assert_ne!(archive.subject_id, retry.subject_id);
+    assert!(apply(&mut tx, &archive).await.unwrap());
+    assert_eq!(process::count(&mut tx).await?, 0);
+    assert!(!sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM public.memory_items WHERE managed_source_kind='process_definition'
+           AND managed_source_ref=$1 AND deleted_at IS NULL)"
+    ).bind(format!("process_definition:{definition}")).fetch_one(&mut *tx).await?);
     tx.rollback().await?;
     Ok(())
 }

@@ -18,6 +18,7 @@ use crate::{
     },
     core::editorial::safe_text,
 };
+pub(in crate::app::memory) mod process;
 mod render;
 pub(in crate::app::memory) mod rebuild;
 pub(in crate::app::memory) use rebuild::rebuild;
@@ -61,7 +62,10 @@ impl Source {
                 search_text: &draft.content.1,
                 keywords: &draft.keywords,
                 metadata: draft.metadata,
-                filename: format!("{}.html", self.reference.replace(':', "-")),
+                filename: match self.kind {
+                    "process_definition" | "process_run" => format!("{}.html", self.reference.replace([':', '_'], "-")),
+                    _ => format!("{}.html", self.reference.replace(':', "-")),
+                },
             },
         )
         .await?;
