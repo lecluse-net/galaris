@@ -293,9 +293,15 @@ async fn rollup(owner: &Session, root: i64) {
         .reject(root, "transition", json!({"status":"DONE"}))
         .await;
     owner.reject(root, "move", json!({"parent_id":a})).await;
-    owner
-        .reject(a, "transition", json!({"status":"CLOSED"}))
-        .await;
+    assert_eq!(owner.get(a).await["status"], "NEW");
+    owner.apply(a, "transition", json!({"status":"CLOSED"})).await;
+    let closed = owner.get(a).await;
+    assert_eq!(closed["status"], "CLOSED");
+    assert_eq!(closed["progress"], 100);
+    owner.apply(a, "transition", json!({"status":"NEW"})).await;
+    let reopened = owner.get(a).await;
+    assert_eq!(reopened["status"], "NEW");
+    assert_eq!(reopened["progress"], 0);
     for id in [a, b] {
         owner
             .apply(id, "transition", json!({"status":"DONE"}))

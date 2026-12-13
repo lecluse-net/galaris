@@ -90,6 +90,7 @@ const PROJECT_CATEGORIES: Model = Model {
         C::required("id", "integer").generated("GENERATED ALWAYS AS IDENTITY"),
         C::required("code", "varchar(60)"),
         C::required("label", "varchar(150)"),
+        C::optional("icon", "text"),
         C::optional("description", "text"),
         C::required("position", "integer"),
         C::optional("archived_at", "timestamptz"),

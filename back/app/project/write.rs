@@ -17,7 +17,6 @@ struct Task {
     owned: bool,
     editable: bool,
     orphan: bool,
-    status: String,
     progress: i16,
     has_children: bool,
     description: String,
@@ -25,11 +24,11 @@ struct Task {
 
 async fn task(db: &mut PgConnection, a: &Caller, id: i32) -> Result<Task> {
     sqlx::query_as(concat!(include_str!("acl.sql"),
-      " SELECT t.project_id,t.parent_id,t.lock_version,v.owned,v.editable,s.code AS status,t.progress,t.description,
+      " SELECT t.project_id,t.parent_id,t.lock_version,v.owned,v.editable,t.progress,t.description,
        NOT EXISTS(SELECT FROM users WHERE id=t.owner_user_id AND is_active)
        AND NOT EXISTS(SELECT FROM agents WHERE id=t.owner_agent_id AND deleted_at IS NULL) AS orphan,
        EXISTS(SELECT FROM project_tasks c WHERE c.parent_id=t.id AND c.archived_at IS NULL AND c.deleted_at IS NULL) AS has_children
-       FROM visible v JOIN project_tasks t ON t.id=v.id JOIN project_task_status s ON s.id=t.status_id WHERE v.id=$4"))
+       FROM visible v JOIN project_tasks t ON t.id=v.id WHERE v.id=$4"))
     .bind(a.user).bind(a.agent).bind(a.admin).bind(id).fetch_optional(db).await?.ok_or_else(missing)
 }
 
@@ -176,12 +175,7 @@ async fn transition(db: &mut PgConnection, id: i32, t: &Task, p: &Value) -> Resu
     let progress: Option<i16> = required(&p["progress"])?;
     let status = match p["status"].as_str() {
         Some("CLOSED") if !t.owned => return Err(denied()),
-        Some("CLOSED") if t.status != "DONE" => return Err(conflict()),
-        Some("CLOSED") => "CLOSED",
-        Some("DONE") => "DONE",
-        Some("NEW") if t.status != "CLOSED" => "NEW",
         Some("IN_PROGRESS") | None if progress == Some(100) => "DONE",
-        Some("NEW") => return Err(conflict()),
         Some(code) => code,
         None if progress.is_some() => "IN_PROGRESS",
         _ => return Err(invalid()),
@@ -287,6 +281,10 @@ pub(super) async fn mutate(
     let mut reciprocal = None;
     let id = if action == "create" {
         let id = create(db, a, p).await?;
+        if !p["status"].is_null() || !p["progress"].is_null() {
+            let initial = task(db, a, id).await?;
+            transition(db, id, &initial, p).await?;
+        }
         if edit(db, id, p).await?.is_some_and(|s| !s.is_empty()) {
             changes["description_changed"] = json!(true)
         }
@@ -529,6 +527,10 @@ pub(super) async fn configure(db: &mut PgConnection, p: &Value) -> Result<Value>
         }
     };
     let archived = p["archived"].as_bool().unwrap_or(false);
+    let icon: Option<String> = required(&p["icon"])?;
+    if icon.as_ref().is_some_and(|s| s.len() > 262144) {
+        return Err(invalid());
+    }
     let sql = if table == "project_task_status" {
         format!(
             "INSERT INTO {table}(code,label,position,archived_at,min_progress,max_progress)
@@ -545,9 +547,16 @@ pub(super) async fn configure(db: &mut PgConnection, p: &Value) -> Result<Value>
         .bind(label)
         .bind(position)
         .bind(archived)
-        .fetch_optional(db)
+        .fetch_optional(&mut *db)
         .await
         .map_err(input_error)?
         .ok_or_else(invalid)?;
+    if table == "project_categories" && p.get("icon").is_some() {
+        sqlx::query("UPDATE project_categories SET icon=$2 WHERE id=$1")
+            .bind(id)
+            .bind(icon)
+            .execute(db)
+            .await?;
+    }
     Ok(json!({"id":id}))
 }
