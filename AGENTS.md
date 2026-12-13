@@ -9,7 +9,7 @@ for any agent modifying the repository.
 When sources disagree, use this order of authority:
 
 1. Contracts, models, implementation, and tests in the repository.
-2. `.env.example`, `back/src/core/settings.rs`, and module declarations.
+2. `.env.example`, `back/core/settings.rs`, and module declarations.
 3. `docs/fr/dev/README.md` and accepted decisions in `project/decisions/`.
 4. `docs/fr/architecture/generated/project-map.md`, regenerated from the code.
 5. Files in `project/plans/`, which describe intent and whose status is indexed in
@@ -199,14 +199,14 @@ verify compatibility on real consumer workflows before claiming parity.
 
 ## Repository architecture
 
-The active module lists are `back/src/modules.rs` and `front/modules.ts`.
+The active module lists are `back/modules.rs` and `front/modules.ts`.
 `back-python/modules.py` describes the historical reference only.
 
 | Layer | Responsibility | Dependency rule |
 |---|---|---|
-| `back/src/core` | Reusable infrastructure: DB, API, auth, RBAC, i18n, websocket | Never depends on `app` or `bridge` |
-| `back/src/app` | Galaris business domains | Consumes other domains' public interfaces |
-| `back/src/bridge` | External system adapters | Translates external protocols into Galaris contracts |
+| `back/core` | Reusable infrastructure: DB, API, auth, RBAC, i18n, websocket | Never depends on `app` or `bridge` |
+| `back/app` | Galaris business domains | Consumes other domains' public interfaces |
+| `back/bridge` | External system adapters | Translates external protocols into Galaris contracts |
 | `front/core` | Shell, API, auth, navigation, i18n | Contains no application business logic |
 | `front/app` | Domain pages and state | Declared modules and file-based routes |
 | `front/bridge` | External system configuration and guides | Contributes to generic screens without duplicating business domains |

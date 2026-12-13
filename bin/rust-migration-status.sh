@@ -86,7 +86,7 @@ report=$(
         ' back-python/modules.py
         while IFS= read -r -d '' path; do
             case $path in
-                back-python/*.py|back/src/*.rs|back/src/*.sql|back/tests/*.sh|back/tests/*.rs|back/tests/*.py)
+                back-python/*.py|back/*.rs|back/*.sql|back/tests/*.sh|back/tests/*.py)
                     [[ $path != *'|'* && $path != *$'\n'* ]] || exit 2
                     printf 'file|%s\n' "$path" ;;
             esac
@@ -106,7 +106,7 @@ report=$(
 )
 
 if [[ $(git rev-parse --short HEAD) != "$revision" || $(fingerprint) != "$snapshot" ]]; then
-    echo 'Le checkout a changé pendant le relevé. Relancer la commande pour mesurer un état cohérent.' >&2
+    echo 'The checkout changed during the scan. Run the command again for a consistent result.' >&2
     exit 2
 fi
 printf '%s\n' "$report"

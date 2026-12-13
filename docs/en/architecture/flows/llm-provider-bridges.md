@@ -54,8 +54,8 @@ identities, including through the profile API. See [decision 0290](../../../../p
 
 ## Add a Provider
 
-For the installed server, use `back/src/bridge/`, `back/src/app/llm/`
-and the `back/src/modules.rs` registry. The following Python steps apply
+For the installed server, use `back/bridge/`, `back/app/llm/`
+and the `back/modules.rs` registry. The following Python steps apply
 only to the archived reference and its tests.
 
 1. Create `back-python/bridge/<code>/__init__.py`.

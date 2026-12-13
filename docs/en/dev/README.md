@@ -104,8 +104,8 @@ LangGraph and Alembic are not part of the architecture.
 
 ### Runtime Health and Supervision
 
-The server registers background tasks in `back/src/main.rs`. The supervisor
-in `back/src/core/health.rs` tracks critical tasks and restarts. Domains
+The server registers background tasks in `back/main.rs`. The supervisor
+in `back/core/health.rs` tracks critical tasks and restarts. Domains
 retain responsibility for leases, transitions and idempotency keys.
 
 - `/api/health` and `/api/health/live` check that the process responds.
@@ -153,7 +153,7 @@ Legacy installations need the old Python backend only until migration finishes.
 
 For qualified bundles, retain the complete `RELEASE_DIR` at its original path
 and the qualified images. The Rust CLI `galaris-backend release` in
-`back/src/core/release.rs` produces and verifies release evidence.
+`back/core/release.rs` produces and verifies release evidence.
 The qualification host retains the Python reference image for test fixtures.
 The bundle records its identity in `REFERENCE_IMAGE_ID`. See the
 [qualification workflow](reliability-operations.md).
@@ -195,7 +195,7 @@ actions and JSON backup.
 ## 2. Layers and Modules
 
 ```text
-back/src/              Rust server
+back/                  Rust server
 ├── main.rs               HTTP server, commands and background jobs
 ├── modules.rs            module registry
 ├── core/                 infrastructure, access and DbAdmin
@@ -224,8 +224,8 @@ front/
 bridge/
 ```
 
-The active registry is `back/src/modules.rs`. The server assembles routes
-and background tasks in `back/src/main.rs`. The Python description below
+The active registry is `back/modules.rs`. The server assembles routes
+and background tasks in `back/main.rs`. The Python description below
 covers the archived registry in `back-python/modules.py` and its tests.
 
 Domain maintenance jobs receive the `core.scheduling.PeriodicJobRegistrar` contract from `main`;
@@ -251,7 +251,7 @@ Dependency rules:
 - `core` does not depend on `app`;
 - an `app` domain uses another domain's public facades, not its ORM details;
 - a `bridge` adapts an external system to Galaris contracts;
-- `front/bridge` exposes the configuration and guide for its `back/src/bridge`, without duplicating
+- `front/bridge` exposes the configuration and guide for its `back/bridge`, without duplicating
   the domain's business workflow;
 - bootstrap imports may assemble modules, but business logic must not rely on their implicit
   import order.

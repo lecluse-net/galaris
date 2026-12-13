@@ -55,8 +55,8 @@ fournisseurs, y compris via l'API de profils. Voir la [décision 0290](../../../
 
 ## Ajouter un fournisseur
 
-Pour le serveur installé, utilisez `back/src/bridge/`, `back/src/app/llm/`
-et le registre `back/src/modules.rs`. Les étapes Python suivantes concernent
+Pour le serveur installé, utilisez `back/bridge/`, `back/app/llm/`
+et le registre `back/modules.rs`. Les étapes Python suivantes concernent
 uniquement l’archive de référence et ses tests.
 
 1. Créer `back-python/bridge/<code>/__init__.py`.

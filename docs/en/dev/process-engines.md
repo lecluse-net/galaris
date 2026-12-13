@@ -4,7 +4,7 @@
 
 The Python examples in this guide describe the historical contract in
 `back-python/app/process/` for tests and migration comparisons. For the installed
-server, check the capabilities and tests in `back/src/app/process/`.
+server, check the capabilities and tests in `back/app/process/`.
 Only a Rust integration can activate an engine on that server.
 
 ## 1. Choose the integration path

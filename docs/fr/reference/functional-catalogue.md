@@ -6002,7 +6002,7 @@ Ces fonctions exigent également les autorisations d’inspection de Galaris et 
 
 ### Comment ce catalogue est établi
 
-La revue croise les déclarations `back/src/modules.rs`, `back-python/modules.py` et `front/modules.ts`, la cartographie générée,
+La revue croise les déclarations `back/modules.rs`, `back-python/modules.py` et `front/modules.ts`, la cartographie générée,
 les routers HTTP/WebSocket, les schémas et contrats, les déclarations MCP, les services des parcours,
 les tests métier, les catalogues d’interface et les guides. Une route de compatibilité ou une table
 ne devient pas artificiellement une nouvelle fonctionnalité : les capacités sont regroupées par

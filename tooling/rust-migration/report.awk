@@ -13,10 +13,10 @@ function add_file(path,    parts, depth, i, start, layer, name, file, module, te
         start = 2
         lang = "py"
         if (depth == 2 && file != "conftest.py") module = "bootstrap"
-    } else if (parts[2] == "src") {
-        start = 3
+    } else if (parts[1] == "back" && parts[2] != "tests") {
+        start = 2
         lang = file ~ /\.sql$/ ? "sql" : "rs"
-        if (depth == 3) module = "bootstrap"
+        if (depth == 2) module = "bootstrap"
     } else if (parts[2] == "tests") {
         if (parts[3] == "dbadmin") module = "core.dbadmin"
         else if (file ~ /^document-/) module = "app.document"

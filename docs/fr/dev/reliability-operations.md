@@ -217,7 +217,7 @@ La production et la vérification des preuves se font entièrement en Rust.
 | `qualify` | Après les essais du serveur autonome, les parcours navigateur et les contrôles d’images, `make tests-release` lie `QUALIFICATION.json` aux images testées et à l’empreinte de la preuve de migration. |
 | `promote` | Le déploiement, la sauvegarde et la restauration vérifient les preuves, les images installées et la configuration Compose effective. |
 
-Les tests de `back/src/core/release/tests.rs` couvrent notamment le rejet
+Les tests de `back/core/release/tests.rs` couvrent notamment le rejet
 d’une preuve modifiée après qualification, d’une image remplacée et d’une
 configuration Compose incohérente. Le diagnostic indique le nom du réglage
 en cause sans en afficher la valeur.

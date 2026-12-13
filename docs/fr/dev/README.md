@@ -106,8 +106,8 @@ LangGraph et Alembic ne font pas partie de l’architecture.
 
 ### Santé et supervision du runtime
 
-Le serveur déclare ses tâches de fond dans `back/src/main.rs`. Le superviseur
-de `back/src/core/health.rs` suit les tâches critiques et les redémarrages.
+Le serveur déclare ses tâches de fond dans `back/main.rs`. Le superviseur
+de `back/core/health.rs` suit les tâches critiques et les redémarrages.
 Les domaines restent responsables de leurs baux, transitions et clés d’idempotence.
 
 - `/api/health` et `/api/health/live` vérifient que le processus répond.
@@ -158,7 +158,7 @@ la fin de la migration d’une installation historique.
 
 Pour un lot qualifié, gardez le dossier `RELEASE_DIR` complet à son emplacement
 initial et les images qualifiées. La CLI Rust `galaris-backend release` de
-`back/src/core/release.rs` produit et vérifie les preuves de livraison.
+`back/core/release.rs` produit et vérifie les preuves de livraison.
 L’image Python de référence reste sur la machine de qualification pour les tests.
 Le lot conserve son identifiant dans `REFERENCE_IMAGE_ID`. Voir le
 [parcours de qualification](reliability-operations.md).
@@ -205,7 +205,7 @@ les actions conditionnelles et la sauvegarde JSON.
 ## 2. Couches et modules
 
 ```text
-back/src/              serveur Rust
+back/                  serveur Rust
 ├── main.rs               serveur HTTP, commandes et tâches de fond
 ├── modules.rs            registre des modules
 ├── core/                 infrastructure, accès et DbAdmin
@@ -234,8 +234,8 @@ front/
 bridge/
 ```
 
-Le registre actif est `back/src/modules.rs`. Le serveur compose les routes et
-les traitements de fond dans `back/src/main.rs`. La description Python
+Le registre actif est `back/modules.rs`. Le serveur compose les routes et
+les traitements de fond dans `back/main.rs`. La description Python
 ci-dessous concerne l’archive `back-python/modules.py` et ses tests.
 
 Les traitements périodiques des domaines reçoivent le contrat
@@ -262,7 +262,7 @@ Règles de dépendance :
 - `core` ne dépend pas de `app` ;
 - un domaine `app` utilise les façades publiques d’un autre domaine, pas ses détails ORM ;
 - un `bridge` adapte un système externe aux contrats Galaris ;
-- un `front/bridge` expose la configuration et le guide de son `back/src/bridge`, sans dupliquer
+- un `front/bridge` expose la configuration et le guide de son `back/bridge`, sans dupliquer
   le workflow métier du domaine ;
 - les imports de bootstrap peuvent assembler les modules, mais la logique métier ne doit
   pas s’appuyer sur leur ordre d’import implicite.

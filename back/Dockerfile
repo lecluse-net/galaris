@@ -6,8 +6,11 @@ RUN mkdir -p "$TMPDIR" \
     && apt-get install -y --no-install-recommends libclang-dev libkrb5-dev libssl-dev pkg-config \
     && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock ./
-RUN mkdir -p src && touch src/main.rs && cargo fetch --locked
-COPY src ./src
+RUN cargo fetch --locked
+COPY main.rs modules.rs installation_assistant.rs ./
+COPY app ./app
+COPY bridge ./bridge
+COPY core ./core
 COPY assets/agent/galaris.jpg ./assets/agent/galaris.jpg
 
 FROM builder AS release

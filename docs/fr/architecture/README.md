@@ -7,7 +7,7 @@ connaissance : les invariants expliqués par des humains et une cartographie rec
 automatiquement depuis le code.
 
 Le serveur installé est `rust-backend`. Ses modules sont déclarés dans
-`back/src/modules.rs`. Les liens vers `back-python/` et les analyses de
+`back/modules.rs`. Les liens vers `back-python/` et les analyses de
 couplage Python documentent l’archive de référence, absente du serveur déployé.
 
 ## Parcours conseillé

@@ -1,0 +1,207 @@
+{
+  "tools_available": [
+    "${count} MCP function(s) available",
+    "${count} fonction(s) MCP disponible(s)",
+    "${count} 个 MCP 功能可用"
+  ],
+  "connection_error": [
+    "The external MCP server could not be reached.",
+    "Le serveur MCP externe n’a pas pu être joint.",
+    "无法连接外部 MCP 工具器。"
+  ],
+  "configuration_failed": [
+    "The MCP configuration is invalid.",
+    "La configuration MCP est invalide.",
+    "MCP 配置无效。"
+  ],
+  "dns_summary": [
+    "The MCP server hostname could not be resolved.",
+    "Le nom d’hôte du serveur MCP ne peut pas être résolu.",
+    "无法解析 MCP 工具器主机名。"
+  ],
+  "tcp_summary": [
+    "The address resolves, but the MCP server port is unreachable.",
+    "L’adresse est résolue, mais le port du serveur MCP est inaccessible.",
+    "地址解析成功，但无法访问 MCP 工具器端口。"
+  ],
+  "tls_summary": [
+    "The port is reachable, but the TLS handshake failed.",
+    "Le port est accessible, mais la négociation TLS a échoué.",
+    "端口可访问，但 TLS 握手失败。"
+  ],
+  "process_failed": [
+    "This diagnostic does not run MCP stdio commands.",
+    "Ce diagnostic n’exécute pas de commande MCP stdio.",
+    "此诊断不会执行 MCP stdio 命令。"
+  ],
+  "authentication_failed": [
+    "The MCP server is reachable, but authentication was rejected.",
+    "Le serveur MCP est accessible, mais l’authentification a été refusée.",
+    "服务器可访问，但身份验证被拒绝。"
+  ],
+  "authorization_failed": [
+    "The MCP server is reachable, but the credentials or their permissions were rejected.",
+    "Le serveur MCP est accessible, mais les identifiants ou leurs autorisations ont été refusés.",
+    "服务器可访问，但凭据或其权限被拒绝。"
+  ],
+  "endpoint_failed": [
+    "The server responds, but the MCP endpoint path was not found.",
+    "Le serveur répond, mais le chemin MCP est introuvable.",
+    "服务器有响应，但未找到 MCP 端点路径。"
+  ],
+  "protocol_failed": [
+    "The server responds, but MCP protocol negotiation failed.",
+    "Le serveur répond, mais la négociation du protocole MCP a échoué.",
+    "服务器有响应，但 MCP 协议协商失败。"
+  ],
+  "timeout": [
+    "The MCP server did not respond before the test timeout.",
+    "Le serveur MCP n’a pas répondu avant le délai du test.",
+    "MCP 工具器未在测试超时前响应。"
+  ],
+  "server_failed": [
+    "The MCP server is reachable, but it returned an internal error.",
+    "Le serveur MCP est accessible, mais il a retourné une erreur interne.",
+    "服务器可访问，但返回了内部错误。"
+  ],
+  "server_creation_failed": [
+    "The MCP client could not be built from this configuration.",
+    "Le client MCP n’a pas pu être construit à partir de cette configuration.",
+    "无法根据此配置创建 MCP 客户端。"
+  ],
+  "configuration_detail": [
+    "Configuration rejected: ${detail}",
+    "Configuration refusée : ${detail}",
+    "配置被拒绝：${detail}"
+  ],
+  "configuration_valid": [
+    "Valid configuration: ${transport} transport, ${auth_type} authentication.",
+    "Configuration valide : transport ${transport}, authentification ${auth_type}.",
+    "配置有效：${transport} 传输，${auth_type} 身份验证。"
+  ],
+  "network_not_applicable_stdio": [
+    "DNS, TCP, and TLS do not apply to the stdio transport.",
+    "DNS, TCP et TLS ne s’appliquent pas au transport stdio.",
+    "DNS、TCP 和 TLS 不适用于 stdio 传输。"
+  ],
+  "process_pending": [
+    "The stdio process will be started during MCP negotiation.",
+    "Le processus stdio sera lancé pendant la négociation MCP.",
+    "stdio 进程将在 MCP 协商期间启动。"
+  ],
+  "url_invalid": [
+    "The URL must use HTTP or HTTPS and contain a valid hostname.",
+    "L’URL doit utiliser HTTP ou HTTPS et contenir un nom d’hôte valide.",
+    "URL 必须使用 HTTP 或 HTTPS 并包含有效主机名。"
+  ],
+  "dns_timeout": [
+    "DNS resolution for ${host} timed out.",
+    "La résolution DNS de ${host} a expiré.",
+    "解析 ${host} 的 DNS 超时。"
+  ],
+  "dns_failed": [
+    "DNS resolution for ${host} failed.",
+    "La résolution DNS de ${host} a échoué.",
+    "解析 ${host} 的 DNS 失败。"
+  ],
+  "dns_no_address": [
+    "${host} has no usable IPv4 or IPv6 address.",
+    "${host} ne possède aucune adresse IPv4 ou IPv6 utilisable.",
+    "${host} 没有可用的 IPv4 或 IPv6 地址。"
+  ],
+  "dns_success": [
+    "${host} resolves to: ${addresses}.",
+    "${host} est résolu vers : ${addresses}.",
+    "${host} 解析为：${addresses}。"
+  ],
+  "tcp_timeout": [
+    "The TCP connection to port ${port} timed out.",
+    "La connexion TCP au port ${port} a expiré.",
+    "连接端口 ${port} 的 TCP 请求超时。"
+  ],
+  "tcp_failed": [
+    "None of the resolved addresses accepts a TCP connection on port ${port}.",
+    "Aucune adresse résolue n’accepte une connexion TCP sur le port ${port}.",
+    "所有已解析地址都拒绝了端口 ${port} 的 TCP 连接。"
+  ],
+  "tcp_success": [
+    "TCP connection established with ${address}:${port}.",
+    "Connexion TCP établie avec ${address}:${port}.",
+    "已建立到 ${address}:${port} 的 TCP 连接。"
+  ],
+  "tls_not_used": [
+    "TLS is not used by this HTTP URL.",
+    "TLS n’est pas utilisé par cette URL HTTP.",
+    "此 HTTP URL 未使用 TLS。"
+  ],
+  "tls_timeout": [
+    "The TLS handshake with ${host} timed out.",
+    "La négociation TLS avec ${host} a expiré.",
+    "与 ${host} 的 TLS 握手超时。"
+  ],
+  "tls_failed": [
+    "The TLS handshake or certificate validation for ${host} failed.",
+    "La négociation TLS ou la validation du certificat de ${host} a échoué.",
+    "与 ${host} 的 TLS 握手或证书验证失败。"
+  ],
+  "tls_success": [
+    "TLS handshake succeeded and the certificate for ${host} was validated.",
+    "Négociation TLS réussie et certificat de ${host} validé.",
+    "TLS 握手成功，已验证 ${host} 的证书。"
+  ],
+  "auth_not_verified": [
+    "Credentials are configured, but no application response was available to verify them.",
+    "Les identifiants sont configurés, mais aucune réponse applicative n’a permis de les vérifier.",
+    "已配置凭据，但没有应用响应可供验证。"
+  ],
+  "auth_not_configured": [
+    "No authentication is configured.",
+    "Aucune authentification n’est configurée.",
+    "未配置身份验证。"
+  ],
+  "protocol_not_attempted": [
+    "MCP negotiation was not attempted because of the preceding network failure.",
+    "La négociation MCP n’a pas été tentée à cause de l’échec réseau précédent.",
+    "由于前面的网络故障，未尝试 MCP 协商。"
+  ],
+  "auth_rejected": [
+    "The server returned HTTP 401: authentication rejected.",
+    "Le serveur a retourné HTTP 401 : authentification refusée.",
+    "服务器返回 HTTP 401：身份验证被拒绝。"
+  ],
+  "authorization_rejected": [
+    "The server returned HTTP 403: credentials or permissions rejected.",
+    "Le serveur a retourné HTTP 403 : identifiants ou autorisations refusés.",
+    "服务器返回 HTTP 403：凭据或权限被拒绝。"
+  ],
+  "process_started": [
+    "The MCP stdio process started and responded.",
+    "Le processus MCP stdio a démarré et répondu.",
+    "stdio 进程已启动并响应。"
+  ],
+  "auth_accepted": [
+    "MCP negotiation succeeded with the configured credentials.",
+    "La négociation MCP a réussi avec les identifiants configurés.",
+    "使用配置的凭据成功完成 MCP 协商。"
+  ],
+  "protocol_success": [
+    "MCP protocol initialization and negotiation succeeded.",
+    "Initialisation et négociation du protocole MCP réussies.",
+    "MCP 协议初始化和协商成功。"
+  ],
+  "discovery_success": [
+    "${count} function(s) advertised by the server.",
+    "${count} fonction(s) annoncée(s) par le serveur.",
+    "服务器声明了 ${count} 个功能。"
+  ],
+  "tool_not_found": [
+    "Service ${service_id} not found",
+    "Service ${service_id} introuvable",
+    "未找到服务 ${service_id}"
+  ],
+  "invalid_tool_definition": [
+    "The service definition is invalid",
+    "La définition du service est invalide",
+    "服务定义无效"
+  ]
+}

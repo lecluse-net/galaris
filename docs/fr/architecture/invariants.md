@@ -9,7 +9,7 @@ contrat, les tests et cette documentation.
 | ID | Invariant | Autorité principale |
 |---|---|---|
 | INV-01 | PostgreSQL est la source durable des travaux, objectifs, process et journaux métier. | Modèles et services SQLAlchemy |
-| INV-02 | `back/src/core` ne dépend jamais de `app` ni de `bridge`. | `architecture_check.py` |
+| INV-02 | `back/core` ne dépend jamais de `app` ni de `bridge`. | `architecture_check.py` |
 | INV-03 | Les domaines communiquent par package public, `contracts`, `facade`, `interface` ou port. | Tests AST et revues |
 | INV-04 | `app.agent` orchestre ; `app.work` persiste et ordonnance, sans dépendance inverse directe. | `AgentWorkPort` et tests agent |
 | INV-05 | Driver, politique et modèle d’un run sont figés avant l’appel du runtime. | Contrats `app.agent` |

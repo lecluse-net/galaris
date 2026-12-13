@@ -40,7 +40,7 @@ while read -r image_id image_tag; do
 done < "$RELEASE_DIR/IMAGE_IDS"
 tests_sha256=$(sha256sum bin/test-release.sh bin/test-e2e.sh bin/security-check.sh bin/test-embedded-harness-image.sh \
   bin/test-release-standalone.sh compose.e2e.yaml compose.e2e-reference.yaml compose.release-e2e.yaml compose.release-reference.yaml compose.release-standalone.yaml \
-  back-python/scripts/qualify_embedded_harness_image.py back/src/core/release.rs back/src/core/release/*.rs e2e/fixtures/browser-token \
+  back-python/scripts/qualify_embedded_harness_image.py back/core/release.rs back/core/release/*.rs e2e/fixtures/browser-token \
   | sha256sum | cut -d ' ' -f1)
 "${qualification[@]}" qualify /evidence --standalone-tested --tests-commit "$(git rev-parse HEAD)" --tests-sha256 "$tests_sha256"
 cp "$RELEASE_DIR/IMAGE_IDS" "$RELEASE_DIR/TESTED_IMAGE_IDS"

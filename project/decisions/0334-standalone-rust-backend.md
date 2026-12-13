@@ -63,7 +63,7 @@ arbitrary Python checkpoints or replay effects whose outcome is unknown.
 
 The standalone server publishes the public OpenAPI contract and Swagger UI
 without a running Python application. The contract in
-`back/src/core/http/openapi/public.json` starts from the reference API
+`back/core/http/openapi/public.json` starts from the reference API
 at `7bd5bef2`. Changes to request or response formats must update this file
 and the relevant consumer tests. At startup the server matches each operation
 against the assembled router without invoking its handler. It removes missing

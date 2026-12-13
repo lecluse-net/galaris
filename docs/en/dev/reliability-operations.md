@@ -200,7 +200,7 @@ disabled. Rust handles all evidence generation and verification.
 | `qualify` | After standalone server checks, browser workflows and image checks, `make tests-release` binds `QUALIFICATION.json` to the tested images and the digest of the upgrade evidence. |
 | `promote` | Deployment, backup and restore verify the evidence, installed images and effective Compose configuration. |
 
-Tests in `back/src/core/release/tests.rs` cover rejection of evidence changed
+Tests in `back/core/release/tests.rs` cover rejection of evidence changed
 after qualification, replaced images and inconsistent Compose settings.
 Diagnostics identify the affected setting without revealing its value.
 

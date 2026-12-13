@@ -15,15 +15,15 @@ receipt|app.example
 receipt|core.websocket
 file|back-python/app/task/router.py
 file|back-python/app/task/tests/test_router.py
-file|back/src/app/work/native_router.rs
-file|back/src/app/work/models.rs
-file|back/src/app/example/router.rs
+file|back/app/work/native_router.rs
+file|back/app/work/models.rs
+file|back/app/example/router.rs
 file|back-python/core/websocket.py
-file|back/src/core/websocket.rs
-contract|app.work|read|wired|work|back/src/app/work/native_router.rs|Read works
+file|back/core/websocket.rs
+contract|app.work|read|wired|work|back/app/work/native_router.rs|Read works
 contract|app.work|write|absent|-|-|Write works
-contract|app.example|read|wired|-|back/src/app/example/router.rs|Read the example
-contract|core.websocket|transport|wired|-|back/src/core/websocket.rs|Transport wired directly by server bootstrap
+contract|app.example|read|wired|-|back/app/example/router.rs|Read the example
+contract|core.websocket|transport|wired|-|back/core/websocket.rs|Transport wired directly by server bootstrap
 EOF
 }
 

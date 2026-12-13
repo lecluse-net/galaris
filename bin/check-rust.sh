@@ -18,4 +18,6 @@ else
         printf '\nFROM builder AS checks\nRUN rustup component add clippy rustfmt\n'
     } | docker build --quiet --target checks --file - back)
 fi
-docker run --rm --pull never --network none "$image" cargo "${command[@]}"
+# The server and its test harness can exhaust memory when checked together.
+docker run --rm --pull never --network none -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}" \
+    "$image" cargo "${command[@]}"
