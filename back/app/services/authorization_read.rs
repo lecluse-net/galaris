@@ -59,7 +59,7 @@ fn preview_change(input: &DirectoryApprovalInput) -> Option<String> {
         return Some(path.to_owned());
     }
     match input {
-        DirectoryApprovalInput::SearchWeb(args) => Some(args.to_string()),
+        DirectoryApprovalInput::Browser(_, args, _) | DirectoryApprovalInput::SearchWeb(args) => Some(args.to_string()),
         DirectoryApprovalInput::Mail(mail)=>Some(mail.preview()),
         DirectoryApprovalInput::Inspect(_, args) => Some(args.to_string()),
         DirectoryApprovalInput::Service(change) => Some(change.preview()),
@@ -83,6 +83,7 @@ fn preview_change(input: &DirectoryApprovalInput) -> Option<String> {
 impl Titles {
     fn for_read(&self, read: Action, service_skill: bool) -> &'static str {
         match read {
+            Action::Browser(tool) => tool.description,
             Action::SearchWeb => super::native_capabilities::search::SEARCH_WEB.description,
             Action::MailProcess=>"Allow processing of one incoming email",
             Action::MailChange(op)=>op.tool().description,
@@ -498,7 +499,7 @@ const TEAM_APPROVALS: &str = "SELECT request.id, request.agent_id, request.appro
              AND (request.context_key LIKE 'work:%' OR request.context_key LIKE 'principal:%'))
          OR (NOT request.dispatch_expected AND jsonb_typeof(service.mail_config)='object' AND request.capability_name='mail_process' AND (request.context_key LIKE 'principal:%' OR request.context_key LIKE 'work:%'))
          OR (NOT request.dispatch_expected AND jsonb_typeof(service.mail_config)='object' AND request.capability_name IN ('mail_set_flags','mail_move','mail_trash','mail_send','mail_reply','mail_forward') AND (request.context_key LIKE 'principal:%' OR request.context_key LIKE 'work:%'))
-         OR (NOT request.dispatch_expected AND service.code='browser' AND request.capability_name='search_web' AND request.context_key LIKE 'work:%')
+         OR (NOT request.dispatch_expected AND service.code='browser' AND request.capability_name IN ('search_web','browser_open','browser_navigate','browser_content','browser_screenshot','browser_click','browser_type','browser_press','browser_scroll','browser_back') AND request.context_key LIKE 'work:%')
          OR (NOT request.dispatch_expected AND service.code='file_sharing' AND request.capability_name='file_create' AND request.context_key LIKE 'work:%')
          OR (NOT request.dispatch_expected AND service.code='agent' AND (request.capability_name IN ('team_list','team_members','agent_list') OR ((request.capability_name IN ('agent_harness_set','agent_harness_reset')) AND (request.context_key LIKE 'work:%' OR request.context_key LIKE 'principal:%')))))
       AND request.runtime='internal' AND (request.context_key LIKE 'deep:%:submission:%' OR

@@ -449,7 +449,6 @@ pub(crate) async fn execute(
             }
             Err(error) => return Err(error),
         };
-        request.deadline_seconds = Some(call_deadline(&claim, timeout_minutes));
         let transport = match (image, external_protocol(&claim, &request)) {
             (Some(image), Some(ExternalProtocol::Chat))=>model.driver.physical_call_for(call_id).with_client_image(image),
             (Some(image), Some(ExternalProtocol::Responses))=>model.driver.physical_responses_for(
@@ -483,6 +482,7 @@ pub(crate) async fn execute(
             call_id,
             scope,
             &transport,
+            call_deadline(&claim, timeout_minutes),
             next_call.is_none() && !work_objective,
             shutdown,
         ))
@@ -509,7 +509,8 @@ pub(crate) async fn execute(
             }
             PhysicalOutcome::Probe(pending) => {
                 match Box::pin(pending.run(store,pool,encryption,&claim,&request,shutdown)).await{
-                    Ok(chain)=>Some(NextCall::Tools(call_id,chain)),
+                    Ok(None)=>return Ok(()),
+                    Ok(Some(chain))=>Some(NextCall::Tools(call_id,chain)),
                     Err(error)=>return end_without_call(store,pool,encryption,&claim,&request,error,shutdown.is_cancelled()).await,
                 }
             }
@@ -1225,12 +1226,14 @@ async fn drive(
     call_id: Uuid,
     mut scope: CallScope,
     transport: &PhysicalRigCall<'_>,
+    deadline_seconds: f64,
     can_fall_back: bool,
     shutdown: &CancellationToken,
 ) -> Result<PhysicalOutcome, StoreError> {
     let cancellation = CancellationToken::new();
     // Keep the durable request used by origin/retry validation unchanged.
     let mut native_request = request.clone();
+    native_request.deadline_seconds = Some(deadline_seconds);
     if let Some(prompt) = scope.eager_system_prompt.take() {
         native_request.system_prompt = prompt;
     }
@@ -1242,7 +1245,7 @@ async fn drive(
     } else if (proxy.is_some() || scope.client_functions.is_some()) && scope.output_validator.is_none() {
         InferenceFacade::physical_chat_protocol_stream(
             transport,
-            request.clone(),
+            InferenceRequest { deadline_seconds: Some(deadline_seconds), ..request.clone() },
             cancellation.clone(),
             scope.client_functions.is_some(),
         )

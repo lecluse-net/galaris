@@ -1,6 +1,6 @@
 # Suivi de la migration Rust
 
-- HEAD : `12432118`. Empreinte des entrées locales : `bcdf8bf2d4cd4aad74ca9e9c9fa2f6c6f51df4e21f12c614ae2fdbf9b62a59a4`.
+- HEAD : `408c625f`. Empreinte des entrées locales : `5366202de97dd52a185eecf4e07016bfd0fd954b1d43c6517d04413d91b0eab2`.
 - Portes du relevé : `inference` **non exécutée**, `dbadmin` **non exécutée**, `work` **non exécutée**, `memory` **non exécutée**, `document` **non exécutée**, `calendar` **non exécutée**, `auth` **non exécutée**, `console-admin` **non exécutée**.
 - **24 modules reçus à 100 %** dans le [registre de réception](project/plans/migration-progressive-rust.md). Ces preuves restent liées à leurs instantanés documentés.
 
@@ -11,9 +11,9 @@ Le registre couvre **76 modules déclarés côté Python**, dont **23 reçus à 
 `app.agent`, `app.harnesses`, `core.team`, `bridge.sunoapi`, `bridge.elevenlabs`, `bridge.calendar`, `bridge.azure_speech`, `bridge.xai`, `bridge.nvidia`, `bridge.ollama`, `bridge.deepseek`, `bridge.byteplus`, `bridge.fireworks`, `core.websocket` (hors liste), `bridge.together`, `bridge.cohere`, `bridge.mistral`, `bridge.perplexity`, `bridge.groq`, `bridge.models_dev`, `app.onboarding`, `app.webhook`, `bridge.cerebras`, `app.dashboard`.
 
 Le relevé couvre 59 périmètres fonctionnels.
-**1764 fichiers Rust / 1603 Python** hors tests, soit **52.4%** des fichiers de code dans ce périmètre.
+**1773 fichiers Rust / 1603 Python** hors tests, soit **52.5%** des fichiers de code dans ce périmètre.
 
-Le serveur Rust autonome expose **212 contrats**. Le registre en classe 44 comme partiels et 5 comme absents.
+Le serveur Rust autonome expose **215 contrats**. Le registre en classe 44 comme partiels et 2 comme absents.
 
 ## Routage de l’application
 
@@ -32,7 +32,7 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `app.agent` | oui | 31/75 | 29.2% | 3 | 11/45 | 2 | 10/10 (100.0%) | 0/10 (0.0%) | 100 % |
 | `app.audio` | oui | 4/10 | 28.6% | 2 | 1/3 | 0 | 0/1 (0.0%) | 0/1 (0.0%) | — |
-| `app.browser` | oui | 6/11 | 35.3% | 2 | 1/5 | 0 | 0/1 (0.0%) | 0/1 (0.0%) | — |
+| `app.browser` | oui | 7/11 | 38.9% | 2 | 1/5 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | — |
 | `app.calendar` | oui | 25/25 | 50.0% | 3 | 3/13 | 0 | 3/4 (75.0%) | 0/4 (0.0%) | — |
 | `app.chat` | oui | 60/20 | 75.0% | 3 | 55/14 | 4 | 8/9 (88.9%) | 0/9 (0.0%) | — |
 | `app.code` | oui | 16/11 | 59.3% | 3 | 5/1 | 0 | 1/2 (50.0%) | 0/2 (0.0%) | — |
@@ -47,14 +47,14 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.documentation` | oui | 8/8 | 50.0% | 2 | 3/1 | 0 | 4/4 (100.0%) | 0/4 (0.0%) | — |
 | `app.dream` | oui | 24/46 | 34.3% | 3 | 7/16 | 20 | N/D | N/D | — |
 | `app.file_share` | oui | 64/57 | 52.9% | 3 | 17/26 | 19 | 2/3 (66.7%) | 0/3 (0.0%) | — |
-| `app.goal` | oui | 32/29 | 52.5% | 3 | 13/17 | 2 | 7/8 (87.5%) | 0/8 (0.0%) | — |
+| `app.goal` | oui | 33/29 | 53.2% | 3 | 13/17 | 2 | 8/8 (100.0%) | 0/8 (0.0%) | — |
 | `app.harness` | oui | 12/30 | 28.6% | 2 | 2/24 | 0 | 4/5 (80.0%) | 0/5 (0.0%) | — |
 | `app.harnesses` | oui | 12/17 | 41.4% | 3 | 1/10 | 1 | 3/3 (100.0%) | 0/3 (0.0%) | 100 % |
 | `app.image` | oui | 10/9 | 52.6% | 1 | 3/3 | 0 | 0/1 (0.0%) | 0/1 (0.0%) | — |
 | `app.incident` | oui | 11/11 | 50.0% | 3 | 4/5 | 0 | 2/3 (66.7%) | 0/3 (0.0%) | — |
 | `app.lab` | oui | 101/60 | 62.7% | 4 | 34/19 | 18 | 7/8 (87.5%) | 0/8 (0.0%) | — |
 | `app.llm` | oui | 137/115 | 54.4% | 3 | 48/30 | 17 | 13/14 (92.9%) | 0/14 (0.0%) | — |
-| `app.mcp` | oui | 39/10 | 79.6% | 3 | 36/2 | 0 | 5/6 (83.3%) | 0/6 (0.0%) | — |
+| `app.mcp` | oui | 40/10 | 80.0% | 3 | 36/2 | 0 | 5/6 (83.3%) | 0/6 (0.0%) | — |
 | `app.memory` | oui | 82/81 | 50.3% | 4 | 47/60 | 49 | 19/21 (90.5%) | 0/21 (0.0%) | — |
 | `app.messenger` | oui | 58/45 | 56.3% | 3 | 14/25 | 15 | 2/5 (40.0%) | 0/5 (0.0%) | — |
 | `app.multimedia` | oui | 21/15 | 58.3% | 3 | 3/4 | 0 | 1/3 (33.3%) | 0/3 (0.0%) | — |
@@ -64,14 +64,14 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.progress_metrics` | — | 1/0 | 100.0% | 0 | 1/0 | 4 | N/D | N/D | — |
 | `app.project` | oui | 14/6 | 70.0% | 3 | 1/1 | 5 | N/D | N/D | — |
 | `app.realtime` | — | 2/0 | 100.0% | 0 | 0/0 | 0 | N/D | N/D | — |
-| `app.services` | oui | 106/81 | 56.7% | 5 | 24/39 | 9 | 4/5 (80.0%) | 0/5 (0.0%) | — |
+| `app.services` | oui | 107/81 | 56.9% | 5 | 24/39 | 9 | 4/5 (80.0%) | 0/5 (0.0%) | — |
 | `app.share` | oui | 4/8 | 33.3% | 2 | 0/5 | 3 | 1/2 (50.0%) | 0/2 (0.0%) | — |
 | `app.skill` | oui | 28/22 | 56.0% | 3 | 6/12 | 0 | 3/3 (100.0%) | 0/3 (0.0%) | — |
 | `app.topic` | oui | 12/17 | 41.4% | 3 | 2/8 | 3 | 4/6 (66.7%) | 0/6 (0.0%) | — |
 | `app.util` | — | 0/2 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
-| `app.voice` | oui | 24/28 | 46.2% | 3 | 12/12 | 5 | 4/6 (66.7%) | 0/6 (0.0%) | — |
+| `app.voice` | oui | 24/28 | 46.2% | 3 | 13/12 | 5 | 5/6 (83.3%) | 0/6 (0.0%) | — |
 | `app.webhook` | oui | 1/7 | 12.5% | 1 | 0/2 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
-| `app.work` | oui | 96/50 | 65.8% | 3 | 45/32 | 16 | 10/11 (90.9%) | 0/11 (0.0%) | — |
+| `app.work` | oui | 96/50 | 65.8% | 3 | 46/32 | 16 | 10/11 (90.9%) | 0/11 (0.0%) | — |
 | `bootstrap` | — | 3/7 | 30.0% | 0 | 3/0 | 0 | N/D | N/D | — |
 | `bridge.affine` | — | 1/2 | 33.3% | 0 | 0/0 | 0 | N/D | N/D | — |
 | `bridge.anthropic` | oui | 1/3 | 25.0% | 1 | 0/0 | 0 | N/D | N/D | — |
@@ -91,14 +91,14 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `bridge.huggingface` | oui | 4/3 | 57.1% | 1 | 0/1 | 0 | N/D | N/D | — |
 | `bridge.mail` | oui | 30/23 | 56.6% | 3 | 4/15 | 1 | 2/3 (66.7%) | 0/3 (0.0%) | — |
 | `bridge.mammouth` | oui | 1/6 | 14.3% | 1 | 0/0 | 0 | N/D | N/D | — |
-| `bridge.matrix` | oui | 6/9 | 40.0% | 1 | 1/4 | 0 | N/D | N/D | — |
+| `bridge.matrix` | oui | 7/9 | 43.8% | 1 | 1/4 | 0 | N/D | N/D | — |
 | `bridge.mistral` | oui | 1/1 | 50.0% | 1 | 0/0 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
 | `bridge.models_dev` | oui | 2/2 | 50.0% | 1 | 0/0 | 0 | 2/2 (100.0%) | 0/2 (0.0%) | 100 % |
 | `bridge.n8n` | oui | 4/8 | 33.3% | 1 | 1/3 | 0 | 2/3 (66.7%) | 0/3 (0.0%) | — |
-| `bridge.nextcloud` | oui | 5/10 | 33.3% | 1 | 0/8 | 0 | N/D | N/D | — |
+| `bridge.nextcloud` | oui | 7/10 | 41.2% | 1 | 0/8 | 0 | N/D | N/D | — |
 | `bridge.nvidia` | oui | 1/1 | 50.0% | 1 | 0/0 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
 | `bridge.ollama` | oui | 1/2 | 33.3% | 1 | 0/0 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
-| `bridge.one_bot` | oui | 3/5 | 37.5% | 1 | 1/6 | 0 | N/D | N/D | — |
+| `bridge.one_bot` | oui | 4/5 | 44.4% | 1 | 1/6 | 0 | N/D | N/D | — |
 | `bridge.openai_messages` | — | 4/0 | 100.0% | 1 | 0/0 | 0 | N/D | N/D | — |
 | `bridge.openai` | oui | 7/14 | 33.3% | 2 | 1/7 | 0 | N/D | N/D | — |
 | `bridge.openrouter` | oui | 4/8 | 33.3% | 1 | 1/0 | 0 | N/D | N/D | — |
@@ -107,7 +107,7 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `bridge.sunoapi` | oui | 2/3 | 40.0% | 1 | 0/0 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
 | `bridge.telegram` | oui | 7/6 | 53.8% | 1 | 2/2 | 0 | N/D | N/D | — |
 | `bridge.together` | oui | 1/1 | 50.0% | 1 | 0/0 | 0 | N/D | N/D | 100 % |
-| `bridge.whatsapp` | oui | 5/6 | 45.5% | 1 | 2/4 | 0 | N/D | N/D | — |
+| `bridge.whatsapp` | oui | 6/6 | 50.0% | 1 | 2/4 | 0 | N/D | N/D | — |
 | `bridge.xai` | oui | 1/3 | 25.0% | 1 | 0/0 | 0 | 1/1 (100.0%) | 0/1 (0.0%) | 100 % |
 | `bridge.youtube` | — | 0/2 | 0.0% | 0 | 0/2 | 0 | N/D | N/D | — |
 | `core.api` | — | 0/1 | 0.0% | 0 | 0/0 | 0 | N/D | N/D | — |
@@ -157,7 +157,7 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.agent/shared-catalogues` | Modifier fonctions et groupes sous droits globaux, conserver audit et profils des anciens membres | branché | `back/app/agent/preparation/catalogue.rs` | auth (non exécutée) |
 | `app.agent/team-memberships` | Lister les agents et gérer leur appartenance aux équipes avec droits courants, audit et projection Document | branché | `back/app/agent/team_membership.rs` | auth (non exécutée) |
 | `app.audio/file-transcription` | Matérialiser une ressource autorisée, la normaliser, transcrire et livrer verbatim et synthèse via MCP | partiel/non branché | `back/app/audio/transcription.rs` | — |
-| `app.browser/agent-browser-session` | Open, navigate, read, capture, interact with and close a browser session from agent tools | absent | — | — |
+| `app.browser/agent-browser-session` | Open, navigate, read, capture, interact with and close a browser session from agent tools | branché | `back/app/browser/session.rs` | work (non exécutée) |
 | `app.calendar/agent-and-provider-parity` | Retrouver MCP, projections Memory, délégations et intégrations distantes de référence | partiel/non branché | `back/app/calendar/provider_codec.rs` | — |
 | `app.calendar/events-and-feeds` | Lire et modifier les événements et calendriers depuis les routes natives | branché | `back/app/calendar/router.rs` | — |
 | `app.calendar/scheduled-process` | Admettre une seule fois le processus d’un rappel et refuser le démarrage après révocation | branché | `back/app/calendar/dispatch.rs` | calendar (non exécutée) |
@@ -234,7 +234,7 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.goal/external-referrer-admission` | Select a linked human in an enabled direct room and check the requester again at launch | branché | `back/app/goal/referrers.rs` | — |
 | `app.goal/goal-runner-and-mcp` | Relier l’admission durable à la planification, l’exécution, la reprise des cycles et les outils Goal | branché | `back/app/work/scheduled_admission.rs` | — |
 | `app.goal/matrix-referrer-reply` | Deliver a Matrix question and consume the explicit reply without starting another conversation | branché | `back/app/goal/mcp/question/external.rs` | — |
-| `app.goal/other-external-referrer-replies` | Deliver and resolve Goal questions through the remaining supported external Messenger channels | absent | — | — |
+| `app.goal/other-external-referrer-replies` | Deliver and resolve Goal questions through the remaining supported external Messenger channels | branché | `back/app/goal/mcp/question/external.rs` | — |
 | `app.goal/recurring-agenda-admission` | Projeter la cadence Goal et matérialiser son passage Agenda et son Work sans doublon sous droits actuels | branché | `back/app/goal/calendar.rs` | — |
 | `app.harness/durable-resume` | Relancer les tours en cours avec checkpoints compatibles, reçus et autorisations préservés | branché | `back/app/harness/checkpoint.rs` | — |
 | `app.harness/embedded-claude` | Exécuter un tour natif borné avec le CLI Claude embarqué | branché | `back/bridge/claude_agent/execution.rs` | — |
@@ -340,7 +340,7 @@ Les scénarios et utilitaires du banc Rust sont comptés dans Tests Rust, même 
 | `app.voice/conversation-history-read` | Lire la liste des appels, les transcriptions et le résultat d’un tour sous droits courants | branché | `back/app/voice/history.rs` | — |
 | `app.voice/conversation-turn-topic` | Affecter ou retirer le sujet d’un tour vocal sans modifier sa transcription ni son résultat | branché | `back/app/voice/history.rs` | — |
 | `app.voice/history-mutations-and-live-audio` | Exporter et purger l’historique, raccrocher un appel et rendre disponibles les opérations audio en direct | partiel/non branché | `back/app/voice/mod.rs` | — |
-| `app.voice/outbound-matrix-call` | Start an outgoing Matrix call from voice_call_start | absent | — | — |
+| `app.voice/outbound-matrix-call` | Start a Matrix call through voice_call_start in a verified unencrypted direct room and bind audio to the answering device | branché | `back/bridge/matrix/voice/outgoing.rs` | — |
 | `app.voice/outbound-talk-call` | Queue and claim a Nextcloud Talk call for an existing direct room and revalidate the destination | branché | `back/app/voice/listeners/outgoing.rs` | — |
 | `app.webhook/generic-webhook-retirement` | Refuser le webhook partagé historique sans créer de Work ni exposer de jeton | branché | `back/tests/webhook-retired.sh` | dbadmin (non exécutée) |
 | `app.work/archive-and-edit` | Modifier, supprimer logiquement et restaurer des travaux depuis /api/work | branché | `back/app/work/native_router.rs` | — |

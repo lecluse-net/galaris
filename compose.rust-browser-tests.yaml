@@ -1,0 +1,44 @@
+# The synthetic page and the Rust authorization callback share the test unit.
+# Chromium has no external route, including during the general Work suite.
+services:
+    browser-secrets:
+        build: ./browser-executor
+        user: "0:19998"
+        command: ["node", "provision-credential.mjs"]
+        network_mode: none
+        volumes:
+            - browser_test_credentials:/run/galaris-browser
+
+    browser-executor:
+        build: ./browser-executor
+        init: true
+        group_add: ["19998"]
+        volumes:
+            - browser_test_credentials:/run/galaris-browser:ro
+        depends_on:
+            browser-secrets:
+                condition: service_completed_successfully
+        networks: [browser_test]
+        shm_size: 1gb
+        healthcheck:
+            test: ["CMD", "node", "-e", "require('net').connect(3000, '127.0.0.1').on('connect', () => process.exit(0)).on('error', () => process.exit(1))"]
+            interval: 1s
+            timeout: 3s
+            retries: 30
+
+    unit:
+        group_add: ["19998"]
+        volumes:
+            - browser_test_credentials:/run/galaris-browser:ro
+        environment:
+            GALARIS_FILE_ROOT: /tmp/galaris-browser-files
+        networks:
+            default: {}
+            browser_test:
+                aliases: [rust-backend, garden.test]
+
+networks:
+    browser_test:
+        internal: true
+volumes:
+    browser_test_credentials:

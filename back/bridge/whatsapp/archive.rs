@@ -18,15 +18,15 @@ const ROLES: &[&str] = &["access_token", "phone_number_id"];
 
 pub(crate) struct VerifiedArchive {
     scope: Scope,
-    fingerprint: [u8; 32],
-    endpoint: Url,
+    pub(super) fingerprint: [u8; 32],
+    pub(super) endpoint: Url,
 }
 
-struct Request {
-    identity: VerifiedArchive,
-    token: String,
-    number: String,
-    timeout: std::time::Duration,
+pub(super) struct Request {
+    pub(super) identity: VerifiedArchive,
+    pub(super) token: String,
+    pub(super) number: String,
+    pub(super) timeout: std::time::Duration,
 }
 
 async fn setting(db: &mut PgConnection, name: &str) -> Result<Option<String>, sqlx::Error> {
@@ -34,7 +34,7 @@ async fn setting(db: &mut PgConnection, name: &str) -> Result<Option<String>, sq
     Ok(params::normalized_runtime_value(name, stored.as_deref()))
 }
 
-async fn load(
+pub(super) async fn load(
     db: &mut PgConnection,
     key: &Encryption,
     scope: Scope,

@@ -27,11 +27,15 @@ pub(crate) async fn reply_to_admitted(
     source: Uuid,
     delivery_id: Uuid,
     text: &str,
+    expected: Option<[u8; 32]>,
 ) -> Result<Vec<Uuid>, Error> {
     if state.shutdown.is_cancelled() {
         return Err(Error::NoLongerAuthorized);
     }
     let (journal, token) = setup(state, scope).await?;
+    if expected.is_some_and(|proof| proof != journal.authority.fingerprint) {
+        return Err(Error::NoLongerAuthorized);
+    }
     #[cfg(test)]
     let api = super::POLLING_PEER
         .try_with(|origin| BotApi::at(origin, &token))

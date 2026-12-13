@@ -135,10 +135,10 @@ async fn live_calls(
     );
     query.push_bind(agent).push("
          JOIN public.services s ON s.id=c.service_id
-         LEFT JOIN public.messenger_rooms source ON starts_with(r.external_id,'nextcloud_talk:call:out:')
+         LEFT JOIN public.messenger_rooms source ON r.external_id ~ '^(matrix|nextcloud_talk):call:out:'
            AND source.id::text=split_part(r.external_id,':',4) AND source.connection_id=c.id AND source.deleted_at IS NULL
          WHERE (v.status='ACTIVE' OR (v.status='DIALING' AND source.id IS NOT NULL))
-           AND (NOT starts_with(r.external_id,'nextcloud_talk:call:out:') OR source.id IS NOT NULL)
+           AND (NOT r.external_id ~ '^(matrix|nextcloud_talk):call:out:' OR source.id IS NOT NULL)
            AND v.deleted_at IS NULL AND v.finished_at IS NULL
            AND EXISTS (SELECT FROM public.messenger_room_users m JOIN public.messenger_users u ON u.id=m.user_id
              WHERE m.room_id=r.id AND u.service_id=s.id AND u.is_ai AND u.agent_id=c.agent_id AND u.deleted_at IS NULL)

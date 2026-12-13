@@ -6,8 +6,9 @@ use super::*;
 mod external;
 mod choice;
 mod files;
+mod browser;
 #[derive(Clone,Copy,PartialEq)]
-enum Extra{None,Choice,Files}
+enum Extra{None,Choice,Files,Browser}
 mod recovery;
 mod summary;
 
@@ -128,7 +129,7 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_url = format!("http://{}/v1", listener.local_addr().unwrap());
     let slot=Arc::new(Mutex::new(String::new()));
-    let upstream_app = if extra==Extra::Files {Router::new().route("/v1/chat/completions",post(files::serve)).with_state(slot.clone())}else if extra==Extra::Choice {Router::new().route("/v1/chat/completions",post(choice::serve)).with_state(slot.clone())}else if let Some(room) = room {
+    let upstream_app = if extra==Extra::Browser {Router::new().route("/v1/chat/completions",post(browser::serve)).with_state((pool.clone(),slot.clone()))}else if extra==Extra::Files {Router::new().route("/v1/chat/completions",post(files::serve)).with_state(slot.clone())}else if extra==Extra::Choice {Router::new().route("/v1/chat/completions",post(choice::serve)).with_state(slot.clone())}else if let Some(room) = room {
         Router::new()
             .route("/v1/chat/completions", post(summary::serve))
             .with_state((provider.clone(), room, slot.clone()))
@@ -229,6 +230,10 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
     let (mut stop, mut work_worker, mut inference_worker) = start_workers();
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
+    if extra==Extra::Browser{
+        Box::pin(browser::journey(&pool,client,&base,agent,owner,&owner_token,slot)).await;
+        shutdown.cancel();work_worker.await.unwrap();inference_worker.await.unwrap();server.abort();upstream.abort();return;
+    }
     if extra==Extra::Files{
         Box::pin(files::journey(&pool,client,&base,agent,owner,editor,&owner_token,slot)).await;
         shutdown.cancel();work_worker.await.unwrap();inference_worker.await.unwrap();server.abort();upstream.abort();return;

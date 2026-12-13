@@ -29,7 +29,7 @@ struct Scope {
 }
 enum Destination {
     Chat(Recipient),
-    Matrix(external::Route),
+    External(external::Route),
 }
 pub(crate) struct Question {
     work: Uuid,
@@ -67,7 +67,7 @@ impl Question {
         JOIN public.goal_cycles c ON c.goal_id=g.id AND c.work_id=w.id
         WHERE w.id=$1 AND w.agent_id=$2 AND a.deleted_at IS NULL AND g.deleted_at IS NULL
           AND NOT g.is_weekly_retrospective AND g.process_definition_id IS NULL
-          AND g.referrer_type='MESSENGER' AND g.referrer_platform IN ('internal','matrix') AND g.requester_user_id=w.requester_user_id
+          AND g.referrer_type='MESSENGER' AND g.referrer_platform IN ('internal','matrix','telegram','whatsapp','nextcloud_talk','one_bot') AND g.requester_user_id=w.requester_user_id
           AND g.referrer_connection_id IS NOT NULL AND g.referrer_user_id IS NOT NULL
           AND w.deleted_at IS NULL AND NOT w.cancel_requested AND w.ai AND w.parent_id IS NULL
           AND w.source_work_id IS NULL AND w.plan IS NULL AND w.effort='standard'
@@ -80,8 +80,8 @@ impl Question {
         FOR SHARE OF a,c FOR NO KEY UPDATE OF g,w")
             .bind(work).bind(agent).bind(executing).bind(referrer::OWNER).bind(number).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
         let grant = caps::referrer_account(tx, agent).await?;
-        let recipient = if scope.platform == "matrix" {
-            Destination::Matrix(external::Route::lock(tx, agent, work, &scope).await?)
+        let recipient = if scope.platform != "internal" {
+            Destination::External(external::Route::lock(tx, agent, work, &scope).await?)
         } else {
             if referrers::lock_requester(tx, agent, scope.account, &scope.peer)
                 .await
@@ -131,7 +131,7 @@ impl Question {
                     .verify_recipient(tx, self.agent)
                     .await
             }
-            Destination::Matrix(route) if route.room == room => Ok(()),
+            Destination::External(route) if route.room == room => Ok(()),
             _ => Err(DENIED),
         }
     }
@@ -146,7 +146,7 @@ impl Question {
                 self.scope.peer,
                 match &self.recipient {
                     Destination::Chat(chat) => json!(chat.identity()),
-                    Destination::Matrix(route) => json!(route),
+                    Destination::External(route) => json!(route),
                 },
             ])
             .to_string(),
@@ -187,7 +187,7 @@ impl Question {
                     chat.send_goal(tx, id, &title, body, metadata.clone())
                         .await?
                 }
-                Destination::Matrix(route) => {
+                Destination::External(route) => {
                     route.stage(tx, id, &title, body, metadata.clone()).await?
                 }
             };
@@ -211,7 +211,7 @@ impl Question {
         if stored != Some(true) {
             return Err(DENIED);
         }
-        if matches!(self.recipient, Destination::Matrix(_)) {
+        if matches!(self.recipient, Destination::External(_)) {
             return Ok(json!(
                 "The question is queued for the Goal's human referrer. Wait for their answer."
             ));

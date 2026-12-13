@@ -43,7 +43,7 @@ pub(crate) async fn admit_observed_text(
     scope: Scope,
     source: Uuid,
 ) -> Result<Admission, IngressError> {
-    if !matches!(scope.protocol, "telegram" | "whatsapp" | "matrix") {
+    if !matches!(scope.protocol, "telegram" | "whatsapp" | "matrix" | "one_bot" | "nextcloud_talk") {
         return Ok(Admission::Unavailable);
     }
     let mut admission = db.begin().await?;
@@ -64,10 +64,24 @@ async fn admit_in(db: &mut Tx<'_>, scope: Scope, source: Uuid) -> Result<Admissi
     {
         return Ok(Admission::Unavailable);
     }
-    if scope.protocol == "matrix" && input.is_direct()
+    if input.is_direct()
         && crate::app::goal::mcp::question::external::capture(db, scope, &input).await?
     {
         return Ok(Admission::GoalReply);
+    }
+    // A reverse WebSocket can deliver the reply before acknowledging
+    // send_private_msg. Keep it available for Goal correlation until the
+    // outstanding send is resolved, then let the queue revisit unrelated replies.
+    if scope.protocol == "one_bot" && sqlx::query_scalar::<_,Uuid>(
+        "UPDATE messenger_messages m SET metadata=metadata||'{\"awaiting_one_bot_receipt\":true}'::jsonb
+         WHERE m.id=$1 AND m.status='received' AND m.reply_to IS NOT NULL AND EXISTS(
+            SELECT FROM messenger_interactions i WHERE i.connection_id=m.connection_id
+            AND i.room_id=m.messenger_room_id::text AND i.user_id=m.user_id
+            AND i.kind='goal_referrer_question' AND i.status='PENDING'
+            AND i.expires_at>clock_timestamp() AND i.metadata ? 'one_bot_delivery')
+         RETURNING m.id")
+        .bind(source).fetch_optional(&mut **db).await?.is_some() {
+        return Ok(Admission::Unavailable);
     }
     let previous = linked_round(db, source, input.room()).await?;
     if let Some(round) = &previous {
@@ -333,6 +347,8 @@ async fn consent_question(
 ) -> Result<String, sqlx::Error> {
     let label = match protocol {
         "whatsapp" => "WhatsApp",
+        "one_bot" => "OneBot",
+        "nextcloud_talk" => "Nextcloud Talk",
         "matrix" => "Matrix",
         _ => "Telegram",
     };

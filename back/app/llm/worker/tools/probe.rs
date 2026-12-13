@@ -1,4 +1,4 @@
-//! Remote reads run after committing the completed provider call. The
+//! Remote operations run after committing the completed provider call. The
 //! worker keeps its lease without holding database locks during network I/O.
 use super::*;
 use crate::app::{console, services::native_capabilities::search};
@@ -8,6 +8,8 @@ const STORAGE: InferenceError = InferenceError::Storage;
 enum Probe {
     Console(Box<console::Probe>),
     Search(search::Plan),
+    Observation(Box<crate::app::browser::session::Plan>),
+    Browser(Box<crate::app::browser::session::Plan>),
 }
 
 impl Probe {
@@ -18,6 +20,18 @@ impl Probe {
         call: &EffectCall,
         key: &Encryption,
     ) -> Result<Self, InferenceError> {
+        if native::browser::needs_observation(binding) {
+            return Box::pin(native::browser::observation_plan(
+                tx, context, binding, call,
+            ))
+            .await
+            .map(Self::Observation);
+        }
+        if native::browser::direct(binding) {
+            return Box::pin(native::browser::prepare(tx, context, binding, call))
+                .await
+                .map(Self::Browser);
+        }
         if native::search::direct(binding) {
             return Box::pin(native::search::prepare(tx, context, binding, call))
                 .await
@@ -31,13 +45,16 @@ impl Probe {
         match self {
             Self::Console(probe) => json!(probe.binding),
             Self::Search(plan) => plan.snapshot(),
+            Self::Observation(plan) | Self::Browser(plan) => plan.signature(),
         }
     }
 
-    async fn inspect(self) -> Value {
+    async fn inspect(self, pool: &PgPool) -> Result<Value, InferenceError> {
         match self {
-            Self::Console(probe) => probe.inspect().await,
-            Self::Search(plan) => plan.execute().await,
+            Self::Console(probe) => Ok(probe.inspect().await),
+            Self::Search(plan) => Ok(plan.execute().await),
+            Self::Observation(plan) => plan.observe().await,
+            Self::Browser(plan) => plan.execute(pool).await,
         }
     }
 }
@@ -62,6 +79,9 @@ pub(super) async fn prepare(
         return Err(DENIED);
     };
     let probe = Box::pin(Probe::admit(tx, &turn.context, &binding, &call, key)).await?;
+    if matches!(probe, Probe::Browser(_)) {
+        work::inference::tool_effects::reserve(tx, claim, *lease_token, &call, &binding).await?;
+    }
     let turn = Turn {
         history: turn.history.clone(),
         allowance: turn.allowance,
@@ -90,19 +110,19 @@ impl Pending {
         parent: &Claim,
         request: &InferenceRequest,
         shutdown: &CancellationToken,
-    ) -> Result<Box<Chain>, InferenceError> {
+    ) -> Result<Option<Box<Chain>>, InferenceError> {
         let key = key.ok_or(DENIED)?;
         let Self {
             turn,
             mut chain,
-            binding,
+            mut binding,
             call,
             probe,
         } = *self;
         let signature = probe.signature();
         let mut clock = tokio::time::interval(WORKER_INTERVAL);
         clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut pending = Box::pin(probe.inspect());
+        let mut pending = Box::pin(probe.inspect(pool));
         let result = loop {
             tokio::select! {
                 biased;
@@ -112,7 +132,7 @@ impl Pending {
                     if control!=ExecutionControl::Running{return Err(control_failure(control))}
                     check_origin(pool,Some(key),parent,request).await?;
                 }
-                result=&mut pending=>break result,
+                result=&mut pending=>break result?,
             }
         };
         let mut tx = pool.begin().await.map_err(|_| STORAGE)?;
@@ -128,11 +148,40 @@ impl Pending {
         if now.signature() != signature {
             return Err(DENIED);
         }
+        if matches!(now, Probe::Observation(_)) {
+            native::browser::bind_observation(&mut binding, &result)?;
+            let batch = Batch {
+                first: chain.reads.len(),
+                queued: [(call, binding)].into(),
+            };
+            let Progress::Waiting(id) =
+                Box::pin(turn.dispatch(&mut tx, parent.lease.inference_id, key, chain, batch))
+                    .await?
+            else {
+                return Err(DENIED);
+            };
+            store
+                .park_tool_in(&mut tx, &parent.lease, id)
+                .await
+                .map_err(|_| STORAGE)?;
+            tx.commit().await.map_err(|_| STORAGE)?;
+            return Ok(None);
+        }
+        let result = if let Probe::Browser(plan) = now {
+            let Context::Work { claim, .. } = &turn.context else {
+                return Err(DENIED);
+            };
+            let result = Box::pin(plan.publish(&mut tx, call.operation_id, result)).await?;
+            work::inference::tool_effects::finish(&mut tx, claim, &call, &binding, &result).await?;
+            result
+        } else {
+            result
+        };
         let first = chain.reads.len();
         chain.record(call, binding, Outcome::Completed(result), None)?;
         turn.trace_tools(&mut tx, &chain.reads[first..]).await?;
         let next = turn.advance(&mut tx, chain, first, key).await?;
         tx.commit().await.map_err(|_| STORAGE)?;
-        Ok(Box::new(next))
+        Ok(Some(Box::new(next)))
     }
 }

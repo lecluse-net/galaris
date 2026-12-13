@@ -353,10 +353,14 @@ async fn answer(
     Ok((peer, sdp, audio))
 }
 
+pub(crate) async fn offer(servers: Vec<IceServer>) -> Result<(Peer, String, Audio), Error> {
+    let (peer, audio) = open(servers, 111, Direction::Duplex).await?;
+    let offer = peer.0.pc.create_offer(None).await.map_err(|_| Error::Unavailable)?;
+    let sdp = peer.gather(offer).await?;
+    Ok((peer, sdp, audio))
+}
+
 #[cfg(test)]
 pub(crate) async fn offer_for_test() -> (Peer, String, Audio) {
-    let (peer, audio) = open(vec![], 111, Direction::Duplex).await.unwrap();
-    let offer = peer.0.pc.create_offer(None).await.unwrap();
-    let sdp = peer.gather(offer).await.unwrap();
-    (peer, sdp, audio)
+    offer(vec![]).await.unwrap()
 }

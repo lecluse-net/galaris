@@ -252,13 +252,13 @@ contract|app.memory|contextual-recall|wired|-|back/app/memory/file_search.rs|App
 contract|app.goal|chat-referrer-reply|wired|-|back/app/goal/mcp/question/wait.rs|Resume the waiting cycle once after a Chat reply to the question or its reminder
 contract|app.goal|external-referrer-admission|wired|-|back/app/goal/referrers.rs|Select a linked human in an enabled direct room and check the requester again at launch
 contract|app.goal|matrix-referrer-reply|wired|-|back/app/goal/mcp/question/external.rs|Deliver a Matrix question and consume the explicit reply without starting another conversation
-contract|app.goal|other-external-referrer-replies|absent|-|-|Deliver and resolve Goal questions through the remaining supported external Messenger channels
+contract|app.goal|other-external-referrer-replies|wired|-|back/app/goal/mcp/question/external.rs|Deliver and resolve Goal questions through the remaining supported external Messenger channels
 contract|app.voice|outbound-talk-call|wired|-|back/app/voice/listeners/outgoing.rs|Queue and claim a Nextcloud Talk call for an existing direct room and revalidate the destination
-contract|app.voice|outbound-matrix-call|absent|-|-|Start an outgoing Matrix call from voice_call_start
+contract|app.voice|outbound-matrix-call|wired|-|back/bridge/matrix/voice/outgoing.rs|Start a Matrix call through voice_call_start in a verified unencrypted direct room and bind audio to the answering device
 contract|app.voice|call-list-and-stop|wired|-|back/app/mcp/native.rs|List authorized live calls and end the selected call from Work or Chat
 contract|app.services|catalog-refresh-tool|wired|-|back/app/services/service_change/catalogue.rs|Refresh the selected service catalogue for authorized agents with service_catalog_refresh
 contract|app.console|agent-command-execution|absent|-|-|Expose console_exec and console_start to authorized agents
 contract|app.console|agent-session-controls|absent|-|-|Expose console_poll, console_write and console_stop for the requesting agent's running command
-contract|app.browser|agent-browser-session|absent|-|-|Open, navigate, read, capture, interact with and close a browser session from agent tools
+contract|app.browser|agent-browser-session|wired|work|back/app/browser/session.rs|Open, navigate, read, capture, interact with and close a browser session from agent tools
 contract|app.lab|synthetic-dataset-tool|wired|-|back/app/lab/mcp/change/generation.rs|Generate synthetic process inputs with lab_process_dataset_generate
 contract|app.lab|campaign-start-tool|wired|-|back/app/lab/process_campaign/start/delegated.rs|Start a process benchmark with lab_process_campaign_start under approval

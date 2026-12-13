@@ -220,6 +220,19 @@ async fn accounts(
     Ok(unique)
 }
 
+pub(super) async fn allows(
+    db: &mut Tx<'_>,
+    key: &Encryption,
+    scope: Scope,
+    number: &str,
+    peer: &str,
+) -> Result<bool, ApiError> {
+    let changes = std::collections::BTreeMap::from([(number.to_owned(), Vec::new())]);
+    let matched = accounts(db, key, Some(i64::from(scope.service_id)), &changes).await?;
+    Ok(matched.iter().any(|account| account.scope.connection_id == scope.connection_id
+        && account.scope.agent_id == scope.agent_id && message::allowed(peer, &account.allowed)))
+}
+
 async fn process(db: &mut Tx<'_>, account: &Account, value: &Value) -> Result<(), ApiError> {
     let scope = account.scope;
     for status in value["statuses"].as_array().into_iter().flatten() {

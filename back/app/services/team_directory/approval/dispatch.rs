@@ -105,6 +105,7 @@ enum Preparation {
     AudioMessage,
     LabDataset(lab_generation::Job),
     ServiceSkill,
+    Browser(Box<crate::app::browser::session::Plan>),
     Search(search::Plan),
     #[cfg(target_os="linux")]
     PdfPage,
@@ -147,7 +148,7 @@ pub(crate) async fn start(
     let target = match &proposal.arguments {
         DirectoryApprovalInput::CreateFile(_) if proposal.service_skill().is_some() => None,
         DirectoryApprovalInput::AgentAdmin(change) => Some(change.target.ok_or(DENY)?),
-        DirectoryApprovalInput::SearchWeb(_) | DirectoryApprovalInput::Service(_) | DirectoryApprovalInput::Mail(_) => None,
+        DirectoryApprovalInput::Browser(..) | DirectoryApprovalInput::SearchWeb(_) | DirectoryApprovalInput::Service(_) | DirectoryApprovalInput::Mail(_) => None,
         _ => return Err(DENY),
     };
     let effect = live_tool(db, key, &proposal, id).await?;
@@ -171,6 +172,10 @@ pub(crate) async fn start(
         DirectoryApprovalInput::CreateFile(_) if proposal.service_skill().is_some() => {
             effect.as_ref().ok_or(DENY)?;
             Preparation::ServiceSkill
+        }
+        DirectoryApprovalInput::Browser(..) => {
+            effect.as_ref().ok_or(DENY)?;
+            Preparation::Browser(original.browser_plan.take().ok_or(DENY)?)
         }
         DirectoryApprovalInput::SearchWeb(_) => {
             // Dispatch exactly the plan covered by the approved fingerprint.
@@ -285,6 +290,27 @@ impl Claim {
         self.record_in(&mut tx, key, &value, &json!({"path":path})).await?;
         pending.commit(tx, pool).await?;
         Ok(value)
+    }
+
+    async fn browser(
+        &self,
+        pool: &PgPool,
+        key: &Encryption,
+        shutdown: CancellationToken,
+        plan: Box<crate::app::browser::session::Plan>,
+    ) -> Result<Value, InferenceError> {
+        let mut tx = pool.begin().await.map_err(storage)?;
+        self.recheck(&mut tx, key).await?;
+        tx.commit().await.map_err(storage)?;
+        let result = tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => return Err(DENY),
+            result = plan.execute(pool) => result?,
+        };
+        let mut tx = pool.begin().await.map_err(storage)?;
+        self.recheck(&mut tx, key).await?;
+        let value = plan.publish(&mut tx, self.proposal.operation_id, result).await?;
+        self.record(tx, key, value, plan.signature()).await
     }
 
     async fn search(
@@ -632,6 +658,7 @@ impl Job {
         let mut imap_started=false;
         let result = match prepared {
             Preparation::ServiceSkill => Box::pin(claim.service_skill(pool,key,shutdown)).await,
+            Preparation::Browser(plan) => Box::pin(claim.browser(pool, key, shutdown, plan)).await,
             Preparation::Search(plan) => claim.search(pool, key, shutdown, plan).await,
             Preparation::Mail(plan) => claim.mail(pool, key, shutdown, *plan,&mut imap_started).await,
             #[cfg(target_os="linux")]

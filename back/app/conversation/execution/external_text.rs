@@ -15,32 +15,62 @@ mod binding;
 mod delivery;
 mod queue;
 pub(super) use binding::authorize;
-pub(crate) use binding::verify_inputs;
+
 #[cfg(test)]
 pub(in crate::app::conversation) use queue::{candidates, observe};
 
 type Tx<'a> = Transaction<'a, Postgres>;
 const DENIED: InferenceError = InferenceError::Forbidden;
-pub(super) const WORKER: &str = "rust-telegram-text";
-pub(super) const MATRIX_WORKER: &str = "rust-matrix-text";
 #[derive(Clone, Copy)]
 struct Channel {
     protocol: &'static str,
     worker: &'static str,
+    owner: &'static str,
+}
+const CHANNELS: [Channel; 5] = [
+    Channel {
+        protocol: "telegram",
+        worker: "rust-telegram-text",
+        owner: "rust-telegram-delivery",
+    },
+    Channel {
+        protocol: "matrix",
+        worker: "rust-matrix-text",
+        owner: "rust-matrix-delivery",
+    },
+    Channel {
+        protocol: "whatsapp",
+        worker: "rust-whatsapp-text",
+        owner: "rust-whatsapp-delivery",
+    },
+    Channel {
+        protocol: "nextcloud_talk",
+        worker: "rust-talk-text",
+        owner: "rust-talk-delivery",
+    },
+    Channel {
+        protocol: "one_bot",
+        worker: "rust-one-bot-text",
+        owner: "rust-one-bot-delivery",
+    },
+];
+pub(super) fn workers() -> [&'static str; CHANNELS.len()] {
+    CHANNELS.map(|channel| channel.worker)
 }
 impl Channel {
     fn from_platform(value: &str) -> Result<Self, InferenceError> {
-        match value {
-            "telegram" => Ok(Self {
-                protocol: "telegram",
-                worker: WORKER,
-            }),
-            "matrix" => Ok(Self {
-                protocol: "matrix",
-                worker: MATRIX_WORKER,
-            }),
-            _ => Err(DENIED),
-        }
+        CHANNELS
+            .into_iter()
+            .find(|c| c.protocol == value)
+            .ok_or(DENIED)
+    }
+    fn from_authority(authority: &InferenceAuthority) -> Result<Self, InferenceError> {
+        let (platform, _) = authority
+            .source_id
+            .as_deref()
+            .and_then(|id| id.split_once(':'))
+            .ok_or(DENIED)?;
+        Self::from_platform(platform)
     }
     fn reference(self, claim: &RoundClaim) -> String {
         format!("{}:{}:{}", self.protocol, claim.round_id, claim.attempt_id)
@@ -62,15 +92,13 @@ pub(crate) async fn serve_external_text(state: AppState, shutdown: CancellationT
     };
     tokio::join!(
         queue::serve(state.pool.clone(), key, shutdown.clone()),
+        crate::bridge::nextcloud::talk::serve(state.clone(), shutdown.clone()),
         delivery::serve(state, shutdown)
     );
 }
 
 pub(super) fn bound(authority: &InferenceAuthority) -> bool {
-    authority
-        .source_id
-        .as_deref()
-        .is_some_and(|id| id.starts_with("telegram:") || id.starts_with("matrix:"))
+    Channel::from_authority(authority).is_ok()
 }
 
 async fn context(
@@ -222,15 +250,7 @@ pub(in crate::app::conversation) async fn project(
     if matches!(permitted, Err(InferenceError::Storage)) {
         return Err(InferenceError::Storage);
     }
-    let worker = if authority
-        .source_id
-        .as_deref()
-        .is_some_and(|id| id.starts_with("matrix:"))
-    {
-        MATRIX_WORKER
-    } else {
-        WORKER
-    };
+    let worker = Channel::from_authority(authority)?.worker;
     let owned=sqlx::query_scalar::<_,Uuid>(
         "SELECT r.id FROM public.conversation_rounds r JOIN public.conversation_round_attempts a ON a.round_id=r.id
          WHERE r.id=$1 AND a.id=$2 AND a.worker_id=$3 AND r.lease_owner=$3

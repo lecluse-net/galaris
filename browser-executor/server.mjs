@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import http from "node:http";
+import { isDeepStrictEqual } from "node:util";
 import { startNetworkProxy } from "./network-proxy.mjs";
 
 import { operationSettings } from './settings.mjs';
@@ -252,6 +253,8 @@ async function screenshotResult(session, config, imageFormat, maxWidth = null, m
       quality: format === "jpeg" ? 80 : undefined,
       animations: "disabled",
       caret: "hide",
+      // Tile coordinates are relative to the document, including below the viewport.
+      fullPage: true,
       clip: { x: 0, y: slice.y, width, height: slice.height },
     });
     if (bytes + data.length > config.screenshot_max_total_bytes) {
@@ -363,7 +366,7 @@ async function performAction(body) {
 async function performSessionAction(session, body) {
   const action = String(body.action ?? "");
   if (action === "inspect") return inspectAction(session, body);
-  if (body.expected_snapshot && JSON.stringify(await inspectAction(session, body)) !== JSON.stringify(body.expected_snapshot)) {
+  if (body.expected_snapshot && !isDeepStrictEqual(await inspectAction(session, body), body.expected_snapshot)) {
     throw new BrowserRequestError("stale_action", "The browser action changed; obtain a new observation.", 409);
   }
   session.network.clearIssues();
@@ -409,7 +412,10 @@ async function inspectAction(session, body) {
   let target = null;
   if (body.ref != null) {
     const reference = safeReference(body.ref);
-    target = (await session.page.locator(`aria-ref=${reference}`).ariaSnapshot({ timeout: 3_000 })).slice(0, 16_000);
+    // Keep Playwright's AI references usable for reinspection and dispatch.
+    target = (await session.page.locator(`aria-ref=${reference}`).ariaSnapshot({
+      mode: "ai", timeout: 3_000,
+    })).slice(0, 16_000);
   }
   return { session_id: session.id, revision: session.revision, url: session.page.url(),
     ref: body.ref ?? null, target, settings: body.settings };

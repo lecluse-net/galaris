@@ -61,6 +61,7 @@ impl<'a> DeliveryBatch<'a> {
 }
 
 pub(crate) struct Anchor {
+    referrer: bool,
     room_kind: RoomKind,
     row: ExternalInput,
 }
@@ -157,14 +158,34 @@ pub(crate) async fn resolve_anchor(
     scope: Scope,
     source: Uuid,
 ) -> Result<Anchor, DeliveryError> {
+    resolve(db, scope, source, false).await
+}
+
+/// A Goal may contact an already linked human in an imported direct Talk room.
+/// This does not admit the historical message to the conversation worker.
+pub(crate) async fn resolve_referrer(
+    db: &mut Tx<'_>,
+    scope: Scope,
+    source: Uuid,
+) -> Result<Anchor, DeliveryError> {
+    resolve(db, scope, source, true).await
+}
+
+async fn resolve(
+    db: &mut Tx<'_>,
+    scope: Scope,
+    source: Uuid,
+    referrer: bool,
+) -> Result<Anchor, DeliveryError> {
     let row = lock_input(db, scope, source).await?;
-    // Admission may be a pending contact in legacy data, never a grant.
-    if row.status() != InputStatus::Admitted
+    let historical = referrer && matches!(scope.protocol,"nextcloud_talk" | "one_bot") && row.is_direct()
+        && row.status() == InputStatus::Received && row.requester_user_id().is_some();
+    if (!historical && row.status() != InputStatus::Admitted)
         || !matches!(live_contact_authority(db, scope, &row).await?, ContactAuthority::Allowed)
     {
         return Err(DeliveryError::Revoked);
     }
-    Ok(Anchor { room_kind: row.room_kind(), row })
+    Ok(Anchor { referrer, room_kind: row.room_kind(), row })
 }
 
 fn evidence(batch: &DeliveryBatch<'_>, part: u32, anchor: &ExternalInput, scope: Scope) -> Value {
@@ -240,7 +261,7 @@ pub(crate) async fn claim(
     part: u32,
 ) -> Result<Claim, DeliveryError> {
     let text = batch.parts.get(part as usize).copied().ok_or(DeliveryError::Invalid)?;
-    let live = resolve_anchor(db, scope, anchor.row.id).await?;
+    let live = resolve(db, scope, anchor.row.id, anchor.referrer).await?;
     if !anchor.row.same_destination(&live.row) {
         return Err(DeliveryError::Revoked);
     }
@@ -328,7 +349,7 @@ pub(crate) async fn finish(
     {
         return Err(DeliveryError::Invalid);
     }
-    let anchor = resolve_anchor(db, scope, attempt.anchor.row.id).await?;
+    let anchor = resolve(db, scope, attempt.anchor.row.id, attempt.anchor.referrer).await?;
     if !attempt.anchor.row.same_destination(&anchor.row) {
         return Err(DeliveryError::Revoked);
     }

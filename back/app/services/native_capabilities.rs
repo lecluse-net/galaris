@@ -14,6 +14,7 @@ use crate::app::{
 pub(crate) mod calendar;
 pub(crate) mod console;
 pub(crate) mod search;
+pub(crate) mod browser;
 pub(crate) mod mail;
 mod lab;
 mod process;
@@ -24,6 +25,7 @@ pub(crate) use lab::{LabRead,LabChange};
 mod tests;
 pub(crate) use references::Reference;
 
+#[derive(Debug, Eq, PartialEq)]
 pub(crate) struct Tool {
     pub(crate) name: &'static str,
     pub(crate) description: &'static str,
@@ -144,7 +146,7 @@ pub(crate) const ANALYSIS_GET: Tool = Tool {
     default: State::Enabled,
     conversation: false,
 };
-pub(crate) const VOICE_START: Tool = read("voice_call_start", "Start one outgoing voice call to an existing direct Nextcloud Talk room. Pass the exact provider room_id and service_code. Use account_email to distinguish accounts.");
+pub(crate) const VOICE_START: Tool = read("voice_call_start", "Start one outgoing voice call to an existing direct Nextcloud Talk room or unencrypted direct Matrix room. Pass the exact provider room_id and service_code. Use account_email to distinguish accounts.");
 pub(crate) const VOICE_STOP: Tool = read("voice_call_stop", "End the current audio call when the caller asks to hang up. Chat always targets the current room. For Work use the exact call_id from voice_call_list or the provider room_id.");
 pub(crate) const VOICE_LIST: Tool = read("voice_call_list", "List active voice calls for this AI agent.");
 
@@ -1588,6 +1590,7 @@ pub(crate) fn for_service(
         .into_iter()
         .chain((code=="goal").then_some(&ASK_REFERRER))
         .chain((code == "browser").then_some(&search::SEARCH_WEB))
+        .chain(browser::TOOLS.iter().filter(move |_| code == "browser"))
         .chain(ReviewOperation::ALL.into_iter().filter(move |_|code=="goal").map(ReviewOperation::tool))
         .chain((code=="process").then_some(&PROCESS_COMPLETE))
         .chain((code=="process").then_some(&PROCESS_QUESTION))

@@ -35,6 +35,36 @@ pub(crate) async fn record(
     record_with_size(db, scope, message, media, None).await
 }
 
+/// Live Talk can carry multiple files without a caption. Use the same
+/// identifiers and catalogue projection as passive history, once per event.
+pub(crate) async fn record_talk(
+    db: &mut Tx<'_>,
+    scope: Scope,
+    message: ObservedText<'_>,
+    files: &[crate::bridge::nextcloud::history::File],
+) -> Result<Uuid, IngressError> {
+    if scope.protocol != "nextcloud_talk" || files.len() > 20 {
+        return Err(IngressError::Invalid);
+    }
+    lock_scope(db, scope).await?;
+    let token = message.room_id;
+    let (source, inserted) = append(db, scope, message, !files.is_empty()).await?;
+    if inserted && !files.is_empty() {
+        sqlx::query("UPDATE messenger_messages SET attachments=$2 WHERE id=$1")
+            .bind(source)
+            .bind(sqlx::types::Json(files))
+            .execute(&mut **db)
+            .await?;
+        for (index, file) in files.iter().enumerate() {
+            crate::app::messenger::native_history::talk::attachment(
+                db, scope.connection_id, token, source, index as i32, file,
+            )
+            .await?;
+        }
+    }
+    Ok(source)
+}
+
 pub(crate) async fn record_with_size(
     db: &mut Tx<'_>,
     scope: Scope,

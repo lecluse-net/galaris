@@ -720,7 +720,7 @@ pub(crate) async fn recover_terminal(
                AND (r.control_action IS NULL AND t.completed_at < r.lease_expires_at
                     OR r.control_action IN ('stop','pause') AND a.worker_id = $1
                     OR a.worker_id = $2 AND i.request->>'purpose'='conversation.work_objective'
-                    OR a.worker_id IN ($3,$4))
+                    OR a.worker_id = ANY($3::text[]))
              UNION ALL
              SELECT i.id, d.lease_until AS expires
              FROM public.llm_inferences i
@@ -734,8 +734,7 @@ pub(crate) async fn recover_terminal(
     )
     .bind(NATIVE_TEXT_WORKER)
     .bind(work_preparation::WORKER)
-    .bind(external_text::WORKER)
-    .bind(external_text::MATRIX_WORKER)
+    .bind(external_text::workers().as_slice())
     .fetch_all(pool)
     .await
     .map_err(|_| InferenceError::Storage)?;

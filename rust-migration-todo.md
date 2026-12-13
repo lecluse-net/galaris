@@ -1,30 +1,21 @@
 # Migration Python → Rust · reste à faire au 13 décembre 2026
 
-- HEAD : `12432118`. Empreinte des entrées locales : `bcdf8bf2d4cd4aad74ca9e9c9fa2f6c6f51df4e21f12c614ae2fdbf9b62a59a4`.
+- HEAD : `408c625f`. Empreinte des entrées locales : `5366202de97dd52a185eecf4e07016bfd0fd954b1d43c6517d04413d91b0eab2`.
 - [Rapport statique](rust-migration-status.md) · [Registre des contrats](tooling/rust-migration/contracts.txt) · [Plan et preuves de réception](project/plans/migration-progressive-rust.md)
 
 **53 des 76 modules déclarés restent à réceptionner.** Les 23 autres sont reçus, ainsi que `core.websocket` hors liste. Rust reçoit déjà le trafic HTTP et WebSocket. La réception porte sur les fonctionnalités, les droits, les données et les effets durables observés par les consommateurs.
 
 | Situation des modules déclarés | Nombre | Travail restant |
 |---|---:|---|
-| Au moins un contrat absent | 4 | Livrer les cinq parcours de la section 1. Console et Voice ont aussi des contrats partiels. |
-| Contrats partiels sans absence recensée | 31 | Vérifier les parcours, corriger les écarts et compléter les preuves |
+| Au moins un contrat absent | 1 | Livrer les deux parcours Console de la section 1 et qualifier le terminal. |
+| Contrats partiels sans absence recensée | 32 | Vérifier les parcours, corriger les écarts et compléter les preuves |
 | Aucun périmètre recensé | 16 | Établir la comparaison décrite en section 3 |
-| Tous les contrats recensés branchés, réception ouverte | 2 | Qualifier Documentation et Skill |
+| Tous les contrats recensés branchés, réception ouverte | 4 | Qualifier Browser, Documentation, Goal et Skill |
 | **Total ouvert** | **53** | Les composants hors liste sont traités séparément. |
 
-Le registre compte **261 contrats** dont **5 absents, 44 partiels et 212 branchés**. Les 44 incluent la supervision hors liste de `core.runtime`. Chaque contrat ouvert figure une fois dans les deux premières sections. Les contrôles proposés précisent les critères de réussite. Ce relevé statique ne démontre ni l’échec ni la réussite de chaque scénario.
+Le registre compte **261 contrats** dont **2 absents, 44 partiels et 215 branchés**. Les 44 incluent la supervision hors liste de `core.runtime`. Chaque contrat ouvert figure une fois dans les deux premières sections. Les contrôles proposés précisent les critères de réussite. Ce relevé statique ne démontre ni l’échec ni la réussite de chaque scénario.
 
-## 1. Les cinq parcours classés absents
-
-### `app.browser/agent-browser-session` · Navigation par l’agent
-
-- [ ] Ouvrir une session et naviguer avec `browser_open`, `browser_navigate` et `browser_back`.
-- [ ] Lire et capturer la page avec `browser_content` et `browser_screenshot`. Vérifier l’enregistrement de la capture dans une destination autorisée.
-- [ ] Interagir avec la page via `browser_click`, `browser_type`, `browser_press` et `browser_scroll`.
-- [ ] Fermer avec `browser_close`, libérer la session en fin de travail et refuser son utilisation par un autre agent.
-
-Comparer les [dix outils Python](back-python/app/browser/mcp.py) au [rendu Rust](back/app/browser/render.rs). Un rendu isolé ne démontre pas la continuité d’une session.
+## 1. Les deux parcours classés absents
 
 ### `app.console/agent-command-execution` · Exécution
 
@@ -35,18 +26,6 @@ Comparer les [dix outils Python](back-python/app/browser/mcp.py) au [rendu Rust]
 - [ ] Relire la sortie avec `console_poll`, fournir une entrée avec `console_write` et arrêter avec `console_stop`. Vérifier l’isolation des commandes, la fin de session et le double arrêt.
 
 Comparer les [outils Console Python](back-python/app/console/mcp.py) au [contrôle de disponibilité Rust](back/app/services/native_capabilities/console.rs). La reconnaissance d’un ancien appel lors d’une reprise ne prouve pas qu’un agent peut lancer une nouvelle commande.
-
-
-
-### `app.voice/outbound-matrix-call` · Appel Matrix sortant
-
-- [ ] Étendre [`voice_call_start`](back/app/services/native_capabilities.rs) à Matrix. Contrôler le salon direct et le compte à la prise en charge. Vérifier connexion, refus, fin et absence de double appel.
-- [ ] Rejouer les [appels Talk existants](back/app/voice/listeners/outgoing.rs) et les [appels Matrix entrants](back/bridge/matrix/voice.rs) pour préserver leur fonctionnement.
-
-### `app.goal/other-external-referrer-replies` · Questions externes
-
-- [ ] Inventorier les canaux directs éligibles dans [la sélection des référents](back/app/goal/referrers.rs). Examiner Talk, OneBot, Telegram et WhatsApp selon les capacités réellement proposées au référent.
-- [ ] Pour chaque canal retenu, livrer question et relance, rattacher la réponse explicite à la bonne attente, refuser une réponse étrangère et reprendre une seule fois après rejeu. Le [traitement externe actuel](back/app/goal/mcp/question/external.rs) cible Matrix. Préserver les parcours Chat et Matrix.
 
 ## 2. Les 44 contrats partiels
 
@@ -88,7 +67,7 @@ Pour chaque ligne, vérifier le parcours de référence depuis son consommateur,
 | [`app.memory/index-and-projections`](back/app/memory/models.rs) | Reconstruire les index et projections sur données existantes. Comparer classement et fraîcheur après correction et suppression. |
 | [`app.memory/library-and-tools`](back/app/memory/mod.rs) | Rejouer bibliothèque, graphe, agenda et outils MCP privés. Comparer notamment les mises à jour de métadonnées seules et les formats acceptés. |
 | [`app.messenger/audio-message-tool`](back/app/mcp/native/audio_message.rs) | Le Chat personnel couvre le MP3, le refus hors destinataire et l’accord humain. Porter la sélection du dernier salon externe, le routage par compte et la livraison audio. Vérifier la révocation et la reprise sans double envoi. |
-| [`app.messenger/canonical-inbound-and-dispatch`](back/app/messenger/external_ingress.rs) | Par canal, journaliser avant acquittement, dédupliquer et acheminer vers le bon agent. Rejouer après interruption. |
+| [`app.messenger/canonical-inbound-and-dispatch`](back/app/messenger/external_ingress.rs) | Les doublons de texte privé WhatsApp, Talk et OneBot aboutissent à une réponse unique en test isolé. Par canal, journaliser avant acquittement, dédupliquer et acheminer vers le bon agent. Rejouer après interruption. |
 | [`app.messenger/deferred-media-and-policy`](back/app/messenger/native_resources.rs) | Conserver les URI de réception, vérifier les droits lors du traitement différé et empêcher toute double livraison. |
 | [`app.multimedia/full-provider-and-effects-parity`](back/app/multimedia/provider.rs) | Comparer capacités par fournisseur, autorisations différées, facturation et livraison unique en cas de réponse tardive. |
 | [`app.multimedia/native-generation-admission`](back/app/multimedia/admission.rs) | Faire suivre une génération autorisée de son admission à sa prise en charge par le planificateur puis au résultat durable. |
@@ -100,7 +79,7 @@ Pour chaque ligne, vérifier le parcours de référence depuis son consommateur,
 | [`app.share/document-folder-and-migration`](back/app/share/policy.rs) | Migrer les partages de dossiers, Documents et Données. Comparer héritage, projections et révocations sur les descendants. |
 | [`app.topic/catalogue-and-effects`](back/app/topic/mod.rs) | Administrer les sujets, actualiser les projections Memory et conserver les relations documentaires après reclassement. |
 | [`app.topic/mcp-and-dream`](back/app/topic/tools.rs) | Rejouer lectures et écritures MCP, reclassement par agent et détection séquentielle de Dream dans le Lab. |
-| [`app.voice/history-mutations-and-live-audio`](back/app/voice/mod.rs) | Exporter et purger l’historique, vérifier le raccrochage depuis chaque consommateur et les opérations audio en direct. |
+| [`app.voice/history-mutations-and-live-audio`](back/app/voice/mod.rs) | Exporter et purger l’historique, vérifier le raccrochage depuis chaque consommateur et les opérations audio en direct. Qualifier les appels Matrix sortants avec un client réel et un relais TURN. |
 | [`app.work/lifecycle-and-effects`](back/app/work/native_control.rs) | Reprendre un ancien travail avec pause, checkpoint et effets en cours. Distinguer refus corrigible, reçu perdu et réponse tardive. Vérifier le résultat durable après relance depuis Chat. |
 | [`bridge.mail/canonical-inbound-and-send`](back/bridge/mail/mod.rs) | Recevoir, traiter et envoyer depuis la bonne boîte. Vérifier journal, reçus, droits renouvelés et reprise sans envoi dupliqué. |
 | [`bridge.n8n/webhook-start-poll-stop`](back/bridge/n8n/engine.rs) | Relier lancement, interrogation, arrêt et retour n8n à Process. Vérifier l’autorisation et la persistance après redémarrage. |
@@ -181,13 +160,15 @@ Les contrôles suivants proviennent de la comparaison statique des sources et de
 
 [Référence Python](back-python/bridge/nextcloud/tests) · [Point de contrôle Rust](back/bridge/nextcloud/webdav.rs)
 
-- [ ] Comparer Talk, historique, annuaire, comptes, signalisation et cycle de vie des appels.
+- [ ] Le [lecteur Talk](back/bridge/nextcloud/talk/inbox.rs) reprend le texte privé après interruption et journalise les fichiers sans légende. Qualifier les changements de compte et de participants, les groupes, les médias différés et la signalisation HPB.
+- [ ] Comparer historique, annuaire et cycle de vie des appels.
 - [ ] Vérifier les fichiers WebDAV, dossiers de réception, versions concurrentes et droits.
 
 ### bridge.one_bot
 
-[Référence Python](back-python/bridge/one_bot/tests/test_router_routing.py) · [Point de contrôle Rust](back/bridge/one_bot/directory.rs)
+[Référence Python](back-python/bridge/one_bot/tests/test_router_routing.py) · [Point de contrôle Rust](back/bridge/one_bot/directory/transport.rs)
 
+- [ ] Étendre la réception privée de texte aux groupes et aux médias. Vérifier la reprise après déconnexion pendant le traitement.
 - [ ] Vérifier la recherche et la coexistence de plusieurs comptes, avec une seule connexion destinataire.
 - [ ] Rejouer les événements et les réponses sur la bonne session, y compris les identités ambiguës et les trames invalides.
 
@@ -233,9 +214,11 @@ Les contrôles suivants proviennent de la comparaison statique des sources et de
 - [ ] Migrer un volume avec marqueur historique et contrôler identité, noms, ressources et dérivés.
 - [ ] Relire les versions conservées, vérifier rétention et suppression sans perdre les fichiers référencés.
 
-## 4. Les deux modules entièrement branchés à réceptionner
+## 4. Les quatre modules entièrement branchés à réceptionner
 
+- [ ] **`app.browser` · 1/1.** Vérifier les refus, la reprise après interruption et l’expiration de la session pendant une demande d’accord. Vérifier la fermeture configurée sur demande.
 - [ ] **`app.documentation` · 4/4.** Rafraîchir le corpus, interrompre et reprendre l’indexation, comparer recherche lexicale et vectorielle, puis retirer le droit de lecture avant remise de l’extrait.
+- [ ] **`app.goal` · 8/8.** Vérifier le retrait d’un participant Talk et les erreurs réseau après envoi. Sur WhatsApp, vérifier les envois ambigus, les textes longs et l’absence de modèle après 24 heures. Sur OneBot, remplacer la connexion pendant une relance.
 - [ ] **`app.skill` · 3/3.** Créer, importer, éditer, réviser, télécharger et charger une compétence dans le moteur. Vérifier le périmètre de droits et la conservation des versions au fil du parcours.
 
 ## 5. Les 33 composants hors liste sans inventaire
@@ -249,12 +232,12 @@ Pour chacun, rattacher les garanties aux parcours consommateurs ou documenter un
 
 ## 6. Constituer les preuves de réception
 
-- [ ] Pour les **123 contrats branchés sans suite associée**, identifier les tests existants, compléter les garanties manquantes et consigner les preuves.
-- [ ] Rejouer les huit suites associées aux **89 autres contrats** sur la même empreinte. Aucune n’a été exécutée pour ce relevé.
+- [ ] Pour les **125 contrats branchés sans suite associée**, identifier les tests existants, compléter les garanties manquantes et consigner les preuves.
+- [ ] Rejouer les huit suites associées aux **90 autres contrats** sur la même empreinte. Aucune n’a été exécutée pour ce relevé.
 - [ ] Comparer les parcours dans l’application assemblée avec données existantes, erreurs, refus, reprises et effets persistés. Dater les résultats et préciser la révision, les limites et les écarts intentionnels.
 - [ ] Mettre à jour les réceptions module par module dans le plan, puis régénérer le rapport. Conserver l’archive Python comme référence de comparaison.
 
-## Annexe · Les 212 contrats branchés par mode de vérification
+## Annexe · Les 215 contrats branchés par mode de vérification
 
 Ces identifiants permettent de retrouver les résultats attendus dans le [rapport détaillé](rust-migration-status.md#contrats-et-preuves). Les modules déjà reçus figurent ici pour la non-régression. L’absence de suite associée au registre laisse ouverte la possibilité d’une couverture par d’autres tests.
 
@@ -363,15 +346,16 @@ Ces identifiants permettent de retrouver les résultats attendus dans le [rappor
 - [ ] `app.memory/note-deduplication`
 - [ ] `app.memory/semantic-indexing`
 
-### work (non exécutée) · 5
+### work (non exécutée) · 6
 
+- [ ] `app.browser/agent-browser-session`
 - [ ] `app.harness/external-text`
 - [ ] `app.work/force-terminate`
 - [ ] `app.work/management-reads`
 - [ ] `app.work/native-text-execution`
 - [ ] `app.work/plan-execution`
 
-### Sans suite associée · 123
+### Sans suite associée · 125
 
 - [ ] `app.agent/directory-tools`
 - [ ] `app.agent/dispatch-and-plan`
@@ -411,6 +395,7 @@ Ces identifiants permettent de retrouver les résultats attendus dans le [rappor
 - [ ] `app.goal/external-referrer-admission`
 - [ ] `app.goal/goal-runner-and-mcp`
 - [ ] `app.goal/matrix-referrer-reply`
+- [ ] `app.goal/other-external-referrer-replies`
 - [ ] `app.goal/recurring-agenda-admission`
 - [ ] `app.harness/durable-resume`
 - [ ] `app.harness/embedded-claude`
@@ -464,6 +449,7 @@ Ces identifiants permettent de retrouver les résultats attendus dans le [rappor
 - [ ] `app.voice/call-list-and-stop`
 - [ ] `app.voice/conversation-history-read`
 - [ ] `app.voice/conversation-turn-topic`
+- [ ] `app.voice/outbound-matrix-call`
 - [ ] `app.voice/outbound-talk-call`
 - [ ] `app.work/archive-and-edit`
 - [ ] `app.work/extended-commands-and-mcp`
