@@ -1,4 +1,4 @@
-FROM node:24-bookworm-slim@sha256:3638d9a6fe4030bd716be989438248074489337ba3275657f93595428be4fc03
+FROM node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates libnss3 libatk-bridge2.0-0 libgtk-3-0 libasound2 libgbm1 \
     libxss1 xvfb xauth libfuse2 xz-utils binutils \
