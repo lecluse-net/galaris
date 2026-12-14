@@ -7,9 +7,9 @@ RUN sh build-linux.sh /bundle
 
 FROM --platform=linux/amd64 ghcr.io/coder/code-server:4.144.0@sha256:b9e8056bb74bd0c4f90284c7559eddeccd38400cfedc28e64c9d3ca50fef1f83 AS vscode-amd64
 FROM --platform=linux/arm64 ghcr.io/coder/code-server:4.144.0@sha256:b9e8056bb74bd0c4f90284c7559eddeccd38400cfedc28e64c9d3ca50fef1f83 AS vscode-arm64
-FROM --platform=linux/amd64 node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c AS vscode-node-amd64
-FROM --platform=linux/arm64 node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c AS vscode-node-arm64
-FROM node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c AS vscode-deps
+FROM --platform=linux/amd64 node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS vscode-node-amd64
+FROM --platform=linux/arm64 node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS vscode-node-arm64
+FROM node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS vscode-deps
 WORKDIR /deps
 COPY --from=code_executor security-deps/package*.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
