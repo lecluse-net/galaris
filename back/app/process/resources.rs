@@ -2,7 +2,10 @@
 //! read. A workflow ID, catalogue hit or previous receipt is never authority.
 use super::run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
 use crate::{
-    app::{harness::contracts::InferenceError, services::native_capabilities::resource_owners},
+    app::{
+        harness::contracts::InferenceError,
+        services::native_capabilities::{ResourceScope, resource_scope},
+    },
     core::editorial::redact_secrets,
 };
 use serde_json::{Value, json};
@@ -22,17 +25,11 @@ fn storage(_: sqlx::Error) -> InferenceError {
 /// Personal access is already handled by the ownership and sharing predicates.
 /// Keep the distinction between no delegation and a one-person team.
 async fn delegation(tx: &mut Tx<'_>, agent: i32) -> Result<Option<Vec<i32>>, InferenceError> {
-    let scope = resource_owners(tx, agent, "process").await?;
-    if scope.as_deref() != Some(&[agent][..]) {
-        return Ok(scope);
-    }
-    let team:bool=sqlx::query_scalar(
-        "SELECT count(*)=1 AND coalesce(bool_and(p.param_value='team'),false)
-         FROM public.connections c JOIN public.services s ON s.id=c.service_id
-         LEFT JOIN public.connection_params p ON p.connection_id=c.id AND p.param_name='services.management_scope'
-         WHERE c.agent_id=$1 AND c.active AND s.code='process'"
-    ).bind(agent).fetch_one(&mut **tx).await.map_err(storage)?;
-    Ok(if team { scope } else { Some(Vec::new()) })
+    Ok(match resource_scope(tx, agent, "process").await? {
+        ResourceScope::Personal => Some(Vec::new()),
+        ResourceScope::Team(ids) => Some(ids),
+        ResourceScope::All => None,
+    })
 }
 
 /// Keep cached permission rows stable until the read finishes.

@@ -8,5 +8,5 @@ WITH readable AS MATERIALIZED (
         WHERE d.document_format = 'data' AND d.deleted_at IS NULL AND s.deleted_at IS NULL
           AND d.content IS NOT NULL AND ($1::uuid IS NULL OR d.id = $1)
     ) candidate
-    JOIN LATERAL (/* live document ACL */) acl ON acl.allowed
+    /* access join */
 )

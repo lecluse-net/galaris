@@ -68,9 +68,8 @@ pub(super) async fn visible_for_agent(
          FROM public.work w JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
          WHERE w.id=$1 AND w.deleted_at IS NULL AND (w.agent_id=$2 OR w.requester_agent_id=$2
            OR $3='all' OR ($3='team' AND EXISTS(
-               SELECT FROM agent_teams own JOIN agent_teams peer USING(team_id)
-               JOIN agent_groups g ON g.id=own.team_id AND g.deleted_at IS NULL
-               WHERE own.agent_id=$2 AND peer.agent_id=w.agent_id FOR SHARE OF own,peer,g)))
+               SELECT FROM public.agent_team_peers m
+               WHERE m.agent_id=$2 AND m.peer_id=w.agent_id FOR SHARE OF m)))
          FOR SHARE OF w,a")
         .bind(id).bind(agent).bind(scope).bind(uri).fetch_optional(&mut **db).await
         .map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::InvalidRequest("Work unavailable"))?;

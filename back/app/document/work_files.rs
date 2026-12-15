@@ -355,7 +355,12 @@ async fn listing(
         .expect("folder visibility")
         .0;
     let sql = format!("{prefix}{}", include_str!("work_files.sql"))
-        .replace("/* live access */", &super::live_acl::work_read_subquery());
+        .replace("/* catalogue rights */", "
+            SELECT h.share_id FROM public.share_effective_access h
+            JOIN public.share_effective_access a ON a.share_id=h.share_id AND a.agent_id=$3
+            JOIN public.users u ON u.id=h.user_id AND u.is_active
+            JOIN public.agents agent ON agent.id=a.agent_id AND agent.deleted_at IS NULL
+            WHERE h.user_id=$2");
     let (info, entries, lineage) = sqlx::query_as::<_, (Value, Value, Value)>(&sql)
         .bind(id)
         .bind(requester)

@@ -108,9 +108,8 @@ async fn peer(
     .map_err(|_| InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;
     if scope == "team"
         && sqlx::query_scalar::<_, bool>(
-            "SELECT true FROM public.agent_teams a
-        JOIN public.agent_teams b USING(team_id) JOIN public.agent_groups g ON g.id=a.team_id
-        WHERE a.agent_id=$1 AND b.agent_id=$2 AND g.deleted_at IS NULL LIMIT 1 FOR SHARE OF a,b,g",
+            "SELECT true FROM public.agent_team_peers
+             WHERE agent_id=$1 AND peer_id=$2 LIMIT 1 FOR SHARE",
         )
         .bind(agent)
         .bind(target)

@@ -140,11 +140,8 @@ pub(crate) async fn may_display(
               AND d.document_format IN ('text','html','data')
               AND (d.owner_agent_id IS NULL OR d.owner_agent_id=$3 OR $4='all'
                 OR ($4='team' AND EXISTS(
-                  SELECT FROM public.agent_teams mine
-                  JOIN public.agent_groups g ON g.id=mine.team_id AND g.deleted_at IS NULL
-                  JOIN public.agent_teams peer ON peer.team_id=g.id
-                  WHERE mine.agent_id=$3 AND peer.agent_id=d.owner_agent_id
-                  FOR SHARE OF g,mine,peer)))
+                  SELECT FROM public.agent_team_peers m
+                  WHERE m.agent_id=$3 AND m.peer_id=d.owner_agent_id FOR SHARE OF m)))
             FOR SHARE OF d,s
          )
          SELECT acl.allowed FROM candidate CROSS JOIN LATERAL ({rights}) acl"

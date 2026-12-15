@@ -1826,51 +1826,44 @@ pub(crate) async fn resource_owners(
     agent: i32,
     service: &str,
 ) -> Result<Option<Vec<i32>>, InferenceError> {
-    sqlx::query(
-        "SELECT a.id FROM public.agents a
-         JOIN public.users u ON u.id=a.user_id AND u.is_active AND NOT u.invitation_pending
-         WHERE a.id=$1 AND a.deleted_at IS NULL FOR SHARE OF a,u",
+    Ok(match resource_scope(tx, agent, service).await? {
+        ResourceScope::Personal => Some(vec![agent]),
+        ResourceScope::Team(ids) => Some(ids),
+        ResourceScope::All => None,
+    })
+}
+
+pub(crate) enum ResourceScope {
+    Personal,
+    Team(Vec<i32>),
+    All,
+}
+
+pub(crate) async fn resource_scope(
+    tx: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    service: &str,
+) -> Result<ResourceScope, InferenceError> {
+    let (scope, mut ids) = sqlx::query_as::<_, (Option<String>, Vec<i32>)>(
+        include_str!("resource_scope.sql"),
     )
     .bind(agent)
+    .bind(service)
+    .bind(MANAGEMENT_SCOPE)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|_| InferenceError::Storage)?
     .ok_or(InferenceError::Forbidden)?;
-    let connections: Vec<i32> = sqlx::query_scalar(
-        "SELECT c.id FROM public.connections c JOIN public.services s ON s.id=c.service_id
-         WHERE c.agent_id=$1 AND c.active AND s.code=$2 LIMIT 2 FOR SHARE OF c,s",
-    )
-    .bind(agent)
-    .bind(service)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|_| InferenceError::Storage)?;
-    let [connection] = connections.as_slice() else {
-        return Ok(Some(vec![agent]));
-    };
-    match local_management_scope(tx, *connection).await?.as_deref() {
-        Some("all") => Ok(None),
+    Ok(match scope.as_deref() {
+        Some("all") => ResourceScope::All,
         Some("team") => {
-            // Lock both ends of each membership, including the shared group.
-            let mut ids: Vec<i32> = sqlx::query_scalar(
-                "SELECT peer.agent_id FROM public.agent_teams mine
-                 JOIN public.agent_groups team ON team.id=mine.team_id AND team.deleted_at IS NULL
-                 JOIN public.agent_teams peer ON peer.team_id=team.id
-                 JOIN public.agents a ON a.id=peer.agent_id AND a.deleted_at IS NULL
-                 WHERE mine.agent_id=$1 ORDER BY team.id,a.id
-                 FOR SHARE OF team,mine,peer,a",
-            )
-            .bind(agent)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(|_| InferenceError::Storage)?;
-            ids.push(agent);
-            ids.sort_unstable();
-            ids.dedup();
-            Ok(Some(ids))
+            if let Err(index) = ids.binary_search(&agent) {
+                ids.insert(index, agent);
+            }
+            ResourceScope::Team(ids)
         }
-        _ => Ok(Some(vec![agent])),
-    }
+        _ => ResourceScope::Personal,
+    })
 }
 
 /// Management delegation is connection-local. Globals are never an authority.

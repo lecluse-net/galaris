@@ -90,9 +90,9 @@ async fn tree_write(
 }
 
 fn readable_query(suffix: &str) -> String {
-    let access = super::super::live_acl::candidate_subquery();
-    let mut query =
-        include_str!("organization/readable.sql").replace("/* live document ACL */", &access);
+    let access = super::super::live_acl::catalogue_rights();
+    let mut query = include_str!("organization/readable.sql")
+        .replace("/* access join */", &format!("JOIN ({access}) acl ON acl.share_id=candidate.share_id"));
     query.push_str(suffix);
     query
 }
@@ -107,8 +107,11 @@ async fn require_document(
     id: Uuid,
     global: bool,
 ) -> Result<(), ApiError> {
-    sqlx::query_scalar::<_, Uuid>(&readable_query(
-        "SELECT d.id FROM readable r JOIN public.documents d ON d.id=r.id
+    let access = super::super::live_acl::candidate_subquery();
+    let readable = include_str!("organization/readable.sql")
+        .replace("/* access join */", &format!("JOIN LATERAL ({access}) acl ON acl.allowed"));
+    sqlx::query_scalar::<_, Uuid>(&format!(
+        "{readable} SELECT d.id FROM readable r JOIN public.documents d ON d.id=r.id
          JOIN public.share_configs s ON s.id=d.share_id
          WHERE d.deleted_at IS NULL AND s.deleted_at IS NULL FOR SHARE OF d,s",
     ))

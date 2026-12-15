@@ -1,3 +1,22 @@
+/// Catalogue queries exclude orphan processes. Resolve the same actors as
+/// access.sql once, then use each principal's indexed share list. Detailed
+/// actor arrays are still built only for the requested page.
+pub(super) fn catalogue_rights() -> String {
+    let (actors, _) = candidate_helpers()
+        .split_once("), permissions AS (")
+        .expect("Document ACL must supply its candidate selectors");
+    format!(
+        "WITH actors AS MATERIALIZED ({actors}), grants AS (
+             SELECT e.share_id,e.can_write FROM actors a
+             JOIN public.share_effective_access e ON e.user_id=a.user_id
+             UNION ALL
+             SELECT e.share_id,e.can_write FROM actors a
+             JOIN public.share_effective_access e ON e.agent_id=a.agent_id
+         )
+         SELECT share_id,bool_or(can_write) AS can_write FROM grants GROUP BY share_id"
+    )
+}
+
 /// Apply the same live policy as the single-Document resolver to an outer
 /// `candidate` row. Bind parameters $2 through $6 exactly as for access.sql.
 pub(super) fn candidate_subquery() -> String {

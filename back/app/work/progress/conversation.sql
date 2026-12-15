@@ -34,9 +34,8 @@ FROM public.work w
 JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
 WHERE w.deleted_at IS NULL AND (w.agent_id=$1 OR w.requester_agent_id=$1
     OR $2='all' OR ($2='team' AND EXISTS(
-        SELECT FROM public.agent_teams own JOIN public.agent_teams peer USING(team_id)
-        JOIN public.agent_groups g ON g.id=own.team_id AND g.deleted_at IS NULL
-        WHERE own.agent_id=$1 AND peer.agent_id=w.agent_id FOR SHARE OF own,peer,g)))
+        SELECT FROM public.agent_team_peers m
+        WHERE m.agent_id=$1 AND m.peer_id=w.agent_id FOR SHARE OF m)))
 AND (w.id=$4 OR ($4 IS NULL AND w.parent_id IS NULL AND w.message_group_id=$3::uuid::text
     AND EXISTS(SELECT FROM public.messenger_rooms room
         WHERE room.id=$3 AND room.connection_id=w.messenger_connection_id

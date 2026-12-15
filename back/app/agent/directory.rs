@@ -269,11 +269,8 @@ pub(crate) async fn active_team_agent_ids(
 ) -> Result<Vec<i32>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT agent.id FROM public.agents agent WHERE agent.deleted_at IS NULL AND (
-            agent.id=$1 OR EXISTS (
-                SELECT FROM public.agent_teams mine
-                JOIN public.agent_groups team ON team.id=mine.team_id AND team.deleted_at IS NULL
-                JOIN public.agent_teams peer ON peer.team_id=mine.team_id AND peer.agent_id=agent.id
-                WHERE mine.agent_id=$1
+            agent.id=$1 OR agent.id IN (
+                SELECT peer_id FROM public.agent_team_peers WHERE agent_id=$1
             )
          ) ORDER BY agent.id",
     )

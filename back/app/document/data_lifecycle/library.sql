@@ -1,5 +1,9 @@
 WITH accessible AS MATERIALIZED (
-    SELECT candidate.id, acl.can_write, ($7 OR acl.can_manage_owner) AS can_manage
+    SELECT candidate.id, NOT candidate.read_only AND acl.can_write AS can_write,
+           ($7 OR coalesce(candidate.owner_user_id=$2,false) OR EXISTS (
+               SELECT FROM public.agents owner WHERE owner.id=candidate.owner_agent_id
+                 AND owner.deleted_at IS NULL AND ($5 OR owner.user_id=$2)
+           )) AS can_manage
     FROM (
         SELECT d.id, d.document_format, d.owner_user_id, d.owner_agent_id, d.share_id,
                d.read_only, s.global_access, s.group_access, false AS orphan_process
@@ -19,7 +23,7 @@ WITH accessible AS MATERIALIZED (
           AND ($17::timestamptz IS NULL OR COALESCE(d.updated_at,d.created_at) < $17)
           AND ($10::text IS NULL OR d.keywords @> jsonb_build_array($10))
     ) candidate
-    JOIN LATERAL (/* live document ACL */) acl ON acl.allowed
+    JOIN (/* catalogue rights */) acl ON acl.share_id=candidate.share_id
 ), valid_placements AS (
     SELECT a.dataset_id, a.tag_id, a.position
     FROM public.dataset_tag_assignments a

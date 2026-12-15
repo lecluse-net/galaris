@@ -1,6 +1,5 @@
 WITH candidates_for_read AS (
-    SELECT d.id,d.document_format,d.owner_agent_id,d.owner_user_id,d.share_id,
-           d.read_only,s.global_access,s.group_access,false AS orphan_process,d.keywords
+    SELECT d.share_id,d.owner_agent_id,d.keywords
     FROM public.documents d
     JOIN public.share_configs s ON s.id=d.share_id AND s.resource_kind='document'
     WHERE d.deleted_at IS NULL AND s.deleted_at IS NULL
@@ -15,7 +14,7 @@ WITH candidates_for_read AS (
     UNION ALL
     SELECT candidate.owner_agent_id,candidate.keywords
     FROM candidates_for_read candidate
-    JOIN LATERAL (/* live document ACL */) acl ON acl.allowed
+    JOIN (/* catalogue rights */) acl ON acl.share_id=candidate.share_id
     WHERE NOT $5
 ), counts AS (
     SELECT owner_agent_id,count(*) AS document_count,

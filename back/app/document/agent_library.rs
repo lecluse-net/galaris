@@ -38,8 +38,8 @@ async fn catalogue(
     headers: HeaderMap,
 ) -> Result<Json<Vec<AgentBranch>>, ApiError> {
     let (mut tx, global) = read_scope(&state, &actor, &headers).await?;
-    let acl = super::live_acl::candidate_subquery();
-    let sql = include_str!("agent_library.sql").replace("/* live document ACL */", &acl);
+    let acl = super::live_acl::catalogue_rights();
+    let sql = include_str!("agent_library.sql").replace("/* catalogue rights */", &acl);
     let mut groups: Vec<AgentBranch> = sqlx::query_as(&sql)
         .bind(chrono::Utc::now())
         .bind(actor.user.id)

@@ -277,8 +277,8 @@ fn access_query() -> String {
                 WHERE d.id=$1 AND d.deleted_at IS NULL AND d.document_format='text'
                     AND d.provider_code='native' AND d.storage_kind='text'
                     AND (d.owner_agent_id IS NULL OR d.owner_agent_id=$3 OR $4='all'
-                      OR ($4='team' AND EXISTS (SELECT FROM agent_teams mine JOIN agent_groups g ON g.id=mine.team_id
-                      JOIN agent_teams peer ON peer.team_id=g.id WHERE mine.agent_id=$3 AND g.deleted_at IS NULL AND peer.agent_id=d.owner_agent_id)))
+                      OR ($4='team' AND EXISTS (SELECT FROM public.agent_team_peers m
+                          WHERE m.agent_id=$3 AND m.peer_id=d.owner_agent_id)))
                 FOR SHARE OF d,s
             ) candidate CROSS JOIN LATERAL ({}) acl
         )",super::live_acl::work_sharing_subquery())

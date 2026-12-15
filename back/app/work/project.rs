@@ -69,9 +69,8 @@ pub(crate) async fn attach_project(
          WHERE w.id=$1 AND w.deleted_at IS NULL
            AND (a.user_id=$2 OR $3 OR w.agent_id=$4 OR w.requester_agent_id=$4
              OR $5='all' OR ($5='team' AND EXISTS(
-                 SELECT FROM agent_teams own JOIN agent_teams peer USING(team_id)
-                 JOIN agent_groups g ON g.id=own.team_id AND g.deleted_at IS NULL
-                 WHERE own.agent_id=$4 AND peer.agent_id=w.agent_id)))
+                 SELECT FROM public.agent_team_peers m
+                 WHERE m.agent_id=$4 AND m.peer_id=w.agent_id)))
          FOR UPDATE OF w FOR SHARE OF a",
     )
     .bind(work)
@@ -132,9 +131,8 @@ pub(crate) async fn project_report(
          WHERE w.project_task_id=$1 AND w.deleted_at IS NULL
            AND (a.user_id=$2 OR $3 OR w.agent_id=$4 OR w.requester_agent_id=$4
              OR $5='all' OR ($5='team' AND EXISTS(
-                 SELECT FROM agent_teams own JOIN agent_teams peer USING(team_id)
-                 JOIN agent_groups g ON g.id=own.team_id AND g.deleted_at IS NULL
-                 WHERE own.agent_id=$4 AND peer.agent_id=w.agent_id)))
+                 SELECT FROM public.agent_team_peers m
+                 WHERE m.agent_id=$4 AND m.peer_id=w.agent_id)))
          GROUP BY w.id ORDER BY w.created_at,w.id",
     )
     .bind(task)

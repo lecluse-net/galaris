@@ -63,7 +63,7 @@ async fn page(
     }
     let (global, _) = source::scope(&mut tx, &actor, filters.agent_id, false).await?;
     let sql = include_str!("folder_collections.sql")
-        .replace("/* live access */", &live_acl::candidate_subquery());
+        .replace("/* catalogue rights */", &live_acl::catalogue_rights());
     let row: Option<(Value, Value, i64)> = sqlx::query_as(&sql)
         .bind(id).bind(actor.user.id).bind(filters.agent_id)
         .bind(false).bind(global).bind(false)

@@ -15,3 +15,17 @@ their owners and share in `share_sources` and register their lifecycle changes.
 Consumers may inspect policy configuration to display or edit it. Conversation
 and recipient lists use the same cached readers for the supplied resource URI.
 Selecting a conversation gives no additional rights to the referenced resource.
+
+## Policy changes and team delegation
+
+A policy replacement preserves unchanged grants and updates the existing row
+when only its write level changes. Statement triggers collect distinct share
+keys per grant operation. File Share groups reader additions and removals in
+the same way. All projections remain synchronous with the original mutation.
+
+The live `agent_team_peers` view exposes membership pairs for active teams.
+A pair alone grants no permission. Each consumer still checks its service,
+the requested scope and the lifecycle of the relevant principals. A resource
+directory resolves the active caller, local connection and team in one SQL
+statement and locks the evidence through the read. Personal access remains
+distinct from a team containing only the caller.

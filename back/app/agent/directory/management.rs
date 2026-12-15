@@ -364,11 +364,8 @@ pub(crate) async fn lock_shared_team(
     id: i32,
 ) -> Result<(), InferenceError> {
     sqlx::query_scalar::<_, i32>(
-        "SELECT team.id FROM public.agent_teams mine
-                JOIN public.agent_groups team ON team.id=mine.team_id AND team.deleted_at IS NULL
-                JOIN public.agent_teams peer ON peer.team_id=mine.team_id
-                WHERE mine.agent_id=$1 AND peer.agent_id=$2 ORDER BY team.id LIMIT 1
-                FOR SHARE OF team,mine,peer",
+        "SELECT team_id FROM public.agent_team_peers
+         WHERE agent_id=$1 AND peer_id=$2 ORDER BY team_id LIMIT 1 FOR SHARE",
     )
     .bind(caller)
     .bind(id)

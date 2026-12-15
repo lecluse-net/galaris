@@ -153,6 +153,13 @@ mod tests {
              RETURNING connection_id"
         ).bind(reader).fetch_one(&mut *tx).await?;
         assert_eq!(fetch(&mut tx, reader, target).await.unwrap(), feed);
+        // Membership alone must not extend another service's personal scope.
+        assert_eq!(resource_owners(&mut tx, reader, "goal").await.unwrap(), Some(vec![reader]));
+        sqlx::query("UPDATE agent_groups SET deleted_at=now() WHERE id=$1")
+            .bind(team).execute(&mut *tx).await?;
+        assert_eq!(fetch(&mut tx, reader, target).await, Err(InferenceError::Forbidden));
+        sqlx::query("UPDATE agent_groups SET deleted_at=NULL WHERE id=$1")
+            .bind(team).execute(&mut *tx).await?;
         assert_eq!(
             matching(&mut tx, reader, " b_50% ", 0, 1).await.unwrap(),
             vec![feed.clone()]

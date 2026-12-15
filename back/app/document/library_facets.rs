@@ -98,20 +98,17 @@ async fn scoped(
 
 fn visible_query(projection: &str) -> String {
     format!(
-        "WITH candidates_for_read AS MATERIALIZED (
-           SELECT d.id,d.document_format,d.owner_agent_id,d.owner_user_id,d.share_id,
-                  d.read_only,s.global_access,s.group_access,false AS orphan_process
+        "WITH visible AS MATERIALIZED (
+           SELECT d.id,s.global_access
            FROM public.documents d JOIN public.share_configs s ON s.id=d.share_id
+           JOIN ({}) acl ON acl.share_id=d.share_id
            WHERE d.deleted_at IS NULL AND s.deleted_at IS NULL AND s.resource_kind='document'
              AND d.document_format NOT IN ('dataset','process')
              AND (d.valid_from IS NULL OR d.valid_from<=$1)
              AND (d.valid_until IS NULL OR d.valid_until>$1)
-         ), visible AS MATERIALIZED (
-           SELECT candidate.id,candidate.global_access FROM candidates_for_read candidate
-           JOIN LATERAL ({}) acl ON acl.allowed
          )
          SELECT {projection} FROM visible v JOIN public.documents d ON d.id=v.id",
-        live_acl::candidate_subquery()
+        live_acl::catalogue_rights()
     )
 }
 

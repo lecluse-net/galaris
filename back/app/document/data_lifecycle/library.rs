@@ -153,8 +153,8 @@ pub(crate) async fn list(
     let direction = if input.sort_desc { "DESC" } else { "ASC" };
     let sql = include_str!("library.sql")
         .replace(
-            "/* live document ACL */",
-            &super::super::live_acl::candidate_subquery(),
+            "/* catalogue rights */",
+            &super::super::live_acl::catalogue_rights(),
         )
         .replace(
             "/* ordering */",

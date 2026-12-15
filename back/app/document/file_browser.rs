@@ -9,8 +9,8 @@ pub(crate) fn navigation() -> String {
         .expect("folder visibility")
         .0;
     format!("{scope}{}", include_str!("file_browser/navigation.sql"))
-        .replace("/* live access */", &live_acl::candidate_subquery())
-        .replace("/* browser rights */", ", acl.can_write")
+        .replace("/* catalogue rights */", &live_acl::catalogue_rights())
+        .replace("/* browser rights */", ", NOT candidate.read_only AND acl.can_write AS can_write")
         .replace("/* include unfiled */", "true OR")
         .replace(
             "/* attachment actor */",

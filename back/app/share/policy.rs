@@ -278,7 +278,8 @@ impl Policy {
             .bind(self.id).bind(self.revision).execute(&mut **tx).await?.rows_affected()!=1{return Err(UpdateError::Conflict)}
         if let Some(write) = access {
             sqlx::query("INSERT INTO public.share_grants(id,share_id,agent_id,can_write) VALUES(gen_random_uuid(),$1,$2,$3)
-               ON CONFLICT(share_id,agent_id) DO UPDATE SET can_write=EXCLUDED.can_write")
+               ON CONFLICT(share_id,agent_id) DO UPDATE SET can_write=EXCLUDED.can_write
+               WHERE share_grants.can_write IS DISTINCT FROM EXCLUDED.can_write")
               .bind(self.id).bind(target).bind(write).execute(&mut **tx).await?;
         } else {
             sqlx::query("DELETE FROM public.share_grants WHERE share_id=$1 AND agent_id=$2")
@@ -317,21 +318,12 @@ impl Policy {
         if result.rows_affected() != 1 {
             return Err(UpdateError::Conflict);
         }
-        sqlx::query("DELETE FROM public.share_grants WHERE share_id=$1")
+        let sync = sqlx::query(include_str!("sync_grants.sql"))
             .bind(self.id)
+            .bind(sqlx::types::Json(&update.grants))
             .execute(&mut **tx)
-            .await?;
-        let insert = sqlx::query(
-            "INSERT INTO public.share_grants(id,share_id,agent_id,user_id,team_id,can_write)
-             SELECT gen_random_uuid(), $1, CASE WHEN kind='agent' THEN id END,
-                    CASE WHEN kind='user' THEN id END, CASE WHEN kind='team' THEN id END, can_write
-             FROM jsonb_to_recordset($2::jsonb) AS g(kind text,id integer,can_write boolean)",
-        )
-        .bind(self.id)
-        .bind(sqlx::types::Json(&update.grants))
-        .execute(&mut **tx)
-        .await;
-        match insert {
+            .await;
+        match sync {
             Ok(_) => Ok(()),
             Err(error)
                 if error

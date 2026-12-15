@@ -229,8 +229,8 @@ async fn browse(
     // request-supplied value is bound in the typed filter record.
     let sql = include_str!("library.sql")
         .replace(
-            "/* live document ACL */",
-            &super::live_acl::candidate_subquery(),
+            "/* catalogue rights */",
+            &super::live_acl::catalogue_rights(),
         )
         .replace(
             "/* page actor ACL */",

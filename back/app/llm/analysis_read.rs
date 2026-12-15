@@ -90,6 +90,7 @@ impl Permit {
         uri: &str,
         revision: Value,
     ) -> Result<(String, Source), InferenceError> {
+        self.require_scope(tx, owner).await?;
         #[cfg(target_os = "linux")]
         if owner == self.agent
             && revision.is_null()
@@ -145,7 +146,8 @@ impl Permit {
             "SELECT owner_agent_id,encode(sha256(convert_to(content,'UTF8')),'hex'),content FROM public.documents
              WHERE id=$1 AND deleted_at IS NULL AND content IS NOT NULL AND octet_length(content)<=8000000 FOR SHARE")
             .bind(source).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
-        if let Some(target) = source_owner {
+        // The analysis owner is checked and locked once for this transaction.
+        if let Some(target) = source_owner.filter(|&target| target != owner) {
             self.require_scope(tx, target).await?;
         }
         let info = work_files::read(
@@ -186,10 +188,8 @@ impl Permit {
         if self.scope != "team" {
             return Err(DENIED);
         }
-        sqlx::query_scalar::<_,i32>("SELECT g.id FROM public.agent_teams mine
-              JOIN public.agent_groups g ON g.id=mine.team_id AND g.deleted_at IS NULL
-              JOIN public.agent_teams peer ON peer.team_id=g.id
-              WHERE mine.agent_id=$1 AND peer.agent_id=$2 ORDER BY g.id LIMIT 1 FOR SHARE OF g,mine,peer")
+        sqlx::query_scalar::<_,i32>("SELECT team_id FROM public.agent_team_peers
+              WHERE agent_id=$1 AND peer_id=$2 ORDER BY team_id LIMIT 1 FOR SHARE")
             .bind(self.agent).bind(target).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
         Ok(())
     }
@@ -211,7 +211,6 @@ impl Permit {
              WHERE r.id=$1 AND jsonb_typeof(r.input->'uri')='string'
                AND coalesce(octet_length(r.output::text),0)+coalesce(octet_length(r.error::text),0)<=1000000
              FOR SHARE OF r,a").bind(id).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
-        self.require_scope(tx, owner).await?;
         let revision = revision.unwrap_or(Value::Null);
         let (checksum, _) = self.source(tx, owner, work, &uri, revision.clone()).await?;
         if expected

@@ -8,20 +8,16 @@ WITH RECURSIVE request AS MATERIALIZED (
         owner integer,created_from timestamptz,created_until timestamptz,
         updated_from timestamptz,updated_until timestamptz
     )
-), candidates_for_read AS MATERIALIZED (
+), visible AS MATERIALIZED (
     SELECT d.id,d.document_format,d.owner_agent_id,d.owner_user_id,d.share_id,
            d.read_only,s.global_access,s.group_access,false AS orphan_process
     FROM public.documents d
     JOIN public.share_configs s ON s.id=d.share_id AND s.resource_kind='document'
+    JOIN (/* catalogue rights */) acl ON acl.share_id=d.share_id
     WHERE d.deleted_at IS NULL AND s.deleted_at IS NULL
       AND d.document_format NOT IN ('dataset','process')
       AND (d.valid_from IS NULL OR d.valid_from <= $1)
       AND (d.valid_until IS NULL OR d.valid_until > $1)
-), visible AS MATERIALIZED (
-    -- A catalogue may show an archived Agent branch to a global manager,
-    -- but entries and facets require an actual human or live Agent read grant.
-    SELECT candidate.* FROM candidates_for_read candidate
-    JOIN LATERAL (/* live document ACL */) acl ON acl.allowed
 ), personal_tags AS MATERIALIZED (
     SELECT id,parent_id,name,icon,position,memory_item_id FROM public.document_tags
     WHERE user_id=$2 AND deleted_at IS NULL

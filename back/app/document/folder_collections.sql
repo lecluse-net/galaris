@@ -15,8 +15,7 @@ WITH RECURSIVE candidates AS (
         SELECT c.*,s.global_access,s.group_access,false AS orphan_process
         FROM candidates c JOIN public.share_configs s ON s.id=c.share_id
         WHERE s.deleted_at IS NULL AND s.resource_kind='document'
-    ) candidate CROSS JOIN LATERAL (/* live access */) acl
-    WHERE acl.allowed
+    ) candidate JOIN (/* catalogue rights */) acl ON acl.share_id=candidate.share_id
 ), seeds AS (
     SELECT r.id,t.user_id FROM readable r
     JOIN public.document_tag_assignments a ON a.document_id=r.id
