@@ -1,5 +1,6 @@
 # Décisions d'architecture
 
+- [0342 — Online application updates](0342-online-application-updates.md)
 - [0338 — Project tasks and execution evidence](0338-project-tasks.md)
 - [0337 — Retirer les harnais managés](0337-retire-managed-harnesses.md)
 - [0336 — Work is the durable unit assigned to an agent](0336-work-domain.md)

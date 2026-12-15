@@ -6,6 +6,7 @@ source bin/update-journal.sh
 update_maintenance_lock
 update_check_fence
 compose=(docker compose "$@")
+[[ ! -e artifacts/online/pending ]] || { echo 'Resume the interrupted handover with make update.' >&2; exit 2; }
 
 refuse_start() {
     echo "$1. Check the deployment and update journal before starting." >&2
@@ -49,7 +50,13 @@ if [[ -d "$update_dbadmin_pending" ]]; then
     exit 11
 fi
 [[ -s "$standalone_storage_file" && ! -L "$standalone_storage_file" ]] || refuse_start 'Missing standalone storage configuration'
-compose+=(-f "$standalone_storage_file" -f compose.rust-only.yaml)
+compose+=(-f "$standalone_storage_file")
+proxy=frontend
+if [[ -d artifacts/online ]]; then
+    compose+=(-f compose.online.yaml -f artifacts/online/compose.json)
+    if [[ "${APP_ENV-prod}" != dev ]]; then proxy=edge; fi
+fi
+compose+=(-f compose.rust-only.yaml)
 services=$("${compose[@]}" config --services) || exit 1
 if grep -Fxq backend <<< "$services" || ! grep -Fxq rust-backend <<< "$services" || ! grep -Fxq frontend <<< "$services"; then
     refuse_start 'Invalid standalone service configuration'
@@ -104,5 +111,5 @@ if ! "${compose[@]}" up -d --no-build --no-recreate --pull never --wait --wait-t
     docker info >/dev/null || exit 1
     refuse_start 'Existing containers did not become ready'
 fi
-"${compose[@]}" exec -T frontend wget -q -O /dev/null http://127.0.0.1:8484/api/health/ready ||
+"${compose[@]}" exec -T "$proxy" wget -q -O /dev/null http://127.0.0.1:8484/api/health/ready ||
     refuse_start 'The standalone API did not answer through the frontend'

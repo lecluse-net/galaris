@@ -963,6 +963,7 @@ pub(crate) async fn serve(pool: PgPool, key: Arc<Encryption>, shutdown: Cancella
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! { _=shutdown.cancelled()=>break, _=tick.tick()=>() }
+        let Some(_permit) = crate::core::health::rollout::enter() else { continue };
         let due = sqlx::query_scalar::<_, i32>(
             "SELECT f.id FROM public.calendar_feeds f
            JOIN public.connections c ON c.id=f.connection_id AND c.active

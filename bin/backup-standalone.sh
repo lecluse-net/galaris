@@ -55,7 +55,10 @@ standalone_backup() {
             exit 2
         }
     fi
-    compose=(docker compose "$@" -f "$standalone_storage_file" -f compose.rust-only.yaml)
+    [[ ! -e artifacts/online/pending ]] || { echo 'Resume make update before backup.' >&2; exit 2; }
+    compose=(docker compose "$@" -f "$standalone_storage_file")
+    if [[ -d artifacts/online ]]; then compose+=(-f compose.online.yaml -f artifacts/online/compose.json); fi
+    compose+=(-f compose.rust-only.yaml)
     # Stream resolved settings directly to an isolated validator. Never journal
     # credentials or store the rendered Compose configuration on the host.
     validation=$({

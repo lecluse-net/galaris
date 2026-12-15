@@ -11,11 +11,13 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
 export GIT_AUTHOR_NAME='Standalone test' GIT_AUTHOR_EMAIL=standalone@example.invalid
 export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
 export STANDALONE_TRACE="$sandbox/docker.log"
+export TEST_ONLINE_DOCKER="$repo/bin/test-online-docker.sh"
 mkdir -p "$sandbox/tools" "$seed/bin"
 cat > "$sandbox/tools/docker" <<'DOCKER'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$STANDALONE_TRACE"
+source "$TEST_ONLINE_DOCKER"
 case " $* " in
     *" ps --all --quiet rust-backend "*)
         if [[ "$failure" != absent ]]; then echo rust-container; fi ;;
@@ -46,7 +48,8 @@ printf '.env\n/artifacts/\ncompose.override.yaml\n' > "$seed/.gitignore"
 git -C "$seed" add .
 git -C "$seed" commit -qm 'Companion-only fixture'
 git -C "$seed" tag companion
-cp "$repo/compose.rust-only.yaml" "$seed/"
+cp "$repo/compose.rust-only.yaml" "$repo/compose.online.yaml" "$seed/"
+cp "$repo/bin/online-update.sh" "$seed/bin/"
 git -C "$seed" add .
 git -C "$seed" commit -qm 'Standalone fixture'
 git clone -q --single-branch "$seed" "$site"

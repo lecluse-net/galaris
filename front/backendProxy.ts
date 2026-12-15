@@ -13,7 +13,7 @@ function forwarded(outgoing: ClientRequest, incoming: IncomingMessage) {
 
 function target(ws = false): ProxyOptions {
     return {
-        target: 'http://rust-backend:8000',
+        target: process.env.GALARIS_ROLLOUT === '1' ? 'http://edge:8484' : 'http://rust-backend:8000',
         changeOrigin: false,
         ws,
         configure(proxy) {

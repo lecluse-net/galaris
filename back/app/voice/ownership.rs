@@ -24,12 +24,14 @@ fn lock_key(session: Uuid) -> i64 {
 pub(crate) struct Ownership {
     connection: PgConnection,
     session: Uuid,
+    _transport: crate::core::health::rollout::Permit<'static>,
 }
 
 impl Ownership {
     /// For a freshly allocated UUID, take ownership before publishing the
     /// ACTIVE row. Existing sessions must pass the admission check below.
     pub(super) async fn claim_new(pool: &PgPool, session: Uuid) -> Result<Self, sqlx::Error> {
+        let transport = crate::core::health::rollout::transport().ok_or(sqlx::Error::PoolClosed)?;
         timeout(DATABASE_TIMEOUT, async {
             let mut connection = PgConnection::connect_with(&pool.connect_options()).await?;
             sqlx::query("SELECT pg_advisory_lock_shared($1)")
@@ -39,6 +41,7 @@ impl Ownership {
             Ok(Self {
                 connection,
                 session,
+                _transport: transport,
             })
         })
         .await

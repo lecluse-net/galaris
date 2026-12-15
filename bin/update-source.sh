@@ -16,7 +16,7 @@ require_update_target() {
     # A revision supporting only the companion must never implicitly restore
     # coexistence on the recursive Make invocation after checkout.
     local file
-    for file in Makefile compose.rust-only.yaml bin/start-rust-only.sh bin/init-rust-runtime.sh bin/update-journal.sh bin/redact-update-log.awk; do
+    for file in Makefile compose.rust-only.yaml bin/start-rust-only.sh bin/init-rust-runtime.sh bin/update-journal.sh bin/redact-update-log.awk compose.online.yaml bin/online-update.sh; do
         [[ "$(git ls-tree "$1" -- "$file")" == 100* ]] || fail "Standalone update requires $file in the selected reference."
     done
     if ! git grep -Eq '^_update-backend:' "$1" -- Makefile ||

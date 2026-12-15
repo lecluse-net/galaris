@@ -291,7 +291,11 @@ async function requestedOutput(session, body) {
 
 async function createSession(owner, viewport, config) {
   const browser = await browsers.get();
-  const network = await startNetworkProxy({ owner, token: AUTH_TOKEN });
+  const network = await startNetworkProxy({
+    owner, token: AUTH_TOKEN,
+    authorizationUrl: process.env.GALARIS_ROLLOUT === '1'
+      ? 'http://edge:8000/api/browser/network/authorize' : undefined,
+  });
   let context;
   try {
     context = await browser.newContext({

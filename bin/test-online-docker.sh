@@ -1,0 +1,45 @@
+# Sourced by the update tests' Docker CLI doubles. Exercise the real edge
+# controller on an already stopped fixture. The isolated integration suite
+# additionally uses Docker, nginx and PostgreSQL for real traffic.
+case " $* " in
+    *" ps --all --format json "*)
+        case "${TEST_APPLICATION_STATE:-exited}" in
+            unavailable) echo 'Synthetic application inventory failure' >&2; exit 32 ;;
+            missing) echo '[]' ;;
+            *) printf '{"Service":"rust-backend","State":"%s"}\n' "${TEST_APPLICATION_STATE:-exited}" ;;
+        esac
+        exit 0 ;;
+    *"compose.rust-only.yaml config --format json "*)
+        printf '{"name":"test","services":{"frontend":{"ports":[{"target":8484,"published":"8484","protocol":"tcp"}]},"rust-backend":{"image":"%s"}}}\n' "${rust_image:-test-rust-backend}"
+        exit 0 ;;
+    " image inspect --format {{.Id}} "*)
+        [[ $# == 5 && $4 == '{{.Id}}' ]] || return 0
+        if [[ -n "${rust_image:-}" && "${!#}" == "$rust_image" ]]; then echo "$rust_image"
+        else printf 'sha256:%064d\n' 4; fi
+        exit 0 ;;
+    *" build --quiet --target edge-stage "*) printf 'sha256:%064d\n' 4; exit 0 ;;
+    *" /opt/galaris-online-contract /opt/galaris-dbadmin.sha256 "*)
+        printf '%064d\n%064d\n' 1 2; exit 0 ;;
+    *" --entrypoint cat "*" /etc/nginx/conf.d/default.conf "*|*" exec "*" cat /etc/nginx/conf.d/default.conf "*)
+        printf '%s\n' 'set $api_backend rust-backend:8000;' 'root /usr/share/nginx/html;'
+        exit 0 ;;
+    *"compose.online.yaml "*" ps -q "*)
+        case "${!#}" in
+            rust-backend) printf '%064d\n' 3; exit 0 ;;
+            frontend) printf '%064d\n' 4; exit 0 ;;
+            edge) printf '%064d\n' 5; exit 0 ;;
+        esac ;;
+    *" inspect --format {{.Name}} "*) echo '/synthetic-rust'; exit 0 ;;
+    *" inspect --format {{.Image}} "*)
+        case "${!#}" in
+            *000005) printf 'sha256:%064d\n' 4; exit 0 ;;
+            0000000000*) echo "sha256:${!#}"; exit 0 ;;
+        esac ;;
+    *" cp "*":/usr/share/nginx/html "*)
+        mkdir -p "${!#}"
+        echo Synthetic > "${!#}/index.html"
+        exit 0 ;;
+    *" exec 00000000"*" http://127.0.0.1:8485/ "*) echo synthetic-rust; exit 0 ;;
+    *" exec 00000000"*"api/health/ready "*)
+        echo '{"status":"ready","rollout":"active"}'; exit 0 ;;
+esac

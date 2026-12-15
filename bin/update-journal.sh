@@ -27,6 +27,14 @@ update_render_storage_overlay() (
         return 2
     fi
     docker compose "$@" -f "$draft" config --quiet || return
+    if [[ "${application_state:-}" == running ]]; then
+        # A refused candidate must not replace the live installation's mounts.
+        if [[ -L "$destination" ]] || ! cmp -s "$draft" "$destination"; then
+            echo 'Installed storage configuration differs. Schedule make stop followed by make update.' >&2
+            return 2
+        fi
+        return 0
+    fi
     mv -fT -- "$draft" "$destination"
 )
 
@@ -123,6 +131,7 @@ update_converge_application() {
     fi
     # Do not let the old Python entrypoint or either application runtime
     # touch PostgreSQL once convergence starts.
+    update_journal_command verify-offline online_require_stopped "$@" || return
     update_journal_command compose-stop docker compose "$@" stop frontend backend rust-backend || return
     update_stage rust-schema
     echo 'Synchronizing the PostgreSQL schema and reference data with Rust DbAdmin...'
@@ -131,6 +140,7 @@ update_converge_application() {
         --rm -T --interactive=false --pull never --entrypoint /usr/local/bin/galaris-backend \
         rust-backend dbadmin synchronize --python-coexist || return
     update_stage backend-reset
+    update_journal_command edge-reset "${online_stack[@]}" rm --stop --force edge browser-executor || return
     update_journal_command compose-reset docker compose "$@" rm --force frontend backend rust-backend || return
     update_journal_command dbadmin-unfence rmdir -- "$update_dbadmin_pending"
 }

@@ -130,7 +130,9 @@ async fn run_queue(
                         let encryption = encryption.clone();
                         let executor = executor.clone();
                         let shutdown = shutdown.clone();
+                        let Some(permit) = crate::core::health::rollout::enter() else { break };
                         let work = active.spawn(async move {
+                            let _permit = permit;
                             if let Err(error) = run_queued(id, worker == RESUME_WORKER, &store, &pool, &encryption, &executor, shutdown).await {
                                 tracing::warn!(inference_id = %id, %error, "Deep Claude inference awaits recovery");
                             }

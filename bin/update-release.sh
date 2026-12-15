@@ -18,6 +18,9 @@ if [[ ! "$candidate_rust_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
 fi
 update_journal_command release-load bash bin/load-release.sh "$release_directory"
 release_compose=("$@" -f "$release_directory/compose.release.yaml")
+source bin/online-update.sh
+online_before_update "${release_compose[@]}"
+update_stage release-qualification
 installed_image() {
   local service=$1 container
   shift
@@ -30,6 +33,13 @@ installed_id=$(installed_image backend "$@")
 installed_rust_id=$(installed_image rust-backend "$@")
 if [[ -z "$installed_id" && -n "$installed_rust_id" ]]; then
   installed_container=$(docker compose "$@" ps --all --quiet rust-backend)
+  if [[ ! -s artifacts/online/compose.json ]]; then
+    installed_files=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$installed_container")
+    if [[ ",$installed_files," == *'/compose.online.yaml,'* ]]; then
+      echo 'Missing online configuration. Restore artifacts/online before updating.' >&2
+      exit 2
+    fi
+  fi
   if [[ "$(docker inspect --format '{{index .Config.Labels "io.galaris.deployment"}}' "$installed_container")" != rust-only-v1 ]]; then
     echo 'Incomplete previous deployment. Restore the qualified backend pair or a standalone installation.' >&2
     exit 2
@@ -74,16 +84,26 @@ validator=(docker compose "${release_compose[@]}" run --rm --no-deps -T --pull n
 release_compose+=(-f "$update_storage_file")
 update_stage database-target
 update_journal_command compose-database-target validate_target "${release_compose[@]}"
-update_stage data-volume
-update_journal_command initialize-data-volume bash bin/init-data-volume.sh "${release_compose[@]}"
-update_journal_command check-data-volume check_storage
-update_converge_application "${release_compose[@]}"
-update_stage readiness
-update_journal_watch_backend "${release_compose[@]}"
-update_journal_command rust-only-readiness "${standalone[@]}" up -d --no-build --pull never --wait --wait-timeout 300
-update_journal_command rust-only-proxy "${standalone[@]}" exec -T frontend \
-  wget -q -O /dev/null http://127.0.0.1:8484/api/health/ready
-update_journal_collect_backend
+if [[ "$application_state" == running ]]; then
+  online_compose
+  update_stage online-handover
+  update_journal_command deploy-online online_update
+  standalone=("${online_stack[@]}")
+else
+  update_journal_command confirm-offline online_require_stopped "${release_compose[@]}"
+  update_stage data-volume
+  update_journal_command initialize-data-volume bash bin/init-data-volume.sh "${release_compose[@]}"
+  update_journal_command check-data-volume check_storage
+  online_install
+  update_converge_application "${release_compose[@]}"
+  update_stage readiness
+  update_journal_watch_backend "${release_compose[@]}"
+  update_journal_command rust-only-readiness "${standalone[@]}" up -d --no-build --pull never --wait --wait-timeout 300
+  update_journal_command rust-only-proxy "${standalone[@]}" exec -T frontend \
+    wget -q -O /dev/null http://127.0.0.1:8484/api/health/ready
+  update_journal_collect_backend
+  update_journal_command pin-edge online_finish_bootstrap
+fi
 update_stage image-identities
 while read -r expected_id image_tag; do
   case "$image_tag" in

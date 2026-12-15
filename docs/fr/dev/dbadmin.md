@@ -16,8 +16,10 @@ nécessaires à la reprise des données historiques. Le moteur compare les catal
 catalogue. Les commandes ci-dessous s’exécutent dans le service `rust-backend` sous
 la forme `galaris-backend dbadmin COMMANDE`.
 
-`make update` interrompt le trafic et exécute la synchronisation avec
-l’image Rust candidate. Seul `converged` autorise le démarrage.
+Sur un site actif, `make update` vérifie la compatibilité avec `dbadmin verify-online`
+en lecture seule. Si une migration est nécessaire, la commande laisse le site en service.
+Planifiez alors un arrêt et sauvegardez les données. Après `make stop`, `make update`
+lance la synchronisation avec l’image Rust candidate. Seul `converged` autorise le démarrage.
 La commande vérifie la disponibilité de `rust-backend` à travers le frontend,
 puis actualise l’index des guides embarqués. Un échec de synchronisation laisse
 les services applicatifs arrêtés et conserve les diagnostics assainis dans

@@ -2,6 +2,7 @@
 # Exercise the real Make recipes with Docker replaced at the process boundary.
 set -euo pipefail
 repo_dir=$(cd "$(dirname "$0")/.." && pwd)
+export TEST_ONLINE_DOCKER="$repo_dir/bin/test-online-docker.sh"
 case_dir=$(mktemp -d)
 trap 'status=$?; if [[ "$status" -ne 0 && -f "$case_dir/output.log" ]]; then tail -n 25 "$case_dir/output.log" >&2; fi; rm -rf "$case_dir"' EXIT
 cp "$repo_dir/Makefile" "$case_dir/Makefile"
@@ -9,6 +10,7 @@ cp "$repo_dir/compose.tools.yaml" "$case_dir/"
 mkdir -p "$case_dir/bin"
 cp "$repo_dir/bin/"{start,start-rust-only,init-rust-runtime,update-source,update-journal,init-data-volume,uninstall,refresh-documentation,documentation,backup,generate-accessors}.sh "$case_dir/bin/"
 cp "$repo_dir/bin/redact-update-log.awk" "$case_dir/bin/"
+cp "$repo_dir/bin/online-update.sh" "$case_dir/bin/"
 cp -R "$repo_dir/tooling" "$case_dir/tooling"
 for script in update-secrets init-search-config update-release finalize-internal-secrets; do
     printf '#!/usr/bin/env bash\nexit 0\n' > "$case_dir/bin/$script.sh"
@@ -18,6 +20,7 @@ cat > "$case_dir/bin/docker" <<'SH'
 set -euo pipefail
 printf '%s\n' "$*" >> "$UPDATE_TEST_LOG"
 printf '%s\n' "${APP_ENV-unset}" >> "$UPDATE_TEST_LOG.env"
+source "$TEST_ONLINE_DOCKER"
 # Offline documentation commands must never run the application entrypoint.
 if [[ " $* " == *" run "* ]] && [[ "$*" == *project_context.py* || "$*" == *architecture_check.py* || "$*" == *"app.documentation "* ]]; then
     [[ " $* " == *" --entrypoint python "* ]] || { echo 'Documentation would start the application entrypoint' >&2; exit 1; }
@@ -281,6 +284,15 @@ run_update() {
 
 # Read APP_ENV from .env, just like `make update` in a dev checkout.
 printf 'APP_ENV=dev\n' > "$case_dir/.env"
+# The first gateway installation requires an already stopped site. A failed
+# inventory, partial deployment or a running legacy site must stay untouched.
+for deployment_state in running restarting unavailable missing; do
+    if TEST_APPLICATION_STATE="$deployment_state" run_update APP_ENV=prod; then
+        echo 'FAIL: interrupted a running or unverified deployment' >&2
+        exit 1
+    fi
+    if grep -Eq ' (build|run|stop|up|rm|start) ' "$UPDATE_TEST_LOG"; then exit 1; fi
+done
 run_update
 grep -q -- '-f compose.dev.yaml -f compose.rust-only.yaml build rust-backend frontend$' "$UPDATE_TEST_LOG"
 # Stop both application runtimes and the proxy before native convergence.
@@ -291,6 +303,30 @@ if grep -Eq ' (down|restart)( |$)' "$UPDATE_TEST_LOG"; then
     echo 'FAIL: update stopped unchanged infrastructure' >&2
     exit 1
 fi
+
+# A normal second invocation must select the live path, including in dev.
+for app_mode in dev prod; do
+    if [[ "$app_mode" == prod ]]; then run_update APP_ENV=prod; fi
+    TEST_APPLICATION_STATE=running run_update APP_ENV="$app_mode"
+    grep -q ' dbadmin verify-online$' "$UPDATE_TEST_LOG"
+    grep -q ' documentation refresh --expected-revision ' "$UPDATE_TEST_LOG"
+    if grep -Eq ' (stop|rm|up|start|down|restart|synchronize)( |$)' "$UPDATE_TEST_LOG"; then
+        echo 'FAIL: interrupted an active installation with current images' >&2
+        exit 1
+    fi
+done
+
+# A refused live update must leave the storage used for the next start intact.
+storage="$case_dir/artifacts/updates/compose.storage.standalone.json"
+echo '{"services":{"rust-backend":{"user":"700:701"}}}' > "$storage"
+cp "$storage" "$case_dir/storage.before"
+if TEST_APPLICATION_STATE=running run_update APP_ENV=prod; then
+    echo 'FAIL: replaced live storage configuration' >&2
+    exit 1
+fi
+cmp "$storage" "$case_dir/storage.before"
+grep -q 'Installed storage configuration differs' "$case_dir/output.log"
+if grep -Eq ' (stop|rm|up|start|down|restart|synchronize)( |$)' "$UPDATE_TEST_LOG"; then exit 1; fi
 
 for app_mode in prod preprod pp test demo custom DEV ''; do
     run_update APP_ENV="$app_mode"
@@ -608,6 +644,7 @@ release_fixture="$release_case/prepared"
 mkdir -p "$release_case/bin" "$release_fixture"
 cp "$repo_dir/bin/"{update-release,update-journal,init-rust-runtime}.sh "$release_case/bin/"
 cp "$repo_dir/bin/redact-update-log.awk" "$release_case/bin/"
+cp "$repo_dir/bin/online-update.sh" "$release_case/bin/"
 : > "$release_case/.env"
 for script in load-release init-data-volume finalize-internal-secrets; do
     printf '#!/usr/bin/env bash\nexit 0\n' > "$release_case/bin/$script.sh"
@@ -647,7 +684,7 @@ for failure in none release_config rust_schema readiness editors; do
         grep -q 'stage=readiness status=failed exit_code=1$' "$release_case/$journal"
         continue
     fi
-    grep -q -- "-f $release_fixture/compose.release.yaml -f artifacts/updates/compose.storage.standalone.json -f compose.rust-only.yaml exec -T rust-backend galaris-backend code-editor update" "$UPDATE_TEST_LOG"
+    grep -q -- "-f $release_fixture/compose.release.yaml -f artifacts/updates/compose.storage.standalone.json .*compose.rust-only.yaml exec -T rust-backend galaris-backend code-editor update" "$UPDATE_TEST_LOG"
     grep -q "compose.rust-only.yaml up -d --no-build --pull never" "$UPDATE_TEST_LOG"
     awk '
         / stop frontend backend rust-backend$/ { stop = NR }
@@ -870,7 +907,7 @@ grep -q ' stop frontend backend rust-backend$' "$UPDATE_TEST_LOG"
 grep -q ' rust-backend dbadmin synchronize --python-coexist$' "$UPDATE_TEST_LOG"
 grep -q ' rm --force frontend backend rust-backend$' "$UPDATE_TEST_LOG"
 test "$(grep -c ' up ' "$UPDATE_TEST_LOG")" -eq 1
-grep -q 'compose.storage.standalone.json -f compose.rust-only.yaml up -d --no-build --no-recreate --pull never --wait' "$UPDATE_TEST_LOG"
+grep -q 'compose.storage.standalone.json .*compose.rust-only.yaml up -d --no-build --no-recreate --pull never --wait' "$UPDATE_TEST_LOG"
 grep -q 'frontend wget .*api/health/ready$' "$UPDATE_TEST_LOG"
 grep -q 'rust-backend galaris-backend documentation refresh --expected-revision ' "$UPDATE_TEST_LOG"
 # Standalone survives stop/start and restart.
@@ -1103,6 +1140,7 @@ cp "$repo_dir/Makefile" "$repo_dir/.env.example" "$repo_dir/compose.override.yam
 cp "$repo_dir/compose.tools.yaml" "$install_dir/"
 cp "$repo_dir/bin/"{install,start,start-rust-only,init-rust-*,update-source,update-journal,init-data-volume,update-secrets,init-search-config,finalize-internal-secrets,refresh-documentation,documentation}.sh "$install_dir/bin/"
 cp "$repo_dir/bin/redact-update-log.awk" "$install_dir/bin/"
+cp "$repo_dir/bin/online-update.sh" "$install_dir/bin/"
 cp -R "$repo_dir/tooling" "$install_dir/tooling"
 cp -R "$repo_dir/resources/search" "$install_dir/resources/"
 cat > "$case_dir/bin/ip" <<'SH'

@@ -15,8 +15,10 @@ the native catalogue, retaining the tables and fields needed for legacy data.
 The engine compares PostgreSQL catalogues and preserves tables outside the model
 catalogue. Run the commands below in `rust-backend` as `galaris-backend dbadmin COMMAND`.
 
-`make update` stops application traffic and runs the candidate Rust image's
-one-off migration. Only `converged` allows startup. The command checks
+On a running site, `make update` checks compatibility with a read-only
+`dbadmin verify-online`. If a migration is required, the command leaves the
+site running. Schedule an interruption and back up the data. After `make stop`,
+`make update` runs the candidate Rust image's migration. Only `converged` allows startup. The command checks
 `rust-backend` readiness through the frontend and refreshes the packaged
 documentation index. Failed convergence leaves application services stopped
 and retains redacted diagnostics in `artifacts/updates/`. There is no Atlas fallback.

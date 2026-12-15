@@ -184,6 +184,10 @@ source_installation() {
     # Compose project names can collide across checkouts. Compare the
     # installed base directory by identity, including symlinked installations.
     first=${files%%,*}
+    if [[ ",$files," == *'/compose.online.yaml,'* && ! -s artifacts/online/compose.json ]]; then
+        echo 'Missing online configuration. Restore artifacts/online before updating.' >&2
+        return 2
+    fi
     if [[ ",$files," == *'/compose.release.yaml,'* || ",$files," == *'/compose.release-standalone.yaml,'* ||
           "$first" != /*/compose.yaml ||
           ! "${first%/*}" -ef "$(pwd -P)" ]]; then
@@ -275,13 +279,23 @@ preflight() {
 # Source selection already holds the maintenance lock. Check the installed
 # project before changing HEAD, then check it again under the new revision.
 if [[ "$check_only" == true ]]; then
+    [[ ! -e artifacts/online/pending ]] || { echo 'Resume make update before changing versions.' >&2; exit 2; }
     preflight
     exit 0
 fi
 update_journal_start
+source bin/online-update.sh
+online_before_update "$@"
 update_journal_command rust-only-preflight preflight
 update_stage build
-update_journal_command rust-only-build "${standalone[@]}" build rust-backend frontend
+if [[ "$application_state" == running && "${APP_ENV-prod}" == dev ]]; then
+    update_journal_command rust-only-build "${standalone[@]}" build rust-backend
+else
+    update_journal_command rust-only-build "${standalone[@]}" build rust-backend frontend
+fi
+if [[ "$application_state" == stopped ]]; then
+    update_journal_command browser-build "${standalone[@]}" build browser-executor
+fi
 
 # Derive the target mounts before preparing any missing legacy directories.
 installed_storage() {
@@ -297,6 +311,16 @@ set -- "$@" -f "$update_storage_file"
 validator=("${base[@]}" run --rm --no-deps -T --pull never --entrypoint /usr/local/bin/galaris-backend rust-backend)
 update_stage database-target
 update_journal_command compose-database-target validate_target "$@"
+if [[ "$application_state" == running ]]; then
+    online_compose
+    update_stage online-handover
+    update_journal_command deploy-online online_update
+    standalone=("${online_stack[@]}")
+    update_stage documentation
+    update_journal_command documentation-refresh refresh_documentation
+    exit 0
+fi
+update_journal_command confirm-offline online_require_stopped "${base[@]:2}"
 update_stage data-volume
 prepare_legacy_storage() {
     installed_identity prepare >/dev/null
@@ -315,5 +339,6 @@ for service in ${GALARIS_UNUSED_SERVICES:-}; do
         docker rm $containers
     fi
 done
+online_install
 update_converge_application "$@"
 start_standalone_runtime "$@"

@@ -2,6 +2,7 @@
   <div
     class="composer-shell q-pa-sm"
     :aria-busy="preparingSend"
+    :data-defer-update="Boolean(text || files.length || resources.length || sending || submitting || dictationBusy)"
     @beforeinput.capture="blockPreparingInteraction"
     @paste.capture="blockPreparingInteraction"
     @drop.capture="blockPreparingInteraction"

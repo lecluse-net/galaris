@@ -7,6 +7,7 @@ import { sessionReadCache, sessionResources } from '../test-support/session-read
 import * as documentFormatRegistry from '../app/document/formatRegistry.ts'
 
 function setup() {
+  const events = new EventTarget()
   const entered = deferred()
   const response = deferred()
   const storage = new Map([['access_token', 'test-token']])
@@ -35,8 +36,8 @@ function setup() {
     './i18n': { i18n: { global: { t: key => key } } },
   }, {
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
-    window: { dispatchEvent() {}, location: { pathname: '/' } },
-    CustomEvent: class {},
+    window: Object.assign(events, { location: { pathname: '/' } }),
+    CustomEvent: class extends Event {},
   })
   // These HTTP-wait scenarios never render a resource preview. Fail explicitly
   // if that boundary is accidentally invoked rather than hiding it with a no-op.
@@ -55,6 +56,7 @@ function setup() {
   }
   return {
     ...loaded, entered, response,
+    canReload: () => events.dispatchEvent(new Event('galaris:before-update', { cancelable: true })),
     workbench: loadTypescript(new URL('../app/lab/services/labWorkbenchService.ts', import.meta.url), dependencies).labWorkbenchService,
     documents: loadTypescript(new URL('../app/document/services/documentService.ts', import.meta.url), dependencies).documentService,
     harness: loadTypescript(new URL('../app/harnesses/services/harnessService.ts', import.meta.url), dependencies).harnessService,
@@ -78,6 +80,7 @@ for (const [name, operation] of Object.entries(operations)) {
     // Observe rejections immediately, including the pre-fix timeout reproduction.
     const outcome = pending.then(value => ({ value }), error => ({ error }))
     const request = await client.entered.promise
+    if (name === 'multipart upload') assert.equal(client.canReload(), false)
     context.mock.timers.tick(3_600_001)
     const aborted = request.signal.aborted
     client.response.resolve(new Response(JSON.stringify({ access_token: 'renewed', analysis_markdown: 'Analysis' }), { headers: { 'Content-Type': 'application/json' } }))
@@ -85,6 +88,7 @@ for (const [name, operation] of Object.entries(operations)) {
     assert.equal(aborted, false, 'Elapsed time must not abort the HTTP request')
     assert.equal(result.error, undefined)
     assert.ok(result.value)
+    if (name === 'multipart upload') assert.equal(client.canReload(), true)
   })
 }
 

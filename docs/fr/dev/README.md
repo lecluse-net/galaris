@@ -1069,7 +1069,7 @@ Le parcours d’interface se trouve dans le [guide opérateur](../user/lab-ai.md
 
 DbAdmin Rust est responsable du schéma PostgreSQL, des données de référence et des privilèges du déploiement. Si un consommateur Python demeure, gardez son modèle SQLAlchemy aligné avec le catalogue Rust. Déclarez les tables, les jeux de données et les actions conditionnelles dans leur module Rust propriétaire. L’entrypoint Python ne synchronise jamais la base.
 
-En développement, utilisez `make sync-db` pour appliquer le catalogue natif. En déploiement, `make update` arrête l’application avant la migration, puis contrôle la disponibilité du serveur Rust. Le [guide DbAdmin](dbadmin.md) décrit les phases des actions, la reprise et les vérifications.
+En développement, utilisez `make sync-db` pour appliquer le catalogue natif. Sur un site actif, `make update` vérifie la compatibilité avant de basculer le trafic en ligne. Pour exécuter une migration, lancez `make update` sur une installation déjà arrêtée. Le [guide DbAdmin](dbadmin.md) décrit les phases des actions, la reprise et les vérifications.
 
 Chaque service écrit dans la transaction de son appelant. N’ouvrez pas une nouvelle session
 pour contourner une transaction métier, sauf worker explicitement autonome.

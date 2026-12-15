@@ -90,6 +90,7 @@ async fn start_jobs(state: &AppState, app_host: &str) {
             _ = state.shutdown.cancelled() => return,
             _ = ticks.tick() => {}
         }
+        let Some(_permit) = crate::core::health::rollout::enter() else { continue };
         // Drain already claimed starts so a late webhook receipt is not lost.
         if let Err(error) = tick(state, app_host).await {
             tracing::warn!(status=%error.status(), "External Process discovery failed");

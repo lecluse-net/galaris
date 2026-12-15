@@ -68,7 +68,10 @@ pub(super) async fn serve(state: AppState, shutdown: CancellationToken) {
         let delay = tokio::select! {
             biased;
             _ = shutdown.cancelled() => return,
-            result = one(&state,None) => match result {
+            result = async {
+                let Some(_permit) = crate::core::health::rollout::enter() else { return Ok(false) };
+                one(&state,None).await
+            } => match result {
                 Ok(true) => continue,
                 Ok(false) => Duration::from_secs(1),
                 Err(_) => {

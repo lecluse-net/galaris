@@ -203,7 +203,8 @@ pub(crate) async fn serve(
                     if shutdown.is_cancelled() {
                         break;
                     }
-                    let may_start = active.len() < MAX_ACTIVE_CLAUDE
+                    let permit = crate::core::health::rollout::enter();
+                    let may_start = permit.is_some() && active.len() < MAX_ACTIVE_CLAUDE
                         && !scheduled.values().any(|id| *id == work_id);
                     if is_external {
                         if may_start {
@@ -211,6 +212,7 @@ pub(crate) async fn serve(
                             let key = encryption.clone();
                             let shutdown = shutdown.child_token();
                             let job = active.spawn(async move {
+                                let _permit = permit;
                                 if let Err(error) = super::external::run(&pool, work_id, key.as_deref(), shutdown).await {
                                     tracing::warn!(%work_id, ?error, "Could not reconcile an external Work attempt");
                                 }
@@ -226,6 +228,7 @@ pub(crate) async fn serve(
                             let store = store.clone();
                             let shutdown = shutdown.child_token();
                             let job = active.spawn(async move {
+                                let _permit = permit;
                                 let id = turn.run.inference_id;
                                 if let Err(error) = run_manual(&pool, &store, executor.as_deref(), turn, shutdown).await {
                                     tracing::warn!(inference_id = %id, %error, "Work Claude inference awaits reconciliation");

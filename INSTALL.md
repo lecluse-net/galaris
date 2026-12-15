@@ -1,6 +1,6 @@
 # Galaris installation and operations
 
-Requirements: Linux, Docker with Compose, Git, GNU Make, OpenSSL, `flock` (`util-linux`) and `ss` (`iproute2`).
+Requirements: Linux, Docker with Compose, Git, GNU Make, OpenSSL, `jq`, `flock` (`util-linux`) and `ss` (`iproute2`).
 Rust, Node.js and PostgreSQL run in Docker. Run all commands from the `galaris` directory.
 
 ## INSTALL
@@ -57,8 +57,24 @@ Outside development, `make update RELEASE_DIR=<directory>` deploys a qualified
 bundle without rebuilding. Use it separately from `VERSION`. The release
 runs the Rust server’s integrated Console editor update command. Follow the [image qualification workflow](docs/en/dev/reliability-operations.md).
 
+### Online application updates
+
+Run `make update` without a mode parameter. New installations include the gateway
+from the first `make start`. Keep `artifacts/online/` with the installation.
+Allow capacity for two Rust instances and their PostgreSQL pools during updates.
+In development Vite keeps the published port and proxies API traffic through the gateway.
+
+On a running site the updater checks compatibility and refuses any change that
+would require stopping traffic. Older sites without a gateway need one planned
+interruption. Back up the database, files and keys, run `make stop`, then run
+`make update`. Follow the same sequence for incompatible migrations and Vite
+dependency changes. Keep the usual `RELEASE_DIR` argument for qualified images.
+See the [operator guide](docs/en/admin/installation.md) for recovery.
+
+### Updating a stopped installation
+
 Before upgrading an older installation, take a verified backup and save the matching file
-store and encryption keys. The update stops application traffic, runs the candidate Rust
+store and encryption keys. On a stopped site the updater runs the candidate Rust
 DbAdmin and checks readiness through the frontend. If convergence fails, the application
 stays stopped. On an existing source installation, `make start`, `make restart` and
 `make update` retry interrupted convergence from the current checkout. DbAdmin

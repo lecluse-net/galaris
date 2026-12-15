@@ -170,8 +170,8 @@ make docs-prepare           # Regenerate maps and check the FR/EN documentation 
 make docs-update            # Dev: preparation + active corpus check + text index
 make architecture-baseline  # Reduce/update coupling debt after reviewing the diff
 make sync-db                # Dev only: DbAdmin schema/datasets, without restarting
-make update                 # Any APP_ENV/branch: source build + DB convergence + readiness
-make update RELEASE_DIR=... # Optional qualified immutable images + DB convergence + readiness
+make update                 # Source build and online handover in every APP_ENV
+make update RELEASE_DIR=... # Online handover with qualified immutable images
 make save                   # DB and data archive, excluding data/files (separate rsync)
 make restore FILE=...       # Verified offline restore; keep services stopped afterward
 ```
@@ -182,9 +182,10 @@ make restore FILE=...       # Verified offline restore; keep services stopped af
   container.
 - Native Rust DbAdmin owns the `public` schema, migration actions, reference datasets and
   privileges. Preserve historical data and test upgrades against the archived reference.
-  In development, `make sync-db` calls the Rust server. `make update` stops application
-  traffic and runs native convergence before starting Rust and the frontend. There is
-  no Atlas, Alembic, or deployment mode selector.
+  In development, `make sync-db` calls the Rust server. On a running site, `make update`
+  verifies compatibility and switches traffic online or refuses the change. Only an
+  already stopped installation runs native convergence. New installations include
+  the gateway from the first start. There is no deployment mode selector.
 - `make clean` deletes volumes and is never a routine diagnostic step.
 
 The installed server is Rust, Axum and SQLx in `back/`, with PostgreSQL 17 and

@@ -52,7 +52,11 @@ pub(crate) async fn serve_with_key(
         if shutdown.is_cancelled() {
             break;
         }
-        let delay = match step_with_key(&pool, key.as_deref()).await {
+        let step = match crate::core::health::rollout::enter() {
+            Some(_permit) => step_with_key(&pool, key.as_deref()).await,
+            None => Ok(false),
+        };
+        let delay = match step {
             Ok(true) => {
                 tokio::task::yield_now().await;
                 continue;

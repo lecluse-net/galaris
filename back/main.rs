@@ -153,6 +153,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         None
     };
     let shutdown = CancellationToken::new();
+    let rollout_id = health::rollout::configure()?;
     let rate_limit = CoexistRateLimit::load(&pool, &settings).await?;
     let (runtime, runtime_monitor) = health::Runtime::start(shutdown.clone());
     let rate_refresh = tokio::spawn(rate_limit.clone().refresh(pool.clone(), shutdown.clone()));
@@ -160,9 +161,17 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     let (memory_storage, memory_cleanup) =
         storage_routes(&pool, &settings, &runtime).await?;
     // Internal chat has no remote listener to redeliver interrupted admissions.
-    let recovered = app::messenger::native_input::reconcile_internal_admissions(&pool).await?;
-    if recovered > 0 {
-        tracing::info!(recovered, "Recovered internal chat admissions");
+    let admissions_pool = pool.clone();
+    let reconcile = async move {
+        let recovered = app::messenger::native_input::reconcile_internal_admissions(&admissions_pool).await?;
+        if recovered > 0 {
+            tracing::info!(recovered, "Recovered internal chat admissions");
+        }
+        Ok::<(), sqlx::Error>(())
+    };
+    let mut activation = Some(reconcile);
+    if rollout_id.is_none() {
+        activation.take().unwrap().await?;
     }
     let maintenance_pool = pool.clone();
     let session_retention = runtime.supervise("session_retention", false, move |shutdown| {
@@ -178,14 +187,14 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     let rest_activities = runtime.supervise("process_rest_recovery", false, move |shutdown| {
         app::process::rest_activities::serve(rest_pool.clone(), shutdown, rest_key.clone())
     });
-    let incident_retention = tokio::spawn(app::incident::serve_retention(
+    let incident_retention = tokio::spawn(health::rollout::worker(shutdown.clone(), app::incident::serve_retention(
         pool.clone(),
         shutdown.clone(),
-    ));
-    let data_revisions = tokio::spawn(app::document::data_lifecycle::serve(
+    )));
+    let data_revisions = tokio::spawn(health::rollout::worker(shutdown.clone(), app::document::data_lifecycle::serve(
         pool.clone(),
         shutdown.clone(),
-    ));
+    )));
     let index_pool = pool.clone();
     let memory_pool = pool.clone();
     let memory_encryption = encryption.clone();
@@ -213,15 +222,15 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             shutdown,
         )
     });
-    let worker = tokio::spawn(app::llm::worker::serve(
+    let worker = tokio::spawn(health::rollout::worker(shutdown.clone(), app::llm::worker::serve(
         pool.clone(), encryption.clone(), shutdown.clone(),
-    ));
+    )));
     let claude_worker = encryption.clone().map(|encryption| {
-        tokio::spawn(app::conversation::execution::serve_claude_deep(
+        tokio::spawn(health::rollout::worker(shutdown.clone(), app::conversation::execution::serve_claude_deep(
             pool.clone(),
             encryption,
             shutdown.clone(),
-        ))
+        )))
     });
     let deep_pool = pool.clone();
     let deep_key = encryption.clone();
@@ -247,21 +256,21 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     let dispatch = runtime.supervise("work_legacy_dispatch", true, move |shutdown| {
         app::work::legacy_dispatch::serve(dispatch_pool.clone(), dispatch_key.clone(), shutdown)
     });
-    let work_worker = tokio::spawn(app::work::native_text::serve(
+    let work_worker = tokio::spawn(health::rollout::worker(shutdown.clone(), app::work::native_text::serve(
         pool.clone(),
         encryption.clone(),
         shutdown.clone(),
-    ));
+    )));
     let goal_manual_worker = encryption.clone().map(|encryption| {
         let goal_pool = pool.clone();
         runtime.supervise("goal_manual_runs", true, move |shutdown| {
             app::goal::serve_manual_runs(goal_pool.clone(), encryption.clone(), shutdown)
         })
     });
-    let work_notifications = tokio::spawn(app::conversation::work_notifications::serve(
+    let work_notifications = tokio::spawn(health::rollout::worker(shutdown.clone(), app::conversation::work_notifications::serve(
         pool.clone(),
         shutdown.clone(),
-    ));
+    )));
     let state = AppState {
         pool: pool.clone(),
         encryption,
@@ -319,37 +328,37 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             })
         })
     });
-    let editor_sessions = tokio::spawn(app::code::serve(state.clone()));
+    let editor_sessions = tokio::spawn(health::rollout::worker(shutdown.clone(), app::code::serve(state.clone())));
     runtime.watch("editor_sessions", false, &editor_sessions);
-    let pricing_worker = tokio::spawn(app::llm::provider_pricing::serve(state.clone()));
+    let pricing_worker = tokio::spawn(health::rollout::worker(shutdown.clone(), app::llm::provider_pricing::serve(state.clone())));
     // Lab's sequential generators borrow their per-case accounting across
     // awaits. Keep that task on the server thread while Tokio drives HTTP.
     let local = tokio::task::LocalSet::new();
     let lab_operations = state.encryption.as_ref().map(|_| {
-        let task = local.spawn_local(app::lab::operations::serve(state.clone(), shutdown.clone()));
+        let task = local.spawn_local(health::rollout::worker(shutdown.clone(), app::lab::operations::serve(state.clone(), shutdown.clone())));
         runtime.watch("lab_operations", true, &task);
         task
     });
     let lab_worker = state.encryption.as_ref().map(|_| {
-        let task = local.spawn_local(app::lab::worker::serve(state.clone(), shutdown.clone()));
+        let task = local.spawn_local(health::rollout::worker(shutdown.clone(), app::lab::worker::serve(state.clone(), shutdown.clone())));
         runtime.watch("lab_evaluations", true, &task);
         task
     });
-    let calendar_dispatch = state.encryption.clone().map(|key| tokio::spawn(
+    let calendar_dispatch = state.encryption.clone().map(|key| tokio::spawn(health::rollout::worker(shutdown.clone(),
         app::calendar::serve_dispatch(pool.clone(),key,shutdown.clone())
-    ));
-    let calendar_sync = state.encryption.clone().map(|key| tokio::spawn(
+    )));
+    let calendar_sync = state.encryption.clone().map(|key| tokio::spawn(health::rollout::worker(shutdown.clone(),
         app::calendar::serve_sync(pool.clone(),key,shutdown.clone())
-    ));
-    let process_worker = tokio::spawn(app::process::scheduled_worker::serve_with_key(
+    )));
+    let process_worker = tokio::spawn(health::rollout::worker(shutdown.clone(), app::process::scheduled_worker::serve_with_key(
         pool.clone(),
         shutdown.clone(),
         state.encryption.clone(),
-    ));
-    let external_process_worker = tokio::spawn(app::process::external_worker::serve(
+    )));
+    let external_process_worker = tokio::spawn(health::rollout::worker(shutdown.clone(), app::process::external_worker::serve(
         state.clone(),
         settings.app_host.clone(),
-    ));
+    )));
     runtime.watch("external_process_worker", true, &external_process_worker);
     runtime.watch("llm_inference_worker", true, &worker);
     runtime.watch("work_scheduler", true, &work_worker);
@@ -458,13 +467,19 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     let (app, realtime) = websocket::attach(app, state, &settings.app_host, &app::realtime::POLICIES);
     let chat_push_dispatch = if let Some(worker) = chat_push {
         app::chat::set_native_push_sockets(realtime.clone())?;
-        let handle = tokio::spawn(worker.serve(realtime.clone(), shutdown.clone()));
+        let handle = tokio::spawn(health::rollout::worker(shutdown.clone(), worker.serve(realtime.clone(), shutdown.clone())));
         runtime.watch("chat_web_push", false, &handle);
         Some(handle)
     } else {
         None
     };
 
+    if let Some(id) = rollout_id {
+        let controller = tokio::spawn(health::rollout::monitor(
+            id, shutdown.clone(), realtime.clone(), activation.unwrap(),
+        ));
+        runtime.watch("rollout_controller", true, &controller);
+    }
     let signal_shutdown = shutdown.clone();
     let server = axum::serve(
         listener,
@@ -473,6 +488,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         .with_graceful_shutdown(async move {
             tokio::select! {
                 _ = signal::ctrl_c() => {},
+                _ = signal_shutdown.cancelled() => {},
                 _ = stop.recv() => {},
             }
             signal_shutdown.cancel();
@@ -1286,6 +1302,11 @@ async fn command(
                 eprintln!("No DbAdmin run has been persisted yet");
                 return Ok(ExitCode::FAILURE);
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        ["dbadmin", "verify-online"] => {
+            dbadmin::verify_online(pool).await.map_err(|error| error.to_string())?;
+            println!("Installed schema converged (read only)");
             Ok(ExitCode::SUCCESS)
         }
         ["dbadmin", "synchronize", args @ ..] => {

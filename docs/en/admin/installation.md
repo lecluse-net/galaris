@@ -10,7 +10,7 @@ On a fresh installation, the models and default profile are preconfigured, and t
 
 ## Prerequisites
 
-A Linux host with Docker running, the Docker Compose plugin, Git, GNU Make, OpenSSL
+A Linux host with Docker running, the Docker Compose plugin, Git, GNU Make, OpenSSL, `jq`
 with `flock` (`util-linux`) for maintenance locks and `ss` (`iproute2`) to check ports.
 Rust, Node.js and PostgreSQL are provided in containers.
 
@@ -86,7 +86,8 @@ and keeps the current Git revision.
 - **Migrating an older installation**. Before starting, let Python
   jobs finish and back up the database, files and keys. Keep the same Compose
   project, mounts and `APP_ENV`. Keep the old Python backend container
-  and image until migration finishes.
+  and image until migration finishes. Run `make stop` before migrating to
+  allow the gateway to be installed.
 - **Existing Rust installation**. The command reuses installed containers.
   `make restart` stops services and follows the same rules as `make start`.
 
@@ -184,8 +185,37 @@ This queries the configured Git remote and lists all tags (highest versions firs
 all branches alphabetically. It does not modify local sources or start a deployment, and
 works before `make install` or with local changes. A Git checkout and remote access are required.
 
+### Online updates
+
+Run `make update` without a mode parameter. On a new installation the first
+`make start` sets up the nginx gateway on the published frontend ports targeting 8484.
+In development Vite keeps those ports and proxies requests through the internal gateway.
+Keep `artifacts/online/` with the installation. Reserve enough memory and PostgreSQL
+connections for two Rust instances during the switch.
+
+On a running site `make update` checks the database in read-only mode and prepares the new
+server while the old one serves traffic. New requests switch servers after verification.
+Real-time connections reconnect and queued tasks may wait while the old server finishes
+its work. A long call can delay completion. The previous version’s web assets remain available.
+
+- For a legacy installation without a gateway or an incompatible change, the updater
+  refuses the switch and leaves the site running. Schedule an interruption, back up
+  the database, files and keys, then run `make stop` followed by `make update`.
+  Retain `RELEASE_DIR=<directory>` for qualified images. In development use the
+  same sequence to rebuild Vite dependencies.
+- After an interruption inspect the latest journal under `artifacts/updates/` and retry
+  `make update` with the same sources or bundle, without switching revisions.
+  Keep both containers and `artifacts/online/pending` until recovery completes.
+- Verify Chat, incoming messages and a representative assignment. Check that
+  `/api/health/ready` reports `status=ready` and `rollout=active` after the switch.
+
+This procedure covers compatible application versions on one host. PostgreSQL,
+gateway and host upgrades require separate maintenance.
+
+### Updating an already stopped installation
+
 For source deployments, `make update` builds
-images before stopping traffic, checks mounts and uses Rust DbAdmin to apply
+images, checks mounts and uses Rust DbAdmin to apply
 the schema, migration actions, reference data and privileges. It checks
 `rust-backend` readiness through the frontend, then refreshes the documentation index.
 

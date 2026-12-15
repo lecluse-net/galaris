@@ -236,7 +236,9 @@ async fn run_worker(
                             let pool = pool.clone();
                             let encryption = encryption.clone();
                             let shutdown = shutdown.clone();
+                            let Some(permit) = crate::core::health::rollout::enter() else { break };
                             let work = active.spawn(async move {
+                                let _permit = permit;
                                 if let Err(error) = execute(id, &store, &pool, encryption.as_deref(), &shutdown).await {
                                     if !matches!(error, StoreError::LostLease) {
                                         tracing::warn!(inference_id = %id, %error, "Inference worker could not settle an attempt");

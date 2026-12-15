@@ -1,0 +1,35 @@
+# 0342 — Online application updates
+
+Use the same update command in every environment. Install the gateway on
+first startup. Determine whether the application is running from Docker.
+Refuse ambiguous inventory and incompatible live changes. Never fall back
+to stopping an active installation. Run convergence only when the operator
+has already stopped the application.
+
+Keep a stable nginx process on the frontend's published ports. In development
+keep the existing Vite server on these ports and route its API requests through
+nginx. Start a temporary second Rust instance and, outside development, a
+second frontend. Pin the
+proxy to the exact container name, validate its configuration, reload gracefully
+and confirm both the generation and application readiness. Keep the two most
+recent static asset trees. Existing browser sessions may reconnect. A browser
+with an active Chat call, draft or multipart upload defers automatic reload.
+
+The host maintenance lock serializes deployment and backup. A read-only selector
+mounted into Rust allows one instance to start background workers. The other
+accepts HTTP while waiting. After routing, close old realtime connections for
+resubscription and wait for protected jobs, calls and retired nginx workers.
+Stop the old owner before releasing the successor. Retain the handover phase
+on disk so a retry can finish it. Never replay a client write at the gateway.
+
+Require the same DbAdmin reference and data contribution digest and a read-only
+check against PostgreSQL. Advance the compatibility epoch in the backend image
+whenever API, message, file or job semantics cannot coexist, even if the DDL
+is unchanged. Schema changes and edge replacement require explicit offline
+convergence. Operators must retain the rollout directory and route all clients
+through the published port. This arrangement leaves the host, database and
+edge as single points of failure.
+
+Qualify changes with `make tests-update-online` and the existing update tests.
+A successful HTTP probe measures availability at the sampling interval only.
+Verify business effects separately with synthetic active work and recipients.

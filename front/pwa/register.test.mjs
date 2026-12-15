@@ -17,6 +17,47 @@ function register(update, { online = true, visible = true, installing = null } =
   return { handlers, navigator, document }
 }
 
+test('a replacement waits for the call, draft and last upload before a single reload', () => {
+  const handlers = {}
+  const serviceWorker = { controller: {}, addEventListener(name, callback) { handlers[name] = callback } }
+  const transfers = new EventTarget()
+  const hold = event => event.preventDefault()
+  transfers.addEventListener('galaris:before-update', hold)
+  class TextArea { value = 'Synthetic draft' }
+  const draft = new TextArea()
+  let busy = true, reloads = 0
+  loadTypescript(new URL('./register.ts', import.meta.url), {
+    'virtual:pwa-register': { registerSW() {} },
+    '../core/settings': { settings: { is_dev: false } },
+  }, {
+    navigator: { serviceWorker }, HTMLTextAreaElement: TextArea,
+    document: {
+      addEventListener(name, callback) { handlers[name] = callback },
+      querySelector: () => busy, querySelectorAll: () => [draft],
+    },
+    window: {
+      setTimeout(callback) { handlers.retry = callback },
+      dispatchEvent: event => transfers.dispatchEvent(event),
+      location: { reload() { reloads++ } },
+    },
+  })
+  handlers.input({ target: draft })
+  serviceWorker.controller = {}
+  handlers.controllerchange()
+  assert.equal(reloads, 0)
+  busy = false
+  handlers.retry()
+  assert.equal(reloads, 0)
+  draft.value = ''
+  handlers.retry()
+  assert.equal(reloads, 0)
+  transfers.removeEventListener('galaris:before-update', hold)
+  handlers.retry()
+  serviceWorker.controller = {}
+  handlers.controllerchange()
+  assert.equal(reloads, 1)
+})
+
 test('an update requested during a failed check is retried when that check finishes', async () => {
   let rejectFirst, calls = 0
   const first = new Promise((_, reject) => { rejectFirst = reject })

@@ -541,7 +541,12 @@ pub(crate) async fn serve_external_deep(
                     ORDER BY d.lease_until,d.id LIMIT $2").bind(DRIVER).bind((4-active.len()) as i64).fetch_all(&pool).await;
                 match jobs{
                     Ok(jobs)=>for job in jobs {
-                        active.spawn(run(pool.clone(),job,key.clone(),shutdown.child_token()));
+                        let Some(permit) = crate::core::health::rollout::enter() else { break };
+                        let task = run(pool.clone(),job,key.clone(),shutdown.child_token());
+                        active.spawn(async move {
+                            let _permit = permit;
+                            task.await
+                        });
                     },
                     Err(error)=>tracing::warn!(%error,"Could not read the external Deep queue"),
                 }

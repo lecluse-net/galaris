@@ -16,13 +16,14 @@ function setup(getActivity) {
   const { useWorkActivity } = loadTypescript(new URL('./useWorkActivity.ts', import.meta.url), {
     vue: { ...vue, onBeforeUnmount: callback => { cleanup = callback } },
     'vue-i18n': { useI18n: () => ({ t: key => key }) },
+    '@/core/api': { sessionGeneration: () => 'synthetic-session' },
     '@/core/util/facade': { startVisiblePolling: (refresh, interval) => startVisiblePolling(refresh, interval, visibility) },
     '@/core/authorize': { privileges: { LLM_CALL_ACCESS: 'LLM_CALL_ACCESS', LLM_CALL_CONTROL: 'LLM_CALL_CONTROL' },
       usePrivilegeStore: () => ({ hasAnyPrivilege: () => true }) },
     '@/core/websocket': { BaseRoom: class {}, websocket: {
       createWebsocket() {}, joinRoom() {}, leaveRoom() {},
       onEvent: (subject, action, callback) => events.set(`${subject}.${action}`, callback),
-      offEvent() {}, onConnect() {}, offConnect() {},
+      offEvent() {}, onConnect(callback) { events.set('connect', callback) }, offConnect() { events.delete('connect') },
     } },
     '@/app/llm': { llmCallService: { getByRuns: async () => [] } }, './services/workService': { workService: { getActivity } },
     './aiResult': aiResult, './activity': activity,
@@ -79,6 +80,11 @@ test('slow activity reads coalesce refreshes and still display live messages imm
     state.tick()
     await vue.nextTick()
     assert.equal(calls, 2, 'all pending updates produce one follow-up read')
+    await vue.nextTick()
+    state.events.get('connect')()
+    state.tick()
+    await vue.nextTick()
+    assert.equal(calls, 3, 'a server handover reconciles the subscribed work')
     assert.equal(state.resultFor(state.work_items.value[0]).messages[0].content, 'Live progress')
   } finally { state.close() }
 })

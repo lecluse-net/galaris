@@ -7,10 +7,12 @@ trap 'rm -rf -- "$sandbox"' EXIT
 trap 'echo "Standalone installation test failed at line $LINENO" >&2; tail -n 25 "$sandbox/output.log" >&2' ERR
 mkdir "$sandbox/tools"
 export TRACE="$sandbox/docker.log" PATH="$sandbox/tools:$PATH"
+export TEST_ONLINE_DOCKER="$repo/bin/test-online-docker.sh"
 cat >"$sandbox/tools/docker" <<'DOCKER'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "${*//$'\n'/ }" >>"$TRACE"
+source "$TEST_ONLINE_DOCKER"
 case " $* " in
     *" container ls "*) if [[ "$failure" == installed ]]; then echo previous; fi ;;
     *" volume ls --format "*) if [[ "$failure" == volume ]]; then echo existing; fi ;;
@@ -51,6 +53,7 @@ prepare() {
     site=$(mktemp -d "$sandbox/fixture.XXXXXX")
     mkdir -p "$site/bin" "$site/data/search"
     cp "$repo/Makefile" "$site/"
+    cp "$repo/bin/online-update.sh" "$site/bin/"
     cp "$repo/bin/"{init-rust-*,update-journal,init-data-volume,finalize-internal-secrets}.sh "$repo/bin/redact-update-log.awk" "$site/bin/"
     touch "$site/data/search/settings.yml" "$site/data/search/limiter.toml" "$site/compose.override.yaml"
     printf 'APP_NAME=test\nAPP_ENV=prod\nPOSTGRES_MODE=%s\nWEBRTC_TURN_MODE=disabled\n' "$mode" >"$site/.env"
@@ -96,6 +99,9 @@ for mode in embedded external; do
         grep -q 'dbadmin empty-database --compose$' "$TRACE"
     fi
     grep -q ' compose.rust-only.yaml build --pull$' "$TRACE"
+    test -s "$site/artifacts/online/compose.json"
+    grep -q 'compose.online.yaml .*compose.rust-only.yaml up -d' "$TRACE"
+    grep -q ' nginx -s reload ' "$TRACE"
     grep -q ' compose.rust-only.yaml pull --ignore-buildable$' "$TRACE"
     grep -q ' run --rm --no-deps .* browser-secrets$' "$TRACE"
     grep -q ' run --rm --no-deps .* code-secrets$' "$TRACE"

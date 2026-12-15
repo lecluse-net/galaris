@@ -17,6 +17,7 @@ function setup(t) {
   let session = 'A'
   const access = vue.reactive({ allowed: true })
   const requests = new Map(), notices = []
+  const connections = new Set()
   const dependencies = {
     vue: { ...vue, onBeforeUnmount(fn) { cleanups.push(fn) } },
     'vue-i18n': { useI18n: () => ({ t: key => key }) },
@@ -24,7 +25,10 @@ function setup(t) {
     '@/core/api': { sessionGeneration: () => session },
     '@/core/util': { showConfirmationDialog: () => assert.fail('No confirmation is expected while loading calls') },
     '@/core/authorize': { usePrivilegeStore: () => ({ hasPrivilege: () => true, hasAnyPrivilege: () => access.allowed }), privileges: {} },
-    '@/core/websocket': { websocket: { createWebsocket() {}, onEvent() {}, offEvent() {} } },
+    '@/core/websocket': { websocket: {
+      createWebsocket() {}, onEvent() {}, offEvent() {},
+      onConnect: fn => connections.add(fn), offConnect: fn => connections.delete(fn),
+    } },
     './LlmCallWorkDetail.vue': {},
     '../services/llmCallService': { llmCallService: { getByWork(id) { const r = deferred(); requests.set(id, r); return r.promise } } },
   }
@@ -36,6 +40,8 @@ function setup(t) {
     './services/llmCallService': dependencies['../services/llmCallService'],
     './progress': { applyLlmCallProgress, isNewerCallRevision },
   })
+  dependencies['../useLlmInvalidation'] = loadTypescript(new URL('../useLlmInvalidation.ts', import.meta.url),
+    dependencies, { document: Object.assign(new EventTarget(), { hidden: false }) })
   const exports = {}
   new Function('require', 'exports', code)(name => {
     assert.ok(name in dependencies, name)
@@ -45,8 +51,25 @@ function setup(t) {
   const props = vue.reactive({ workId: 'first', externalCalls: [], loading: false, error: '' })
   const state = scope.run(() => exports.default.setup(props, { expose() {} }))
   t.after(() => { cleanup(); scope.stop() })
-  return { state, props, requests, notices, access, close: () => cleanup(), switchSession: () => { session = 'B' } }
+  return { state, props, requests, notices, access, close: () => cleanup(), switchSession: () => { session = 'B' },
+    reconnect() { for (const fn of connections) fn() } }
 }
+
+test('a reconnect retains visible calls while recovering updates missed during deployment', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const c = setup(t)
+  const initial = c.requests.get('first')
+  initial.resolve([{ id: 'existing' }])
+  await vue.nextTick()
+  c.reconnect()
+  t.mock.timers.tick(1000)
+  assert.equal(c.state.calls.value[0].id, 'existing')
+  const refreshed = c.requests.get('first')
+  assert.notEqual(refreshed, initial)
+  refreshed.resolve([{ id: 'new' }, { id: 'existing' }])
+  await vue.nextTick()
+  assert.deepEqual(c.state.calls.value.map(call => call.id), ['new', 'existing'])
+})
 
 test('LLM calls reject old success/error after selection, session change and closure', async t => {
   const c = setup(t)

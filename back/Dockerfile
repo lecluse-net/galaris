@@ -15,6 +15,15 @@ COPY assets/agent/galaris.jpg ./assets/agent/galaris.jpg
 
 FROM builder AS release
 RUN cargo build --release --locked --offline
+# Keep data contributions and the declared wire/storage compatibility epoch
+# identical across live updates. Rust also checks the actual PostgreSQL schema.
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+RUN set -eu; { printf '%s\n' 'galaris-online-v1'; \
+    find app core bridge modules.rs -type f \( -name '*.sql' -o -name 'modules.rs' \
+      -o -path '*/dbadmin/*' -o -name 'dbadmin.rs' -o -name '*migration*.rs' \
+      -o -name 'privileges.rs' -o -name 'models.rs' -o -path '*/datasets/*' \
+      -o -name 'mod.rs' -o -name '*.yaml' -o -name '*.json' \) \
+      -print0 | LC_ALL=C sort -z | xargs -0 sha256sum; } | sha256sum | cut -d ' ' -f1 > /build/online-contract
 
 FROM pgvector/pgvector:pg17 AS dbadmin-reference
 COPY --from=release /build/target/release/galaris-backend /usr/local/bin/
@@ -133,6 +142,7 @@ RUN apt-get update \
     && printf '%s\n' "$GALARIS_BUILD_VERSION" > /opt/galaris-version \
     && printf '%s\n' "$GALARIS_BUILD_REVISION" > /opt/galaris-revision
 COPY --from=release /build/target/release/galaris-backend /usr/local/bin/galaris-backend
+COPY --from=release /build/online-contract /opt/galaris-online-contract
 COPY --from=bpmn-schemas /opt/galaris-bpmn/ /opt/galaris-bpmn/
 COPY --from=claude-package /package/claude /usr/local/bin/claude
 COPY --from=skills_source . /opt/galaris/skills

@@ -6,12 +6,33 @@ import { settings } from '../core/settings'
 if ('serviceWorker' in navigator && !settings.is_dev) {
     let controller = navigator.serviceWorker.controller
     let reloading = false
+    let waiting = false
+    const edited = new WeakSet<EventTarget>()
+    document.addEventListener('input', event => {
+        if (event.target) edited.add(event.target)
+    }, true)
+    const reloadWhenIdle = () => {
+        // Keep the tab alive while a user edits a form, uploads, or calls.
+        // Weak references allow removed controls to disappear on navigation.
+        const busy = document.querySelector('[data-defer-update="true"]')
+            || Array.from(document.querySelectorAll('input, textarea, select, [contenteditable]'))
+                .some(field => edited.has(field) && (
+                    !(field instanceof HTMLTextAreaElement) || field.value !== ''
+                ))
+            || !window.dispatchEvent(new Event('galaris:before-update', { cancelable: true }))
+        if (busy) {
+            window.setTimeout(reloadWhenIdle, 2000)
+            return
+        }
+        reloading = true
+        window.location.reload()
+    }
     navigator.serviceWorker.addEventListener('controllerchange', () => {
         const previous = controller
         controller = navigator.serviceWorker.controller
-        if (previous && controller && previous !== controller && !reloading) {
-            reloading = true
-            window.location.reload()
+        if (previous && controller && previous !== controller && !reloading && !waiting) {
+            waiting = true
+            reloadWhenIdle()
         }
     })
 }

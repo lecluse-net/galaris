@@ -21,6 +21,11 @@ if ! command -v openssl &> /dev/null; then
     exit 1
 fi
 
+if ! command -v jq >/dev/null; then
+    echo "❌ jq is missing. Install it before running make install."
+    exit 1
+fi
+
 if ! command -v flock &> /dev/null; then
     echo "❌ flock is missing. Install util-linux before running make install."
     exit 1

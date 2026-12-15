@@ -16,6 +16,7 @@ interface TokenResponse {
 }
 
 interface RetryableRequestConfig extends InternalAxiosRequestConfig {
+    _deferUpdate?: (event: Event) => void
     _retriedAfterRefresh?: boolean
     _sessionGeneration?: string
 }
@@ -250,6 +251,8 @@ api.interceptors.request.use((config: RetryableRequestConfig) => {
     // application/json header would serialize FormData and drop uploaded files.
     if (config.data instanceof FormData) {
         config.headers.delete('Content-Type')
+        config._deferUpdate = event => event.preventDefault()
+        window.addEventListener('galaris:before-update', config._deferUpdate)
     }
     const token = getStoredAccessToken()
     if (token) {
@@ -258,10 +261,18 @@ api.interceptors.request.use((config: RetryableRequestConfig) => {
     return config
 })
 
+function finishTransfer(config?: RetryableRequestConfig): void {
+    if (config?._deferUpdate) {
+        window.removeEventListener('galaris:before-update', config._deferUpdate)
+        delete config._deferUpdate
+    }
+}
+
 // Handle expired sessions.
 api.interceptors.response.use(
     (response) => {
         const config = response.config as RetryableRequestConfig
+        finishTransfer(config)
         if (!isAuthenticationRequest(config.url) && config._sessionGeneration !== sessionGeneration()) {
             throw new SupersededSessionError()
         }
@@ -269,6 +280,7 @@ api.interceptors.response.use(
     },
     async (error: AxiosError) => {
         const config = error.config as RetryableRequestConfig | undefined
+        finishTransfer(config)
         if (config?._sessionGeneration !== undefined && config._sessionGeneration !== sessionGeneration()) {
             return Promise.reject(new SupersededSessionError())
         }

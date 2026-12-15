@@ -130,6 +130,7 @@ pub(crate) async fn serve(pool: PgPool, key: Arc<Encryption>, shutdown: Cancella
                 }
             },
         }
+        let Some(_permit) = crate::core::health::rollout::enter() else { continue };
         let due = sqlx::query_as::<_, (i32, Uuid, Uuid, i32)>(
             "SELECT f.id,t.event_id,t.id,a.user_id FROM public.calendar_triggers t
              JOIN public.calendar_feeds f ON f.id=t.calendar_id

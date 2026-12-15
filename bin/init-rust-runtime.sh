@@ -50,6 +50,7 @@ start_standalone_runtime() {
     update_journal_command rust-only-proxy "${standalone[@]}" exec -T frontend \
         wget -q -O /dev/null http://127.0.0.1:8484/api/health/ready
     update_journal_collect_backend
+    update_journal_command pin-edge online_finish_bootstrap
     update_stage documentation
     update_journal_command documentation-refresh refresh_documentation
 }

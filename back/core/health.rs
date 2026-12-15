@@ -14,6 +14,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 mod restart;
+pub(crate) mod rollout;
 
 const MONITOR_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_MONITOR_AGE: Duration = Duration::from_secs(30);
@@ -108,7 +109,9 @@ impl Runtime {
         F: Fn(CancellationToken) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        self.supervise_with_policy(name, critical, restart::Policy::default(), factory)
+        self.supervise_with_policy(name, critical, restart::Policy::default(), move |stop| {
+            rollout::worker(stop.clone(), factory(stop))
+        })
     }
 
     fn supervise_with_policy<F, Fut>(
@@ -184,6 +187,7 @@ impl Runtime {
             Status::Ready
         };
         Readiness {
+            rollout: rollout::role().map(str::to_owned),
             status,
             checks,
             loop_lag_seconds: tick.lag.as_secs_f64(),
@@ -264,6 +268,8 @@ impl Check {
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Readiness {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rollout: Option<String>,
     status: Status,
     checks: BTreeMap<String, Check>,
     loop_lag_seconds: f64,

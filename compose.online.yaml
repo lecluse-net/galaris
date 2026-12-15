@@ -1,0 +1,27 @@
+# The generated overlay restores the exact port bindings on the edge, or
+# on Vite in development. Apply both before compose.rust-only.yaml.
+services:
+  frontend:
+    container_name: !reset null
+    ports: !reset []
+  rust-backend:
+    environment:
+      GALARIS_ROLLOUT: "1"
+    volumes:
+      - ./artifacts/online/control:/run/galaris-rollout:ro
+  browser-executor:
+    environment:
+      GALARIS_ROLLOUT: "1"
+  edge:
+    restart: unless-stopped
+    entrypoint: ["nginx"]
+    command: ["-c", "/run/galaris-edge/nginx.conf", "-g", "daemon off;"]
+    networks: [galaris_net, executor_net]
+    volumes:
+      - ./artifacts/online/edge:/run/galaris-edge:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8484/api/health/ready"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 60s

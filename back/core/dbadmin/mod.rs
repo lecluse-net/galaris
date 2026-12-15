@@ -359,6 +359,34 @@ async fn model_ddl_from(
     Ok(ddl::Ddl::from_model_schema(target, &catalogue.enums))
 }
 
+/// A live promotion never runs migration hooks or prepares a projected schema.
+/// The updater separately compares the two images' data and protocol contracts.
+pub(crate) async fn verify_online(pool: &PgPool) -> Result<(), DbAdminError> {
+    let catalogue = catalogue(crate::modules::python_coexist())?;
+    let owned = catalogue.models.iter().map(|model| model.table).collect();
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx).await?;
+    sqlx::query("SET LOCAL lock_timeout = '500ms'").execute(&mut *tx).await?;
+    let available: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+        .bind(LOCK_KEY).fetch_one(&mut *tx).await?;
+    if !available {
+        return Err(DbAdminError::Message("DbAdmin is busy, retry the online update later"));
+    }
+    let converged = sqlx::query_scalar::<_, bool>(
+        "SELECT verdict='converged' FROM dbadmin_runs ORDER BY started_at DESC, id DESC LIMIT 1",
+    ).fetch_optional(&mut *tx).await?;
+    if converged != Some(true) {
+        return Err(DbAdminError::Message("Online update requires a converged installation"));
+    }
+    reference::verify_server(&mut tx).await?;
+    let target = model_target(&mut tx, &catalogue, &StagedColumns::new()).await?;
+    module_plan(&mut tx, &target, &owned, &catalogue.enums, None)
+        .await?.check_model_convergence()?;
+    tx.rollback().await?;
+    Ok(())
+}
+
 pub async fn synchronize(
     pool: &PgPool,
     settings: &Settings,

@@ -10,7 +10,7 @@ l’agent **Galaris** est créé avec le premier compte administrateur.
 
 ## Prérequis
 
-Un hôte Linux avec Docker démarré, le plugin Docker Compose, Git, GNU Make, OpenSSL
+Un hôte Linux avec Docker démarré, le plugin Docker Compose, Git, GNU Make, OpenSSL, `jq`
 avec `flock` (`util-linux`) pour les verrous et `ss` (`iproute2`) pour vérifier les ports.
 Rust, Node.js et PostgreSQL sont fournis dans les conteneurs.
 
@@ -87,7 +87,8 @@ sans changer de révision Git.
 - **Migration d’une ancienne installation**. Avant de lancer la commande, laissez finir
   les travaux Python, sauvegardez la base, les fichiers et les clés, puis conservez
   le même projet Compose, les montages et `APP_ENV`. Gardez le conteneur et
-  l’image de l’ancien backend Python jusqu’à la fin de la migration.
+  l’image de l’ancien backend Python jusqu’à la fin de la migration. Lancez
+  `make stop` avant la migration pour permettre l’installation de la passerelle.
 - **Installation Rust existante**. La commande réutilise les conteneurs installés.
   `make restart` arrête les services puis suit les mêmes règles que `make start`.
 
@@ -187,7 +188,37 @@ plus élevées d’abord), puis toutes les branches par ordre alphabétique. Ell
 sources locales et ne lance aucun déploiement, même avant `make install` ou avec des changements
 locaux. Un checkout Git et l’accès au dépôt distant sont nécessaires.
 
-Depuis les sources, `make update` construit les images avant d’interrompre le trafic, vérifie les montages et
+### Mises à jour en ligne
+
+Utilisez simplement `make update`. Le premier `make start` d’une nouvelle installation
+met en place la passerelle Nginx. Elle reprend les ports publiés du frontend vers 8484.
+En développement, Vite conserve ces ports et transmet les requêtes à la passerelle interne.
+Conservez `artifacts/online/` avec l’installation et prévoyez assez de mémoire et de
+connexions PostgreSQL pour deux instances du serveur Rust pendant la bascule.
+
+Sur un site en service, `make update` vérifie la base en lecture seule et prépare le nouveau serveur
+pendant que l’ancien répond. Les nouvelles requêtes changent de serveur après vérification.
+Les connexions temps réel se rétablissent et les tâches en attente peuvent prendre du retard
+pendant que l’ancien serveur termine ses traitements. Une communication longue peut retarder
+la fin de la commande. Les ressources web de la version précédente restent disponibles.
+
+- Sur une ancienne installation sans passerelle ou si un changement est incompatible,
+  la commande refuse la mise à jour et laisse le site en service. Planifiez une interruption,
+  sauvegardez la base, les fichiers et les clés, puis lancez `make stop` suivi de `make update`.
+  Conservez `RELEASE_DIR=<dossier>` pour les images qualifiées. En développement, procédez
+  de même pour reconstruire les dépendances de Vite.
+- En cas d’interruption, consultez le dernier journal dans `artifacts/updates/` et relancez
+  `make update` avec les mêmes sources ou le même lot, sans changer de version. Gardez
+  les deux conteneurs et le fichier `artifacts/online/pending` jusqu’à la reprise.
+- Vérifiez le Chat, la réception d’un message et le traitement d’une mission. Contrôlez
+  que `/api/health/ready` renvoie `status=ready` et `rollout=active` après la bascule.
+
+Cette procédure couvre les versions applicatives compatibles sur un même hôte.
+Les opérations sur PostgreSQL, la passerelle ou l’hôte demandent une maintenance distincte.
+
+### Mise à jour d’une installation déjà arrêtée
+
+Depuis les sources, `make update` construit les images, vérifie les montages et
 applique le schéma, les migrations de données, les données de référence et les
 privilèges avec DbAdmin Rust. Elle vérifie la disponibilité de `rust-backend`
 via le frontend, puis actualise l’index documentaire.

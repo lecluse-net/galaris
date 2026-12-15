@@ -11,10 +11,12 @@ export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EM
 export GIT_TERMINAL_PROMPT=0
 export GIT_UPDATE_TEST_LOG="$case_dir/docker.log"
 export GIT_UPDATE_TEST_MARKER="$case_dir/refreshed"
+export TEST_ONLINE_DOCKER="$repo_dir/bin/test-online-docker.sh"
 mkdir -p "$case_dir/tools" "$case_dir/seed/bin"
 cat > "$case_dir/tools/docker" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$GIT_UPDATE_TEST_LOG"
+source "$TEST_ONLINE_DOCKER"
 if [[ " $* " == *" --output /output "* ]]; then
     for arg in "$@"; do
         if [[ "$arg" == type=bind,src=*,dst=/output ]]; then output=${arg#type=bind,src=}; output=${output%,dst=/output}; fi
@@ -50,6 +52,8 @@ git init --quiet --initial-branch=main "$case_dir/seed"
 cp "$repo_dir/"{Makefile,compose.yaml,compose.tools.yaml,compose.rust-only.yaml} "$case_dir/seed/"
 cp "$repo_dir/bin/"{update-source,update-journal,start,start-rust-only,init-rust-runtime,init-data-volume,refresh-documentation,documentation}.sh "$case_dir/seed/bin/"
 cp "$repo_dir/bin/redact-update-log.awk" "$case_dir/seed/bin/"
+cp "$repo_dir/bin/online-update.sh" "$case_dir/seed/bin/"
+cp "$repo_dir/compose.online.yaml" "$case_dir/seed/"
 cp -R "$repo_dir/tooling" "$case_dir/seed/tooling"
 for script in update-secrets init-search-config finalize-internal-secrets update-release; do
     printf '#!/usr/bin/env bash\nexit 0\n' > "$case_dir/seed/bin/$script.sh"

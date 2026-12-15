@@ -1,5 +1,5 @@
 <template>
-  <div class="row q-gutter-sm">
+  <div class="row q-gutter-sm" :data-defer-update="Boolean(displayedCallId || loading || stoppingCallId)">
     <q-btn
       v-if="stoppingCallId"
       color="negative"

@@ -61,6 +61,9 @@ export GALARIS_DEV_SOURCE_GID
 	COMPOSE_FILES += -f compose.dev.yaml
 	COMPOSE_STOP_FILES += -f compose.dev.yaml
 endif
+ifneq ($(wildcard artifacts/online/compose.json),)
+	COMPOSE_STOP_FILES += -f compose.online.yaml -f artifacts/online/compose.json
+endif
 
 # Remove only disabled optional services, without loading their Compose files or
 # deleting their volumes. Other project containers remain untouched.
@@ -269,8 +272,7 @@ build: ## Build current images with cache without changing containers
 .PHONY: build
 
 
-# Both update paths run DbAdmin before serving and wait for application readiness.
-update: ## Build current sources; VERSION selects any tag/branch, RELEASE_DIR deploys qualified images
+update: ## Update running services online; VERSION selects sources, RELEASE_DIR selects qualified images
 ifneq ($(filter VERSIONS,$(MAKECMDGOALS)),)
 ifneq ($(strip $(VERSION)$(RELEASE_DIR)),)
 	@echo "VERSIONS cannot be combined with VERSION or RELEASE_DIR."; exit 2
@@ -303,6 +305,10 @@ tests-update: ## Verify installation and development/production updates without 
 	@bash bin/test-update-rust-only.sh
 	@bash bin/test-init-rust-only.sh
 .PHONY: tests-update
+
+tests-update-online: ## Exercise a real isolated Compose handover and failure paths
+	@bash bin/test-online-update.sh
+.PHONY: tests-update-online
 
 tests-documentation: ## Verify the offline documentation runner and its real container confinement
 	@bash bin/test-documentation.sh
