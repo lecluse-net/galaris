@@ -198,13 +198,13 @@
             :resource-agent-id="requestAgentId"
             :pick-resources="isGoalDocument(currentDocument) ? undefined : pickInternalResources"
             :create-link-card="createLinkCard"
-            :upload-file="uploadDocumentFile"
+            :upload-file="isGoalDocument(currentDocument) ? undefined : uploadDocumentFile"
             :export-bundle="exportCurrentBundle"
             @open-attachment="openAttachment"
             @export-document-pdf="exportFormatPdf"
             :media-type="currentDocument.media_type"
             :profile="currentDocument.content_profile ?? (isGoalDocument(currentDocument) ? 'rich-text' : 'document')"
-            :upload-image="isGoalDocument(currentDocument) ? undefined : uploadInlineImage"
+            :upload-image="isGoalDocument(currentDocument) ? undefined : uploadDocumentFile"
             :import-image="isGoalDocument(currentDocument) ? undefined : importPastedImage"
             :resolve-image="resolveInlineImage"
             :document-title="editorTitle"
@@ -224,6 +224,7 @@
         <div v-show="!fullscreen" class="col-12 document-editor-attachments">
           <DocumentAttachments
             @insert="insertAttachment"
+            @browse="insertInternalReference"
             :allow-insertion="['text', 'mindmap'].includes(currentDocument.document_format)"
             ref="attachmentPanel"
             :content="editorContent"
@@ -238,7 +239,7 @@
             @renamed="onAttachmentRenamed"
           />
           <DocumentResourceReferences v-if="canEditDocument && !isGoalDocument(currentDocument)" :key="currentDocument.id + ':' + agentId"
-            v-model:picker-open="internalPickerOpen" @picked="finishInternalPick"
+            v-model:picker-open="internalPickerOpen" @picked="finishInternalPick" @files="(files: File[]) => { internalPickerOpen = false; attachmentPanel?.uploadFiles(files) }"
             :document-id="currentDocument.id" :agent-id="requestAgentId" :editable="canEditDocument"
             :host="currentDocument.document_format === 'mindmap' ? 'mindmap' : 'text'" />
         </div>
@@ -480,6 +481,11 @@ const attachmentPanel = ref<InstanceType<typeof DocumentAttachments>>()
 const internalPickerOpen = ref(false)
 let resolveInternalPick: ((html: string) => void) | undefined
 function finishInternalPick(html: string): void { resolveInternalPick?.(html); resolveInternalPick = undefined }
+async function insertInternalReference() {
+  const editor = richEditor.value
+  const html = await pickInternalResources()
+  if (html && editor === richEditor.value && canEditDocument.value) editor?.insertResource?.(html)
+}
 function pickInternalResources(): Promise<string> {
   finishInternalPick(''); internalPickerOpen.value = true
   return new Promise(resolve => { resolveInternalPick = resolve })
@@ -507,9 +513,9 @@ async function createLinkCard(url: string): Promise<string> {
   return result.html
 }
 async function uploadDocumentFile(file: File, signal: AbortSignal, progress: (value: number) => void): Promise<string> {
-  const documentId = props.documentId
-  const attachment = await documentService.addDocumentAttachment(documentId, requestAgentId.value, file, signal, progress)
-  if (props.documentId !== documentId) throw new Error('Document changed')
+  const documentId = props.documentId, agentId = requestAgentId.value
+  const attachment = await documentService.addDocumentAttachment(documentId, agentId, file, signal, progress)
+  if (signal.aborted || props.documentId !== documentId || requestAgentId.value !== agentId) throw new Error('Document changed')
   onAttachmentAdded(attachment)
   return 'document://' + documentId + '/attachments/' + attachment.id
 }
@@ -1188,16 +1194,6 @@ function exportFormatPdf(): void { void runFormatExport(true) }
 function downloadFormatSource(): void { void runFormatExport(false) }
 watch(() => [props.documentId, currentDocument.value?.revision, requestAgentId.value, editorContent.value, editorTitle.value, sessionActive.value], () => { formatExportRequest?.abort(); formatExportRequest = undefined; formatExportBusy.value = false })
 onBeforeUnmount(() => formatExportRequest?.abort())
-async function uploadInlineImage(file: File, signal: AbortSignal, progress: (value: number) => void): Promise<string> {
-  const document = currentDocument.value
-  const agentId = requestAgentId.value
-  if (!document || isGoalDocument(document)) throw new Error('Images unavailable')
-  const attachment = await documentService.addDocumentAttachment(document.id, agentId, file, signal, progress)
-  if (signal.aborted || props.documentId !== document.id || requestAgentId.value !== agentId) throw new Error('Document changed')
-  await onAttachmentAdded(attachment)
-  return 'document://' + document.id + '/attachments/' + attachment.id
-}
-
 function invalidateEditorSession(): void {
   if (!sessionActive.value) return
   preserveClosingDraft()

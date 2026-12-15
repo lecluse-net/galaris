@@ -1,7 +1,8 @@
 <template>
-  <q-dialog :model-value="true" :maximized="fullscreen" :aria-label="heading" @hide="emit('close')">
+  <q-dialog :model-value="true" :allow-focus-outside="previewing" :no-esc-dismiss="previewing" :maximized="fullscreen" :aria-label="heading" @hide="emit('close')">
     <q-card class="galaris-dialog-card project-detail"
       :style="fullscreen ? undefined : { width: draft ? '800px' : 'min(94vw, 1440px)', maxWidth: '94vw', height: '92vh', maxHeight: '92vh' }">
+      <q-resize-observer :debounce="0" @resize="dialogWidth = $event.width" />
       <DialogHeader :title="heading" icon="assignment">
         <template #actions>
           <div v-if="id && allowed" class="task-tools row items-center no-wrap">
@@ -24,8 +25,8 @@
         <template #action><q-btn color="primary" :label="t('common.retry')" @click="refresh" /></template>
       </q-banner>
       <q-splitter class="task-workspace col" :class="{ 'single-pane': !sideBySide }"
-        :model-value="sideBySide ? split : showActivity ? 0 : 100"
-        :limits="sideBySide ? [40, 65] : [0, 100]" :disable="!sideBySide"
+        :model-value="sideBySide ? Math.min(split, maxSplit) : showActivity ? 0 : 100"
+        :limits="sideBySide ? [40, maxSplit] : [0, 100]" :disable="!sideBySide"
         @update:model-value="split = $event">
         <template #before>
           <div v-show="!showActivity || sideBySide" class="column no-wrap fit">
@@ -83,7 +84,7 @@
                   <q-separator class="q-my-sm" />
                   <RichText v-if="!task.can_write && task.description" :content="task.description" />
                   <div v-else-if="!task.can_write" class="text-caption">{{ t('project.detail.noDescription') }}</div>
-                  <TaskAttachment :key="task.id" :task="task" :busy="busy" :editable="task.can_write" :mutate="mutate" />
+                  <TaskAttachment @previewing="previewing = $event" :key="task.id" :task="task" :busy="busy" :editable="task.can_write" :mutate="mutate" />
                   <q-separator class="q-my-sm" />
                   <TaskSubtasks :projects="catalog.projects" :task="task" :children="children" :total="childCount" :busy="busy" :mutate="mutate" />
                   <q-separator class="q-my-sm" />
@@ -98,9 +99,13 @@
             </q-card-actions>
           </div>
         </template>
+        <template #separator>
+          <LibrarySplitterHandle v-if="sideBySide" :model-value="Math.min(split, maxSplit)" :limits="[40, maxSplit]"
+            :label="t('project.detail.resize')" @update:model-value="split = $event" />
+        </template>
         <template #after>
           <div v-if="task && catalog" v-show="showActivity" class="column no-wrap fit">
-            <TaskActivity :key="task.id" v-model="tab" :task="task" :catalog="catalog" :busy="busy" :mutate="mutate"
+            <TaskActivity @previewing="previewing = $event" :key="task.id" v-model="tab" :task="task" :catalog="catalog" :busy="busy" :mutate="mutate"
               :can-chat="canChat" @reload="refresh" />
             <div v-if="canChat && chatStarted" v-show="chatVisible" class="col" role="tabpanel" :aria-label="t('chat.documentPanel.title')">
               <AgentConversationPanel compact :object-uri="task.resource_uri" :visible="chatVisible" @open-document="documentId = $event" />
@@ -122,7 +127,7 @@ import { useTaskDialog } from '../useTaskDialog'
 import { useI18n } from 'vue-i18n'
 import { AUTH_TOKEN_CHANGED_EVENT } from '@/core/api'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
-import { AgentConversationPanel, conversationPanel, ResourceDetailDialog, CopyResourceReference, DialogHeader, LibraryIcon, StatusBadge, RichText } from '@/core/util'
+import { AgentConversationPanel, conversationPanel, ResourceDetailDialog, CopyResourceReference, DialogHeader, LibraryIcon, LibrarySplitterHandle, StatusBadge, RichText } from '@/core/util'
 import TimeDialog from './TimeDialog.vue'
 import TaskActivity from './TaskActivity.vue'
 import TaskSearch from './TaskSearch.vue'
@@ -160,7 +165,17 @@ const shortcuts = computed(() => [
   { name: 'work', icon: 'play_circle_outline', label: t('project.detail.work') },
   ...(canChat.value ? [{ name: 'conversation', icon: 'forum', label: t('chat.documentPanel.title') }] : []),
 ])
-const split = ref(58), mobileActivity = ref(false), chatStarted = ref(false)
+const splitLimit = 65
+const split = ref(splitLimit), mobileActivity = ref(false), chatStarted = ref(false)
+const dialogWidth = ref(0)
+const previewing = ref(false)
+const minActivityWidth = 526
+const maxSplit = computed(() => {
+  const width = dialogWidth.value
+  if (!width) return 40
+  // Reserve one pixel for the splitter between the two panels.
+  return Math.max(40, Math.min(splitLimit, 100 * (width - minActivityWidth - 1) / width))
+})
 const documentId = ref<string>()
 const { screen } = useQuasar()
 const fullscreen = computed(() => screen.width < 1500)

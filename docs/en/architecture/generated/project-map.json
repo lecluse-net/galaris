@@ -23047,6 +23047,13 @@
       },
       {
         "files": [
+          "front/app/chat/components/Composer.vue"
+        ],
+        "source": "app/chat",
+        "target": "app/file_share"
+      },
+      {
+        "files": [
           "front/app/chat/components/Composer.vue",
           "front/app/chat/components/MessageResourcePreviews.vue"
         ],
@@ -23108,6 +23115,7 @@
           "front/app/chat/components/AgentExecutionTrace.vue",
           "front/app/chat/components/AgentWorkItemsPanel.vue",
           "front/app/chat/components/ChatNotificationBootstrap.vue",
+          "front/app/chat/components/Composer.vue",
           "front/app/chat/components/EmbeddedConversationPanel.vue",
           "front/app/chat/components/MessageResourcePreviews.vue",
           "front/app/chat/navigation.ts",
@@ -23691,6 +23699,8 @@
           "front/app/file_share/components/FileIndexPanel.vue",
           "front/app/file_share/components/FileTile.vue",
           "front/app/file_share/components/MailMessageDialog.vue",
+          "front/app/file_share/components/PendingAttachmentList.vue",
+          "front/app/file_share/components/PendingAttachmentThumbnail.vue",
           "front/app/file_share/pages/index.vue",
           "front/app/file_share/pages/settings.vue",
           "front/app/file_share/presentation.ts",
@@ -24134,6 +24144,7 @@
           "front/app/llm/components/LlmActivityPanel.vue",
           "front/app/llm/components/LlmCallStopButton.vue",
           "front/app/llm/components/LlmCalls.vue",
+          "front/app/llm/components/ProviderQuotaPanel.vue",
           "front/app/llm/pages/usage.vue",
           "front/app/llm/services/budgetService.ts",
           "front/app/llm/services/llmCallService.ts",
@@ -24428,6 +24439,13 @@
       },
       {
         "files": [
+          "front/app/process/components/ProcessInputEditor.vue"
+        ],
+        "source": "app/process",
+        "target": "app/file_share"
+      },
+      {
+        "files": [
           "front/app/process/components/NativeProcessEditor.vue",
           "front/app/process/components/ProcessSharingDraft.vue",
           "front/app/process/services/nativeProcessService.ts"
@@ -24531,6 +24549,14 @@
       },
       {
         "files": [
+          "front/app/project/components/TaskAttachment.vue",
+          "front/app/project/components/TaskAttachmentInput.vue"
+        ],
+        "source": "app/project",
+        "target": "app/file_share"
+      },
+      {
+        "files": [
           "front/app/project/components/ProjectDialog.vue",
           "front/app/project/components/TaskProperties.vue",
           "front/app/project/detailTypes.ts",
@@ -24601,9 +24627,11 @@
           "front/app/project/components/ProjectCard.vue",
           "front/app/project/components/ProjectCatalogEditor.vue",
           "front/app/project/components/ProjectDialog.vue",
+          "front/app/project/components/ProjectResourceCard.vue",
           "front/app/project/components/ProjectSelect.vue",
           "front/app/project/components/TaskActivity.vue",
           "front/app/project/components/TaskAttachment.vue",
+          "front/app/project/components/TaskAttachmentInput.vue",
           "front/app/project/components/TaskChildren.vue",
           "front/app/project/components/TaskDialog.vue",
           "front/app/project/components/TaskLinks.vue",
@@ -25360,7 +25388,7 @@
     ],
     "dependency_metrics": {
       "direct_cycles": [],
-      "domain_edges": 60,
+      "domain_edges": 63,
       "fan_in": [
         {
           "count": 16,
@@ -25427,6 +25455,15 @@
             "app/dataset",
             "app/document",
             "app/memory",
+            "app/process",
+            "app/project"
+          ]
+        },
+        {
+          "count": 3,
+          "module": "app/file_share",
+          "modules": [
+            "app/chat",
             "app/process",
             "app/project"
           ]
@@ -25562,11 +25599,12 @@
           ]
         },
         {
-          "count": 5,
+          "count": 6,
           "module": "app/chat",
           "modules": [
             "app/agent",
             "app/conversation",
+            "app/file_share",
             "app/project",
             "app/topic",
             "app/work"
@@ -25580,6 +25618,17 @@
             "app/lab",
             "app/llm",
             "app/topic",
+            "app/work"
+          ]
+        },
+        {
+          "count": 5,
+          "module": "app/process",
+          "modules": [
+            "app/agent",
+            "app/dataset",
+            "app/file_share",
+            "app/share",
             "app/work"
           ]
         },
@@ -25606,12 +25655,12 @@
         },
         {
           "count": 4,
-          "module": "app/process",
+          "module": "app/project",
           "modules": [
             "app/agent",
-            "app/dataset",
+            "app/file_share",
             "app/share",
-            "app/work"
+            "app/topic"
           ]
         },
         {
@@ -25649,15 +25698,6 @@
             "app/agent",
             "app/document",
             "app/share"
-          ]
-        },
-        {
-          "count": 3,
-          "module": "app/project",
-          "modules": [
-            "app/agent",
-            "app/share",
-            "app/topic"
           ]
         },
         {

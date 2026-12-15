@@ -28,8 +28,16 @@
 .editorial-context-toolbar .editorial-toolbar-row > * { flex-shrink: 0; max-width: 100%; }
 .editorial-context-toolbar .q-btn-group { flex-wrap: wrap; }
 .editorial-context-text-tools { display: flex; gap: 2px; }
-.editorial-toolbar-overflow { max-width: min(360px, 95vw); padding: 8px; }
-.editorial-toolbar-overflow > [role="group"] { margin-bottom: 8px; }
+.editorial-toolbar-overflow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 8px;
+  width: min(520px, calc(100vw - 16px));
+  padding: 8px;
+}
+.editorial-toolbar-overflow > [role="group"] { min-width: 0; max-width: 100%; }
+.editorial-toolbar-overflow .editorial-toolbar-title { margin-bottom: 4px; }
+.editorial-toolbar-overflow .q-btn { min-width: 36px; min-height: 36px; }
 .editorial-body { min-width: 0; background: var(--editorial-canvas); }
 .editorial-workspace { display: flex; align-items: flex-start; min-width: 0; }
 .editorial-workspace > .editorial-body { flex: 1; }

@@ -1,17 +1,21 @@
 <template>
   <ResourceAttachments ref="list" :resource-id="documentId" :agent-id="agentId" :attachments="files"
-    :editable="editable" :loading="loading" :content="content" :allow-insertion="allowInsertion"
+    :editable="editable" :compact="editable" :loading="loading" :content="content" :allow-insertion="allowInsertion"
     :preview-only="previewOnly" :show-heading="showHeading" :resource-source="source"
     :drag-html="resourceSource ? undefined : attachmentHtml"
     :heading="t(resourceSource ? 'document.fileLocations' : 'documents.attachments')"
     :empty-label="t(resourceSource ? 'document.noFileLocations' : 'documents.noAttachments')"
-    @insert="emit('insert', $event)" @added="emit('added', $event)" @removed="emit('removed', $event)" @renamed="emit('renamed', $event)" />
+    @insert="emit('insert', $event)" @added="emit('added', $event)" @removed="emit('removed', $event)" @renamed="emit('renamed', $event)">
+    <template #upload="{ pick, uploading }">
+      <AttachmentUpload :internal="allowInsertion" :disabled="uploading" @pick="pick" @browse="emit('browse')" />
+    </template>
+  </ResourceAttachments>
 </template>
 
 <script setup lang="ts">
 import { computed, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ResourceAttachments, documentResourceHtml, type AttachmentSource } from '@/core/util'
+import { AttachmentUpload, ResourceAttachments, documentResourceHtml, type AttachmentSource } from '@/core/util'
 import { documentService } from '../services/documentService'
 import type { DocumentAttachment } from '../types'
 
@@ -29,6 +33,7 @@ const props = withDefaults(defineProps<{
   resourceSource?: AttachmentSource<DocumentAttachment>
 }>(), { editable: false, loading: false, content: '', contentMediaType: 'text/html', allowInsertion: false, previewOnly: false, showHeading: true })
 const emit = defineEmits<{
+  browse: []
   insert: [attachment: DocumentAttachment]
   added: [attachment: DocumentAttachment]
   removed: [attachmentId: string]
@@ -49,7 +54,7 @@ const files = computed(() => {
 function attachmentHtml(attachment: DocumentAttachment): string {
   return documentResourceHtml({ uri: `document://${props.documentId}/attachments/${attachment.id}`, name: attachment.name, size: attachment.size_bytes, mediaType: attachment.media_type })
 }
-const list = useTemplateRef<{ openById: (id: string) => Promise<void> }>('list')
+const list = useTemplateRef<{ uploadFiles: (files: File[]) => Promise<void>; openById: (id: string) => Promise<void> }>('list')
 const source = computed<AttachmentSource<DocumentAttachment>>(() => {
   const id = props.documentId, agent = props.agentId
   return {
@@ -65,5 +70,5 @@ const source = computed<AttachmentSource<DocumentAttachment>>(() => {
       : props.resourceSource?.rename,
   }
 })
-defineExpose({ openById: (id: string) => list.value?.openById(id) })
+defineExpose({ uploadFiles: (files: File[]) => list.value?.uploadFiles(files), openById: (id: string) => list.value?.openById(id) })
 </script>

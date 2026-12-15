@@ -43,6 +43,10 @@
               @click="cancelCutFromToolbar">
               <q-tooltip>{{ t('documents.mindmapClipboard.cancelCut') }} ({{ t('documents.mindmapHelp.escape') }})</q-tooltip>
             </q-btn>
+          </template>
+        </div>
+        <div class="editorial-toolbar-row">
+          <template v-if="!readonly">
             <q-btn flat dense :icon="editorialIcon('copy', 'content_copy')" :disable="!selection.length" :aria-label="t('richEditor.clipboard.copy')" @click="storeBranches('copy')">
               <q-tooltip>{{ t('richEditor.clipboard.copy') }}</q-tooltip>
             </q-btn>
@@ -341,7 +345,7 @@
     <input ref="horizontalBar" class="mindmap-scrollbar" type="range" min="0" :max="horizontalLimit" :value="horizontalPosition"
       :style="{ '--mindmap-scroll-thumb': `${horizontalThumb}%` }" :aria-label="t('documents.mindmap.scrollHorizontal')"
       :aria-controls="canvasId" @input="onHorizontalInput" />
-    <input v-if="!readonly" ref="fileInput" type="file" multiple hidden @change="filesChosen" />
+    <LocalFilePicker v-if="!readonly" ref="fileInput" :disabled="uploading" @files="filesChosen" />
     <q-dialog v-model="themesOpen" :aria-label="t('documents.mindmapThemes.title')">
       <q-card class="galaris-dialog-card" style="width: 360px; max-width: 95vw">
         <DialogHeader :title="t('documents.mindmapThemes.title')" :close-label="t('common.close')" />
@@ -496,7 +500,7 @@
 import { computed, inject, nextTick, onBeforeUnmount, provide, ref, shallowReactive, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { colors, copyToClipboard, useQuasar, type QInput } from 'quasar'
 import { useI18n } from 'vue-i18n'
-import { DialogHeader, documentFullscreenKey, documentResourceHtml, EditorialContent, LibraryIcon, RichTextEditor, editorialIcon, richLinkDefaultMode, solaire, solaireCss, type SolaireColor } from '@/core/util'
+import { DialogHeader, documentFullscreenKey, documentResourceHtml, EditorialContent, LibraryIcon, LocalFilePicker, RichTextEditor, editorialIcon, richLinkDefaultMode, solaire, solaireCss, type SolaireColor } from '@/core/util'
 import { createDocumentPdf, documentReferenceCards, DocumentPdfShareDialog, DocumentToolbarFrame, documentUriFromLink, downloadDocumentBundle, mountImageResize, referenceMode, referenceUri, resourceBlock, resourceLinkElement, saveBlobAsResource, writeDocumentEmbedSize, type DocumentEmbedSize, type DocumentReferenceAction } from '@/core/util/facade'
 import DocumentTagIconPicker from '../components/DocumentTagIconPicker.vue'
 import MindMapBranch from './MindMapBranch.vue'
@@ -556,7 +560,7 @@ function pointerLeave(event: PointerEvent): void {
 }
 const nodeToolbar = useTemplateRef<HTMLElement>('nodeToolbar')
 const bodyEditor = useTemplateRef<InstanceType<typeof RichTextEditor>>('bodyEditor')
-const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
+const fileInput = useTemplateRef('fileInput')
 const uploading = ref(false)
 const graphicExport = ref<'png' | 'print' | 'zip'>()
 const shareOpen = ref(false)
@@ -1427,13 +1431,10 @@ function chooseFiles(): void {
   if (props.readonly) return
   if (!canAdd(active.value)) return
   fileParent = active.value.id
-  fileInput.value?.click()
+  fileInput.value?.pick()
 }
 
-function filesChosen(event: Event): void {
-  if (!(event.target instanceof HTMLInputElement)) return
-  const files = Array.from(event.target.files ?? [])
-  event.target.value = ''
+function filesChosen(files: File[]): void {
   if (fileParent) void uploadResourceBranches(fileParent, files)
   fileParent = undefined
 }

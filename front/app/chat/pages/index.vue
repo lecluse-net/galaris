@@ -864,8 +864,6 @@ function onObservedEvent(event: { data?: { room_id?: string; document_id?: strin
   --chat-surface-selected: #e9efff;
   --chat-surface-sent: #e6efff;
   --chat-parameters-bg: #fff;
-  --chat-border: rgba(35, 46, 66, .08);
-  --chat-received-border: rgba(86, 105, 137, .2);
   --chat-border-strong: rgba(35, 46, 66, .14);
   --chat-text: #252b36;
   --chat-text-secondary: #596274;
@@ -891,8 +889,6 @@ function onObservedEvent(event: { data?: { room_id?: string; document_id?: strin
   --chat-surface-selected: #253452;
   --chat-surface-sent: #1f365c;
   --chat-parameters-bg: #171a1f;
-  --chat-border: rgba(255, 255, 255, .09);
-  --chat-received-border: rgba(176, 191, 218, .22);
   --chat-border-strong: rgba(255, 255, 255, .15);
   --chat-text: #e7ebf2;
   --chat-text-secondary: #c3ccda;

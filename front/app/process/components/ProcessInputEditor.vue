@@ -10,10 +10,19 @@
           <template v-if="!explicitNull">
             <q-select v-if="variable.type === 'bool'" v-model="booleanValue" outlined emit-value map-options :options="booleanOptions"
               :disable="busy" :label="variable.label || variable.name" />
-            <q-input v-else v-model="text" outlined :type="inputType" :stack-label="variable.type === 'date'" :disable="busy || Boolean(file)"
+            <div v-else-if="variable.type === 'File'" class="file-input" @dragover.prevent @drop.prevent="dropFile">
+              <div class="row no-wrap items-start q-gutter-x-sm">
+                <AttachmentUpload layout="small" :disabled="busy" :external-label="t('nativeProcesses.inputs.upload')"
+                  @pick="picker?.pickFiles()" @browse="browsing = true" />
+                <q-input v-model="text" class="col" outlined dense :disable="busy || Boolean(file)"
+                  :label="variable.label || variable.name" :hint="hint" />
+              </div>
+              <q-file ref="picker" v-model="file" class="hidden" :disable="busy" :accept="variable.mime_type" />
+              <PendingAttachmentList v-if="file" class="q-mt-xs" :files="[file]" :resources="[]" :sending="busy" @remove-file="file = null" />
+              <ResourcePicker v-if="browsing" v-model="browsing" single :agent-id="agentId" @select="selectResource" @files="files => { picker?.addFiles(files); browsing = false }" />
+            </div>
+            <q-input v-else v-model="text" outlined :type="inputType" :stack-label="variable.type === 'date'" :disable="busy"
               :label="variable.label || variable.name" :hint="hint || undefined" :autogrow="['array', 'object', 'string'].includes(variable.type)" />
-            <q-file v-if="variable.type === 'File'" v-model="file" outlined clearable :disable="busy" :accept="variable.mime_type"
-              :label="t('nativeProcesses.inputs.upload')"><template #prepend><q-icon name="attach_file" /></template></q-file>
           </template>
         </q-card-section>
         <q-card-actions align="right" class="galaris-dialog-actions">
@@ -26,13 +35,16 @@
 </template>
 <script setup lang="ts">
 import '../processDialogFields.css'
-import { DialogHeader } from '@/core/util'
+import { AttachmentUpload, DialogHeader } from '@/core/util'
+import { PendingAttachmentList, type FileEntry } from '@/app/file_share/interface'
+import ResourcePicker from '@/resourcePicker.vue'
+import type { QFile } from 'quasar'
 import ProcessDialogClose from './ProcessDialogClose.vue'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { nativeProcessService as service, type ProcessVariable } from '../services/nativeProcessService'
 import { integerReferenceTypes } from '../variableTypes'
-const props = defineProps<{ runId: string; variable: ProcessVariable; value: unknown; revision: number }>()
+const props = defineProps<{ runId: string; variable: ProcessVariable; value: unknown; revision: number; agentId?: number | null }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const { t } = useI18n()
 const expectedRevision = props.revision
@@ -46,6 +58,17 @@ function plain(value: unknown): unknown {
 }
 const text = ref(initial == null ? '' : typeof initial === 'string' ? initial : JSON.stringify(plain(initial)))
 const file = ref<File | null>(null), busy = ref(false), error = ref('')
+const picker = ref<QFile>()
+const browsing = ref(false)
+function dropFile(event: DragEvent) {
+  if (!busy.value && event.dataTransfer?.files.length) picker.value?.addFiles(event.dataTransfer.files)
+}
+function selectResource([entry]: FileEntry[]) {
+  if (!entry || busy.value) return
+  file.value = null
+  text.value = entry.uri
+  browsing.value = false
+}
 const controller = new AbortController()
 onBeforeUnmount(() => controller.abort())
 const booleanOptions = computed(() => [{ label: t('nativeProcesses.inputs.true'), value: true }, { label: t('nativeProcesses.inputs.false'), value: false }])
@@ -82,4 +105,5 @@ async function save(): Promise<void> {
 </script>
 <style scoped>
 .input-editor { width: 600px; max-width: 95vw; }
+.file-input { container: attachment-space / inline-size; }
 </style>

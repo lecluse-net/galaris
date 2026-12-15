@@ -1782,11 +1782,39 @@ test('direct input editing uploads the selected file without inventing a resourc
   await mount(page, 'app/process/components/ProcessInputEditor.vue', { props: {
     runId: 'synthetic-input-run', variable: { name: 'scan', type: 'File', nullable: false, mime_type: 'application/pdf' }, revision: 3,
   } })
-  await page.locator('input[type=file]').setInputFiles({ name: 'Synthetic.pdf', mimeType: 'application/pdf', buffer: Buffer.from('Synthetic upload bytes') })
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: 'Choose a file' }).click()
+  await (await chooser).setFiles({ name: 'Synthetic.pdf', mimeType: 'application/pdf', buffer: Buffer.from('Synthetic upload bytes') })
   await page.getByRole('button', { name: 'Save input', exact: true }).click()
   await expect.poll(() => page.evaluate(() => window.testApp.events.some(event => event.name === 'saved'))).toBe(true)
   expect(uploaded).toContain('Synthetic.pdf')
   expect(uploaded).toContain('Synthetic upload bytes')
+})
+
+test('choosing an internal file replaces a pending local process input with its URI', async ({ page }) => {
+  const uri = 'file://00000000-0000-4000-8000-000000000008'
+  await jsonRoute(page, '**/api/file-share/browser/schemes?*', [{ scheme: 'file', label: 'Managed files', capabilities: ['list'], native: true }])
+  await jsonRoute(page, '**/api/file-share/browser/entries?*', {
+    entries: [{ uri, name: 'Input.txt', media_type: 'text/plain', size: 12, is_collection: false, capabilities: ['read'] }],
+    next_cursor: null, truncated: false,
+  })
+  await page.route('**/api/file-share/browser/thumbnail?*', route => route.fulfill({ status: 404 }))
+  const requests = []
+  await page.route('**/api/processes/internal/runs/synthetic-input-run/inputs', route => {
+    requests.push(route.request().postDataJSON())
+    return route.fulfill({ json: {} })
+  })
+  await mount(page, 'app/process/components/ProcessInputEditor.vue', { props: {
+    runId: 'synthetic-input-run', variable: { name: 'scan', type: 'File' }, revision: 3, agentId: 7,
+  } })
+  await page.locator('input[type=file]').setInputFiles({ name: 'Original.txt', mimeType: 'text/plain', buffer: Buffer.from('Original') })
+  await expect(page.getByRole('button', { name: 'Remove Original.txt' })).toBeVisible()
+  await page.getByRole('button', { name: 'Add an internal attachment' }).click()
+  await page.getByRole('button', { name: 'Managed files', exact: true }).click()
+  await page.getByRole('button', { name: 'Select Input.txt' }).click()
+  await page.getByRole('button', { name: 'Select', exact: true }).click()
+  await page.getByRole('button', { name: 'Save input' }).click()
+  await expect.poll(() => requests).toEqual([{ values: { scan: uri }, expected_revision: 3, start: false }])
 })
 
 for (const width of [390, 1440]) {

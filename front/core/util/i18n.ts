@@ -1,5 +1,7 @@
 export default {
   fr: {
+    attachmentUpload: 'Téléversez',
+    attachmentLink: { pasteFile: 'Coller un fichier ou un lien', invalid: 'Lien interne non reconnu.', unavailable: 'Ressource introuvable ou inaccessible.', attach: 'Joindre' },
     resourceSummary: {
       open: 'Voir le résumé', title: 'Résumé', close: 'Fermer', loading: 'Chargement du résumé',
       empty: 'Aucun résumé disponible pour cette ressource.',
@@ -260,6 +262,8 @@ unavailable: "Ce contenu est indisponible.",
     },
   },
   en: {
+    attachmentUpload: 'Upload',
+    attachmentLink: { pasteFile: 'Paste a file or link', invalid: 'Unrecognized internal link.', unavailable: 'Resource not found or inaccessible.', attach: 'Attach' },
     resourceSummary: {
       open: 'View summary', title: 'Summary', close: 'Close', loading: 'Loading summary',
       empty: 'No summary is available for this resource.',
@@ -520,6 +524,8 @@ unavailable: "This content is unavailable.",
     },
   },
   zh: {
+    attachmentUpload: '上传',
+    attachmentLink: { pasteFile: '粘贴文件或链接', invalid: '无法识别内部链接。', unavailable: '找不到资源或无权访问。', attach: '附加' },
     resourceSummary: {
       open: '查看摘要', title: '摘要', close: '关闭', loading: '正在加载摘要',
       empty: '此资源暂无摘要。',

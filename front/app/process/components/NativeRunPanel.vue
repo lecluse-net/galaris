@@ -100,7 +100,7 @@
       <ProcessRunVariables :key="runId" :class="{ 'q-px-md q-pb-md': summaryInHeader }" :run-id="runId" :agent-id="agentId" :variables="run.graph?.variables ?? []" :data="run.data"
         :editable-names="canControl && run.operational?.input_preparation ? run.operational.input_preparation.names ?? run.graph?.nodes.find(node => node.kind === 'start')?.inputs ?? [] : []"
         @edit="editingInput = $event" @open-step="viewVariableOccurrence" />
-      <ProcessInputEditor v-if="editingVariable" :key="`${runId}:${editingVariable.name}`" :run-id="runId" :variable="editingVariable"
+      <ProcessInputEditor v-if="editingVariable" :key="`${runId}:${editingVariable.name}`" :run-id="runId" :variable="editingVariable" :agent-id="agentId"
         :value="run.data[editingVariable.name]" :revision="run.data_revision" @close="editingInput = null" @saved="inputSaved" />
       <q-banner v-if="run.error || run.error_code" role="alert"><strong v-if="run.error_code">{{ run.error_code }}</strong><div v-if="run.error">{{ run.error }}</div></q-banner>
       <q-expansion-item v-if="!summaryInHeader" :label="t('nativeProcesses.children')" icon="account_tree" @show="loadChildren">

@@ -19,21 +19,17 @@
       <q-btn flat round dense size="xs" icon="close" :aria-label="t('chat.cancel')" @click="draft.cancelReply(); $emit('cancel-reply')" />
     </div>
 
-    <div class="composer-layout">
+    <div class="composer-layout" :class="{ 'composer-layout--drag': dragActive }"
+      @dragenter.capture="fileDrag" @dragover.capture="fileDrag" @drop.capture="fileDrag" @dragleave="leaveDrag">
       <div
         ref="attachmentDropZone"
         class="attachment-drop-zone"
         :class="{
-          'attachment-drop-zone--active': dragActive,
           'attachment-drop-zone--disabled': sending,
         }"
         role="group"
         :aria-label="t('chat.addAttachments')"
         @click="openFilePicker"
-        @dragenter.prevent="dragActive = true"
-        @dragover.prevent="dragActive = true"
-        @dragleave.prevent="dragActive = false"
-        @drop.prevent="handleDrop"
       >
         <input
           ref="fileInput"
@@ -45,66 +41,8 @@
           @change="handleFileSelection"
         />
         <div class="attachment-content">
-          <q-btn
-            v-if="$q.screen.lt.md"
-            flat round dense color="primary" icon="attach_file"
-            class="mobile-attachment-button"
-            :disable="sending"
-            :aria-label="t('chat.addAttachments')"
-            @click.stop
-          >
-            <q-menu @click.stop>
-              <q-list>
-                <q-item clickable v-close-popup :disable="sending" @click="resourcePickerOpen = true">
-                  <q-item-section avatar><q-icon name="folder_shared" color="primary" /></q-item-section>
-                  <q-item-section>{{ t('documents.internalAttachments.add') }}</q-item-section>
-                </q-item>
-                <q-item clickable v-close-popup :disable="sending" @click="openFilePicker">
-                  <q-item-section avatar><q-icon name="upload_file" color="primary" /></q-item-section>
-                  <q-item-section>{{ t('chat.attachFromDevice') }}</q-item-section>
-                </q-item>
-              </q-list>
-            </q-menu>
-          </q-btn>
-          <div class="attachment-empty gt-sm">
-            <q-btn flat round dense color="primary" icon="upload_file" :disable="sending"
-              :aria-label="t('chat.addAttachments')" @click.stop="openFilePicker">
-              <q-tooltip>{{ t('chat.addExternalAttachment') }}</q-tooltip>
-            </q-btn>
-            <span class="attachment-empty-copy text-weight-medium">{{ t('chat.dropAttachments') }}</span>
-            <q-btn flat round dense color="primary" icon="folder_shared" :disable="sending"
-              :aria-label="t('documents.internalAttachments.add')" @click.stop="resourcePickerOpen = true">
-              <q-tooltip>{{ t('documents.internalAttachments.add') }}</q-tooltip>
-            </q-btn>
-          </div>
-          <div v-if="files.length || resources.length" class="attachment-list" @click.stop>
-            <div
-              v-for="(pendingFile, index) in files"
-              :key="pendingFileKey(pendingFile)"
-              class="attachment-item"
-            >
-              <q-icon name="attach_file" size="17px" color="primary" />
-              <span class="attachment-name">{{ pendingFile.name }}</span>
-              <q-btn
-                flat
-                round
-                dense
-                size="xs"
-                icon="close"
-                :aria-label="t('chat.removeAttachment', { name: pendingFile.name })"
-                @click.stop="removeFile(index)"
-              >
-                <q-tooltip>{{ t('chat.removeAttachment', { name: pendingFile.name }) }}</q-tooltip>
-              </q-btn>
-            </div>
-            <div v-for="resource in resources" :key="resource.uri" class="attachment-item">
-              <q-icon name="attach_file" size="17px" color="primary" />
-              <span class="attachment-name" :title="resource.uri">{{ resource.name }}</span>
-              <q-btn flat round dense size="xs" icon="close" :disable="sending"
-                :aria-label="t('chat.removeAttachment', { name: resource.name })"
-                @click="resources = resources.filter(value => value.uri !== resource.uri)" />
-            </div>
-          </div>
+          <AttachmentUpload layout="small" :disabled="sending" :external-label="t('chat.addAttachments')" :external-hint="t('chat.addExternalAttachment')"
+            @pick="openFilePicker" @browse="resourcePickerOpen = true" />
         </div>
       </div>
 
@@ -273,16 +211,21 @@
           </div>
         </div>
       </div>
+      <PendingAttachmentList :agent-id="agentId" :files="files" :resources="displayResources" :sending="sending" @remove-file="removeFile"
+        @remove-resource="uri => resources = resources.filter(value => value.uri !== uri)" />
     </div>
   </div>
-  <DocumentResourceReferences v-if="resourcePickerOpen" v-model:picker-open="resourcePickerOpen" :agent-id="agentId" :editable="!sending" resources-only @resources-picked="addResources" />
+  <DocumentResourceReferences v-if="resourcePickerOpen" v-model:picker-open="resourcePickerOpen" :agent-id="agentId" :editable="!sending" resources-only @files="acceptPickerFiles" @resources-picked="addResources" />
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
-import { DocumentResourceReferences } from '@/core/util'
+import { AttachmentUpload, DocumentResourceReferences } from '@/core/util'
+import { PendingAttachmentList, type PendingResource } from '@/app/file_share/interface'
+import { pendingResource, resolveAttachment } from '@/attachmentUri'
+import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { projectReference } from '@/app/project/interface'
 import { TopicSelect } from '@/app/topic'
 import { chatService, DictationNotConfiguredError } from '../services/chatService'
@@ -352,8 +295,38 @@ function updateKeyboardVisibility(): void {
 }
 
 const resourcePickerOpen = ref(false)
-const resources = ref<{ uri: string; name: string }[]>([])
-function addResources(selected: { uri: string; name: string }[]): void {
+const resources = ref<PendingResource[]>([])
+const access = usePrivilegeStore()
+const canReadProjects = computed(() => access.hasAnyPrivilege([privileges.PROJECT_ACCESS, privileges.PROJECT_EDIT]))
+// Drafts persist references only. Recheck their source without modifying the draft or triggering a save.
+const displayResources = ref<PendingResource[]>([])
+watch([resources, () => props.roomId, () => props.agentId, canReadProjects], ([entries, , agent, projects], _, onCleanup) => {
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  displayResources.value = entries.map((entry, index) => {
+    if (entry.load || entry.mediaType !== undefined || !entry.uri.startsWith('file://') || !projects) return entry
+    const resolution = resolveAttachment(entry.uri, agent ?? null, controller.signal, projects)
+    const load = async (signal?: AbortSignal) => {
+      const source = await resolution
+      if (!source?.load || controller.signal.aborted) throw new Error(t('attachmentLink.unavailable'))
+      return source.load(signal)
+    }
+    void resolution.then(source => {
+      if (!source || controller.signal.aborted) return
+      // Keep the in-flight thumbnail when updating the file metadata.
+      const resource = pendingResource(source, agent ?? null)
+      if (source.load) resource.load = load
+      displayResources.value[index] = resource
+    }).catch(() => { /* Keep unavailable references removable. */ })
+    return { ...entry, load }
+  })
+}, { immediate: true })
+function acceptPickerFiles(files: File[]) {
+  if (props.sending || submitting.value) return
+  addFiles(files)
+  resourcePickerOpen.value = false
+}
+function addResources(selected: PendingResource[]): void {
   if (props.sending) return
   // Projects and tasks are cited in the message itself. Only the URI enters the draft.
   const mentions = selected.filter(item => projectReference(item.uri)).map(item => item.uri)
@@ -365,13 +338,6 @@ const preparingSend = ref(false)
 const submitting = ref(false)
 let roomGeneration = 0
 const files = ref<File[]>([])
-const pendingFileKeys = new WeakMap<File, number>()
-let nextFileKey = 0
-function pendingFileKey(file: File): number {
-  let key = pendingFileKeys.get(file)
-  if (key === undefined) { key = ++nextFileKey; pendingFileKeys.set(file, key) }
-  return key
-}
 const reasoningEffortIndex = ref(DEFAULT_REASONING_LEVEL)
 const draft = useComposerDraft({
   room: () => props.roomId, text, files, resources, effort: reasoningEffortIndex,
@@ -543,9 +509,21 @@ async function handleFileSelection(event: Event): Promise<void> {
   finally { input.value = '' }
 }
 
-function handleDrop(event: DragEvent): void {
+function fileDrag(event: DragEvent): void {
+  const data = event.dataTransfer
+  if (!data?.types.includes('Files') && !data?.files.length) return
+  event.preventDefault()
+  event.stopPropagation()
+  const enabled = !props.sending && !submitting.value && !preparingSend.value
+  dragActive.value = enabled && event.type !== 'drop'
+  if (event.type === 'drop') {
+    if (enabled && data.files.length) addFiles(data.files)
+  } else data.dropEffect = enabled ? 'copy' : 'none'
+}
+
+function leaveDrag(event: DragEvent): void {
+  if (event.relatedTarget instanceof Node && (event.currentTarget as HTMLElement).contains(event.relatedTarget)) return
   dragActive.value = false
-  if (!props.sending) addFiles(event.dataTransfer?.files ?? [])
 }
 
 function pasteAttachments(event: ClipboardEvent): void {
@@ -1155,9 +1133,18 @@ watch(() => props.roomId, () => {
 
 .composer-layout {
   display: grid;
-  grid-template-columns: clamp(140px, calc(15% + 50px), 230px) minmax(0, 1fr);
-  gap: 8px;
+  grid-template-columns: max-content minmax(0, 1fr);
+  container: composer / inline-size;
+  gap: 4px 8px;
   align-items: stretch;
+}
+
+.attachment-list { grid-column: 1 / -1; min-width: 0; }
+
+/* Three 180px files and two 4px gaps. */
+@container composer (width < 548px) {
+  .attachment-list { --pending-attachment-width: calc(50% - 4px); }
+  .attachment-upload { --attachment-caption-display: none; }
 }
 
 .composer-fields {
@@ -1195,26 +1182,12 @@ watch(() => props.roomId, () => {
   text-align: center;
 }
 
-.attachment-drop-zone {
-  box-sizing: border-box;
-  min-height: 40px;
-  align-self: stretch;
-  padding: 4px 7px;
-  border: 1px dashed var(--chat-border-strong, rgba(35, 46, 66, .22));
-  border-radius: 5px;
-  overflow: hidden;
-  cursor: pointer;
-  color: var(--chat-text-secondary, #596274);
-  background: var(--chat-surface-soft, #f5f7fa);
-  transition: border-color .15s ease, background-color .15s ease;
-}
+.attachment-drop-zone { min-width: 0; align-self: stretch; cursor: pointer; }
 
-.attachment-drop-zone:hover,
-.attachment-drop-zone:focus-within,
-.attachment-drop-zone--active {
-  border-color: var(--q-primary);
-  outline: none;
-  background: color-mix(in srgb, var(--q-primary) 8%, var(--chat-surface, #fff));
+.composer-layout--drag .attachment-upload { border-color: var(--q-primary); }
+.composer-layout--drag .composer-input-shell :deep(.q-field__control) {
+  outline: 2px dashed var(--q-primary);
+  outline-offset: -2px;
 }
 
 .attachment-drop-zone--disabled {
@@ -1230,47 +1203,6 @@ watch(() => props.roomId, () => {
   display: flex;
   flex-direction: column;
   gap: 4px;
-}
-
-.attachment-empty {
-  display: flex;
-  min-height: 26px;
-  align-items: center;
-  gap: 6px;
-  text-align: left;
-}
-
-.attachment-empty-copy {
-  min-width: 0;
-  flex: 1;
-  line-height: 1;
-}
-
-.attachment-list {
-  display: flex;
-  max-height: 118px;
-  flex-direction: column;
-  gap: 3px;
-  overflow-y: auto;
-}
-
-.attachment-item {
-  display: flex;
-  min-width: 0;
-  min-height: 26px;
-  align-items: center;
-  gap: 3px;
-  padding-left: 3px;
-  border-radius: 4px;
-  background: var(--chat-surface, #fff);
-}
-
-.attachment-name {
-  min-width: 0;
-  flex: 1 1 auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .composer-input-shell {
@@ -1407,22 +1339,11 @@ watch(() => props.roomId, () => {
     display: contents;
   }
 
-  .mobile-attachment-button {
-    grid-column: 1;
-    grid-row: 1;
-    min-height: 40px;
-  }
+  .attachment-upload { grid-column: 1; grid-row: 1; }
 
   .composer-fields {
     grid-column: 2;
     grid-row: 1;
-  }
-
-  .attachment-list {
-    grid-column: 1 / -1;
-    grid-row: 2;
-    min-width: 0;
-    max-height: 72px;
   }
 }
 </style>

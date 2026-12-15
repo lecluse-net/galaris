@@ -2,7 +2,7 @@
   <q-dialog v-model="open" :maximized="$q.screen.lt.md" :allow-focus-outside="previewing" :no-esc-dismiss="previewing" @hide="emit('hide')">
     <q-card class="internal-file-picker galaris-dialog-card column no-wrap">
       <q-toolbar class="galaris-dialog-title">
-        <q-toolbar-title>{{ title || t('documents.internalAttachments.add') }}</q-toolbar-title>
+        <q-toolbar-title>{{ t('documents.internalAttachments.add') }}</q-toolbar-title>
         <q-btn v-close-popup flat round dense icon="close" :aria-label="t('common.close')" />
       </q-toolbar>
       <div class="picker-toolbar">
@@ -16,6 +16,16 @@
           </q-btn>
         </div>
       </div>
+      <q-input v-model="link" class="q-px-sm q-pb-sm col-auto" outlined dense hide-bottom-space
+        :disable="busy || selected.length > 0" :label="t('attachmentLink.pasteFile')"
+        :loading="checking" :error="!!linkError" :error-message="linkError" :hint="verified?.name"
+        @paste.stop.prevent="paste" @keydown.enter.stop.prevent="verify">
+        <template #prepend><q-icon name="content_paste" /></template>
+        <template v-if="link && !checking" #append>
+          <q-icon v-if="verified" name="check_circle" color="positive" />
+          <q-btn v-else flat round dense icon="refresh" :aria-label="t('common.retry')" @click="verify" />
+        </template>
+      </q-input>
       <q-banner v-if="agentError" role="alert">{{ t('files.agentError') }} <q-btn outline color="primary" :label="t('common.retry')" @click="loadAgents" /></q-banner>
       <q-banner v-if="error" role="alert">{{ error }}</q-banner>
       <AgentFileBrowser v-if="selectedAgent !== null" ref="browser" :key="selectedAgent" v-model:selected="selected" v-model:query="query" :agent-id="selectedAgent" :inert="busy || undefined" selection external-controls @confirm="confirm" @previewing="previewing = $event" />
@@ -31,7 +41,9 @@
       </div>
       <q-card-actions align="right" class="galaris-dialog-actions q-pa-none">
         <q-btn v-close-popup outline color="primary" :label="t('common.cancel')" />
-        <q-btn color="primary" :label="t('files.selectFiles')" :disable="!validSelection || selectedAgent === null" :loading="busy" @click="confirm" />
+        <q-btn v-if="link.trim() && !selected.length" color="primary" :label="t('attachmentLink.attach')"
+          :disable="busy || checking || !verified" @click="confirmLink" />
+        <q-btn v-else color="primary" :label="t('files.selectFiles')" :disable="!validSelection || selectedAgent === null" :loading="busy" @click="confirm" />
       </q-card-actions>
       </div>
       </footer>
@@ -39,14 +51,19 @@
   </q-dialog>
 </template>
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { AgentSelect, getAgentSelection, useAgentChoices } from '@/app/agent'
 import { AgentFileBrowser, resourceLabel, executionResourceLabel, type FileEntry } from '@/app/file_share/interface'
+import { attachmentUri, resolveAttachment, type AttachmentEntry } from './attachmentUri'
 const open = defineModel<boolean>({ default: false })
-const { agentId = null, busy = false, error = '', title = '', single = false } = defineProps<{ agentId?: number | null; busy?: boolean; error?: string; title?: string; single?: boolean }>()
-const emit = defineEmits<{ select: [entries: FileEntry[], agentId: number]; hide: [] }>()
+const { agentId = null, busy = false, error = '', single = false } = defineProps<{
+  agentId?: number | null; busy?: boolean; error?: string; single?: boolean
+}>()
+const emit = defineEmits<{ select: [entries: AttachmentEntry[], agentId: number | null]; hide: []; files: [files: File[]] }>()
 const { t, locale } = useI18n()
+const access = usePrivilegeStore()
 const selectedAgent = ref<number | null>(agentId), selected = ref<FileEntry[]>([])
 const choices = useAgentChoices()
 const loadingAgents = ref(false), agentError = ref(false)
@@ -67,8 +84,60 @@ async function loadAgents(): Promise<void> {
   finally { if (!controller.signal.aborted) loadingAgents.value = false }
 }
 function confirm(): void { if (!busy && selectedAgent.value !== null && validSelection.value) emit('select', selected.value, selectedAgent.value) }
+const link = ref(''), linkError = ref(''), checking = ref(false)
+const verified = shallowRef<AttachmentEntry | null>(null)
+let lookup: AbortController | undefined
+let timer: ReturnType<typeof setTimeout> | undefined
+function resetLink() {
+  clearTimeout(timer)
+  lookup?.abort()
+  verified.value = null
+  linkError.value = ''
+  checking.value = false
+}
+function paste(event: ClipboardEvent) {
+  const data = event.clipboardData
+  if (!data || busy || selected.value.length) return
+  if (data.files.length) {
+    emit('files', Array.from(data.files))
+    return
+  }
+  link.value = data.getData('text/plain').trim()
+  void verify()
+}
+async function verify() {
+  resetLink()
+  if (!open.value || busy || !link.value.trim()) return
+  const uri = attachmentUri(link.value)
+  if (!uri) { linkError.value = t('attachmentLink.invalid'); return }
+  const controller = new AbortController()
+  lookup = controller
+  checking.value = true
+  try {
+    const owner = selectedAgent.value
+    const entry = await resolveAttachment(uri, owner, controller.signal, access.hasAnyPrivilege([privileges.PROJECT_ACCESS, privileges.PROJECT_EDIT]))
+    if (!controller.signal.aborted) verified.value = entry
+  } catch {
+    // Missing and private references have the same visible result.
+  } finally {
+    if (!controller.signal.aborted) {
+      checking.value = false
+      if (!verified.value) linkError.value = t('attachmentLink.unavailable')
+    }
+  }
+}
+function confirmLink() {
+  const entry = verified.value
+  if (!entry || busy || checking.value || selected.value.length) return
+  emit('select', [entry], selectedAgent.value)
+}
+watch([link, selectedAgent], () => {
+  resetLink()
+  if (open.value && link.value.trim()) timer = setTimeout(verify, 250)
+}, { flush: 'sync' })
+onBeforeUnmount(resetLink)
 watch(selectedAgent, () => { selected.value = []; previewing.value = false; query.value = '' })
-watch(open, value => { selected.value = []; if (value) void loadAgents(); else { request?.abort(); previewing.value = false } }, { immediate: true })
+watch(open, value => { link.value = ''; resetLink(); selected.value = []; if (value) void loadAgents(); else { request?.abort(); previewing.value = false } }, { immediate: true })
 onBeforeUnmount(() => request?.abort())
 </script>
 <style scoped>

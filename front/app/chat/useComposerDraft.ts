@@ -74,7 +74,7 @@ export function useComposerDraft(options: {
     })
     const content: DraftContent = {
       client_message_id: crypto.randomUUID(),
-      text: options.text.value, files: descriptors, resources: [...options.resources.value],
+      text: options.text.value, files: descriptors, resources: options.resources.value.map(({ uri, name }) => ({ uri, name })),
       effort: options.effort.value, topic_id: options.topic(), reply_to_message_id: options.reply() ?? replyId.value,
     }
     const empty = !content.text && !content.files.length && !content.resources.length

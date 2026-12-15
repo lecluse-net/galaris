@@ -25,6 +25,17 @@
     <div><q-radio v-model="radio" val="first" :label="t('graphicReference.first')" /><q-radio v-model="radio" val="second" :label="t('graphicReference.second')" /></div>
     <div><q-btn type="submit" color="primary" :label="t('graphicReference.save')" /><span v-if="validated" role="status" class="q-ml-sm">{{ t('graphicReference.saved') }}</span></div>
   </q-form>
+  <h3 class="text-subtitle1 text-weight-bold q-mb-sm">{{ t('graphicReference.uploads.title') }}</h3>
+  <div class="form-grid">
+    <div v-for="layout in layouts" :key="layout" class="column items-start q-gutter-y-sm">
+      <div class="text-weight-medium">{{ t(`graphicReference.uploads.${layout}`) }}</div>
+      <div>
+        <AttachmentUpload :layout="layout" @pick="picker?.pick()" @browse="selection = t('graphicReference.uploads.example')" />
+      </div>
+    </div>
+  </div>
+  <LocalFilePicker ref="picker" @files="files => selection = files.map(file => file.name).join(', ')" />
+  <div role="status" class="q-mt-sm text-caption text-break">{{ selection }}</div>
   <div class="row q-col-gutter-md q-mt-xs">
     <div class="col-12 col-md-4"><q-date v-model="date" mask="YYYY-MM-DD" minimal /></div>
     <div class="col-12 col-md-4"><q-time v-model="time" format24h /></div>
@@ -32,9 +43,12 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { solaire } from '@/core/util'
+import { AttachmentUpload, LocalFilePicker, solaire } from '@/core/util'
+const layouts = ['large', 'small', 'vertical'] as const
+const picker = useTemplateRef('picker')
+const selection = ref('')
 const { t } = useI18n()
 const text = ref(''), email = ref(''), password = ref(''), area = ref(''), search = ref('')
 const number = ref(50), selected = ref(null), multiple = ref([]), file = ref<File | null>(null)

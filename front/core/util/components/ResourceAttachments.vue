@@ -1,27 +1,13 @@
 <template>
   <section v-if="!previewOnly" class="document-attachments" :class="{ 'document-attachments--drag': dragging, 'document-attachments--compact': compact }" @dragover.prevent="dragging = editable && !uploading" @dragleave="leaveDropZone" @drop.prevent="dropFiles" :aria-label="attachmentsTitle">
-    <div v-if="showHeading || editable" class="row items-center q-mb-sm">
+    <div v-if="showHeading || editable" class="row items-center" :class="{ 'q-mb-sm': showHeading || !$slots.upload }">
       <div v-if="showHeading" class="text-subtitle2 text-weight-bold">{{ attachmentsTitle }}</div>
-      <q-space />
-      <q-btn
-        v-if="editable"
-        outline
-        dense
-        no-caps
-        color="primary"
-        icon="attach_file"
-        :label="t('documents.addAttachments')"
-        :loading="uploading"
-        @click="fileInput?.click()"
-      />
+      <slot v-if="editable" name="upload" :pick="pickFiles" :upload="uploadFiles" :uploading="uploading">
+        <AttachmentUpload :internal="false" :disabled="uploading" @pick="pickFiles" />
+      </slot>
+      <q-space v-else />
       <slot name="actions" />
-      <input
-        ref="fileInput"
-        type="file"
-        multiple
-        class="document-attachments__input"
-        @change="selectFiles"
-      />
+      <LocalFilePicker ref="fileInput" :disabled="!editable || uploading" @files="uploadFiles" />
     </div>
     <div v-if="uploading && uploadTotal" class="row items-center q-gutter-sm q-mb-sm">
       <q-linear-progress
@@ -64,44 +50,15 @@
           <AudioResourcePlayer :source="audioSource(attachment)" />
         </template>
         <template #actions>
-            <FileContextMenu :key="`${resourceId}:${agentId}:${attachment.id}`" :name="attachment.name" :uri="attachment.uri" target=".document-attachments__item"
-              :open="() => attachmentAction(attachment)" :download="() => download(attachment)"
-              rename-class="hidden"
-              :rename="canRename(attachment) ? name => renameAttachment(attachment, name) : undefined"
-              :extra-actions="attachmentActions(attachment)">
-              <template #trigger="{ toggle, open }">
-                <q-btn flat round dense color="primary" icon="more_horiz" :aria-label="t('common.actions')"
-                  aria-haspopup="menu" :aria-expanded="open" @click="toggle">
-                  <q-tooltip>{{ t('common.actions') }}</q-tooltip>
-                </q-btn>
-              </template>
-            </FileContextMenu>
-            <q-btn
-              flat
-              round
-              dense
-              icon="download"
-              :aria-label="t('documents.downloadAttachment', { name: attachment.name })"
-              @click="download(attachment)"
-            >
-              <q-tooltip>{{ t('documents.downloadAttachment', { name: attachment.name }) }}</q-tooltip>
-            </q-btn>
-            <q-btn
-              v-if="editable"
-              flat
-              round
-              dense
-              icon="close"
-              color="negative"
-              :aria-label="t('documents.removeAttachment', { name: attachment.name })"
-              @click="requestRemoval(attachment)"
-            >
-              <q-tooltip>{{ t('documents.removeAttachment', { name: attachment.name }) }}</q-tooltip>
-            </q-btn>
+          <AttachmentActions :key="`${resourceId}:${agentId}:${attachment.id}`" :name="attachment.name" :uri="attachment.uri" target=".document-attachments__item"
+            :open="() => attachmentAction(attachment)" :download="() => download(attachment)"
+            :rename="canRename(attachment) ? name => renameAttachment(attachment, name) : undefined"
+            :insert="editable && allowInsertion ? () => emit('insert', attachment) : undefined"
+            :remove="editable ? () => requestRemoval(attachment) : undefined" />
         </template>
       </ResourcePreviewBlock>
     </div>
-    <div v-else class="text-body2 text-grey-7 q-py-sm">{{ emptyLabel || t('documents.noAttachments') }}</div>
+    <div v-else-if="showHeading || !$slots.upload" class="text-body2 text-grey-7 q-py-sm">{{ emptyLabel || t('documents.noAttachments') }}</div>
   </section>
 
   <FullscreenPreview
@@ -209,11 +166,12 @@ import { formatFileSize } from '../fileSize'
 import { FullscreenPreview, AudioResourcePlayer, Model3dThumbnail, Model3dViewer, TextResourcePreview } from '../mediaViews'
 import ResourcePreviewBlock from './ResourcePreviewBlock.vue'
 import type { Model3dSource } from '../model3d'
+import AttachmentUpload from './AttachmentUpload.vue'
+import LocalFilePicker from './LocalFilePicker.vue'
 import type { AttachmentSource, ResourceAttachment } from '../resourceAttachments'
 import { findResourceViewer, type ResourceViewerSource } from '../resourceViewers'
-import type { ContextAction } from '../contextActions'
 import RenameFileButton from './RenameFileButton.vue'
-import FileContextMenu from './FileContextMenu.vue'
+import AttachmentActions from './AttachmentActions.vue'
 
 const { resourceId, agentId = null, attachments, editable = false, loading = false, content = '', allowInsertion = false, previewOnly = false, showHeading = true, compact = false, resourceSource, emptyLabel, heading, dragHtml, removalMessage } = defineProps<{
   compact?: boolean
@@ -242,20 +200,14 @@ const emit = defineEmits<{
 const { t, locale } = useI18n()
 const $q = useQuasar()
 const attachmentsTitle = computed(() => heading || t('documents.attachments'))
-function attachmentActions(attachment: T): ContextAction[] {
-  if (!editable) return []
-  return [
-    ...(allowInsertion ? [{ key: 'insert', icon: 'post_add', label: t('richEditor.resources.insertAttachment'), run: () => emit('insert', attachment) }] : []),
-    { key: 'remove', icon: 'close', label: t('documents.removeAttachment', { name: attachment.name }), negative: true, separator: true, run: () => requestRemoval(attachment) },
-  ]
-}
 function dragAttachment(event: DragEvent, attachment: T): void {
   if (!editable || !allowInsertion || !dragHtml || !event.dataTransfer) { event.preventDefault(); return }
   event.dataTransfer.effectAllowed = 'copy'
   event.dataTransfer.setData('text/html', dragHtml(attachment))
   event.dataTransfer.setData('text/plain', attachment.name)
 }
-const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
+const fileInput = useTemplateRef('fileInput')
+function pickFiles() { fileInput.value?.pick() }
 const objectUrls = reactive<Record<string, string>>({})
 const thumbnailUrls = reactive<Record<string, string>>({})
 const thumbnailLoading = reactive(new Set<string>())
@@ -517,12 +469,6 @@ async function download(attachment: T): Promise<void> {
   }
 }
 
-async function selectFiles(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement
-  const files = [...(input.files ?? [])]
-  input.value = ''
-  await uploadFiles(files)
-}
 function dropFiles(event: DragEvent): void {
   dragging.value = false
   if (editable) void uploadFiles([...(event.dataTransfer?.files ?? [])])
@@ -636,7 +582,7 @@ async function openById(id: string): Promise<void> {
     }
   } catch { $q.notify({ type: 'negative', message: t('documents.attachmentError') }) }
 }
-defineExpose({ openById })
+defineExpose({ openById, download, uploadFiles })
 onBeforeUnmount(() => {
   emit('previewing', false)
   disposed = true
@@ -663,7 +609,6 @@ onBeforeUnmount(() => {
 .body--dark .document-attachments { background: var(--solaire-gray-dark); }
 .document-attachments.document-attachments--compact { padding: 0; border: 0; background: transparent; }
 .body--dark .document-attachments--drag { background: var(--solaire-blue-dark); }
-.document-attachments__input { display: none; }
 .document-attachments__fullscreen-media { display: block; width: auto; max-width: none; max-height: none; margin: 0 auto; object-fit: contain; background: #000; }
 .document-attachments__fullscreen-media--fit { max-width: 100vw; max-height: var(--galaris-preview-height, 100dvh); }
 .document-attachments__fullscreen-frame { display: block; width: 1280px; height: 800px; background: #fff; border: 0; }

@@ -351,7 +351,6 @@ for (const width of [390, 1280]) {
     const upload = page.getByRole('button', { name: 'Add attachments', exact: true })
     const nextFile = page.waitForEvent('filechooser')
     await upload.click()
-    if (width < 1024) await page.getByText('From device', { exact: true }).click()
     await (await nextFile).setFiles({ name: 'extra.txt', mimeType: 'text/plain', buffer: Buffer.from('Extra') })
     await expect(page.getByRole('button', { name: 'Remove extra.txt', exact: true })).toBeVisible()
     await page.evaluate(() => window.testApp.setProps({ sending: true }))
@@ -386,7 +385,7 @@ for (const width of [390, 1280]) {
   })
 }
 
-test('composer attaches clipboard files and leaves plain-text paste to the browser', async ({ page }) => {
+test('composer attaches pasted and dropped files and leaves plain text to the browser', async ({ page }) => {
   await jsonRoute(page, '**/api/chat/emojis/frequent', { items: [] })
   await mount(page, 'app/chat/components/Composer.vue', { props: { roomId: 'room-a', sending: false, maxAttachmentBytes: 128 } })
   const input = page.locator('textarea')
@@ -406,6 +405,18 @@ test('composer attaches clipboard files and leaves plain-text paste to the brows
   await expect(page.getByRole('button', { name: 'Remove notes.txt', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Remove large.bin', exact: true })).toHaveCount(0)
   expect(pasteResults).toEqual([true, false])
+  const dropResults = await input.evaluate(element => {
+    const dataTransfer = new DataTransfer()
+    dataTransfer.setData('text/plain', 'Keep the typed caption')
+    const drag = type => element.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer }))
+    const text = drag('drop')
+    dataTransfer.items.add(new File(['First'], 'first.txt', { type: 'text/plain' }))
+    dataTransfer.items.add(new File(['Second'], 'second.txt', { type: 'text/plain' }))
+    return [text, drag('dragover'), drag('drop')]
+  })
+  expect(dropResults).toEqual([true, false, false])
+  await expect(page.getByRole('button', { name: 'Remove first.txt' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Remove second.txt' })).toBeVisible()
   await expect(input).toHaveValue('Draft caption')
   expect(await events(page, 'send')).toEqual([])
   await page.getByRole('button', { name: 'Post', exact: true }).click()
@@ -413,6 +424,7 @@ test('composer attaches clipboard files and leaves plain-text paste to the brows
   await acknowledgeSend(page)
   await expect(page.getByRole('button', { name: 'Remove capture.png', exact: true })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Remove notes.txt', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Remove second.txt' })).toHaveCount(0)
 })
 
 test('conversation process states and opening details follow the loaded data', async ({ page }) => {

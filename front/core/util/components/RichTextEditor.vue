@@ -6,8 +6,10 @@
         :compact="compactToolbar" :document-navigation="Boolean(managedFullscreen) || toolbarDocumentNavigation" :fullscreen-exit="surface === 'embedded'"
         @pointerdown.capture="syncKeyboardSelection()" @action="action">
         <template v-if="$slots['toolbar-leading']" #leading><slot name="toolbar-leading" /></template>
-        <template v-if="personalVoice && !compactToolbar" #voice>
+        <template v-if="personalVoice && !compactToolbar" #dictation>
           <EditorialToolButton flat dense :color="voice?.dictating || voice?.dictationPending ? 'negative' : 'primary'" :icon="voice?.dictating || voice?.dictationPending ? 'stop' : 'mic'" :label="voice?.dictating ? voice.labels.finishDictation : voice?.dictationPending ? voice.labels.processing : voice?.labels.dictate ?? ''" :disable="readonly || sourceMode || voice?.reading" @click="voice?.toggleDictation()" />
+        </template>
+        <template v-if="personalVoice && !compactToolbar" #voice>
           <EditorialToolButton flat dense color="primary" :icon="voice?.reading && !voice.paused ? 'pause' : 'play_arrow'" :label="voice?.reading ? voice.paused ? voice.labels.paused : voice.labels.reading : voice?.labels.read ?? ''" :disable="voice?.dictating || voice?.dictationPending" @click="action('read')" />
           <EditorialToolButton flat dense icon="expand_more" :label="voice?.labels.readingControls ?? ''">
             <q-menu><q-list dense role="menu" :aria-label="voice?.labels.readingControls">
@@ -61,6 +63,7 @@
       <q-btn flat round dense icon="close" :aria-label="t('common.close')" @click="closeFind" />
     </div>
     <div class="editorial-workspace">
+      <slot name="before-input" />
       <DocumentOutline v-if="profile === 'document' && !fullscreen && outlineOpen && editor" :editor="editor" :revision="revision" @close="outlineOpen = false" />
     <div class="editorial-body" :data-document-layout="pageLayout">
       <EditorialSource v-if="sourceMode" :model-value="sourceDraft" :readonly="readonly" :label="t('richEditor.source')" @update:model-value="editSource" />
@@ -103,8 +106,8 @@
     <div v-if="personalVoice?.error.value" role="alert" class="q-pa-sm">{{ personalVoice.error.value }}</div>
     <div v-if="uploadProgress" role="status" class="row items-center q-gutter-sm q-pa-sm"><q-linear-progress class="col" :value="uploadProgress.progress" /><span>{{ uploadProgress.name }} · {{ Math.round(uploadProgress.progress * 100) }}% · {{ uploadProgress.index }}/{{ uploadProgress.total }}</span><q-btn flat round dense icon="close" :aria-label="t('richEditor.resources.cancelUpload')" @click="uploadRequest?.abort()" /></div>
     <div v-if="importRequest" role="status" class="row items-center q-gutter-sm q-pa-sm"><q-spinner />{{ t('richEditor.resources.importingHtml') }}<q-btn flat round dense icon="close" :aria-label="t('common.cancel')" @click="importRequest?.abort()" /></div>
-    <input v-if="profile === 'document'" ref="fileInput" type="file" multiple hidden @change="chooseFiles" />
-    <InternalResourcePicker v-if="!pickResources && linkOpen" v-model:picker-open="linkOpen" :agent-id="resourceAgentId" :editable="!readonly" @picked="finishInternalSelection" />
+    <LocalFilePicker v-if="profile === 'document'" ref="fileInput" :disabled="readonly" @files="chooseFiles" />
+    <InternalResourcePicker v-if="!pickResources && linkOpen" v-model:picker-open="linkOpen" :agent-id="resourceAgentId" :editable="!readonly" @picked="finishInternalSelection" @files="(files: File[]) => { linkOpen = false; upload(files, editor?.state.selection.from ?? 1) }" />
     <EditorialChartDialog v-if="chartDialog" :initial="chartDialog.initial" @close="closeChart()" @apply="applyChart" />
     <q-dialog v-model="dialogOpen" :aria-label="t('richEditor.' + dialog)" @hide="releaseDialog">
       <q-card class="galaris-dialog-card" style="width: 480px; max-width: 95vw">
@@ -140,6 +143,7 @@ import { marked } from 'marked'
 import EditorialToolButton from './EditorialToolButton.vue'
 import EditorialToolbar from './EditorialToolbar.vue'
 import LibraryIconPicker from './LibraryIconPicker.vue'
+import LocalFilePicker from './LocalFilePicker.vue'
 import { unicodeIcon } from '../tagIcon'
 import type { MathKind } from '../mathRendering'
 import DocumentOutline from './DocumentOutline.vue'
@@ -192,7 +196,7 @@ import '../editorialTheme.css'
 const EquationDialog = defineAsyncComponent(() => import('./EquationDialog.vue'))
 const { modelValue, mediaType = 'text/html', profile = 'rich-text', toolbarMode = 'full', compactToolbar = false, surface = 'page', toolbarTarget, contextToolbarTarget, toolbarDocumentNavigation = false, readonly = false, minHeight = '240px', maxHeight = '70vh', autoGrow = false, ariaLabel = '', documentTitle = '', documentUrl = '', exportPdf, exportBundle, uploadImage, uploadFile, importImage, resolveImage, resolveResourceImage, imageWidthUnit, allowImageBorder = true, allowParagraphInsertion = true, attachments = [], createLinkCard, resourceAgentId = null, pickResources, renderMedia = true, previewActions, contextFocusWithin } = defineProps<{
   renderMedia?: boolean; previewActions?: readonly DocumentReferenceAction[]; contextFocusWithin?: (target: Node) => boolean
-  resourceAgentId?: number | null; modelValue: string; mediaType?: string; profile?: ContentProfile; toolbarMode?: 'full' | 'simple'; compactToolbar?: boolean; readonly?: boolean; minHeight?: string; maxHeight?: string; autoGrow?: boolean; ariaLabel?: string; attachments?: DocumentResource[]
+  resourceAgentId?: number | null; modelValue: string; mediaType?: string; profile?: ContentProfile; toolbarMode?: 'full' | 'simple' | 'formatting' | 'expanded'; compactToolbar?: boolean; readonly?: boolean; minHeight?: string; maxHeight?: string; autoGrow?: boolean; ariaLabel?: string; attachments?: DocumentResource[]
   surface?: 'page' | 'embedded'
   toolbarTarget?: HTMLElement
   contextToolbarTarget?: HTMLElement
@@ -213,7 +217,9 @@ const managedFullscreen = profile === 'document' && surface === 'page' ? inject(
 const fullscreen = managedFullscreen ?? ref(false)
 const standaloneFullscreen = computed(() => surface === 'page' && !managedFullscreen && fullscreen.value)
 if (surface === 'page' && !managedFullscreen) provide(documentFullscreenKey, fullscreen)
-const hiddenActions = computed(() => surface === 'embedded' ? [
+const hiddenActions = computed(() => toolbarMode === 'formatting' ? [
+  'source', 'fullscreen', 'left', 'center', 'right', 'justify', 'shortcuts.outdent', 'shortcuts.indent',
+] : toolbarMode === 'expanded' ? ['source'] : surface === 'embedded' ? [
   'layout.full', 'fullscreen', 'print', 'exportPdf', 'resources.documentExportBundle', 'share.action',
   ...(!uploadFile && !uploadImage ? ['resources.uploadFile'] : []),
 ] : fullscreen.value ? ['outline'] : [])
@@ -652,7 +658,7 @@ async function upload(files: File[], position: number): Promise<void> {
     catch { if (!pending.signal.aborted) $q.notify({ type: 'negative', message: t('richEditor.resources.uploadFailed', { name: file.name }) }) }
   } } finally { release(at); requests.delete(pending); if (uploadRequest === pending) uploadProgress.value = null }
 }
-function chooseFiles(event: Event): void { const input = event.target as HTMLInputElement; void upload(Array.from(input.files ?? []), editor.value?.state.selection.from ?? 1); input.value = '' }
+function chooseFiles(files: File[]): void { void upload(files, editor.value?.state.selection.from ?? 1) }
 function handleTransfer(data: DataTransfer | null, position: number, event: Event): boolean {
   if (!data || readonly || sourceMode.value) return false
   if (data.files.length && profile === 'document') { event.preventDefault(); void upload(Array.from(data.files), position); return true }
@@ -1450,11 +1456,7 @@ function action(key: string, value?: string): void {
     case 'galarisLink': void openInternal(); break
     case 'resources.uploadFile':
     case 'resources.uploadImage': {
-      const input = fileInput.value
-      if (input) {
-        input.accept = key === 'resources.uploadImage' ? 'image/*' : ''
-        input.click()
-      }
+      fileInput.value?.pick(key === 'resources.uploadImage' ? 'image/*' : '')
       break
     }
     case 'insertTable': chain.insertContent({ type: 'tableFigure', content: [{ type: 'table', content: Array.from({ length: 3 }, () => ({ type: 'tableRow', content: Array.from({ length: 3 }, () => ({ type: 'tableCell', content: [{ type: 'paragraph' }] })) })) }] }).run(); break

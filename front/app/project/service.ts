@@ -106,6 +106,11 @@ async function request<T>(action: string, data: object, signal?: AbortSignal): P
 }
 
 export const projectService = {
+  async attachmentSource(file: string, signal: AbortSignal) {
+    return (await api.get<{ id: string; task_id: number; name: string; media_type: string; size_bytes: number } | null>(
+      `/project/attachments/${file}`, { signal },
+    )).data
+  },
   async attachment(id: number, file: string, signal?: AbortSignal) {
     return (await api.get<Blob>(`/project/${id}/attachments/${file}`, { responseType: 'blob', signal })).data
   },

@@ -30,7 +30,7 @@ export interface DetailFields {
   ancestors: { id: number; title: string }[]
   sharing: SharingState | null
   comments: (Entry & { content: string })[]
-  attachments: { id: string; resource_uri: string; comment_id: string | null; name?: string; media_type?: string; size_bytes?: number }[]
+  attachments: { id: string; resource_uri: string; comment_id: string | null; name?: string; media_type?: string; size_bytes?: number; source_task_id?: number; source_file_id?: string }[]
   time_entries: (Entry & { spent_on: string; duration_minutes: number; comment: string | null })[]
   minutes: number
   total_minutes: number

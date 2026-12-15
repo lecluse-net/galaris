@@ -16,12 +16,9 @@
         <q-banner v-if="loadError" role="alert" class="q-mb-md">{{ t('documents.imports.loadError') }}
           <q-btn outline color="primary" :label="t('common.retry')" @click="loadOptions" />
         </q-banner>
-        <div class="import-sources q-mb-md">
-          <q-file :model-value="[]" outlined dense multiple :disable="busy" :label="t('documents.imports.localFiles')" @update:model-value="addLocalFiles">
-            <template #prepend><q-icon name="upload_file" /></template>
-          </q-file>
-          <q-btn outline color="primary" icon="folder_open" :disable="busy" :label="t('documents.imports.sharedFiles')" @click="pickerOpen = true" />
-        </div>
+        <AttachmentUpload class="q-mb-md" :disabled="busy" :external-label="t('documents.imports.localFiles')"
+          :internal-label="t('documents.imports.sharedFiles')" @pick="localInput?.pick()" @browse="pickerOpen = true" />
+        <LocalFilePicker ref="localInput" :disabled="busy" @files="addLocalFiles" />
         <q-table v-model:pagination="pagination" flat bordered :rows="items" :columns="columns" row-key="key" :loading="loading"
           :rows-per-page-options="[10, 20, 50, 100, 500]" :rows-per-page-label="t('documents.library.pageSize')" :no-data-label="t('documents.imports.empty')">
           <template #body-cell-name="cell"><q-td :props="cell" class="import-name" :title="cell.row.name">{{ cell.row.name }}
@@ -55,10 +52,11 @@
       </q-card-actions>
     </q-card>
   </q-dialog>
-  <ResourcePicker v-model="pickerOpen" :agent-id="agentId" :title="t('documents.imports.sharedFiles')" @select="addSharedFiles" />
+  <ResourcePicker v-model="pickerOpen" :agent-id="agentId" @files="files => { addLocalFiles(files); pickerOpen = false }" @select="addSharedFiles" />
 </template>
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { AttachmentUpload, LocalFilePicker } from '@/core/util'
+import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { isAxiosError } from 'axios'
 import { useQuasar, type QTableColumn } from 'quasar'
@@ -130,6 +128,7 @@ async function loadOptions(): Promise<void> {
   } catch { if (!disposed && generation === optionsGeneration) loadError.value = true }
   finally { if (generation === optionsGeneration) loading.value = false }
 }
+const localInput = useTemplateRef('localInput')
 function addLocalFiles(value: File | File[] | null): void {
   if (busy.value) return
   for (const file of value ? Array.isArray(value) ? value : [value] : []) {
@@ -139,7 +138,8 @@ function addLocalFiles(value: File | File[] | null): void {
   }
 }
 function dropFiles(event: DragEvent): void { if (event.dataTransfer) addLocalFiles(Array.from(event.dataTransfer.files)) }
-function addSharedFiles(files: { uri: string; name: string; media_type?: string; is_collection: boolean }[], agent: number): void {
+function addSharedFiles(files: { uri: string; name: string; media_type?: string; is_collection: boolean }[], agent: number | null): void {
+  if (agent === null) return
   for (const file of files.filter(value => !value.is_collection)) {
     if (items.value.some(item => item.source?.uri === file.uri)) continue
     items.value.push({ key: crypto.randomUUID(), name: file.name, mime: file.media_type ?? '', title: (file.name.replace(/\.[^.]+$/, '') || file.name).slice(0, 500),
@@ -224,9 +224,7 @@ onBeforeUnmount(() => { disposed = true; ++optionsGeneration; window.removeEvent
 <style scoped>
 .document-import-dialog { width: 880px; max-width: calc(100vw - 32px); max-height: calc(100dvh - 32px); }
 .import-body { min-height: 0; }
-.import-sources { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-auto-rows: 1fr; gap: 8px; }
 .import-name, .import-error { white-space: normal; overflow-wrap: anywhere; }
 .import-name { min-width: 260px; }
 @media (max-width: 1023.98px) { .document-import-dialog { width: 100%; max-width: 100%; max-height: 100dvh; } }
-@media (max-width: 599.98px) { .import-sources { grid-template-columns: 1fr; } }
 </style>

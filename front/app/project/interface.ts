@@ -4,4 +4,5 @@ export const MyProjectTasks = defineAsyncView(() => import('./components/MyProje
 export const ProjectResourceCard = defineAsyncView(() => import('./components/ProjectResourceCard.vue'))
 export const ProjectTopicTasks = defineAsyncView(() => import('./components/ProjectTopicTasks.vue'))
 export { TaskDialog as ProjectTaskDetail } from './useTaskDialog'
-export { projectReference } from './reference'
+export { projectReference, projectUri } from './reference'
+export { projectService } from './service'

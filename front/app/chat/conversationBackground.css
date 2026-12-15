@@ -1,9 +1,15 @@
+.task-notes,
 .messenger-page,
 .document-conversation {
   --chat-page-bg: #eceff3;
+  --chat-received-border: rgba(86, 105, 137, .2);
+  --chat-border: rgba(35, 46, 66, .08);
 }
 
+.body--dark .task-notes,
 .messenger-page--dark,
 .document-conversation--dark {
   --chat-page-bg: #0e1014;
+  --chat-received-border: rgba(176, 191, 218, .22);
+  --chat-border: rgba(255, 255, 255, .09);
 }

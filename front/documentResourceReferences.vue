@@ -1,5 +1,5 @@
 <template>
-  <ResourcePicker v-model="adding" :agent-id="agentId" :busy="busy" :error="error" @select="select" @hide="finishPicker" />
+  <ResourcePicker v-model="adding" :agent-id="agentId" :busy="busy" :error="error" @select="select" @hide="finishPicker" @files="emit('files', $event)" />
 </template>
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
@@ -8,13 +8,14 @@ import { richLinkCard, richLinkDefaultMode, richLinkHasCard, validRichLink } fro
 import { attachmentReference, documentResourceHtml } from '@/core/util'
 import { resourceBlock, resourceLinkElement } from '@/core/util/facade'
 import { resourceTarget, type FileEntry } from '@/app/file_share/interface'
+import { pendingResource, type AttachmentEntry } from './attachmentUri'
 import ResourcePicker from './resourcePicker.vue'
 
 const { documentId, agentId, editable, resourcesOnly = false, host = 'text' } = defineProps<{
   documentId?: string; agentId: number | null; editable: boolean; resourcesOnly?: boolean; host?: 'text' | 'mindmap'
 }>()
 const adding = defineModel<boolean>('pickerOpen', { default: false })
-const emit = defineEmits<{ picked: [html: string]; 'resources-picked': [resources: { uri: string; name: string }[]] }>()
+const emit = defineEmits<{ files: [files: File[]]; picked: [html: string]; 'resources-picked': [resources: { uri: string; name: string }[]] }>()
 const { t } = useI18n()
 const error = ref(''), busy = ref(false)
 let generation = 0
@@ -47,13 +48,14 @@ async function reference(entry: FileEntry, selectedAgent: number): Promise<strin
   link.dataset.resourceMode = 'link'
   return `<p>${link.outerHTML}</p>`
 }
-async function select(entries: FileEntry[], selectedAgent: number): Promise<void> {
+async function select(entries: AttachmentEntry[], selectedAgent: number | null): Promise<void> {
   if (!editable || busy.value) return
   if (resourcesOnly) {
-    emit('resources-picked', entries.map(entry => ({ uri: entry.uri, name: String(entry.metadata?.label ?? entry.name) })))
+    emit('resources-picked', entries.map(entry => pendingResource(entry, selectedAgent)))
     adding.value = false
     return
   }
+  if (selectedAgent === null) { error.value = t('files.chooseAgent'); return }
   busy.value = true; error.value = ''
   const current = ++generation
   try {

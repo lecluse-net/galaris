@@ -1,18 +1,20 @@
 <template>
-  <DocumentToolbarFrame :mode="mode" :label="t('richEditor.content')" :class="{ 'editorial-mobile-toolbar': mobile }"
+  <DocumentToolbarFrame :mode="mode === 'simple' ? 'simple' : 'full'" :label="t('richEditor.content')" :class="{ 'editorial-mobile-toolbar': mobile }"
     preserve-selection :document-navigation="documentNavigation" :fullscreen-exit="fullscreenExit">
     <template v-if="!mobile">
     <slot name="leading" />
     <div v-for="group in groups" :key="group.name" role="group" :aria-label="t('richEditor.groups.' + group.name)" class="editorial-toolbar-group">
       <span v-if="mode !== 'simple'" class="editorial-toolbar-title">{{ t('richEditor.groups.' + group.name) }}</span>
       <div class="editorial-toolbar-commands">
-        <div v-if="mode === 'full' && group.name === 'reading' && ($slots.voice || readingHelp)" class="editorial-toolbar-row">
+        <div v-if="mode !== 'simple' && group.name === 'reading' && ($slots.voice || readingHelp)" class="editorial-toolbar-row" :class="{ 'reading-stack': mode === 'formatting' }">
+          <slot v-if="mode !== 'expanded'" name="dictation" />
           <slot name="voice" />
           <EditorialCommand v-if="readingHelp" :item="readingHelp" :option-active="optionActive" @action="dispatch" />
         </div>
         <div v-for="(row, index) in group.rows" :key="index" class="editorial-toolbar-row">
+          <slot v-if="(mode === 'simple' || mode === 'expanded') && group.name === 'reading' && index === 0" name="dictation" />
           <slot v-if="mode === 'simple' && group.name === 'reading' && index === 0" name="voice" />
-          <EditorialCommand v-for="item in row.filter(item => item.key !== 'help')" :key="item.key" :item="item" :option-active="optionActive" @action="dispatch" />
+          <EditorialCommand v-for="item in row.filter(item => item.key !== 'help')" :key="item.key" :item="item" :compact="mode === 'formatting' && group.name === 'text'" :option-active="optionActive" @action="dispatch" />
         </div>
       </div>
     </div>
@@ -20,14 +22,15 @@
     <template v-else>
       <slot name="leading" />
       <EditorialCommand v-for="item in mobileItems" :key="item.key" :item="item" compact :option-active="optionActive" @action="dispatch" />
+      <slot name="dictation" />
       <slot name="voice" />
       <q-btn v-if="overflowGroups.length" flat dense icon="more_horiz" :aria-label="t('richEditor.moreTools')">
         <q-tooltip>{{ t('richEditor.moreTools') }}</q-tooltip>
-        <q-menu v-model="moreOpen"><div class="editorial-toolbar-overflow" @mousedown.prevent>
+        <q-menu v-model="moreOpen" anchor="bottom middle" self="top middle"><div class="editorial-toolbar-overflow" @mousedown.prevent>
           <div v-for="group in overflowGroups" :key="group.name" role="group" :aria-label="t('richEditor.groups.' + group.name)">
             <div class="editorial-toolbar-title">{{ t('richEditor.groups.' + group.name) }}</div>
-            <div v-for="(row, index) in group.rows" :key="index" class="editorial-toolbar-row">
-              <EditorialCommand v-for="item in row" :key="item.key" :item="item" :option-active="optionActive" @action="dispatch" />
+            <div class="editorial-toolbar-row">
+              <EditorialCommand v-for="item in group.items" :key="item.key" :item="item" :option-active="optionActive" @action="dispatch" />
             </div>
           </div>
         </div></q-menu>
@@ -49,7 +52,7 @@ import { solaire } from '../solaire'
 import { editorialIcon } from '../editorialIcons'
 import { imageAlignment } from '../imageAlignment'
 const { editor, revision, mode = 'full', compact = false, document = false, outlineOpen = false, source = false, findOpen = false, fullWidth = false, fullscreen = false, fits = true, disabledActions = [], hiddenActions = [], documentNavigation = false, fullscreenExit = false } = defineProps<{
-  editor: Editor; revision: number; mode?: 'full' | 'simple'; compact?: boolean; document?: boolean; outlineOpen?: boolean; source?: boolean; findOpen?: boolean; fullWidth?: boolean; fullscreen?: boolean; fits?: boolean; disabledActions?: readonly string[]; hiddenActions?: readonly string[]
+  editor: Editor; revision: number; mode?: 'full' | 'simple' | 'formatting' | 'expanded'; compact?: boolean; document?: boolean; outlineOpen?: boolean; source?: boolean; findOpen?: boolean; fullWidth?: boolean; fullscreen?: boolean; fits?: boolean; disabledActions?: readonly string[]; hiddenActions?: readonly string[]
   documentNavigation?: boolean; fullscreenExit?: boolean
 }>()
 const emit = defineEmits<{ action: [key: string, value?: string] }>()
@@ -63,7 +66,7 @@ function dispatch(key: string, value?: string): void {
   const alignment = alignments.some(alignment => alignment === key)
   emit('action', alignment ? 'alignment' : key, alignment ? key : value)
 }
-const mobile = computed(() => $q.screen.lt.md && mode === 'full')
+const mobile = computed(() => $q.screen.lt.md && mode !== 'simple')
 const coloredIcon = (svg: string, color: string) => 'img:data:image/svg+xml,' + encodeURIComponent(svg.replaceAll('<path ', `<path fill="${color}" `))
 const compactKeys = ['bold', 'italic', 'bulletList', 'orderedList', 'link']
 const simpleKeys = ['undo', 'redo', 'removeFormat', 'bold', 'italic', 'underline', 'shortcuts.inlineCode', 'heading', 'bulletList', 'orderedList', 'checklist', ...alignments, 'code', 'link', 'galarisLink', 'insertTable', 'separator']
@@ -119,26 +122,48 @@ const groups = computed(() => {
     ]] },
     { name: 'paragraph' as const, rows: [[
       heading, ...(document ? [] : [callout]),
-      button('bulletList', 'format_list_bulleted', editor.isActive('bulletList')), button('orderedList', 'format_list_numbered', editor.isActive('orderedList')), ...(document || mode === 'simple' ? [button('checklist', 'checklist', editor.isActive('checklist'))] : []), button('listProperties', 'format_list_numbered_rtl'),
+      button('bulletList', 'format_list_bulleted', editor.isActive('bulletList')), button('orderedList', 'format_list_numbered', editor.isActive('orderedList')), ...(document || mode === 'simple' || mode === 'expanded' ? [button('checklist', 'checklist', editor.isActive('checklist'))] : []), button('listProperties', 'format_list_numbered_rtl'),
       ...(document ? [button('quote', 'format_quote', editor.isActive('blockquote'))] : []),
     ], [
       ...alignments.map(value => button(value, 'format_align_' + value, image ? imageAlignment(image) === value : editor.isActive({ textAlign: value }) || value === 'left' && editor.isActive({ textAlign: null }))),
       button('shortcuts.outdent', 'format_indent_decrease'), button('shortcuts.indent', 'format_indent_increase'),
-      ...(document || mode === 'simple' ? [button('code', 'code', editor.isActive('codeBlock'))] : []),
+      ...(document || mode !== 'full' ? [button('code', 'code', editor.isActive('codeBlock'))] : []),
       button('equation.block', 'calculate', editor.isActive('blockMath')),
     ]] },
     { name: 'insert' as const, rows: [[button('link', 'link'), button('galarisLink', 'folder_open'), ...(document ? [button('resources.uploadFile', 'upload_file')] : [])],
-      ...(document || mode === 'simple' ? [[button('insertTable', 'table_chart'),
+      ...(document || mode === 'simple' || mode === 'expanded' ? [[button('insertTable', 'table_chart'),
         ...(document ? [button('chart.insert', 'bar_chart'), button('insertEmoji', 'sentiment_satisfied_alt')] : []),
         button('separator', 'horizontal_rule')]] : [])] },
-  ].map(group => {
+  ].filter(group => mode !== 'formatting' || (group.name !== 'editing' && group.name !== 'insert')).map(group => {
     const rows = group.rows.map(row => row.filter(item => !hiddenActions.includes(item.key))).filter(row => row.length)
-    return { ...group, rows: mode === 'full' ? rows : [rows.flat().filter(item => (compact ? compactKeys : simpleKeys).includes(item.key))] }
+    if (group.name === 'editing' && mode !== 'simple' && !mobile.value) {
+      const items = rows.flat()
+      const middle = Math.ceil(items.length / 2)
+      return { ...group, rows: [items.slice(0, middle), items.slice(middle)] }
+    }
+    if (mode === 'formatting' && group.name === 'paragraph' && !mobile.value) {
+      const items = rows.flat()
+      const firstRow = (item: Item) => ['heading', 'code', 'equation.block'].includes(item.key)
+      return { ...group, rows: [items.filter(firstRow), items.filter(item => !firstRow(item))] }
+    }
+    return { ...group, rows: mode !== 'simple' ? rows : [rows.flat().filter(item => (compact ? compactKeys : simpleKeys).includes(item.key))] }
   })
     .filter(group => group.rows.some(row => row.length) || group.name === 'reading' && Boolean(slots.voice))
 })
-const overflowGroups = computed(() => groups.value.map(group => ({ ...group,
-  rows: group.rows.map(row => row.filter(item => !mobileKeys.includes(item.key))).filter(row => row.length),
-})).filter(group => group.rows.length))
+const overflowGroups = computed(() => groups.value.map(group => ({
+  name: group.name,
+  items: group.rows.flat().filter(item => !mobileKeys.includes(item.key)),
+})).filter(group => group.items.length)
+  .sort((a, b) => Number(b.name === 'text') - Number(a.name === 'text')))
 const readingHelp = computed(() => groups.value.find(group => group.name === 'reading')?.rows.flat().find(item => item.key === 'help'))
 </script>
+<style scoped>
+.editorial-toolbar-row.reading-stack {
+  display: grid;
+  grid-template-columns: repeat(2, max-content);
+}
+.reading-stack > :deep(:first-child) {
+  grid-column: span 2;
+  justify-self: center;
+}
+</style>

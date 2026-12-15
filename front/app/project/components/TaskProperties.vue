@@ -25,7 +25,7 @@
     </div>
     <SharingPanel v-if="task?.sharing" :state="task.sharing" :editable="task.can_manage" :saving="busy"
       @save="draft => mutate('share', { ...draft })" />
-    <RichTextEditor v-model="draft.description" toolbar-mode="simple" min-height="180px"
+    <RichTextEditor v-model="draft.description" toolbar-mode="expanded" min-height="180px"
       :readonly="saving" :aria-label="t('project.detail.description')" />
     <div v-if="conflict" role="alert" class="text-negative">{{ t('project.saveError') }}</div>
   </q-form>

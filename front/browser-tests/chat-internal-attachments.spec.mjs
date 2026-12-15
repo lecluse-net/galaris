@@ -3,6 +3,34 @@ import { test, expect, mount, jsonRoute } from './fixtures.mjs'
 const uri = 'file://00000000-0000-4000-8000-000000000001'
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGP8/x8AAwMCAHwG0LwAAAAASUVORK5CYII=', 'base64')
 
+test('a pasted task image keeps its authorized preview when the chat draft reopens', async ({ page }) => {
+  const file = uri.slice(7)
+  await jsonRoute(page, '**/api/chat/emojis/frequent', { items: [] })
+  await jsonRoute(page, '**/api/file-share/browser/schemes?*', [])
+  await jsonRoute(page, '**/api/project/attachments/' + file, {
+    task_id: 8, id: file, name: 'Source.png', media_type: 'image/png', size_bytes: png.length,
+  })
+  await page.route('**/api/project/8/attachments/' + file, route => route.fulfill({ contentType: 'application/octet-stream', body: png }))
+  const wrongProvider = []
+  await page.route('**/api/file-share/browser/content?*', route => {
+    wrongProvider.push(route.request().url())
+    return route.fulfill({ status: 404 })
+  })
+  const options = { props: { roomId: 'room-a', agentId: 7, sending: false }, privileges: ['PROJECT_ACCESS', 'FILE_ACCESS'] }
+  await mount(page, 'app/chat/components/Composer.vue', options)
+  await page.getByRole('button', { name: 'Add an internal attachment' }).click()
+  await page.getByRole('textbox', { name: 'Paste a file or link' }).fill(uri)
+  await page.getByRole('button', { name: 'Attach', exact: true }).click()
+  for (const reopen of [false, true]) {
+    if (reopen) await mount(page, 'app/chat/components/Composer.vue', options)
+    await expect(page.locator('.attachment-list img')).toHaveJSProperty('naturalWidth', 1)
+    await page.getByRole('button', { name: 'Open preview of Source.png' }).press('Enter')
+    await expect(page.getByRole('img', { name: 'Source.png' })).toHaveJSProperty('naturalWidth', 1)
+    await page.keyboard.press('Escape')
+  }
+  expect(wrongProvider).toEqual([])
+})
+
 for (const width of [1440, 390]) test(`process reply presents named values and attached file and document at ${width}px`, async ({ page }, testInfo) => {
   await page.setViewportSize({ width, height: 900 })
   const documentUri = 'document://00000000-0000-4000-8000-000000000002'
@@ -41,14 +69,10 @@ for (const width of [1440, 390]) test(`conversation internal files stay outside 
     entries: [{ uri, name: 'Synthetic image.png', is_collection: false, media_type: 'image/png', size: png.length, capabilities: ['read', 'info'] }], next_cursor: null, truncated: false,
   })
   await page.route('**/api/file-share/browser/thumbnail?*', route => route.fulfill({ status: 404 }))
+  await page.route('**/api/file-share/browser/content?*', route => route.fulfill({ contentType: 'image/png', body: png }))
   await mount(page, 'app/chat/components/Composer.vue', { props: { roomId: 'room-a', agentId: 7, sending: false } })
   const input = page.locator('textarea')
-  if (width < 1024) {
-    await page.getByRole('button', { name: 'Add attachments', exact: true }).click()
-    await page.getByText('Add an internal attachment', { exact: true }).click()
-  } else {
-    await page.getByRole('button', { name: 'Add an internal attachment', exact: true }).click()
-  }
+  await page.getByRole('button', { name: 'Add an internal attachment', exact: true }).click()
   if (width < 1024) await page.getByRole('button', { name: 'Show locations', exact: true }).click()
   await page.locator('.file-scheme-label').filter({ hasText: /^Managed files$/ }).click()
   await page.getByRole('button', { name: 'Select Synthetic image.png', exact: true }).click()
@@ -57,7 +81,18 @@ for (const width of [1440, 390]) test(`conversation internal files stay outside 
   await expect(input).toHaveValue('')
   const removeInternal = page.getByRole('button', { name: 'Remove Synthetic image.png', exact: true })
   await expect(removeInternal).toBeVisible()
-  await page.locator('input[type=file]').setInputFiles({ name: 'Local notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Synthetic local notes') })
+  await expect(page.locator('.attachment-list img')).toHaveJSProperty('naturalWidth', 1)
+  await page.getByRole('button', { name: 'Open preview of Synthetic image.png' }).click({ position: { x: 8, y: 10 } })
+  await expect(page.getByRole('img', { name: 'Synthetic image.png' })).toHaveJSProperty('naturalWidth', 1)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.locator('input[type=file]').setInputFiles([
+    { name: 'Local notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Synthetic local notes') },
+    { name: 'Diagram.png', mimeType: 'image/png', buffer: png },
+    { name: 'Report.md', mimeType: 'text/markdown', buffer: Buffer.from('# Report') },
+  ])
+  await expect(page.getByRole('button', { name: 'Remove Report.md' })).toBeVisible()
+  await input.focus()
   await page.screenshot({ path: testInfo.outputPath('composer-internal-file.png') })
   const post = page.getByRole('button', { name: 'Post', exact: true })
   await post.click()
