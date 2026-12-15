@@ -1,8 +1,8 @@
 <template>
   <q-card tag="section" flat :bordered="!embedded" :aria-label="t('llm.quota.title')">
     <q-separator v-if="embedded" class="q-mb-xs" />
-    <q-card-section :class="embedded ? 'q-pa-none' : 'q-pa-sm'">
-      <div class="quota-header">
+    <q-card-section :class="embedded ? 'q-pa-none quota-embedded' : 'q-pa-sm'">
+      <div v-if="!embedded" class="quota-header">
         <div class="quota-heading">
           <div class="text-weight-medium">{{ t('llm.quota.title') }}</div>
           <time v-if="quota" :datetime="quota.checked_at" class="text-caption">
@@ -16,9 +16,10 @@
           <q-tooltip>{{ t('llm.quota.refresh') }}</q-tooltip>
         </q-btn>
       </div>
+      <div v-else-if="!usageWindows.length" class="text-weight-medium">{{ t('llm.quota.title') }}</div>
       <div v-if="loading" class="text-caption" role="status">{{ t('llm.quota.loading') }}</div>
       <div v-else-if="failed" class="text-caption" role="alert">
-        {{ t('llm.quota.unavailable') }}
+        {{ t(loginRequired ? 'llm.quota.loginRequired' : embedded ? 'llm.quota.chatGptUnavailable' : 'llm.quota.unavailable') }}
         <div v-if="unavailableHint" class="text-caption q-mt-xs">{{ unavailableHint }}</div>
       </div>
       <template v-else-if="quota">
@@ -26,9 +27,12 @@
         <div v-if="!quota.windows.length" class="text-caption">{{ t('llm.quota.empty') }}</div>
         <div v-else class="quota-data">
           <div v-if="usageWindows.length" class="quota-windows">
-            <div v-for="window in usageWindows" :key="`${window.name}:${window.unit}`" class="quota-window">
+            <div v-for="(window, index) in usageWindows" :key="`${window.name}:${window.unit}`" class="quota-window">
               <div class="quota-line text-caption">
-                <span class="text-weight-medium">{{ windowLabel(window) }}</span>
+                <span class="text-weight-medium">
+                  <span v-if="embedded && index === 0" class="q-mr-sm">{{ t('llm.quota.title') }}</span>
+                  {{ windowLabel(window) }}
+                </span>
                 <span v-if="window.used_percent != null" class="text-weight-medium">
                   {{ t('llm.quota.used', { percent: formatNumber(window.used_percent) }) }}
                 </span>
@@ -46,26 +50,45 @@
                   {{ t('llm.quota.amountRemaining', { amount: formatAmount(window.remaining, window.unit) }) }}
                 </span>
               </div>
-              <time v-if="window.resets_at" :datetime="window.resets_at" class="text-caption">
+              <time v-if="window.resets_at && !footerReset" :datetime="window.resets_at" class="text-caption">
                 {{ t('llm.quota.resets', { date: formatDate(window.resets_at) }) }}
               </time>
             </div>
           </div>
-          <div v-if="balances.length" class="quota-balances">
+          <div v-if="balances.length" class="quota-balances" :class="{ 'quota-balances--compact': embedded }">
             <div v-for="balance in balances" :key="`${balance.name}:${balance.unit}`"
               class="quota-balance quota-line text-caption rounded-borders bg-solaire-gray-light">
-              <span>{{ windowLabel(balance) }}</span>
-              <span class="text-weight-medium">{{ t('llm.quota.amountRemaining', { amount: formatAmount(balance.remaining, balance.unit) }) }}</span>
+              <span v-if="embedded" class="text-weight-medium">{{ formatAmount(balance.remaining, balance.unit) }}</span>
+              <template v-else>
+                <span>{{ windowLabel(balance) }}</span>
+                <span class="text-weight-medium">{{ t('llm.quota.amountRemaining', { amount: formatAmount(balance.remaining, balance.unit) }) }}</span>
+              </template>
             </div>
           </div>
         </div>
       </template>
+      <div v-if="embedded && quota" class="quota-footer text-caption">
+        <time v-if="footerReset" :datetime="footerReset">
+          {{ t('llm.quota.resets', { date: formatDate(footerReset) }) }}
+        </time>
+        <time :datetime="quota.checked_at">
+          {{ t('llm.quota.checked', { date: formatDate(quota.checked_at) }) }}
+        </time>
+      </div>
+      <div v-if="embedded" class="quota-actions">
+        <q-btn flat round dense size="12px" icon="refresh" :loading="loading"
+          :aria-label="t('llm.quota.refresh')" @click="load">
+          <q-tooltip>{{ t('llm.quota.refresh') }}</q-tooltip>
+        </q-btn>
+        <slot />
+      </div>
     </q-card-section>
   </q-card>
 </template>
 
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import { requiresExternalLogin } from '@/core/api'
 import { useInterval } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { formatDollars, solaireCss } from '@/core/util/facade'
@@ -75,9 +98,13 @@ const props = defineProps<{ providerId: number; refreshKey?: string | null; unav
 const { t, locale } = useI18n()
 const quota = ref<ProviderQuota | null>(null)
 const loading = ref(false)
+const emit = defineEmits<{ 'login-required': [] }>()
+const loginRequired = ref(false)
 const failed = ref(false)
 const balances = computed(() => (quota.value?.windows ?? []).filter(isBalance))
 const usageWindows = computed(() => (quota.value?.windows ?? []).filter(window => !isBalance(window)))
+const footerReset = computed(() => props.embedded && usageWindows.value.length === 1
+  ? usageWindows.value[0]?.resets_at : null)
 const { registerInterval, removeInterval } = useInterval()
 let request: AbortController | undefined
 
@@ -98,12 +125,16 @@ async function load(): Promise<void> {
   request = current
   quota.value = null
   failed.value = false
+  loginRequired.value = false
   loading.value = true
   try {
     const { data } = await llmProviderService.getProviderQuota(props.providerId, current.signal)
     if (!current.signal.aborted) quota.value = data
-  } catch {
-    if (!current.signal.aborted) failed.value = true
+  } catch (error) {
+    if (current.signal.aborted) return
+    failed.value = true
+    loginRequired.value = requiresExternalLogin(error)
+    if (loginRequired.value) emit('login-required')
   } finally {
     if (!current.signal.aborted) loading.value = false
   }
@@ -147,6 +178,44 @@ onBeforeUnmount(() => request?.abort())
 </script>
 
 <style scoped>
+.quota-embedded {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.quota-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.quota-footer time:last-child {
+  margin-inline-start: auto;
+}
+
+.quota-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.quota-embedded .quota-windows {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.quota-embedded .quota-window {
+  flex: 1 1 9.5rem;
+}
+
+.quota-embedded .quota-window:first-child {
+  flex-basis: 16rem;
+}
+
 .quota-header {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -180,6 +249,11 @@ onBeforeUnmount(() => request?.abort())
   min-width: 0;
   gap: 6px;
   grid-template-columns: minmax(0, 1fr);
+}
+
+.quota-balances--compact {
+  flex: 0 1 auto;
+  align-items: center;
 }
 
 .quota-windows {

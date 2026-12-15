@@ -79,6 +79,23 @@ async fn fresh(tx: &mut Tx<'_>, name: &str) -> Result<Provider, ApiError> {
     Ok(provider)
 }
 
+fn set_label(provider: &mut Provider, label: &str) -> Result<(), ApiError> {
+    let label = label.trim();
+    if label.chars().count() > 100 {
+        return Err(invalid("Connection labels cannot exceed 100 characters"));
+    }
+    let settings = provider
+        .configuration
+        .as_object_mut()
+        .ok_or_else(ApiError::internal)?;
+    if label.is_empty() {
+        settings.remove("connection_label");
+    } else {
+        settings.insert("connection_label".into(), json!(label));
+    }
+    Ok(())
+}
+
 pub(super) async fn create(
     state: &AppState,
     actor: &Actor,
@@ -90,6 +107,9 @@ pub(super) async fn create(
     let owner = data.user_id.flatten();
     reserve(&mut tx, owner).await?;
     let mut provider = fresh(&mut tx, crate::bridge::openai::CODEX_PROFILE.display_name).await?;
+    if let Some(label) = data.connection_label {
+        set_label(&mut provider, &label)?;
+    }
     provider.user_id = owner;
     provider.subscription_acknowledged =
         data.subscription_acknowledged == Some(true) && owner.is_none_or(|id| id == actor.user.id);
@@ -117,6 +137,16 @@ pub(super) async fn update(
         && config.management_api_key.is_none()
         && config.configuration.is_none()
         && config.max_concurrent_calls.is_none();
+    if let Some(label) = &config.connection_label {
+        set_label(&mut provider, label)?;
+        if narrow
+            && config.user_id.is_none()
+            && config.is_active.is_none()
+            && config.subscription_acknowledged.is_none()
+        {
+            return persist(tx, &provider, actor).await;
+        }
+    }
     if let Some(owner) = config.user_id
         && owner != provider.user_id
     {

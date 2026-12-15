@@ -440,24 +440,24 @@ async function saveChatGptLimit(limit: number): Promise<void> {
   }
 }
 
-async function createChatGptProvider(item: ProviderCatalogItem, userId: number | null, connect = false): Promise<LLMProvider> {
+async function createChatGptProvider(item: ProviderCatalogItem, userId: number | null, connect = false, label?: string): Promise<LLMProvider> {
   const provider = await store.createProvider({
     catalog_code: item.code, name: item.display_name, base_url: item.default_base_url,
-    provider_type: item.provider_type, user_id: userId, is_active: connect && userId !== null,
+    provider_type: item.provider_type, connection_label: label, user_id: userId, is_active: connect && userId !== null,
     ...(connect ? { subscription_acknowledged: true } : {}),
   })
   addingChatGpt.value = false
   return provider
 }
 
-async function stageChatGptOauth(id: number | null, userId: number | null): Promise<void> {
+async function stageChatGptOauth(id: number | null, userId: number | null, label?: string): Promise<void> {
   const item = selectedItem.value
   if (!canEdit.value || item?.code !== 'openai-codex' || oauthLoading.value) return
   oauthLoading.value = true
   try {
     await deviceDialog.value?.open(async () => {
-      const provider = id === null ? await createChatGptProvider(item, userId, true)
-        : await store.updateProvider(id, { subscription_acknowledged: true })
+      const provider = id === null ? await createChatGptProvider(item, userId, true, label)
+        : await store.updateProvider(id, { subscription_acknowledged: true, connection_label: label })
       return provider.id
     })
   } finally {
@@ -465,26 +465,26 @@ async function stageChatGptOauth(id: number | null, userId: number | null): Prom
   }
 }
 
-async function delegateChatGptOauth(id: number | null, owner: { id: number; label: string }): Promise<void> {
+async function delegateChatGptOauth(id: number | null, owner: { id: number; label: string }, label?: string): Promise<void> {
   const item = selectedItem.value
   if (!canEdit.value || item?.code !== 'openai-codex' || oauthLoading.value) return
   oauthLoading.value = true
   try {
-    await deviceDialog.value?.open(async () => id ?? (await createChatGptProvider(item, owner.id)).id, owner)
+    await deviceDialog.value?.open(async () => id ?? (await createChatGptProvider(item, owner.id, false, label)).id, owner)
   } finally {
     oauthLoading.value = false
   }
 }
 
-async function saveChatGptAssignment(id: number | null, userId: number | null): Promise<void> {
+async function saveChatGptAssignment(id: number | null, userId: number | null | undefined, label?: string): Promise<void> {
   const item = selectedItem.value
   if (!canEdit.value || item?.code !== 'openai-codex' || saving.value || chatGptAssignmentSaving.value || chatGptRemoving.value) return
   chatGptAssignmentSaving.value = true
   try {
     if (id === null) {
-      await createChatGptProvider(item, userId)
+      await createChatGptProvider(item, userId ?? null, false, label)
     } else {
-      await store.updateProvider(id, { user_id: userId })
+      await store.updateProvider(id, { user_id: userId, connection_label: label })
     }
     if (selectedItem.value?.key === item.key) await loadSelection(selectedItem.value)
     $q.notify({ type: 'positive', message: t('llm.notify.providerUpdated') })

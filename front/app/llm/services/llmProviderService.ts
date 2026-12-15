@@ -66,6 +66,7 @@ export interface ProviderQuota {
 }
 
 export interface LLMProviderCreate {
+    connection_label?: string
     name: string
     catalog_code?: string | null
     provider_type?: LLMProviderType
@@ -81,6 +82,7 @@ export interface LLMProviderCreate {
 }
 
 export interface LLMProviderUpdate {
+    connection_label?: string
     name?: string
     provider_type?: LLMProviderType
     base_url?: string
@@ -133,6 +135,7 @@ export interface ProviderConfigurationField {
 }
 
 export interface ChatGptConnectionSummary {
+    connection_label?: string | null
     provider_id: number
     user_id: number | null
     label: string | null

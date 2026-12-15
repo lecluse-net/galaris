@@ -102,8 +102,15 @@ pub(super) async fn browser(
         .bind(id).bind(format!("personal-{}",Uuid::new_v4())).fetch_one(pool).await.unwrap();
     sqlx::query("UPDATE llm_providers SET oauth_credentials='synthetic-rebound', subscription_acknowledged=true, is_active=true, oauth_device_challenge='{}' WHERE id=$1")
         .bind(id).execute(pool).await.unwrap();
+    let renamed = json_response(
+        update(id, json!({"connection_label":"Personal"})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(renamed["oauth_connected"], true);
     let reassigned = json_response(update(id, json!({"user_id":editor})), StatusCode::OK).await;
     let new_id = reassigned["id"].as_i64().unwrap() as i32;
+    assert_eq!(reassigned["configuration"]["connection_label"], "Personal");
     assert_ne!(id, new_id);
     assert_eq!(reassigned["user_id"], editor);
     assert_eq!(reassigned["oauth_connected"], true);
@@ -115,7 +122,7 @@ pub(super) async fn browser(
     assert!(retired(id).await.unwrap());
     let connection = |user: Option<i32>| {
         client.post(providers).bearer_auth(&privileged)
-        .json(&json!({"catalog_code":"openai-codex","name":"staged","base_url":"https://example.invalid","user_id":user,"subscription_acknowledged":true}))
+        .json(&json!({"catalog_code":"openai-codex","name":"staged","connection_label":"  Backup  ","base_url":"https://example.invalid","user_id":user,"subscription_acknowledged":true}))
     };
     let staged = json_response(connection(None), StatusCode::CREATED).await;
     let staged_id = staged["id"].as_i64().unwrap() as i32;
@@ -162,10 +169,34 @@ pub(super) async fn browser(
             .iter()
             .any(|row| row["provider_id"] == staged_id
                 && row["can_stage_oauth"] == true
+                && row["connection_label"] == "Backup"
                 && row["staging_acknowledged"] == true)
     );
     assert!(!manager.to_string().contains("synthetic-rebound"));
-    let assigned = json_response(update(staged_id, json!({"user_id":owner})), StatusCode::OK).await;
+    sqlx::query("UPDATE llm_providers SET is_active=true, oauth_credentials=$2 WHERE id=$1")
+        .bind(staged_id)
+        .bind(json!({"access_token":"synthetic-staged"}).to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+    let quota = || {
+        client
+            .get(format!("{providers}/{staged_id}/quota"))
+            .bearer_auth(&privileged)
+    };
+    let usage = json_response(quota(), StatusCode::OK).await;
+    assert_eq!(usage["windows"][0]["used_percent"].as_f64(), Some(18.0));
+    sqlx::query("UPDATE llm_providers SET oauth_credentials=NULL WHERE id=$1")
+        .bind(staged_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    let assigned = json_response(
+        update(staged_id, json!({"user_id":owner,"connection_label":""})),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(assigned["configuration"]["connection_label"].is_null());
     assert_eq!(assigned["id"], staged_id);
     assert_eq!(assigned["subscription_acknowledged"], false);
     sqlx::query("UPDATE llms SET llm_provider_id=$1 WHERE id=$2")

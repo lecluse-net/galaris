@@ -275,6 +275,7 @@ pub(super) struct Configuration {
     #[serde(default, deserialize_with = "provided")]
     management_api_key: Option<Option<String>>,
     is_active: Option<bool>,
+    connection_label: Option<String>,
     configuration: Option<Map<String, Value>>,
     #[serde(default, deserialize_with = "provided")]
     user_id: Option<Option<i32>>,
@@ -692,7 +693,14 @@ async fn apply_configuration(
     if let Some(active) = data.is_active {
         provider.is_active = active;
     }
-    if let Some(configuration) = data.configuration {
+    if let Some(mut configuration) = data.configuration {
+        if provider.catalog_code.as_deref() == Some(CODEX) {
+            // Generic settings edits must preserve the separately managed card label.
+            configuration.remove("connection_label");
+            if let Some(label) = provider.configuration["connection_label"].as_str() {
+                configuration.insert("connection_label".into(), json!(label));
+            }
+        }
         provider.configuration = Value::Object(configuration);
     }
     if let Some(concurrency) = data.max_concurrent_calls {

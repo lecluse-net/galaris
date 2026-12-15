@@ -76,6 +76,16 @@ for (const status of [403, 500]) {
   })
 }
 
+test('an external account login failure never renews the application session', async () => {
+  const client = setup()
+  const error = failure(401)
+  error.config = { url: '/external/quota', headers: {} }
+  error.response.data = { detail: { relogin_required: true } }
+  await assert.rejects(client.rejectRequest(error), reason => reason === error)
+  assert.equal(client.refreshes, 0)
+  assert.equal(client.requests, 0)
+})
+
 test('concurrent expired requests share one refresh', async () => {
   const client = setup()
   await Promise.all([client.expiredRequest(), client.expiredRequest()])

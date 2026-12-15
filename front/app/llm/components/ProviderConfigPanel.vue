@@ -56,9 +56,9 @@
               :busy="saving || oauthLoading || chatGptRemoving"
               :refreshing="chatGptConnectionsRefreshing" :removing="chatGptRemoving"
               @add="addingChatGpt = true" @discard="addingChatGpt = false" @remove="emit('remove-chatgpt-connection', $event)"
-              @save-assignment="(id, userId) => emit('save-chatgpt-assignment', id, userId)"
-              @stage-oauth="(id, userId) => emit('stage-chatgpt-oauth', id, userId)"
-              @delegate-oauth="(id, owner) => emit('delegate-chatgpt-oauth', id, owner)"
+              @save-assignment="(id, userId, label) => emit('save-chatgpt-assignment', id, userId, label)"
+              @stage-oauth="(id, userId, label) => emit('stage-chatgpt-oauth', id, userId, label)"
+              @delegate-oauth="(id, owner, label) => emit('delegate-chatgpt-oauth', id, owner, label)"
               @set-active="(id, active) => emit('set-chatgpt-active', id, active)"
               @refresh="emit('refresh-chatgpt-connections')"
             >
@@ -66,10 +66,10 @@
                 :label="t('llm.chatGptAcknowledge')" color="primary" :disable="!canEdit || chatGptRemoving" />
               <div v-if="canEdit && !subscriptionReady" class="text-caption">{{ t('llm.chatGptAcknowledgeRequired') }}</div>
               <template #actions>
-                <q-btn no-caps color="primary" icon="login"
+                <q-btn no-caps dense size="12px" padding="4px 8px" color="primary" icon="login"
                   :label="t(oauthConnected ? 'llm.chatGptConnections.reconnect' : 'llm.connectExternalAccount')"
                   :loading="oauthLoading" :disable="!subscriptionReady || saving || chatGptRemoving" @click="connectOauth" />
-                <q-btn no-caps color="primary" icon="save" :label="t('common.save')" :loading="saving"
+                <q-btn no-caps dense size="12px" padding="4px 8px" color="primary" icon="save" :label="t('common.save')" :loading="saving"
                   :disable="!subscriptionReady || oauthLoading || chatGptRemoving" @click="submit" />
               </template>
             </ChatGptConnectionCards>
@@ -369,9 +369,9 @@ const emit = defineEmits<{
   'disconnect-oauth': []
   'refresh-chatgpt-connections': []
   'remove-chatgpt-connection': [id: number]
-  'save-chatgpt-assignment': [id: number | null, userId: number | null]
-  'stage-chatgpt-oauth': [id: number | null, userId: number | null]
-  'delegate-chatgpt-oauth': [id: number | null, owner: { id: number; label: string }]
+  'save-chatgpt-assignment': [id: number | null, userId: number | null | undefined, label?: string]
+  'stage-chatgpt-oauth': [id: number | null, userId: number | null, label?: string]
+  'delegate-chatgpt-oauth': [id: number | null, owner: { id: number; label: string }, label?: string]
   'set-chatgpt-active': [id: number, active: boolean]
   'save-chatgpt-limit': [limit: number]
   delete: []
@@ -428,6 +428,7 @@ const chatGptRows = computed(() => {
   if (saved?.user_id != null) {
     const ownRow: ChatGptConnectionSummary = {
       provider_id: saved.id, user_id: saved.user_id,
+      connection_label: serverRows.find(row => row.provider_id === saved.id)?.connection_label,
       label: props.users.find(user => user.id === saved.user_id)?.label ?? null,
       is_active: saved.is_active, oauth_connected: saved.oauth_connected, updated_at: saved.updated_at,
       status: !saved.oauth_connected ? 'not_connected'

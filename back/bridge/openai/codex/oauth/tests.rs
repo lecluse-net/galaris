@@ -42,7 +42,7 @@ fn endpoints_and_legacy_access_tokens_follow_the_shared_contract() {
     assert!(!credentials_are_fresh(&credentials, 880.0));
     let scope = CredentialScope {
         provider_id: 1,
-        owner_id: 1,
+        owner_id: Some(1),
     };
     let credential = session(&credentials, "encrypted-revision", scope).unwrap();
     assert!(credential.rejected_credential_binding().is_some());
@@ -111,7 +111,7 @@ async fn connected_fixture(credentials: Value) -> (PgPool, Encryption, Credentia
         key,
         CredentialScope {
             provider_id: provider,
-            owner_id: owner,
+            owner_id: Some(owner),
         },
         encrypted,
     )
@@ -205,7 +205,7 @@ async fn postgres_codex_refresh_serializes_credential_rotation() {
 
     let mut transaction = pool.begin().await.unwrap();
     assert_eq!(
-        current_credential_revision(&mut transaction, provider, owner)
+        current_credential_revision(&mut transaction, provider, owner.unwrap())
             .await
             .unwrap(),
         revision
@@ -220,7 +220,16 @@ async fn postgres_codex_refresh_serializes_credential_rotation() {
     let rotated: Value = serde_json::from_str(&key.decrypt(&encrypted).unwrap()).unwrap();
     assert_eq!(rotated["refresh_token"], "new-synthetic-refresh");
     assert!(matches!(
-        load_with_issuer(&pool, client, &key, provider, owner + 1, true, &issuer).await,
+        load_with_issuer(
+            &pool,
+            client,
+            &key,
+            provider,
+            Some(owner.unwrap() + 1),
+            true,
+            &issuer
+        )
+        .await,
         Err(InferenceError::Forbidden)
     ));
     assert!(requests.try_recv().is_err());
@@ -246,6 +255,27 @@ async fn postgres_codex_refresh_serializes_credential_rotation() {
         assert_eq!(stored.as_deref(), still_connected.then_some(old.as_str()));
     }
 
+    sqlx::query("UPDATE llm_providers SET user_id=NULL, chatgpt_configured=true, oauth_credentials=$2 WHERE id=$1")
+        .bind(provider).bind(&old).execute(&pool).await.unwrap();
+    assert!(matches!(
+        load_session(&pool, client, &key, provider, owner.unwrap(), false).await,
+        Err(InferenceError::Forbidden)
+    ));
+    let staged = load_with_issuer(&pool, client, &key, provider, None, true, &issuer)
+        .await
+        .unwrap();
+    assert_eq!(staged.into_credentials().0, next);
+    assert!(requests.try_recv().is_ok());
+    sqlx::query("UPDATE llm_providers SET user_id=$2 WHERE id=$1")
+        .bind(provider)
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        load_with_issuer(&pool, client, &key, provider, None, true, &issuer).await,
+        Err(InferenceError::Forbidden)
+    ));
     server.abort();
     remove_fixture(&pool, scope).await;
 }
@@ -351,7 +381,7 @@ async fn postgres_codex_forced_refresh_reuses_only_a_new_bearer_for_the_same_acc
     let retained = current_credential_revision(
         &mut *pool.acquire().await.unwrap(),
         scope.provider_id,
-        scope.owner_id,
+        scope.owner_id.unwrap(),
     )
     .await
     .unwrap();

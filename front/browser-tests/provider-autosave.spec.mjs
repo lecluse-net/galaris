@@ -427,7 +427,7 @@ test('ChatGPT cards allow an unassigned connection alongside personal accounts a
     if (route.request().method() !== 'POST') return route.fallback()
     const data = route.request().postDataJSON()
     writes.push(data)
-    connections.push({ provider_id: 33, user_id: null, label: null, status: 'not_connected', can_stage_oauth: true,
+    connections.push({ provider_id: 33, connection_label: data.connection_label, user_id: null, label: null, status: 'not_connected', can_stage_oauth: true,
       is_active: false, oauth_connected: false, updated_at: null })
     return route.fulfill({ status: 201, json: { ...data, id: 33 } })
   })
@@ -435,7 +435,7 @@ test('ChatGPT cards allow an unassigned connection alongside personal accounts a
     const data = route.request().postDataJSON()
     writes.push(data)
     const id = data.user_id === null ? 34 : 33
-    connections[2] = { ...connections[2], provider_id: id, user_id: data.user_id,
+    connections[2] = { ...connections[2], connection_label: data.connection_label ?? connections[2].connection_label, provider_id: id, user_id: data.user_id,
       label: data.user_id === null ? null : 'Synthetic assignee' }
     return route.fulfill({ json: { ...data, id } })
   })
@@ -453,6 +453,8 @@ test('ChatGPT cards allow an unassigned connection alongside personal accounts a
   await expect(draft.getByRole('combobox', { name: 'User', exact: true })).toBeVisible()
   expect(writes).toHaveLength(0)
   const connectDraft = draft.getByRole('button', { name: 'Connect account', exact: true })
+  const labelField = { name: 'Connection label', exact: true }
+  await draft.getByRole('textbox', labelField).fill('Backup')
   await connectDraft.click()
   await expect(page.getByRole('dialog').getByText('TEST-STAGE', { exact: true })).toBeVisible()
   const unassigned = cards.getByRole('article', { name: 'Unassigned connection #33' })
@@ -461,17 +463,48 @@ test('ChatGPT cards allow an unassigned connection alongside personal accounts a
   await expect(unassigned.getByText('18% used', { exact: true })).toBeVisible()
   expect(writes[0]).toMatchObject({ catalog_code: 'openai-codex', user_id: null, subscription_acknowledged: true })
   expect(writes[0]).not.toHaveProperty('max_concurrent_calls')
+  await expect(unassigned.getByRole('textbox', labelField)).toHaveValue('Backup')
+  await unassigned.getByRole('textbox', labelField).fill('Spare')
   await unassigned.getByRole('combobox', { name: 'User', exact: true }).click()
   await expect(page.getByRole('option', { name: 'Synthetic owner', exact: true })).toBeDisabled()
   await page.getByRole('option', { name: 'Synthetic assignee', exact: true }).click()
   await unassigned.getByRole('button', { name: 'Save', exact: true }).click()
   const assignee = cards.getByRole('article', { name: 'Synthetic assignee' })
   await expect(assignee.getByText('Connected', { exact: true })).toBeVisible()
-  expect(writes[1]).toEqual({ user_id: 3 })
+  expect(writes[1]).toEqual({ user_id: 3, connection_label: 'Spare' })
+  await expect(assignee.getByRole('textbox', labelField)).toHaveValue('Spare')
   await assignee.getByRole('button', { name: 'Clear', exact: true }).press('Enter')
   await assignee.getByRole('button', { name: 'Save', exact: true }).click()
-  await expect(cards.getByRole('article', { name: 'Unassigned connection #34' }).getByText('Connected', { exact: true })).toBeVisible()
+  const detached = cards.getByRole('article', { name: 'Unassigned connection #34' })
+  await expect(detached.getByText('Connected', { exact: true })).toBeVisible()
   expect(writes[2]).toEqual({ user_id: null })
+  await expect(detached.getByRole('textbox', labelField)).toHaveValue('Spare')
+  await page.route('**/api/llm-providers/34', route => {
+    const data = route.request().postDataJSON()
+    expect(data).toEqual({ connection_label: '' })
+    connections[2].connection_label = null
+    return route.fulfill({ json: { ...connections[2], id: 34 } })
+  })
+  await detached.getByRole('textbox', labelField).fill('')
+  await detached.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(detached.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
+  await expect(detached.getByText('Connected', { exact: true })).toBeVisible()
+
+  const refreshLimits = detached.getByRole('button', { name: 'Refresh limits' })
+  await page.route('**/api/llm-providers/34/quota', route => route.fulfill({
+    status: 502, json: { detail: { code: 'codex_quota_unavailable', relogin_required: false } },
+  }))
+  await refreshLimits.click()
+  await expect(detached.getByRole('alert')).toBeVisible()
+  await expect(detached.getByText('Connected', { exact: true })).toBeVisible()
+  await page.route('**/api/llm-providers/34/quota', route => {
+    Object.assign(connections[2], { status: 'not_connected', oauth_connected: false })
+    return route.fulfill({ status: 401, json: { detail: { code: 'codex_quota_unavailable', relogin_required: true } } })
+  })
+  await refreshLimits.click()
+  await expect(detached.getByText('Not connected', { exact: true })).toBeVisible()
+  await expect(detached.getByRole('button', { name: 'Connect account', exact: true })).toBeEnabled()
+  await expect(detached.getByRole('region', { name: 'Usage and credits' })).toHaveCount(0)
 
   await page.route('**/api/llm-providers/32', route => {
     if (route.request().method() === 'DELETE') {
@@ -491,7 +524,7 @@ test('ChatGPT cards allow an unassigned connection alongside personal accounts a
   await expect(colleague).toHaveCount(0)
   await expect(own.getByText('Connected', { exact: true })).toBeVisible()
   await expect(limit).toHaveValue('3')
-  expect(reads.catalogue).toBe(8)
+  expect(reads.catalogue).toBe(10)
   await expect(add).toBeEnabled()
 })
 

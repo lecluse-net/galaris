@@ -37,6 +37,7 @@ fn summary(
     };
     let mut row = json!({
         "provider_id": provider.id, "user_id": provider.user_id, "label": label,
+        "connection_label": provider.configuration["connection_label"].as_str(),
         "status": status, "is_active": provider.is_active, "oauth_connected": connected,
         "updated_at": provider.updated_at, "can_stage_oauth": staging,
         "staging_acknowledged": staging && provider.subscription_acknowledged,

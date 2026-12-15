@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use url::form_urlencoded::Serializer;
 
 use super::oauth::{CLIENT_ID, CODEX_BASE, TOKEN_URL};
-use super::{load_session, refresh_after_rejection};
+use super::refresh_after_rejection;
 use crate::{
     app::llm::provider_resources::{
         client, directional, number, read_json, request_json, resource, upstream,
@@ -48,20 +48,31 @@ async fn get(
     endpoint: &str,
     models: bool,
 ) -> Result<Value, ApiError> {
-    let owner = owner.ok_or_else(denied)?;
+    if models && owner.is_none() {
+        return Err(denied());
+    }
     let client = client()?;
     let encryption = encryption(state)?;
-    let session = load_session(&state.pool, &client, encryption, id, owner, true)
-        .await
-        .map_err(|_| {
-            ApiError::new(
-                StatusCode::UNAUTHORIZED,
-                "Connect the ChatGPT subscription again",
-            )
-        })?;
+    let session = super::oauth::load_with_issuer(
+        &state.pool,
+        &client,
+        encryption,
+        id,
+        owner,
+        true,
+        &device::endpoint(TOKEN_URL),
+    )
+    .await
+    .map_err(|_| {
+        ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "Connect the ChatGPT subscription again",
+        )
+    })?;
     let rejected = session.rejected_credential_binding();
     let mut revision = session.credential_revision();
-    let mut endpoint = reqwest::Url::parse(endpoint).map_err(|_| ApiError::internal())?;
+    let mut endpoint =
+        reqwest::Url::parse(&device::endpoint(endpoint)).map_err(|_| ApiError::internal())?;
     if models {
         endpoint
             .query_pairs_mut()
@@ -113,7 +124,7 @@ async fn get(
         ));
     }
     let result = read_json(response).await?;
-    if super::oauth::current_credential_revision(&mut *state.pool.acquire().await?, id, owner)
+    if super::oauth::session_revision(&mut *state.pool.acquire().await?, id, owner)
         .await
         .map_err(|_| denied())?
         != revision

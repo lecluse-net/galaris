@@ -19,11 +19,12 @@ const REFRESH_SKEW_SECONDS: f64 = 120.0;
 const MAX_TOKEN_RESPONSE: usize = 64 * 1024;
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(20);
 
-const OWNER_CREDENTIALS: &str = "SELECT p.base_url, p.oauth_credentials
-    FROM public.llm_providers p JOIN public.users u ON u.id = p.user_id
+const SESSION_CREDENTIALS: &str = "SELECT p.base_url, p.oauth_credentials
+    FROM public.llm_providers p LEFT JOIN public.users u ON u.id = p.user_id
     WHERE p.id = $1 AND p.catalog_code = 'openai-codex' AND p.provider_type = 'openai_codex'
       AND p.is_active AND p.deleted_at IS NULL AND p.subscription_acknowledged
-      AND u.id = $2 AND u.is_active";
+      AND ((u.id = $2 AND u.is_active)
+        OR ($2 IS NULL AND p.user_id IS NULL AND p.chatgpt_configured))";
 
 pub(crate) struct CodexSession {
     access_token: String,
@@ -35,7 +36,8 @@ pub(crate) struct CodexSession {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct CredentialScope {
     provider_id: i32,
-    owner_id: i32,
+    // Only the quota reader can request an unassigned connection.
+    owner_id: Option<i32>,
 }
 
 /// In-memory binding for the bearer used by a rejected physical request.
@@ -97,19 +99,19 @@ pub(crate) async fn load_session(
         client,
         encryption,
         provider_id,
-        owner_id,
+        Some(owner_id),
         refresh,
         TOKEN_URL,
     )
     .await
 }
 
-async fn load_with_issuer(
+pub(super) async fn load_with_issuer(
     pool: &PgPool,
     client: &Client,
     encryption: &Encryption,
     provider_id: i32,
-    owner_id: i32,
+    owner_id: Option<i32>,
     refresh: bool,
     issuer: &str,
 ) -> Result<CodexSession, InferenceError> {
@@ -117,8 +119,8 @@ async fn load_with_issuer(
         provider_id,
         owner_id,
     };
-    let stored = assert_owner_credentials(
-        sqlx::query_as(OWNER_CREDENTIALS)
+    let stored = assert_session_credentials(
+        sqlx::query_as(SESSION_CREDENTIALS)
             .bind(provider_id)
             .bind(owner_id)
             .fetch_optional(pool)
@@ -250,8 +252,16 @@ pub(crate) async fn current_credential_revision(
     provider_id: i32,
     owner_id: i32,
 ) -> Result<[u8; 32], InferenceError> {
-    let stored = assert_owner_credentials(
-        sqlx::query_as(OWNER_CREDENTIALS)
+    session_revision(connection, provider_id, Some(owner_id)).await
+}
+
+pub(super) async fn session_revision(
+    connection: &mut PgConnection,
+    provider_id: i32,
+    owner_id: Option<i32>,
+) -> Result<[u8; 32], InferenceError> {
+    let stored = assert_session_credentials(
+        sqlx::query_as(SESSION_CREDENTIALS)
             .bind(provider_id)
             .bind(owner_id)
             .fetch_optional(connection)
@@ -264,19 +274,19 @@ pub(crate) async fn current_credential_revision(
 async fn locked_credentials(
     connection: &mut PgConnection,
     provider_id: i32,
-    owner_id: i32,
+    owner_id: Option<i32>,
 ) -> Result<String, InferenceError> {
-    let query = format!("{OWNER_CREDENTIALS} FOR UPDATE OF p");
+    let query = format!("{SESSION_CREDENTIALS} FOR UPDATE OF p");
     let row = sqlx::query_as(&query)
         .bind(provider_id)
         .bind(owner_id)
         .fetch_optional(connection)
         .await
         .map_err(storage_error)?;
-    assert_owner_credentials(row)
+    assert_session_credentials(row)
 }
 
-fn assert_owner_credentials(
+fn assert_session_credentials(
     row: Option<(String, Option<String>)>,
 ) -> Result<String, InferenceError> {
     let (base_url, stored) = row.ok_or(InferenceError::Forbidden)?;

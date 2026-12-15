@@ -25,11 +25,16 @@ pub(crate) async fn local_issuer(
     ISSUER.scope(address, next.run(request)).await
 }
 
-fn endpoint(url: &str) -> String {
+pub(super) fn endpoint(url: &str) -> String {
     #[cfg(test)]
-    if let Ok(local) =
-        ISSUER.try_with(|address| format!("http://{address}{}", url.strip_prefix(AUTH).unwrap()))
-    {
+    if let Ok(local) = ISSUER.try_with(|address| {
+        format!(
+            "http://{address}{}",
+            url.strip_prefix(AUTH)
+                .or_else(|| url.strip_prefix("https://chatgpt.com"))
+                .unwrap()
+        )
+    }) {
         return local;
     }
     url.to_owned()

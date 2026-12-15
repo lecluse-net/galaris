@@ -20,6 +20,10 @@ pub(in crate::app::llm::provider_router::tests) async fn issuer()
     let gate = Arc::new(Gate::default());
     let issuer_gate = gate.clone();
     let app=Router::new()
+        .route("/backend-api/wham/usage", get(|headers: axum::http::HeaderMap| async move {
+            assert_eq!(headers["authorization"], "Bearer synthetic-staged");
+            Json(json!({"rate_limit":{"primary_window":{"used_percent":18}}}))
+        }))
         .route("/api/accounts/deviceauth/usercode",post(|Json(body):Json<Value>|async move{
             assert!(body["client_id"].is_string());
             Json(json!({"device_auth_id":"synthetic-device","user_code":"SYN-123","interval":"5","expires_in":"700"}))

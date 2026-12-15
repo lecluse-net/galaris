@@ -168,6 +168,13 @@ function explainApiError(error: unknown): void {
     if (detail) error.message = detail
 }
 
+// A provider can require a new login while the application session is still valid.
+export function requiresExternalLogin(error: unknown): boolean {
+    return axios.isAxiosError<{ detail?: { relogin_required?: boolean } }>(error)
+        && error.response?.status === 401
+        && error.response.data?.detail?.relogin_required === true
+}
+
 function isAuthenticationRequest(url?: string): boolean {
     if (!url) return false
     return [
@@ -268,6 +275,7 @@ api.interceptors.response.use(
         if (
             error.response?.status === 401
             && config
+            && !requiresExternalLogin(error)
             && !config._retriedAfterRefresh
             && !isAuthenticationRequest(config.url)
         ) {

@@ -3,7 +3,7 @@
     <h3 class="text-subtitle1 text-weight-medium q-ma-none">{{ t('llm.chatGptConnections.title') }}</h3>
     <p class="text-caption q-mb-sm">{{ t('llm.chatGptConnections.hint') }}</p>
     <div class="row items-center q-gutter-sm q-mb-md">
-      <q-btn v-if="canEdit" color="primary" icon="add" :label="t('llm.chatGptConnections.add')"
+      <q-btn dense size="12px" padding="4px 8px" v-if="canEdit" color="primary" icon="add" :label="t('llm.chatGptConnections.add')"
         :disable="!canAdd" @click="emit('add')" />
       <q-btn flat round dense icon="refresh" :loading="refreshing"
         :aria-label="t('llm.chatGptConnections.refresh')" @click="emit('refresh')">
@@ -15,48 +15,54 @@
       <q-card v-for="row in rows" :key="row.provider_id ?? 'draft'" flat bordered tag="article"
         :aria-label="ownerLabel(row)">
         <q-card-section class="connection-body">
-          <div class="connection-controls" :class="{ 'connection-controls--activation': row.provider_id !== null }">
+          <h4 v-if="row.provider_id === null" class="text-subtitle2 q-ma-none">{{ ownerLabel(row) }}</h4>
+          <div class="connection-controls">
+            <q-input v-if="canEdit" class="connection-label" outlined dense maxlength="100" :disable="busy"
+              :label="t('llm.chatGptConnections.connectionLabel')" :model-value="connectionLabel(row)"
+              @update:model-value="labels.set(row.provider_id, String($event ?? ''))" />
+            <div v-else class="connection-label text-subtitle2">{{ row.connection_label }}</div>
             <div class="connection-owner">
-              <h4 v-if="!canEdit || row.user_id === null" class="text-subtitle2 q-ma-none" :class="{ 'q-mb-xs': canEdit }">
+              <h4 v-if="!canEdit && row.user_id !== null" class="text-subtitle2 q-ma-none">
                 {{ ownerLabel(row) }}
               </h4>
               <q-select v-if="canEdit" :model-value="assignment(row)" :options="userOptions(row)" option-value="id" outlined dense
                 clearable emit-value map-options :label="t('llm.chatGptConnections.owner')"
                 :disable="busy" @update:model-value="assignments.set(row.provider_id, $event)" />
             </div>
-            <q-toggle v-if="row.provider_id !== null" :model-value="row.is_active" dense class="connection-activation"
-              color="positive" :disable="!canEdit || busy" :label="t('llm.chatGptConnections.enabled')"
-              @update:model-value="row.provider_id !== null && emit('set-active', row.provider_id, $event === true)" />
             <div class="connection-meta">
-              <span v-if="isOwn(row)" class="text-caption">{{ t('llm.chatGptConnections.you') }}</span>
+              <q-toggle v-if="row.provider_id !== null" :model-value="row.is_active" dense
+                color="positive" :disable="!canEdit || busy" :aria-label="t('llm.chatGptConnections.enabled')"
+                @update:model-value="row.provider_id !== null && emit('set-active', row.provider_id, $event === true)" />
               <StatusBadge :tone="row.status === 'connected' ? 'success' : row.status === 'disabled' ? 'warning' : 'neutral'"
                 :label="t(`llm.chatGptConnections.${row.status}`)" />
             </div>
           </div>
-          <div v-if="row.user_id === null && row.oauth_connected" class="text-caption">
-            {{ t('llm.chatGptConnections.stagedUsage') }}
-          </div>
           <slot v-if="showAccount(row)" />
-          <ProviderQuotaPanel v-if="showQuotas && row.provider_id !== null && row.oauth_connected"
-            embedded :provider-id="row.provider_id" :refresh-key="row.updated_at" />
+          <component
+            :is="hasQuota(row) ? ProviderQuotaPanel : 'div'"
+            v-if="hasQuota(row) || canEdit"
+            v-bind="hasQuota(row) ? { embedded: true, providerId: row.provider_id, refreshKey: row.updated_at } : {}"
+            @login-required="emit('refresh')"
+          >
+            <q-card-actions v-if="canEdit"
+              align="right" class="connection-actions">
+              <q-btn v-if="row.provider_id === null" no-caps dense size="12px" padding="4px 8px" color="primary" :disable="busy" :label="t('common.cancel')"
+                @click="emit('discard')" />
+              <q-btn v-if="showStaging(row)" no-caps dense size="12px" padding="4px 8px" color="primary" icon="login"
+                :label="t(row.status === 'connected' ? 'llm.chatGptConnections.reconnect' : 'llm.connectExternalAccount')"
+                :disable="busy" @click="emit('stage-oauth', row.provider_id, assignment(row), changedLabel(row))" />
+              <q-btn v-if="delegatedOwner(row) !== null" no-caps dense size="12px" padding="4px 8px" color="primary" icon="login"
+                :label="t(row.status === 'connected' ? 'llm.chatGptConnections.reconnect' : 'llm.connectExternalAccount')"
+                :disable="busy" @click="connectForOwner(row)" />
+              <q-btn v-if="row.provider_id === null || assignmentChanged(row) || changedLabel(row) !== undefined" no-caps dense size="12px" padding="4px 8px" color="primary" icon="save"
+                :disable="busy" :label="t('common.save')" @click="save(row)" />
+              <slot v-else-if="isOwn(row)" name="actions" />
+              <q-btn v-if="row.provider_id !== null"
+                no-caps dense size="12px" padding="4px 8px" color="negative" icon="delete" :loading="removing" :disable="busy" :label="t('common.delete')"
+                @click="deleteId = row.provider_id" />
+            </q-card-actions>
+          </component>
         </q-card-section>
-        <q-card-actions v-if="canEdit"
-          align="right" class="connection-actions">
-          <q-btn v-if="row.provider_id === null" no-caps color="primary" :disable="busy" :label="t('common.cancel')"
-            @click="emit('discard')" />
-          <q-btn v-if="showStaging(row)" no-caps color="primary" icon="login"
-            :label="t(row.status === 'connected' ? 'llm.chatGptConnections.reconnect' : 'llm.connectExternalAccount')"
-            :disable="busy" @click="emit('stage-oauth', row.provider_id, assignment(row))" />
-          <q-btn v-if="delegatedOwner(row) !== null" no-caps color="primary" icon="login"
-            :label="t(row.status === 'connected' ? 'llm.chatGptConnections.reconnect' : 'llm.connectExternalAccount')"
-            :disable="busy" @click="connectForOwner(row)" />
-          <q-btn v-if="row.provider_id === null || assignmentChanged(row)" no-caps color="primary" icon="save"
-            :disable="busy" :label="t('common.save')" @click="emit('save-assignment', row.provider_id, assignment(row))" />
-          <slot v-else-if="isOwn(row)" name="actions" />
-          <q-btn v-if="row.provider_id !== null"
-            no-caps color="negative" icon="delete" :loading="removing" :disable="busy" :label="t('common.delete')"
-            @click="deleteId = row.provider_id" />
-        </q-card-actions>
       </q-card>
     </div>
 
@@ -98,21 +104,43 @@ const props = defineProps<{
   removing?: boolean
 }>()
 const emit = defineEmits<{
-  add: []; discard: []; refresh: []; remove: [id: number]; 'save-assignment': [id: number | null, userId: number | null]
-  'stage-oauth': [id: number | null, userId: number | null]
-  'delegate-oauth': [id: number | null, owner: { id: number; label: string }]
+  add: []; discard: []; refresh: []; remove: [id: number]
+  'save-assignment': [id: number | null, userId: number | null | undefined, label?: string]
+  'stage-oauth': [id: number | null, userId: number | null, label?: string]
+  'delegate-oauth': [id: number | null, owner: { id: number; label: string }, label?: string]
   'set-active': [id: number, active: boolean]
 }>()
 const { t } = useI18n()
 const deleteId = ref<number | null>(null)
 const deleteLabel = computed(() => {
   const row = props.rows.find(candidate => candidate.provider_id === deleteId.value)
-  return row ? ownerLabel(row) : ''
+  if (!row) return ''
+  return row.connection_label ? `${row.connection_label} (${ownerLabel(row)})` : ownerLabel(row)
 })
 const confirmDelete = computed({ get: () => deleteId.value !== null, set: (open) => { if (!open) deleteId.value = null } })
+const labels = reactive(new Map<number | null, string>())
+
+function connectionLabel(row: CardRow): string {
+  return labels.get(row.provider_id) ?? row.connection_label ?? ''
+}
+
+function changedLabel(row: CardRow): string | undefined {
+  const label = connectionLabel(row).trim()
+  return label === (row.connection_label ?? '') ? undefined : label
+}
+
+function save(row: CardRow): void {
+  const owner = assignmentChanged(row) || row.provider_id === null ? assignment(row) : undefined
+  emit('save-assignment', row.provider_id, owner, changedLabel(row))
+}
+
 const assignments = reactive(new Map<number | null, number | null>())
 
 watch(() => props.rows, (rows) => {
+  for (const id of labels.keys()) {
+    const row = rows.find(candidate => candidate.provider_id === id)
+    if (!row || changedLabel(row) === undefined) labels.delete(id)
+  }
   for (const [id, user] of assignments) {
     const row = rows.find(candidate => candidate.provider_id === id)
     if (!row || row.user_id === user) assignments.delete(id)
@@ -125,6 +153,10 @@ function assignment(row: CardRow): number | null {
 
 function assignmentChanged(row: CardRow): boolean {
   return assignment(row) !== row.user_id
+}
+
+function hasQuota(row: CardRow): row is ChatGptConnectionSummary {
+  return props.showQuotas && row.provider_id !== null && row.oauth_connected
 }
 
 function isOwn(row: CardRow): boolean {
@@ -151,7 +183,7 @@ function connectForOwner(row: CardRow): void {
   const id = delegatedOwner(row)
   if (id !== null) {
     const label = props.users.find(user => user.id === id)?.label || t('llm.chatGptConnections.user', { id })
-    emit('delegate-oauth', row.provider_id, { id, label })
+    emit('delegate-oauth', row.provider_id, { id, label }, changedLabel(row))
   }
 }
 
@@ -194,45 +226,37 @@ function ownerLabel(row: CardRow): string {
 
 .connection-controls {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: min(150px, 45%) minmax(0, 1fr);
   align-items: center;
-  gap: 4px 10px;
+  gap: 4px 8px;
 }
 
-.connection-controls--activation .connection-owner {
-  grid-column: 1 / -1;
-}
-
+.connection-label,
 .connection-owner {
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.connection-activation {
-  min-block-size: 28px;
-  min-inline-size: 0;
-  line-height: 1.35;
-}
-
 .connection-meta {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
+  grid-column: 1 / -1;
+  align-items: center;
   justify-content: flex-end;
-  gap: 2px 6px;
+  gap: 8px;
+  min-height: 28px;
 }
 
 .connection-actions {
-  padding: 0 12px 10px;
+  padding: 0;
   row-gap: 4px;
 }
 
-@container chatgpt-card (min-width: 29rem) {
-  .connection-controls--activation {
-    grid-template-columns: minmax(0, 1fr) minmax(0, auto) auto;
+@container chatgpt-card (min-width: 390px) {
+  .connection-controls {
+    grid-template-columns: clamp(100px, 100cqi - 300px, 150px) minmax(0, 1fr) auto;
   }
 
-  .connection-controls--activation .connection-owner {
+  .connection-meta {
     grid-column: auto;
   }
 }
