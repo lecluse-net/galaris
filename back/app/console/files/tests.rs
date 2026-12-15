@@ -18,6 +18,14 @@ async fn official_ssh_files_preserve_boundaries_pages_and_published_bytes() {
     let second = format!("{base}/b.txt");
     let moved = format!("{base}/c.txt");
 
+    // One unrepresentable name must not hide the rest of the SSH home.
+    let invalid = root.join("code-home/invalid\nname");
+    std::fs::write(&invalid, b"synthetic").unwrap();
+    let home = files.file_list(".".into(), false, 50, None).await.unwrap();
+    assert!(home.entries.iter().any(|e| e.path == ".ssh" && e.is_dir));
+    assert!(!home.entries.iter().any(|entry| entry.path.contains('\n')));
+    std::fs::remove_file(invalid).unwrap();
+
     files
         .file_write_text(first.clone(), "été\n".into(), false)
         .await
@@ -101,6 +109,14 @@ async fn official_ssh_files_preserve_boundaries_pages_and_published_bytes() {
         files.resource_delete_collection(".".into()).await,
         Err(FileError::Ssh(ReadError::UnsafePath))
     ));
+    let unsafe_child = root.join("code-home").join(base).join("invalid\nname");
+    std::fs::write(&unsafe_child, b"synthetic").unwrap();
+    assert!(matches!(
+        files.resource_delete_collection(base.into()).await,
+        Err(FileError::Ssh(ReadError::UnsafePath))
+    ));
+    assert!(root.join("code-home").join(&first).exists());
+    std::fs::remove_file(unsafe_child).unwrap();
     files.resource_delete_collection(base.into()).await.unwrap();
     assert!(matches!(
         files.file_info(first, false, 0).await,

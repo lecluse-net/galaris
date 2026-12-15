@@ -693,6 +693,7 @@ impl Files<'_> {
     fn children(
         &self,
         path: &Path,
+        listing: bool,
         mut add: impl FnMut(&Path, FileStat) -> Result<bool, FileError>,
     ) -> Result<(), FileError> {
         self.tick()?;
@@ -706,11 +707,24 @@ impl Files<'_> {
                 Err(error) if error.code() == ErrorCode::Session(-16) => break,
                 Err(error) => return Err(error.into()),
             };
-            let name = name.to_str().ok_or(ReadError::InvalidText)?;
+            // A listing can omit names that cannot round-trip through console://.
+            // Recursive deletion must account for every child before any mutation.
+            let Some(name) = name.to_str() else {
+                if listing {
+                    continue;
+                }
+                return Err(ReadError::InvalidText.into());
+            };
             if matches!(name, "." | "..") {
                 continue;
             }
-            if name.contains('/') || !sftp::valid_relative(name) {
+            if name.contains('/') {
+                return Err(ReadError::UnsafePath.into());
+            }
+            if name.contains('\\') || !sftp::valid_relative(name) {
+                if listing {
+                    continue;
+                }
                 return Err(ReadError::UnsafePath.into());
             }
             if !add(&path.join(name), stat)? {
@@ -758,12 +772,16 @@ impl Files<'_> {
         let mut selected = BTreeMap::new();
         let mut truncated = false;
         while let Some(node) = nodes.pop_front() {
-            self.children(&node, |child, listed| {
+            self.children(&node, true, |child, listed| {
                 if !listed.is_file() && !listed.is_dir() {
                     return Ok(true);
                 }
                 self.tick()?;
-                let stat = self.client.lstat(child)?;
+                let stat = match self.client.lstat(child) {
+                    Ok(stat) => stat,
+                    Err(error) if sftp::missing(&error) => return Ok(true),
+                    Err(error) => return Err(error.into()),
+                };
                 if !stat.is_file() && !stat.is_dir() {
                     return Ok(true);
                 }
@@ -879,7 +897,7 @@ impl Files<'_> {
             }
             let (_, stat) = self.resolve(entry.to_str().ok_or(ReadError::InvalidText)?, true)?;
             if stat.is_dir() {
-                self.children(&entry, |child, _| {
+                self.children(&entry, false, |child, _| {
                     if entries.len() + todo.len() + 1 >= MAX_TREE_ENTRIES {
                         return Err(ReadError::TooLarge.into());
                     }

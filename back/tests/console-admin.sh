@@ -47,7 +47,7 @@ status=$(console_http --fail-with-body "${admin[@]}" "${json[@]}" -d '{"operatio
 scan=$(console_http --fail-with-body "${admin[@]}" "${json[@]}" -d '{"host":"ssh-executor"}' "$console_origin/console/host-key/scan")
 pin=$(console_field key <<<"$scan")
 [[ -n "$pin" && "$scan" == *'"fingerprint":"SHA256:'* && "$status" == *"$pin"* ]]
-test "$(console_db -c "SELECT count(*) FROM connections")" = 0
+test "$(console_db -c "SELECT count(*) FROM connections c JOIN services s ON s.id=c.service_id WHERE s.code='console'")" = 0
 
 created=$(console_http --fail-with-body "${admin[@]}" "${json[@]}" -d "{\"agent_id\":$agent}" "$console_origin/console/embedded/provision") || { printf "Provisioning failed: %s\n" "$created" >&2; return 1; }
 account=$(console_number connection_id <<<"$created")
@@ -81,7 +81,7 @@ bad=$(console_http --fail-with-body "${admin[@]}" -X POST "$console_origin/conso
 rotated=$(console_http --fail-with-body "${admin[@]}" "${json[@]}" -d "{\"agent_id\":$agent}" "$console_origin/console/embedded/provision")
 test "$(console_number connection_id <<<"$rotated")" = "$account"
 [[ "$rotated" == *'"host_key_verified":true'* ]]
-test "$(console_db -c "SELECT count(*) FROM connections WHERE agent_id=$agent")" = 1
+test "$(console_db -c "SELECT count(*) FROM connections c JOIN services s ON s.id=c.service_id WHERE c.agent_id=$agent AND s.code='console'")" = 1
 # DbAdmin may be replayed without replacing the connection or resealing its key.
 before=$(console_db -c "SELECT md5(param_value) FROM connection_params WHERE connection_id=$account AND param_name='private_key'")
 "${compose[@]}" exec -T backend galaris-backend dbadmin synchronize --mode test >/dev/null
@@ -105,6 +105,8 @@ get_file() { console_http "${admin[@]}" --get --data-urlencode "agent_id=$agent"
 scheme=$(get_file --fail "$file_browser/schemes")
 [[ "$scheme" == *'"scheme":"console"'* ]]
 [ "$(console_code "${outsider[@]}" --get "${selection[@]}" "$file_browser/schemes")" = 403 ]
+home_page=$(get_file --fail-with-body --data-urlencode 'uri=console://' --data-urlencode 'limit=50' --data-urlencode 'management=false' "$file_browser/entries")
+[[ "$home_page" == *'"uri":"console://reports/"'* ]]
 page=$(get_file --fail --data-urlencode 'uri=console://reports/' --data-urlencode 'limit=1' "$file_browser/entries")
 [[ "$page" == *"$uri"* && "$page" == *'"truncated":true'* && "$page" != *'"next_cursor":null'* ]]
 metadata=$(get_file --fail --data-urlencode "uri=$uri" "$file_browser/info")
@@ -143,7 +145,8 @@ test "$(console_code "${admin[@]}" "$console_origin/code/workspaces/$workspace")
 test "$(console_code "${admin[@]}" -XPOST "$repository")" = 403
 echo 'Rust registered and reopened the same Code checkout without restoring a revoked grant.'
 console_db -c "UPDATE connections SET active=false WHERE id=$account" >/dev/null
-test "$(get_file --fail "$file_browser/schemes")" = '[]'
+remaining=$(get_file --fail "$file_browser/schemes")
+[[ "$remaining" != *'"scheme":"console"'* && "$remaining" == *'"scheme":"file"'* ]]
 test "$(console_code "${admin[@]}" --get "${selection[@]}" --data-urlencode 'uri=console://reports/' "$file_browser/entries")" = 404
 echo 'Rust Console File Browser passed with the real SFTP account.'
 

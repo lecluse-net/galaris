@@ -51,6 +51,7 @@ ln -s CLAUDE.md "$home/repo/file-alias"
 ln -s repo "$home/repo-alias"
 ln -s "$root/outside" "$home/outside"
 ssh-keygen -q -t ed25519 -N '' -f "$root/server"
+ssh-keygen -q -t rsa -b 3072 -N '' -f "$root/server-rsa"
 ssh-keygen -q -t ed25519 -N 'synthetic-secret' -f "$root/client"
 mkdir "$home/.ssh"
 cp "$root/client.pub" "$home/.ssh/authorized_keys"
@@ -62,6 +63,7 @@ cat > "$root/sshd_config" <<EOF
 ListenAddress 127.0.0.1
 Port $port
 HostKey $root/server
+HostKey $root/server-rsa
 PidFile $root/sshd.pid
 AuthorizedKeysFile .ssh/authorized_keys
 AllowUsers fixture fixture-code
@@ -88,7 +90,17 @@ until ssh-keyscan -T 1 -t ed25519 -p "$port" 127.0.0.1 >/dev/null 2>&1; do
     fi
     sleep 1
 done
-if ! GALARIS_TEST_SFTP_FIXTURE="$root" cargo test "$@" "${GALARIS_TEST_SFTP_FILTER:-app::console::}" -- --include-ignored --test-threads=1; then
+export GALARIS_TEST_SFTP_FIXTURE="$root"
+run_console_tests() {
+    if [ -n "${GALARIS_TEST_SFTP_FILTER:-}" ]; then
+        cargo test "$@" "$GALARIS_TEST_SFTP_FILTER" -- --include-ignored --test-threads=1
+        return
+    fi
+    # The build has no database. The PostgreSQL runner owns the postgres_* tests.
+    cargo test "$@" app::console:: -- --test-threads=1 &&
+        cargo test "$@" official_ssh_ -- --ignored --test-threads=1
+}
+if ! run_console_tests "$@"; then
     cat "$root/ssh.log" >&2
     exit 1
 fi

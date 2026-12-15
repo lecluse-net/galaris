@@ -69,6 +69,13 @@ async fn official_ssh_console_reads_one_exact_file_with_pinned_authentication() 
         credentials.passphrase = Some("synthetic-secret".into());
         credentials
     };
+    // A migrated account may pin the RSA key even when OpenSSH also offers Ed25519.
+    let mut migrated = trusted();
+    migrated.known_host_key = read("server-rsa.pub");
+    assert_eq!(
+        read_text(migrated, "repo/CLAUDE.md".into(), 23).await,
+        Ok(Some("Instructions synthèse\n".into()))
+    );
     assert_eq!(
         read_text(trusted(), "repo/CLAUDE.md".into(), 23).await,
         Ok(Some("Instructions synthèse\n".into()))

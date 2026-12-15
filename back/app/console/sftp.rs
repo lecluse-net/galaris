@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use ssh2::{ErrorCode, FileStat, Session, Sftp};
+use ssh2::{ErrorCode, FileStat, MethodType, Session, Sftp};
 use tokio::{net::TcpStream, sync::Semaphore};
 
 const MAX_TEXT_BYTES: usize = 32_000;
@@ -106,11 +106,7 @@ pub(super) async fn with_session_for<T: Send + 'static>(
     } = credentials;
     // The OpenSSH PEM decoder expects a terminated closing armour line.
     let private_key = format!("{}\n", private_key.trim());
-    with_handshake(host, port, deadline, move |session, deadline| {
-        let (key, _) = session.host_key().ok_or(ReadError::HostKeyMismatch)?;
-        if !pins.iter().any(|pin| pin == key) {
-            return Err(ReadError::HostKeyMismatch);
-        }
+    with_handshake(host, port, deadline, Some(pins), move |session, deadline| {
         set_timeout(session, deadline)?;
         session
             .userauth_pubkey_memory(&username, None, &private_key, passphrase.as_deref())
@@ -125,7 +121,7 @@ pub(super) async fn with_session_for<T: Send + 'static>(
 }
 
 pub(super) async fn scan_host(host: String, port: u16) -> Result<(String, String), ReadError> {
-    with_handshake(host, port, READ_DEADLINE, |session, _| {
+    with_handshake(host, port, READ_DEADLINE, None, |session, _| {
         let (key, _) = session.host_key().ok_or(ReadError::HostKeyMismatch)?;
         super::keys::describe_host_key(key).ok_or(ReadError::InvalidConfiguration)
     })
@@ -142,6 +138,7 @@ async fn with_handshake<T: Send + 'static>(
     host: String,
     port: u16,
     budget: Duration,
+    pins: Option<Vec<Vec<u8>>>,
     operation: impl FnOnce(&Session, Instant) -> Result<T, ReadError> + Send + 'static,
 ) -> Result<T, ReadError> {
     if port == 0 || !valid_host(&host) {
@@ -169,8 +166,17 @@ async fn with_handshake<T: Send + 'static>(
                 .map_err(|_| ReadError::Transport)?;
             let mut session = Session::new().map_err(|_| ReadError::Transport)?;
             session.set_tcp_stream(socket);
+            if let Some(keys) = &pins {
+                prefer_pinned_keys(&session, keys)?;
+            }
             set_timeout(&session, deadline)?;
             session.handshake().map_err(|e| transport_error(&e))?;
+            if let Some(keys) = pins {
+                let (key, _) = session.host_key().ok_or(ReadError::HostKeyMismatch)?;
+                if !keys.iter().any(|pin| pin == key) {
+                    return Err(ReadError::HostKeyMismatch);
+                }
+            }
             set_timeout(&session, deadline)?;
             operation(&session, deadline)
         })
@@ -179,6 +185,34 @@ async fn with_handshake<T: Send + 'static>(
     })
     .await
     .map_err(|_| ReadError::Timeout)?
+}
+
+// A server can offer several keys. Preserve libssh2's preference order among
+// the configured keys. RSA SHA-2 signatures use the ssh-rsa public key format.
+fn prefer_pinned_keys(session: &Session, pins: &[Vec<u8>]) -> Result<(), ReadError> {
+    let methods = session
+        .supported_algs(MethodType::HostKey)
+        .map_err(|_| ReadError::InvalidConfiguration)?
+        .into_iter()
+        .filter(|method| {
+            let algorithm = match *method {
+                "rsa-sha2-512" | "rsa-sha2-256" => "ssh-rsa",
+                other => other,
+            };
+            pins.iter().any(|key| matches_algorithm(key, algorithm))
+        })
+        .collect::<Vec<_>>();
+    if methods.is_empty() {
+        return Err(ReadError::InvalidConfiguration);
+    }
+    session
+        .method_pref(MethodType::HostKey, &methods.join(","))
+        .map_err(|_| ReadError::InvalidConfiguration)
+}
+
+fn matches_algorithm(key: &[u8], algorithm: &str) -> bool {
+    key.strip_prefix(&(algorithm.len() as u32).to_be_bytes())
+        .is_some_and(|rest| rest.starts_with(algorithm.as_bytes()))
 }
 
 fn host_pins(credentials: &ConsoleCredentials) -> Result<Vec<Vec<u8>>, ReadError> {
@@ -223,11 +257,7 @@ fn host_pins(credentials: &ConsoleCredentials) -> Result<Vec<Vec<u8>>, ReadError
         let key = STANDARD
             .decode(data)
             .map_err(|_| ReadError::InvalidConfiguration)?;
-        let algorithm_len = (algorithm.len() as u32).to_be_bytes();
-        if !key
-            .strip_prefix(&algorithm_len)
-            .is_some_and(|rest| rest.starts_with(algorithm.as_bytes()))
-        {
+        if !matches_algorithm(&key, algorithm) {
             return Err(ReadError::InvalidConfiguration);
         }
         pins.push(key);
