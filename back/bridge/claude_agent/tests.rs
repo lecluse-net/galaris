@@ -7,6 +7,9 @@ use crate::app::harness::contracts::{
     AIMessage, MessageType, ModelParameters, PromptMessage, PromptRole,
 };
 
+pub(crate) mod model;
+use model::{MockModel, Reply};
+
 mod image;
 mod interrupt;
 
@@ -296,76 +299,20 @@ async fn a_frame_larger_than_one_mebibyte_is_refused_before_deserialization() {
 #[tokio::test]
 #[ignore = "requires the pinned Claude Agent SDK bundled executable"]
 async fn official_cli_streams_a_turn_through_a_loopback_provider() {
-    use axum::{Json, Router, extract::State, http::HeaderMap, routing::post};
-    use std::sync::Mutex;
-
-    #[derive(Default)]
-    struct Probe {
-        streamed_requests: Mutex<Vec<Value>>,
-        unauthorized: std::sync::atomic::AtomicBool,
-    }
-
-    let state = Arc::new(Probe::default());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let gateway = format!("http://{}", listener.local_addr().unwrap());
-    let app = Router::new()
-        .route("/v1/messages/count_tokens", post(|| async { Json(json!({"input_tokens":11})) }))
-        .route(
-            "/v1/messages",
-            post(
-                |State(state): State<Arc<Probe>>, headers: HeaderMap, Json(request): Json<Value>| async move {
-                    if headers.get("x-api-key").and_then(|value| value.to_str().ok()) != Some(SCOPED_CREDENTIAL) {
-                        state.unauthorized.store(true, std::sync::atomic::Ordering::Relaxed);
-                    }
-                    let mut completion = json!({
-                        "type": "message",
-                        "id": "msg_synthetic",
-                        "role": "assistant",
-                        "model": WIRE_MODEL,
-                        "content":[{"type":"text","text":"Qualified Rust turn"}],
-                        "usage":{"input_tokens":11,"output_tokens":4},
-                        "stop_reason":"end_turn",
-                        "stop_sequence":null
-                    });
-                    if request["stream"] != true {
-                        return (
-                            [("content-type", "application/json")],
-                            completion.to_string(),
-                        );
-                    }
-                    state.streamed_requests.lock().unwrap().push(request);
-                    completion["content"] = json!([]);
-                    completion["stop_reason"] = Value::Null;
-                    let events = [
-                        json!({"type":"message_start","message":completion}),
-                        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
-                        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Qualified "}}),
-                        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Rust turn"}}),
-                        json!({"type":"content_block_stop","index":0}),
-                        json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":4}}),
-                        json!({"type":"message_stop"}),
-                    ];
-                    let body: String = events.iter().map(|event| {
-                        format!("event: {}\ndata: {event}\n\n", event["type"].as_str().unwrap())
-                    }).collect();
-                    ([("content-type", "text/event-stream")], body)
-                },
-            ),
-        )
-        .with_state(Arc::clone(&state));
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-
+    let model = MockModel::start(
+        SCOPED_CREDENTIAL,
+        vec![Reply::Text(&["Qualified ", "Rust turn"])],
+    ).await;
     let root = scratch();
     let request = request();
     let binary = std::env::var_os("GALARIS_TEST_CLAUDE_CLI").expect("set the bundled CLI path");
-    let driver = driver(&root.0, binary.into(), &request, &gateway);
+    let driver = driver(&root.0, binary.into(), &request, model.url.as_str());
     let events = timeout(
         Duration::from_secs(30),
         driver.stream(request).collect::<Vec<_>>(),
     )
     .await
     .expect("pinned CLI qualification deadline");
-    server.abort();
     let mut text = String::new();
     let mut result = None;
     for event in events {
@@ -380,14 +327,9 @@ async fn official_cli_streams_a_turn_through_a_loopback_provider() {
     let result = result.expect("pinned CLI closed without a terminal result");
     assert_eq!(result.text, text);
     assert_eq!(result.usage.output_tokens, 4);
-    assert!(
-        !state
-            .unauthorized
-            .load(std::sync::atomic::Ordering::Relaxed)
-    );
-    let requests = state.streamed_requests.lock().unwrap();
-    assert_eq!(requests.len(), 1);
+    let requests = model.verify();
     let body = &requests[0];
+    assert_eq!(body["stream"], true);
     assert!(body["tools"].as_array().is_none_or(Vec::is_empty));
     assert!(
         body["system"]
@@ -397,4 +339,29 @@ async fn official_cli_streams_a_turn_through_a_loopback_provider() {
     let messages = body["messages"].to_string();
     assert!(messages.contains("Synthetic earlier reply"));
     assert!(messages.contains("Synthetic current question"));
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned Claude Agent SDK bundled executable"]
+async fn official_cli_rejects_a_model_tool_proposal_outside_the_catalogue() {
+    let model = MockModel::start(
+        SCOPED_CREDENTIAL,
+        vec![Reply::Tool {
+            name: "unavailable_sample_tool",
+            input: json!({"title":"Atlas"}),
+        }],
+    ).await;
+    let root = scratch();
+    let request = request();
+    let binary = std::env::var_os("GALARIS_TEST_CLAUDE_CLI").expect("set the bundled CLI path");
+    let driver = driver(&root.0, binary.into(), &request, model.url.as_str());
+    let events = timeout(Duration::from_secs(30), driver.stream(request).collect::<Vec<_>>())
+        .await
+        .expect("pinned CLI tool qualification deadline");
+    assert!(matches!(
+        events.last(),
+        Some(Err(InferenceError::Protocol("Claude Agent attempted an unadmitted tool call.")))
+    ));
+    assert!(!events.iter().any(|event| matches!(event, Ok(DriverEvent::Completed(_)))));
+    assert!(model.verify()[0]["tools"].as_array().is_none_or(Vec::is_empty));
 }

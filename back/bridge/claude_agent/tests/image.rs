@@ -1,6 +1,3 @@
-use std::sync::Mutex;
-
-use axum::{Json, Router, extract::State, http::HeaderMap, routing::post};
 use base64::{Engine, engine::general_purpose::STANDARD};
 
 use super::*;
@@ -11,27 +8,11 @@ const PNG: &str =
 const QUESTION: &str = "Describe the synthetic image in one sentence.";
 const ANSWER: &str = "It is a synthetic pixel.";
 
-#[derive(Default)]
-struct Probe {
-    generations: Mutex<Vec<(bool, Value)>>,
-}
-
 #[tokio::test]
 #[ignore = "requires the pinned Claude Agent SDK bundled executable"]
 async fn official_cli_transmits_one_png_and_cleans_the_workspace() {
     let root = scratch();
-    let probe = Arc::new(Probe::default());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let gateway = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
-    let app = Router::new()
-        .route("/v1/messages", post(capture_generation))
-        .route(
-            "/v1/messages/count_tokens",
-            post(|| async { Json(json!({"input_tokens":11})) }),
-        )
-        .with_state(probe.clone());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-
+    let model = MockModel::start(SCOPED_CREDENTIAL, vec![Reply::Text(&[ANSWER])]).await;
     let mut request = request();
     request.prompt = QUESTION.into();
     request.history.clear();
@@ -41,7 +22,7 @@ async fn official_cli_transmits_one_png_and_cleans_the_workspace() {
         ClaudeConfig::new(
             binary.into(),
             root.0.clone(),
-            gateway,
+            model.url.clone(),
             WIRE_MODEL.into(),
             ClaudeGrant::new(request.run_id, request.llm_id, SCOPED_CREDENTIAL.into()),
         )
@@ -53,7 +34,6 @@ async fn official_cli_transmits_one_png_and_cleans_the_workspace() {
         driver.stream(request).collect::<Vec<_>>(),
     )
     .await;
-    server.abort();
     let events = events.expect("pinned CLI image qualification deadline");
     let (terminal, messages) = events.split_last().expect("Claude returned no result");
     let Ok(DriverEvent::Completed(completion)) = terminal else {
@@ -73,11 +53,8 @@ async fn official_cli_transmits_one_png_and_cleans_the_workspace() {
     assert_eq!(text, ANSWER);
     assert_eq!(fs::read_dir(&root.0).unwrap().count(), 0);
 
-    let generations = probe.generations.lock().unwrap();
-    let [(scoped, body)] = generations.as_slice() else {
-        panic!("expected exactly one native image generation")
-    };
-    assert!(*scoped);
+    let generations = model.verify();
+    let body = &generations[0];
     assert_eq!(body["model"], WIRE_MODEL);
     assert_eq!(body["stream"], true);
     assert!(body["tools"].is_null() || body["tools"] == json!([]));
@@ -110,36 +87,4 @@ async fn official_cli_transmits_one_png_and_cleans_the_workspace() {
         image["source"],
         json!({"type":"base64","media_type":"image/png","data":PNG})
     );
-}
-
-async fn capture_generation(
-    State(probe): State<Arc<Probe>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> ([(&'static str, &'static str); 1], String) {
-    let scoped = headers
-        .get("x-api-key")
-        .and_then(|value| value.to_str().ok())
-        == Some(SCOPED_CREDENTIAL);
-    probe.generations.lock().unwrap().push((scoped, body));
-    let frames = [
-        json!({"type":"message_start","message":{"type":"message","id":"msg_synthetic_png",
-            "role":"assistant","model":WIRE_MODEL,"content":[],"stop_reason":null,"stop_sequence":null,
-            "usage":{"input_tokens":11,"output_tokens":0}}}),
-        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
-        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":ANSWER}}),
-        json!({"type":"content_block_stop","index":0}),
-        json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":4}}),
-        json!({"type":"message_stop"}),
-    ];
-    let wire = frames
-        .iter()
-        .map(|event| {
-            format!(
-                "event: {}\ndata: {event}\n\n",
-                event["type"].as_str().unwrap()
-            )
-        })
-        .collect();
-    ([("content-type", "text/event-stream")], wire)
 }

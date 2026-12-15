@@ -2,11 +2,10 @@ use std::{
     fs::DirBuilder,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
     time::Duration,
 };
 
-use axum::{Json, Router, extract::State, routing::post};
+use crate::bridge::claude_agent::tests::model::{MockModel, Reply};
 use futures_util::StreamExt;
 use url::Url;
 
@@ -27,17 +26,10 @@ const RESPONSE: &str = "Reprise synthétique achevée.";
 #[tokio::test]
 #[ignore = "requires the pinned Claude Agent SDK bundled executable"]
 async fn official_cli_restores_the_exact_decision_without_replaying_the_tool() {
-    let captured = Arc::new(Mutex::new(Vec::new()));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
-    let app = Router::new()
-        .route(
-            "/v1/messages/count_tokens",
-            post(|| async { Json(json!({"input_tokens":11})) }),
-        )
-        .route("/v1/messages", post(model))
-        .with_state(Arc::clone(&captured));
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let model = MockModel::start(
+        "galaris-deep-v1.synthetic-resume",
+        vec![Reply::Text(&[RESPONSE]), Reply::Text(&[RESPONSE])],
+    ).await;
     let binary = PathBuf::from(
         std::env::var_os("GALARIS_TEST_CLAUDE_CLI").expect("set the bundled CLI path"),
     );
@@ -54,7 +46,7 @@ async fn official_cli_restores_the_exact_decision_without_replaying_the_tool() {
     run_resume(
         &root.0,
         &binary,
-        &url,
+        &model.url,
         capsule
             .resolve(CALL, &arguments, ToolDecision::Approved("{\"items\":[]}"))
             .unwrap(),
@@ -63,15 +55,14 @@ async fn official_cli_restores_the_exact_decision_without_replaying_the_tool() {
     run_resume(
         &root.0,
         &binary,
-        &url,
+        &model.url,
         capsule
             .resolve(CALL, &arguments, ToolDecision::Denied)
             .unwrap(),
     )
     .await;
-    server.abort();
-    let requests = captured.lock().unwrap();
-    assert_eq!(requests.len(), 2);
+    let requests = model.verify();
+    assert!(requests.iter().all(|request| request["stream"] == true));
     for (request, (content, is_error)) in requests
         .iter()
         .zip([("{\"items\":[]}", false), (DENIED, true)])
@@ -162,37 +153,4 @@ async fn run_resume(root: &Path, binary: &Path, url: &Url, continuation: ToolCon
     assert!(
         matches!(events.last(), Some(Ok(DriverEvent::Completed(result))) if result.text == RESPONSE && result.usage.tool_calls == 0)
     );
-}
-
-async fn model(
-    State(captured): State<Arc<Mutex<Vec<Value>>>>,
-    Json(request): Json<Value>,
-) -> ([(&'static str, &'static str); 1], String) {
-    let mut message = json!({"type":"message","id":"msg_approval_continuation","role":"assistant",
-        "model":MODEL,"content":[{"type":"text","text":RESPONSE}],"stop_reason":"end_turn",
-        "stop_sequence":null,"usage":{"input_tokens":11,"output_tokens":4}});
-    if request["stream"] != true {
-        return ([("content-type", "application/json")], message.to_string());
-    }
-    captured.lock().unwrap().push(request);
-    message["content"] = json!([]);
-    message["stop_reason"] = Value::Null;
-    let frames = [
-        json!({"type":"message_start","message":message}),
-        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
-        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":RESPONSE}}),
-        json!({"type":"content_block_stop","index":0}),
-        json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":4}}),
-        json!({"type":"message_stop"}),
-    ];
-    let body = frames
-        .iter()
-        .map(|frame| {
-            format!(
-                "event: {}\ndata: {frame}\n\n",
-                frame["type"].as_str().unwrap()
-            )
-        })
-        .collect();
-    ([("content-type", "text/event-stream")], body)
 }
