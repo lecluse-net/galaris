@@ -123,7 +123,7 @@ asyncio.run(main())'
     test "$ready" = held
 
     failure=$(timeout 8s "${compose[@]}" exec -T -e POSTGRES_DB=rust_legacy -e DB_LOCK_TIMEOUT_MS=200 \
-        backend galaris-backend dbadmin synchronize --mode test 2>&1) || status=$?
+        backend galaris-backend dbadmin synchronize --mode test </dev/null 2>&1) || status=$?
     if [[ "$status" != 1 || "$failure" != *'SQLSTATE 55P03'* ]]; then
         printf 'Rust DbAdmin did not respect the lock held by Python (status %s): %s\n' "$status" "$failure" >&2
         return 1

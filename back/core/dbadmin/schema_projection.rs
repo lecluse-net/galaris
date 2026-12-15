@@ -1,4 +1,6 @@
 mod archive;
+mod split_unique;
+pub use split_unique::SplitUniqueIndex;
 
 use sqlx::PgConnection;
 
@@ -15,6 +17,7 @@ pub enum SchemaProjection {
     RenameAliases(Aliases),
     RenameOwned(RenameOwned),
     RetireUnique(RetireUnique),
+    SplitUniqueIndex(SplitUniqueIndex),
     ArchiveLegacy(ArchiveLegacy),
 }
 
@@ -23,6 +26,7 @@ impl SchemaProjection {
         match self {
             Self::RenameAliases(aliases) => aliases.apply(connection).await,
             Self::RenameOwned(rename) => rename.apply(connection).await,
+            Self::SplitUniqueIndex(index) => index.apply(connection).await,
             Self::RetireUnique(unique) => unique.apply(connection).await,
             Self::ArchiveLegacy(archive) => archive.apply(connection).await,
         }

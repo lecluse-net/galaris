@@ -117,9 +117,22 @@ dbadmin() {
     "${compose[@]}" exec -T backend galaris-backend dbadmin "$@"
 }
 
+# Keep the CLI available against an empty database. The HTTP server reads
+# application tables on startup and must wait for the first real sync.
+start_dbadmin_cli() {
+    "${compose[@]}" up --no-build --detach --wait --wait-timeout 60 postgres
+    "${compose[@]}" -f - up --no-build --detach --no-deps backend <<'YAML'
+services:
+    backend:
+        entrypoint: ["sleep", "infinity"]
+        healthcheck:
+            disable: true
+YAML
+}
+
 if [[ "$scope" == "--upgrade" ]]; then
     "${compose[@]}" build backend
-    "${compose[@]}" up --detach --wait --wait-timeout 60 backend
+    start_dbadmin_cli
     source back/tests/dbadmin/legacy-python.sh
     exit 0
 fi
@@ -335,7 +348,7 @@ if [[ "$scope" == "--dbadmin" ]]; then
 else
     "${compose[@]}" run --rm --no-deps unit
 fi
-"${compose[@]}" up --detach --wait --wait-timeout 60 backend
+start_dbadmin_cli
 
 request() {
     "${compose[@]}" exec -T backend curl --silent --show-error --max-time 5 "$@"
@@ -355,21 +368,9 @@ assert_readiness() {
 }
 
 base=http://127.0.0.1:8000/api/health
-test "$(request --fail "$base")" = '{"status":"ok"}'
-assert_readiness 200 ready ok
-backend=$("${compose[@]}" ps -q backend)
 "${compose[@]}" exec -T backend sh -ec '! command -v atlas'
 test "$("${compose[@]}" exec -T postgres psql -XAt -U rust_test -d rust_test \
     -c "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")" = 0
-
-"${compose[@]}" stop postgres
-assert_readiness 503 not_ready error
-test "$(request --fail "$base/live")" = '{"status":"ok"}'
-
-"${compose[@]}" up --detach --wait --wait-timeout 60 postgres backend
-assert_readiness 200 ready ok
-test "$("${compose[@]}" ps -q backend)" = "$backend"
-echo 'Rust HTTP probes passed with PostgreSQL available, unavailable, and restored.'
 
 role_manifest=$(cat <<'JSON'
 {
@@ -1130,7 +1131,7 @@ dbadmin ddl apply - <<<"$enum_pruned" >/dev/null
 test "$(database -c 'SELECT phase, label FROM "Enum fixture".enum_audit ORDER BY phase DESC')" = $'before|queued\nafter|closed'
 test "$(database -c 'SELECT status FROM "Enum fixture".jobs WHERE id = 4')" = closed
 test "$(database -c 'SELECT status IS NULL FROM "Enum fixture".jobs WHERE id = 3')" = t
-test "$(database -c 'INSERT INTO "Enum fixture".jobs (id) VALUES (5) RETURNING status' | head -1)" = ready
+test "$(database -q -c 'INSERT INTO "Enum fixture".jobs (id) VALUES (5) RETURNING status')" = ready
 test "$(database -c "SELECT obj_description('\"Enum fixture\".state'::regtype, 'pg_type')")" = 'Synthetic states'
 test "$(database -c "SELECT count(*) FROM pg_type t, LATERAL aclexplode(t.typacl) a WHERE t.oid = '\"Enum fixture\".state'::regtype AND (a.grantee = 0 OR pg_get_userbyid(a.grantee) = 'enum_observer' AND NOT a.is_grantable)")" = 0
 test "$(database -c "SELECT has_type_privilege('enum_observer', '\"Enum fixture\".state', 'USAGE WITH GRANT OPTION')")" = t
@@ -1144,7 +1145,7 @@ test "$(database -c 'SELECT statuses FROM "Enum fixture".arrays WHERE id = 1')" 
 test "$(database -c 'SELECT statuses FROM "Enum fixture".arrays WHERE id = 4')" = '{closed,closed,NULL}'
 test "$(database -c 'SELECT cardinality(statuses) = 0 FROM "Enum fixture".arrays WHERE id = 2')" = t
 test "$(database -c 'SELECT statuses IS NULL FROM "Enum fixture".arrays WHERE id = 3')" = t
-test "$(database -c 'INSERT INTO "Enum fixture".arrays (id) VALUES (5) RETURNING initial' | head -1)" = '[-2:0]={ready,NULL,closed}'
+test "$(database -q -c 'INSERT INTO "Enum fixture".arrays (id) VALUES (5) RETURNING initial')" = '[-2:0]={ready,NULL,closed}'
 test "$(database -c "SELECT indisvalid FROM pg_index WHERE indexrelid = '\"Enum fixture\".array_states'::regclass")" = t
 [[ "$(dbadmin ddl apply - <<<"$enum_pruned")" == *'"steps": []'* ]]
 enum_compacted=$(dbadmin ddl export 'Enum fixture')
@@ -1177,7 +1178,7 @@ fi
 test "$(dbadmin ddl export 'Enum fixture')" = "$enum_ordered"
 enum_with_default="${enum_with_default%\}}, \"enum_mappings\": {\"Enum fixture\": {\"state\": {}}}}"
 dbadmin ddl apply - <<<"$enum_with_default" >/dev/null
-test "$(database -c 'INSERT INTO "Enum fixture".jobs (id) VALUES (6) RETURNING status' | head -1)" = waiting
+test "$(database -q -c 'INSERT INTO "Enum fixture".jobs (id) VALUES (6) RETURNING status')" = waiting
 echo 'PostgreSQL ENUM changes, default values, delegated grants, migration hooks, rollback and idempotency passed.'
 
 database <<'SQL' >/dev/null
@@ -1811,6 +1812,7 @@ source back/tests/dbadmin/text-search.sh
 source back/tests/dbadmin/casts.sh
 source back/tests/dbadmin/conversions.sh
 source back/tests/dbadmin/event-triggers.sh
+source back/tests/dbadmin/model-reference.sh
 source back/tests/dbadmin/trigger-modes.sh
 source back/tests/dbadmin/trigger-replacement.sh
 source back/tests/dbadmin/partition-trigger-replacement.sh
@@ -3961,8 +3963,7 @@ test "$(database -c "SELECT to_regclass('public.users') IS NULL")" = t
 test "$(database -c "SELECT count(*) FROM information_schema.columns WHERE table_name = 'params' AND column_name = 'default_digest'")" = 0
 first=$(dbadmin synchronize --mode test)
 [[ "$first" == *'"verdict":"converged"'* && "$first" == *'"schema_changed":true'* ]]
-source back/tests/webhook-retired.sh
-assert_legacy_webhook_retired http://127.0.0.1:8000
+database -c "INSERT INTO public.file_stores(id, code) VALUES ('71000000-0000-4000-8000-000000000001', 'disk') ON CONFLICT(code) DO NOTHING" >/dev/null
 test "$(database -c "
     SELECT to_regclass('public.agent_groups') IS NOT NULL
        AND to_regclass('public.files') IS NOT NULL
@@ -4028,11 +4029,42 @@ if "${compose[@]}" exec -T -e ENCRYPTION_MASTER_KEY='a different synthetic maste
 fi
 test "$(database -c "SELECT value FROM params WHERE name = 'AUTH_SECRET_KEY'")" = "$previous_key"
 
+# The Python database must not inherit the HTTP fixture's disk identity.
+if [[ -n "${RUST_DBADMIN_LEGACY_IMAGE:-}" ]]; then
+    source back/tests/dbadmin/legacy-python.sh
+fi
+
+# Keep background workers offline until schema and data migration tests finish.
+# The server's multimedia worker needs a managed FileStore for readiness.
+compose+=(-f compose.rust-document-tests.yaml)
+disk_store=$(database -c "SELECT id FROM public.file_stores WHERE code='disk'")
+"${compose[@]}" up --no-build --detach --wait --wait-timeout 60 backend
+"${compose[@]}" exec -T backend sh -ec 'printf "%s\n" "$1" > "$GALARIS_FILE_ROOT/.store-uuid"' _ "$disk_store"
+for ((attempt=0; attempt<30; attempt++)); do
+    if request --fail "$base/ready" | jq -e '.status == "ready"' >/dev/null; then break; fi
+    sleep 1
+done
+test "$(request --fail "$base")" = '{"status":"ok"}'
+assert_readiness 200 ready ok
+backend=$("${compose[@]}" ps -q backend)
+"${compose[@]}" stop postgres
+assert_readiness 503 not_ready error
+test "$(request --fail "$base/live")" = '{"status":"ok"}'
+
+"${compose[@]}" up --detach --wait --wait-timeout 60 postgres backend
+assert_readiness 200 ready ok
+test "$("${compose[@]}" ps -q backend)" = "$backend"
+echo 'Rust HTTP probes passed with PostgreSQL available, unavailable, and restored.'
+source back/tests/webhook-retired.sh
+assert_legacy_webhook_retired http://127.0.0.1:8000
 database <<'SQL' >/dev/null
-INSERT INTO users (email, hashed_password, is_active)
-VALUES ('reader@example.invalid', 'synthetic', true), ('operator@example.invalid', 'synthetic', true);
+-- The historical PyJWT below names user 2. Earlier fixtures consume sequence
+-- values even when their transactions roll back.
+INSERT INTO users (id, email, hashed_password, is_active)
+VALUES (910000099, 'reader@example.invalid', 'synthetic', true), (2, 'operator@example.invalid', 'synthetic', true);
 INSERT INTO user_tokens(user_id, token_encrypted, token_hash, enabled)
-SELECT id, 'synthetic', encode(sha256(convert_to('ut_' || split_part(email, '@', 1), 'UTF8')), 'hex'), true FROM users;
+SELECT id, 'synthetic', encode(sha256(convert_to('ut_' || split_part(email, '@', 1), 'UTF8')), 'hex'), true
+FROM users WHERE email IN ('reader@example.invalid', 'operator@example.invalid');
 INSERT INTO assignments (user_id, role_id, is_default) SELECT users.id, roles.id, true FROM users CROSS JOIN roles
 WHERE users.email = 'operator@example.invalid' AND roles.code = 'admin';
 SQL
@@ -4098,10 +4130,6 @@ database -c "UPDATE public.users SET hashed_password = 'synthetic' WHERE email =
 [[ "$(dbadmin synchronize --mode test)" == *'"verdict":"converged"'* ]]
 test "$(database -c "SELECT attnotnull FROM pg_attribute WHERE attrelid = 'public.users'::regclass AND attname = 'hashed_password'")" = t
 echo 'PostgreSQL convergence, parameter key preservation, and core access checks passed.'
-
-if [[ -n "${RUST_DBADMIN_LEGACY_IMAGE:-}" ]]; then
-    source back/tests/dbadmin/legacy-python.sh
-fi
 
 database -c 'CREATE DATABASE dbadmin_model_objects_test' >/dev/null
 database -c 'CREATE DATABASE dbadmin_contraction_test' >/dev/null

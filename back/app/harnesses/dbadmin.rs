@@ -70,9 +70,7 @@ async fn table_exists(db: &mut PgConnection, name: &str) -> Result<bool, sqlx::E
 }
 
 async fn archive_tables(db: &mut PgConnection) -> Result<(), DbAdminError> {
-    sqlx::query("CREATE SCHEMA IF NOT EXISTS galaris_retired_harnesses")
-        .execute(&mut *db)
-        .await?;
+    crate::core::dbadmin::ensure_schema(db, "galaris_retired_harnesses").await?;
     for table in ARCHIVE_TABLES {
         if table_exists(db, &format!("public.{table}")).await? {
             // Fixed identifiers and a single transaction. A mismatch blocks the

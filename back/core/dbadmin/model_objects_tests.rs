@@ -412,6 +412,7 @@ async fn declared_objects_converge_on_postgresql() {
             .await
             .unwrap();
     assert!(empty, "use an empty disposable database");
+    super::reference::compare_compilers(&mut connection).await;
 
     sqlx::raw_sql(
         r#"

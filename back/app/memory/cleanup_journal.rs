@@ -20,6 +20,7 @@ pub(super) static STORAGE_CLEANUP: ModuleReconciler = ModuleReconciler {
 
 fn reconcile(db: &mut PgConnection) -> Operation<'_, ()> {
     Box::pin(async move {
+        crate::core::dbadmin::ensure_schema(db, "galaris_memory_runtime").await?;
         // This declaration contains only static, single-statement DDL.
         // Execute it in the reconciler's existing transaction.
         for ddl in include_str!("cleanup_journal/schema.sql")

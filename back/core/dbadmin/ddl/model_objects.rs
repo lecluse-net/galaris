@@ -267,7 +267,7 @@ pub(in crate::core::dbadmin) fn canonicalize(
             })?;
             compiled.definition = format!("CREATE OR REPLACE {keyword} public.{definition}");
         }
-        if compiled.definition.contains(schema) || !compiled.valid() {
+        if (schema != "public" && compiled.definition.contains(schema)) || !compiled.valid() {
             return Err(DbAdminError::Plan(format!(
                 "Module {} compiled a non-portable definition for {key}",
                 object.module

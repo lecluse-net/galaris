@@ -174,7 +174,7 @@ impl Ddl {
     }
 
     pub(super) fn from_model_schema(schema: Schema, enums: &[&super::model::Enum]) -> Self {
-        // The temporary model schema belongs to the compiler connection.
+        // The build catalogue belongs to the disposable PostgreSQL instance.
         // Its ACL and owner do not describe the public application schema.
         let filters = Filters::model_schema(&schema);
         let mappings = enums

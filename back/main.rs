@@ -21,6 +21,10 @@ use crate::core::{
 #[tokio::main]
 async fn main() -> Result<ExitCode, Box<dyn Error>> {
     let arguments: Vec<String> = env::args().skip(1).collect();
+    if arguments == ["build-dbadmin-reference"] {
+        dbadmin::build_reference().await?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if let [command, options @ ..] = arguments.as_slice()
         && command == "generate-accessors"
     {

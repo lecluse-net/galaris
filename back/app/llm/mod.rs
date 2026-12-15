@@ -72,5 +72,11 @@ pub(crate) const MODULE: Module = Module {
         &provider_seed::INITIAL_CONFIGURATION,
         &provider_seed::PROFILE_CODES,
     ],
+    schema_projections: &[(
+        provider_catalog_index::PERSONAL_CODEX_UNIQUENESS.key,
+        crate::core::dbadmin::schema_projection::SchemaProjection::SplitUniqueIndex(
+            provider_catalog_index::PERSONAL_INDEXES,
+        ),
+    )],
     ..Module::new("app.llm")
 };

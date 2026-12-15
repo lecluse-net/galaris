@@ -11,6 +11,14 @@ the Rust DbAdmin. Its PostgreSQL engine compares catalogues directly and exchang
 declarative DDL as JSON. Unicaen BddAdmin is the functional reference for this engine.
 Rig Core is the target LLM integration.
 
+The image build normalizes module SQL once against an isolated PostgreSQL 17
+catalogue in public. This keeps PostgreSQL's interpretation of expressions,
+constraints and routines without requiring CREATE SCHEMA on the installed
+database for model comparison. The runtime verifies the packaged reference
+against the model declarations and stages nullable columns in memory.
+A missing or incompatible reference stops synchronization. Archive schemas
+remain the responsibility of individual migrations.
+
 Standard deployments use one Rust server for HTTP, Socket.IO and background
 jobs. Both Vite and Nginx route directly to Rust. The proxy has no route
 to a Python application. The offline Compose model retains historical

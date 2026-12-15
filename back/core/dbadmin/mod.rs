@@ -18,6 +18,9 @@ mod model_objects_tests;
 mod row_security_tests;
 pub mod models;
 pub mod module_actions;
+mod reference;
+pub(crate) use reference::build_reference;
+use reference::{journal_target, model_target};
 pub mod replication;
 pub mod roles;
 pub mod schema_projection;
@@ -339,16 +342,9 @@ async fn model_ddl_from(
 ) -> Result<ddl::Ddl, DbAdminError> {
     let mut transaction = connection.begin().await?;
     driver::postgresql::triggers::protect_simulated_ddl(&mut transaction).await?;
+    reference::verify_server(&mut transaction).await?;
     prepare_extensions(&mut transaction).await?;
-    let mut target = schema_from_models(
-        &mut transaction,
-        &catalogue.models,
-        &catalogue.enums,
-        &catalogue.objects,
-        &catalogue.row_security,
-        &StagedColumns::new(),
-    )
-    .await?;
+    let mut target = model_target(&mut transaction, catalogue, &StagedColumns::new()).await?;
     target.objects.extend(
         public_schema(&mut transaction)
             .await?
@@ -398,14 +394,7 @@ async fn synchronize_modules(
     synchronize_catalogue(pool, settings, mode, dry_run, &catalogue).await
 }
 
-async fn synchronize_catalogue(
-    pool: &PgPool,
-    settings: &Settings,
-    mode: &'static str,
-    dry_run: bool,
-    catalogue: &Catalogue,
-) -> Result<ResultSummary, DbAdminError> {
-    let diagnostics = DiagnosticPolicy::new(&settings.database.password);
+fn model_source(catalogue: &Catalogue) -> String {
     let mut canonical = model::render(&catalogue.models, &catalogue.enums, &StagedColumns::new());
     for object in &catalogue.objects {
         canonical.push_str(&object.definition.statement());
@@ -421,6 +410,18 @@ async fn synchronize_catalogue(
         canonical.push_str(&default.statement());
         canonical.push_str(";\n");
     }
+    canonical
+}
+
+async fn synchronize_catalogue(
+    pool: &PgPool,
+    settings: &Settings,
+    mode: &'static str,
+    dry_run: bool,
+    catalogue: &Catalogue,
+) -> Result<ResultSummary, DbAdminError> {
+    let diagnostics = DiagnosticPolicy::new(&settings.database.password);
+    let canonical = model_source(catalogue);
     let encryption = if dry_run {
         None
     } else {
@@ -536,7 +537,6 @@ async fn converge(
 ) -> Result<(), DbAdminError> {
     let diagnostics = DiagnosticPolicy::new(&settings.database.password);
     let models = &catalogue.models;
-    let objects = &catalogue.objects;
     let registry_tables = models.iter().map(|model| model.table).collect::<Vec<_>>();
     let mut transaction = connection.begin().await?;
     let connection = &mut *transaction;
@@ -550,20 +550,13 @@ async fn converge(
     } else {
         driver::postgresql::triggers::protect_simulated_ddl(connection).await?;
     }
+    reference::verify_server(connection).await?;
     prepare_extensions(connection).await?;
     let live = public_schema(connection).await?;
     let staged = staged_columns(models, &live);
     result.required_columns = required_columns(&staged);
     let mut owned: BTreeSet<_> = registry_tables.into_iter().collect();
-    let target = schema_from_models(
-        connection,
-        models,
-        &catalogue.enums,
-        objects,
-        &catalogue.row_security,
-        &staged,
-    )
-    .await?;
+    let target = model_target(connection, catalogue, &staged).await?;
     let delta = TransitionSet::new(&live, &target, &staged);
     let schedule = Schedule::prepare(connection, &catalogue.actions, &delta, result, diagnostics, encryption.is_some()).await?;
     if encryption.is_none()
@@ -598,16 +591,7 @@ async fn converge(
             .iter()
             .any(|entry| !live.tables.contains_key(entry.table))
         {
-            let journal =
-                schema_from_models(
-                    connection,
-                    models::JOURNAL,
-                    &[],
-                    &[],
-                    &BTreeMap::new(),
-                    &StagedColumns::new(),
-                )
-                .await?;
+            let journal = journal_target()?;
             let journal_tables = models::JOURNAL.iter().map(|entry| entry.table).collect();
             let (_, prepare) =
                 plan_expansion(connection, live.clone(), &journal, &journal_tables, &[], &Contractions::default()).await?;
@@ -673,16 +657,7 @@ async fn converge(
     if result.issues.is_empty() {
         let contract = !contractions.is_empty() && remaining.is_empty();
         if contract || remaining != staged {
-            let mut target =
-                schema_from_models(
-                    connection,
-                    models,
-                    &catalogue.enums,
-                    objects,
-                    &catalogue.row_security,
-                    &remaining,
-                )
-                .await?;
+            let mut target = model_target(connection, catalogue, &remaining).await?;
             if contract {
                 ddl::search_path(connection, "public").await?;
                 schedule.verify_contractions(connection, &delta).await?;
@@ -721,15 +696,7 @@ async fn converge(
             let canonical = if staged.is_empty() {
                 target
             } else {
-                schema_from_models(
-                    connection,
-                    models,
-                    &catalogue.enums,
-                    objects,
-                    &catalogue.row_security,
-                    &remaining,
-                )
-                .await?
+                model_target(connection, catalogue, &remaining).await?
             };
             module_plan(connection, &canonical, &owned, &catalogue.enums, None)
                 .await?
@@ -809,15 +776,7 @@ async fn preview(
     let live = public_schema(&mut simulated).await?;
     let staged = staged_columns(&catalogue.models, &live);
     result.required_columns = required_columns(&staged);
-    let target = schema_from_models(
-        &mut simulated,
-        &catalogue.models,
-        &catalogue.enums,
-        &catalogue.objects,
-        &catalogue.row_security,
-        &staged,
-    )
-    .await?;
+    let target = model_target(&mut simulated, catalogue, &staged).await?;
     let delta = TransitionSet::new(&live, &target, &staged);
     let projected = Schedule::prepare(&mut simulated, &catalogue.actions, &delta, result, diagnostics, false).await?;
     let contractions = projected.contractions();
@@ -948,7 +907,8 @@ async fn module_plan(
     ddl::Plan::module(connection, current, target, owned, enums, contractions).await
 }
 
-async fn schema_from_models(
+async fn compile_models(
+    schema: &str,
     connection: &mut PgConnection,
     models: &[&Model],
     enums: &[&Enum],
@@ -956,17 +916,19 @@ async fn schema_from_models(
     row_security: &BTreeMap<&str, RowSecurity>,
     staged: &StagedColumns,
 ) -> Result<ddl::Schema, DbAdminError> {
-    let schema = format!("dbadmin_rust_{}", Uuid::new_v4().simple());
     let mut transaction = connection.begin().await?;
     driver::postgresql::triggers::protect_simulated_ddl(&mut transaction).await?;
     ddl::use_standard_array_literals(&mut transaction).await?;
     sqlx::query("SET LOCAL default_tablespace = ''")
         .execute(&mut *transaction)
         .await?;
-    sqlx::query(&format!("CREATE SCHEMA {}", ddl::ident(&schema)))
-        .execute(&mut *transaction)
-        .await?;
-    ddl::search_path(&mut transaction, &schema).await?;
+    #[cfg(test)]
+    if schema != "public" {
+        sqlx::query(&format!("CREATE SCHEMA {}", ddl::ident(schema)))
+            .execute(&mut *transaction)
+            .await?;
+    }
+    ddl::search_path(&mut transaction, schema).await?;
     let has_pre_table_objects = objects.iter().any(|object| object.definition.before_tables());
     if has_pre_table_objects {
         if !enums.is_empty() {
@@ -976,11 +938,11 @@ async fn schema_from_models(
         }
         ddl::model_objects::compile(
             &mut transaction,
-            &schema,
+            schema,
             objects.iter().filter(|object| object.definition.before_tables()),
         )
         .await?;
-        ddl::search_path(&mut transaction, &schema).await?;
+        ddl::search_path(&mut transaction, schema).await?;
     }
     let table_enums = if has_pre_table_objects { &[][..] } else { enums };
     sqlx::raw_sql(&model::render(models, table_enums, staged))
@@ -1031,13 +993,13 @@ async fn schema_from_models(
     }
     ddl::model_objects::compile(
         &mut transaction,
-        &schema,
+        schema,
         objects.iter().filter(|object| !object.definition.before_tables()),
     )
     .await?;
     let defaults = model::deferred_defaults(models).collect::<Vec<_>>();
     if !defaults.is_empty() {
-        ddl::search_path(&mut transaction, &schema).await?;
+        ddl::search_path(&mut transaction, schema).await?;
         for default in &defaults {
             sqlx::query(&default.statement())
                 .execute(&mut *transaction)
@@ -1052,11 +1014,12 @@ async fn schema_from_models(
                 })?;
         }
     }
-    ddl::model_objects::deparse_path(&mut transaction, &schema).await?;
-    let mut target = ddl::inspect_schema(&mut transaction, &schema).await?;
+    ddl::model_objects::deparse_path(&mut transaction, schema).await?;
+    let mut target = ddl::inspect_schema(&mut transaction, schema).await?;
+    target.objects.retain(|_, object| object.kind != ddl::Kind::Extension);
     target.clear_database_access();
     target.omit_unconfigured_storage();
-    ddl::model_objects::canonicalize(&mut target, &schema, objects)?;
+    ddl::model_objects::canonicalize(&mut target, schema, objects)?;
     for (name, table) in &mut target.tables {
         let mode = row_security.get(name.as_str());
         table.row_security = ddl::RowSecurity {
@@ -1082,7 +1045,7 @@ async fn schema_from_models(
                 table.columns.iter_mut().find(|column| column.name == default.column)
             })
             .filter(|column| {
-                column.default.as_ref().is_some_and(|sql| !sql.contains(&schema))
+                column.default.as_ref().is_some_and(|sql| schema == "public" || !sql.contains(schema))
             })
             .ok_or_else(|| {
                 DbAdminError::Plan(format!(
@@ -1094,6 +1057,26 @@ async fn schema_from_models(
     }
     transaction.rollback().await?;
     Ok(target)
+}
+
+/// PostgreSQL checks database CREATE even for CREATE SCHEMA IF NOT EXISTS.
+/// Reuse provisioned namespaces on upgrades with restricted database privileges.
+pub(crate) async fn ensure_schema(
+    connection: &mut PgConnection,
+    name: &'static str,
+) -> Result<(), sqlx::Error> {
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM pg_catalog.pg_namespace WHERE nspname = $1)",
+    )
+    .bind(name)
+    .fetch_one(&mut *connection)
+    .await?;
+    if !exists {
+        sqlx::query(&format!("CREATE SCHEMA IF NOT EXISTS {}", ddl::ident(name)))
+            .execute(connection)
+            .await?;
+    }
+    Ok(())
 }
 
 async fn prepare_extensions(connection: &mut PgConnection) -> Result<(), DbAdminError> {

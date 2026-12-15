@@ -1,7 +1,6 @@
 -- The Python worker indiscriminately claims the public automation queue.
 -- Keeping these Rust-only intents outside the Python DbAdmin public target
 -- also preserves the work across a Python rollback/reconvergence.
-CREATE SCHEMA IF NOT EXISTS galaris_memory_runtime;
 REVOKE ALL ON SCHEMA galaris_memory_runtime FROM PUBLIC;
 
 CREATE TABLE IF NOT EXISTS galaris_memory_runtime.storage_cleanup (

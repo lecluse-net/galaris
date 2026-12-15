@@ -126,9 +126,7 @@ impl UsageReference {
         if !self.has_orphans(db).await? {
             return Ok(());
         }
-        sqlx::query("CREATE SCHEMA IF NOT EXISTS galaris_migration")
-            .execute(&mut *db)
-            .await?;
+        crate::core::dbadmin::ensure_schema(db, "galaris_migration").await?;
         sqlx::query(&format!(
             "CREATE TABLE IF NOT EXISTS {AUDIT} (id uuid PRIMARY KEY, task_ref uuid NOT NULL)",
         ))

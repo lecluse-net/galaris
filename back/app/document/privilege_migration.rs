@@ -107,9 +107,7 @@ async fn preserve(
             "Document role capability preservation requires a complete legacy authorization schema",
         ));
     }
-    sqlx::query("CREATE SCHEMA IF NOT EXISTS galaris_migration")
-        .execute(&mut *connection)
-        .await?;
+    crate::core::dbadmin::ensure_schema(connection, "galaris_migration").await?;
     sqlx::query(
         "CREATE TABLE galaris_migration.document_role_capabilities (
              role_id integer NOT NULL,

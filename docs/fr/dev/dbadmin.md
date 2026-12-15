@@ -52,14 +52,29 @@ Le catalogue Rust migre les anciens Services, comme `agent_admin` et
 transfère les politiques et les reçus reconnus, et toute collision non résolue annule
 la transaction.
 
-Ces transferts n’ouvrent pas de nouveau schéma. La convergence DbAdmin complète,
-elle, compile sa cible dans un schéma temporaire dont elle annule la transaction.
-Certains portages historiques existants utilisent aussi un schéma d’archive.
-Ne lancez pas la convergence si la création de tout schéma est interdite.
+La construction de l’image compile les modèles Rust dans le schéma `public`
+d’une instance PostgreSQL 17 jetable, hors réseau. Elle embarque le catalogue
+normalisé et celui des tables du journal dans `/opt/galaris-dbadmin.json`.
+Après une modification des modèles, reconstruisez l’image du serveur.
+Avant de préparer les extensions, DbAdmin vérifie le SHA-256 du fichier complet
+et la version majeure de PostgreSQL. Une différence de version mineure est admise.
+La somme de contrôle livrée dans la même image détecte une corruption du fichier.
+L’authenticité repose sur la provenance de l’image. DbAdmin vérifie aussi
+l’empreinte des déclarations et adapte la cible en mémoire pour les colonnes
+à remplir avant de les rendre obligatoires.
+
+L’export des modèles et la comparaison avec la base installée ne créent aucun
+schéma de travail. Les extensions `vector` et `pg_trgm` doivent être présentes
+ou le rôle doit pouvoir les installer. Si le rôle ne peut pas créer de schémas,
+préparez à l’avance `galaris_memory_runtime` pour le journal de nettoyage
+et `galaris_migration` pour la conservation des données. Le rôle de mise à jour
+doit pouvoir gérer leurs objets. Certaines migrations historiques, notamment
+celle des agendas, créent leur propre archive et exigent encore ce droit.
 
 `synchronize --dry-run` calcule le plan sur le catalogue projeté par les
 modules lorsque les préconditions de migration sont satisfaites. Il simule les préparations des
-Services, des connexions, des agendas et du domaine Work dans une transaction annulée. La
+Services, des connexions, des agendas, des index des fournisseurs LLM et du domaine Work
+dans une transaction annulée. La
 sortie `schema_projections` indique les préparations simulées. Les actions
 métier, la fusion des données et la mise à jour du journal appartiennent à
 l’application réelle. Un agenda dont les données bloquent la migration peut
@@ -107,8 +122,7 @@ triggers et politiques, `ddl models` sélectionne exclusivement les identités
 déclarées. Les objets ajoutés directement à la même table sont préservés,
 y compris lorsque la liste des déclencheurs déclarés est vide.
 
-La compilation des modèles et la simulation des renommages JSON utilisent
-la même protection des triggers d’événements. L’application réelle utilise
+La simulation des renommages JSON protège également les triggers d’événements. L’application réelle utilise
 le réglage de la session PostgreSQL pour les opérations qu’elle applique.
 
 `repair-sequences` gère aussi les séquences historiques non possédées nommées

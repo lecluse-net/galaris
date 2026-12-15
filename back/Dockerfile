@@ -16,6 +16,19 @@ COPY assets/agent/galaris.jpg ./assets/agent/galaris.jpg
 FROM builder AS release
 RUN cargo build --release --locked --offline
 
+FROM pgvector/pgvector:pg17 AS dbadmin-reference
+COPY --from=release /build/target/release/galaris-backend /usr/local/bin/
+RUN mkdir /build-dbadmin && chown postgres /build-dbadmin
+USER postgres
+WORKDIR /build-dbadmin
+RUN --network=none set -eu; \
+    initdb -D cluster --no-sync --encoding=UTF8 --locale=C.UTF-8; \
+    pg_ctl -D cluster -o "-k /build-dbadmin -h '' -F" -w start; \
+    galaris-backend build-dbadmin-reference > reference.json; \
+    pg_ctl -D cluster -m fast -w stop; \
+    sha256sum reference.json > reference.sum; \
+    cut -d ' ' -f 1 reference.sum > reference.sha256
+
 FROM debian:trixie-slim AS claude-package
 ARG TARGETARCH
 WORKDIR /package
@@ -45,6 +58,8 @@ COPY bpmn-schemas.sha256 ./
 RUN --network=none sha256sum --check --strict bpmn-schemas.sha256
 
 FROM release AS tests
+COPY --from=dbadmin-reference /build-dbadmin/reference.json /opt/galaris-dbadmin.json
+COPY --from=dbadmin-reference /build-dbadmin/reference.sha256 /opt/galaris-dbadmin.sha256
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg poppler-utils smbclient libxml2-utils \
         libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-draw fonts-liberation fonts-dejavu-core \
@@ -128,6 +143,8 @@ COPY --from=project_docs plans/ /opt/galaris-documentation/project/plans/
 COPY --from=console-bundle /bundle/ /opt/galaris-exec/
 COPY --from=console-editor-pack /vscode-archives/ /opt/galaris-editor-runtime/
 COPY --from=console-legacy-removal /console-legacy-removal.pyz /opt/galaris-exec/legacy-removal.pyz
+COPY --from=dbadmin-reference /build-dbadmin/reference.json /opt/galaris-dbadmin.json
+COPY --from=dbadmin-reference /build-dbadmin/reference.sha256 /opt/galaris-dbadmin.sha256
 USER 65534:65534
 EXPOSE 8000
 ENTRYPOINT ["/usr/local/bin/galaris-backend"]

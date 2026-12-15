@@ -48,14 +48,27 @@ The Rust catalogue migrates legacy Service codes such as `agent_admin` and
 `goal_management` in `public`. Renames keep identities. Merges transfer recognized
 policies and receipts. An unresolved conflict rolls back the transaction.
 
-These transfers do not create a schema. Full DbAdmin convergence itself compiles
-its model target in a temporary schema created in a rolled-back transaction. Some
-existing historical migrations also use an archive schema. Do not run full
-convergence where any schema creation is forbidden.
+The image build compiles the Rust models in the `public` schema of a disposable
+PostgreSQL 17 instance with networking disabled. It packages the normalized
+catalogue and the journal table definitions in `/opt/galaris-dbadmin.json`.
+Rebuild the server image after changing models. Before preparing extensions,
+DbAdmin checks the SHA-256 digest of the entire file and the PostgreSQL major
+version. Minor versions may differ. The checksum shipped in the same image
+detects file corruption. Authenticity depends on the provenance of the image.
+DbAdmin also checks the declaration fingerprint and adjusts the target in memory
+for columns that need a backfill before they become mandatory.
+
+Model export and comparison with the installed database require no scratch
+schema. The `vector` and `pg_trgm` extensions must already exist or the role
+must be able to install them. If the role cannot create schemas, provision
+`galaris_memory_runtime` for the cleanup journal and `galaris_migration`
+for data preservation in advance. The update role must be able to manage
+their objects. Some historical migrations, including the calendar migration,
+still require permission to create their own archive schema.
 
 `synchronize --dry-run` calculates the plan from the catalogue projected by
 modules when the migration prerequisites are met. It simulates the Services, connections,
-calendar, and Work preparations in a rolled-back transaction. The `schema_projections`
+calendar, LLM provider indexes, and Work preparations in a rolled-back transaction. The `schema_projections`
 field lists the preparations it simulated. Application checks, data merges, and
 journal writes take place during the actual upgrade. Calendar data can therefore
 block an upgrade after a successful structural preview. When the PostgreSQL role
@@ -100,8 +113,7 @@ and policies, `ddl models` selects only the declared identities. It preserves
 objects added directly to the same table, including when the declared trigger
 list is empty.
 
-Model compilation and JSON rename simulation use the same event trigger
-protection. Actual DDL runs with the PostgreSQL session's trigger setting.
+JSON rename simulation also protects event triggers. Actual DDL runs with the PostgreSQL session's trigger setting.
 
 `repair-sequences` also handles unowned legacy sequences named `<table>_id_seq`
 in the same schema as a table with an integer `id`. A default on another
