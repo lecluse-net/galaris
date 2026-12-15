@@ -746,23 +746,30 @@ pub(crate) async fn attachments(
     headers: &HeaderMap,
     id: Uuid,
 ) -> Result<Vec<Value>, ApiError> {
-    let mut tx = authorized_read(state, actor, headers, id).await?;
+    let mut tx = transaction(state, actor, headers, false).await?;
+    let (all_agents, admin) = access_scope(&mut tx, actor, false).await?;
     // The attachment retains its receiving Service URI. The file registry
     // supplies the current display name, never a new right to read its bytes.
-    let rows = sqlx::query_scalar(
-        "SELECT jsonb_build_object(
+    let rows: Option<Value> = sqlx::query_scalar(concat!(
+        include_str!("access.sql"),
+        include_str!("data_lifecycle/authorized.sql"),
+        "SELECT coalesce((SELECT jsonb_agg(jsonb_build_object(
             'id', a.id, 'uri', a.uri, 'name', COALESCE(f.name, a.name),
-            'media_type', a.media_type, 'size_bytes', a.size_bytes, 'sha256', a.sha256)
+            'media_type', a.media_type, 'size_bytes', a.size_bytes, 'sha256', a.sha256) ORDER BY a.created_at,a.id)
          FROM public.dataset_attachments a
          LEFT JOIN public.files f ON f.id=a.file_id AND f.deleted_at IS NULL
-         WHERE a.dataset_id=$1 AND a.deleted_at IS NULL
-         ORDER BY a.created_at, a.id",
-    )
-    .bind(id)
-    .fetch_all(&mut *tx)
+         WHERE a.dataset_id=$1 AND a.deleted_at IS NULL AND (a.file_id IS NULL OR EXISTS(
+             SELECT FROM public.file_context_access r JOIN permissions p
+             ON p.agent_id=r.agent_id OR (p.agent_id IS NULL AND r.user_id=$2)
+             WHERE r.file_id=a.file_id AND r.in_document AND p.level>0
+         ))), '[]'::jsonb) FROM authorized_data"
+    ))
+    .bind(id).bind(actor.user.id).bind(None::<i32>).bind(false)
+    .bind(all_agents).bind(true).bind(admin)
+    .fetch_optional(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(rows)
+    serde_json::from_value(rows.ok_or_else(unavailable)?).map_err(|_| ApiError::internal())
 }
 
 pub(crate) async fn rename_attachment(

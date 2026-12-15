@@ -23,6 +23,9 @@ SELECT
         "nodes":[{"body":{"variables":[{"name":"nested","document_format":"process"}]}}]
     }'::jsonb AS new_graph;
 
+-- The legacy column predates the file access trigger on document_format.
+-- PostgreSQL would otherwise carry its dependency over to document_type.
+DROP TRIGGER refresh_file_access ON public.documents;
 ALTER TABLE public.documents DROP CONSTRAINT ck_documents_format;
 ALTER TABLE public.documents RENAME COLUMN document_format TO document_type;
 ALTER TABLE public.documents ALTER COLUMN document_type TYPE varchar(30);
@@ -127,7 +130,11 @@ document_formats_result=$(dbadmin synchronize --mode test)
    "$document_formats_result" == *'"key":"app.document.format_column","phase":"after_expand","status":"applied"'* &&
    "$document_formats_result" == *'"key":"app.process.document_format_constraints","phase":"after_dataset","status":"applied"'* ]]
 
-test "$(database -c "SELECT NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='public.documents'::regclass
+test "$(database -c "SELECT EXISTS(SELECT FROM pg_trigger t JOIN pg_attribute a
+    ON a.attrelid=t.tgrelid AND a.attnum=ANY(t.tgattr)
+    WHERE t.tgrelid='public.documents'::regclass AND t.tgname='refresh_file_access'
+      AND t.tgenabled='O' AND a.attname='document_format' AND NOT a.attisdropped)
+    AND NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid='public.documents'::regclass
     AND attname='document_type' AND NOT attisdropped)
     AND NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='public.documents'::regclass AND conname='ck_documents_type')")" = t
 test "$(database -c "SELECT string_agg(q.format || ':' || d.document_format, ',' ORDER BY q.format)

@@ -168,10 +168,8 @@ async fn records(
     cursor: Option<Uuid>,
     query: Option<&str>,
 ) -> Result<Vec<Record>, ApiError> {
-    use crate::app::{document, messenger, process};
+    use crate::app::{messenger, process};
     let sql = include_str!("downloads/accessible.sql")
-        .replace("/* refs */", &document::agent_graph_references_sql())
-        .replace("/* document */", document::agent_media_source_sql())
         .replace("/* chat */", messenger::agent_chat_attachment_sql())
         .replace("/* process */", &process::agent_attachment_sql());
     Ok(sqlx::query_as::<_, Record>(&sql)
@@ -236,6 +234,9 @@ pub(crate) async fn open(
         Err(managed::ManagedError::Storage(cause)) => return Err(storage_error(cause)),
         Err(managed::ManagedError::Invalid) => return Err(unavailable(&HeaderMap::new())),
     }
+    // Serialize the read with source changes until the descriptor is open.
+    sqlx::query("SELECT id FROM public.files WHERE id=$1 FOR SHARE")
+        .bind(id).execute(&mut **db).await?;
     let row = record(db, agent, id).await?;
     if row.storage_key != file_key(id) {
         return Err(unavailable(&HeaderMap::new()));

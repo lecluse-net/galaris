@@ -1,4 +1,4 @@
-//! Local export of one immutable, agent-owned image. A Work validates the same
+//! Local export of one immutable, readable image. A Work validates the same
 //! source and output again before it can disclose a persisted receipt.
 mod image;
 use super::{lock_operation_memos, managed, read_operation_memo, store_conversion_memo};
@@ -80,7 +80,7 @@ pub(crate) async fn convert(
         return Err(INVALID);
     }
     let root = crate::core::storage::configured_file_root().ok_or(DENIED)?;
-    let input = managed::open_owned(tx, &root, agent, id)
+    let input = super::open_managed_file(tx, &root, agent, id)
         .await
         .map_err(|_| DENIED)?;
     if !matches!(

@@ -670,8 +670,99 @@ async fn attachment_roundtrip(pool: &PgPool, owner: &Session, colleague: &Sessio
     let read = |s: &Session| s.client.get(&download).bearer_auth(&s.token);
     assert_eq!(read(owner).send().await.unwrap().bytes().await.unwrap().as_ref(), b"example");
     assert_eq!(read(colleague).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    let lookup = format!("{}/attachments/{file}", owner.base);
+    let resolve = |s: &Session| s.client.get(&lookup).bearer_auth(&s.token);
+    let source = resolve(owner).send().await.unwrap().json::<Value>().await.unwrap();
+    assert_eq!(source["task_id"], id);
+    assert_eq!(source["name"], "sample.txt");
+    assert!(resolve(colleague).send().await.unwrap().json::<Value>().await.unwrap().is_null());
+    let uri = format!("file://{file}");
+    let target = owner.create("Reference destination", None).await;
+    owner.apply(target, "comment", json!({"content":"See file","resource_uris":[uri]})).await;
+    let link = &owner.get(target).await["attachments"][0];
+    assert_eq!(link["source_task_id"], id);
+    assert_eq!(link["source_file_id"], file);
+    assert_ne!(link["id"], file);
+    owner.apply(target, "detach", json!({"attachment_id":link["id"]})).await;
+    assert!(owner.get(target).await["attachments"].as_array().unwrap().is_empty());
+    assert_eq!(read(owner).send().await.unwrap().status(), StatusCode::OK);
+    let private = colleague.create("Unrelated task", None).await;
+    colleague.reject(private, "attach", json!({"resource_uri":uri})).await;
+    colleague.reject(private, "comment", json!({"content":"Unverified","resource_uris":[uri]})).await;
+    assert!(colleague.get(private).await["comments"].as_array().unwrap().is_empty());
+    let agent: i32 = sqlx::query_scalar(
+        "WITH title AS (INSERT INTO titles(label,gender) VALUES('File reader','X') RETURNING id)
+         INSERT INTO agents(user_id,title_id,code,first_name,last_name)
+         SELECT $1,id,$2,'File','Reader' FROM title RETURNING id",
+    ).bind(owner.user_id).bind(format!("reader-{}", Uuid::new_v4().simple()))
+        .fetch_one(pool).await.unwrap();
+    let uuid = Uuid::parse_str(file).unwrap();
+    let agent_reads = || async {
+        let mut db = pool.acquire().await.unwrap();
+        crate::app::file_share::managed_metadata(&mut db, agent, &[uuid]).await.unwrap().contains_key(&uuid)
+    };
+    let policy = json!({"level":"private","can_write":false,"grants":[
+        {"kind":"user","id":colleague.user_id,"can_write":false},
+        {"kind":"agent","id":agent,"can_write":false}
+    ]});
+    let revoke = json!({"level":"private","can_write":false,"grants":[]});
+    assert!(!agent_reads().await);
+    share_task_project(owner, id, 1, policy.clone()).await;
+    share_task_project(owner, target, 1, policy.clone()).await;
+    let recipients = || sqlx::query_as::<_, (Uuid, bool)>(
+        "SELECT g.id,g.can_write FROM share_grants g JOIN projects p ON p.share_id=g.share_id
+         JOIN project_tasks t ON t.project_id=p.id WHERE t.id=$1 ORDER BY g.agent_id NULLS FIRST",
+    ).bind(id as i32).fetch_all(pool);
+    let initial = recipients().await.unwrap();
+    assert_eq!(initial.len(), 2);
+    let mut revised = policy;
+    revised["grants"][1]["can_write"] = json!(true);
+    share_task_project(owner, id, 2, revised).await;
+    assert_eq!(recipients().await.unwrap(), vec![initial[0], (initial[1].0, true)]);
+    assert!(agent_reads().await);
+    let mut db = pool.begin().await.unwrap();
+    sqlx::query("DELETE FROM file_agent_access WHERE file_id=$1").bind(uuid).execute(&mut *db).await.unwrap();
+    sqlx::query("DELETE FROM file_user_access WHERE file_id=$1").bind(uuid).execute(&mut *db).await.unwrap();
+    for _ in 0..2 {
+        sqlx::query("SELECT refresh_file_access(ARRAY[$1::uuid])").bind(uuid).execute(&mut *db).await.unwrap();
+    }
+    db.commit().await.unwrap();
+    assert!(agent_reads().await);
+    let mut db = pool.begin().await.unwrap();
+    assert!(crate::app::file_share::open_managed_file(&mut db, &root, agent, uuid).await.is_ok());
+    db.commit().await.unwrap();
+    colleague.reject(id, "attach", json!({"resource_uri":uri})).await;
+    colleague.apply(private, "attach", json!({"resource_uri":uri})).await;
+    owner.apply(target, "comment", json!({"content":"Shared","resource_uris":[uri]})).await;
+    share_task_project(owner, id, 3, revoke.clone()).await;
+    assert!(agent_reads().await);
+    assert_eq!(read(colleague).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    share_task_project(owner, target, 2, revoke).await;
+    assert!(!agent_reads().await);
+    let mut db = pool.begin().await.unwrap();
+    assert!(crate::app::file_share::open_managed_file(&mut db, &root, agent, uuid).await.is_err());
+    db.commit().await.unwrap();
+    let linked = &colleague.get(private).await["attachments"][0];
+    assert_eq!(linked["source_task_id"], private);
+    assert_eq!(linked["name"], "sample.txt");
+    owner.apply(id, "comment", json!({"content":"Same task","resource_uris":[uri]})).await;
+    assert_eq!(owner.get(id).await["attachments"][1]["name"], "sample.txt");
     owner.apply(id, "rename_attachment", json!({"attachment_id":file,"name":"updated.txt"})).await;
     assert_eq!(owner.get(id).await["attachments"][0]["name"], "updated.txt");
     owner.apply(id, "detach", json!({"attachment_id":file})).await;
+    assert_eq!(read(owner).send().await.unwrap().status(), StatusCode::OK);
+    let duplicate = owner.get(id).await["attachments"][0]["id"].clone();
+    owner.apply(id, "detach", json!({"attachment_id":duplicate})).await;
     assert_eq!(read(owner).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    let other = owner.get(target).await["attachments"][0]["id"].clone();
+    owner.apply(target, "detach", json!({"attachment_id":other})).await;
+    let retained = format!("{}/{private}/attachments/{file}", colleague.base);
+    let read_copy = || colleague.client.get(&retained).bearer_auth(&colleague.token);
+    assert_eq!(read_copy().send().await.unwrap().bytes().await.unwrap().as_ref(), b"example");
+    colleague.apply(private, "detach", json!({"attachment_id":linked["id"]})).await;
+    assert_eq!(read_copy().send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert!(sqlx::query_scalar::<_,bool>(
+        "SELECT deleted_at IS NOT NULL AND NOT EXISTS(SELECT FROM file_user_access WHERE file_id=$1)
+         AND NOT EXISTS(SELECT FROM file_agent_access WHERE file_id=$1) FROM files WHERE id=$1",
+    ).bind(uuid).fetch_one(pool).await.unwrap());
 }

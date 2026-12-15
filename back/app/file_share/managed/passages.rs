@@ -1,6 +1,6 @@
-//! Search a single managed text file. The owner and immutable source are
+//! Search a single managed text file. The grant and immutable source are
 //! locked before consulting the derivative and until its publication.
-use super::open_owned;
+use super::super::open_managed_file;
 use crate::{
     app::harness::contracts::InferenceError,
     core::{authorize, storage},
@@ -63,7 +63,7 @@ pub(crate) async fn text_source(
         return Err(DENIED);
     }
     let root = storage::configured_file_root().ok_or(DENIED)?;
-    let file = open_owned(tx, &root, agent, id).await.map_err(|_| DENIED)?;
+    let file = open_managed_file(tx, &root, agent, id).await.map_err(|_| DENIED)?;
     Ok(Manifest {
         name: file.name,
         media_type: file.media_type,

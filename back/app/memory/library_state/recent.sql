@@ -42,6 +42,9 @@ WHERE m.deleted_at IS NULL AND m.node_kind = 'memory'
                             JOIN public.messenger_files f ON f.id = attachment.file_id
                             WHERE attachment.message_id = msg.id AND f.connection_id = msg.connection_id
                               AND f.deleted_at IS NULL AND f.id::text = ref.file_id
+                              AND (msg.platform<>'internal' OR EXISTS (
+                                  SELECT FROM public.file_agent_access rights
+                                  WHERE rights.file_id=f.id AND rights.agent_id=c.agent_id AND rights.in_chat))
                         ) AND CASE
                             WHEN part->>'kind' = 'transcription' THEN
                                 encode(sha256(convert_to(regexp_replace(

@@ -103,14 +103,14 @@ impl Analysis {
     }
     pub(crate) async fn read(&self, tx: &mut Tx<'_>) -> Result<Option<String>, InferenceError> {
         let root = crate::core::storage::configured_file_root().ok_or(DENY)?;
-        let file = super::managed::open_owned(tx, &root, self.agent, self.id)
+        let file = super::open_managed_file(tx, &root, self.agent, self.id)
             .await
             .map_err(|_| DENY)?;
         if file.sha256 != self.digest || file.media_type != self.media || file.name != self.name {
             return Err(DENY);
         }
         if let Some((id, media, sha)) = &self.dependency {
-            let file = super::managed::open_owned(tx, &root, self.agent, *id)
+            let file = super::open_managed_file(tx, &root, self.agent, *id)
                 .await
                 .map_err(|_| DENY)?;
             if file.sha256 != *sha || file.media_type != *media {

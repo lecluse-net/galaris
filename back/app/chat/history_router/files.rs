@@ -49,7 +49,7 @@ async fn download(
         && authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"])
             .await?;
     room_agent(&mut db, room, &actor, &headers, viewer.agent_id, global).await?;
-    let item = files::attachment(&mut db, room, file, None)
+    let item = files::attachment(&mut db, room, file, actor.user.id, viewer.agent_id, None)
         .await?
         .ok_or_else(missing)?;
     let root = configured_file_root().ok_or_else(missing)?;
@@ -106,7 +106,7 @@ async fn rename(
     {
         return Err(forbidden(&headers));
     }
-    let item = files::attachment(&mut db, room, file, Some((name, actor.user.id)))
+    let item = files::attachment(&mut db, room, file, actor.user.id, None, Some((name, actor.user.id)))
         .await?
         .ok_or_else(missing)?;
     db.commit().await?;

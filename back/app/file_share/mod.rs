@@ -91,7 +91,7 @@ pub(crate) mod pdf;
 #[cfg(target_os = "linux")]
 mod uploads;
 #[cfg(target_os = "linux")]
-pub(crate) use managed::{ManagedDownload, open_owned as open_owned_managed_file};
+pub(crate) use managed::ManagedDownload;
 #[cfg(target_os = "linux")]
 pub(crate) use operation_memos::{
     lock_operation_memos, read_operation_memo, store_conversion_memo,
@@ -117,11 +117,15 @@ pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
 pub(crate) fn console_path(uri: &str) -> Option<String> {
     console_browser::uri::path(uri)
 }
+mod file_access;
+pub(crate) use file_access::can_reshare;
 mod models;
 mod privileges;
 
 pub(crate) const MODULE: Module = Module {
     models: models::MODELS,
+    objects: file_access::OBJECTS,
+    reconcilers: &[&file_access::REBUILD],
     privileges: privileges::DEFINITIONS,
     ..Module::new("app.file_share")
 };

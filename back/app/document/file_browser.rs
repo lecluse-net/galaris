@@ -20,5 +20,5 @@ pub(crate) fn navigation() -> String {
 
 pub(crate) fn resources() -> String {
     include_str!("file_browser/resources.sql")
-        .replace("/* live access */", &live_acl::candidate_subquery())
+        .replace("/* live access */", &live_acl::candidate_rights_subquery())
 }

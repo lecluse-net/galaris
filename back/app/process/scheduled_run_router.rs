@@ -110,6 +110,8 @@ struct RunView {
     children: Vec<Uuid>,
     writable: bool,
     can_read_definition: bool,
+    global: bool,
+    admin: bool,
     local_runtime: bool,
     local_control: bool,
 }
@@ -167,7 +169,7 @@ async fn context(
                 SELECT parent_run_id FROM public.process_runs WHERE id=$1
             )) AND r.deleted_at IS NULL
          )
-         SELECT r.status, {local} AS local_runtime,
+         SELECT r.status, $3 AS global, $5 AS admin, {local} AS local_runtime,
            CASE WHEN {local} THEN coalesce(
               (r.status IN ('queued','running') OR
                (r.status='waiting' AND r.launch_snapshot ? 'native_dossier'
@@ -284,7 +286,7 @@ async fn inspect(
     view["node_statuses"] = statuses;
     view["data_uri"] = json!(format!("galaris://processes/runs/{id}/data"));
     view["attachments_uri"] = json!(format!("galaris://processes/runs/{id}/attachments/"));
-    view["files"] = files::read(&mut tx, id).await?;
+    view["files"] = files::read(&mut tx, id, actor.user.id, run.global, query.agent_id, run.admin).await?;
     view["page"] = json!(query.page);
     view["page_size"] = json!(query.page_size);
     view["total"] = json!(total);

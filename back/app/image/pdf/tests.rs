@@ -12,6 +12,7 @@ use tokio::{
 };
 
 use super::*;
+use crate::app::file_share::managed::open_owned as open_owned_managed_file;
 
 /// A checked-in fixture is unnecessary: two solid-color synthetic pages,
 /// with normal PDF objects, content streams and an exact cross-reference table.

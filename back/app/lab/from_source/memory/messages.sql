@@ -37,7 +37,10 @@ SELECT w.current_message,w.ai,m.id,m.created_at,m.text,
            'room',m.room_id,'service',s.code,'transcripts',m.metadata->'conversation_audio_transcripts') AS context,
        coalesce((SELECT jsonb_agg(jsonb_build_object('name',f.name,'id',f.id,'kind',f.kind) ORDER BY a.position)
              FROM messenger_message_files a JOIN messenger_files f ON f.id=a.file_id AND f.deleted_at IS NULL
-             WHERE a.message_id=m.id AND f.connection_id=m.connection_id),'[]') AS files
+             WHERE a.message_id=m.id AND f.connection_id=m.connection_id
+               AND (m.platform<>'internal' OR EXISTS (
+                   SELECT FROM file_agent_access rights JOIN connections c ON c.agent_id=rights.agent_id
+                   WHERE rights.file_id=f.id AND rights.in_chat AND c.id=m.connection_id))),'[]') AS files
 FROM wanted w JOIN messenger_messages m ON m.id=w.id
 LEFT JOIN messenger_users u ON u.id=m.messenger_user_id AND u.deleted_at IS NULL
 LEFT JOIN services s ON s.id=m.service_id

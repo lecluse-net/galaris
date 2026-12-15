@@ -1,4 +1,4 @@
-//! Model-bound generation and editing of independent, owned files only.
+//! Model-bound generation and editing with readable inputs and owned outputs.
 //! The caller reserves one authorization and verifies its live state again
 //! before publishing any provider output.
 use super::*;
@@ -54,7 +54,7 @@ pub(crate) async fn snapshot(
     let mut total = 0;
     let mut entries = vec![];
     for id in sources(args)? {
-        let file = managed::open_owned(tx, &root, agent, id)
+        let file = crate::app::file_share::open_managed_file(tx, &root, agent, id)
             .await
             .map_err(|_| DENY)?;
         if !matches!(
@@ -84,7 +84,7 @@ pub(crate) async fn prepare(
     let root = crate::core::storage::configured_file_root().ok_or(DENY)?;
     let mut images = vec![];
     for id in sources(args)? {
-        let file = managed::open_owned(tx, &root, agent, id)
+        let file = crate::app::file_share::open_managed_file(tx, &root, agent, id)
             .await
             .map_err(|_| DENY)?;
         let mut bytes = Vec::new();

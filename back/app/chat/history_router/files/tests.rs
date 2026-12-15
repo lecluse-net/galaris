@@ -161,6 +161,14 @@ async fn postgres_chat_historical_file_requires_live_owner_for_rename_and_preser
         StatusCode::FORBIDDEN
     );
     assert_eq!(personal().await.unwrap().status(), StatusCode::OK);
+    // A personal history grant cannot stand in for the selected agent, or vice versa.
+    sqlx::query("DELETE FROM file_user_access WHERE file_id=$1 AND user_id=$2")
+        .bind(file).bind(room.viewer).execute(&pool).await.unwrap();
+    assert_eq!(personal().await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(managed().await.unwrap().status(), StatusCode::OK);
+    sqlx::query("SELECT refresh_file_access(ARRAY[$1::uuid])")
+        .bind(file).execute(&pool).await.unwrap();
+    assert_eq!(personal().await.unwrap().status(), StatusCode::OK);
     room.grant("CHAT_ACCESS", false).await;
     assert_eq!(personal().await.unwrap().status(), StatusCode::FORBIDDEN);
     assert!(sqlx::query_scalar::<_, bool>(

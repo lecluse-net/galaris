@@ -475,11 +475,12 @@ pub(crate) async fn existing(
                               'size_bytes',f.size_bytes,'uri',messenger_messages.metadata->'resource_uris'->>0)
                     FROM public.messenger_message_files l JOIN public.messenger_files f ON f.id=l.file_id
                     JOIN public.files stored ON stored.id=f.id AND stored.deleted_at IS NULL AND stored.purged_at IS NULL
+                    JOIN public.file_user_access rights ON rights.user_id=$3 AND rights.file_id=f.id AND rights.in_chat
                     WHERE l.message_id=messenger_messages.id AND l.position=0 AND f.connection_id=$1 AND f.deleted_at IS NULL
                 ) END AS attachment
          FROM public.messenger_messages
          WHERE connection_id = $1 AND remote_message_id = $2 AND direction = 'inbound' FOR SHARE",
-    ).bind(target.connection_id).bind(client_id.to_string()).fetch_optional(&mut **db).await
+    ).bind(target.connection_id).bind(client_id.to_string()).bind(target.requester).fetch_optional(&mut **db).await
 }
 
 pub(super) async fn chat_contact(

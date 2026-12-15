@@ -36,15 +36,20 @@ async fn selected(
     limit: i64,
 ) -> Result<Vec<Attachment>, InferenceError> {
     super::runs::authorize(tx, agent, run).await?;
-    let rows=sqlx::query_as::<_,Attachment>(
+    let delegation = crate::app::services::process_administration_sql().replace("$1", "$5");
+    let rows=sqlx::query_as::<_,Attachment>(&format!(
         r#"SELECT f.id,l.uri,f.name,f.media_type,f.size_bytes AS size,f.sha256 AS checksum,f.storage_key
            FROM public.process_run_files l JOIN public.files f ON f.id=l.file_id
+           JOIN public.process_runs r ON r.id=l.run_id
+           CROSS JOIN LATERAL ({delegation}) permission
            WHERE l.run_id=$1 AND ($2::uuid IS NULL OR f.id=$2)
+             AND (permission.delegated OR EXISTS (SELECT FROM public.file_agent_access rights
+                  WHERE rights.file_id=f.id AND rights.agent_id=$5 AND rights.in_process))
              AND l.uri COLLATE "C"='galaris://processes/runs/'||l.run_id::text||'/attachments/'||f.id::text
              AND l.deleted_at IS NULL AND f.deleted_at IS NULL AND f.purged_at IS NULL
              AND f.backend='disk'
-           ORDER BY l.position,l.created_at,l.id LIMIT $3 OFFSET $4 FOR SHARE OF l,f"#)
-        .bind(run).bind(file).bind(limit).bind(offset)
+           ORDER BY l.position,l.created_at,l.id LIMIT $3 OFFSET $4 FOR SHARE OF l,f"#))
+        .bind(run).bind(file).bind(limit).bind(offset).bind(agent)
         .fetch_all(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
     if rows
         .iter()

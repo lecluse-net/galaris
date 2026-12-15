@@ -33,6 +33,9 @@ UNION ALL
 SELECT a.memory_item_id, 'attachment', false, NULL::uuid, bool_and(d.requires_source_check)
 FROM public.document_attachments a JOIN readable_documents d ON d.id = a.document_id
 WHERE a.active AND a.memory_item_id IS NOT NULL
+  AND (NOT EXISTS (SELECT FROM public.files f WHERE f.id=a.id)
+       OR EXISTS (SELECT FROM public.file_agent_access rights
+                  WHERE rights.agent_id=$1 AND rights.file_id=a.id AND rights.in_document))
 GROUP BY a.memory_item_id
 UNION ALL
 SELECT memory_item_id, 'folder', false, NULL::uuid, bool_and(requires_source_check)

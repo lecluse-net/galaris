@@ -58,8 +58,12 @@ async fn export(
     let rows: Vec<(Uuid,String,i64)> = sqlx::query_as(
         "SELECT a.id,f.name,f.size_bytes FROM public.document_attachments a
          JOIN public.files f ON f.id=a.id AND f.backend='disk' AND f.deleted_at IS NULL AND f.purged_at IS NULL
-         WHERE a.document_id=$1 AND a.id=ANY($2) FOR SHARE OF a,f"
-    ).bind(document).bind(&ids).fetch_all(&mut *tx).await?;
+         WHERE a.document_id=$1 AND a.id=ANY($2)
+           AND EXISTS (SELECT FROM public.file_context_access r
+                       WHERE r.file_id=a.id AND r.in_document AND (r.user_id=$3 OR r.agent_id=$4))
+         FOR SHARE OF a,f"
+    ).bind(document).bind(&ids).bind(scope.agent_id.is_none().then_some(actor.user.id))
+    .bind(scope.agent_id).fetch_all(&mut *tx).await?;
     let mut resolved: BTreeMap<_,_> = rows.into_iter().map(|(id,name,size)| (id,(name,size))).collect();
     if resolved.len() != files.len() {
         return Err(missing());

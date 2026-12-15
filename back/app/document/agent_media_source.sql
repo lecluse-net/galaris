@@ -49,9 +49,12 @@ LEFT JOIN public.dataset_attachments attachment ON d.document_format = 'data'
     AND attachment.deleted_at IS NULL
 LEFT JOIN public.files managed_file ON managed_file.id = attachment.file_id
     AND managed_file.deleted_at IS NULL AND managed_file.purged_at IS NULL
+    AND EXISTS (SELECT FROM public.file_agent_access rights
+                WHERE rights.file_id=managed_file.id AND rights.agent_id=$1 AND rights.in_document)
 LEFT JOIN LATERAL (
     SELECT f.id
     FROM public.document_attachments a
+    JOIN public.file_agent_access rights ON rights.file_id=a.id AND rights.agent_id=$1 AND rights.in_document
     JOIN public.files f ON f.id = a.id AND f.backend = 'disk'
         AND f.deleted_at IS NULL AND f.purged_at IS NULL
     WHERE a.document_id = d.id AND acl.id IS NOT NULL AND request.attachment_id IS NOT NULL

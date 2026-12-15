@@ -1,7 +1,14 @@
 SELECT d.id,d.title,d.document_format AS format,d.format_version,d.media_type,d.revision,d.lock_version,
        d.size_bytes,d.content_hash,d.updated_at,d.temporal,d.deletion_protected,d.content_profile_version,
        d.metadata->>'document_path' AS folder,d.metadata->>'goal_document_kind' AS goal,
-       CASE WHEN $1::uuid IS NOT NULL THEN d.metadata->'document_attachments' END AS attachments,
+       CASE WHEN $1::uuid IS NOT NULL AND jsonb_typeof(d.metadata->'document_attachments')='array'
+            THEN (SELECT jsonb_agg(entry ORDER BY position)
+                  FROM jsonb_array_elements(d.metadata->'document_attachments') WITH ORDINALITY AS item(entry,position)
+                  JOIN public.document_attachments a ON a.document_id=d.id AND a.active AND a.id::text=entry->>'id'
+                  WHERE EXISTS (SELECT FROM public.file_context_access r
+                       WHERE r.file_id=a.id AND r.in_document AND
+                        ((acl.human_read AND r.user_id=$2) OR r.agent_id=ANY(acl.agent_ids)))) END AS attachments,
+       acl.human_read,acl.agent_ids,
        acl.can_write, CASE WHEN $3::integer IS NOT NULL THEN coalesce(d.owner_agent_id=$3,false) ELSE acl.can_manage_owner END AS can_manage_owner,d.file_id,
        CASE WHEN $7 AND d.provider_code='native' AND octet_length(d.content)<=536870912 THEN d.content END AS content,d.provider_code,d.resource_id,
        ARRAY(SELECT source_ref::text FROM public.document_sources r WHERE r.document_id=d.id

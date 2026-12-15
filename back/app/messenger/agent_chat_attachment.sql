@@ -80,6 +80,7 @@ WITH reference AS (
 SELECT file.id AS file_id, file.size_bytes
 FROM reference
 JOIN public.messenger_files file ON file.id = reference.attachment_id AND file.deleted_at IS NULL
+JOIN public.file_agent_access rights ON rights.file_id=file.id AND rights.agent_id=$1 AND rights.in_chat
 JOIN public.files stored ON stored.id = file.id AND stored.backend = 'disk'
     AND stored.deleted_at IS NULL AND stored.purged_at IS NULL
 WHERE EXISTS (
@@ -98,6 +99,7 @@ UNION ALL
     JOIN public.messenger_message_files attachment ON attachment.message_id = message.id
     JOIN public.messenger_files file ON file.id = attachment.file_id
         AND file.connection_id = message.connection_id AND file.deleted_at IS NULL
+    JOIN public.file_agent_access rights ON rights.file_id=file.id AND rights.agent_id=$1 AND rights.in_chat
     JOIN public.files stored ON stored.id = file.id AND stored.backend = 'disk'
         AND stored.deleted_at IS NULL AND stored.purged_at IS NULL
     CROSS JOIN reference

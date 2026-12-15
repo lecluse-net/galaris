@@ -255,6 +255,8 @@ pub(crate) async fn message_html_attachment(
         "SELECT d.metadata->'document_attachments',f.media_type,f.size_bytes
          FROM public.documents d
          JOIN public.document_attachments a ON a.document_id=d.id AND a.id=$2 AND a.active
+         JOIN public.file_agent_access ar ON ar.file_id=a.id AND ar.agent_id=$3 AND ar.in_document
+         JOIN public.file_user_access ur ON ur.file_id=a.id AND ur.user_id=$4 AND ur.in_document
          JOIN public.files f ON f.id=a.id AND f.backend='disk'
             AND f.deleted_at IS NULL AND f.purged_at IS NULL
          WHERE d.id=$1 AND d.provider_code='native' AND d.storage_kind='text'
@@ -266,6 +268,8 @@ pub(crate) async fn message_html_attachment(
     )
     .bind(parent)
     .bind(file)
+    .bind(agent)
+    .bind(actor.user.id)
     .fetch_optional(&mut **db)
     .await?;
     Ok(row.is_some_and(|(manifest, media, size)| {

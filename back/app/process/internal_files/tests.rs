@@ -148,6 +148,12 @@ async fn postgres_process_internal_files_apply_live_run_grants_and_preserve_byte
     .execute(&pool)
     .await
     .unwrap();
+    // The parent grant alone cannot serve bytes without the matching file projection.
+    sqlx::query("DELETE FROM file_user_access WHERE file_id=$1 AND user_id=$2")
+        .bind(file).bind(guest.0).execute(&pool).await.unwrap();
+    assert_eq!(get(&guest).await.unwrap().status(), StatusCode::NOT_FOUND);
+    sqlx::query("SELECT refresh_file_access(ARRAY[$1::uuid])")
+        .bind(file).execute(&pool).await.unwrap();
     let response = get(&guest).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(

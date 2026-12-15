@@ -6,11 +6,53 @@ pub(super) const MODELS: &[&Model] = &[
     &FILE_OBSERVATION_REPAIRS,
     &FILE_OPERATION_MEMOS,
     &FILE_OWNERS,
+    &FILE_USER_ACCESS,
+    &FILE_AGENT_ACCESS,
     &RESOURCE_INDEX_CONTENTS,
     &RESOURCE_INDEX_LINKS,
     &RESOURCE_INDEX_PASSAGES,
     &RESOURCE_INDEX_SOURCES,
 ];
+
+const FILE_USER_ACCESS: Model = Model {
+    table: "file_user_access",
+    columns: &[
+        C::required("file_id", "uuid"),
+        C::required("user_id", "integer"),
+        C::required("via_task", "boolean"),
+        C::required("via_document", "boolean"),
+        C::required("via_chat", "boolean"),
+        C::required("in_document", "boolean").default("false"),
+        C::required("in_chat", "boolean").default("false"),
+        C::required("in_process", "boolean").default("false"),
+    ],
+    constraints: &["PRIMARY KEY (file_id, user_id)"],
+    foreign_keys: &[
+        "FOREIGN KEY (file_id) REFERENCES files (id) ON DELETE CASCADE",
+        "FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE",
+    ],
+    indexes: &[I::new("ix_file_user_access_reader", &["user_id", "file_id"])],
+};
+
+const FILE_AGENT_ACCESS: Model = Model {
+    table: "file_agent_access",
+    columns: &[
+        C::required("file_id", "uuid"),
+        C::required("agent_id", "integer"),
+        C::required("via_task", "boolean"),
+        C::required("via_document", "boolean"),
+        C::required("via_chat", "boolean"),
+        C::required("in_document", "boolean").default("false"),
+        C::required("in_chat", "boolean").default("false"),
+        C::required("in_process", "boolean").default("false"),
+    ],
+    constraints: &["PRIMARY KEY (file_id, agent_id)"],
+    foreign_keys: &[
+        "FOREIGN KEY (file_id) REFERENCES files (id) ON DELETE CASCADE",
+        "FOREIGN KEY (agent_id) REFERENCES agents (id) ON DELETE CASCADE",
+    ],
+    indexes: &[I::new("ix_file_agent_access_reader", &["agent_id", "file_id"])],
+};
 
 const FILE_CATALOG_ENTRIES: Model = Model {
     table: "file_catalog_entries",

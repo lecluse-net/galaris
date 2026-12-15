@@ -103,7 +103,7 @@ async fn authorize_image(
                 {
                     Source::Cache
                 } else if let Some(file) = file_share::managed::file_id(&uri)
-                    && file_share::readable_html_file(db, actor, agent, file).await?
+                    && file_share::readable_html_file(db, actor, agent, file).await.map_err(RoomReadError::Api)?
                 {
                     Source::Cache
                 } else {

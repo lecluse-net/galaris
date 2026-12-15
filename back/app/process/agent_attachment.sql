@@ -10,4 +10,6 @@ CROSS JOIN LATERAL (/* local delegation */) permission
 WHERE attachment.uri = source.uri AND attachment.deleted_at IS NULL
   AND attachment.uri COLLATE "C" = 'galaris://processes/runs/' || r.id::text || '/attachments/' || file.id::text
   AND permission.unambiguous AND EXISTS (SELECT FROM principals)
-  AND (permission.delegated OR (d.deleted_at IS NULL AND d.code IS NOT NULL AND /* read definition */))
+  AND (permission.delegated OR (d.deleted_at IS NULL AND d.code IS NOT NULL AND /* read definition */
+       AND EXISTS (SELECT FROM public.file_agent_access rights
+                   WHERE rights.file_id=file.id AND rights.agent_id=$1 AND rights.in_process)))

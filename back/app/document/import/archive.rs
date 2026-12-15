@@ -58,12 +58,7 @@ pub(super) async fn read(
             let root = configured_file_root().ok_or_else(missing)?;
             // A file alias alone must not bypass the privileges of its source domain.
             let managed =
-                file_share::open_owned_managed_file(&mut tx, &root, source.agent_id, file)
-                    .await
-                    .map_err(|err| match err {
-                        file_share::managed::ManagedError::Database(cause) => ApiError::from(cause),
-                        _ => missing(),
-                    })?;
+                file_share::open_managed_file(&mut tx, &root, source.agent_id, file).await?;
             tx.commit().await?;
             (managed.file, managed.size, managed.sha256)
         };

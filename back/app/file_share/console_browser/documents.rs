@@ -100,6 +100,8 @@ fn root(data: bool) -> Value {
 
 #[derive(sqlx::FromRow)]
 struct Doc {
+    human_read: bool,
+    agent_ids: Vec<i32>,
     id: Uuid,
     title: String,
     format: String,
@@ -423,9 +425,12 @@ impl Access {
             FROM public.dataset_attachments a LEFT JOIN public.files f ON f.id=a.file_id
             AND a.uri='file://'||f.id AND f.deleted_at IS NULL AND f.purged_at IS NULL
             WHERE a.dataset_id=$1 AND a.deleted_at IS NULL AND ($2::uuid IS NULL OR a.id=$2)
+            AND (a.file_id IS NULL OR EXISTS (SELECT FROM public.file_context_access r
+                WHERE r.file_id=a.file_id AND r.in_document AND (r.user_id=$6 OR r.agent_id=ANY($7))))
             AND ($3::uuid IS NULL OR a.id>$3) AND strpos(lower(coalesce(f.name,a.name)),lower($4))>0
             ORDER BY a.id LIMIT $5")
-            .bind(doc.id).bind(id).bind(page.after).bind(page.query).bind(page.fetch()).fetch_all(&mut *self.db).await?)
+            .bind(doc.id).bind(id).bind(page.after).bind(page.query).bind(page.fetch())
+            .bind(doc.human_read.then_some(self.user)).bind(&doc.agent_ids).fetch_all(&mut *self.db).await?)
     }
     async fn attachment(&mut self, doc: &Doc, id: Uuid) -> Result<Value, ApiError> {
         if doc.format == "data" {

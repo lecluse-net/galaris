@@ -16,6 +16,7 @@ use crate::core::{
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/api/project/attachments/{file}", get(resolve))
         .route("/api/project/{task}/attachments/{file}", get(download))
         .route("/api/project/{task}/uploads/{action}", post(upload).layer(DefaultBodyLimit::disable()))
 }
@@ -136,10 +137,30 @@ async fn owned(db: &mut Tx<'_>, task: i32, file: Uuid) -> Result<()> {
     Ok(())
 }
 
+// A caller may also be pasting a URI owned by a different provider. Never
+// distinguish inaccessible task files from files outside the task domain.
+async fn resolve(State(state): State<AppState>, actor: Actor, Path(file): Path<Uuid>) -> Result<Json<Value>> {
+    let mut db = state.pool.begin().await?;
+    let mut a = caller(&actor);
+    a.authorize(&mut db, "get", false).await?;
+    let source: Option<Value> = sqlx::query_scalar(concat!(
+        include_str!("acl.sql"), include_str!("attachment_sources.sql"),
+        " SELECT to_jsonb(s) FROM attachment_sources s WHERE s.id=$4"
+    ))
+    .bind(a.user).bind(a.agent).bind(a.admin).bind(file)
+    .fetch_optional(&mut *db).await?;
+    db.commit().await?;
+    Ok(Json(source.unwrap_or(Value::Null)))
+}
+
 async fn download(State(state): State<AppState>, actor: Actor, Path((task, file)): Path<(i32, Uuid)>) -> Result<Response> {
     let mut db = state.pool.begin().await?;
     check(&mut db, &actor, task, "get").await?;
-    owned(&mut db, task, file).await?;
+    let readable: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM task_file_bindings b JOIN file_user_access a USING(file_id)
+         WHERE b.task_id=$1 AND b.file_id=$2 AND a.user_id=$3 AND a.via_task)",
+    ).bind(task).bind(file).bind(actor.user.id).fetch_one(&mut *db).await?;
+    if !readable { return Err(missing()); }
     let root = storage::configured_file_root().ok_or_else(unavailable)?;
     let bytes = storage::read_immutable_file(&mut db, &root, file).await.map_err(|_| unavailable())?;
     db.commit().await?;
@@ -149,6 +170,20 @@ async fn download(State(state): State<AppState>, actor: Actor, Path((task, file)
 
 pub(super) async fn change(db: &mut Tx<'_>, a: &Caller, task: i32, action: &str, payload: &Value) -> Result<()> {
     let file: Uuid = required(&payload["attachment_id"])?;
+    // Retire only the retention alias created for this validated attachment.
+    if action == "detach" && sqlx::query("UPDATE project_task_attachments SET deleted_at=now(),deleted_by=$3
+        WHERE task_id=$1 AND id=$2 AND deleted_at IS NULL AND resource_uri <> 'file://'||id")
+        .bind(task).bind(file).bind(a.user).execute(&mut **db).await?.rows_affected() == 1
+    {
+        let alias = format!("task-attachment://{file}");
+        if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM file_aliases WHERE uri=$1)")
+            .bind(&alias).fetch_one(&mut **db).await?
+        {
+            let root = storage::configured_file_root().ok_or_else(unavailable)?;
+            storage::retire_file_reference(db, &root, &alias, a.user).await.map_err(|_| unavailable())?;
+        }
+        return Ok(());
+    }
     owned(db, task, file).await?;
     if action == "rename_attachment" {
         let name = payload["name"].as_str().and_then(display_name).ok_or_else(invalid)?;

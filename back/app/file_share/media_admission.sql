@@ -14,8 +14,10 @@
     FROM flattened raw
 ), managed_files AS MATERIALIZED (
     SELECT source.uri, source.digest, managed.id,
-           EXISTS (SELECT FROM public.file_owners own
-                   WHERE own.file_id = managed.id AND own.agent_id = $1) AS owned
+           (access.file_id IS NOT NULL AND EXISTS (SELECT FROM public.file_owners own
+                   WHERE own.file_id = managed.id AND own.agent_id = $1)) AS owned,
+           coalesce(access.via_task OR access.via_document,false) AS shared,
+           access.in_document,access.via_chat
     FROM dependencies source
     JOIN public.files managed ON managed.id = CASE
             WHEN source.well_formed AND source.scheme = 'file'
@@ -23,6 +25,7 @@
             THEN substring(source.uri FROM 8)::uuid END
         AND managed.backend = 'disk' AND managed.deleted_at IS NULL AND managed.purged_at IS NULL
         AND managed.sha256 = source.digest
+    LEFT JOIN public.file_agent_access access ON access.file_id=managed.id AND access.agent_id=$1
 ), process_sources AS (
     SELECT uri AS source_uri, uri, digest, NULL::uuid AS expected_file_id
     FROM dependencies WHERE well_formed AND uri LIKE 'galaris://processes/runs/%/attachments/%'
@@ -30,7 +33,7 @@
     SELECT managed.uri, alias.uri, managed.digest, managed.id
     FROM managed_files managed
     JOIN public.file_aliases alias ON alias.file_id = managed.id
-    WHERE NOT managed.owned AND alias.uri LIKE 'galaris://processes/runs/%/attachments/%'
+    WHERE NOT managed.owned AND NOT managed.shared AND alias.uri LIKE 'galaris://processes/runs/%/attachments/%'
 ), readable_process AS MATERIALIZED (
     SELECT DISTINCT source.source_uri
     FROM process_sources source
@@ -43,7 +46,7 @@
     SELECT managed.uri, alias.uri, managed.digest, managed.id
     FROM managed_files managed
     JOIN public.file_aliases alias ON alias.file_id = managed.id
-    WHERE NOT managed.owned AND (alias.uri LIKE 'document://%' OR alias.uri LIKE 'data://%')
+    WHERE managed.in_document AND NOT managed.owned AND NOT managed.shared AND (alias.uri LIKE 'document://%' OR alias.uri LIKE 'data://%')
 ), readable_document AS MATERIALIZED (
     SELECT source.source_uri, CASE
           WHEN bool_or(proof.decision = 1 AND (source.expected_file_id IS NULL
@@ -60,7 +63,7 @@
     SELECT managed.uri, alias.uri, managed.id
     FROM managed_files managed
     JOIN public.file_aliases alias ON alias.file_id = managed.id AND alias.uri LIKE 'chat://%'
-    WHERE NOT managed.owned
+    WHERE managed.via_chat AND NOT managed.owned AND NOT managed.shared
 ), readable_chat AS MATERIALIZED (
     SELECT source.source_uri, bool_or(source.expected_file_id IS NULL
                          OR proof.file_id = source.expected_file_id)::integer AS decision
@@ -94,7 +97,7 @@
              END
              WHEN source.scheme = 'file' THEN CASE
                WHEN managed.id IS NULL THEN 0
-               WHEN managed.owned OR chat.decision = 1 OR doc.decision = 1 OR run.source_uri IS NOT NULL THEN 1
+               WHEN managed.owned OR managed.shared OR chat.decision = 1 OR doc.decision = 1 OR run.source_uri IS NOT NULL THEN 1
                WHEN doc.decision = 2 THEN 2
                ELSE 0
              END

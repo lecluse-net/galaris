@@ -14,7 +14,8 @@
     JOIN public.file_aliases alias ON alias.id=s.source_key AND alias.uri=s.uri
     JOIN public.files f ON f.id=alias.file_id AND f.sha256=s.fingerprint
         AND f.deleted_at IS NULL AND f.purged_at IS NULL
-    JOIN public.document_attachments a ON a.active
+    JOIN public.file_agent_access rights ON rights.file_id=f.id AND rights.agent_id=$1 AND rights.in_document
+    JOIN public.document_attachments a ON a.active AND a.id=f.id
         AND alias.uri=concat('document://',a.document_id,'/attachments/',a.id)
     JOIN documents visible ON visible.id=a.document_id
     WHERE s.source_kind='attachment'

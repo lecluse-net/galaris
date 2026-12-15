@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::app::file_share::{
     ManagedDownload, lock_operation_memos,
     managed::{self, ManagedError},
-    open_owned_managed_file, read_operation_memo, store_conversion_memo,
+    open_managed_file, read_operation_memo, store_conversion_memo,
 };
 
 pub(crate) mod approval;
@@ -57,7 +57,7 @@ impl fmt::Display for Error {
             Self::Denied => out.write_str("Multimedia conversion is not authorized"),
             Self::ChangedSource => out.write_str("The PDF changed before publication"),
             Self::UnsupportedResource => {
-                out.write_str("Use an owned File Share PDF and the file:// collection")
+                out.write_str("Use a readable File Share PDF and the file:// collection")
             }
             Self::Cancelled => out.write_str("PDF conversion was cancelled"),
             Self::Timeout => out.write_str("PDF conversion exceeded its time budget"),
@@ -236,7 +236,7 @@ async fn source_in<A: Authority>(
     if !auth.revalidate(db, context, request).await? {
         return Err(Error::Denied);
     }
-    let file = open_owned_managed_file(db, root, context.agent_id, id).await?;
+    let file = open_managed_file(db, root, context.agent_id, id).await.map_err(|_| Error::Unavailable)?;
     if file.size == 0 || file.size > MAX_PDF {
         return Err(Error::InvalidPdf);
     }

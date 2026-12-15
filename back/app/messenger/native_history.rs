@@ -369,9 +369,13 @@ async fn load_messages(
                         AND f.connection_id = scope.connection_id AND f.deleted_at IS NULL
                    LEFT JOIN public.files stored ON stored.id=f.id AND stored.deleted_at IS NULL AND stored.purged_at IS NULL
                    WHERE attachment.message_id = message.id
+                     AND (NOT scope.native OR EXISTS (
+                        SELECT FROM public.file_context_access rights WHERE rights.file_id=f.id AND rights.in_chat
+                         AND (rights.agent_id=scope.viewer_agent OR
+                              (scope.viewer_agent IS NULL AND rights.user_id=scope.viewer_id))))
                ), '[]'::jsonb) AS files
-        FROM unnest($1::uuid[], $2::integer[], $3::integer[], $6::uuid[], $7::integer[], $8::integer[], $9::boolean[])
-             AS scope(room_id, connection_id, service_id, identity_id, viewer_id, agent_id, native)
+        FROM unnest($1::uuid[], $2::integer[], $3::integer[], $6::uuid[], $7::integer[], $8::integer[], $9::boolean[], $11::integer[])
+             AS scope(room_id, connection_id, service_id, identity_id, viewer_id, agent_id, native, viewer_agent)
         CROSS JOIN LATERAL (
             SELECT message.id, message.remote_message_id, message.direction, message.text, message.metadata, message.platform,
                    message.topic_id, message.topic_overridden, message.reply_to, message.status, message.created_at,
@@ -425,6 +429,7 @@ async fn load_messages(
     .bind(memberships.iter().map(|member| member.agent_id).collect::<Vec<_>>())
     .bind(memberships.iter().map(|member| member.source.is_none()).collect::<Vec<_>>())
     .bind(selected)
+    .bind(memberships.iter().map(|member| member.viewer_agent_id).collect::<Vec<_>>())
     .fetch_all(&mut **db)
     .await?;
     let sources: HashMap<_, _> = memberships

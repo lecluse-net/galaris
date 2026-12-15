@@ -1,4 +1,4 @@
-//! Bind human approval to an immutable owned PDF and the exact physical page.
+//! Bind human approval to an readable immutable PDF and the exact physical page.
 use super::*;
 use crate::app::harness::contracts::InferenceError;
 use serde_json::{Value, json};
@@ -28,7 +28,7 @@ pub(crate) async fn snapshot(
     let target = request(args)?;
     let id = managed::file_id(target.source).ok_or(DENY)?;
     let root = crate::core::storage::configured_file_root().ok_or(DENY)?;
-    let file = open_owned_managed_file(tx, &root, agent, id)
+    let file = open_managed_file(tx, &root, agent, id)
         .await
         .map_err(|_| DENY)?;
     if file.media_type != "application/pdf" || !(1..=MAX_PDF).contains(&file.size) {
@@ -48,7 +48,7 @@ pub(crate) async fn verify(
     let target = request(args)?;
     let id = managed::file_id(target.source).ok_or(DENY)?;
     let root = crate::core::storage::configured_file_root().ok_or(DENY)?;
-    let file = open_owned_managed_file(tx, &root, agent, id)
+    let file = open_managed_file(tx, &root, agent, id)
         .await
         .map_err(|_| DENY)?;
     let context = Context {

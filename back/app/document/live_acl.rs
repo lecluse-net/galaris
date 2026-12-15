@@ -34,6 +34,8 @@ pub(super) fn candidate_rights_subquery() -> String {
     candidate_projection(
         "SELECT COALESCE(max(level) > 0, false) AS allowed,
             NOT candidate.read_only AND COALESCE(max(level) >= 2, false) AS can_write,
+            (COALESCE(candidate.owner_user_id = $2, false) OR
+              EXISTS (SELECT FROM candidates WHERE agent_id = candidate.owner_agent_id)) AS can_manage_owner,
             COALESCE(bool_or(agent_id IS NULL AND level > 0), false) AS human_read,
             NOT candidate.read_only AND COALESCE(bool_or(agent_id IS NULL AND level >= 2), false) AS human_write,
             COALESCE(array_agg(agent_id ORDER BY agent_id)

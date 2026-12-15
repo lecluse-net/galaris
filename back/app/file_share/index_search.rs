@@ -44,6 +44,7 @@ fn sources() -> String {
         include_str!("live_bindings.sql"),
         include_str!("index_search/sources.sql")
     )
+    .replace("/* chat attachment */", crate::app::messenger::agent_chat_attachment_sql())
     .replace(
         "/* document rights */",
         &document::agent_graph_references_sql(),

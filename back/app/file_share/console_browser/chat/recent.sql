@@ -13,6 +13,7 @@ WITH recent AS (
     FROM recent m
     JOIN public.messenger_message_files link ON link.message_id=m.id
     JOIN public.messenger_files f ON f.id=link.file_id AND f.connection_id=$1 AND f.deleted_at IS NULL
+    JOIN public.file_agent_access rights ON rights.file_id=f.id AND rights.agent_id=$7 AND rights.in_chat
     JOIN public.files stored ON stored.id=f.id AND stored.backend='disk'
         AND stored.deleted_at IS NULL AND stored.purged_at IS NULL
     WHERE m.messenger_room_id=$3 AND m.platform='internal' AND (m.service_id=$4 OR m.service_id IS NULL)

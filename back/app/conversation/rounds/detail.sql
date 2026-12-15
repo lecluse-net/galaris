@@ -39,7 +39,9 @@ WITH scoped AS (
         FROM public.messenger_message_files af
         JOIN public.messenger_files f ON f.id=af.file_id AND f.connection_id=e.connection_id AND f.deleted_at IS NULL
         LEFT JOIN public.files stored ON stored.id=f.id AND stored.deleted_at IS NULL AND stored.purged_at IS NULL
-        WHERE af.message_id=e.id
+        WHERE af.message_id=e.id AND (e.platform<>'internal' OR EXISTS (
+            SELECT FROM public.file_agent_access rights
+            WHERE rights.file_id=f.id AND rights.agent_id=r.agent_id AND rights.in_chat))
     ) files ON true
 ), notices AS (
     SELECT 'work' AS kind,id,work_id AS target,notification_attempt_count,notification_error,created_at

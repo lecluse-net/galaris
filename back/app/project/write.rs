@@ -204,7 +204,7 @@ async fn transition(db: &mut PgConnection, id: i32, t: &Task, p: &Value) -> Resu
 }
 
 async fn attach(
-    db: &mut PgConnection,
+    db: &mut Tx<'_>,
     a: &Caller,
     id: i32,
     comment: Option<Uuid>,
@@ -223,7 +223,20 @@ async fn attach(
     // Keep service locators opaque, including service codes containing underscores.
     // The provider checks access again when the reader opens the reference.
     match scheme {
-        "document" | "data" | "file" | "memory" => {
+        "file" => {
+            let file = crate::app::file_share::managed::file_id(uri).ok_or_else(invalid)?;
+            if !crate::app::file_share::can_reshare(db, file, a.user, a.role, a.agent).await? {
+                return Err(denied());
+            }
+            let link = Uuid::new_v4();
+            sqlx::query("INSERT INTO file_aliases(id,file_id,uri) VALUES(gen_random_uuid(),$1,$2)")
+                .bind(file).bind(format!("task-attachment://{link}")).execute(&mut **db).await?;
+            sqlx::query("INSERT INTO project_task_attachments(id,task_id,comment_id,resource_uri,created_by)
+                         VALUES($1,$2,$3,$4,$5)")
+                .bind(link).bind(id).bind(comment).bind(uri).bind(a.user).execute(&mut **db).await?;
+            return Ok(());
+        }
+        "document" | "data" | "memory" => {
             let first = locator.split('/').next().ok_or_else(invalid)?;
             Uuid::parse_str(first).map_err(|_| invalid())?;
         }
@@ -242,14 +255,14 @@ async fn attach(
                 "SELECT EXISTS(SELECT FROM services WHERE code=$1 AND
                   (file_share_config->>'service' IS NOT NULL OR messenger_config->>'service' IS NOT NULL
                    OR jsonb_typeof(mail_config)='object' OR code='mail'))"
-            ).bind(scheme).fetch_one(&mut *db).await?;
+            ).bind(scheme).fetch_one(&mut **db).await?;
             if !provider {
                 return Err(invalid());
             }
         }
     }
     sqlx::query("INSERT INTO project_task_attachments(task_id,comment_id,resource_uri,created_by) VALUES($1,$2,$3,$4)")
-    .bind(id).bind(comment).bind(uri).bind(a.user).execute(db).await?;
+    .bind(id).bind(comment).bind(uri).bind(a.user).execute(&mut **db).await?;
     Ok(())
 }
 

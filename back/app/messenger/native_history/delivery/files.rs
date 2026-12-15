@@ -102,7 +102,7 @@ impl Send {
         let uri = target.file_uri(file);
         let disk = DiskIdentity::select(tx, &root).await.map_err(|_| STORAGE)?;
         let pending = if verify {
-            let item = attachment(tx, target.room_id, file, None)
+            let item = attachment(tx, target.room_id, file, self.requester, Some(self.agent), None)
                 .await
                 .map_err(|_| STORAGE)?
                 .ok_or(DENIED)?;

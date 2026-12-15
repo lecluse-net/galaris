@@ -40,3 +40,4 @@ SQL
 }
 
 test_project_catalogue
+database < back/tests/dbadmin/file-access.sql > /dev/null

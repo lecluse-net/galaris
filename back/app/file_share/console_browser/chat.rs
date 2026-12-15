@@ -186,6 +186,7 @@ async fn recent(
         .bind(room.service)
         .bind((limit + 1).clamp(30, 200) as i64)
         .bind((limit + 1) as i64)
+        .bind(agent)
         .fetch_all(&mut *db)
         .await?;
     db.commit().await?;

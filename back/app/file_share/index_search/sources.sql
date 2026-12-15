@@ -37,20 +37,25 @@
       AND s.fingerprint=encode(sha256(convert_to(jsonb_build_array(w.objective,w.execution_result->'result')::text,'UTF8')),'hex')
       AND (w.agent_id=$1 OR w.requester_agent_id=$1 OR access.level='all'
         OR (access.level='team' AND EXISTS (
-            SELECT FROM public.agent_teams mine JOIN public.agent_groups g ON g.id=mine.team_id AND g.deleted_at IS NULL
-            JOIN public.agent_teams peer ON peer.team_id=g.id JOIN public.agents a ON a.id=peer.agent_id AND a.deleted_at IS NULL
-            WHERE mine.agent_id=$1 AND peer.agent_id=w.agent_id)))
+            SELECT FROM public.agent_team_peers m
+            JOIN public.agents a ON a.id=m.peer_id AND a.deleted_at IS NULL
+            WHERE m.agent_id=$1 AND m.peer_id=w.agent_id)))
     UNION ALL
     SELECT s.*,f.name,NULL,s.topic_id,NULL,NULL,NULL,NULL,NULL,NULL
     FROM public.resource_index_sources s JOIN public.files f ON f.id=s.source_key
-    JOIN public.file_owners owner ON owner.file_id=f.id AND owner.agent_id=$1
+    JOIN public.file_agent_access rights ON rights.file_id=f.id AND rights.agent_id=$1
+        AND (rights.via_task OR rights.via_document OR (rights.via_chat AND EXISTS (
+            SELECT FROM public.file_aliases source JOIN LATERAL (/* chat attachment */) proof ON proof.file_id=f.id
+            WHERE source.file_id=f.id AND source.uri LIKE 'chat://%')) OR EXISTS (
+            SELECT FROM public.file_owners owner WHERE owner.file_id=f.id AND owner.agent_id=$1))
     WHERE s.source_kind='stored' AND s.uri=concat('file://',f.id) AND s.fingerprint=f.sha256
       AND f.deleted_at IS NULL AND f.purged_at IS NULL AND f.backend='disk'
     UNION ALL
     SELECT s.*,f.name,NULL,s.topic_id,NULL,NULL,NULL,NULL,NULL,NULL
     FROM public.resource_index_sources s JOIN public.file_aliases alias ON alias.id=s.source_key AND alias.uri=s.uri
     JOIN public.files f ON f.id=alias.file_id AND f.sha256=s.fingerprint AND f.deleted_at IS NULL AND f.purged_at IS NULL AND f.backend='disk'
-    JOIN public.document_attachments a ON a.active AND alias.uri=concat('document://',a.document_id,'/attachments/',a.id)
+    JOIN public.file_agent_access rights ON rights.file_id=f.id AND rights.agent_id=$1 AND rights.in_document
+    JOIN public.document_attachments a ON a.active AND a.id=f.id AND alias.uri=concat('document://',a.document_id,'/attachments/',a.id)
     JOIN docs ON docs.id=a.document_id WHERE s.source_kind='attachment'
     UNION ALL
     SELECT s.*,e.descriptor->>'name',NULL,s.topic_id,NULL,

@@ -170,6 +170,16 @@ async fn postgres_document_text_editor_resolves_inline_bytes_with_current_acl() 
 
     let path = format!("{base}/{id}/attachments/{attachment}");
     let delegated = format!("{path}?agent_id={reader_agent}");
+    let file_id = Uuid::parse_str(attachment).unwrap();
+    // A parent grant alone cannot serve bytes when the file projection is absent.
+    sqlx::query("DELETE FROM file_agent_access WHERE file_id=$1 AND agent_id=$2")
+        .bind(file_id).bind(reader_agent).execute(&pool).await.unwrap();
+    assert_eq!(client.get(&delegated).bearer_auth(&reader_token).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND);
+    assert_eq!(client.get(&path).bearer_auth(&owner_token).send().await.unwrap().status(),
+        StatusCode::OK);
+    sqlx::query("SELECT refresh_file_access(ARRAY[$1::uuid])")
+        .bind(file_id).execute(&pool).await.unwrap();
     let response = client
         .get(&delegated)
         .bearer_auth(&reader_token)
@@ -456,6 +466,18 @@ async fn postgres_document_text_editor_resolves_inline_bytes_with_current_acl() 
     ).bind(id).bind(key).bind(format!("document://{id}/attachments/{key}"))
         .fetch_one(&pool).await.unwrap();
     assert_eq!(manifest,(1,1,hex::encode(Sha256::digest(&png))));
+    let mut db = pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO share_grants(id,share_id,agent_id,can_write)
+                 VALUES(gen_random_uuid(),$1,$2,false)")
+        .bind(share).bind(reader_agent).execute(&mut *db).await.unwrap();
+    let shared = crate::app::file_share::open_managed_file(&mut db, &store.root, reader_agent, key)
+        .await.unwrap();
+    assert_eq!(shared.sha256, manifest.2);
+    sqlx::query("DELETE FROM share_grants WHERE share_id=$1 AND agent_id=$2")
+        .bind(share).bind(reader_agent).execute(&mut *db).await.unwrap();
+    assert!(crate::app::file_share::managed_metadata(&mut db, reader_agent, &[key])
+        .await.unwrap().is_empty());
+    db.rollback().await.unwrap();
     if let Some(root)=std::env::var_os("GALARIS_THUMBNAIL_ROOT"){
         let url=format!("{published}/thumbnail");
         let poll=format!("{url}?cached_only=true");

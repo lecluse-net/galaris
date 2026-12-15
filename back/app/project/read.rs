@@ -61,7 +61,7 @@ pub(super) async fn tasks(
         .ok_or_else(missing)?;
     let target = task.as_object_mut().ok_or_else(missing)?;
     let extra: Value =
-        sqlx::query_scalar(concat!(include_str!("acl.sql"), include_str!("detail.sql")))
+        sqlx::query_scalar(concat!(include_str!("acl.sql"), include_str!("attachment_sources.sql"), include_str!("detail.sql")))
             .bind(a.user)
             .bind(a.agent)
             .bind(a.admin)

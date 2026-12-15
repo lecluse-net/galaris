@@ -24,6 +24,9 @@ pub(crate) async fn human_memory_access(
              SELECT a.document_id, false FROM item
              JOIN public.document_attachments a ON a.memory_item_id=item.id AND a.active
              WHERE item.node_kind='attachment'
+               AND (NOT EXISTS (SELECT FROM public.files f WHERE f.id=a.id)
+                    OR EXISTS (SELECT FROM public.file_user_access rights
+                               WHERE rights.user_id=$2 AND rights.file_id=a.id AND rights.in_document))
          ), candidate AS (
              SELECT d.id, d.document_format, d.owner_user_id, d.owner_agent_id,
                     d.share_id, d.read_only, s.global_access, s.group_access, t.direct,

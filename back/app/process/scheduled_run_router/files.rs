@@ -4,18 +4,19 @@ use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-pub(super) async fn read(db: &mut PgConnection, run: Uuid) -> Result<Value, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+pub(super) async fn read(db: &mut PgConnection, run: Uuid, user: i32, global: bool, agent: Option<i32>, admin: bool) -> Result<Value, sqlx::Error> {
+    let scope = super::super::run_access::file_scope();
+    sqlx::query_scalar(&format!(
+        "{scope} SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
             'uri', link.uri, 'description', link.description,
             'filename', coalesce(stored.name, link.name), 'origin_uri', link.origin_uri,
             'content_type', stored.media_type, 'size', stored.size_bytes, 'sha256', stored.sha256
          )) ORDER BY link.position, link.created_at, link.id), '[]'::jsonb)
          FROM public.process_run_files link
          LEFT JOIN public.files stored ON stored.id=link.file_id AND stored.deleted_at IS NULL
-         WHERE link.run_id=$1 AND link.deleted_at IS NULL",
-    )
-    .bind(run)
+         WHERE link.id IN (SELECT id FROM readable_files)",
+    ))
+    .bind(run).bind(user).bind(global).bind(agent).bind(admin)
     .fetch_one(db)
     .await
 }

@@ -108,7 +108,7 @@ impl Source {
     async fn lock(tx: &mut Tx<'_>, agent: i32, uri: &str, limit: u64) -> Result<Self> {
         let id = managed::file_id(uri).ok_or(DENIED)?;
         let root = storage::configured_file_root().ok_or(DENIED)?;
-        let file = managed::open_owned(tx, &root, agent, id)
+        let file = crate::app::file_share::open_managed_file(tx, &root, agent, id)
             .await
             .map_err(|_| DENIED)?;
         if !(1..=limit).contains(&file.size) {

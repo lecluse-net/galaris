@@ -107,6 +107,7 @@ pub(crate) async fn resolve_chat_image(
          JOIN public.messenger_message_files attachment ON attachment.file_id = file.id
          JOIN public.messenger_messages message ON message.id = attachment.message_id
          JOIN public.messenger_rooms room ON room.id = message.messenger_room_id
+         JOIN public.file_agent_access rights ON rights.file_id=file.id AND rights.agent_id=$7 AND rights.in_chat
          JOIN public.file_aliases alias ON alias.uri = $6 AND alias.file_id = file.id
          JOIN public.files stored ON stored.id = alias.file_id AND stored.backend = 'disk'
               AND stored.deleted_at IS NULL AND stored.purged_at IS NULL
@@ -124,6 +125,7 @@ pub(crate) async fn resolve_chat_image(
     .bind(attachment_id)
     .bind(locator)
     .bind(uri)
+    .bind(agent_id)
     .fetch_optional(&mut **db)
     .await
     .map_err(storage)
@@ -167,7 +169,7 @@ pub(crate) async fn published_pdf(
     {
         return Ok(None);
     }
-    let Some(item) = files::attachment(db, room, file, None)
+    let Some(item) = files::attachment(db, room, file, requester, Some(agent), None)
         .await
         .map_err(storage)?
     else {

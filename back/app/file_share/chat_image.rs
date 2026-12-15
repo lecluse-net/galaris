@@ -105,14 +105,14 @@ async fn document_image(
 }
 
 /// Shared thumbnails carry no rights. Prove the same manager scope as a
-/// standalone file read, and never follow an alias to another domain.
+/// managed file read before returning the thumbnail.
 #[cfg(target_os = "linux")]
 pub(crate) async fn readable_html_file(
     db: &mut Transaction<'_, Postgres>,
     actor: &crate::core::user::Actor,
     agent: i32,
     file: Uuid,
-) -> Result<bool, sqlx::Error> {
+) -> Result<bool, crate::core::http::ApiError> {
     use crate::core::authorize;
     if !authorize::lock_any(
         db,
@@ -122,17 +122,13 @@ pub(crate) async fn readable_html_file(
     )
     .await?
         || !super::access::manages(db, actor, agent).await?
-        || super::managed::owned_digest(db, agent, file, 64 * 1024 * 1024)
-            .await?
-            .is_none()
     {
         return Ok(false);
     }
-    sqlx::query_scalar(
-        "SELECT lower(trim(split_part(media_type,';',1))) IN ('text/html','application/xhtml+xml')
-         FROM public.files WHERE id=$1",
-    )
-    .bind(file)
-    .fetch_one(&mut **db)
-    .await
+    let metadata = super::managed_metadata(db, agent, &[file]).await?;
+    Ok(metadata.get(&file).is_some_and(|(_, media, size)| {
+        let mime = media.split(';').next().unwrap_or_default().trim();
+        (1..=64 * 1024 * 1024).contains(size)
+            && (mime.eq_ignore_ascii_case("text/html") || mime.eq_ignore_ascii_case("application/xhtml+xml"))
+    }))
 }

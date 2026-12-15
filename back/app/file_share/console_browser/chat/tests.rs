@@ -69,6 +69,10 @@ async fn postgres_chat_browser_scopes_deduplicates_and_preserves_old_attachment_
             .bind(&local).bind(json!({"conversation_output_pending":file==pending}))
             .bind(position as i32).bind(file).execute(&mut *db).await?;
     }
+    // A published source must be readable through the cache even without ownership.
+    sqlx::query("INSERT INTO file_aliases(id,file_id,uri) VALUES(gen_random_uuid(),$1,$2)")
+        .bind(first).bind(format!("chat://{local}/{first}")).execute(&mut *db).await?;
+    sqlx::query("DELETE FROM file_owners WHERE file_id=$1").bind(first).execute(&mut *db).await?;
     db.commit().await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
@@ -85,6 +89,18 @@ async fn postgres_chat_browser_scopes_deduplicates_and_preserves_old_attachment_
             .append_pair("uri", reference);
         client.get(endpoint).bearer_auth(bearer)
     };
+    let managed_uri = format!("file://{first}");
+    assert_eq!(get("info", &managed_uri, &token).send().await?.status(), StatusCode::OK);
+    let mut tx = pool.begin().await?;
+    let item = crate::app::file_share::open_managed_file(&mut tx, &fixture.0, agent_id, first)
+        .await.unwrap();
+    assert_eq!(item.size, 6);
+    tx.commit().await?;
+    sqlx::query("DELETE FROM file_agent_access WHERE file_id=$1").bind(first).execute(&pool).await?;
+    assert_eq!(get("info", &managed_uri, &token).send().await?.status(), StatusCode::NOT_FOUND);
+    assert_eq!(get("info", &format!("chat://{local}/{first}"), &token).send().await?.status(),
+        StatusCode::NOT_FOUND);
+    sqlx::query("SELECT refresh_file_access(ARRAY[$1::uuid])").bind(first).execute(&pool).await?;
     let folder = format!("chat://{room}/");
     let parent = format!("chat://{local}/");
     let uri = format!("{parent}{first}");
@@ -117,6 +133,7 @@ async fn postgres_chat_browser_scopes_deduplicates_and_preserves_old_attachment_
     sqlx::query("UPDATE public.connections SET active=false WHERE id=$1")
         .bind(connection).execute(&pool).await?;
     assert_eq!(get("content", &uri, &token).send().await?.status(), StatusCode::NOT_FOUND);
+    assert_eq!(get("info", &managed_uri, &token).send().await?.status(), StatusCode::NOT_FOUND);
     server.abort();
     Ok(())
 }

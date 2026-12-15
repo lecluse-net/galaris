@@ -39,7 +39,7 @@ pub(super) fn routes() -> Router<AppState> {
     routes
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 struct Context {
     agent_id: Option<i32>,
 }
@@ -150,6 +150,7 @@ pub(crate) async fn lock_owned_image(
          FROM public.documents d
          JOIN public.share_configs s ON s.id=d.share_id AND s.resource_kind='document' AND s.deleted_at IS NULL
          JOIN public.document_attachments a ON a.document_id=d.id AND a.id=$2 AND a.active
+         JOIN public.file_agent_access rights ON rights.file_id=a.id AND rights.agent_id=$3 AND rights.in_document
          JOIN public.files f ON f.id=a.id AND f.backend='disk' AND f.deleted_at IS NULL AND f.purged_at IS NULL
          WHERE d.id=$1 AND d.owner_agent_id=$3 AND d.owner_user_id IS NULL AND d.deleted_at IS NULL
            AND d.provider_code='native' AND d.storage_kind='text' AND d.document_format='text'
@@ -181,13 +182,15 @@ pub(crate) async fn readable_attachment(
          FROM public.documents d
          JOIN public.share_configs s ON s.id=d.share_id AND s.resource_kind='document' AND s.deleted_at IS NULL
          JOIN public.document_attachments a ON a.document_id=d.id AND a.id=$2 AND a.active
+         JOIN public.file_agent_access rights ON rights.file_id=a.id AND rights.agent_id=$3 AND rights.in_document
          JOIN public.files f ON f.id=a.id AND f.backend='disk' AND f.deleted_at IS NULL AND f.purged_at IS NULL
+         JOIN public.file_user_access human ON human.file_id=a.id AND human.user_id=$4 AND human.in_document
          WHERE d.id=$1 AND d.deleted_at IS NULL AND f.size_bytes>0
            AND d.provider_code='native' AND d.storage_kind='text' AND d.document_format='text'
            AND NOT (d.metadata ?| ARRAY['evidence_validator','source_evidence'])
            AND f.media_type IN ('text/plain','application/pdf')
          FOR SHARE OF d,s,a,f"
-    ).bind(document).bind(attachment).fetch_optional(&mut **db).await.map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;
+    ).bind(document).bind(attachment).bind(agent).bind(requester).fetch_optional(&mut **db).await.map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;
     super::work_files::read(db,requester,agent,None,"file_info",
         serde_json::json!({"uri":format!("document://{document}")}),false).await?;
     let entry=entries(manifest).find(|e|e.id==attachment&&e.media_type==media&&e.size_bytes==size as u64)
@@ -209,9 +212,14 @@ async fn list(
                     COALESCE(a.size_bytes,0)::bigint AS size_bytes,a.created_at
              FROM public.dataset_attachments a
              LEFT JOIN public.files f ON f.id=a.file_id AND f.deleted_at IS NULL
-             WHERE a.dataset_id=$1 AND a.deleted_at IS NULL ORDER BY a.created_at,a.id LIMIT 500",
+             WHERE a.dataset_id=$1 AND a.deleted_at IS NULL
+               AND (a.file_id IS NULL OR EXISTS (SELECT FROM public.file_context_access r
+                    WHERE r.file_id=a.file_id AND r.in_document AND (r.user_id=$2 OR r.agent_id=$3)))
+             ORDER BY a.created_at,a.id LIMIT 500",
         )
         .bind(document)
+        .bind(context.agent_id.is_none().then_some(actor.user.id))
+        .bind(context.agent_id)
         .fetch_all(&mut *tx)
         .await?;
         rows.into_iter().map(NativeData::entry).collect()
@@ -224,7 +232,8 @@ async fn list(
         &mut tx,
         document,
         common.iter().map(|row| row.id).collect(),
-        true,
+        context.agent_id.is_none().then_some(actor.user.id),
+        context.agent_id,
     )
     .await?;
     let mut seen: HashSet<_> = result.iter().map(|row| row.id).collect();
@@ -271,7 +280,8 @@ async fn companions(
     db: &mut PgConnection,
     document: Uuid,
     ids: Vec<Uuid>,
-    active: bool,
+    user: Option<i32>,
+    agent: Option<i32>,
 ) -> Result<BTreeMap<Uuid, (Option<Uuid>, Option<String>)>, sqlx::Error> {
     if ids.is_empty() {
         return Ok(BTreeMap::new());
@@ -279,11 +289,14 @@ async fn companions(
     let rows: Vec<(Uuid, Option<Uuid>, Option<String>)> = sqlx::query_as(
         "SELECT a.id,a.memory_item_id,f.name FROM public.document_attachments a
          LEFT JOIN public.files f ON f.id=a.id AND f.deleted_at IS NULL AND f.purged_at IS NULL
-         WHERE a.document_id=$1 AND a.id=ANY($2) AND (NOT $3 OR a.active)",
+         WHERE a.document_id=$1 AND a.id=ANY($2) AND a.active
+           AND EXISTS (SELECT FROM public.file_context_access r
+                       WHERE r.file_id=a.id AND r.in_document AND (r.user_id=$3 OR r.agent_id=$4))",
     )
     .bind(document)
     .bind(ids)
-    .bind(active)
+    .bind(user)
+    .bind(agent)
     .fetch_all(db)
     .await?;
     Ok(rows
@@ -382,7 +395,15 @@ pub(super) async fn locked_open(
                 digest,
             )
         };
-    if key != file_key(file) {
+    if key != file_key(file) || !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM public.file_context_access r
+          WHERE r.file_id=$1 AND r.in_document AND (r.user_id=$2 OR r.agent_id=$3))",
+    )
+    .bind(file)
+    .bind(agent_id.is_none().then_some(actor.user.id))
+    .bind(agent_id)
+    .fetch_one(&mut *tx)
+    .await? {
         return Err(missing());
     }
     let root = configured_file_root().ok_or_else(missing)?;

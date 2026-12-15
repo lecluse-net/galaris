@@ -146,6 +146,7 @@ async fn page(
             'mime',f.mime_type,'size',f.size_bytes,'kind',f.kind) ORDER BY a.position)
             FROM public.messenger_message_files a
             JOIN public.messenger_files f ON f.id=a.file_id AND f.connection_id=m.connection_id AND f.deleted_at IS NULL
+            JOIN public.file_agent_access rights ON rights.file_id=f.id AND rights.agent_id=$12 AND rights.in_chat
             LEFT JOIN public.files stored ON stored.id=f.id AND stored.deleted_at IS NULL AND stored.purged_at IS NULL
             WHERE a.message_id=m.id),'[]'::jsonb))
         FROM public.messenger_messages m JOIN public.messenger_users u ON u.id=m.sender_messenger_user_id AND u.deleted_at IS NULL
@@ -163,7 +164,7 @@ async fn page(
         .bind(target.room_id).bind(target.connection_id).bind(target.service_id)
         .bind(target.sender_id).bind(target.agent_identity).bind(cursor.as_ref().map(|c|c.t))
         .bind(cursor.map(|c|c.i)).bind(limit+1).bind(format!("chat://{}/",encode_locator(external)))
-        .bind(own).bind(known)
+        .bind(own).bind(known).bind(target.agent_id)
         .fetch_all(&mut **tx).await.map_err(|_|STORAGE)?;
     let more = rows.len() > limit as usize;
     rows.truncate(limit as usize);

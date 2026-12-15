@@ -30,6 +30,8 @@ pub(crate) async fn attachment(
     db: &mut Transaction<'_, Postgres>,
     room: Uuid,
     file: Uuid,
+    user: i32,
+    viewer_agent: Option<i32>,
     rename: Option<(String, i32)>,
 ) -> Result<Option<Attachment>, sqlx::Error> {
     let Some(locator) = sqlx::query_scalar::<_, String>(
@@ -61,9 +63,11 @@ pub(crate) async fn attachment(
          JOIN public.files stored ON stored.id=f.id AND stored.backend='disk' AND stored.storage_key=$3
              AND stored.deleted_at IS NULL AND stored.purged_at IS NULL
          WHERE r.id=$1 AND f.id=$2 AND r.deleted_at IS NULL AND r.conversation_type='text'
+           AND EXISTS (SELECT FROM public.file_context_access rights
+              WHERE rights.file_id=f.id AND rights.in_chat AND (rights.user_id=$5 OR rights.agent_id=$6))
          ORDER BY message.journal_position LIMIT 1
          FOR SHARE OF r,c,s,message,link,f,alias {lock}"
-    )).bind(room).bind(file).bind(file_key(file)).bind(uri).fetch_optional(&mut **db).await? else {
+    )).bind(room).bind(file).bind(file_key(file)).bind(uri).bind(viewer_agent.is_none().then_some(user)).bind(viewer_agent).fetch_optional(&mut **db).await? else {
         return Ok(None);
     };
     if let Some((name, editor)) = rename {

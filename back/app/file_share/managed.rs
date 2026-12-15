@@ -171,6 +171,7 @@ pub(crate) async fn prove_owned(
     let matches: Option<bool> = sqlx::query_scalar(
         "SELECT f.backend='disk' AND f.storage_key=$3 AND f.size_bytes=$4 AND f.sha256=$5
          AND f.media_type=$6 FROM public.files f JOIN public.file_owners o ON o.file_id=f.id
+         JOIN public.file_agent_access access ON access.file_id=f.id AND access.agent_id=o.agent_id
          WHERE f.id=$1 AND o.agent_id=$2 AND f.deleted_at IS NULL AND f.purged_at IS NULL
          FOR SHARE OF f,o",
     )
@@ -217,6 +218,7 @@ pub(crate) async fn open_owned(
     let manifest = sqlx::query_as::<_, DownloadManifest>(
         "SELECT f.storage_key, f.name, f.media_type, f.size_bytes, f.sha256
          FROM public.file_owners o JOIN public.files f ON f.id=o.file_id
+         JOIN public.file_agent_access access ON access.file_id=f.id AND access.agent_id=o.agent_id
          WHERE o.file_id=$1 AND o.agent_id=$2 AND f.backend='disk'
            AND f.deleted_at IS NULL AND f.purged_at IS NULL
          FOR SHARE OF o, f",
@@ -272,6 +274,7 @@ pub(crate) async fn owned_digest(
 ) -> Result<Option<String>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT f.sha256 FROM public.files f JOIN public.file_owners o ON o.file_id=f.id
+         JOIN public.file_agent_access access ON access.file_id=f.id AND access.agent_id=o.agent_id
          WHERE f.id=$1 AND o.agent_id=$2 AND f.backend='disk' AND f.storage_key=$3
            AND f.deleted_at IS NULL AND f.purged_at IS NULL AND f.size_bytes BETWEEN 1 AND $4
          FOR SHARE OF f,o",
