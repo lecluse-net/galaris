@@ -159,6 +159,9 @@ make stop
 make start
 ```
 
-View service logs with `make logs`.
+Run `make help` for the application commands. Use `make health` to check the API,
+database and workers through the running frontend or gateway. A failed or degraded
+probe returns a nonzero exit code. Follow logs with `make log` or filter them with
+`make log SERVICE=backend`. Development and test commands are listed by `make help-dev`.
 
 See the [detailed installation guide](docs/en/admin/installation.md) for advanced configuration.

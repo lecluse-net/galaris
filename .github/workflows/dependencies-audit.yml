@@ -19,6 +19,7 @@ on:
       - 'bin/dependencies-audit.sh'
       - 'bin/test-dependencies-audit.sh'
       - 'Makefile'
+      - 'tooling/make/**'
 
 permissions:
   contents: read

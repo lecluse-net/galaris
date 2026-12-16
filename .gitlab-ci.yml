@@ -123,7 +123,7 @@ recovery:
   script:
     - make tests-restore
     - UPGRADE_FROM=HEAD^ make tests-upgrade
-    - make tests-harness-manager
+    - make tests-harness-contracts
     - make tests-executor
 
 sustained-load:
@@ -131,7 +131,7 @@ sustained-load:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
   script:
-    - make tests-dbadmin-load
+    - make tests-rust-dbadmin
     - make tests-load
 
 release:

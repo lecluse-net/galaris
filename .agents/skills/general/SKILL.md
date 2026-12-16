@@ -13,37 +13,36 @@ description: Principes de travail transversaux du dépôt Galaris — environnem
 4. Consulter `AGENTS.md`, `docs/fr/dev/README.md` et la cartographie générée du projet.
 5. Limiter le diff à la demande ; ne pas profiter d’un changement pour réécrire un domaine.
 
-`make tests` attribue un projet Compose propre à son exécution dans
-`bin/test-back.sh`. La pile de développement, elle, dérive ses noms de conteneurs de
+`make tests` et `make tests-python` isolent chaque exécution dans son propre projet
+Compose. La pile de développement, elle, dérive ses noms de conteneurs de
 `APP_NAME` et publie des ports. Pour une vérification dans le navigateur, identifier
 l’instance qui sert le checkout à qualifier. Si une deuxième instance est nécessaire,
 vérifier ses noms, ports et volumes avant son démarrage.
 
 ## Utiliser Docker et Make
 
-La machine hôte ne fournit pas la toolchain du projet. Exécuter Python, uv, Node, npm, Atlas
-et PostgreSQL dans leurs conteneurs. Préférer les cibles réelles de `Makefile` :
+Exécuter Rust, Python, uv, Node, npm et PostgreSQL dans leurs conteneurs.
+Consulter `make help` pour l’application et `make help-dev` pour le développement.
 
 | Commande | Usage |
 |---|---|
 | `APP_ENV=dev make start` | Démarrer la stack de développement |
-| `make logs-back` / `make logs-front` | Diagnostiquer un service |
+| `make log SERVICE=backend` / `make log SERVICE=frontend` | Diagnostiquer un service |
 | `make tests` | Exécuter les tests backend avec une base éphémère |
-| `make tests ARGS='app/work/tests/test_workflow.py -k transition'` | Cibler un test |
-| `make typecheck` | Pyright strict, vue-tsc et parité i18n |
+| `make tests-python ARGS='app/work/tests/test_workflow.py -k terminal'` | Cibler un test de la référence Python |
+| `make typecheck` | Vérifier les types Rust et Vue, les tests frontend et la parité i18n |
 | `make architecture-check` | Vérifier frontières et documentation générée |
 | `make project-context` | Régénérer la cartographie déterministe |
 | `make sync-db` | En développement, faire converger schéma et datasets avec DbAdmin sans redémarrer |
 | `make update` | Construire les sources du checkout courant, sur toute branche ou tag et quel que soit `APP_ENV` ; `RELEASE_DIR` sélectionne facultativement des images qualifiées. Attendre la convergence complète et la disponibilité. |
 
 Ne jamais lancer `pytest` dans le backend de développement : les tests doivent passer par la
-base isolée créée par `make tests`.
+base isolée créée par `make tests-python`.
 
 ## Respecter le hot reload
 
-Les changements Python et Vue sont rechargés automatiquement en mode développement. Ne pas
-faire `make restart` après une simple édition. Redémarrer seulement après un changement de
-configuration, de compose ou de dépendances qui l’exige.
+Vue se recharge automatiquement en développement. Les modifications du serveur Rust
+nécessitent une reconstruction avec `make update`.
 
 ## Gérer les dépendances
 
@@ -61,11 +60,10 @@ configuration, de compose ou de dépendances qui l’exige.
 
 - Ajouter toute variable permanente à `.env.example` et à la classe de settings concernée.
 - Ne jamais exposer le contenu de `.env` ni un secret dans les logs, tests ou réponses.
-- Utiliser `core.dbadmin` via `make sync-db` en développement ; Atlas reste interne et Galaris
-  n’utilise pas Alembic.
-- En production, ne pas lancer la synchronisation séparément : `make update` redémarre le backend,
-  dont l’entrypoint applique le schéma et les données avant de servir le trafic.
-- Traiter `make clean` comme destructif : il supprime les volumes.
+- Utiliser DbAdmin Rust via `make sync-db` en développement.
+- Sur un site actif, `make update` vérifie la compatibilité puis bascule en ligne ou refuse le changement.
+  La synchronisation DbAdmin nécessite une installation déjà arrêtée.
+- `make uninstall FORCE` supprime les volumes sans demander confirmation.
 
 ## Respecter les formats éditoriaux
 

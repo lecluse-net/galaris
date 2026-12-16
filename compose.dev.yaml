@@ -8,7 +8,7 @@
 #
 # The Makefile provides these commands:
 #   make start   - Start in development mode when APP_ENV=dev
-#   make logs    - Show logs
+#   make log     - Show logs
 #   make stop    - Stop services
 #
 # This file extends compose.yaml with:

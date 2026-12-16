@@ -49,8 +49,8 @@ n'est nécessaire. Les limites du serveur, du fournisseur et des proxys sont ind
 
 ## 1. Environnement de développement
 
-Le [catalogue des commandes Make](make-commands.md) recense toutes les cibles du dépôt,
-leur rôle et les possibilités de simplification. `make help` liste les commandes de la racine.
+`make help` affiche les commandes de base et `make help-dev` les outils de développement.
+Le [catalogue](make-commands.md) détaille les commandes et les scripts de maintenance.
 
 `APP_ENV` reste un libellé libre, conservé pour identifier l’environnement et permettre
 une future charte graphique dédiée. Sa valeur par défaut est `prod`. Le seul mode

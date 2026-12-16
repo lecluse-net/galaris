@@ -5299,8 +5299,8 @@ effacement s’applique sans redémarrage. Sans jeton, aucun export distant n’
 Les guides précisent les limites de ressources, chargements, rétention, maintenance et diagnostic.
 
 `make status` inspecte la stack, ou un seul service avec `SERVICE=…`. Un redémarrage ciblé sans
-reconstruction passe par `make restart-service SERVICE=…` ; les commandes `logs-*` et le diagnostic
-SSH `make status-executor` restent disponibles. Le [catalogue des commandes Make](../dev/make-commands.md)
+reconstruction passe par `make restart-service SERVICE=…`. Pour le diagnostic, utilisez `make health`,
+`make log` et `bash bin/maintenance.sh status-executor`. Le [catalogue des commandes Make](../dev/make-commands.md)
 répertorie les opérations d’exploitation, de maintenance, de test et de qualification.
 
 Les contrôles de livraison incluent typage, frontières d’architecture, tests métier sur base éphémère,

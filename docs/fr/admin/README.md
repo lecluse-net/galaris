@@ -500,11 +500,11 @@ Pour vérifier et rafraîchir toutes les projections sans changer leurs UUID :
 make rebuild-source-memory ARGS='--all'
 ```
 
-Lors d'un changement de fournisseur, enregistrez d'abord le nouveau provider puis recréez les
-projections depuis les sources canoniques :
+Pour recréer les projections avec de nouveaux UUID, utilisez le fournisseur `native`,
+le seul pris en charge pour cette opération.
 
 ```bash
-make rebuild-source-memory ARGS='--recreate --provider CODE_DU_PROVIDER'
+make rebuild-source-memory ARGS='--recreate --provider native'
 ```
 
 Cette dernière commande efface les anciennes ressources projetées, crée de nouveaux items et met à
@@ -544,7 +544,7 @@ immédiatement et affiche le nombre de liens recréés.
 
 ```bash
 make start
-make logs-back
+make log SERVICE=backend
 ```
 
 `rust-backend` est le seul serveur applicatif. `make start`
@@ -1076,8 +1076,7 @@ réconciliation retirer les seuls blobs réellement orphelins.
 
 Une sauvegarde PostgreSQL sans ce répertoire est incomplète et laisse des messages dont les pièces
 jointes sont irrécupérables. Une copie du répertoire sans la base n'est pas exploitable non plus.
-N'utilisez pas `make clean` pour préparer ou tester cette procédure : cette cible supprime les
-volumes.
+Conservez les volumes pendant la préparation et le test de la restauration.
 
 ## 10. Mise à jour
 
@@ -1192,10 +1191,10 @@ les données des runs restent dans Process. Consultez les guides [Documents](../
 Commandes sans effet destructif :
 
 ```bash
-docker compose ps
-make logs-back
-make logs-front
-make logs-search
+make health
+make log SERVICE=backend
+make log SERVICE=frontend
+make log SERVICE=search
 make typecheck
 ```
 
@@ -1225,7 +1224,7 @@ une configuration contenant une clé.
 
 ## 12. Commandes à risque
 
-- `make clean` supprime les volumes Docker, donc potentiellement PostgreSQL.
+- Lors de la désinstallation, supprimer les volumes peut effacer PostgreSQL.
 - une restauration écrase des données ; validez la cible et la sauvegarde.
 - réduire un schéma manuellement contourne DbAdmin et peut rendre les modèles incompatibles.
 - exécuter pytest directement dans le conteneur de développement est refusé : utilisez

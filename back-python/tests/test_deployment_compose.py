@@ -250,8 +250,7 @@ def test_embedded_executor_stores_everything_under_application_data() -> None:
     manager = (REPOSITORY_ROOT / "back-python/app/console/manager.py").read_text(
         encoding="utf-8"
     )
-    makefile = (REPOSITORY_ROOT / "Makefile").read_text(encoding="utf-8")
-
+    # The archive path and failure behavior are exercised by make tests-update.
     assert backend_environment["GALARIS_EXECUTOR_CONTROL_SOCKET"] == "/data/ssh-executor/run/control.sock"
     assert "ssh-executor" in compose["services"]
     assert 'DATA_ROOT = Path("/data/ssh-executor")' in executor
@@ -263,7 +262,6 @@ def test_embedded_executor_stores_everything_under_application_data() -> None:
     assert "/var/lib/galaris-executor" not in sshd
     assert "/data/ssh-executor/state/host_keys" in sshd
     assert "/data/ssh-executor/authorized_keys" in sshd
-    assert "tar -czf - /data/ssh-executor" in makefile
 
 
 def test_production_image_prepares_the_named_data_volume() -> None:

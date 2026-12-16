@@ -11,11 +11,11 @@ Voir la décision [0292](../../../project/decisions/0292-desktop-client.md) et l
 ## Construire et vérifier
 
 ```bash
-make desktop-deps     # créer/actualiser package-lock.json dans Docker
-make desktop-build    # types stricts et builds du lanceur/main/preload
+bash bin/desktop.sh install     # créer/actualiser package-lock.json dans Docker
+bash bin/desktop.sh build    # types stricts et builds du lanceur/main/preload
 make tests-desktop    # build, règles unitaires, parcours Electron sous Xvfb
-make desktop-package  # AppImage et .deb x64 dans desktop/release/
-make desktop-package-windows # installateur Windows x64 non signé, Docker/Wine
+bash bin/desktop.sh package  # AppImage et .deb x64 dans desktop/release/
+bash bin/desktop.sh package-windows # installateur Windows x64 non signé, Docker/Wine
 ```
 
 Ces commandes n’utilisent pas la stack applicative ni ses secrets. Les dépendances sont

@@ -4186,7 +4186,7 @@ errors, metrics and operating measures. Encrypted export tokens in Preferences �
 added/replaced/cleared without restart; no token means no remote export.
 
 `make status` inspects the stack or `SERVICE=…`; `make restart-service SERVICE=…` restarts without
-building. `logs-*` and `make status-executor` support diagnosis. The
+building. Use `make health`, `make log` and `bash bin/maintenance.sh status-executor` for diagnostics. The
 [Make reference](../dev/make-commands.md) owns operating/test/qualification procedures.
 
 Delivery checks include typing, architecture, ephemeral-database business tests, real components,

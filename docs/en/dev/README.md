@@ -47,8 +47,8 @@ limits are independent.
 
 ## 1. Development Environment
 
-The [Make command catalog](make-commands.md) lists every repository target, its purpose,
-and simplification options. `make help` lists the root commands.
+`make help` lists application commands and `make help-dev` lists development tools.
+The [catalog](make-commands.md) describes the commands and maintenance scripts.
 
 `APP_ENV` remains a free-form label for environment identity and future branding.
 It defaults to `prod`. The sole derived application mode is `is_dev = (APP_ENV == "dev")`:

@@ -37,7 +37,7 @@
         {
             "label": "📋 Logs (Afficher les logs)",
             "type": "shell",
-            "command": "make logs",
+            "command": "make log",
             "group": "build",
             "presentation": {
                 "reveal": "always",
@@ -46,9 +46,9 @@
             "problemMatcher": []
         },
         {
-            "label": "🧹 Clean (Nettoyer l'environnement)",
+            "label": "🩺 Health (Vérifier la disponibilité)",
             "type": "shell",
-            "command": "make clean",
+            "command": "make health",
             "group": "build",
             "presentation": {
                 "reveal": "always",
@@ -57,7 +57,7 @@
             "problemMatcher": []
         },
         {
-            "label": "🏗️ Build (Compiler le frontend)",
+            "label": "🏗️ Build (Construire les images)",
             "type": "shell",
             "command": "make build",
             "group": "build",
@@ -68,9 +68,9 @@
             "problemMatcher": []
         },
         {
-            "label": "⬆️ Upgrade (Migrations BDD et privilèges)",
+            "label": "⬆️ Update (Mettre à jour Galaris)",
             "type": "shell",
-            "command": "make upgrade",
+            "command": "make update",
             "group": "build",
             "presentation": {
                 "reveal": "always",
@@ -93,9 +93,10 @@
             "problemMatcher": []
         },
         {
-            "label": "🧪 Tests (fichier spécifique)",
-            "type": "shell",
-            "command": "make tests ${file}",
+            "label": "🧪 Tests (fichier de la référence Python)",
+            "type": "process",
+            "command": "make",
+            "args": ["tests-python", "/repo/${relativeFile}"],
             "group": "test",
             "presentation": {
                 "reveal": "always",

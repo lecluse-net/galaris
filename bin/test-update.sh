@@ -10,7 +10,7 @@ cp "$repo_dir/compose.tools.yaml" "$case_dir/"
 mkdir -p "$case_dir/bin"
 cp "$repo_dir/bin/"{start,start-rust-only,init-rust-runtime,update-source,update-journal,init-data-volume,uninstall,refresh-documentation,documentation,backup,generate-accessors}.sh "$case_dir/bin/"
 cp "$repo_dir/bin/redact-update-log.awk" "$case_dir/bin/"
-cp "$repo_dir/bin/online-update.sh" "$case_dir/bin/"
+cp "$repo_dir/bin/"{online-update,health,maintenance}.sh "$case_dir/bin/"
 cp -R "$repo_dir/tooling" "$case_dir/tooling"
 for script in update-secrets init-search-config update-release finalize-internal-secrets; do
     printf '#!/usr/bin/env bash\nexit 0\n' > "$case_dir/bin/$script.sh"
@@ -30,6 +30,16 @@ if [[ "$*" == *project_context.py* || "$*" == *navigation-context.mjs* ]] && [[ 
     [[ " $* " == *" --user $(id -u):$(id -g) "* ]] || { echo 'Generated documentation would use the image user' >&2; exit 1; }
 fi
 case " $* " in
+    *" exec -T ssh-executor tar -czf - /data/ssh-executor "*)
+        printf 'synthetic archive'
+        [[ "${UPDATE_TEST_FAILURE:-}" != executor_backup ]] ;;
+    *" exec -T "*" wget -T 5 -t 1 -qO- http://127.0.0.1:8484/api/health/ready "*)
+        case "${TEST_READINESS:-ready}" in
+            offline) exit 1 ;;
+            invalid) echo '<html>Unavailable</html>' ;;
+            degraded) echo '{"status":"degraded","checks":{"database":{"status":"ok"},"mail":{"status":"error"}}}' ;;
+            ready) echo '{"status":"ready","checks":{"database":{"status":"ok"}}}' ;;
+        esac ;;
     *" rust-backend generate-accessors "*)
         case "${!#}" in
             privileges-ts|parameters-ts) echo "${UPDATE_TEST_ACCESSORS:-initial} ${!#}" ;;
@@ -315,6 +325,53 @@ for app_mode in dev prod; do
         exit 1
     fi
 done
+
+# The readiness probe must cross the actual ingress. A noncritical failed
+# worker is reported in a successful HTTP response, so check the JSON too.
+(
+    cd "$case_dir"
+    export MAKEFLAGS= MAKEOVERRIDES=
+    for mode in dev prod; do
+        : > "$UPDATE_TEST_LOG"
+        make --no-print-directory health APP_ENV="$mode" >output.log 2>&1
+        grep -q 'PostgreSQL ok' output.log
+        ingress=edge
+        if [[ "$mode" == dev ]]; then ingress=frontend; fi
+        grep -q " exec -T $ingress wget .*api/health/ready$" "$UPDATE_TEST_LOG"
+    done
+    for failure in offline invalid degraded; do
+        if TEST_READINESS="$failure" make --no-print-directory health >output.log 2>&1; then
+            echo "FAIL: health accepted $failure" >&2
+            exit 1
+        fi
+    done
+    grep -q 'mail' output.log
+    make --no-print-directory log >output.log 2>&1
+    grep -q ' logs -f$' "$UPDATE_TEST_LOG"
+    make --no-print-directory log SERVICE=backend >output.log 2>&1
+    grep -q ' logs -f -- rust-backend$' "$UPDATE_TEST_LOG"
+    make --no-print-directory log SERVICE=frontend >output.log 2>&1
+    grep -q ' logs -f -- frontend$' "$UPDATE_TEST_LOG"
+    : > "$UPDATE_TEST_LOG"
+    make --no-print-directory logs-back >output.log 2>&1
+    grep -q ' logs -f -- rust-backend$' "$UPDATE_TEST_LOG"
+
+    # Exercise the installed SSH data path at the Docker boundary, including
+    # failed exports. A partial archive must never be published as a backup.
+    if UPDATE_TEST_FAILURE=executor_backup bash bin/maintenance.sh backup-executor; then exit 1; fi
+    [[ -z $(find backups -type f -print -quit) ]]
+    bash bin/maintenance.sh backup-executor
+    [[ $(cat backups/*.tar.gz) == 'synthetic archive' ]]
+    [[ $(stat -c %a backups/*.tar.gz) == 600 ]]
+    make --no-print-directory rebuild-source-memory ARGS='--recreate --provider native'
+    make --no-print-directory rebuild-memory-index ARGS='--all'
+    make --no-print-directory rebuild-memory-links ARGS='--item-id 00000000-0000-4000-8000-000000000001 --without-suggestions'
+    make --no-print-directory rebuild-messenger-contacts
+    grep -q ' exec -T rust-backend galaris-backend memory rebuild-source-memory --recreate --provider native$' "$UPDATE_TEST_LOG"
+    grep -q ' exec -T rust-backend galaris-backend memory rebuild-memory-index --all$' "$UPDATE_TEST_LOG"
+    grep -q ' exec -T rust-backend galaris-backend memory rebuild-memory-links --item-id 00000000-0000-4000-8000-000000000001 --without-suggestions$' "$UPDATE_TEST_LOG"
+    grep -q ' exec -T rust-backend galaris-backend rebuild-messenger-contacts$' "$UPDATE_TEST_LOG"
+)
 
 # A refused live update must leave the storage used for the next start intact.
 storage="$case_dir/artifacts/updates/compose.storage.standalone.json"
@@ -1087,7 +1144,7 @@ for app_mode in dev prod; do
         esac
         : > "$UPDATE_TEST_LOG"
         env -u APP_ENV -u POSTGRES_MODE -u RELEASE_DIR -u MAKEOVERRIDES MAKEFLAGS= \
-            UPDATE_TEST_STACK=healthy make --no-print-directory -C "$case_dir" start stop update status uninstall clean </dev/null > "$case_dir/output.log" 2>&1
+            UPDATE_TEST_STACK=healthy make --no-print-directory -C "$case_dir" start stop update status uninstall </dev/null > "$case_dir/output.log" 2>&1
         if [[ "$postgres_mode" == external ]]; then
             if grep -q 'compose.postgres.yaml' "$UPDATE_TEST_LOG"; then
                 echo 'FAIL: external PostgreSQL loaded the embedded Compose file' >&2

@@ -8,12 +8,10 @@
 #   make start       - Start the complete application
 #   make stop        - Stop the application
 #   make restart     - Restart the application
-#   make logs        - Show logs from all containers
-#   make logs-front  - Show frontend logs only
-#   make logs-back   - Show backend logs only
-#   make clean       - Remove containers and volumes
+#   make log         - Follow logs (optional SERVICE=backend or SERVICE=frontend)
+#   make health      - Check readiness through the application entry point
 #
-# Run 'make help' to list every available command.
+# Run 'make help' for application commands and 'make help-dev' for developer tools.
 # ====================================================================================
 
 name: ${APP_NAME:-galaris}

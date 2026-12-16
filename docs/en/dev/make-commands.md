@@ -2,82 +2,82 @@
 
 # Make command catalog
 
-The targets below come from the repository's six `Makefile` files. At the root, use
-`make help` for current help and `make <target>` to run a command.
-The `Makefile` remains authoritative. Standard installation: **`make install` → configure
-`.env` and `compose.override.yaml` → `make start`**; see the [installation guide](../admin/installation.md).
+At the repository root, `make` and `make help` show the eleven application
+commands. `make help-dev` lists development tools and tests. For the first
+installation, follow the [installation guide](../admin/installation.md).
 
-## Stack and operations
+## Operations
 
-| Target | Purpose |
+| Command | Purpose |
 |---|---|
-| `help` | List public commands. |
-| `install` | Choose PostgreSQL and an available port (8484 by default), prepare configuration and secrets; `INSTALL_PORT` supports automation. |
-| `build` | Build images with cache without changing containers. |
-| `start` | Initialize a new project, migrate a supported installation or reuse installed Rust containers. |
-| `stop` | Stop the stack while preserving containers. |
-| `uninstall` | Remove project containers and networks; separately offer deletion of volumes, local Compose images and orphan containers (default: no). |
-| `uninstall FORCE` | Automatically accept all three confirmations: delete volumes and their data, local Compose images and orphan containers belonging to the project. |
-| `restart` | Run `stop`, then `start`. |
-| `restart-service` | Restart one service without rebuilding; `SERVICE` is required. |
-| `status` | Display container status; optionally filter with `SERVICE`. |
-| `update` | Rebuild Rust from local sources or select a compatible revision with `VERSION`. Outside development, `RELEASE_DIR` deploys a qualified bundle without rebuilding. |
-| `save` | Archive PostgreSQL and `/data` except `/data/files`; optional `FILE`. Briefly stop active application services, then resume them. |
-| `restore` | Verify and restore `FILE=<archive>` or an archive supplied as the second argument; retain a recovery archive and leave services stopped. `/data/files` stays intact for separate rsync management. |
-| `update VERSIONS` | List all tags (highest versions first), then all branches alphabetically, from the configured Git remote, without deploying or modifying local sources. |
-| `logs` | Follow all logs. |
-| `logs-back`, `logs-front`, `logs-search` | Follow the selected service's logs. |
-| `check-search` | Probe sources and degradation using four real public queries; opt-in diagnostic, separate from the healthcheck. |
-| `logs-browser` | Follow isolated browser logs. |
+| `make help` | List these commands. |
+| `make install` | Prepare configuration, secrets and the port (8484 by default). Set `INSTALL_PORT` to automate port selection. |
+| `make start` | Initialize a new installation or start the existing containers. |
+| `make stop` | Stop services while preserving containers and data. |
+| `make update` | Update a compatible running installation online. Migration requires an already stopped installation. |
+| `make log` | Follow logs. Add `SERVICE=backend`, `SERVICE=frontend`, `SERVICE=search`, `SERVICE=browser-executor` or `SERVICE=ssh-executor` to select a service. Use `make logs-back` as a shortcut for `make log SERVICE=backend`. |
+| `make health` | Probe API, database and worker readiness through the gateway or frontend. |
+| `make restart` | Stop and start the application. |
+| `make uninstall` | Remove services and networks. Choose separately whether to delete volumes, local images and orphan containers. |
+| `make save` | Archive PostgreSQL and `/data` except `/data/files`. Briefly stop and resume active services. |
+| `make restore FILE=<archive>` | Restore offline and leave services stopped. `make restore <archive>` is also supported. |
+
+`make health` uses internal port 8484 on the service receiving traffic.
+It returns a nonzero exit code for an unreachable service, an invalid response
+or a failed check, including degraded operation. Inspect `make log SERVICE=backend`
+for details. The local probe does not test the external TLS proxy.
+
+`make update VERSIONS` lists tags and branches without deploying.
+`VERSION=<ref>` selects sources. Outside development, `RELEASE_DIR=<directory>`
+deploys qualified images without rebuilding. Keep that directory and the images
+for backup and restore. Back up `/data/files` separately with rsync.
+
+**`make uninstall FORCE` accepts all three deletions without confirmation and
+permanently erases data in Compose-managed volumes.** Explicitly tagged images
+and shared build cache are preserved.
+
+## Manual rebuilds
+
+These commands modify data on the running installation. Use
+`make rebuild-memory-index ARGS='--all'` to queue a full background rebuild.
+To limit link reconciliation to one memory item, use
+`make rebuild-memory-links ARGS='--item-id UUID'`.
+
+| Command | Purpose |
+|---|---|
+| `make rebuild-source-memory` | Repair Agent and Goal projections. `--all` refreshes all projections and `--recreate` renews their UUIDs. |
+| `make rebuild-messenger-contacts` | Rebuild contact memories from the Messenger journal. |
+| `make rebuild-memory-index` | Queue semantic index rebuilds. |
+| `make rebuild-memory-links` | Reconcile derived memory links. |
+
+## Maintenance scripts
+
+Run `bash bin/maintenance.sh --help` to see the maintenance operations.
+
+| Action in `bin/maintenance.sh` | Purpose |
+|---|---|
 | `status-executor` | Inspect the SSH executor and run its health check. |
-| `logs-executor` | Follow SSH executor logs. |
-| `backup-executor` | Back up executor homes, keys and registry to `backups/`. |
-| `clean` | Delete stack containers and volumes. Destructive. |
+| `backup-executor` | Back up SSH home directories, keys and registry in `backups/`. |
 
-In development, Vue uses hot reload. To apply Rust server changes, run
-`make update`. For backup and restore of a qualified bundle, retain the complete
-`RELEASE_DIR` and the installed images.
-`restart-service` restarts one service without building.
-`uninstall` asks separately before deleting volumes, local images (`--rmi local`) and orphan
-containers of the project. Explicitly tagged images and shared cache are preserved; no global
-`prune` is run. `clean` deletes volumes without confirmation.
-`make uninstall FORCE` automatically accepts every proposed deletion without user input,
-including permanent deletion of volume data.
+For [Desktop](desktop.md), use `bash bin/desktop.sh` with `install`,
+`build`, `package` (Linux) or `package-windows`.
 
-```bash
-make status
-make status SERVICE=browser-executor
-make restart-service SERVICE=browser-executor
-make restart-service SERVICE=ssh-executor
-```
+## Development
 
-These commands use the Compose files selected for the current environment.
-`status-executor` adds an SSH health check to container status.
-
-## Development and maintenance
-
-In development, `make generate-accessors` reads the Rust server declarations to
-generate the TypeScript accessors.
-It does not synchronize PostgreSQL.
-
-The four `rebuild-*` commands run on the active Rust server and modify the
-selected installation. Use `ARGS="--item-id UUID"` to restrict link
-reconciliation to one memory item.
+Run commands from `tooling/make/dev.mk` at the repository root.
+Use `make help-dev` for the full list grouped by purpose.
 
 | Target | Purpose |
 |---|---|
-| `sync-db` | Synchronize schema and datasets without restarting, only with `APP_ENV=dev`. |
-| `upgrade-deps-back` | Update `back/Cargo.lock` with the Cargo version used to build the server. |
+| `build` | Build images without changing containers. |
+| `status` | Inspect containers with an optional `SERVICE` filter. |
+| `restart-service` | Restart the service selected by `SERVICE` without rebuilding. |
+| `check-search` | Test search using four real public queries. |
+| `sync-db` | Synchronize schema and data without restarting in development. |
+| `generate-accessors` | Generate TypeScript accessors from the Rust server without synchronizing the database. |
+| `upgrade-deps-back` | Update the Cargo lockfile with the build toolchain. |
 | `upgrade-deps-front` | Update and install npm dependencies. |
-| `desktop-deps` | Update the desktop npm lock in Docker. |
-| `desktop-build` | Check types and build the launcher and Electron entrypoints in Docker. |
-| `desktop-package` | Build x64 Linux AppImage and Debian packages in `desktop/release/`. |
-| `desktop-package-windows` | Build the unsigned x64 Windows installer in Docker/Wine. |
-| `tests-desktop` | Verify rules, updates and Electron journeys with isolated synthetic servers. |
-| `rebuild-source-memory` | Rebuild missing or stale Agent/Goal projections. `--all` refreshes all projections and `--recreate` replaces their UUIDs. The supported provider is `native`. |
-| `rebuild-messenger-contacts` | Rebuild contact memories from the Messenger journal. |
-| `rebuild-memory-index` | Queue semantic index rebuilds; options through `ARGS`. |
-| `rebuild-memory-links` | Reconcile derived memory links; options through `ARGS`. |
+| `tests-desktop` | Test Electron workflows in isolation. |
 | `project-context` | Regenerate the project and frontend menu maps from code, offline. |
 | `project-context-check` | Check project and menu map freshness. |
 | `docs-prepare` | Regenerate maps and check the FR/EN corpus offline before validation. |
@@ -136,10 +136,7 @@ See [Testing behavior](testing.md).
 `validate` and `quality` use different environments and steps. Before publishing without CI,
 run `make validate` and read its report; `make quality` is not a substitute.
 
-## Retained scope
-
-The `logs-*` shortcuts remain available. Targeted inspection and restarts use `status`
-and `restart-service` with `SERVICE`; the `status-executor` diagnostic remains distinct.
+## Verification scope
 
 `quality` is retained for checks against the existing development environment.
 `validate` freezes sources and runs checks in isolation, including the harness contracts.

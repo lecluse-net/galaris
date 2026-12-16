@@ -483,11 +483,11 @@ To verify and refresh all projections without changing their UUIDs:
 make rebuild-source-memory ARGS='--all'
 ```
 
-When changing providers, first register the new provider, then recreate the
-projections from the canonical sources:
+To recreate projections with new UUIDs, use `native`, the only provider
+supported for this operation.
 
 ```bash
-make rebuild-source-memory ARGS='--recreate --provider CODE_DU_PROVIDER'
+make rebuild-source-memory ARGS='--recreate --provider native'
 ```
 
 This last command deletes old projected resources, creates new items, and updates
@@ -527,7 +527,7 @@ immediately and displays the number of links recreated.
 
 ```bash
 make start
-make logs-back
+make log SERVICE=backend
 ```
 
 `rust-backend` is the only application server. `make start`
@@ -1046,8 +1046,7 @@ reconciliation job remove only genuinely orphaned blobs.
 
 A PostgreSQL backup without this directory is incomplete and leaves messages whose attachments
 cannot be recovered. A copy of the directory without the database is not usable either.
-Do not use `make clean` to prepare or test this procedure: this target deletes
-volumes.
+Keep the volumes intact when preparing and testing a restore.
 
 ## 10. Update
 
@@ -1150,10 +1149,10 @@ BPMN definitions and run data stay in Process. See [Documents](../user/documents
 Non-destructive commands:
 
 ```bash
-docker compose ps
-make logs-back
-make logs-front
-make logs-search
+make health
+make log SERVICE=backend
+make log SERVICE=frontend
+make log SERVICE=search
 make typecheck
 ```
 
@@ -1183,7 +1182,7 @@ a configuration containing a key.
 
 ## 12. Risky Commands
 
-- `make clean` deletes Docker volumes and therefore potentially PostgreSQL.
+- Deleting volumes during uninstallation can erase PostgreSQL.
 - a restore overwrites data; validate the target and backup.
 - manually reducing a schema bypasses DbAdmin and may make the models incompatible.
 - running pytest directly in the development container is rejected: use

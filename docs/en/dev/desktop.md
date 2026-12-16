@@ -11,11 +11,11 @@ See decision [0292](../../../project/decisions/0292-desktop-client.md) and the
 ## Build and verify
 
 ```bash
-make desktop-deps     # create/update package-lock.json in Docker
-make desktop-build    # strict types and launcher/main/preload builds
+bash bin/desktop.sh install     # create/update package-lock.json in Docker
+bash bin/desktop.sh build    # strict types and launcher/main/preload builds
 make tests-desktop    # build, unit rules, Electron journeys under Xvfb
-make desktop-package  # x64 AppImage and .deb in desktop/release/
-make desktop-package-windows # unsigned x64 Windows installer, Docker/Wine
+bash bin/desktop.sh package  # x64 AppImage and .deb in desktop/release/
+bash bin/desktop.sh package-windows # unsigned x64 Windows installer, Docker/Wine
 ```
 
 These commands do not use the application stack or its secrets. Dependencies are retained

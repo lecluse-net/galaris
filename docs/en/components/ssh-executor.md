@@ -26,11 +26,11 @@ corresponding private key stays encrypted in Galaris.
 Common commands:
 
 ```sh
-make status-executor
-make logs-executor
+bash bin/maintenance.sh status-executor
+make log SERVICE=ssh-executor
 docker compose exec ssh-executor bash
 make restart-service SERVICE=ssh-executor
-make backup-executor
+bash bin/maintenance.sh backup-executor
 ```
 
 To use another machine, create or edit the Agent's `console` connection with its SSH and SFTP

@@ -141,6 +141,10 @@ Les bases déjà installées ne reçoivent pas cette configuration rétroactivem
 
 ## Ensuite
 
+`make health` vérifie la disponibilité de l’API, de PostgreSQL et des traitements de fond
+via le point d’entrée local. La commande renvoie un code non nul si un contrôle échoue,
+y compris en mode dégradé.
+
 `make stop` arrête les conteneurs sans les supprimer ; `make start` les relance.
 `make build` construit les images seules, sans modifier les conteneurs.
 `make uninstall` supprime les conteneurs et réseaux du projet et propose trois confirmations
@@ -162,8 +166,6 @@ d’initialiser un stockage déjà peuplé. Pour un arrêt temporaire, utilisez 
 `make uninstall FORCE` répond automatiquement **oui aux trois confirmations**, sans lire
 l’entrée utilisateur. Les volumes et leurs données sont donc définitivement supprimés,
 ainsi que les images locales Compose et les conteneurs orphelins du projet.
-
-`make clean` supprime aussi les volumes : cette commande est destructive.
 
 Pour construire et déployer le checkout courant :
 
@@ -317,7 +319,7 @@ avant le redémarrage. La création d'une archive de secours ne protège pas d'u
 qui la contient ; conservez une copie extérieure. `make tests-backup` exerce ces commandes sur
 une installation Docker entièrement synthétique.
 
-Si le démarrage échoue, consultez `make logs-back` ou `make logs`.
+Si le démarrage échoue, consultez `make log SERVICE=backend` ou `make log`.
 
 [Configuration avancée et exploitation](README.md) ·
 [Guide utilisateur](../user/README.md) · [Toutes les commandes Make](../dev/make-commands.md)

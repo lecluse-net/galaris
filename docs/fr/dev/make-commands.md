@@ -2,82 +2,83 @@
 
 # Catalogue des commandes Make
 
-Les cibles ci-dessous proviennent des six `Makefile` du dépôt. Depuis la racine, utiliser
-`make help` pour afficher l'aide courante et `make <cible>` pour lancer une commande.
-Le `Makefile` reste la référence. Installation standard : **`make install` → configurer
-`.env` et `compose.override.yaml` → `make start`** ; voir le [guide d’installation](../admin/installation.md).
+À la racine du dépôt, `make` et `make help` affichent les onze commandes de
+l’application. `make help-dev` liste les outils de développement et les tests.
+Pour la première installation, suivez le [guide d’installation](../admin/installation.md).
 
-## Stack et exploitation
+## Exploitation
+
+| Commande | Rôle |
+|---|---|
+| `make help` | Afficher cette sélection. |
+| `make install` | Préparer la configuration, les secrets et le port (8484 par défaut). Utiliser `INSTALL_PORT` pour automatiser le choix. |
+| `make start` | Initialiser une nouvelle installation ou relancer les conteneurs existants. |
+| `make stop` | Arrêter les services en conservant les conteneurs et les données. |
+| `make update` | Mettre à jour en ligne une installation active compatible. Une migration nécessite une installation déjà arrêtée. |
+| `make log` | Suivre les journaux. Ajouter `SERVICE=backend`, `SERVICE=frontend`, `SERVICE=search`, `SERVICE=browser-executor` ou `SERVICE=ssh-executor` pour cibler un service. Le raccourci `make logs-back` équivaut à `make log SERVICE=backend`. |
+| `make health` | Interroger la disponibilité de l’API, de PostgreSQL et des traitements de fond via la passerelle ou le frontend. |
+| `make restart` | Enchaîner un arrêt et un démarrage. |
+| `make uninstall` | Retirer les services et les réseaux. Choisir séparément la suppression des volumes, des images locales et des conteneurs orphelins. |
+| `make save` | Sauvegarder PostgreSQL et `/data` sauf `/data/files`. Les services actifs sont brièvement arrêtés puis relancés. |
+| `make restore FILE=<archive>` | Restaurer hors ligne et laisser les services arrêtés. `make restore <archive>` est également accepté. |
+
+`make health` passe par le port interne 8484 du service qui reçoit le trafic.
+La commande renvoie un code non nul si le service est inaccessible, si la réponse
+est invalide ou si un contrôle échoue, même en mode dégradé. Vérifiez ensuite
+`make log SERVICE=backend`. La sonde locale ne vérifie pas le proxy TLS externe.
+
+`make update VERSIONS` liste les tags puis les branches sans déployer.
+`VERSION=<référence>` sélectionne les sources. Hors développement,
+`RELEASE_DIR=<dossier>` déploie des images qualifiées sans reconstruction.
+Conservez ce dossier et les images pour la sauvegarde et la restauration.
+Sauvegardez `/data/files` séparément avec rsync.
+
+**`make uninstall FORCE` accepte les trois suppressions sans confirmation et
+efface définitivement les données des volumes gérés par Compose.** Les images
+avec un tag explicite et le cache partagé sont conservés.
+
+## Reconstructions manuelles
+
+Ces commandes modifient les données de l’installation active. Utilisez
+`make rebuild-memory-index ARGS='--all'` pour demander un recalcul complet en arrière-plan.
+Pour limiter la reconstruction des liens à une mémoire, utilisez
+`make rebuild-memory-links ARGS='--item-id UUID'`.
+
+| Commande | Rôle |
+|---|---|
+| `make rebuild-source-memory` | Réparer les projections Agent et Goal. `--all` les actualise toutes, `--recreate` renouvelle leurs UUID. |
+| `make rebuild-messenger-contacts` | Reconstituer les mémoires de contacts depuis le journal Messenger. |
+| `make rebuild-memory-index` | Mettre en file la reconstruction de l’index sémantique. |
+| `make rebuild-memory-links` | Réconcilier les liens mémoire dérivés. |
+
+## Scripts de maintenance
+
+Consultez `bash bin/maintenance.sh --help` pour les opérations de maintenance.
+
+| Action de `bin/maintenance.sh` | Rôle |
+|---|---|
+| `status-executor` | Afficher l’état de l’exécuteur SSH et vérifier sa santé. |
+| `backup-executor` | Sauvegarder les répertoires personnels, les clés et le registre SSH dans `backups/`. |
+
+Pour [Desktop](desktop.md), utilisez `bash bin/desktop.sh` avec `install`,
+`build`, `package` (Linux) ou `package-windows`.
+
+## Développement
+
+Les commandes de `tooling/make/dev.mk` s’utilisent depuis la racine du dépôt.
+Utilisez `make help-dev` pour la liste complète, classée par thème.
 
 | Cible | Rôle |
 |---|---|
-| `help` | Afficher les commandes publiques. |
-| `install` | Choisir PostgreSQL et un port libre (8484 par défaut), préparer configuration et secrets ; `INSTALL_PORT` permet l’automatisation. |
-| `build` | Construire les images avec cache sans modifier les conteneurs. |
-| `start` | Initialiser un projet neuf, migrer une installation compatible ou relancer les conteneurs Rust installés. |
-| `stop` | Arrêter la stack en conservant les conteneurs. |
-| `uninstall` | Supprimer conteneurs et réseaux du projet ; proposer séparément la purge des volumes, images Compose locales et conteneurs orphelins (non par défaut). |
-| `uninstall FORCE` | Accepter automatiquement les trois confirmations : supprimer les volumes et leurs données, les images Compose locales et les conteneurs orphelins du projet. |
-| `restart` | Enchaîner `stop` puis `start`. |
-| `restart-service` | Redémarrer un seul service sans reconstruire ; `SERVICE` obligatoire. |
-| `status` | Afficher l'état des conteneurs ; filtrer avec `SERVICE` si nécessaire. |
-| `update` | Reconstruire Rust depuis les sources locales ou sélectionner une révision compatible avec `VERSION`. Hors développement, `RELEASE_DIR` déploie un lot qualifié sans reconstruction. |
-| `save` | Sauvegarder PostgreSQL et `/data` sauf `/data/files` dans une archive privée ; `FILE` facultatif. Arrêter temporairement les services actifs, puis les relancer. |
-| `restore` | Vérifier puis restaurer `FILE=<archive>` ou l'archive passée comme deuxième argument ; conserver une sauvegarde de secours et laisser les services arrêtés. `/data/files` reste intact pour sa gestion rsync séparée. |
-| `update VERSIONS` | Lister tous les tags (versions les plus élevées d’abord), puis toutes les branches par ordre alphabétique, depuis le dépôt Git distant configuré, sans déploiement ni modification des sources locales. |
-| `logs` | Suivre tous les journaux. |
-| `logs-back`, `logs-front`, `logs-search` | Suivre les journaux du service désigné. |
-| `check-search` | Vérifier les sources et dégradations sur quatre requêtes publiques réelles ; diagnostic volontaire, distinct du healthcheck. |
-| `logs-browser` | Suivre les journaux du navigateur isolé. |
-| `status-executor` | Inspecter l'exécuteur SSH et lancer son contrôle de santé. |
-| `logs-executor` | Suivre les journaux de l'exécuteur SSH. |
-| `backup-executor` | Sauvegarder les homes, clés et registre de l'exécuteur dans `backups/`. |
-| `clean` | Supprimer les conteneurs et volumes de la stack. Destructif. |
-
-En développement, Vue bénéficie du rechargement à chaud. Pour appliquer les
-changements du serveur Rust, utilisez `make update`. Pour la sauvegarde et la restauration d’un lot qualifié,
-conservez le dossier `RELEASE_DIR` complet et les images installées.
-`restart-service` redémarre un service sans construire. `uninstall` demande une confirmation
-distincte pour les volumes, les images locales (`--rmi local`) et les conteneurs orphelins du
-projet. Les images avec un tag explicite et le cache partagé restent conservés ; aucun `prune`
-global n’est exécuté. `clean` supprime les volumes sans confirmation.
-`make uninstall FORCE` accepte automatiquement toutes les suppressions proposées, sans
-entrée utilisateur, y compris l’effacement définitif des données des volumes.
-
-```bash
-make status
-make status SERVICE=browser-executor
-make restart-service SERVICE=browser-executor
-make restart-service SERVICE=ssh-executor
-```
-
-Ces commandes utilisent les fichiers Compose sélectionnés pour l'environnement courant.
-`status-executor` ajoute un contrôle de santé SSH à l'état des conteneurs.
-
-## Développement et maintenance
-
-En développement, `make generate-accessors` utilise les déclarations du serveur Rust
-pour générer les accesseurs TypeScript.
-La commande ne synchronise pas PostgreSQL.
-
-Les quatre commandes `rebuild-*` utilisent le serveur Rust en cours d’exécution.
-Elles modifient les données de l’installation sélectionnée. Pour limiter la
-réconciliation des liens à une seule mémoire, utiliser `ARGS="--item-id UUID"`.
-
-| Cible | Rôle |
-|---|---|
-| `sync-db` | Synchroniser schéma et datasets sans redémarrage, uniquement avec `APP_ENV=dev`. |
-| `upgrade-deps-back` | Actualiser `back/Cargo.lock` avec la version de Cargo utilisée pour construire le serveur. |
+| `build` | Construire les images sans modifier les conteneurs. |
+| `status` | Inspecter les conteneurs, avec filtre `SERVICE` facultatif. |
+| `restart-service` | Redémarrer uniquement le service indiqué par `SERVICE`, sans reconstruire. |
+| `check-search` | Tester la recherche avec quatre requêtes publiques réelles. |
+| `sync-db` | Synchroniser schéma et données sans redémarrage en développement. |
+| `generate-accessors` | Générer les accesseurs TypeScript à partir du serveur Rust sans synchroniser la base. |
+| `upgrade-deps-back` | Actualiser le verrou Cargo avec la version de compilation. |
 | `upgrade-deps-front` | Actualiser et installer les dépendances npm. |
-| `desktop-deps` | Actualiser le verrou npm du client desktop dans Docker. |
-| `desktop-build` | Vérifier les types et construire le lanceur et les points d’entrée Electron dans Docker. |
-| `desktop-package` | Construire les paquets Linux AppImage et Debian x64 dans `desktop/release/`. |
-| `desktop-package-windows` | Construire l’installateur Windows x64 non signé dans Docker/Wine. |
-| `tests-desktop` | Vérifier règles, mises à jour et parcours Electron avec des serveurs synthétiques isolés. |
-| `rebuild-source-memory` | Reconstruire les projections Agent/Goal manquantes ou obsolètes. `--all` actualise toutes les projections et `--recreate` renouvelle leurs UUID. Le fournisseur pris en charge est `native`. |
-| `rebuild-messenger-contacts` | Reconstruire les mémoires de contacts à partir du journal Messenger. |
-| `rebuild-memory-index` | Mettre en file la reconstruction de l'index sémantique ; options via `ARGS`. |
-| `rebuild-memory-links` | Réconcilier les liens mémoire dérivés ; options via `ARGS`. |
+| `tests-desktop` | Vérifier les parcours Electron en environnement isolé. |
 | `project-context` | Régénérer les cartographies du projet et des menus frontend depuis le code, hors ligne. |
 | `project-context-check` | Vérifier la fraîcheur des cartographies du projet et des menus. |
 | `docs-prepare` | Régénérer les cartes et vérifier le corpus FR/EN hors ligne avant validation. |
@@ -136,10 +137,7 @@ Voir [Tester les comportements](testing.md).
 `validate` et `quality` ont des environnements et des étapes différents. Avant publication sans
 CI, utiliser `make validate` et lire son rapport ; `make quality` n'est pas un substitut.
 
-## Périmètre conservé
-
-Les raccourcis `logs-*` restent disponibles. L'inspection et le redémarrage ciblés passent par
-`status` et `restart-service`, avec `SERVICE` ; le diagnostic `status-executor` reste distinct.
+## Périmètre des vérifications
 
 `quality` est conservée pour les contrôles sur l'environnement de développement existant.
 `validate` fige les sources et lance les contrôles dans un environnement isolé, dont les

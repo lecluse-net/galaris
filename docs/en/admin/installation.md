@@ -140,6 +140,9 @@ this configuration retroactively.
 
 ## Afterwards
 
+`make health` checks the API, PostgreSQL and background workers through the local
+entry point. It returns a nonzero exit code when a check fails, including degraded operation.
+
 `make stop` stops containers without removing them; `make start` starts them again.
 `make build` builds images only, without changing containers.
 `make uninstall` removes the project's containers and networks and offers three separate
@@ -160,8 +163,6 @@ preserved. If you retain volumes, keep a verified backup too. After uninstalling
 `make uninstall FORCE` automatically answers **yes to all three confirmations**, without
 reading user input. This permanently deletes volumes and their data, along with the
 project's local Compose images and orphan containers.
-
-`make clean` also removes volumes: this command is destructive.
 
 To build and deploy the current checkout:
 
@@ -307,7 +308,7 @@ starting. A recovery archive on the same disk does not protect against losing th
 keep an off-host copy. `make tests-backup` exercises the public commands on a fully synthetic
 Docker installation.
 
-If startup fails, check `make logs-back` or `make logs`.
+If startup fails, check `make log SERVICE=backend` or `make log`.
 
 [Advanced configuration and operations](README.md) ·
 [User guide](../user/README.md) · [All Make commands](../dev/make-commands.md)

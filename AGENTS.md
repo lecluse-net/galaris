@@ -157,7 +157,10 @@ or PostgreSQL on the host.
 
 ```bash
 APP_ENV=dev make start
-make logs-back
+make help                   # Application commands
+make help-dev               # Development, tests and release commands
+make health                 # Readiness through the active frontend or gateway
+make log SERVICE=backend
 make tests                  # Server probes with disposable PostgreSQL
 make tests-rust-agent       # Rust agent and Chat workflows
 make tests-python           # Archived Python reference tests
@@ -186,7 +189,7 @@ make restore FILE=...       # Verified offline restore; keep services stopped af
   verifies compatibility and switches traffic online or refuses the change. Only an
   already stopped installation runs native convergence. New installations include
   the gateway from the first start. There is no deployment mode selector.
-- `make clean` deletes volumes and is never a routine diagnostic step.
+- `make uninstall FORCE` deletes volumes and is never a routine diagnostic step.
 
 The installed server is Rust, Axum and SQLx in `back/`, with PostgreSQL 17 and
 pgvector. The frontend uses Vue 3, Quasar 2, Pinia 4, Vue Router 5, vue-i18n 11 and

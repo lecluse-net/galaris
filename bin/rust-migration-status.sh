@@ -28,9 +28,9 @@ inputs() {
         pilot-rust bin/test-rust-deployment.sh bin/test-back-rust.sh bin/test-agent-inference-parity.sh bin/rust-migration-status.sh \
         bin/start.sh bin/start-rust-only.sh bin/update-source.sh bin/test-update-rust-only.sh \
         bin/init-rust-only.sh bin/init-rust-runtime.sh bin/init-rust-guards.sh bin/test-init-rust-only.sh \
-        bin/backup.sh bin/backup-standalone.sh bin/test-backup.sh \
+        bin/backup.sh bin/backup-standalone.sh bin/test-backup.sh bin/health.sh bin/maintenance.sh \
         bin/update-journal.sh bin/update-release.sh bin/test-update.sh \
-        Makefile compose.yaml compose.dev.yaml 'compose.rust*.yaml' project/plans/migration-progressive-rust.md |
+        Makefile tooling/make/dev.mk compose.yaml compose.dev.yaml 'compose.rust*.yaml' project/plans/migration-progressive-rust.md |
         sort -zu |
         while IFS= read -r -d '' path; do
             [[ -f $path && ! -L $path ]] || continue
