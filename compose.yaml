@@ -109,6 +109,7 @@ services:
                 product_docs: ./docs
                 project_docs: ./project
             args:
+                CARGO_BUILD_JOBS: ${CARGO_BUILD_JOBS:-}
                 GALARIS_BUILD_VERSION: ${GALARIS_BUILD_VERSION:-unknown}
                 GALARIS_BUILD_REVISION: ${GALARIS_BUILD_REVISION:-unknown}
         command: []

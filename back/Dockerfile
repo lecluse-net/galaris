@@ -7,14 +7,39 @@ RUN mkdir -p "$TMPDIR" \
     && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock ./
 RUN cargo fetch --locked
+COPY cargo-jobs.sh ./
 COPY main.rs modules.rs installation_assistant.rs ./
 COPY app ./app
 COPY bridge ./bridge
 COPY core ./core
 COPY assets/agent/galaris.jpg ./assets/agent/galaris.jpg
 
+FROM builder AS check
+ARG CARGO_BUILD_JOBS
+ARG TARGETARCH
+# Compile dependencies in parallel, then check the large test harness separately.
+RUN --network=none --mount=type=cache,id=galaris-check-${TARGETARCH},target=/build/target,sharing=locked \
+    set -eu; CARGO_BUILD_JOBS=$(bash cargo-jobs.sh); export CARGO_BUILD_JOBS; \
+    touch main.rs; \
+    cargo check --locked --offline --bin galaris-backend; \
+    cargo check --locked --offline --all-targets --jobs 1
+
 FROM builder AS release
-RUN cargo build --release --locked --offline
+ARG CARGO_BUILD_JOBS
+ARG SERVER_PROFILE=release
+ARG TARGETARCH
+# Cargo uses mtimes. Recheck the root even when switching to older sources.
+RUN --network=none --mount=type=cache,id=galaris-${SERVER_PROFILE}-${TARGETARCH},target=/build/local-cache,sharing=locked \
+    set -eu; CARGO_BUILD_JOBS=$(bash cargo-jobs.sh); export CARGO_BUILD_JOBS; \
+    echo "Building server (profile=$SERVER_PROFILE, jobs=$CARGO_BUILD_JOBS)"; \
+    case "$SERVER_PROFILE" in \
+        local) export CARGO_TARGET_DIR=/build/local-cache; touch main.rs ;; \
+        release) export CARGO_TARGET_DIR=/build/target ;; \
+        *) echo "Invalid server profile" >&2; exit 2 ;; \
+    esac; \
+    cargo build --profile "$SERVER_PROFILE" --locked --offline; \
+    cp "$CARGO_TARGET_DIR/$SERVER_PROFILE/galaris-backend" /build/galaris-backend; \
+    if [ -r /sys/fs/cgroup/memory.peak ]; then echo "Build memory peak (bytes): $(cat /sys/fs/cgroup/memory.peak)"; fi
 # Keep data contributions and the declared wire/storage compatibility epoch
 # identical across live updates. Rust also checks the actual PostgreSQL schema.
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -26,7 +51,7 @@ RUN set -eu; { printf '%s\n' 'galaris-online-v1'; \
       -print0 | LC_ALL=C sort -z | xargs -0 sha256sum; } | sha256sum | cut -d ' ' -f1 > /build/online-contract
 
 FROM pgvector/pgvector:pg17 AS dbadmin-reference
-COPY --from=release /build/target/release/galaris-backend /usr/local/bin/
+COPY --from=release /build/galaris-backend /usr/local/bin/
 RUN mkdir /build-dbadmin && chown postgres /build-dbadmin
 USER postgres
 WORKDIR /build-dbadmin
@@ -78,7 +103,7 @@ ENV GALARIS_TEST_CLAUDE_CLI=/usr/local/bin/claude
 COPY --from=skills_source . /opt/galaris/skills
 COPY --from=service_catalog_source . /opt/galaris/service-catalog
 COPY --from=bpmn-schemas /opt/galaris-bpmn/ /opt/galaris-bpmn/
-RUN cargo test --release --locked --offline --no-run
+RUN cargo test --release --locked --offline --no-run --jobs "$(bash cargo-jobs.sh)"
 CMD ["sh", "-ec", "cargo test --release --locked --offline && cargo test --release --locked --offline official_cli_ -- --ignored --test-threads=1"]
 
 # Same pinned remote packages as the Python backend. Rust never needs to
@@ -141,7 +166,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && printf '%s\n' "$GALARIS_BUILD_VERSION" > /opt/galaris-version \
     && printf '%s\n' "$GALARIS_BUILD_REVISION" > /opt/galaris-revision
-COPY --from=release /build/target/release/galaris-backend /usr/local/bin/galaris-backend
+COPY --from=release /build/galaris-backend /usr/local/bin/galaris-backend
 COPY --from=release /build/online-contract /opt/galaris-online-contract
 COPY --from=bpmn-schemas /opt/galaris-bpmn/ /opt/galaris-bpmn/
 COPY --from=claude-package /package/claude /usr/local/bin/claude
