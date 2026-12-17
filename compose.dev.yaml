@@ -18,7 +18,7 @@
 # =============================================================================
 
 services:
-    rust-backend:
+    back:
         build:
             args:
                 SERVER_PROFILE: local
@@ -29,6 +29,8 @@ services:
             - ./project/decisions:/opt/galaris-documentation/project/decisions:ro
             - ./project/plans:/opt/galaris-documentation/project/plans:ro
     frontend:
+        environment:
+            GALARIS_API_SERVICE: back
         build:
             target: dev-stage
         group_add:

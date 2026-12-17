@@ -54,15 +54,7 @@ les installations existantes conservent leurs choix explicites.
 Après une modification de ces fichiers, recréez uniquement le service `search` avec
 les fichiers Compose de votre installation, puis vérifiez une recherche JSON réelle.
 
-`make check-search` envoie quatre requêtes publiques synthétiques (français, anglais,
-allemand), affiche les premières sources et les dégradations. Le script termine avec
-0 si chaque requête a des sources sans dégradation déclarée, 1 s'il manque des sources
-ou si une requête échoue, 2 si toutes ont des sources mais certains moteurs sont dégradés.
-Make signale les deux derniers cas comme échecs ; lire les lignes JSON pour le détail.
-Un verdict 0 ne certifie pas la pertinence : examiner aussi titres et URL. Ce contrôle
-volontaire est séparé du healthcheck et des tests sans réseau externe.
-Pour comparer une instance isolée :
-`make check-search ARGS='--url http://<instance>:8080/search'`.
+Testez des requêtes publiques synthétiques en plusieurs langues. Vérifiez les titres, les URL et les erreurs par moteur.
 
 Les anciennes configurations peuvent forcer Bing. Si le corpus confirme des résultats
 hors sujet, retirer cette surcharge de `data/search/settings.yml` ou définir
@@ -310,8 +302,7 @@ s’applique sans redémarrage. Les logs locaux démarrent avant la base ; l’e
 ne commence qu’après le chargement des paramètres. Une ancienne valeur du `.env` est importée
 une seule fois si le paramètre est absent, puis la ligne est retirée par `make update`.
 Lorsqu’il est renseigné, le backend exporte vers le projet Logfire
-correspondant les traces FastAPI, spans SQLAlchemy et HTTPX, événements Pydantic AI, métriques
-système et journaux Loguru. Les headers, corps HTTP, prompts et contenus binaires ne sont pas
+correspondant les événements de télémétrie du serveur Rust. Les headers, corps HTTP, prompts et contenus binaires ne sont pas
 collectés par cette instrumentation. Sans jeton, aucun export vers Logfire n’est activé.
 Les tests automatisés isolent explicitement leur télémétrie ; le libellé `APP_ENV=test`
 ne modifie pas à lui seul le fonctionnement applicatif.
@@ -544,10 +535,10 @@ immédiatement et affiche le nombre de liens recréés.
 
 ```bash
 make start
-make log SERVICE=backend
+make log SERVICE=back
 ```
 
-`rust-backend` est le seul serveur applicatif. `make start`
+`back` est le seul serveur applicatif. `make start`
 initialise un projet neuf, réutilise les conteneurs Rust ou migre une installation
 historique compatible. `make restart` suit les mêmes
 règles. Avant la bascule, laissez finir les travaux Python et suivez les
@@ -776,7 +767,7 @@ Ce sélecteur alimente une seule valeur durable sur l’agent : `tts:<id>` ou
 `realtime:<id>:<code-voix-encodé>`. Les autres modèles sont tous résolus depuis son profil LLM.
 
 Le choix du harnais dans la fiche agent s’applique aux travaux et aux sessions directes `@deep`. Le pipeline vocal par tours utilise
-Pydantic AI. La voix temps réel garde la session native de son fournisseur.
+le harnais interne. La voix temps réel garde la session native de son fournisseur.
 
 Matrix et Nextcloud Talk transportent les appels temps réel. Telegram et WhatsApp transportent
 leurs notes vocales comme médias entrants, sans devenir pour autant des transports d’appel. Une
@@ -1022,7 +1013,7 @@ reprises avec leurs identifiants et leur répartition ; les autres catégories s
 <a id="backup-and-restore"></a>
 ## 9. Sauvegarde et restauration
 
-L’image installée de `rust-backend` fournit le binaire de sauvegarde et les clients
+L’image installée de `back` fournit le binaire de sauvegarde et les clients
 PostgreSQL. Conservez-la avec le conteneur `ssh-executor` qui partage `/data`.
 Pour un lot qualifié, gardez aussi `RELEASE_DIR` à son emplacement initial et
 les images associées. La commande Rust `release promote` contrôle leur provenance.
@@ -1134,7 +1125,7 @@ automatiquement aux logs du processus principal du conteneur.
 
 Avant de migrer une installation historique, conservez une sauvegarde vérifiée
 et contrôlez la compatibilité des versions intermédiaires. Le parcours actuel
-`make update` depuis les sources demande un service `rust-backend` déjà installé.
+`make update` depuis les sources demande un service `back` déjà installé.
 Ces points concernent aussi les changements encore en développement ; ils ne désignent
 pas une nouvelle version publiée.
 
@@ -1192,7 +1183,7 @@ Commandes sans effet destructif :
 
 ```bash
 make health
-make log SERVICE=backend
+make log SERVICE=back
 make log SERVICE=frontend
 make log SERVICE=search
 make typecheck
@@ -1227,8 +1218,7 @@ une configuration contenant une clé.
 - Lors de la désinstallation, supprimer les volumes peut effacer PostgreSQL.
 - une restauration écrase des données ; validez la cible et la sauvegarde.
 - réduire un schéma manuellement contourne DbAdmin et peut rendre les modèles incompatibles.
-- exécuter pytest directement dans le conteneur de développement est refusé : utilisez
-  `make tests`, qui crée une base éphémère isolée.
+- Utilisez `make tests` pour les essais sur une base éphémère isolée.
 
 ## Déléguer les domaines fonctionnels
 

@@ -93,8 +93,8 @@ can run concurrently with the live development stack.
 Rust readiness checks PostgreSQL connectivity. Account cutover has its own HTTP
 qualification with `make tests-rust-auth`. Both runtimes use the same persistent
 signing key, account records, refresh-session families, and hashed API tokens.
-The test populates these through Python before running Rust DbAdmin and switching
-the client to Rust. It exercises continuation and revocation without reissuing
+Since [0343](0343-retire-python-server.md), an isolated client writes synthetic
+records in that format before Rust DbAdmin runs. It exercises continuation and revocation without reissuing
 credentials. This journey does not qualify the whole application or a full schema rollback.
 
 The Rust Socket.IO layer uses the same bearer authentication as REST. Subscriptions

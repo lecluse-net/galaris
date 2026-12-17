@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 
@@ -5,9 +6,7 @@ test.use({ serviceWorkers: 'allow' })
 
 test('local file drops create editable documents at their destination and preserve them after reopening', async ({ page, request }, testInfo) => {
   const pageErrors = collectPageErrors(page)
-  const seed = await request.post('/api/__test/seed')
-  expect(seed.ok()).toBeTruthy()
-  const fixture = await seed.json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)

@@ -6,7 +6,6 @@ use crate::app::dispatch::plan::PlanLimits;
 
 use super::PlanPublishError;
 
-// back-python/app/agent/planner_service.py::_COLLECTION_PLANNING_CONTRACT.
 const COLLECTION_CONTRACT: &str = r#"Mandatory work-unit contract; this takes precedence over conflicting decomposition guidance:
 Prefer ONE complete treatment per independent item when the same workflow repeats over a
 collection. X independently processed files require X item work_items, each owning its full

@@ -1,4 +1,4 @@
-"""Verify Rust Web Push ciphertext with the Python reference image offline."""
+"""Verify Web Push ciphertext with independent client libraries offline."""
 
 import base64
 import json

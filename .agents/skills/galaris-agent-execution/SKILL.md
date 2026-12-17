@@ -22,10 +22,10 @@ mais vérifier toute règle métier dans le code.
 | Domaine | Responsabilité |
 |---|---|
 | `app.agent` | Contrats, registre, politique, dispatcher, planner, résolution du modèle, façade, streaming et application du résultat |
-| `app.harness` | Harnais interne concret Pydantic AI, historique, toolsets, médias et adaptation de stream |
+| `app.harness` | Harnais interne Rust, historique, toolsets, médias et adaptation de stream |
 | `app.work` | Modèles durables, transitions, leases, tentatives, commandes et scheduler |
 | `app.goal` | Objectif durable, cycles de jugement et décision de continuation |
-| `bridge.hermes` | Adaptation du runtime Hermès au contrat `AgentDriver` |
+| `app.harnesses` | Sélection des points de terminaison OpenAI Messages et politiques des moteurs |
 
 `app.agent` ne dépend jamais de `app.work`. Utiliser le port de travail enregistré par
 `app.work.agent_adapter`. Un driver ne sélectionne pas silencieusement un second modèle et

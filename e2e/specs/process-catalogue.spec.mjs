@@ -1,9 +1,10 @@
+import { seedAccount } from '../account.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 
 test('the production process catalogue creates a process and loads its execution summaries', async ({ page, request }, testInfo) => {
   const errors = collectPageErrors(page)
-  const fixture = await (await request.post('/api/__test/seed')).json()
+  const fixture = await seedAccount()
   const title = `Synthetic catalogue process ${fixture.agent_id}`
   const externalTitle = `Synthetic external catalogue process ${fixture.agent_id}`
   await page.goto('/user/login')

@@ -78,7 +78,7 @@ Harnesses use existing selection, cleanup and blocker workflows. The HTTP endpoi
 available embedded driver in `agent_driver`. For an existing agent, `PUT /api/harnesses/agents/{id}`
 accepts `driver_code` for an embedded driver and `harness_id` for a catalog Harness.
 The `agent_harness_reset` MCP tool accepts the `driver_code` of an available embedded harness.
-Omitting it restores Pydantic AI.
+Omitting it restores Rig Core.
 Actions require support from
 the current provider and runtime state. Results distinguish `completed`, `in_progress` and
 `error`. Logs are limited to 5,000 lines, 2,000 characters per line and 200,000 characters total,
@@ -131,7 +131,7 @@ An older list load cannot remove a current portrait; its temporary URL is releas
 
 ## Verification
 
-`back-python/app/agent/tests/test_agent_admin.py` covers CRUD without HTTP context, scope, connection
+`test_agent_admin` covers CRUD without HTTP context, scope, connection
 protections, the exact 31 functions, revocation and image availability on a mounted server,
 and direct generation without Processes with failure outcomes. `e2e/specs/agent-admin.spec.mjs` exercises
 the assembled API/UI with a synthetic provider: creation, generation, replacement, reopening
@@ -140,7 +140,7 @@ Persistence tests also exercise real URI materialization behind a synthetic prov
 temporary cleanup and the Harness MCP journey with blocking work items.
 These tests do not measure a real provider’s photographic quality.
 
-Commands: `make tests-python ARGS='app/agent/tests app/connection/tests app/harnesses/tests app/services/tests app/image/tests app/process/tests core/team/tests'`,
+Commands: `make tests-rust-agent`,
 `make tests-e2e ARGS='agent-admin.spec.mjs --project=chromium'`, `make typecheck`,
 `make docs-prepare`, `make architecture-check`. DbAdmin removes the former avatar revision
 column through `make sync-db` in development.

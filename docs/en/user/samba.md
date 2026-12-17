@@ -85,8 +85,3 @@ page and 10,000 entries per directory; a larger directory requires a smaller roo
 - A round interruption or expired lease does not prove a Samba denial: inspect
   the `file_*` calls and results actually recorded. In development, a backend
   reload can interrupt the round.
-
-The automated `make tests-samba` journey uses synthetic accounts, a real ephemeral
-Samba server and isolated PostgreSQL. It covers share enumeration, fragmented
-SRVSVC responses, pagination, permissions, version conflicts and transfers between
-shares.

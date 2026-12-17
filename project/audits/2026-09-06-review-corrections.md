@@ -63,8 +63,7 @@ places pour les connexions suivantes.
 - Exécuteurs exacts sans montage du code : Browser 13 tests, SSH 9 tests passés.
 - `make tests-restore` : PostgreSQL, fichiers, clés et canaris de harnais restaurés ;
   exercice local de 32 secondes.
-- `UPGRADE_PREVIOUS_IMAGE=<ID de l’image 3062cf45> UPGRADE_CANDIDATE_IMAGE=<ID candidat>
-  make tests-upgrade` : convergence, API document/pièce jointe, refus ACL, seconde
+- Répétition de mise à jour entre deux images figées : convergence, API document/pièce jointe, refus ACL, seconde
   synchronisation et restauration sous l’ancienne image passés ; phase candidate 24 s.
 - Scans des quatre images candidates : aucun HIGH/CRITICAL avec correctif disponible.
   Inventaires sans correctif disponible : backend 251, frontend 0, Browser 2, SSH 200.

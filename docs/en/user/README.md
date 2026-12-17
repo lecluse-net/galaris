@@ -781,7 +781,7 @@ message replaces the listening bubble.
 The **Phone Calls** tab shows active or completed calls, their turns, interruptions, responses, LLM calls, and errors. A voice turn can also create a background Work; it then appears in the **Work** tab and continues after the call ends.
 
 The voice selected in the Agent record determines the call mode. A realtime voice opens a native
-audio session with its provider. A speech synthesis resource uses Pydantic AI between transcription
+audio session with its provider. A speech synthesis resource uses Rig Core between transcription
 and synthesis.
 
 In a turn's detail in **Phone Calls**, agent managers with Work edit permission can
@@ -1200,7 +1200,7 @@ verification commands:
 
 All profiles share the URLs; the `model` field carries the complete selector.
 
-The **Claude Agent** harness is available in every Agent record. It uses the embedded SDK
+The default mode combines Rig and **Claude Agent**. Claude Agent uses the embedded SDK
 to execute work items with the agent’s models, Skills and authorized tools.
 See the [Claude Agent guide](../components/claude-agent.md).
 

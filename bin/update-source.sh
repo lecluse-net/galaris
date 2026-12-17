@@ -8,13 +8,11 @@ fail() {
 }
 
 require_update_target() {
-    # This updater must not hand the installed database to a historical
-    # checkout whose backend entrypoint can start the Python/Atlas updater.
+    # Never hand an installed database to an incompatible updater.
     if ! git grep -Eq 'io\.galaris\.deployment: rust-only-v[0-9]+' "$1" -- compose.yaml; then
         fail 'This reference predates Rust-only database upgrades. Restore the matching offline backup before starting an older release separately.'
     fi
-    # A revision supporting only the companion must never implicitly restore
-    # coexistence on the recursive Make invocation after checkout.
+    # Require standalone operation after switching sources.
     local file
     for file in Makefile compose.rust-only.yaml bin/start-rust-only.sh bin/init-rust-runtime.sh bin/update-journal.sh bin/redact-update-log.awk compose.online.yaml bin/online-update.sh; do
         [[ "$(git ls-tree "$1" -- "$file")" == 100* ]] || fail "Standalone update requires $file in the selected reference."
@@ -22,7 +20,7 @@ require_update_target() {
     if ! git grep -Eq '^_update-backend:' "$1" -- Makefile ||
        ! git grep -Eq '^[[:space:]]+backend:[[:space:]]+!reset[[:space:]]+null' "$1" -- compose.rust-only.yaml ||
        ! git grep -Eq 'io\.galaris\.deployment: rust-only-v1' "$1" -- compose.rust-only.yaml; then
-        fail 'The selected reference cannot update an installation without the Python API.'
+        fail 'The selected reference does not support standalone updates.'
     fi
 }
 

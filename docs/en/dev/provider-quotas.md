@@ -18,7 +18,7 @@ reconstruct balances of accounts also used by other clients.
 | Provider | Galaris availability | Readable information and requirements | Reference |
 |---|---|---|---|
 | Fireworks AI | Balance not integrated; no panel displayed | No public prepaid-balance route identified. `monthly-spend-usd` reports a spending ceiling and its usage, not available funds. The portal `/api/billing/balance` route rejects the tested API key (401). No spend gauge substitutes for a balance. | [Billing](https://app.fireworks.ai/account/billing), [account quotas](https://docs.fireworks.ai/guides/quotas_usage/account-quotas), [Get Quota](https://docs.fireworks.ai/api-reference/get-quota) |
-| ChatGPT / Codex | Integrated | Connected OAuth account windows and `credits.balance` in credits, without invented ceilings or percentages; existing Galaris ownership and refresh rules. Missing amounts or unlimited credits are not shown as zero. ChatGPT-specific interface, separate from OpenAI API credits. | [Bridge contract tests](../../../back-python/bridge/openai/tests/test_quota.py), [ChatGPT credits](https://learn.chatgpt.com/docs/pricing#what-are-tokens-and-credits) |
+| ChatGPT / Codex | Integrated | Connected OAuth account windows and `credits.balance` in credits, without invented ceilings or percentages; existing Galaris ownership and refresh rules. Missing amounts or unlimited credits are not shown as zero. ChatGPT-specific interface, separate from OpenAI API credits. | Bridge contract tests, [ChatGPT credits](https://learn.chatgpt.com/docs/pricing#what-are-tokens-and-credits) |
 | OpenAI API | Possible, not integrated | Organization usage and costs using a separate Admin key. These reports alone do not supply prepaid balance or a comparable ceiling. | [Usage and Cost APIs](https://developers.openai.com/cookbook/examples/completions_usage_api) |
 | Anthropic API | Possible, not integrated | Admin API usage and costs; administrative credentials rather than workspace-scoped inference keys. Unavailable for individual accounts. Distinguish Claude Platform from Claude Enterprise. | [Usage and Cost API](https://platform.claude.com/docs/en/manage-claude/usage-cost-api) |
 | OpenRouter | Integrated | Remaining key funds through `/key`; account balance through `/credits` using an optional management key. Amount only, without a gauge based on cumulative purchases. | [Credits](https://openrouter.ai/docs/api/api-reference/credits/get-remaining-credits) |
@@ -56,8 +56,8 @@ There is no fallback to estimated spend or private web sessions.
 See [decision 0146](../../../project/decisions/0146-provider-usage-snapshots.md)
 and the [user journey](../user/navigation.md).
 
-Readers are covered by `back-python/app/llm/tests/test_provider_quotas.py` and existing ChatGPT coverage
-in `back-python/bridge/openai/tests/test_quota.py`. Credit field names and types were confirmed in
+Readers are covered by `test_provider_quotas` and existing ChatGPT coverage
+in `test_quota`. Credit field names and types were confirmed in
 development without retaining balances, identifiers or personal account data. Component
 scenarios cover additional balances alongside subscription windows, zero, errors, retry and
 late responses. The assembled `e2e/specs/provider-usage.spec.mjs` journey covers

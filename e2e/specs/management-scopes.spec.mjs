@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
@@ -10,7 +11,7 @@ test('administrative Services retain local scopes and execution inspection uses 
     expect(response.ok(), await response.text()).toBeTruthy()
     return response.status() === 204 ? null : response.json()
   }
-  const fixture = await checked(await request.post('/api/__test/seed'))
+  const fixture = await seedAccount()
   await page.addLocatorHandler(notificationPrompt(page), prompt =>
     prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())
   await page.goto('/user/login')

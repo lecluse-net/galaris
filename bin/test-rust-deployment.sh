@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
-# Opt-in image qualification. The Python 0.3.1 image only prepares historical
-# data and verifies its isolated restore. No Python service is ever started.
+# Exercise two immutable Rust images with populated synthetic data.
 # This exercises the deployed binaries, not the source updater or Git selection.
 set -Eeuo pipefail
-if [[ -z "${RUST_DBADMIN_LEGACY_IMAGE:-}" || -z "${RUST_DEPLOYMENT_TEST_IMAGE:-}" ||
+if [[ -z "${RUST_DEPLOYMENT_PREVIOUS_IMAGE:-}" || -z "${RUST_DEPLOYMENT_TEST_IMAGE:-}" ||
       -z "${RUST_DEPLOYMENT_TEST_FRONT_IMAGE:-}" ]]; then
-    echo 'Supply local RUST_DBADMIN_LEGACY_IMAGE (0.3.1), RUST_DEPLOYMENT_TEST_IMAGE and RUST_DEPLOYMENT_TEST_FRONT_IMAGE. Also requires local pgvector/pgvector:pg17.' >&2
+    echo 'Supply local RUST_DEPLOYMENT_PREVIOUS_IMAGE, RUST_DEPLOYMENT_TEST_IMAGE and RUST_DEPLOYMENT_TEST_FRONT_IMAGE. Also requires local pgvector/pgvector:pg17.' >&2
     exit 2
 fi
 # Do not inherit a deployment's configuration or Docker project selection.
 if [[ $# == 0 ]]; then
     exec env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" \
-        RUST_DBADMIN_LEGACY_IMAGE="$RUST_DBADMIN_LEGACY_IMAGE" \
+        RUST_DEPLOYMENT_PREVIOUS_IMAGE="$RUST_DEPLOYMENT_PREVIOUS_IMAGE" \
         RUST_DEPLOYMENT_TEST_IMAGE="$RUST_DEPLOYMENT_TEST_IMAGE" \
         RUST_DEPLOYMENT_TEST_FRONT_IMAGE="$RUST_DEPLOYMENT_TEST_FRONT_IMAGE" bash "$0" --isolated
 fi
@@ -20,14 +19,11 @@ repo_dir=$(cd "$(dirname "$0")/.." && pwd)
 image_id() {
     docker image inspect --format '{{.Id}}' -- "$1"
 }
-legacy_image=$(image_id "$RUST_DBADMIN_LEGACY_IMAGE")
+previous_image=$(image_id "$RUST_DEPLOYMENT_PREVIOUS_IMAGE")
 rust_image=$(image_id "$RUST_DEPLOYMENT_TEST_IMAGE")
 front_image=$(image_id "$RUST_DEPLOYMENT_TEST_FRONT_IMAGE")
 postgres_image=$(image_id pgvector/pgvector:pg17)
-docker run --rm --pull never --network none --read-only --entrypoint sh "$legacy_image" \
-    -ec 'test "$(cat /opt/galaris-version)" = 0.3.1 && test -f /app/core/dbadmin/__main__.py'
-owner=$(docker run --rm --pull never --network none --read-only --entrypoint sh "$legacy_image" \
-    -ec 'printf "%s:%s" "$(id -u app)" "$(id -g app)"')
+owner=$(docker image inspect --format '{{.Config.User}}' "$previous_image")
 [[ "$owner" =~ ^[1-9][0-9]*:[1-9][0-9]*$ ]]
 packaged_revision=$(docker run --rm --pull never --network none --read-only "$rust_image" documentation revision)
 [[ "$packaged_revision" =~ ^[0-9a-f]{64}$ ]]
@@ -52,7 +48,7 @@ cleanup() {
     trap - EXIT
     if "$created"; then
         if (( result != 0 )); then
-            "${compose[@]}" logs --no-color --tail 40 rust-backend frontend postgres 2>&1 |
+            "${compose[@]}" logs --no-color --tail 40 back frontend postgres 2>&1 |
                 awk -f "$repo_dir/bin/redact-update-log.awk" >&2 || true
         fi
         "${compose[@]}" down --volumes || { (( result != 0 )) || result=1; }
@@ -103,7 +99,7 @@ services:
             interval: 1s
             timeout: 2s
             retries: 45
-    rust-backend:
+    back:
         image: ${APP_NAME}:rust
         read_only: true
         volumes:
@@ -130,7 +126,7 @@ services:
             GALARIS_BACKEND_MODE: rust
             APP_NAME: ${APP_NAME}
         depends_on:
-            rust-backend:
+            back:
                 condition: service_healthy
 networks:
     default:
@@ -156,33 +152,27 @@ test "$(docker inspect --format '{{.Image}}' "$("${compose[@]}" ps -q postgres)"
 db() {
     "${compose[@]}" exec -T postgres psql -XAt -U rust_test -v ON_ERROR_STOP=1 "$@"
 }
-legacy_dbadmin() {
+previous_dbadmin() {
     docker run --rm --pull never --network "$project-net" --tmpfs /scratch:mode=1777 \
         --mount "type=volume,source=$project-${2:-files},target=/data" \
-        -e TMPDIR=/scratch -e APP_ENV=test -e LOGURU_LEVEL=WARNING -e LOGFIRE_TOKEN= -e LOGFIRE_SEND_TO_LOGFIRE=false \
+        -e TMPDIR=/scratch -e APP_ENV=test \
         -e POSTGRES_HOST=postgres -e "POSTGRES_DB=$1" -e POSTGRES_USER=rust_test \
         -e POSTGRES_PASSWORD=synthetic-rust-test-pg-key \
         -e GALARIS_FILE_ROOT=/data/files \
         -e 'ENCRYPTION_MASTER_KEY=synthetic legacy master passphrase 01' \
-        --entrypoint python -w /app "$legacy_image" -m core.dbadmin synchronize --mode test
+        "$previous_image" dbadmin synchronize --mode test
 }
 docker run --rm --pull never --network none --user 0:0 \
     --mount "type=volume,source=$project-files,target=/data" \
-    --entrypoint sh "$legacy_image" -ec 'mkdir -p /data/files; chown app:app /data /data/files'
-legacy_dbadmin rust_test >/dev/null
-password_hash=$(docker run --rm --pull never --network none --entrypoint python "$legacy_image" \
-    -c 'from pwdlib.hashers.bcrypt import BcryptHasher; print(BcryptHasher().hash("Synthetic!Migration78"))')
-legacy_table=$(db -d rust_test -c "SELECT CASE
-    WHEN to_regclass('public.tasks') IS NOT NULL AND to_regclass('public.work') IS NULL THEN 'tasks'
-    WHEN to_regclass('public.work') IS NOT NULL AND to_regclass('public.tasks') IS NULL THEN 'work'
-    ELSE 'invalid' END")
-[[ "$legacy_table" == tasks || "$legacy_table" == work ]]
-db -d rust_test -v work_table="$legacy_table" -v password_hash="$password_hash" <<'SQL' >/dev/null
+    -e GALARIS_VOLUME_OWNER="$owner" "$previous_image" dbadmin init-data-volume
+previous_dbadmin rust_test >/dev/null
+db -d rust_test <<'SQL' >/dev/null
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
 INSERT INTO public.params(name,value) VALUES ('SYNTHETIC_DEPLOYMENT_MARKER', 'retained');
-INSERT INTO public.:"work_table" (id, label, status, ai, cost)
+INSERT INTO public.work (id, label, status, ai, cost)
 VALUES ('00000000-0000-4000-8000-00000000daa1', 'Synthetic restored work', 'SUCCESS', true, 0);
 INSERT INTO public.users (email, display_name, hashed_password, is_active, language)
-VALUES ('migration@example.com', 'Synthetic operator', :'password_hash', true, 'en');
+VALUES ('migration@example.com', 'Synthetic operator', crypt('Synthetic!Migration78', gen_salt('bf', 4)), true, 'en');
 INSERT INTO public.assignments (user_id, role_id, is_default)
 SELECT u.id, r.id, true FROM public.users u CROSS JOIN public.roles r
 WHERE u.email = 'migration@example.com' AND r.code = 'admin';
@@ -191,17 +181,17 @@ INSERT INTO public.agents (code, first_name, last_name, user_id, title_id)
 SELECT 'synthetic_upgrade_agent', 'Synthetic', 'Upgrade', u.id, t.id
 FROM public.users u CROSS JOIN public.titles t
 WHERE u.email = 'migration@example.com' AND t.label = 'Synthetic Upgrade Agent';
-INSERT INTO public.connections (tool_id, agent_id, active)
-SELECT s.id, a.id, false FROM public.tools s CROSS JOIN public.agents a
-WHERE s.code = 'agent_admin' AND a.code = 'synthetic_upgrade_agent';
+INSERT INTO public.connections (service_id, agent_id, active)
+SELECT s.id, a.id, false FROM public.services s CROSS JOIN public.agents a
+WHERE s.code = 'agent' AND a.code = 'synthetic_upgrade_agent';
 INSERT INTO public.connection_params (connection_id, param_name, param_value)
-SELECT c.id, 'tools.management_scope', 'team' FROM public.connections c
-JOIN public.tools s ON s.id = c.tool_id JOIN public.agents a ON a.id = c.agent_id
-WHERE s.code = 'agent_admin' AND a.code = 'synthetic_upgrade_agent';
+SELECT c.id, 'services.management_scope', 'team' FROM public.connections c
+JOIN public.services s ON s.id = c.service_id JOIN public.agents a ON a.id = c.agent_id
+WHERE s.code = 'agent' AND a.code = 'synthetic_upgrade_agent';
 SQL
 work_identity() {
-    db -d "$1" -v work_table="$2" <<'SQL'
-SELECT id, label, status::text FROM public.:"work_table"
+    db -d "$1" <<'SQL'
+SELECT id, label, status::text FROM public.work
 WHERE id='00000000-0000-4000-8000-00000000daa1';
 SQL
 }
@@ -213,21 +203,18 @@ operator_grant() {
         JOIN public.assignments a ON a.user_id=u.id JOIN public.roles r ON r.id=a.role_id
         WHERE u.email='migration@example.com' AND a.is_default AND a.deleted_at IS NULL"
 }
-identity=$(work_identity rust_test "$legacy_table")
+identity=$(work_identity rust_test)
 key=$(signing_key rust_test)
 grant=$(operator_grant rust_test)
 [[ -n "$identity" && -n "$key" && "$grant" == *'|admin' ]]
-legacy_service_identity=$(db -d rust_test -c "SELECT s.id,c.id,c.active,p.param_value
-    FROM public.tools s JOIN public.connections c ON s.id=c.tool_id
-    JOIN public.agents a ON a.id=c.agent_id JOIN public.connection_params p ON p.connection_id=c.id
-    WHERE s.code='agent_admin' AND a.code='synthetic_upgrade_agent' AND p.param_name='tools.management_scope'")
-[[ "$legacy_service_identity" == *'|f|team' ]]
 current_service_identity() {
     db -d rust_test -c "SELECT s.id,c.id,c.active,p.param_value
         FROM public.services s JOIN public.connections c ON s.id=c.service_id
         JOIN public.agents a ON a.id=c.agent_id JOIN public.connection_params p ON p.connection_id=c.id
         WHERE s.code='agent' AND a.code='synthetic_upgrade_agent' AND p.param_name='services.management_scope'"
 }
+previous_service_identity=$(current_service_identity)
+[[ "$previous_service_identity" == *'|f|team' ]]
 "${compose[@]}" exec -T postgres pg_dump -Fc -U rust_test rust_test > before.dump
 
 # Snapshot the matching legacy file store as well as the database. A restore
@@ -241,7 +228,7 @@ docker run --rm --pull never --network none --user 0:0 \
     -e GALARIS_VOLUME_OWNER="$owner" "$rust_image" dbadmin init-data-volume
 
 native() {
-    "${compose[@]}" run --rm --no-deps -T --pull never rust-backend "$@"
+    "${compose[@]}" run --rm --no-deps -T --pull never back "$@"
 }
 sync_catalogue() {
     native dbadmin synchronize --mode test "$@"
@@ -270,8 +257,8 @@ sync_catalogue() {
     sync_catalogue > lock.log 2>&1 || status=$?
     test "$status" = 1
     grep -q 'SQLSTATE 55P03' lock.log
-    test -z "$("${compose[@]}" ps --all --quiet rust-backend frontend)"
-    test "$(work_identity rust_test "$legacy_table")" = "$identity"
+    test -z "$("${compose[@]}" ps --all --quiet back frontend)"
+    test "$(work_identity rust_test)" = "$identity"
     test "$(signing_key rust_test)" = "$key"
 )
 
@@ -279,15 +266,15 @@ check_migration() {
     test "$(work_identity rust_test work)" = "$identity"
     test "$(signing_key rust_test)" = "$key"
     test "$(operator_grant rust_test)" = "$grant"
-    test "$(current_service_identity)" = "$legacy_service_identity"
+    test "$(current_service_identity)" = "$previous_service_identity"
     test "$(db -d rust_test -c "SELECT value FROM public.params WHERE name='SYNTHETIC_DEPLOYMENT_MARKER'")" = retained
 }
 start_runtime() {
     native dbadmin verify-internal-secrets
-    "${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 180 rust-backend frontend
-    for service in rust-backend frontend; do
+    "${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 180 back frontend
+    for service in back frontend; do
         case "$service" in
-            rust-backend) expected_image=$rust_image ;;
+            back) expected_image=$rust_image ;;
             frontend) expected_image=$front_image ;;
         esac
         test "$(docker inspect --format '{{.Image}}' "$("${compose[@]}" ps -q "$service")")" = "$expected_image"
@@ -295,7 +282,7 @@ start_runtime() {
     "${compose[@]}" exec -T frontend wget -q -O /dev/null http://127.0.0.1:8484/api/health/ready
 }
 refresh() {
-    "${compose[@]}" exec -T rust-backend galaris-backend documentation refresh --expected-revision "$1"
+    "${compose[@]}" exec -T back galaris-backend documentation refresh --expected-revision "$1"
 }
 index_state() {
     db -d rust_test -c "SELECT count(*), md5(string_agg(fingerprint, ',' ORDER BY fingerprint))
@@ -314,12 +301,14 @@ initial_index=$(index_state)
 
 # Only the intended subpaths are available to the non-root server. Standalone
 # owns Chat cleanup, including the lock shared with historical installations.
-rust_container=$("${compose[@]}" ps -q rust-backend)
+rust_container=$("${compose[@]}" ps -q back)
 test "$(docker inspect --format '{{.Config.User}}' "$rust_container")" = "$owner"
 test "$(docker inspect --format '{{range .Mounts}}{{println .Destination}}{{end}}' "$rust_container" |
-    grep -E '^/data(/|$)' | sort)" = $'/data/chat\n/data/files\n/data/memory\n/data/plugins/catalog\n/data/service-catalog\n/data/skills\n/data/thumbnails'
-"${compose[@]}" exec -T rust-backend sh -ec '
+    grep -E '^/data(/|$)' | sort)" = $'/data/chat\n/data/files\n/data/memory\n/data/plugins/catalog\n/data/runs\n/data/service-catalog\n/data/skills\n/data/thumbnails'
+"${compose[@]}" exec -T back sh -ec '
     test -w /data/chat/.capacity.lock
+    test -w /data/runs
+    test "$(stat -c %u:%a /data/runs)" = "$(id -u):700"
     test -w /data/skills
     probe=$(mktemp /data/skills/.deployment-XXXXXX)
     printf "package" > "$probe"
@@ -329,7 +318,7 @@ test "$(docker inspect --format '{{range .Mounts}}{{println .Destination}}{{end}
 for binding in disk:files/.store-uuid memory-legacy:memory/.memory-store-uuid; do
     expected=$(db -d rust_test -c "SELECT id FROM public.file_stores WHERE code='${binding%%:*}'")
     [[ -n "$expected" ]]
-    test "$("${compose[@]}" exec -T rust-backend cat "/data/${binding#*:}")" = "$expected"
+    test "$("${compose[@]}" exec -T back cat "/data/${binding#*:}")" = "$expected"
 done
 
 # Use an independent curl client on the internal network, so the proxy can
@@ -365,7 +354,7 @@ test "$(authenticated "$api/auth/me/help-dismissals")" = '["synthetic"]'
 
 # There is one upstream for all API routes. Probe public, authenticated,
 # mutating and inference calls, without relying on a historical route list.
-"${compose[@]}" stop rust-backend
+"${compose[@]}" stop back
 for request in GET:health/ready GET:dashboard POST:auth/login-json PUT:auth/me POST:llm/openai/responses; do
     code=$(status_code -X "${request%%:*}" "$api/${request#*:}")
     [[ "$code" == 502 || "$code" == 504 ]]
@@ -395,13 +384,13 @@ if refresh "$wrong_revision" > mismatch.log 2>&1; then
 fi
 grep -q 'The running documentation differs from the prepared sources.' mismatch.log
 test "$(index_state)" = "$initial_index"
-"${compose[@]}" stop frontend rust-backend
+"${compose[@]}" stop frontend back
 
 # Exercise fresh application convergence separately. Do not mount the migrated
 # store into this database: storage identities belong to their original DB.
 db -d postgres -c 'CREATE DATABASE rust_fresh' >/dev/null
 fresh() {
-    "${base[@]}" run --rm --no-deps -T --pull never -e POSTGRES_DB=rust_fresh rust-backend dbadmin "$@"
+    "${base[@]}" run --rm --no-deps -T --pull never -e POSTGRES_DB=rust_fresh back dbadmin "$@"
 }
 fresh synchronize --mode test | grep '"verdict":"converged"' >/dev/null
 fresh verify-internal-secrets
@@ -413,9 +402,9 @@ test "$(signing_key rust_fresh)" = "$fresh_key"
 # Restore to an independent database and volume before invoking the older CLI.
 db -d postgres -c 'CREATE DATABASE rust_rollback' >/dev/null
 "${compose[@]}" exec -T postgres pg_restore --exit-on-error -U rust_test -d rust_rollback < before.dump
-legacy_dbadmin rust_rollback rollback >/dev/null
-test "$(work_identity rust_rollback "$legacy_table")" = "$identity"
+previous_dbadmin rust_rollback rollback >/dev/null
+test "$(work_identity rust_rollback)" = "$identity"
 test "$(signing_key rust_rollback)" = "$key"
 test "$(operator_grant rust_rollback)" = "$grant"
-printf 'PASS: Python 0.3.1 (%s) to Rust (%s) and frontend (%s). Verified lock, identities, proxy, %s indexed passages, replay, fresh catalogue and restore.\n' \
-    "$legacy_image" "$rust_image" "$front_image" "$indexed_count"
+printf 'PASS: Previous Rust server (%s) to Rust (%s) and frontend (%s). Verified lock, identities, proxy, %s indexed passages, replay, fresh catalogue and restore.\n' \
+    "$previous_image" "$rust_image" "$front_image" "$indexed_count"

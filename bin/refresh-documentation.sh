@@ -19,10 +19,10 @@ deployment() {
   docker inspect --format '{{index .Config.Labels "io.galaris.deployment"}}' "$container"
 }
 services=$("${compose[@]}" config --services)
-grep -Fxq rust-backend <<< "$services" || refuse 'no Rust server.'
-[[ "$(deployment rust-backend)" == rust-only-v1 ]] || refuse 'a standalone Rust installation is required.'
+grep -Fxq back <<< "$services" || refuse 'no Rust server.'
+[[ "$(deployment back)" == rust-only-v1 ]] || refuse 'a standalone Rust installation is required.'
 if grep -Fxq backend <<< "$services"; then
   legacy=$("${compose[@]}" ps --all --quiet backend)
   [[ -z "$legacy" ]] || refuse 'unexpected legacy container.'
 fi
-exec "${compose[@]}" exec -T rust-backend galaris-backend documentation refresh --expected-revision "$expected"
+exec "${compose[@]}" exec -T back galaris-backend documentation refresh --expected-revision "$expected"

@@ -76,18 +76,19 @@ AI providers and their keys are configured later in the interface.
 make start
 ```
 
-The Compose service `rust-backend` handles the API, WebSocket
+The Compose service `back` handles the API, WebSocket
 connections and background jobs. `make start` detects the local installation
 and keeps the current Git revision.
 
 - **New project**. The command initializes the installation from source. Use new
   volumes or empty data directories and an empty database. Rust DbAdmin prepares
   the volume, initializes PostgreSQL and checks internal secrets before startup.
-- **Migrating an older installation**. Before starting, let Python
-  jobs finish and back up the database, files and keys. Keep the same Compose
-  project, mounts and `APP_ENV`. Keep the old Python backend container
-  and image until migration finishes. Run `make stop` before migrating to
-  allow the gateway to be installed.
+- **Older installations**. Direct upgrades require a standalone Rust installation. For older layouts, finish pending jobs, back up the database, files and keys, then migrate with a compatible intermediate release. Preserve the Compose project, mounts and `APP_ENV`.
+- **Renaming a source installation’s service**. If the service is still named
+  `rust-backend`, run `make stop` with the previous Compose files before switching
+  revisions. Rename the service to `back` in local overrides, then run `make update`
+  with the new sources. Keep the stopped container so the updater can verify
+  data ownership. If DbAdmin fails, retry `make update` with the same sources.
 - **Existing Rust installation**. The command reuses installed containers.
   `make restart` stops services and follows the same rules as `make start`.
 
@@ -218,7 +219,7 @@ gateway and host upgrades require separate maintenance.
 For source deployments, `make update` builds
 images, checks mounts and uses Rust DbAdmin to apply
 the schema, migration actions, reference data and privileges. It checks
-`rust-backend` readiness through the frontend, then refreshes the documentation index.
+`back` readiness through the frontend, then refreshes the documentation index.
 
 Take a verified pre-upgrade backup and keep its encryption keys and matching file store.
 Failed convergence leaves application services stopped. On an existing source installation,
@@ -272,17 +273,14 @@ configuration, recovery keys, a manifest and SHA-256 checksums. Symlinks are pre
 following their targets. Sockets are transient and are not archived. Archives contain secrets,
 use mode `0600`, are not encrypted and must remain in protected storage.
 
-Keep the installed `rust-backend` image and the `ssh-executor` container sharing
+Keep the installed `back` image and the `ssh-executor` container sharing
 its `/data` root. Backup and restore use the installed Rust binary and its
 PostgreSQL clients (`pg_dump`, `pg_restore`, `psql`) in a temporary container.
-These operations need no Python backend image after migration.
 
 For an image deployment, retain the complete `RELEASE_DIR` at its original
 path and the qualified images. Deployment, backup and restore use
 `galaris-backend release promote` in the Rust image to verify the evidence
-and effective Compose configuration offline. The qualification host uses
-the Python reference image for test fixtures. Keep its recorded identity
-(`REFERENCE_IMAGE_ID`) in the bundle.
+and effective Compose configuration offline.
 
 Backup runs without DbAdmin synchronization.
 It pauses running application services to stop writes. PostgreSQL remains available. Save
@@ -308,7 +306,7 @@ starting. A recovery archive on the same disk does not protect against losing th
 keep an off-host copy. `make tests-backup` exercises the public commands on a fully synthetic
 Docker installation.
 
-If startup fails, check `make log SERVICE=backend` or `make log`.
+If startup fails, check `make log SERVICE=back` or `make log`.
 
 [Advanced configuration and operations](README.md) ·
 [User guide](../user/README.md) · [All Make commands](../dev/make-commands.md)

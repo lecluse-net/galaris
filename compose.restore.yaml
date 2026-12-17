@@ -1,0 +1,34 @@
+# The two databases share only a disposable PostgreSQL instance.
+services:
+  postgres:
+    extends: {file: compose.rust-tests.yaml, service: postgres}
+  backend:
+    extends: {file: compose.test-dbadmin.yaml, service: dbadmin}
+    build:
+      args:
+        SERVER_PROFILE: ${RUST_TEST_PROFILE:-release}
+    image: ${RESTORE_TEST_IMAGE:-${COMPOSE_PROJECT_NAME}-backend}
+    pull_policy: never
+    command: []
+    user: ${RESTORE_TEST_USER:?required}
+    read_only: true
+    environment:
+      APP_ENV: test
+      POSTGRES_DB: ${RESTORE_TEST_DATABASE:?required}
+      POSTGRES_HOST: postgres
+      POSTGRES_USER: rust_test
+      POSTGRES_PASSWORD: "synthetic@rust:test/only"
+      ENCRYPTION_MASTER_KEY: ${RESTORE_TEST_KEY:?required}
+      GALARIS_FILE_ROOT: /data/files
+    volumes:
+      - ${RESTORE_TEST_DATA:?required}:/data
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "4", "http://127.0.0.1:8000/api/health/ready"]
+      interval: 1s
+      timeout: 5s
+      retries: 45
+volumes:
+  postgres_data:
+networks:
+  default:
+    internal: true

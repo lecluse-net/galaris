@@ -1,0 +1,53 @@
+import { randomUUID } from 'node:crypto'
+import { Client } from 'pg'
+
+// Only the disposable browser network has this PostgreSQL service. The real
+// application performs login, authorization and all actions under test.
+export async function seedAccount() {
+  const db = new Client({
+    host: 'postgres', port: 5432, database: 'rust_test', user: 'rust_test',
+    password: 'synthetic@rust:test/only', connectionTimeoutMillis: 5000,
+  })
+  const suffix = randomUUID().slice(-12)
+  const email = `e2e-${suffix}@example.com`
+  const password = randomUUID()
+  const rooms = [randomUUID(), randomUUID()]
+  await db.connect()
+  try {
+    await db.query('BEGIN')
+    const one = async (sql, params = []) => {
+      const { rows } = await db.query(sql, params)
+      if (rows.length !== 1) throw new Error('Expected one disposable browser fixture record')
+      return rows[0]
+    }
+    await one(`SELECT 1 FROM llm_profiles WHERE code='synthetic-survey'
+               AND current_database()='rust_test' AND current_user='rust_test'`)
+    const user = await one(`INSERT INTO users(email,display_name,hashed_password,is_active,language)
+        VALUES ($1,'Browser Tester',crypt($2,gen_salt('bf',4)),true,'fr') RETURNING id`, [email, password])
+    await one(`INSERT INTO assignments(user_id,role_id,is_default)
+        SELECT $1,id,true FROM roles WHERE code='admin' RETURNING role_id`, [user.id])
+    const title = await one("INSERT INTO titles(label,gender) VALUES ($1,'M') RETURNING id", [`Browser ${suffix}`])
+    const agent = await one(`INSERT INTO agents(user_id,title_id,code,first_name,last_name,agent_driver,profile_id)
+        SELECT $1,$2,$3,'Browser',$4,'internal',id FROM llm_profiles WHERE code='synthetic-survey'
+        RETURNING id`, [user.id, title.id, `browser-${suffix}`, suffix])
+    const chat = await one(`INSERT INTO connections(service_id,agent_id,active)
+        SELECT id,$1,true FROM services WHERE code='chat' RETURNING id,service_id`, [agent.id])
+    await db.query(`INSERT INTO connections(service_id,agent_id,active)
+        SELECT id,$1,true FROM services WHERE code IN ('process','document','file_sharing','project')`, [agent.id])
+    const human = await one(`INSERT INTO messenger_users(id,service_id,galaris_user_id,external_id,display_name,is_ai)
+        VALUES (gen_random_uuid(),$1,$2,$3,'Browser Tester',false) RETURNING id`, [chat.service_id, user.id, `user:${user.id}`])
+    const assistant = await one(`INSERT INTO messenger_users(id,service_id,agent_id,external_id,display_name,is_ai)
+        VALUES (gen_random_uuid(),$1,$2,$3,$4,true) RETURNING id`, [chat.service_id, agent.id, `agent:${agent.id}`, `Browser ${suffix}`])
+    for (const room of rooms) {
+      await db.query(`INSERT INTO messenger_rooms(id,connection_id,external_id,label,kind,conversation_type)
+          VALUES ($1,$2,$3,$4,'direct','text')`, [room, chat.id, room, `Browser ${suffix}`])
+      await db.query(`INSERT INTO messenger_room_users(room_id,user_id,role)
+          VALUES ($1,$2,'owner'),($1,$3,'member')`, [room, human.id, assistant.id])
+    }
+    await db.query('COMMIT')
+    return { email, password, agent_id: agent.id, rooms }
+  } finally {
+    // Closing also rolls back a failed seed.
+    await db.end()
+  }
+}

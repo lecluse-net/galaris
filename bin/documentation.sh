@@ -41,8 +41,8 @@ selected() {
       case "${1,,}" in *.txt|*.svg|*.png|*.jpg|*.jpeg|*.gif|*.webp|*.pdf|*.css) return 0 ;; esac ;;
   esac
   case "$1" in
-    AGENTS.md|.env.example|Makefile|back-python/modules.py|back-python/pyproject.toml|back-python/uv.lock|back-python/architecture.toml|back-python/architecture-baseline.json|front/architecture-baseline.json|front/package.json|front/package-lock.json|front/modules.ts|front/scripts/navigation-context.mjs) return 0 ;;
-    back-python/core/*.py|back-python/app/*.py|back-python/bridge/*.py|back-python/scripts/*.py|back-python/tests/*.py|back-python/tests/*.md|front/*.mjs|project/audits/*.md|.agents/skills/*/SKILL.md|.agents/skills/*/agents/openai.yaml) return 0 ;;
+    AGENTS.md|.env.example|Makefile|back/*.rs|front/architecture-baseline.json|front/package.json|front/package-lock.json|front/modules.ts|front/scripts/navigation-context.mjs) return 0 ;;
+    tooling/documentation/*.py|front/*.mjs|project/audits/*.md|.agents/skills/*/SKILL.md|.agents/skills/*/agents/openai.yaml) return 0 ;;
   esac
   return 1
 }
@@ -110,7 +110,7 @@ run() {
   local options=("${common[@]}")
   [[ "$writable" == no ]] || options+=(--mount "type=bind,src=$output,dst=/output")
   if [[ "$runtime" == python ]]; then
-    docker run "${options[@]}" --entrypoint python -w /repo -e PYTHONPATH=/repo/back-python -e PYTHONDONTWRITEBYTECODE=1 galaris-documentation-python:local "$@"
+    docker run "${options[@]}" --entrypoint python -w /repo -e PYTHONPATH=/repo/tooling/documentation -e PYTHONDONTWRITEBYTECODE=1 galaris-documentation-python:local "$@"
   else
     # /repo's parent contains only the image's locked TypeScript dependency.
     docker run "${options[@]}" --entrypoint node -w /repo/front galaris-documentation-node:local "$@"
@@ -139,31 +139,31 @@ verify_outputs() {
   done
 }
 maps_check() {
-  run python no back-python/scripts/project_context.py --root /repo --check
+  run python no tooling/documentation/project_context.py --root /repo --check
   run node no scripts/navigation-context.mjs --root /repo --check
 }
 architecture_check() {
-  run python no back-python/scripts/architecture_check.py --root /repo
+  run python no tooling/documentation/architecture_check.py --root /repo
   run node no scripts/frontend-cycles.mjs
 }
 case "$op" in
   prepare|generate)
-    run python yes back-python/scripts/project_context.py --root /repo --output /output
+    run python yes tooling/documentation/project_context.py --root /repo --output /output
     run node yes scripts/navigation-context.mjs --root /repo --output /output
     verify_outputs
     for rel in "${outputs[@]}"; do mkdir -p "$snapshot/$(dirname "$rel")"; cp -- "$output/$rel" "$snapshot/$rel"; done
     if [[ "$op" == prepare ]]; then
       maps_check
-      run python no -m app.documentation check --root /repo
+      run python no -m corpus check --root /repo
       architecture_check
     fi ;;
   maps-check) maps_check ;;
-  check) maps_check; run python no -m app.documentation check --root /repo; architecture_check ;;
-  revision) run python no -m app.documentation revision --root /repo ;;
+  check) maps_check; run python no -m corpus check --root /repo; architecture_check ;;
+  revision) run python no -m corpus revision --root /repo ;;
   architecture-check) architecture_check ;;
   architecture-baseline)
-    outputs=(back-python/architecture-baseline.json front/architecture-baseline.json)
-    run python yes back-python/scripts/architecture_check.py --root /repo --output /output --update-baseline ;;
+    outputs=(front/architecture-baseline.json)
+    run python yes tooling/documentation/architecture_check.py --root /repo --output /output --update-baseline ;;
 esac
 case "$op" in
   prepare|generate|architecture-baseline)

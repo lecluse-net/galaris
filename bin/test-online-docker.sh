@@ -2,15 +2,19 @@
 # controller on an already stopped fixture. The isolated integration suite
 # additionally uses Docker, nginx and PostgreSQL for real traffic.
 case " $* " in
-    *" ps --all --format json "*)
+    *" ps --all --format json "*|*" ps --all --no-trunc --format json "*)
+        if [[ "${TEST_PREVIOUS_SERVER:-}" == yes ]]; then
+            printf '{"Service":"rust-backend","State":"%s","ID":"%064d"}\n' "${TEST_APPLICATION_STATE:-exited}" 9
+            exit 0
+        fi
         case "${TEST_APPLICATION_STATE:-exited}" in
             unavailable) echo 'Synthetic application inventory failure' >&2; exit 32 ;;
             missing) echo '[]' ;;
-            *) printf '{"Service":"rust-backend","State":"%s"}\n' "${TEST_APPLICATION_STATE:-exited}" ;;
+            *) printf '{"Service":"back","State":"%s"}\n' "${TEST_APPLICATION_STATE:-exited}" ;;
         esac
         exit 0 ;;
     *"compose.rust-only.yaml config --format json "*)
-        printf '{"name":"test","services":{"frontend":{"ports":[{"target":8484,"published":"8484","protocol":"tcp"}]},"rust-backend":{"image":"%s"}}}\n' "${rust_image:-test-rust-backend}"
+        printf '{"name":"test","services":{"frontend":{"ports":[{"target":8484,"published":"8484","protocol":"tcp"}]},"back":{"image":"%s"}}}\n' "${rust_image:-test-back}"
         exit 0 ;;
     " image inspect --format {{.Id}} "*)
         [[ $# == 5 && $4 == '{{.Id}}' ]] || return 0
@@ -21,11 +25,11 @@ case " $* " in
     *" /opt/galaris-online-contract /opt/galaris-dbadmin.sha256 "*)
         printf '%064d\n%064d\n' 1 2; exit 0 ;;
     *" --entrypoint cat "*" /etc/nginx/conf.d/default.conf "*|*" exec "*" cat /etc/nginx/conf.d/default.conf "*)
-        printf '%s\n' 'set $api_backend rust-backend:8000;' 'root /usr/share/nginx/html;'
+        printf '%s\n' 'set $api_backend back:8000;' 'root /usr/share/nginx/html;'
         exit 0 ;;
     *"compose.online.yaml "*" ps -q "*)
         case "${!#}" in
-            rust-backend) printf '%064d\n' 3; exit 0 ;;
+            back) printf '%064d\n' 3; exit 0 ;;
             frontend) printf '%064d\n' 4; exit 0 ;;
             edge) printf '%064d\n' 5; exit 0 ;;
         esac ;;

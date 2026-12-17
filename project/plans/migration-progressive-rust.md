@@ -5,12 +5,17 @@
   indépendant dans `back/`. La première tranche porte sur la configuration,
   l’accès PostgreSQL, les sondes de santé et les tests isolés.
 
-## Point de reprise du 13 décembre 2026
+## Point de reprise du 17 décembre 2026
 
-Le serveur actif est Rust dans `back/`. Le répertoire `back-python/` sert à
-comparer les comportements historiques. Pour le détail courant, lancer
-`make rust-migration-status` et consulter les contrats de
-[`tooling/rust-migration/contracts.txt`](../../tooling/rust-migration/contracts.txt).
+Le checkout ne contient plus le serveur Python. Le [suivi des parcours](../../rust-migration-todo.md)
+conserve les écarts connus. Pour vérifier le serveur actuel, utiliser les cibles
+de domaine de [Make](../../tooling/make/dev.mk), notamment `make tests-rust-agent`
+pour l’inférence et le Chat, `make tests-rust-auth-http` pour la compatibilité des
+identifiants et `make tests-rust-upgrade` pour la convergence sur données existantes.
+
+## Bilan du 13 décembre 2026
+
+Le serveur actif est Rust dans `back/`. La [décision 0343](../decisions/0343-retire-python-server.md) décrit les contrôles de compatibilité actuels. Les mesures de ce plan sont historiques.
 
 Le relevé du 13 décembre distingue 215 contrats branchés, 44 partiels et
 2 absents. Vingt parcours ont été ajoutés au registre, dont neuf écarts
@@ -1235,11 +1240,11 @@ des secrets et la mise à jour des éditeurs intégrés disposent de commandes
 natives. Restent notamment à qualifier la mise à jour d’éditeurs distants,
 les processus externes, les médias et les anciens travaux interrompus.
 
-## Relevé reproductible
+## Lecture du dernier relevé comparatif
 
-`make rust-migration-status` génère un tableau du checkout courant, modifications locales
-et sources non ignorées incluses. Les composants appelés directement
-au démarrage sans déclaration dans `back-python/modules.py`, comme
+Le [relevé archivé](../../rust-migration-status.md) incluait les modifications locales
+et les sources non ignorées. Les composants appelés directement
+au démarrage sans déclaration dans `back/modules.rs`, comme
 `core.websocket`, restent recensés et peuvent être reçus. Ils ne gonflent
 pas le nombre de modules déclarés côté Python. Le relevé sépare trois mesures :
 
@@ -1261,29 +1266,9 @@ pas le nombre de modules déclarés côté Python. Le relevé sépare trois mesu
   que le module est complet. Même `N/N` sur un pilote ne remplace pas la réception du
   module ni la recette de bascule ci-dessus.
 
-Le registre `tooling/rust-migration/contracts.txt` associe des identifiants stables à
-des contrats observables, aux sources candidates et aux portes qui les exercent
-effectivement. Lors d’un portage, compléter le périmètre avec les consommateurs et
-leurs garanties, garder les identifiants existants, puis changer un état après revue
-du point d’entrée et des assertions. Ne pas porter dans ce registre les résultats
-d’une autre branche ou d’un autre binaire.
-
-```bash
-make rust-migration-status
-bash bin/rust-migration-status.sh --verify document --verify inference
-```
-
-Sans option, le relevé est statique et ne démarre rien. Avec `--verify`, les portes
-choisies utilisent leurs bases jetables habituelles et leurs journaux restent sur
-stderr. Un échec est visible dans le tableau et dans le code de sortie. L’empreinte
-des entrées est contrôlée avant et après le relevé. Les portes disponibles sont
-`inference`, `dbadmin`, `work`, `memory`, `document`, `calendar`, `auth` et `console-admin`.
-Le relevé reproduit aussi les règles de routage partagées par Nginx et Vite.
-La présence d’une route dans le serveur autonome ne suffit pas à la rendre
-accessible sur le déploiement mixte. Les requêtes non couvertes par ces
-règles restent chez Python. Une panne de Rust ne modifie pas cette répartition.
-Pour conserver un historique, enregistrer la sortie et comparer les contrats par
-leur identifiant, pas uniquement les pourcentages.
+Le registre et les commandes de comparaison ont été retirés. Les identifiants
+du relevé permettent encore de retrouver les garanties à vérifier dans les
+parcours Rust. Le routage mixte décrit dans les anciens lots a pris fin.
 
 ## Portage du socle
 
@@ -1471,9 +1456,8 @@ après révocation sur une session déjà connectée. Cinq scénarios Chromium
 ciblés couvrent le rafraîchissement du composant. Cette preuve ne qualifie pas
 les autres événements WebSocket ni les autres vues du journal LLM.
 
-Le [test différentiel](../../bin/test-agent-inference-parity.sh) démarre les deux
-backends et un fournisseur synthétique sur un réseau Docker isolé. L’option
-`--reference-only` exécute la référence Python seule.
+Le test différentiel, retiré depuis, démarrait les deux serveurs et un
+fournisseur synthétique sur un réseau Docker isolé.
 
 Le corpus comparatif a rejoué 92 appels fournisseur simulés entre les deux
 backends. Trente appels couvrent quinze routes texte par backend, dont Ollama
@@ -2089,12 +2073,12 @@ limité à WORK_ACCESS reçoit un refus 403.
 
 | Parcours | Qualification attendue |
 | --- | --- |
-| Inférence textuelle et structurée | Comparer les requêtes sémantiques, le flux `AIMessage`, le résultat `AIResult`, les compteurs d’usage et les erreurs avec les scénarios Python [texte](../../back/tests/test_text_inference.py) et [structuré](../../back/tests/test_structured_inference.py). Vérifier que la validation locale refuse une sortie hors schéma. |
+| Inférence textuelle et structurée | Comparer les requêtes sémantiques, le flux `AIMessage`, le résultat `AIResult`, les compteurs d’usage et les erreurs avec les scénarios Python `back/tests/test_text_inference.py` et `back/tests/test_structured_inference.py`. Vérifier que la validation locale refuse une sortie hors schéma. |
 | Fournisseurs | Rejouer les mêmes réponses synthétiques avec Pydantic AI et Rig Core. Qualifier chaque protocole et capacité avec son propre corpus, y compris les refus, les flux incomplets et les différences de paramètres et d’authentification. |
-| Conversation | Vérifier les messages entrelacés, le résultat final, l’interruption et la confidentialité des métadonnées de runtime depuis le parcours ordinaire. Les [tests du flux conversationnel Python](../../back/app/conversation/tests/test_runtime_stream.py) servent de référence. |
-| Claude Agent | Exercer le CLI épinglé, le gateway Anthropic local et un fournisseur synthétique. Vérifier la filiation et le refus d’un appel tardif après perte du lease, la reprise Deep, l’arrêt et la préservation des reçus. Réutiliser les scénarios Python de [filiation et reprise après interruption](../../back/tests/test_embedded_claude_lineage.py), de [continuité Deep](../../back/tests/test_embedded_claude_deep.py) et de [continuité du Chat après réaffectation du harnais](../../back/tests/test_embedded_claude_rollback.py). |
-| Journal durable | Rejouer préparations, commandes idempotentes, pauses, arrêts, échéances et reprises en PostgreSQL. Vérifier le curseur SSE, l’unicité du résultat terminal, l’immuabilité des tentatives terminées et l’attribution des coûts aux appels physiques. Référence [cycle de vie Python](../../back/tests/test_inference_lifecycle.py). |
-| Effets d’outil | Injecter un arrêt entre la réservation et l’effet, puis entre l’effet et son reçu. Vérifier les droits de l’appel repris, le reçu durable et le nombre d’effets externes. Référence [tests du relais MCP Claude](../../back/app/harness/tests/test_claude_mcp.py). |
+| Conversation | Vérifier les messages entrelacés, le résultat final, l’interruption et la confidentialité des métadonnées de runtime depuis le parcours ordinaire. Les `back/app/conversation/tests/test_runtime_stream.py` servent de référence. |
+| Claude Agent | Exercer le CLI épinglé, le gateway Anthropic local et un fournisseur synthétique. Vérifier la filiation et le refus d’un appel tardif après perte du lease, la reprise Deep, l’arrêt et la préservation des reçus. Réutiliser les scénarios Python de `back/tests/test_embedded_claude_lineage.py`, de `back/tests/test_embedded_claude_deep.py` et de `back/tests/test_embedded_claude_rollback.py`. |
+| Journal durable | Rejouer préparations, commandes idempotentes, pauses, arrêts, échéances et reprises en PostgreSQL. Vérifier le curseur SSE, l’unicité du résultat terminal, l’immuabilité des tentatives terminées et l’attribution des coûts aux appels physiques. Référence `back/tests/test_inference_lifecycle.py`. |
+| Effets d’outil | Injecter un arrêt entre la réservation et l’effet, puis entre l’effet et son reçu. Vérifier les droits de l’appel repris, le reçu durable et le nombre d’effets externes. Référence `back/app/harness/tests/test_claude_mcp.py`. |
 
 ## Parité du domaine Travaux
 
@@ -3052,13 +3036,13 @@ au sein du backend Python. La décision 0334 la remplace.
    pour les montées en version. Qualifier la montée depuis une base de la version précédente peuplée,
    la préservation des données et la convergence lors d'une seconde exécution.
 2. **Inférence et exécution agentique.** Reprendre `galaris-llm` derrière la façade Python
-   [`app.llm.facade`](../../back/app/llm/facade.py). Enregistrer les fournisseurs par driver et utiliser
+   `back/app/llm/facade.py`. Enregistrer les fournisseurs par driver et utiliser
    `rig-core` pour les capacités qualifiées. Commencer par un résumé de document structuré, puis exercer
    le streaming du Chat avant de remplacer le harnais Pydantic AI. Garder `app.agent` comme façade
    d'exécution. Vérifier depuis les façades la validation, les retries, les coûts, les outils,
    l'annulation et la reprise avant chaque bascule.
 3. **Memory.** Reprendre `galaris-memory` derrière la façade Python
-   [`app.memory.facade`](../../back/app/memory/facade.py). Porter d'abord le rappel en lecture avec
+   `back/app/memory/facade.py`. Porter d'abord le rappel en lecture avec
    `search_memory`, puis les écritures et les révisions. Conserver la portée et l'isolation par agent,
    les droits sur les sources, le classement et les transactions. Les documents partagés restent sous
    la responsabilité de Document.
@@ -3101,29 +3085,29 @@ reste la référence et une solution de repli.
 
 Consulter à nouveau ces sources au démarrage de chaque lot : le checkout évolue.
 
-- [Modules activés](../../back/modules.py), [cartographie générée](../../docs/fr/architecture/generated/project-map.md)
+- [Modules activés](../../back/modules.rs), [cartographie générée](../../docs/fr/architecture/generated/project-map.md)
   et [invariants](../../docs/fr/architecture/invariants.md) : les couches sont `core/app/bridge` ;
   les cycles existants interdisent de supposer un ordre topologique module par module.
-- [Contrats agentiques](../../back/app/agent/contracts.py) et
-  [driver interne](../../back/app/harness/driver.py) : une frontière de driver existe déjà,
+- `back/app/agent/contracts.py` et
+  `back/app/harness/driver.py` : une frontière de driver existe déjà,
   indépendante du runtime concret ; son implémentation actuelle est Python.
 - [Flux agentique](../../docs/fr/architecture/flows/agent-execution.md) et
   [machines d'état](../../docs/fr/architecture/state-machines.md) : les leases, commandes,
   checkpoints et journaux PostgreSQL portent la reprise, pas la mémoire du processus.
-- [Runtime du harnais](../../back/app/harness/runtime.py),
-  [checkpoints](../../back/app/harness/checkpoint.py),
-  [inférence structurée](../../back/app/llm/structured_service.py) et
-  [façade providers](../../back/app/llm/provider_facade.py) : Pydantic AI est utilisé au-delà
+- `back/app/harness/runtime.py`,
+  `back/app/harness/checkpoint.py`,
+  `back/app/llm/structured_service.py` et
+  `back/app/llm/provider_facade.py` : Pydantic AI est utilisé au-delà
   de `app.harness`. `ModelProfile` apparaît même dans une interface publique de providers.
 - [ADR 0095](../decisions/0095-pydantic-ai-request-ownership.md) : la construction des requêtes
   et la lecture des réponses ont été confiées au SDK pour éviter de maintenir localement
   les particularités des modèles. Les contrats actuels et le verrou de dépendances font foi.
 - [Catalogue des tests](../../docs/fr/dev/functional-tests.md),
-  [tests du driver](../../back/app/agent/tests/test_driver_testkit.py),
-  [tests de checkpoints](../../back/app/harness/tests/test_checkpoint.py) et
-  [tests d'annulation](../../back/app/harness/tests/test_runtime_cancellation.py) : réutiliser
+  `back/app/agent/tests/test_driver_testkit.py`,
+  `back/app/harness/tests/test_checkpoint.py` et
+  `back/app/harness/tests/test_runtime_cancellation.py` : réutiliser
   les garanties existantes avant d'ajouter de la couverture.
-- [Dockerfile](../../back/Dockerfile) et [manifest Python](../../back/pyproject.toml) : le
+- [Dockerfile](../../back/Dockerfile) et `back/pyproject.toml` : le
   backend utilise Python 3.14 ; l'intégration Cargo/PyO3/Maturin reste à concevoir.
 
 La lecture de ces fichiers ne constitue pas une validation de leur comportement actuel.
@@ -3455,7 +3439,7 @@ Le langage ne rend pas le modèle plus compétent : changer le contexte, les sch
 retries peut même dégrader ses résultats avec le même modèle et le même prompt apparent.
 
 Références de version : le checkout verrouille `pydantic-ai` et `pydantic-ai-slim` en
-**2.61.0** dans [uv.lock](../../back/uv.lock). La page des
+**2.61.0** dans `back/uv.lock`. La page des
 [publications Rig](https://github.com/0xPlaygrounds/rig/releases) présente **0.45.0** comme
 dernière version publiée hors préversion, et **0.46.0-rc.1** comme préversion.
 L'[API publiée](https://docs.rs/rig/latest/rig/) confirme la façade 0.45.0. Les sondes utilisent
@@ -3474,11 +3458,11 @@ l'inventaire exhaustif de R01.
 
 | Couche | Usage actuel et source | Travail de remplacement |
 |---|---|---|
-| Boucle d'agent | `PydanticAgent`, hooks, `ToolSearch`, `ProcessHistory`, token d'annulation dans [runtime.py](../../back/app/harness/runtime.py). | Piloter modèles/outils, conserver gardes, budgets, compaction, interruption et sortie unique. Difficulté élevée, mais frontière `AgentDriver` déjà présente. |
-| Validation et inférence structurée | `PromptedOutput`, `ModelRetry`, validateurs et contexte durable dans [structured_service.py](../../back/app/llm/structured_service.py) et [output_registry.py](../../back/app/llm/output_registry.py). | Reproduire modes tool/prompted, validation métier et feedback borné. Désérialiser un JSON dans une struct ne suffit pas. |
-| Protocoles et profils fournisseurs | Construction Chat/Responses, profils et paramètres dans [pydantic_ai_utils.py](../../back/app/llm/pydantic_ai_utils.py), [protocol_inference.py](../../back/app/llm/protocol_inference.py), [provider_facade.py](../../back/app/llm/provider_facade.py) et les bridges. | Qualifier les requêtes réellement envoyées, authentification, raisonnement, refus, sorties incomplètes, coûts et annulation, pour chaque capacité et route. Risque transversal très élevé. |
-| Historique et reprise | Messages SDK, `DeferredToolResults`, identités et versions 1 à 5 dans [checkpoint.py](../../back/app/harness/checkpoint.py). | Conserver l'existant, les parties opaques et les arguments approuvés ; rattacher les reçus au bon tour. Conversion à perte interdite. |
-| Compétences et découverte | Capabilities chargées à la demande ou eager dans [skills.py](../../back/app/harness/skills.py), outils MCP filtrés dans le runtime. | Préserver instructions, catalogue autorisé, chargement et révocation. Une liste dynamique d'outils ne démontre pas cette sémantique. |
+| Boucle d'agent | `PydanticAgent`, hooks, `ToolSearch`, `ProcessHistory`, token d'annulation dans `back/app/harness/runtime.py`. | Piloter modèles/outils, conserver gardes, budgets, compaction, interruption et sortie unique. Difficulté élevée, mais frontière `AgentDriver` déjà présente. |
+| Validation et inférence structurée | `PromptedOutput`, `ModelRetry`, validateurs et contexte durable dans `back/app/llm/structured_service.py` et `back/app/llm/output_registry.py`. | Reproduire modes tool/prompted, validation métier et feedback borné. Désérialiser un JSON dans une struct ne suffit pas. |
+| Protocoles et profils fournisseurs | Construction Chat/Responses, profils et paramètres dans `back/app/llm/pydantic_ai_utils.py`, `back/app/llm/protocol_inference.py`, `back/app/llm/provider_facade.py` et les bridges. | Qualifier les requêtes réellement envoyées, authentification, raisonnement, refus, sorties incomplètes, coûts et annulation, pour chaque capacité et route. Risque transversal très élevé. |
+| Historique et reprise | Messages SDK, `DeferredToolResults`, identités et versions 1 à 5 dans `back/app/harness/checkpoint.py`. | Conserver l'existant, les parties opaques et les arguments approuvés ; rattacher les reçus au bon tour. Conversion à perte interdite. |
+| Compétences et découverte | Capabilities chargées à la demande ou eager dans `back/app/harness/skills.py`, outils MCP filtrés dans le runtime. | Préserver instructions, catalogue autorisé, chargement et révocation. Une liste dynamique d'outils ne démontre pas cette sémantique. |
 
 En revanche, Galaris possède déjà les contrats de driver, les droits, les travaux, les leases,
 les décisions de routage et les journaux durables. Ces responsabilités restent dans leurs
@@ -3510,12 +3494,12 @@ Agent / appel structuré
 
 | Responsabilité constatée | Propriétaire actuel | Conséquence pour Rust |
 |---|---|---|
-| Choix des paramètres, alias des plafonds, effort et protections des champs fonctionnels | [request_parameters.py](../../back/app/llm/request_parameters.py), appliqué par [proxy_service.py](../../back/app/llm/proxy_service.py). | Réutiliser ces règles et leur corpus ; ne pas les remplacer par les réglages par défaut de Rig. |
-| Capacités sur lesquelles ces politiques sont fondées | Bridges, par exemple [OpenAI](../../back/bridge/openai/parameters.py) et [DeepSeek](../../back/bridge/deepseek/parameters.py), qui interrogent les profils Pydantic AI. | Le code d'adaptation est Galaris, mais sa source de capacités reste partiellement SDK. Ne pas supprimer ces imports sans une source qualifiée équivalente. |
+| Choix des paramètres, alias des plafonds, effort et protections des champs fonctionnels | `back/app/llm/request_parameters.py`, appliqué par `back/app/llm/proxy_service.py`. | Réutiliser ces règles et leur corpus ; ne pas les remplacer par les réglages par défaut de Rig. |
+| Capacités sur lesquelles ces politiques sont fondées | Bridges, par exemple `back/bridge/openai/parameters.py` et `back/bridge/deepseek/parameters.py`, qui interrogent les profils Pydantic AI. | Le code d'adaptation est Galaris, mais sa source de capacités reste partiellement SDK. Ne pas supprimer ces imports sans une source qualifiée équivalente. |
 | Négociation après rejet explicite d'un paramètre facultatif | `_send_best_effort` dans le proxy ; conservation des budgets/outils/schémas, retrait borné, aucun retry sur flux partiellement reçu. | Conserver la négociation existante ; ne pas ajouter une autre couche de retry payant. |
-| Authentification, renouvellement et adaptation d'endpoint | Contrats de `provider_facade.py`, bridges et [transport Codex](../../back/bridge/openai/codex.py). | Garder leur propriétaire, avec le même endpoint et les mêmes droits pendant la comparaison. |
-| Complétion des arguments fragmentés Responses | [responses_stream.py](../../back/app/llm/responses_stream.py), appelé par le proxy avant lecture SDK. | Réutiliser cette garantie ; un candidat doit refuser un suffixe terminal contradictoire avant effet. |
-| Mappage des messages, schémas, parties natives et lecture des réponses | Modèles Pydantic AI reliés par [pydantic_ai_utils.py](../../back/app/llm/pydantic_ai_utils.py) et `protocol_inference.py`. | C'est cette couche SDK qu'un remplacement doit reproduire, même si le gateway reste inchangé. |
+| Authentification, renouvellement et adaptation d'endpoint | Contrats de `provider_facade.py`, bridges et `back/bridge/openai/codex.py`. | Garder leur propriétaire, avec le même endpoint et les mêmes droits pendant la comparaison. |
+| Complétion des arguments fragmentés Responses | `back/app/llm/responses_stream.py`, appelé par le proxy avant lecture SDK. | Réutiliser cette garantie ; un candidat doit refuser un suffixe terminal contradictoire avant effet. |
+| Mappage des messages, schémas, parties natives et lecture des réponses | Modèles Pydantic AI reliés par `back/app/llm/pydantic_ai_utils.py` et `protocol_inference.py`. | C'est cette couche SDK qu'un remplacement doit reproduire, même si le gateway reste inchangé. |
 
 L'ADR 0095 ne transfère donc pas toute la compatibilité au SDK. Elle retire la copie locale
 du constructeur/décodeur, tout en conservant le gateway et les bridges. Le test actuel

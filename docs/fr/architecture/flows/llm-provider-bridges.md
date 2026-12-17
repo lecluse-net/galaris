@@ -35,8 +35,8 @@ API / agents / messagerie / mémoire
 | `OpenAIProtocolAdapter` | Normaliser l’URL du protocole commun |
 | `RequestParameterPolicy` | Déclarer les paramètres et combinaisons acceptés par modèle et protocole |
 
-Les implémentations reçoivent un `ProviderConnection` immuable. Elles ne reçoivent ni session
-SQLAlchemy ni modèle ORM, sauf lorsqu’une intégration d’authentification possède explicitement la
+Les implémentations reçoivent un `ProviderConnection` immuable. Elles ne reçoivent ni transaction
+SQLx ni accès aux tables, sauf lorsqu’une intégration d’authentification possède explicitement la
 persistance de ses jetons.
 
 Le proxy applique la politique de paramètres après résolution du modèle et de l’effort,
@@ -56,15 +56,14 @@ fournisseurs, y compris via l'API de profils. Voir la [décision 0290](../../../
 ## Ajouter un fournisseur
 
 Pour le serveur installé, utilisez `back/bridge/`, `back/app/llm/`
-et le registre `back/modules.rs`. Les étapes Python suivantes concernent
-uniquement l’archive de référence et ses tests.
+et le registre `back/modules.rs`.
 
-1. Créer `back-python/bridge/<code>/__init__.py`.
+1. Créer `back/bridge/<code>/mod.rs`.
 2. Déclarer le `ProviderProfile` immuable : identité, URL, acquisition de clé, capacités et champs
    de configuration non secrets.
 3. Implémenter une ou plusieurs façades existantes dans le bridge.
 4. Enregistrer le profil, les services et la politique de paramètres texte au chargement du package.
-5. Ajouter `bridge.<code>` à `back-python/modules.py`.
+5. Ajouter `bridge.<code>` à `back/modules.rs`.
 6. Si le fournisseur ajoute un type de connexion personnalisée dans l’interface, contribuer un
    fichier `front/bridge/<code>/llmProvider.ts`.
 7. Tester le contrat du bridge et exécuter `make typecheck`, `make architecture-check` et les

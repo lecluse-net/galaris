@@ -9,7 +9,7 @@ pub(crate) fn standalone_storage_overlay(
     identity: &str,
 ) -> Result<Value, &'static str> {
     let mut overlay = super::storage_overlay(config, identity)?;
-    let chat = overlay["services"]["rust-backend"]["volumes"]
+    let chat = overlay["services"]["back"]["volumes"]
         .as_array_mut()
         .and_then(|mounts| {
             mounts
@@ -44,16 +44,16 @@ const MAY_BE_EMPTY: &[&str] = &[
 
 pub(crate) fn validate_standalone_compose([base, standalone]: [Value; 2]) -> Result<(), String> {
     let services = &standalone["services"];
-    let rust = &services["rust-backend"];
+    let rust = &services["back"];
     if services.get("backend").is_some()
         || !rust["command"].as_array().is_some_and(Vec::is_empty)
-        || ["rust-backend", "frontend"]
+        || ["back", "frontend"]
             .iter()
             .any(|name| services[*name]["labels"]["io.galaris.deployment"] != "rust-only-v1")
     {
-        return Err("Expected standalone Rust and frontend services without the Python API".into());
+        return Err("Expected only the configured Rust API and frontend".into());
     }
-    let dbadmin = &base["services"]["rust-backend"];
+    let dbadmin = &base["services"]["back"];
     let identity = rust["user"]
         .as_str()
         .ok_or("Missing Rust storage identity")?;
@@ -136,9 +136,9 @@ mod tests {
         let mut base = json!({"services":{"backend":{"environment":env,"volumes":[{"type":"volume","target":"/data","source":"app"}]}}});
         let mut companion = super::super::storage_overlay(&base, "123:456").unwrap();
         let mut overlay = standalone_storage_overlay(&base, "123:456").unwrap();
-        companion["services"]["rust-backend"]["environment"] = env.clone();
-        base["services"]["rust-backend"] = companion["services"]["rust-backend"].clone();
-        let rust = &mut overlay["services"]["rust-backend"];
+        companion["services"]["back"]["environment"] = env.clone();
+        base["services"]["back"] = companion["services"]["back"].clone();
+        let rust = &mut overlay["services"]["back"];
         rust["environment"] = env;
         rust["labels"] = labels.clone();
         rust["command"] = json!([]);
@@ -152,7 +152,7 @@ mod tests {
         for index in 0..=1 {
             for setting in REQUIRED.iter().chain(MAY_BE_EMPTY) {
                 let mut pair = models();
-                pair[index]["services"]["rust-backend"]["environment"][*setting] =
+                pair[index]["services"]["back"]["environment"][*setting] =
                     json!("private-fixture");
                 let error = validate_standalone_compose(pair).unwrap_err();
                 assert!(error.contains(*setting) && !error.contains("private-fixture"));
@@ -181,7 +181,7 @@ mod tests {
         ]}}});
         let companion = super::super::storage_overlay(&config, "123:456").unwrap();
         let server = standalone_storage_overlay(&config, "123:456").unwrap();
-        let location = "/services/rust-backend/volumes/6";
+        let location = "/services/back/volumes/6";
         assert_eq!(companion.pointer(location).unwrap()["read_only"], true);
         let mount = server.pointer(location).unwrap();
         assert_eq!(mount["source"], "/synthetic/blobs");
@@ -198,14 +198,14 @@ mod tests {
     }
 
     #[test]
-    fn standalone_compose_rejects_reenabled_python_pilot_or_altered_storage() {
+    fn standalone_compose_rejects_extra_api_or_altered_storage() {
         for (path, value) in [
-            ("/services/rust-backend/command", json!(["serve-pilot"])),
-            ("/services/rust-backend/user", json!("0:0")),
-            ("/services/rust-backend/volumes/0/source", json!("other")),
-            ("/services/rust-backend/volumes/6/read_only", json!(true)),
+            ("/services/back/command", json!(["serve-pilot"])),
+            ("/services/back/user", json!("0:0")),
+            ("/services/back/volumes/0/source", json!("other")),
+            ("/services/back/volumes/6/read_only", json!(true)),
             (
-                "/services/rust-backend/volumes/6/volume/subpath",
+                "/services/back/volumes/6/volume/subpath",
                 json!("files"),
             ),
             (
@@ -218,7 +218,7 @@ mod tests {
             assert!(validate_standalone_compose(pair).is_err());
         }
         let mut pair = models();
-        pair[0]["services"]["rust-backend"]["volumes"][6]["read_only"] = json!(false);
+        pair[0]["services"]["back"]["volumes"][6]["read_only"] = json!(false);
         assert!(validate_standalone_compose(pair).is_err());
         let mut pair = models();
         pair[1]["services"]["backend"] = json!({});

@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
 import { createDocument } from '../documents.mjs'
 import { test, expect } from '@playwright/test'
@@ -8,7 +9,7 @@ test('Document and Dataset topic badges persist manual assignments through the r
   const errors = collectPageErrors(page)
   test.setTimeout(120_000)
   await page.addLocatorHandler(notificationPrompt(page), prompt => prompt.getByRole('button', { name: /^(Plus tard|Later)$/, exact: true }).click())
-  const fixture = await (await request.post('/api/__test/seed')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)

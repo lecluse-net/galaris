@@ -2,9 +2,9 @@
 
 # Compatibilité des paramètres des providers
 
-Audit du 12 septembre 2026. Les sources de vérité sont les politiques sous `back-python/bridge/`,
-le contrat `back-python/app/llm/request_parameters.py` et les scénarios HTTP
-`back-python/tests/test_provider_parameters.py`. La décision structurelle est
+Audit du 12 septembre 2026. La revue historique couvrait les politiques des fournisseurs,
+le contrat `request_parameters` et les scénarios HTTP
+`test_provider_parameters`. La décision structurelle est
 [l’ADR 0088](../../../project/decisions/0088-provider-request-parameters.md).
 
 ## Contrat courant — 14 septembre 2026
@@ -76,7 +76,7 @@ Les propriétés des schémas JSON utilisateur et le contenu des messages ne son
 Le contrôle est répété après transformation par le bridge et lors d’un renouvellement
 d’authentification ; un refus tardif termine la trace en erreur.
 
-`back-python/tests/fixtures/provider_parameters.json` contient des exemples pour chaque contrôle et
+`provider_parameters.json` contient des exemples pour chaque contrôle et
 des listes de champs acceptés par les endpoints simulés. Ce fichier est indépendant des
 politiques de production : ne jamais le régénérer depuis leurs listes d’autorisation. Les tests
 échouent si un contrôle n’a pas d’exemple, si une sortie contient un champ non revu ou si un
@@ -98,14 +98,13 @@ Pour ajouter un paramètre :
 
 1. Vérifier les contrats des endpoints et classer le champ dans `CONTROL_PARAMETERS`, ou le
    sous-champ dans `NESTED_PARAMETERS`. Un champ de contenu relève de `PAYLOAD_PARAMETERS`.
-2. Vérifier d’abord sa prise en charge par les settings, profils ou intégrations de Pydantic AI.
+2. Vérifier d’abord sa prise en charge par les paramètres, profils ou intégrations du fournisseur.
    Garder les contraintes d’endpoint indépendantes du nom dans la configuration du provider.
    Une lacune du SDK doit être consignée dans le plan de convergence ; ne pas la contourner
    par une nouvelle heuristique de nom. Une capacité fonctionnelle ne doit pas être supprimée.
 3. Ajouter son exemple et les autorisations justifiées dans la fixture indépendante. Toute la
    matrice l’exercera automatiquement ; ajouter un cas spécifique pour ses contraintes croisées.
-4. Exécuter `make tests-providers`, puis les contrôles habituels. Cette suite est aussi collectée
-   par `make tests-python`, `make tests-coverage` et les jobs backend des CI GitHub/GitLab.
+4. Exécuter `make tests-providers` pour vérifier l’inférence des agents Rust.
 
 Cette fermeture remplace l’ancien passage libre d’extensions natives non déclarées sur le
 gateway texte. Une extension légitime doit désormais recevoir un contrat et un scénario.
@@ -118,7 +117,7 @@ reconnues sont définis dans le code, sans appel réseau de découverte à chaqu
 | Provider | Adaptation principale | Référence |
 |---|---|---|
 | OpenAI API | Astra : pas de sampling ; GPT-5 : contraintes selon version/effort ; budgets natifs | [OpenAI](https://developers.openai.com/api/docs/guides/latest-model), [GPT-5.1](https://developers.openai.com/api/docs/models/gpt-5.1), [GPT-5.6](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-5.6) |
-| ChatGPT (`openai-codex`) | Restrictions d’endpoint supplémentaires, dont température, top-p et plafond de sortie | `back-python/bridge/openai/codex.py`, `back-python/tests/test_codex_provider.py` ; rejet production reproduit |
+| ChatGPT (`openai-codex`) | Restrictions d’endpoint supplémentaires, dont température, top-p et plafond de sortie | `codex`, `test_codex_provider` ; rejet production reproduit |
 | Anthropic API | Compatibilité OpenAI sans effort réglable ; sampling restreint selon génération, température ≤ 1, pas de température avec top-p | [Compatibilité Claude](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk) |
 | DeepSeek | V4 : effort et activation distincts en Chat ; sampling retiré en thinking ; outils forcés refusés en thinking | [Thinking](https://api-docs.deepseek.com/guides/thinking_mode/), [Responses](https://api-docs.deepseek.com/api/create-response/) |
 | Gemini | Échelle d’effort Gemini ; désactivation limitée aux modèles concernés ; température conservée | [Compatibilité Google](https://ai.google.dev/gemini-api/docs/openai) |

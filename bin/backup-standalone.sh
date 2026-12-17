@@ -2,7 +2,7 @@
 verify_backup_release() {
     local directory=${release%/*} name checksum digest revision
     [[ "$directory" == "$(realpath -e -- "$directory")" ]] || return 2
-    for name in SOURCE_COMMIT REFERENCE_IMAGE_ID IMAGE_IDS TESTED_IMAGE_IDS compose.release.yaml QUALIFICATION.json UPGRADE_QUALIFICATION.json; do
+    for name in SOURCE_COMMIT IMAGE_IDS TESTED_IMAGE_IDS compose.release.yaml QUALIFICATION.json UPGRADE_QUALIFICATION.json; do
         [[ -f "$directory/$name" && ! -L "$directory/$name" ]] || return 2
         checksum=$(awk -v file="$name" '$2 == file { print $1 }' "$directory/SHA256SUMS") || return
         digest=$(sha256sum < "$directory/$name") || return
@@ -12,19 +12,19 @@ verify_backup_release() {
     revision=$(<"$directory/SOURCE_COMMIT")
     [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || return 2
     [[ "$(awk -v tag="galaris-release-rust-back:$revision" '$2 == tag { print $1 }' "$directory/IMAGE_IDS")" == "$image" ]] || return 2
-    [[ "$(docker image inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$image")" == rust-backend ]] || return 2
+    [[ "$(docker image inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$image")" == back ]] || return 2
     docker compose "$@" config --format json |
         docker run --rm --pull never --network none --read-only -i --user "$(id -u):$(id -g)" \
             --mount "type=bind,source=$directory,target=/evidence,readonly" \
             --entrypoint /usr/local/bin/galaris-backend "$image" \
-            release promote /evidence --installed "" --installed-rust "$image" --compose-config
+            release promote /evidence --installed-rust "$image" --compose-config
 }
 
 # Use the exact installed binary with no application entrypoint or dependencies.
 standalone_backup() {
     local rust witness project validation network root installed_root pinned_root running provenance
-    local -a details
-    rust=$(docker compose "$@" ps --all --quiet rust-backend)
+    local -a details run_binding=()
+    rust=$(docker compose "$@" ps --all --quiet back)
     witness=$(docker compose "$@" ps --all --quiet ssh-executor)
     if [[ ! "$rust" =~ ^[0-9a-f]{64}$ || ! "$witness" =~ ^[0-9a-f]{64}$ ]]; then
         echo 'Standalone backup requires one installed Rust server and its SSH executor sharing /data.' >&2
@@ -50,7 +50,7 @@ standalone_backup() {
         }
     else
         provenance=$(docker image inspect --format '{{index .Config.Labels "com.docker.compose.project"}}/{{index .Config.Labels "com.docker.compose.service"}}' "$image")
-        [[ "$provenance" == "$project/rust-backend" ]] || {
+        [[ "$provenance" == "$project/back" ]] || {
             echo 'Cannot verify the project and service of the installed Rust backup image.' >&2
             exit 2
         }
@@ -105,11 +105,32 @@ standalone_backup() {
         echo 'Cannot determine the state of the installed storage witness.' >&2
         exit 2
     fi
+    # Docker pins the run subdirectory independently of the parent. Detect
+    # replacement at the same path before asking a live writer to stop.
+    # Older standalone images had no private run mount.
+    local run_mount pinned_runs installed_runs
+    run_mount=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data/runs"}}mounted{{end}}{{end}}' "$rust")
+    if [[ "$run_mount" == mounted ]]; then
+        pinned_runs=$(docker run --rm --pull never --network none --read-only --user 0:0 --mount "$root,readonly" \
+            --entrypoint stat "$image" -c '%d:%i' /data/runs)
+        running=$(docker inspect --format '{{.State.Running}}' "$rust")
+        if [[ "$running" == true ]]; then
+            installed_runs=$(docker exec "$rust" stat -c '%d:%i' /data/runs)
+            [[ "$installed_runs" == "$pinned_runs" ]] || {
+                echo 'Installed run storage was replaced at the same path.' >&2
+                exit 2
+            }
+        elif [[ "$running" != false ]]; then
+            echo 'Cannot determine the state of the installed Rust server.' >&2
+            exit 2
+        fi
+        run_binding=(-e "GALARIS_BACKUP_RUNS=$pinned_runs")
+    fi
     docker inspect --format '{{json .Config.Env}}' "$rust" >"$environment_file"
     # Run only the archive command. Do not inherit application mounts,
     # entrypoints or Compose dependencies. Restore verifies the installed key.
     helper=(docker run --rm --pull never --network "$network" --add-host host.docker.internal:host-gateway
-        --user 0:0 --mount "$root" -e "GALARIS_BACKUP_IMAGE=$image" -e "GALARIS_BACKUP_ROOT=$pinned_root"
+        --user 0:0 --mount "$root" -e "GALARIS_BACKUP_IMAGE=$image" -e "GALARIS_BACKUP_ROOT=$pinned_root" "${run_binding[@]}"
         -e "GALARIS_BACKUP_UID=$(id -u)" -e "GALARIS_BACKUP_GID=$(id -g)"
         --mount "type=bind,source=$PWD/.env,target=/installation.env,readonly"
         --mount "type=bind,source=$environment_file,target=/installed-environment.json,readonly"

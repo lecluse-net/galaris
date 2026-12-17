@@ -8,7 +8,7 @@
 #   make start       - Start the complete application
 #   make stop        - Stop the application
 #   make restart     - Restart the application
-#   make log         - Follow logs (optional SERVICE=backend or SERVICE=frontend)
+#   make log         - Follow logs (optional SERVICE=back or SERVICE=frontend)
 #   make health      - Check readiness through the application entry point
 #
 # Run 'make help' for application commands and 'make help-dev' for developer tools.
@@ -34,53 +34,19 @@ x-shared-backend-environment: &shared-backend-environment
     ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY-}
 
 services:
+    # Resolve operator volume overrides and compare settings offline. This
+    # descriptor is removed from the runtime model and cannot start a server.
     backend:
-        # Offline tooling only. The normal application
-        # starts with a single API server, rust-backend.
         profiles: [offline]
-        labels:
-            io.galaris.deployment: coexistence-v1
-        # Reserved control-plane group; executor agents never receive this GID.
-        group_add:
-            - "19999"
-            - "19998"
-            - "19997"
-        container_name: ${APP_NAME:-galaris}-back
-        restart: "no"
+        image: ${APP_NAME:-galaris}-back
+        pull_policy: never
         entrypoint: ["/bin/false"]
         command: []
-        stop_grace_period: 90s
-        init: true
-        image: ${APP_NAME:-galaris}-backend
-        pull_policy: never
-        env_file:
-            - .env
-        volumes:
-            - browser_credentials:/run/galaris-browser:ro
-            - code_credentials:/run/galaris-code:ro
-            - executor_control:/data/ssh-executor/run:ro
-        tmpfs:
-            - /run/galaris-claude:size=256m,mode=1777,nosuid,nodev,noexec
-        depends_on:
-            browser-secrets:
-                condition: service_completed_successfully
-            code-secrets:
-                condition: service_completed_successfully
+        env_file: [.env]
         environment:
             <<: *shared-backend-environment
-            UV_CACHE_DIR: /tmp/uv-cache
-            PYTHONPATH: /app
-            TZ: ${TZ:-UTC}
-            GALARIS_EXECUTOR_CONTROL_SOCKET: /data/ssh-executor/run/control.sock
-        extra_hosts:
-            - "host.docker.internal:host-gateway"
-        networks:
-            galaris_net: {}
-            executor_net: {}
-        healthcheck:
-            disable: true
 
-    rust-backend:
+    back:
         labels:
             io.galaris.deployment: rust-only-v1
         restart: unless-stopped
@@ -116,6 +82,8 @@ services:
             <<: *shared-backend-environment
             APP_NAME: ${APP_NAME:-galaris}
             GALARIS_EXECUTOR_CONTROL_SOCKET: /data/ssh-executor/run/control.sock
+            PROCESS_PYTHON_RUNNER_URL: ${PROCESS_PYTHON_RUNNER_URL-}
+            PROCESS_PYTHON_RUNNER_TOKEN: ${PROCESS_PYTHON_RUNNER_TOKEN-}
             PLUGIN_TRUSTED_PUBLISHERS: ${PLUGIN_TRUSTED_PUBLISHERS-}
             PLUGIN_EXECUTABLE_PUBLISHERS: ${PLUGIN_EXECUTABLE_PUBLISHERS-}
             PLUGIN_RUNTIME_BINDINGS: ${PLUGIN_RUNTIME_BINDINGS:-{}}
@@ -158,7 +126,7 @@ services:
             - APP_NAME=${APP_NAME:-galaris}
             - TZ=${TZ:-UTC}
         depends_on:
-            rust-backend:
+            back:
                 condition: service_healthy
         networks:
             - galaris_net

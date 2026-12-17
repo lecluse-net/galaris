@@ -92,8 +92,3 @@ un dossier plus grand exige une racine plus petite.
 - Une interruption du round ou l'expiration de son bail ne prouve pas un refus
   Samba : consultez les appels et résultats `file_*` réellement enregistrés.
   En développement, un rechargement du backend peut interrompre le round.
-
-Le parcours automatisé `make tests-samba` utilise des comptes synthétiques, un
-vrai serveur Samba éphémère et PostgreSQL isolé. Il couvre l'énumération des partages,
-les réponses SRVSVC fragmentées, la pagination, les droits, les conflits de version
-et les transferts entre partages.

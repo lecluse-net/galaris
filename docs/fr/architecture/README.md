@@ -6,9 +6,8 @@ Ce répertoire complète le [guide développeur](../dev/README.md) avec deux for
 connaissance : les invariants expliqués par des humains et une cartographie reconstruite
 automatiquement depuis le code.
 
-Le serveur installé est `rust-backend`. Ses modules sont déclarés dans
-`back/modules.rs`. Les liens vers `back-python/` et les analyses de
-couplage Python documentent l’archive de référence, absente du serveur déployé.
+Le serveur installé est `back`. Ses modules sont déclarés dans
+`back/modules.rs`.
 
 ## Parcours conseillé
 
@@ -54,12 +53,10 @@ et l’index des plans.
 Les capacités de module sont déduites des fichiers source. Les répertoires vides et caches
 locaux ne changent pas la cartographie : un instantané Git doit produire les mêmes résultats.
 
-Les sections de couplage de la cartographie exposent fan-in, fan-out, cycles directs et composantes
-fortement connexes pour Python et TypeScript/Vue. Les plafonds backend revus par les humains vivent
-dans `back-python/architecture.toml` ; la dette mécanique courante vit dans les baselines séparées
-`back-python/architecture-baseline.json` et `front/architecture-baseline.json`. Après avoir supprimé un
-import privé, une dépendance frontend ou scindé un cycle, `make architecture-baseline` réduit ces
-baselines.
+La cartographie estime les dépendances, les cycles directs et les composantes
+fortement connexes de Rust et TypeScript/Vue. Le contrôle Rust vérifie les frontières
+de `core` et la dépendance d’Agent envers Work. Après réduction des dépendances ou
+cycles du frontend, `make architecture-baseline` met à jour `front/architecture-baseline.json`.
 Une augmentation ne doit être acceptée qu'avec une justification d'architecture explicite dans
 la revue et, si la frontière durable change, une décision.
 

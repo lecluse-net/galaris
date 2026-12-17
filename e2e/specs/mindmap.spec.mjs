@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { test, expect } from '@playwright/test'
 import { notificationPrompt } from '../notification-prompt.mjs'
 import { collectPageErrors } from '../page-errors.mjs'
@@ -6,9 +7,7 @@ test('edit and export an imported mind map in the assembled library', async ({ p
   test.setTimeout(120_000)
   const pageErrors = collectPageErrors(page)
   await page.addLocatorHandler(notificationPrompt(page), prompt => prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())
-  const seed = await request.post('/api/__test/seed')
-  expect(seed.ok(), await seed.text()).toBe(true)
-  const user = await seed.json()
+  const user = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(user.email)
   await page.locator('input[type=password]').fill(user.password)

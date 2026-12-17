@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { createDocument } from '../documents.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
@@ -6,7 +7,7 @@ import { prepareClipboard } from '../clipboard.mjs'
 test('documents dropped from the list and tree persist as titled links and reversible cards', async ({ page, request, context, browserName }) => {
   await prepareClipboard(context, browserName)
   const errors = collectPageErrors(page)
-  const fixture = await (await request.post('/api/__test/seed')).json()
+  const fixture = await seedAccount()
   const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await errors.settle()
   await page.goto('/user/login'); await refresh

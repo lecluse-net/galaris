@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
 import { createDocument } from '../documents.mjs'
 import { test, expect } from '@playwright/test'
@@ -7,7 +8,7 @@ test('native Processes and runs remain live references in authored Documents', a
   test.setTimeout(120_000)
   const errors = collectPageErrors(page)
   await page.addLocatorHandler(notificationPrompt(page), prompt => prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -48,14 +49,16 @@ test('native Processes and runs remain live references in authored Documents', a
   const files = page.getByRole('dialog').locator('.file-main')
   await files.getByRole('button', { name: /^(Open|Ouvrir) (Processes|Processus)$/, exact: true }).click()
   await files.getByRole('button', { name: new RegExp(`^(Select|Sélectionner) ${definition.title}$`), exact: true }).click()
+  // The run and its definition share a title. Wait for the run's own preview.
+  const runs = page.waitForResponse(response => response.ok() && new URL(response.url()).searchParams.get('uri') === runUri)
   await files.getByRole('button', { name: /^(Open|Ouvrir) (Runs|Exécutions)$/, exact: true }).click()
-  await files.getByRole('button', { name: new RegExp(`^(Select|Sélectionner) ${definition.title} ·`), exact: false }).click()
+  await runs
+  await files.getByRole('button', { name: new RegExp(`^(Select|Sélectionner) ${definition.title}$`), exact: true }).click()
   const saving = page.waitForResponse(response => response.url().includes(`/documents/${document.id}`) && response.request().method() === 'PATCH')
   await page.getByRole('dialog').getByRole('button', { name: /^(Select|Sélectionner)$/, exact: true }).click()
   expect((await saving).ok()).toBeTruthy()
   await page.locator('.document-editor-attachments').scrollIntoViewIfNeeded()
   await expect(page.locator('.document-editor-attachments .resource-preview-card')).toHaveCount(0)
-  await expect(page.locator('.document-editor-attachments').getByRole('button', { name: /^(Add an internal attachment|Ajouter une PJ interne)$/, exact: true })).toHaveCount(0)
   await page.reload()
   await expect(inline.getByRole('button', { name: 'Synthetic start · start', exact: true })).toBeVisible()
   await expect(page.locator('.document-editor-attachments .resource-preview-card')).toHaveCount(0)
@@ -64,7 +67,10 @@ test('native Processes and runs remain live references in authored Documents', a
   await expect(page.getByRole('dialog').getByRole('link', { name: new RegExp(`^(Copy run URL|Copier l’URL du run): ${run.id ?? run.run_id}$`) })).toHaveAttribute('href', runUri)
   await page.getByRole('dialog').getByRole('button', { name: /^(Close|Fermer)$/, exact: true }).click()
   const saved = await checked(await request.get(`/api/documents/${document.id}`, { headers }))
-  expect(saved.item.payload.text).toContain(processUri)
+  // Both links inserted by the picker must persist alongside the original pair.
+  for (const uri of [processUri, runUri]) {
+    expect(saved.item.payload.text.split(`href="${uri}"`)).toHaveLength(3)
+  }
   expect(saved.item.payload.text).toContain('galaris-process-diagram')
   expect(saved.item.metadata.process_attachments ?? []).toEqual([])
   expect(await checked(await request.get(`/api/documents/${document.id}/attachments?agent_id=${fixture.agent_id}`, { headers }))).toEqual([])

@@ -9,7 +9,7 @@ compose=(docker compose -p "$backup_test_project" -f "$backup_test_root/compose.
 cleanup() {
     local result=$?
     "${compose[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
-    docker image rm "$backup_test_project-backend" "$backup_test_project-rust-backend" >/dev/null 2>&1 || true
+    docker image rm "$backup_test_project-back" >/dev/null 2>&1 || true
     rm -rf "$backup_test_root"
     exit "$result"
 }
@@ -18,14 +18,12 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 cat > "$backup_test_root/build.yaml" <<EOF
 services:
-  backend:
-    build:
-      context: "$PWD/back-python"
-      target: base
-  rust-backend:
+  back:
     build:
       context: "$PWD/back"
       target: runtime
+      args:
+        SERVER_PROFILE: "${RUST_TEST_PROFILE:-release}"
       additional_contexts:
         galaris_exec_source: "$PWD/galaris-exec"
         code_executor: "$PWD/code-executor"
@@ -34,11 +32,10 @@ services:
         product_docs: "$PWD/docs"
         project_docs: "$PWD/project"
 EOF
-"${build[@]}" build backend rust-backend
-mkdir -p "$backup_test_root/bin" "$backup_test_root/back-python/core" "$backup_test_root/data/files" "$backup_test_root/data/skills"
+"${build[@]}" build back
+mkdir -p "$backup_test_root/bin" "$backup_test_root/data/files" "$backup_test_root/data/skills"
 cp Makefile "$backup_test_root/"
 cp bin/backup*.sh bin/update-journal.sh bin/redact-update-log.awk "$backup_test_root/bin/"
-cp back-python/core/backup.py "$backup_test_root/back-python/core/"
 cat > "$backup_test_root/.env" <<EOF
 APP_ENV=prod
 APP_NAME=$backup_test_project
@@ -67,7 +64,7 @@ services:
       timeout: 5s
       retries: 30
   backend:
-    image: $backup_test_project-backend
+    image: pgvector/pgvector:pg17
     entrypoint: [sleep, infinity]
     stop_grace_period: 1s
     env_file: [.env]
@@ -75,58 +72,22 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
 EOF
-"${compose[@]}" up -d --no-build --wait
-mkdir -p "$backup_test_root/artifacts"
+"${compose[@]}" up -d --no-build --wait postgres
+mkdir -p "$backup_test_root/artifacts/updates"
 if flock "$backup_test_root/artifacts/.maintenance.lock" \
     env -u APP_ENV -u FILE -u RELEASE_DIR make --no-print-directory -C "$backup_test_root" save; then
     echo 'A concurrent maintenance operation was accepted.' >&2; exit 1
 fi
-test -n "$("${compose[@]}" ps --status running --quiet backend)"
 "${compose[@]}" exec -T postgres psql -U testuser -d test_db -v ON_ERROR_STOP=1 \
     -c "CREATE TABLE backup_probe(content text); INSERT INTO backup_probe VALUES ('original')"
 printf 'original skill\n' > "$backup_test_root/data/skills/private"
 printf 'rsync original\n' > "$backup_test_root/data/files/separate"
-env -u APP_ENV -u FILE -u RELEASE_DIR make --no-print-directory -C "$backup_test_root" save
-mapfile -t archives < <(find "$backup_test_root/artifacts/backups" -name 'galaris-*.tar.gz')
-test "${#archives[@]}" -eq 1
-archive=${archives[0]}
-test "$(stat -c %a "$archive")" = 600
-test "$(stat -c %u "$archive")" = "$(id -u)"
-test -n "$("${compose[@]}" ps --status running --quiet backend)"
-env -u APP_ENV -u RELEASE_DIR make --no-print-directory -C "$backup_test_root" save \
-    KEEP_STOPPED=1 FILE="$backup_test_root/artifacts/backups/rsync-coordinated.tar.gz"
-test -z "$("${compose[@]}" ps --status running --quiet backend)"
-"${compose[@]}" start backend
-"${compose[@]}" exec -T postgres psql -U testuser -d test_db -v ON_ERROR_STOP=1 \
-    -c "UPDATE backup_probe SET content='later'; CREATE TABLE later_object(id integer)"
-printf 'later skill\n' > "$backup_test_root/data/skills/private"
-printf 'rsync later\n' > "$backup_test_root/data/files/separate"
-printf 'invalid archive\n' > "$backup_test_root/invalid.tar.gz"
-if env -u APP_ENV -u RELEASE_DIR make --no-print-directory -C "$backup_test_root" restore FILE="$backup_test_root/invalid.tar.gz"; then
-    echo 'Invalid archive was accepted.' >&2; exit 1
-fi
-test -n "$("${compose[@]}" ps --status running --quiet backend)"
-env -u APP_ENV -u FILE -u RELEASE_DIR make --no-print-directory -C "$backup_test_root" restore "$archive"
-test -z "$("${compose[@]}" ps --status running --quiet backend)"
-test "$("${compose[@]}" exec -T postgres psql -U testuser -d test_db -Atc 'SELECT content FROM backup_probe')" = original
-test "$("${compose[@]}" exec -T postgres psql -U testuser -d test_db -Atc "SELECT to_regclass('later_object') IS NULL")" = t
-test "$(cat "$backup_test_root/data/skills/private")" = 'original skill'
-test "$(cat "$backup_test_root/data/files/separate")" = 'rsync later'
-test "$(find "$backup_test_root/artifacts/backups" -name 'before-restore-*.tar.gz' | wc -l)" -eq 1
-echo 'PASS: real make save/restore, failed preflight without downtime, DB/data replacement, recovery archive and rsync exclusion'
-
-# Mirror the installed standalone labels and mounts using inert service
-# processes. The API container must stay absent even during save recovery.
-"${compose[@]}" rm -f backend
-# The installed Rust image must cover every subsequent save and restore
-# without access to the pre-migration archive utility.
-rm "$backup_test_root/back-python/core/backup.py"
 cp compose.rust-only.yaml "$backup_test_root/"
 storage="$backup_test_root/artifacts/updates/compose.storage.standalone.json"
-echo '{"services":{"rust-backend":{"user":"101:101"}}}' >"$storage"
+echo '{"services":{"back":{"user":"101:101"}}}' >"$storage"
 cat >> "$backup_test_root/compose.yaml" <<EOF_CONFIG
-  rust-backend:
-    image: $backup_test_project-rust-backend
+  back:
+    image: $backup_test_project-back
     entrypoint: [sleep, infinity]
     command: []
     init: true
@@ -139,18 +100,26 @@ cat >> "$backup_test_root/compose.yaml" <<EOF_CONFIG
       start_interval: 1s
     volumes:
 EOF_CONFIG
-for leaf in memory skills service-catalog plugins/catalog thumbnails chat files; do
+for leaf in memory skills service-catalog plugins/catalog thumbnails chat files runs; do
     mkdir -p "$backup_test_root/data/$leaf"
     printf '      - ./data/%s:/data/%s\n' "$leaf" "$leaf" >> "$backup_test_root/compose.yaml"
 done
+run_root="$backup_test_root/data/runs/40000000-0000-4000-8000-000000000001"
+mkdir -m 700 "$run_root"
+chmod 700 "$backup_test_root/data/runs"
+result_hash=$(printf '{"outcome":"completed"}\n' | sha256sum)
+result="$run_root/40000000-0000-4000-8000-000000000002.${result_hash%% *}.result.json"
+printf '{"outcome":"completed"}\n' > "$result"
+printf '{"purpose":"archive probe"}\n' > "$run_root/input.json"
+chmod 600 "$result" "$run_root/input.json"
 cat >> "$backup_test_root/compose.yaml" <<EOF_CONFIG
   ssh-executor:
-    image: $backup_test_project-backend
+    image: pgvector/pgvector:pg17
     entrypoint: [sleep, infinity]
     stop_grace_period: 1s
     volumes: [./data:/data]
   frontend:
-    image: $backup_test_project-backend
+    image: pgvector/pgvector:pg17
     entrypoint: [sleep, infinity]
     stop_grace_period: 1s
 networks:
@@ -161,25 +130,30 @@ networks:
 EOF_CONFIG
 standalone=("${compose[@]}" -f "$storage" -f "$backup_test_root/compose.rust-only.yaml")
 "${standalone[@]}" up -d --wait --no-build --no-recreate
-rust=$("${standalone[@]}" ps -q rust-backend)
+rust=$("${standalone[@]}" ps -q back)
+"${compose[@]}" exec -T postgres psql -U testuser -d test_db -v ON_ERROR_STOP=1 \
+    -c "ALTER TABLE backup_probe ADD COLUMN result_hash text; UPDATE backup_probe SET result_hash='${result_hash%% *}'"
 check_offline_api() {
     test -z "$("${compose[@]}" ps --all --quiet backend)"
-    test "$("${standalone[@]}" ps -q rust-backend)" = "$rust"
+    test "$("${standalone[@]}" ps -q back)" = "$rust"
 }
 run_maintenance() {
     env -u APP_ENV -u RELEASE_DIR make --no-print-directory -C "$backup_test_root" "$@"
 }
 check_offline_api
 standalone_archive="$backup_test_root/artifacts/backups/standalone.tar.gz"
-tools_id=$(docker image inspect --format '{{.Id}}' "$backup_test_project-backend")
 rust_id=$(docker inspect --format '{{.Image}}' "$rust")
 other_id=$(docker inspect --format '{{.Image}}' "$("${compose[@]}" ps -q postgres)")
-# The installed Rust digest must suffice even when the offline Python tag
-# belongs to an unrelated service.
-docker image tag "$other_id" "$backup_test_project-backend"
 run_maintenance save FILE="$standalone_archive"
-docker image tag "$tools_id" "$backup_test_project-backend"
+test "$(stat -c %a "$standalone_archive")" = 600
+test "$(stat -c %u "$standalone_archive")" = "$(id -u)"
 check_offline_api
+printf 'invalid archive\n' > "$backup_test_root/invalid.tar.gz"
+if run_maintenance restore FILE="$backup_test_root/invalid.tar.gz"; then
+    echo 'Invalid archive was accepted.' >&2
+    exit 1
+fi
+test -n "$("${standalone[@]}" ps --status running --quiet back)"
 for setting in ENCRYPTION_MASTER_KEY POSTGRES_DB; do
     cp "$backup_test_root/.env" "$backup_test_root/.env.bak"
     sed -i "s/^$setting=.*/$setting=changed/" "$backup_test_root/.env"
@@ -206,6 +180,15 @@ fi
 rmdir "$backup_test_root/data"
 mv "$backup_test_root/moved" "$backup_test_root/data"
 check_offline_api
+mv "$backup_test_root/data/runs" "$backup_test_root/moved-runs"
+mkdir -m 700 "$backup_test_root/data/runs"
+if run_maintenance save FILE="$backup_test_root/changed-runs.tar.gz"; then
+    echo 'Standalone backup accepted a replaced run directory.' >&2
+    exit 1
+fi
+rmdir "$backup_test_root/data/runs"
+mv "$backup_test_root/moved-runs" "$backup_test_root/data/runs"
+check_offline_api
 # A failed dump must preserve its diagnostic and only resume the previous
 # application services. In particular it cannot start the retired backend.
 "${standalone[@]}" exec -T postgres psql -U testuser -d postgres -v ON_ERROR_STOP=1 \
@@ -220,23 +203,32 @@ grep -q 'pg_dump failed' "$backup_test_root"/artifacts/updates/update-*.log
 "${standalone[@]}" exec -T postgres psql -U testuser -d postgres -v ON_ERROR_STOP=1 \
     -c 'ALTER DATABASE test_db ALLOW_CONNECTIONS true'
 printf 'modified\n' > "$backup_test_root/data/skills/private"
+printf 'different\n' > "$result"
 "${compose[@]}" exec -T postgres psql -U testuser -d test_db -v ON_ERROR_STOP=1 \
-    -c "UPDATE backup_probe SET content='edited'"
+    -c "UPDATE backup_probe SET content='edited', result_hash=NULL; CREATE TABLE later_object(id integer)"
+printf 'rsync later\n' > "$backup_test_root/data/files/separate"
 run_maintenance restore FILE="$standalone_archive"
+test "$(cat "$backup_test_root/data/files/separate")" = 'rsync later'
+test "$(find "$backup_test_root/artifacts/backups" -name 'before-restore-*.tar.gz' | wc -l)" -eq 1
+test "$("${compose[@]}" exec -T postgres psql -U testuser -d test_db -Atc "SELECT to_regclass('later_object') IS NULL")" = t
 test -z "$("${compose[@]}" ps --all --quiet backend)"
-test -z "$("${standalone[@]}" ps --status running --quiet rust-backend)"
+test -z "$("${standalone[@]}" ps --status running --quiet back)"
 test "$("${compose[@]}" exec -T postgres psql -U testuser -d test_db -Atc 'SELECT content FROM backup_probe')" = original
 test "$(cat "$backup_test_root/data/skills/private")" = 'original skill'
-echo 'PASS: standalone save, resume without Python API, drift rejection and offline restore'
+restored_hash=$(sha256sum <"$result")
+test "$("${compose[@]}" exec -T postgres psql -U testuser -d test_db -Atc 'SELECT result_hash FROM backup_probe')" = "${restored_hash%% *}"
+test "$(stat -c %a "$result")" = 600
+test "$(stat -c %a "$run_root")" = 700
+echo 'PASS: standalone save, drift rejection and offline restore with matched database and private result'
 
 # The default installer uses a named volume with per-root Docker subpaths.
-"${standalone[@]}" rm -f rust-backend frontend ssh-executor
+"${standalone[@]}" rm -f back frontend ssh-executor
 sed -i 's|\./data:/data|tenant:/data|g; /      - \.\/data\//d' "$backup_test_root/compose.yaml"
 cat > "$storage" <<'EOF_CONFIG'
-{"services":{"rust-backend":{"user":"101:101","volumes":[
+{"services":{"back":{"user":"101:101","volumes":[
 EOF_CONFIG
 separator=
-for leaf in memory skills service-catalog plugins/catalog thumbnails chat files; do
+for leaf in memory skills service-catalog plugins/catalog thumbnails chat files runs; do
     printf '%s{"type":"volume","source":"tenant","target":"/data/%s","volume":{"nocopy":true,"subpath":"%s"}}' \
         "$separator" "$leaf" "$leaf" >> "$storage"
     separator=,
@@ -245,15 +237,15 @@ echo ']}}}' >>"$storage"
 echo 'volumes: {tenant: {}}' >> "$backup_test_root/compose.yaml"
 sed -i '/^    volumes:$/d' "$backup_test_root/compose.yaml"
 "${standalone[@]}" run --rm --no-deps -T --entrypoint sh ssh-executor -ec \
-    'mkdir -p /data/memory /data/skills /data/service-catalog /data/plugins/catalog /data/thumbnails /data/chat /data/files; echo witness > /data/skills/probe'
+    'mkdir -p /data/memory /data/skills /data/service-catalog /data/plugins/catalog /data/thumbnails /data/chat /data/files; mkdir -m 700 /data/runs; echo witness > /data/skills/probe'
 "${standalone[@]}" up -d --wait --no-build --no-recreate
-rust=$("${standalone[@]}" ps -q rust-backend)
+rust=$("${standalone[@]}" ps -q back)
 named_archive="$backup_test_root/artifacts/backups/named.tar.gz"
 run_maintenance save FILE="$named_archive"
 check_offline_api
 "${standalone[@]}" exec -T ssh-executor sh -ec 'echo modified > /data/skills/probe'
 run_maintenance save KEEP_STOPPED=1 FILE="$backup_test_root/artifacts/backups/named-stopped.tar.gz"
-test -z "$("${standalone[@]}" ps --status running --quiet rust-backend)"
+test -z "$("${standalone[@]}" ps --status running --quiet back)"
 run_maintenance restore FILE="$named_archive"
 test -z "$("${compose[@]}" ps --all --quiet backend)"
 test "$("${standalone[@]}" run --rm --no-deps -T --entrypoint cat ssh-executor /data/skills/probe)" = witness
@@ -261,7 +253,7 @@ echo 'PASS: standalone named volume with subpaths and restored file'
 
 # A promoted bundle has no per-project tools tag. Use immutable, qualified
 # fixture IDs and preserve the release Compose file throughout recovery.
-"${standalone[@]}" rm -f rust-backend frontend ssh-executor
+"${standalone[@]}" rm -f back frontend ssh-executor
 release="$backup_test_root/release"
 mkdir "$release"
 cat >>"$backup_test_root/.env" <<'ENV'
@@ -275,12 +267,11 @@ WEBRTC_TURN_TTL_SECONDS=3600
 ENV
 revision=$(printf '%040d' 1)
 echo "$revision" > "$release/SOURCE_COMMIT"
-echo "$tools_id" > "$release/REFERENCE_IMAGE_ID"
 echo 'services:' > "$release/compose.release.yaml"
 for component in rust-back front ssh-executor; do
-    digest=$tools_id
+    digest=$other_id
     case "$component" in
-        rust-back) service=rust-backend; digest=$rust_id ;;
+        rust-back) service=back; digest=$rust_id ;;
         front) service=frontend ;;
         *) service=ssh-executor ;;
     esac
@@ -290,15 +281,14 @@ done
 touch "$release/images.tar.gz"
 qualification=(docker run --rm --pull never --network none --read-only --user "$(id -u):$(id -g)"
     --mount "type=bind,source=$release,target=/evidence" --entrypoint /usr/local/bin/galaris-backend "$rust_id" release)
-"${qualification[@]}" record-upgrade /evidence --previous "$tools_id" --candidate "$tools_id" --candidate-rust "$rust_id" --previous-rust "$rust_id" \
+"${qualification[@]}" record-upgrade /evidence --candidate-rust "$rust_id" --previous-rust "$rust_id" \
     --tests-commit "$revision" --tests-sha256 fixture
-"${qualification[@]}" qualify /evidence --standalone-tested --tests-commit "$revision" --tests-sha256 fixture
+"${qualification[@]}" qualify /evidence --standalone-tested --native-browser-tested --tests-commit "$revision" --tests-sha256 fixture
 cp "$release/IMAGE_IDS" "$release/TESTED_IMAGE_IDS"
 (cd "$release" && sha256sum TESTED_IMAGE_IDS QUALIFICATION.json >>SHA256SUMS)
 standalone=("${compose[@]}" -f "$release/compose.release.yaml" -f "$storage" -f "$backup_test_root/compose.rust-only.yaml")
 "${standalone[@]}" up -d --wait --no-build --no-recreate
-rust=$("${standalone[@]}" ps -q rust-backend)
-docker image tag "$other_id" "$backup_test_project-backend"
+rust=$("${standalone[@]}" ps -q back)
 release_archive="$backup_test_root/artifacts/backups/release.tar.gz"
 run_maintenance save FILE="$release_archive"
 check_offline_api
@@ -312,7 +302,6 @@ cp "$release/IMAGE_IDS" "$release/TESTED_IMAGE_IDS"
 "${standalone[@]}" exec -T ssh-executor sh -ec 'echo modified > /data/skills/probe'
 run_maintenance restore FILE="$release_archive"
 test -z "$("${compose[@]}" ps --all --quiet backend)"
-test -z "$("${standalone[@]}" ps --status running --quiet rust-backend)"
+test -z "$("${standalone[@]}" ps --status running --quiet back)"
 test "$("${standalone[@]}" run --rm --no-deps -T --entrypoint cat ssh-executor /data/skills/probe)" = witness
-docker image tag "$tools_id" "$backup_test_project-backend"
-echo 'PASS: qualified release backup, stale source tag ignored, changed metadata rejected, offline restoration'
+echo 'PASS: qualified release backup, changed metadata rejected, offline restoration'

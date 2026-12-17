@@ -93,10 +93,10 @@
             "problemMatcher": []
         },
         {
-            "label": "🧪 Tests (fichier de la référence Python)",
+            "label": "🧪 Tests Rust (agents)",
             "type": "process",
             "command": "make",
-            "args": ["tests-python", "/repo/${relativeFile}"],
+            "args": ["tests-rust-agent"],
             "group": "test",
             "presentation": {
                 "reveal": "always",

@@ -4,10 +4,6 @@
 /artifacts export-ignore
 /data export-ignore
 /refs export-ignore
-/back-python/tests/manual/*.log export-ignore
-/back-python/tests/manual/*.jsonl export-ignore
-/back-python/tests/manual/*.local.json export-ignore
 
 # Preserve the upstream BPMN schema bytes, including whitespace and CRLF.
-/back-python/bpmn-schemas/*.xsd -text -whitespace
 /back/bpmn-schemas/*.xsd -text -whitespace

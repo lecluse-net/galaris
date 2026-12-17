@@ -25,7 +25,7 @@ struct Reference {
 }
 
 #[test]
-fn editorial_fragment_agrees_with_pinned_python_reference() {
+fn editorial_fragment_agrees_with_editorial_vectors() {
     let input: Vec<Input> = serde_json::from_str(include_str!("fixtures/corpus.json")).unwrap();
     let reference: Vec<Reference> =
         serde_json::from_str(include_str!("fixtures/reference.json")).unwrap();

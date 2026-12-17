@@ -181,18 +181,19 @@ décrit la cause du défaut de séquencement et le contrat retenu.
 
 ## Restauration répétable
 
-`make tests-restore` utilise exclusivement `compose.test.yaml` avec un nom de
-projet et des répertoires temporaires propres. Il ne charge ni ne restaure les volumes
-de l'application. Il :
+`make tests-restore` utilise `compose.restore.yaml`, une instance PostgreSQL jetable et
+un répertoire de données isolé. Le test utilise deux comptes sur l’API Rust. Il archive
+la base au format personnalisé, les fichiers et la clé maîtresse, vérifie les empreintes
+SHA-256, restaure dans une autre base puis supprime la base de test initiale. Il vérifie
+le rejet d’une mauvaise clé, les anciens jetons, une nouvelle connexion, l’historique,
+les résumés, les mots-clés, les pièces jointes et les refus d’accès. La qualification
+du lot répète ce parcours avec l’image Rust exacte du lot.
 
-1. initialise le schéma réel par DbAdmin dans PostgreSQL éphémère ;
-2. crée des fichiers témoins, une valeur chiffrée et une valeur signée avec des clés de test ;
-3. sauvegarde toute la base avec `pg_dump -Fc`, archive fichiers et clés, vérifie les sommes SHA-256 ;
-4. restaure avec `pg_restore --exit-on-error` dans une seconde base vide ;
-5. vérifie les fichiers, le déchiffrement et la signature avec les clés restaurées ;
-   relit aussi par l'API Documents le contenu courant, une ancienne version, le résumé
-   manuel, les mots-clés et la pièce jointe, avec refus pour un utilisateur extérieur ;
-6. supprime uniquement son projet Docker et ses temporaires.
+Pour tester deux images Rust locales, renseigner `UPGRADE_PREVIOUS_RUST_IMAGE` et,
+si nécessaire, `UPGRADE_CANDIDATE_RUST_IMAGE`. Le candidat doit relire les données
+après deux synchronisations. L’ancien binaire doit relire la sauvegarde restaurée.
+Sans `UPGRADE_EVIDENCE_DIR`, cet essai ne produit aucune preuve de qualification.
+Pour un lot Rust, voir le [parcours de livraison](reliability-operations.md).
 
 Cet exercice vérifie la procédure et le format de sauvegarde ; il ne constitue pas
 une restauration de vos sauvegardes réelles. Pour celles-ci, suivre la
@@ -205,7 +206,7 @@ construisent l’ancien backend avec son propre Dockerfile, ses dépendances ver
 ses sources embarquées. La CI choisit le dernier tag sémantique présent parmi les ancêtres
 du parent du candidat, plutôt que le simple commit précédent. Le même environnement historique sert à créer les données et à
 vérifier le retour arrière ; il ne réutilise pas les dépendances du candidat. Une image
-historique immuable fournie par `UPGRADE_PREVIOUS_IMAGE` reste réutilisée telle quelle.
+historique immuable fournie par `UPGRADE_PREVIOUS_RUST_IMAGE` reste réutilisée telle quelle.
 `make tests-release-check` protège cette séparation, l’arrêt sur échec de construction et
 la conservation des images fournies. La répétition complète utilise toujours une base et
 des fichiers temporaires, sans intervenir sur l’instance applicative.

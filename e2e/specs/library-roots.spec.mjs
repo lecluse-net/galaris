@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { test, expect } from '@playwright/test'
 import { createDocument } from '../documents.mjs'
 import { collectPageErrors } from '../page-errors.mjs'
@@ -6,7 +7,7 @@ test.use({ serviceWorkers: 'allow' })
 
 test('Text and Data documents keep their tree position across folder moves and reloads', async ({ page, request }, testInfo) => {
   const errors = collectPageErrors(page)
-  const fixture = await (await request.post('/api/__test/seed')).json()
+  const fixture = await seedAccount()
   const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await page.goto('/user/login'); await refresh
   await page.locator('input[type=email]').fill(fixture.email)

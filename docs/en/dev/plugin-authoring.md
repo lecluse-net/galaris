@@ -144,15 +144,15 @@ Deactivate and uninstall the release, then verify the original download. Drawing
 | Capability | Public contract and reference |
 |---|---|
 | REST and MCP | [Services catalogue](service-catalog.md), Sample REST and Sample MCP. |
-| Mail and Calendar | [Capabilities and protocols](../../../project/decisions/0274-provider-tool-protocols.md), [protocol configuration tests](../../../back-python/app/services/tests/test_protocols.py). |
-| AI provider | [Provider registration](../../../back-python/app/llm/provider_facade.py), `plugins/sample/provider/` archive. The profile uses the host's OpenAI-compatible protocol. |
-| Document format | [Format façade](document-formats.md), Drawing and [synthetic structured format](../../../back-python/app/document/tests/test_formats.py). |
+| Mail and Calendar | [Capabilities and protocols](../../../project/decisions/0274-provider-tool-protocols.md), protocol configuration tests. |
+| AI provider | [Provider registration](../../../back/app/llm/mod.rs), `plugins/sample/provider/` archive. The profile uses the host's OpenAI-compatible protocol. |
+| Document format | [Format façade](document-formats.md), Drawing and synthetic structured format. |
 | Resource reader | `registerResourceViewer` and `ResourceViewerSource`, used by `front/test-support/browser/ResourceViewerHarness.vue`. |
-| Preview converter | [PreviewConverter](../../../back-python/core/preview/contracts.py), `plugins/sample/preview/` archive and [its host contract tests](../../../back-python/core/preview/tests/test_conversion.py). |
-| Installable file protocol | [`FileShareBridge`](../../../back-python/app/file_share/bridges.py) and the Sample File Sharing archive. Galaris owns Connections and access control. |
-| Messenger bridge | [Messenger façade](../../../back-python/app/messenger/facade.py), [bridge configuration tests](../../../back-python/app/messenger/tests/test_bridge_configuration.py). |
-| Process engine | [ProcessEngine](process-engines.md), [synthetic engine](../../../back-python/app/process/fake_engine.py). |
-| Agent driver | [Agent contracts](../../../back-python/app/agent/contracts.py), [driver testkit](../../../back-python/app/agent/tests/test_driver_testkit.py). |
+| Preview converter | PreviewConverter, `plugins/sample/preview/` archive and its host contract tests. |
+| Installable file protocol | [`FileShareBridge`](../../../back/app/file_share/mod.rs) and the Sample File Sharing archive. Galaris owns Connections and access control. |
+| Messenger bridge | [Messenger façade](../../../back/app/messenger/mod.rs), bridge configuration tests. |
+| Process engine | [ProcessEngine](process-engines.md), [synthetic engine](../../../back/app/process/mod.rs). |
+| Agent driver | [Agent contracts](../../../back/app/agent/mod.rs), driver testkit. |
 | Skills and data | [Development guide](README.md), existing domain importers and [DbAdmin](dbadmin.md). Sample Data distributes an importable template. Skill packs and registry-managed datasets remain planned. |
 | Panels, external file editors and installable new protocols | Refer to the [plugin plan](../../../project/plans/infrastructure-plugins-galaris.md) for the publication contracts still to design. |
 
@@ -315,7 +315,7 @@ stays in the publisher's signing environment. See the [Skills guide](../user/ski
 and assignment permissions.
 
 ```bash
-make tests-python ARGS='app/plugin/tests app/document/tests/test_sample_drawing.py app/document/tests/test_formats.py'
+make tests ARGS=plugin
 make tests-front-components ARGS='document-formats.spec.mjs plugins.spec.mjs --project chromium'
 make typecheck
 make docs-prepare

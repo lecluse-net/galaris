@@ -28,19 +28,23 @@ if [[ " $* " == *" --output /output "* ]]; then
     done
 fi
 case " $* " in
-    *" documentation revision "*|*" app.documentation revision "*) printf '%064d\n' 1 ;;
-    *" ps --all --quiet rust-backend "*) echo rust-container ;;
-    *" ps --all --quiet frontend "*|*" ps --all --quiet backend "*) echo "container-${@: -1}" ;;
-    *" inspect "*project.working_dir*) echo "$PWD|False|coexistence-v1" ;;
-    *" inspect "*io.galaris.deployment*) echo coexistence-v1 ;;
+    *" documentation revision "*|*" corpus revision "*) printf '%064d\n' 1 ;;
+    *" ps --all --quiet back "*) echo rust-container ;;
+    *" ps --all --quiet frontend "*) echo container-frontend ;;
+    *" ps --all --quiet backend "*) ;;
+    *" inspect "*project.working_dir*) echo "$PWD|False|rust-only-v1" ;;
+    *" inspect "*State.Status*) echo 'running|0|false|healthy|False|rust-only-v1' ;;
+    *" inspect "*.Mounts*) printf '/data/%s\n' chat files memory skills service-catalog runs thumbnails plugins/catalog ;;
+    *" inspect "*io.galaris.deployment*) echo rust-only-v1 ;;
     *" inspect "*config_files*) echo "$PWD/compose.yaml,$PWD/compose.rust-only.yaml" ;;
     *" inspect "*Config.User*) echo 102:103 ;;
     *" config --format json "*) echo '{}' ;;
+    *" dbadmin volume-overlay "*) cat >/dev/null; echo 'services: {}' ;;
     *" storage-compose-standalone "*|*" validate-standalone-compose "*) cat >/dev/null; echo '{}' ;;
     *validate_backend_environment*) cat >/dev/null ;;
     *"id -u app"*) echo '102:103' ;;
-    *" rust-backend storage-compose 102:103 "*) cat >/dev/null; echo '{"services":{"rust-backend":{"user":"102:103"}}}' ;;
-    *" config --services "*) echo backend ;;
+    *" back storage-compose 102:103 "*) cat >/dev/null; echo '{"services":{"back":{"user":"102:103"}}}' ;;
+    *" config --services "*) printf '%s\n' back frontend ;;
     *" ps -q "*) echo "container-${@: -1}" ;;
     *" inspect --format "*) echo sha256:synthetic ;;
 esac
@@ -88,7 +92,7 @@ run_update() {
     run_target update "$@"
 }
 check_standalone_build() {
-    grep -q 'compose.rust-only.yaml build rust-backend frontend$' "$GIT_UPDATE_TEST_LOG"
+    grep -q 'compose.rust-only.yaml build back frontend$' "$GIT_UPDATE_TEST_LOG"
     grep -q 'compose.rust-only.yaml up -d .*--wait ' "$GIT_UPDATE_TEST_LOG"
     if grep -Eq ' (build|run|exec) (.* )?backend( |$)' "$GIT_UPDATE_TEST_LOG"; then exit 1; fi
 }
@@ -101,7 +105,7 @@ expect_failure() {
     fi
     test "$before" = "$(git -C "$install_dir" rev-parse HEAD)"
     # Installed-project verification may only read Compose and container metadata.
-    if grep -Ev '^(compose .* (config --quiet|ps --all --quiet rust-backend)|inspect --format .* rust-container)$' "$GIT_UPDATE_TEST_LOG"; then
+    if grep -Ev '^(compose .* (config --quiet|ps --all --quiet (back|backend))|inspect --format .* rust-container)$' "$GIT_UPDATE_TEST_LOG"; then
         echo 'Unexpected deployment command on failed source selection' >&2
         exit 1
     fi

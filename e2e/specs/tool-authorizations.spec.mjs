@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
 import { randomUUID } from 'node:crypto'
 import { test, expect } from '@playwright/test'
@@ -12,7 +13,7 @@ for (const width of [390, 1440]) {
     await page.addLocatorHandler(notificationPrompt(page), async prompt => {
       await prompt.getByRole('button', { name: 'Plus tard', exact: true }).click()
     })
-    const fixture = await (await request.post('/api/__test/seed')).json()
+    const fixture = await seedAccount()
     const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
     await page.goto('/user/login')
     await refresh

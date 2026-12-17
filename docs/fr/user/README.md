@@ -892,7 +892,7 @@ réponses, appels LLM et erreurs. Un tour vocal peut aussi créer un travail de 
 alors dans l’onglet **travaux** et continue après la fin de l’appel.
 
 La voix choisie dans la fiche agent détermine le mode de l’appel. Une voix temps réel ouvre une
-session audio native chez le fournisseur. Une ressource de synthèse utilise Pydantic AI entre la
+session audio native chez le fournisseur. Une ressource de synthèse utilise Rig Core entre la
 transcription et la synthèse.
 
 ### Composer un morceau avec Eleven Music
@@ -1388,7 +1388,7 @@ utilisateur et les commandes de vérification :
 
 Les URL restent communes à tous les profils ; le champ `model` porte le sélecteur complet.
 
-Le harnais **Claude Agent** est disponible dans la fiche de chaque agent. Il utilise le SDK
+Le mode par défaut associe Rig à **Claude Agent**. Claude Agent utilise le SDK
 embarqué pour exécuter les travaux avec les modèles, les compétences et les outils autorisés de
 l’agent. Voir le [guide Claude Agent](../components/claude-agent.md).
 

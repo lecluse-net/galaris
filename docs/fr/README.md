@@ -83,7 +83,7 @@ Ce parcours décrit le contrat du code :
 - séparation `app.agent`, `app.harness`, `app.harnesses` et `app.work` ;
 - control planes des conversations texte et voix, mémoire gouvernée, Dream et Lab IA ;
 - création d’un module et d’un futur `AgentDriver` ;
-- SQLAlchemy, Atlas, RBAC, API, toolsets MCP, Vue, Pinia et i18n ;
+- SQLx, DbAdmin, RBAC, API, toolsets MCP, Vue, Pinia et i18n ;
 - tests isolés, typage strict et règles de contribution.
 
 Avant de publier le tag, exécutez `make release-check RELEASE_REF=<commit>`. Ce contrôle exige la réussite du workflow Security pour le commit exact et une nouvelle analyse des sources. Le résultat de Quality est présenté séparément. [Contrôle avant publication](dev/security-validation.md)
@@ -104,7 +104,7 @@ dans les [décisions du projet](../../project/decisions/README.md).
 En cas de divergence, l’ordre de confiance est le suivant :
 
 1. contrats, modèles, implémentation et tests présents dans le dépôt ;
-2. `.env.example`, `back-python/core/settings.py` et déclarations de modules ;
+2. `.env.example`, `back/core/settings.rs` et déclarations de modules ;
 3. cette documentation et décisions acceptées ;
 4. la cartographie générée, comme index statique du code ;
 5. les plans, anciens tickets, captures ou discussions.

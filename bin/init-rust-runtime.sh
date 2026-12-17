@@ -15,13 +15,17 @@ validate_target() {
 # takes ownership of files or creates a replacement for a missing store.
 check_storage() {
     local status
-    "${standalone[@]}" run --rm --no-deps -T --pull never --entrypoint sh rust-backend -ec '
-        for root in /data/memory /data/files /data/skills /data/service-catalog /data/plugins/catalog /data/thumbnails /data/chat /tmp /run/galaris-claude/workspaces; do
+    "${standalone[@]}" run --rm --no-deps -T --pull never --entrypoint sh back -ec '
+        for root in /data/memory /data/files /data/skills /data/service-catalog /data/plugins/catalog /data/thumbnails /data/chat /data/runs /tmp /run/galaris-claude/workspaces; do
             if [ -L "$root" ] || [ ! -d "$root" ] || [ ! -r "$root" ] || [ ! -x "$root" ] || [ ! -w "$root" ]; then
                 echo "Inaccessible Rust runtime directory: $root" >&2
                 exit 2
             fi
         done
+        if [ "$(stat -c %u:%a /data/runs)" != "$(id -u):700" ]; then
+            echo "Run storage must be private to the application user." >&2
+            exit 2
+        fi
     ' || {
         status=$?
         echo 'Check the original mounts and permissions. Restore missing data from backup or use make update to prepare existing storage before retrying.' >&2
@@ -34,12 +38,12 @@ refresh_documentation() {
         --volume "$PWD/docs:/prepared/docs:ro" \
         --volume "$PWD/project/decisions:/prepared/project/decisions:ro" \
         --volume "$PWD/project/plans:/prepared/project/plans:ro" \
-        rust-backend documentation revision --root /prepared) || return
+        back documentation revision --root /prepared) || return
     if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
         echo 'Could not determine the prepared documentation revision.' >&2
         return 1
     fi
-    "${standalone[@]}" exec -T rust-backend galaris-backend documentation refresh --expected-revision "$expected"
+    "${standalone[@]}" exec -T back galaris-backend documentation refresh --expected-revision "$expected"
 }
 start_standalone_runtime() {
     update_stage readiness

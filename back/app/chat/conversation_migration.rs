@@ -13,8 +13,8 @@ use crate::{
 pub(super) const MERGE_LEGACY_CONVERSATION: ModuleAction = ModuleAction {
     key: "app.chat.merge_legacy_conversation",
     phase: Phase::AfterExpand,
-    checksum: "chat-conversation-service-transfer-v2",
-    compatible_checksums: &[],
+    checksum: "chat-conversation-service-transfer-with-administration-v3",
+    compatible_checksums: &["chat-conversation-service-transfer-v2"],
     once_per_checksum: false,
     required: true,
     contractions: &[],
@@ -39,13 +39,6 @@ pub(super) const MERGE_LEGACY_CONVERSATION: ModuleAction = ModuleAction {
     // Historic rows can survive on an already canonical schema. DbAdmin tests
     // the data postcondition first, before permitting the mandatory dataset.
     predicate: |_| true,
-    apply: |db, _| Box::pin(transfer(db)),
-    postcondition: |db, _| Box::pin(complete(db)),
-};
-
-pub(super) const MERGE_COEXIST_CONVERSATION: ModuleAction = ModuleAction {
-    checksum: "chat-conversation-service-transfer-with-administration-v3",
-    compatible_checksums: &["chat-conversation-service-transfer-v2"],
     apply: |db, _| Box::pin(async move {
         // The retiring Administration Service can still carry Chat policies.
         // Move them before the Conversation and Voice accounts are retired.
@@ -56,7 +49,6 @@ pub(super) const MERGE_COEXIST_CONVERSATION: ModuleAction = ModuleAction {
     postcondition: |db, _| Box::pin(async move {
         Ok(services::administration_transferred(db).await? && complete(db).await?)
     }),
-    ..MERGE_LEGACY_CONVERSATION
 };
 
 async fn transfer(db: &mut PgConnection) -> Result<(), DbAdminError> {

@@ -421,7 +421,7 @@ targeted restoration, never to overwrite the entire store with an earlier snapsh
 ## Verification
 
 ```bash
-make tests-python ARGS='core/util/tests/test_rich_text.py app/memory/tests/test_editorial_html.py app/memory/tests/test_html_migration.py app/agent/tests/test_prompt_tree.py'
+make tests-rust-document
 make tests-front-components ARGS='rich-text.spec.mjs galaris-links.spec.mjs memory.spec.mjs skills.spec.mjs'
 make typecheck
 make architecture-check

@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { randomUUID } from 'node:crypto'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
@@ -10,7 +11,7 @@ for (const width of [1440, 390]) test(`a Contacts-only role creates and reopens 
     expect(response.ok(), await response.text()).toBeTruthy()
     return response.json()
   }
-  const fixture = await checked(await request.post('/api/__test/seed'))
+  const fixture = await seedAccount()
   const adminSession = await checked(await request.post('/api/auth/login-json', {
     data: { email: fixture.email, password: fixture.password },
   }))

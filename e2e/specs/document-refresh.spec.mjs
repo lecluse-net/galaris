@@ -1,10 +1,11 @@
+import { seedAccount } from '../account.mjs'
 import { createDocument } from '../documents.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 
 test('remote changes and sharing updates reconcile documents without removing accessible rows or the editor', async ({ page, request }) => {
   const pageErrors = collectPageErrors(page)
-  const fixture = await (await request.post('/api/__test/seed')).json()
+  const fixture = await seedAccount()
   const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await pageErrors.settle()
   await page.goto('/user/login')

@@ -8,7 +8,7 @@ contrat, les tests et cette documentation.
 
 | ID | Invariant | Autorité principale |
 |---|---|---|
-| INV-01 | PostgreSQL est la source durable des travaux, objectifs, process et journaux métier. | Modèles et services SQLAlchemy |
+| INV-01 | PostgreSQL est la source durable des travaux, objectifs, process et journaux métier. | Modules Rust et transactions SQLx |
 | INV-02 | `back/core` ne dépend jamais de `app` ni de `bridge`. | `architecture_check.py` |
 | INV-03 | Les domaines communiquent par package public, `contracts`, `facade`, `interface` ou port. | Tests AST et revues |
 | INV-04 | `app.agent` orchestre ; `app.work` persiste et ordonnance, sans dépendance inverse directe. | `AgentWorkPort` et tests agent |
@@ -19,7 +19,7 @@ contrat, les tests et cette documentation.
 | INV-09 | La déduplication durable d’un message inclut connexion, identifiant distant et direction. | Contrainte du journal messenger |
 | INV-10 | Les transitions de process sont monotones ; un état terminal ne rouvre pas. | `process_service.TRANSITIONS` |
 | INV-11 | Un chemin temporaire matérialisé par le serveur est borné, nettoyé et ne devient jamais une URI. `console://` est le seul système de fichiers local visible, uniquement avec une console active. | Transports `app.file_share` |
-| INV-12 | DbAdmin Rust fait converger le catalogue natif, les données de référence et les privilèges avant le démarrage de `rust-backend`, unique serveur d’API. | `core.dbadmin`, `make update`, `make sync-db` |
+| INV-12 | DbAdmin Rust fait converger le catalogue natif, les données de référence et les privilèges avant le démarrage de `back`, unique serveur d’API. | `core.dbadmin`, `make update`, `make sync-db` |
 | INV-13 | Le backend impose le RBAC ; la navigation frontend n’est qu’une représentation. | Routers et tests d’accès |
 | INV-14 | Toute chaîne visible conserve la parité anglaise/française. | Contrôles i18n de `make typecheck` |
 | INV-15 | Tout outil qui échange un fichier reçoit et rend une URI `app.file_share`; un besoin local est satisfait par une matérialisation temporaire bornée et nettoyée, sans copie persistante imposée à l'appelant. | `resource_service.materialize_resource`, outils image/audio/Messenger |
@@ -40,10 +40,10 @@ contrat, les tests et cette documentation.
 | INV-30 | Le contexte implicite d'une tâche humaine est sélectionné par contact canonique, jamais par Topic ni par simple room. Son manifeste borné est figé sur la racine avant dispatch et partagé par tout le plan ; seul le Working Set courant reste dynamique. Sans contact prouvé, aucun historique collectif n'est injecté. | `app.agent.context`, providers Messenger/Memory/travail et ADR 0032 |
 | INV-31 | Toute ressource fichier échangée entre domaines, outils ou étapes possède une URI canonique résolue par `app.file_share`. Le schéma externe est le code de Service connecté, les protocoles et schémas natifs sont réservés, les chemins relatifs sont refusés et aucune URI ne contourne ACL ou validation SSRF. | `app.file_share`, Working Set et ADR 0046 |
 | INV-32 | Un paramètre effectif de connexion suit une seule cascade : valeur globale imposée, sinon surcharge locale non vide, sinon valeur globale non vide. Les secrets restent chiffrés et la synchronisation d’un Service intégré ne remplace jamais ses valeurs globales administrées. | `app.services.global_params`, `app.connection.connection_service` et ADR 0035 |
-| INV-34 | Les dépendances inter-domaines restent sous les plafonds déclarés ; aucun nouvel import privé ni cycle nouveau ou élargi n'est admis sans réduction explicite des baselines backend et frontend. | `back-python/architecture.toml`, `back-python/architecture-baseline.json`, `front/architecture-baseline.json`, `architecture_check.py` |
+| INV-34 | `core` reste indépendant des domaines `app` et `bridge`. Agent passe par un port pour Work. Le frontend respecte les plafonds de dépendances, d’imports privés et de cycles. | `tooling/documentation/architecture_check.py`, `front/architecture-baseline.json` |
 | INV-35 | Tout stream agentique est interrompu et échoue sans retry automatique lorsque le même motif de réflexion ou de texte généré se répète plus de 30 fois consécutives sans activité d'outil. | `app.agent.reasoning_guard`, façade `app.agent` et scheduler `app.work` |
 | INV-36 | Un Param de type prompt suit son défaut tant que sa valeur durable reste `NULL`. Une personnalisation conserve l’empreinte du bundle de défauts localisés sur lequel elle repose ; DbAdmin avance les seuls followers et l’administrateur résout explicitement tout défaut plus récent sans écrasement au démarrage. | `core.params`, composant `PromptSettingEditor` et ADR 0048 |
-| INV-37 | Un service applicatif, une façade appelée ou une fonction MCP consomme exclusivement la session contextuelle avec `get_db()`. Seules les frontières autonomes auditées — requête spéciale, scheduler/worker, listener, callback détaché, runtime ou CLI/infrastructure — ouvrent une transaction avec `get_db_session()` ; aucune session SQLAlchemy n'est partagée entre branches concurrentes et les canaux longs MCP/WebSocket n'héritent pas de la session HTTP. | `core.database`, wrapper MCP central et test AST des frontières de session |
+| INV-37 | Le domaine propriétaire délimite les transactions. Les opérations concurrentes ne partagent pas de connexion active. Les canaux longs MCP et WebSocket ne gardent aucune transaction HTTP ouverte. | SQLx et tests PostgreSQL des domaines |
 
 ## Persistance et concurrence
 
@@ -70,7 +70,7 @@ réponses publiques ne contiennent ni message d’exception, ni configuration, n
 
 `app.work.agent_adapter` enregistre le port durable consommé par `app.agent`. Le scheduler
 peut appeler la façade agentique, mais les contrats et drivers agentiques ne connaissent pas
-le modèle SQLAlchemy `Work`. Le harnais interne Pydantic AI reste dans `app.harness` et
+le modèle de stockage de `Work`. Le harnais interne Rig reste dans `app.harness` et
 Claude Agent dans le même module.
 
 Une exception contrôlée existe pour `RESUME_COLLABORATION` : elle peut rouvrir la phase d’une

@@ -29,7 +29,6 @@ struct Messages {
     tool_not_found: String,
 }
 
-// Mirrors the Service prompts and errors in back-python/app/services/i18n.
 static MESSAGES: LazyLock<HashMap<String, Messages>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("generation/prompts.json")).expect("Service skill prompts")
 });

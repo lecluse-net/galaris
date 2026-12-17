@@ -24,7 +24,7 @@ section MCP du guide `docs/fr/dev/README.md` avant de changer l’exposition d�
 
 Un **Service** est la définition Galaris d'un fournisseur ou d'une fonction intégrée,
 avec ses protocoles, paramètres et connexions. Un **outil MCP** est une fonction appelable.
-Conserver les noms imposés par MCP, FastMCP et Pydantic AI, dont `Tool`, `ToolResult`,
+Conserver les noms imposés par le protocole MCP, dont `Tool`, `ToolResult`,
 `tools/list` et les toolsets : ils ne désignent pas l'ancien domaine Galaris.
 
 Les outils destinés aux agents sélectionnent le fournisseur par son `service_code`, publié
@@ -37,14 +37,13 @@ compte. Vérifier le schéma MCP monté, les consignes générées et les exempl
 La [référence de `rest_request`](../../../docs/fr/admin/service-administration.md#rest-request)
 décrit les encodages HTTP, le traitement des statuts et la correspondance avec Axios.
 
-Vérifier le rattachement d'une fonction dans son décorateur `mcp_tool` et son activation
-par défaut dans `back/app/services/mandatory_services.py`. Le
+Vérifier le catalogue natif dans `back/app/services/` et les connexions intégrées dans `mandatory.rs`. Le
 [guide des Services](../../../docs/fr/admin/service-administration.md#services-intégrés-et-portées)
-décrit les connexions et leurs portées. Un préfixe MCP historique ou le module Python
+décrit les connexions et leurs portées. Un préfixe MCP historique ou le module Rust
 ne détermine ni le Service ni la connexion à autoriser. Agenda, Contact, Documents et
 Travaux appliquent leur propre portée, en plus des permissions de fonction et des ACL.
 
-Le catalogue sous `back/app/services/service_catalog/` distribue une fiche YAML autonome
+Le catalogue sous `back/assets/service_catalog/` distribue une fiche YAML autonome
 par service, avec ses métadonnées et son icône embarquée. Lire
 `docs/fr/dev/service-catalog.md` avant de modifier ce format. Réutiliser les schémas et
 l'éditeur ordinaires : une fiche crée une copie locale uniquement sur enregistrement,
@@ -196,7 +195,7 @@ Joindre le fichier seul n'insère pas le lecteur. Conserver l'URI canonique reto
 lecteurs et URL `blob:` sont ajoutés au rendu, pas enregistrés dans le contenu.
 Ce parcours n'exige ni modèle Multimedia ni transcription pour un fichier existant, et ne
 s'applique pas aux corps Dataset ni aux profils `rich-text`. Maintenir cette procédure dans
-le skill runtime `back/app/skill/system_skills/galaris/SKILL.md`.
+le skill runtime `back/assets/system_skills/galaris/SKILL.md`.
 
 Toute fonction métier qui reçoit ou rend un fichier échange une URI canonique de `app.file_share`,
 jamais un chemin hôte ni un chemin implicitement propre à son domaine. Lorsqu'un outil spécialisé

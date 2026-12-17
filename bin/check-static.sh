@@ -5,20 +5,6 @@ cd "$(dirname "$0")/.."
 tag="galaris-static-${CI_JOB_ID:-local}-$$"
 cleanup() { docker image rm "$tag-back" "$tag-front" "$tag-browser" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
-if [[ "${FULL_FUNCTIONAL:-false}" == true ]]; then
-  docker build \
-    --build-context code_executor=./code-executor \
-    --build-context galaris_exec_source=./galaris-exec \
-    --build-context product_docs=./docs --build-context project_docs=./project \
-    --target builder -t "$tag-back" back-python
-  docker run --rm --network none -e APP_ENV=test -e AUTH_SECRET_KEY=ci-auth-secret-ci-auth-secret-0001 \
-    -e BROWSER_EXECUTOR_TOKEN=ci-browser-token-ci-browser-00001 \
-    -e ENCRYPTION_MASTER_KEY=ci-encryption-secret-ci-encryption-01 \
-    -v "$PWD/plugins/sample:/app/plugins/sample:ro" "$tag-back" python -m pyright
-  docker run --rm "$tag-back" ruff check app core bridge scripts main.py
-  docker run --rm "$tag-back" python scripts/check_critical_coverage.py --check-inventory --config coverage-all-domains.json
-  docker run --rm "$tag-back" python scripts/check_format.py --check
-fi
 docker build --target builder -t "$tag-back" back
 docker run --rm --network none "$tag-back" cargo check --locked --offline
 bash bin/test-documentation.sh

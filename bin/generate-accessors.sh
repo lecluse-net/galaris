@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 compose=(docker compose "$@")
-"${compose[@]}" build rust-backend
+"${compose[@]}" build back
 
 targets=(privileges-ts parameters-ts)
 files=(front/core/authorize/definitions.ts front/core/params/generatedAccess.ts)
@@ -19,7 +19,7 @@ for index in "${!files[@]}"; do
     file=${files[index]}
     mkdir -p -- "${file%/*}"
     staged[index]=$(mktemp "$file.XXXXXX")
-    "${compose[@]}" run --rm --no-deps -T --pull never rust-backend \
+    "${compose[@]}" run --rm --no-deps -T --pull never back \
         generate-accessors "${targets[index]}" > "${staged[index]}"
     if [[ ! -s "${staged[index]}" ]]; then
         echo "No accessor generated for $file" >&2

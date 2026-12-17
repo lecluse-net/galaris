@@ -49,7 +49,7 @@ During recovery, a `running` receipt acknowledges the launch of `console_start`,
 complete an interrupted `console_exec`. An unknown outcome remains blocked; upgrading the
 helper cannot recreate missing receipts for older operations.
 
-Pydantic AI and embedded Claude Agent can both receive the default Console. When the Console
+Rig Core and embedded Claude Agent can both receive the default Console. When the Console
 reports a lost receipt, the attempt ends before another inference request. To resume the work item,
 Galaris looks up the operation ID on the original SSH connection and
 account. It checks the connection and permissions again after lookup. The confirmed receipt

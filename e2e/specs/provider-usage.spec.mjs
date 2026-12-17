@@ -1,15 +1,14 @@
+import { seedAccount } from '../account.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 
 test('provider credits open, refresh, recover and reopen in the assembled application', async ({ page, request }, testInfo) => {
-  const seeded = await request.post('/api/__test/seed')
-  expect(seeded.ok()).toBeTruthy()
   // Provider changes abort quota reads; the assertions below await each visible
   // result. Keep observing their errors without waiting on an abandoned read.
   const pageErrors = collectPageErrors(page, {
     waitForRequest: outgoing => !new URL(outgoing.url()).pathname.endsWith('/quota'),
   })
-  const fixture = await seeded.json()
+  const fixture = await seedAccount()
   const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await pageErrors.settle()
   await page.goto('/user/login')
@@ -182,12 +181,10 @@ test('provider credits open, refresh, recover and reopen in the assembled applic
 
 test('ChatGPT additional credits remain distinct from subscription windows', async ({ page, request }, testInfo) => {
   await page.clock.install()
-  const seeded = await request.post('/api/__test/seed')
-  expect(seeded.ok()).toBeTruthy()
   const pageErrors = collectPageErrors(page, {
     waitForRequest: outgoing => !new URL(outgoing.url()).pathname.endsWith('/quota'),
   })
-  const fixture = await seeded.json()
+  const fixture = await seedAccount()
   const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await pageErrors.settle()
   await page.goto('/user/login')

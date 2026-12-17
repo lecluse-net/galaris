@@ -40,7 +40,6 @@ pub(crate) use push_router::coexist_routes as push_coexist_routes;
 pub(crate) use push_router::routes as push_routes;
 pub(crate) use push_worker::Worker as PushWorker;
 
-/// Python relays committed scope notifications to the active Socket.IO sessions.
 pub(crate) fn profile_routes() -> axum::Router<crate::core::http::AppState> {
     recipients_router::presentation_routes()
         .merge(activity_router::read_routes())
@@ -56,9 +55,4 @@ pub(crate) const MODULE: Module = Module {
     privileges: privileges::DEFINITIONS,
     actions: &[&conversation_migration::MERGE_LEGACY_CONVERSATION],
     ..Module::new("app.chat")
-};
-
-pub(crate) const PYTHON_COEXIST_MODULE: Module = Module {
-    actions: &[&conversation_migration::MERGE_COEXIST_CONVERSATION],
-    ..MODULE
 };

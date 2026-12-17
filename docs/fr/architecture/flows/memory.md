@@ -69,7 +69,7 @@ Une simulation conserve les ACL, la validité et les révisions actuelles.
 journal app.messenger ──► snapshot de session borné ──┐
                                                        ├─► AgentRunContext
 PostgreSQL Memory ── ACL/validité ── hybride ──► brief ─────────┘         │
-                                                                ├─► Pydantic AI history + context
+                                                                ├─► Rig Core history + context
                                                                 └─► Hermès MemoryProvider + history
 ```
 
@@ -741,7 +741,7 @@ dans les tables canoniques.
 ## Surfaces
 
 - Façade Python et services : `search_memory(texte, agent_id=..., **options)` depuis `app.memory`
-  renvoie une simple liste classée de `MemorySearchItem`, sans scores; `back-python/app/memory/` contient
+  renvoie une simple liste classée de `MemorySearchItem`, sans scores; `back/app/memory/mod.rs` contient
   le moteur détaillé.
 - API d'administration : `/api/memory` avec RBAC `MEMORY_ACCESS`,
   `MEMORY_EDIT` et `MEMORY_ADMIN`; `/memory/search` renvoie la liste classée sans score et
@@ -814,7 +814,7 @@ La carte régionale préparée côté serveur reste planifiée.
 Contrats : [rendu par lots](../../../../project/decisions/0166-batched-memory-3d-renderer.md),
 [3D exclusive et reprise](../../../../project/decisions/0168-memory-graph-3d-only.md),
 `front/app/memory/components/MemoryGraph.vue`, `graph3dChildren.ts`, `graphRefresh.ts`,
-`graphVisibility.ts` et `back-python/app/memory/graph_state.py`.
+`graphVisibility.ts` et `back/app/memory/graph_state.rs`.
 
 Les métriques Logfire et le miroir local mesurent le nombre, le mode, la dégradation, la latence,
 le nombre de résultats et les caractères réellement injectés. Les labels sont bornés et ne

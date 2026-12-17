@@ -6,73 +6,17 @@ Le workflow `Quality` automatique lance les contrôles rapides. Pour exercer les
 
 ## Parcours navigateur
 
-`make tests-e2e` construit le frontend de production, puis démarre une stack
-indépendante avec PostgreSQL en mémoire, API, Socket.IO et schedulers réels.
-Aucun port hôte, réseau applicatif, secret `.env` ou volume de données existant
-n’est utilisé. Le réseau d’exécution n’a pas de sortie Internet. Chaque invocation
-a son propre nom de projet et détruit ses conteneurs à la fin.
-Le runner partage l’espace réseau du frontend pour utiliser `localhost`, un
-contexte sécurisé reconnu par le navigateur, sans polyfill des API cryptographiques.
+Avec `RELEASE_DIR` sur un lot autonome Rust, `make tests-e2e` lance Chromium,
+Firefox et WebKit sur les deux images identifiées dans le lot. Le scénario
+reprend une autorisation dans Chat après rechargement, crée une tâche et
+vérifie la livraison du résultat Work par Socket.IO, puis les données et fichiers
+persistés. Seul le fournisseur de modèle est simulé.
 
-Le runner Playwright est verrouillé séparément dans `e2e/package-lock.json`.
-La stack est déclarée dans `compose.e2e.yaml`.
-Les rapports, captures sur échec, traces navigateur et logs de services sont dans
-`artifacts/e2e/`, également conservés sept jours en CI. Les relances automatiques
-sont désactivées : un échec intermittent reste un échec.
-En CI complète, chaque parcours s’exécute une fois par navigateur.
-Chromium, Firefox et WebKit ont chacun leur runner CI et leur artefact
-`chat-e2e-<navigateur>` : leurs stacks ne se disputent pas le CPU et la mémoire
-d’une même machine. Les trois qualifications restent obligatoires ; l’échec
-de l’une n’annule pas les diagnostics des autres.
-
-Exemples :
-
-```sh
-make tests-e2e ARGS='--grep reconnect'
-make tests-e2e ARGS='--repeat-each=5'
-make tests-python ARGS='tests/test_conversation_concurrency.py tests/test_driver_conformance.py'
-```
-
-Les parcours vérifient la progression avant la fin, le remplacement live/durable
-sans doublon ni trou observé dans le DOM, le rechargement, les outils, la reconnexion,
-le changement de room, deux onglets, un viewport mobile, une erreur partielle et
-la chaîne conversation → travail → livraison du résultat.
-Le second onglet et son rechargement doivent retrouver le texte déjà généré avant
-que la barrière autorise la fin : cette vérification exerce le snapshot actif HTTP.
-Ils vérifient aussi la restauration de session derrière le proxy avec un port
-non standard. Les tests unitaires WebSocket protègent la connexion en cours contre
-les appels concurrents et couvrent déconnexion, reconnexion et changement de session.
-Les service workers sont désactivés dans ces parcours : le cycle de mise à jour
-PWA reste à couvrir séparément.
-La transition live/durable couvre également les lectures HTTP concurrentes :
-les métadonnées sont lues après les messages et une ancienne réponse ne doit pas
-effacer un lien durable déjà connu.
-
-La simulation est exclusivement dans `back-python/tests/e2e_app.py` : contrôleur
-conversationnel, génération de l’objectif, résolution du modèle et stream du
-harnais interne. Les modèles externes ne sont pas appelés. L’admission, les
-transitions, leases, tentatives, autorisations, projections et transports restent
-ceux de l’application. Ces tests ne mesurent donc pas la qualité du raisonnement
-du modèle ni la compatibilité d’un fournisseur réel. Le serveur de scénarios
-refuse de démarrer hors de la base dédiée `db-e2e/test_db` avec `APP_ENV=test`.
-
-`tests/test_codex_provider.py` complète ces parcours au niveau transport : un cas
-traverse la vraie génération d’objectif, la sortie structurée Pydantic AI, le SDK,
-le proxy Responses et le bridge Codex, avec un fournisseur HTTP simulé exigeant
-le streaming. Les cas voisins couvrent le résultat final, le refus fournisseur,
-le flux sans événement terminal et le renouvellement d’authentification.
-Ils reproduisent aussi un terminal Codex `output: []` après des événements
-`response.output_item.done` : les résultats complets sont reconstruits dans leur
-ordre natif, sans convertir un fragment inachevé en résultat valide.
+Sans `RELEASE_DIR`, la même suite construit les images locales. Chaque navigateur dispose de son réseau interne, de PostgreSQL, de ses propres volumes et de données synthétiques. Le compte de test est créé par SQL avant le démarrage du serveur. Playwright vérifie aussi la localisation, le proxy, le nettoyage HTML et la conservation de la conversation lors d’une mise à jour PWA. Les scénarios qui nécessitaient des routes de test injectées ne font plus partie de cette recette. Voir la [décision 0343](../../../project/decisions/0343-retire-python-server.md).
 
 ## Concurrence et contrats
 
-`committed_database` clone une base modèle figée après la synchronisation DbAdmin
-et avant l’exécution de pytest, pour chaque test qui demande cette fixture.
-Les workers utilisent des connexions distinctes
-et de vrais commits ; aucune transaction de rollback commune ne masque les verrous.
-Un rendez-vous asynchrone force le démarrage concurrent, avec un timeout borné.
-La base clonée est supprimée après chaque test, même en cas d’échec.
+Les parcours d’intégration utilisent PostgreSQL jetable, des connexions distinctes et des transactions réelles pour observer les verrous et les écritures concurrentes.
 
 Chaque lancement backend possède également son propre projet Compose. Les tests
 couvrent la prise unique d’un round ou d’un travail, l’arrêt brutal d’un processus

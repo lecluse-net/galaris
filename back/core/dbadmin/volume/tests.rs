@@ -12,7 +12,7 @@ fn config() -> Value {
                 "volumes":[data, {"target":"/app","source":"/checkout","type":"bind"},
                     {"target":"/data/ssh-executor/run","source":"control","type":"volume","read_only":true}]
             },
-            "rust-backend":{"user":"1003:1000"},
+            "back":{"user":"1003:1000"},
             "ssh-executor":{"volumes":[data]}
         }
     })
@@ -23,9 +23,9 @@ fn fresh_deployment_reports_only_resource_names_and_a_non_root_identity() {
     let mut model = config();
     let resources = layout(&model, "demo").unwrap();
     assert!(resources.contains("identity 1003:1000\n"));
-    model["services"]["rust-backend"]["user"] = json!("0:1000");
+    model["services"]["back"]["user"] = json!("0:1000");
     assert!(layout(&model, "demo").is_err());
-    model["services"]["rust-backend"]
+    model["services"]["back"]
         .as_object_mut()
         .unwrap()
         .remove("user");

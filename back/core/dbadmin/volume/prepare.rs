@@ -4,7 +4,10 @@ use std::{
     env,
     fs::{self, File, OpenOptions},
     io,
-    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    },
     path::{Path, PathBuf},
 };
 type Owner = (u32, u32);
@@ -44,6 +47,33 @@ fn ensure(parent: &File, leaf: &str, owner: Option<Owner>) -> io::Result<File> {
     Ok(dir)
 }
 
+// Existing source installations only need this new directory. Never initialize
+// any missing user stores or follow a redirected directory during an upgrade.
+fn prepare_runs(data: &File, owner: Owner) -> io::Result<()> {
+    let path = child(data, "runs");
+    let created = match fs::DirBuilder::new().mode(0o700).create(&path) {
+        Ok(()) => true,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
+        Err(e) => return Err(e),
+    };
+    let runs = directory(&path)?;
+    let metadata = runs.metadata()?;
+    if (metadata.uid(), metadata.gid()) != owner {
+        if !created {
+            return Err(io::Error::other("Unexpected run storage owner"));
+        }
+        chown(&runs, owner)?;
+    }
+    if metadata.mode() & 0o7777 != 0o700 {
+        runs.set_permissions(fs::Permissions::from_mode(0o700))?;
+    }
+    if created {
+        runs.sync_all()?;
+        data.sync_all()?;
+    }
+    Ok(())
+}
+
 fn prepare(root: &Path, catalogue: &str, owner: Owner) -> io::Result<()> {
     let data = directory(root)?;
     // Reject unsafe fixed roots even when the catalogue has been relocated.
@@ -51,6 +81,7 @@ fn prepare(root: &Path, catalogue: &str, owner: Owner) -> io::Result<()> {
         "memory",
         "files",
         "chat",
+        "runs",
         "skills",
         "thumbnails",
         "service-catalog",
@@ -70,6 +101,7 @@ fn prepare(root: &Path, catalogue: &str, owner: Owner) -> io::Result<()> {
     }
     // Keep an otherwise empty volume from being populated by an executor.
     ensure(&data, ".galaris-volume", None)?;
+    prepare_runs(&data, owner)?;
     let chat = ensure(&data, "chat", Some(owner))?;
     let path = child(&chat, ".capacity.lock");
     match OpenOptions::new()
@@ -94,21 +126,29 @@ fn prepare(root: &Path, catalogue: &str, owner: Owner) -> io::Result<()> {
     chown(&data, owner)
 }
 
-pub(super) fn run() -> Result<(), String> {
+pub(super) fn run(runs_only: bool) -> Result<(), String> {
     let owner = super::identity(
         &env::var("GALARIS_VOLUME_OWNER").map_err(|_| "Missing application data owner")?,
     )?;
     let catalogue =
         env::var("PLUGIN_CATALOG_DIRECTORY").unwrap_or_else(|_| super::CATALOGUE.into());
     super::validate_catalogue(&catalogue)?;
-    prepare(Path::new("/data"), &catalogue, owner)
-        .map_err(|e| format!("Cannot prepare application data directories: {e}"))
+    let root = Path::new("/data");
+    if runs_only {
+        directory(root).and_then(|data| {
+            directory(&child(&data, "chat"))?;
+            prepare_runs(&data, owner)
+        })
+    } else {
+        prepare(root, &catalogue, owner)
+    }
+    .map_err(|e| format!("Cannot prepare application data directories: {e}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{MetadataExt, symlink};
+    use std::os::unix::fs::symlink;
     #[test]
     fn data_roots_are_idempotent_and_reject_links() {
         let base = env::temp_dir().join(uuid::Uuid::new_v4().to_string());
@@ -117,8 +157,17 @@ mod tests {
         let init = || prepare(&base, super::super::CATALOGUE, (owner.uid(), owner.gid()));
         init().unwrap();
         let lock = base.join("chat/.capacity.lock");
+        let runs = base.join("runs");
+        assert_eq!(fs::metadata(&runs).unwrap().mode() & 0o777, 0o700);
+        fs::write(runs.join("retained"), "private").unwrap();
         let before = fs::metadata(&lock).unwrap();
         init().unwrap();
+        assert_eq!(fs::read_to_string(runs.join("retained")).unwrap(), "private");
+        fs::rename(&runs, base.join("displaced")).unwrap();
+        symlink("displaced", &runs).unwrap();
+        assert!(init().is_err());
+        fs::remove_file(&runs).unwrap();
+        prepare_runs(&directory(&base).unwrap(), (owner.uid(), owner.gid())).unwrap();
         let after = fs::metadata(&lock).unwrap();
         assert_eq!(before.ino(), after.ino());
         assert_eq!(after.mode() & 0o777, 0o600);

@@ -1,37 +1,23 @@
-"""Qualify signed ID-bound legacy access against Python and Rust readers."""
+"""Verify ID-bound legacy access and independent refresh states on Rust."""
 
 import asyncio
 from datetime import timedelta
+from functools import partial
 from hashlib import sha256
-import os
+import sys
 
 import aiohttp
 import socketio
-from sqlalchemy import select, text
 
-from core.database import get_db_session
-from core.params.consts import Params
-from core.params.models import Param
-from core.params.params_service import reveal
-from core.secrets import load_auth_secret_key
-from core.user.auth_service import create_access_token
+from auth_fixture import cipher, connect as connect_database, sign
 
 
-async def main():
-    assert os.environ.get("APP_ENV") == "test"
-    assert os.environ.get("POSTGRES_DB") in {"rust_test", "rust_cutover", "rust_legacy_access", "python_legacy_access"}
-    base = os.environ.get("AUTH_LEGACY_BASE", "http://127.0.0.1:8000")
-    assert base in {"http://127.0.0.1:8000", "http://backend:8000", "http://rust:8000"}
-    runtime = os.environ.get("AUTH_LEGACY_RUNTIME", "Python")
-    assert runtime in {"Python", "Rust"}
+async def exercise(db, owner):
+    base = "http://rust-cutover:8000"
     origin = "https://app.example.com"
     password = "Synthetic!LegacyAccess42"
-
-    async with get_db_session() as db:
-        # The credential oracle only needs the same encrypted signing key as
-        # the runtime. Never emit it or load unrelated instance credentials.
-        stored = await db.scalar(select(Param.value).where(Param.name == Params.AUTH_SECRET_KEY))
-        load_auth_secret_key(reveal(Params.AUTH_SECRET_KEY, stored) or "")
+    stored = await db.fetchval("SELECT value FROM params WHERE name='AUTH_SECRET_KEY'")
+    create_access_token = partial(sign, cipher().decrypt(stored.encode()).decode())
 
     async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as http:
         async def request(method, path, expected, *, payload=None, token=None, cookie=None, session_meta=False):
@@ -61,14 +47,6 @@ async def main():
                 assert expected, "Expected the credential reader to refuse the synthetic credential"
             finally:
                 await client.shutdown()
-
-        owner = os.environ.get("AUTH_LEGACY_ADMIN_ACCESS")
-        if not owner:
-            # The frozen-image runner supplies a fresh database. The permanent
-            # Auth suite instead passes its already authenticated synthetic admin.
-            admin = {"email": "legacy-reader-owner@example.com", "password": "Synthetic!LegacyOwner82"}
-            await request("POST", "/register", 201, payload=admin)
-            owner = (await request("POST", "/login-json", 200, payload=admin))["access_token"]
 
         async def new_account(email):
             return await request("POST", "/users", 201, payload={"email": email, "password": password}, token=owner)
@@ -118,7 +96,7 @@ async def main():
         receiving_access = await login(original_email)
         assert (await request("GET", "/me", 200, token=receiving_access))["id"] == receiving["id"]
         await reject_everywhere(original_legacy)
-        print(f"{runtime} accepted signed ID-bound legacy access, rejected malformed or expired claims, and preserved the account boundary after rotation and address reassignment.")
+        print("Rust accepted signed ID-bound legacy access, rejected malformed or expired claims, and preserved the account boundary after rotation and address reassignment.")
 
         # Independent persisted refresh states use fresh browser families on a
         # dedicated account. Only fixture rows are changed, never live state.
@@ -127,48 +105,52 @@ async def main():
         refresh_id = refresh_user["id"]
 
         async def family_snapshot(family):
-            async with get_db_session() as db:
-                return (await db.execute(text(
-                    "SELECT count(*), count(*) FILTER (WHERE revoked_at IS NULL AND expires_at>now()) "
-                    "FROM user_refresh_sessions WHERE user_id=:id AND family_id=:family"
-                ), {"id": refresh_id, "family": family})).one()
+            return await db.fetchrow(
+                "SELECT count(*), count(*) FILTER (WHERE revoked_at IS NULL AND expires_at>now()) "
+                "FROM user_refresh_sessions WHERE user_id=$1 AND family_id=$2", refresh_id, family,
+            )
 
         for variant in ("unknown", "expired", "expired_revoked", "inactive", "replayed_inactive"):
             cookie = await request("POST", "/login-json", 200, payload={"email": refresh_email, "password": password}, session_meta=True)
             assert cookie
             digest = sha256(cookie.encode()).hexdigest()
-            async with get_db_session() as db:
-                family, agent_length = (await db.execute(text(
-                    "SELECT family_id,length(user_agent) FROM user_refresh_sessions WHERE user_id=:id AND token_hash=:hash"
-                ), {"id": refresh_id, "hash": digest})).one()
-                assert agent_length == 512
+            family, agent_length = await db.fetchrow(
+                "SELECT family_id,length(user_agent) FROM user_refresh_sessions WHERE user_id=$1 AND token_hash=$2",
+                refresh_id, digest,
+            )
+            assert agent_length == 512
             if variant == "replayed_inactive":
                 replacement = await request("POST", "/refresh", 200, cookie=cookie, session_meta=True)
                 assert replacement and replacement != cookie
-            async with get_db_session() as db:
-                if variant in {"inactive", "replayed_inactive"}:
-                    await db.execute(text("UPDATE users SET is_active=false WHERE id=:id"), {"id": refresh_id})
-                elif variant in {"expired", "expired_revoked"}:
-                    await db.execute(text(
-                        "UPDATE user_refresh_sessions SET expires_at=now()-interval '1 second', "
-                        "revoked_at=CASE WHEN :revoked THEN now() END WHERE user_id=:id AND token_hash=:hash"
-                    ), {"id": refresh_id, "hash": digest, "revoked": variant == "expired_revoked"})
-                await db.commit()
+            if variant in {"inactive", "replayed_inactive"}:
+                await db.execute("UPDATE users SET is_active=false WHERE id=$1", refresh_id)
+            elif variant in {"expired", "expired_revoked"}:
+                await db.execute(
+                    "UPDATE user_refresh_sessions SET expires_at=now()-interval '1 second', "
+                    "revoked_at=CASE WHEN $1 THEN now() END WHERE user_id=$2 AND token_hash=$3",
+                    variant == "expired_revoked", refresh_id, digest,
+                )
             before, _ = await family_snapshot(family)
             denied = await request(
                 "POST", "/refresh", 401,
                 cookie="fixture-unknown-refresh" if variant == "unknown" else cookie, session_meta=True,
             )
-            # FastAPI's error response omits the cookie; Rust clears it.
-            # Neither runtime may return a usable replacement on rejection.
             assert not denied, variant
             after, live = await family_snapshot(family)
             assert after == before and live == (1 if variant == "unknown" else 0), variant
             if variant in {"inactive", "replayed_inactive"}:
-                async with get_db_session() as db:
-                    await db.execute(text("UPDATE users SET is_active=true WHERE id=:id"), {"id": refresh_id})
-                    await db.commit()
-        print(f"{runtime} refused all five invalid refresh states without creating a replacement and left the live family of the unknown-cookie case unchanged.")
+                await db.execute("UPDATE users SET is_active=true WHERE id=$1", refresh_id)
+        print("Rust refused all five invalid refresh states without creating a replacement and left the live family of the unknown-cookie case unchanged.")
+
+
+async def main():
+    owner = sys.stdin.readline().strip()
+    assert owner
+    db = await connect_database()
+    try:
+        await exercise(db, owner)
+    finally:
+        await db.close()
 
 
 if __name__ == "__main__":

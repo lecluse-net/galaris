@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 # Qualify one frozen worktree, including uncommitted changes, with isolated services.
 set -euo pipefail
-# Backend coverage alone takes about 45 minutes; leave time for setup and the
-# executor gates that follow it. The deadline still bounds and cleans up a run.
 validation_limit=${VALIDATION_TIMEOUT_SECONDS:-7200}
 validation_repeats=${VALIDATION_E2E_REPEATS:-1}
 for value in "$validation_limit" "$validation_repeats"; do
@@ -56,32 +54,27 @@ unset ARGS TEST_ARGS_BACK COVERAGE_TEST_ARGS RELEASE_DIR GALARIS_FRONT_TEST_SOUR
 export MAKEFLAGS=
 export COVERAGE_DIFF_BASE=${VALIDATION_BASE:-$source_commit}
 export COMPOSE_PROJECT_NAME="galaris-validation-$$"
-# Report-only Compose runs create a default network even without a database.
-# Own that project through teardown, including when a later gate fails.
 parallel_children=()
 cleanup() {
   for child in "${parallel_children[@]}"; do
     kill -TERM -- "-$child" 2>/dev/null || true
   done
   for child in "${parallel_children[@]}"; do wait "$child" 2>/dev/null || true; done
-  (cd "$snapshot" && docker compose -p "$COMPOSE_PROJECT_NAME" -f compose.test.yaml \
-    down --remove-orphans --rmi local) > "$run_dir/cleanup.log" 2>&1 || true
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-run_step providers make tests-providers || failed=1
 run_step static bash bin/check-static.sh || failed=1
 # These gates own independent databases, Compose projects and artifact trees.
 # Keep their logs and propagate every exit status, even when another gate fails.
 export snapshot run_dir report
 export -f run_step
-for gate in backend components e2e mutations; do
+for gate in backend components e2e workflows; do
   case "$gate" in
-    backend) command=(make tests-coverage) ;;
+    backend) command=(make tests-rust) ;;
     components) command=(make tests-front-components) ;;
     e2e) command=(make tests-e2e "ARGS=--repeat-each=$validation_repeats") ;;
-    mutations) command=(make tests-mutations) ;;
+    workflows) command=(make tests-rust-work tests-rust-document) ;;
   esac
   setsid bash -euo pipefail -c 'run_step "$@"' bash "$gate" "${command[@]}" &
   parallel_children+=("$!")
@@ -91,7 +84,6 @@ for index in "${!parallel_children[@]}"; do
   unset 'parallel_children[index]'
 done
 parallel_children=()
-run_step regressions make regression-check || failed=1
 run_step executor make tests-executor || failed=1
 run_step code make tests-code || failed=1
 run_step code-browser make tests-code-browser || failed=1

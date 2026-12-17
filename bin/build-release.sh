@@ -21,11 +21,11 @@ pin_release_service() {
 }
 images=()
 RELEASE_BUILD_REF="$release_ref" RELEASE_BUILD_SOURCE="$release_source" \
-  docker compose -f "$release_source/compose.release-build.yaml" build rust-backend frontend browser-executor ssh-executor code-executor
+  docker compose -f "$release_source/compose.release-build.yaml" build back frontend browser-executor ssh-executor code-executor
 for component in rust-back front browser-executor ssh-executor code-executor; do
   tag="galaris-release-$component:$release_ref"
   case "$component" in
-    rust-back) service=rust-backend ;;
+    rust-back) service=back ;;
     front) service=frontend ;;
     ssh-executor) service=ssh-executor ;;
     code-executor) service=code-executor ;;
@@ -45,18 +45,6 @@ for component in rust-back front browser-executor ssh-executor code-executor; do
   fi
   printf '%s %s\n' "$image_id" "$tag" >> "$release_output/IMAGE_IDS"
 done
-# The historical fixture server is used only on the qualification host. Bind
-# its digest to the evidence, without adding it to the exported image set.
-RELEASE_BUILD_REF="$release_ref" RELEASE_BUILD_SOURCE="$release_source" \
-  docker compose -f "$release_source/compose.release-build.yaml" --profile python-reference build backend
-reference_id=$(docker image inspect --format '{{.Id}}' "galaris-release-back:$release_ref")
-[[ "$reference_id" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 2
-printf '%s\n' "$reference_id" > "$release_output/REFERENCE_IMAGE_ID"
-docker run --rm --pull never --network none --entrypoint python \
-  -e APP_ENV=test -e AUTH_SECRET_KEY=release-smoke-auth-secret-000000001 \
-  -e BROWSER_EXECUTOR_TOKEN=release-smoke-browser-token-000001 \
-  -e ENCRYPTION_MASTER_KEY=release-smoke-encryption-key-00001 \
-  "$reference_id" -c 'import importlib.util; import shutil; import core.params.internal_secrets; assert importlib.util.find_spec("pytest") is None; assert importlib.util.find_spec("core.dbadmin.__main__") is None; assert shutil.which("atlas") is None'
 # Never regenerate after freezing sources: reject stale maps or incomplete packaged docs.
 docker run --rm --pull never --network none --read-only --cap-drop=ALL \
   --security-opt no-new-privileges:true --pids-limit 128 --memory 1g \
@@ -66,6 +54,6 @@ bash "$release_source/bin/documentation.sh" check
 docker save "${images[@]}" | gzip > "$release_output/images.tar.gz"
 (
   cd "$release_output"
-  sha256sum SOURCE_COMMIT REFERENCE_IMAGE_ID IMAGE_IDS compose.release.yaml images.tar.gz > SHA256SUMS
+  sha256sum SOURCE_COMMIT IMAGE_IDS compose.release.yaml images.tar.gz > SHA256SUMS
 )
 echo "Release built from $release_ref in $release_output. Verify and test this bundle before promotion."

@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
@@ -31,7 +32,7 @@ for (const width of [1440, 390]) test(`shared folders stay live in Documents and
   test.setTimeout(90_000)
   await page.setViewportSize({ width, height: 900 })
   const errors = collectPageErrors(page)
-  const fixture = await (await request.post('/api/__test/seed')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)

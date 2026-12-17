@@ -22,7 +22,7 @@ printf '%s\n' "$*" >> "$UPDATE_TEST_LOG"
 printf '%s\n' "${APP_ENV-unset}" >> "$UPDATE_TEST_LOG.env"
 source "$TEST_ONLINE_DOCKER"
 # Offline documentation commands must never run the application entrypoint.
-if [[ " $* " == *" run "* ]] && [[ "$*" == *project_context.py* || "$*" == *architecture_check.py* || "$*" == *"app.documentation "* ]]; then
+if [[ " $* " == *" run "* ]] && [[ "$*" == *project_context.py* || "$*" == *architecture_check.py* || "$*" == *"corpus "* ]]; then
     [[ " $* " == *" --entrypoint python "* ]] || { echo 'Documentation would start the application entrypoint' >&2; exit 1; }
 fi
 # Generated files belong to the operator, not the image's runtime user.
@@ -40,7 +40,7 @@ case " $* " in
             degraded) echo '{"status":"degraded","checks":{"database":{"status":"ok"},"mail":{"status":"error"}}}' ;;
             ready) echo '{"status":"ready","checks":{"database":{"status":"ok"}}}' ;;
         esac ;;
-    *" rust-backend generate-accessors "*)
+    *" back generate-accessors "*)
         case "${!#}" in
             privileges-ts|parameters-ts) echo "${UPDATE_TEST_ACCESSORS:-initial} ${!#}" ;;
             *) exit 2 ;;
@@ -58,14 +58,14 @@ case " $* " in
     *" dbadmin empty-database "*)
         if [[ "${!#}" == --compose ]]; then cat >/dev/null; fi ;;
     *" --entrypoint /usr/local/bin/galaris-backend sha256:"*" storage-compose"*)
-        cat >/dev/null; echo '{"services":{"rust-backend":{"user":"102:103"}}}' ;;
+        cat >/dev/null; echo '{"services":{"back":{"user":"102:103"}}}' ;;
     *" --entrypoint /usr/local/bin/galaris-backend sha256:"*" validate-standalone-compose "*)
         cat >/dev/null ;;
     *" logs "*)
         if [[ "${UPDATE_TEST_DIAGNOSTICS:-}" == 1 ]]; then
             echo 'Synthetic DbAdmin first error: original conversion cause'
             echo 'Synthetic DbAdmin stderr: chained database cause' >&2
-            echo '  File "core/dbadmin/actions.py", line 227, in run_actions'
+            echo '  at core/dbadmin/module_actions.rs:227 in run_actions'
             for ((line=1; line<=350; line++)); do echo "Synthetic startup detail $line"; done
             echo 'Synthetic DbAdmin final error: second independent action'
             echo 'password="synthetic-generated-password" Authorization: Bearer synthetic-generated-bearer'
@@ -96,7 +96,7 @@ case " $* " in
             fi
         fi
         ;;
-    *" documentation revision "*|*" app.documentation revision "*)
+    *" documentation revision "*|*" corpus revision "*)
         [[ "${UPDATE_TEST_FAILURE:-}" != documentation_revision ]] || exit 1
         printf '%064d\n' 1 ;;
     *" galaris-backend documentation refresh --expected-revision "*)
@@ -106,12 +106,12 @@ case " $* " in
         fi
         [[ "${UPDATE_TEST_FAILURE:-}" != documentation ]]
         ;;
-    *" app.documentation check "*) [[ "${UPDATE_TEST_FAILURE:-}" != documentation_sources ]] ;;
+    *" corpus check "*) [[ "${UPDATE_TEST_FAILURE:-}" != documentation_sources ]] ;;
     *" code-editor update "*) [[ "${UPDATE_TEST_FAILURE:-}" != editors ]] ;;
     *" config --services "*)
         [[ "${UPDATE_TEST_FAILURE:-}" != config ]] || exit 1
         [[ "$*" == *compose.rust-only.yaml* && "${UPDATE_TEST_FAILURE:-}" != wrong_overlay ]] || echo backend
-        printf '%s\n' rust-backend frontend browser-secrets browser-executor search ssh-executor
+        printf '%s\n' back frontend browser-secrets browser-executor search ssh-executor
         [[ " $* " != *compose.postgres.yaml* ]] || echo postgres
         [[ " $* " != *compose.turn.yaml* ]] || echo turn
         ;;
@@ -136,21 +136,21 @@ case " $* " in
         ;;
     *" ps -q "*) echo "container-${@: -1}" ;;
     *" config --format json "*)
-        printf '{"services":{"backend":{"image":"%s"},"rust-backend":{"image":"%s"}}}\n' "$legacy_image" "$rust_image" ;;
-    *" rust-backend storage-compose "*|*" rust-backend storage-compose-standalone "*)
+        printf '{"services":{"backend":{"image":"%s"},"back":{"image":"%s"}}}\n' "$legacy_image" "$rust_image" ;;
+    *" back storage-compose "*|*" back storage-compose-standalone "*)
         cat >/dev/null
         [[ "${UPDATE_TEST_FAILURE:-}" != storage_mounts ]] || exit 1
         case "${!#}" in 417:418|102:103|1000:1000) ;; *) exit 2 ;; esac
-        printf '{"services":{"rust-backend":{"user":"%s"}}}\n' "${!#}" ;;
-    *validate_backend_environment*|*" rust-backend validate-standalone-compose "*)
+        printf '{"services":{"back":{"user":"%s"}}}\n' "${!#}" ;;
+    *validate_backend_environment*|*" back validate-standalone-compose "*)
         cat >/dev/null
         [[ "${UPDATE_TEST_FAILURE:-}" != database_target ]] ;;
-    *" --entrypoint sh rust-backend -ec "*)
+    *" --entrypoint sh back -ec "*)
         [[ "${UPDATE_TEST_FAILURE:-}" != storage_access ]] || exit 23 ;;
     *" --compose-config "*)
         # Consume the exact Compose JSON instead of opening any real images.
         read -r config
-        [[ " $* " == *" $rust_image release promote /evidence --installed "* ]] || exit 2
+        [[ " $* " == *" $rust_image release promote /evidence --installed-rust "* ]] || exit 2
         [[ "$config" == *"\"$rust_image\""* ]] && [[ "${UPDATE_TEST_FAILURE:-}" != release_config ]] ;;
     *" inspect --format "*)
         [[ "${UPDATE_TEST_FAILURE:-}" != inspect ]] || exit 1
@@ -159,7 +159,7 @@ case " $* " in
             exit 0
         fi
         if [[ "$*" == *'{{.Config.User}}'* ]]; then
-            [[ "${@: -1}" == container-rust-backend ]] || exit 2
+            [[ "${@: -1}" == container-back ]] || exit 2
             case "${UPDATE_TEST_FAILURE:-}" in
                 root_identity) echo '0:0' ;;
                 named_identity) echo 'app' ;;
@@ -180,12 +180,12 @@ case " $* " in
                 if [[ "${UPDATE_TEST_STACK:-}" == oneoff ]]; then oneoff=True; fi
                 printf '%s|%s|' "$origin" "$oneoff"
             fi
-            echo "${UPDATE_TEST_DEPLOYMENT-coexistence-v1}"
+            echo "${UPDATE_TEST_DEPLOYMENT-rust-only-v1}"
             exit 0
         fi
         if [[ "$*" == *'{{range .Mounts}}{{if .RW}}'* ]]; then
             if [[ "${UPDATE_TEST_STACK:-}" != old_storage ]]; then
-                printf '%s\n' /data/files /data/memory /data/skills /data/thumbnails /data/service-catalog /data/plugins/catalog
+                printf '%s\n' /data/files /data/memory /data/skills /data/thumbnails /data/service-catalog /data/plugins/catalog /data/runs
                 if [[ "${UPDATE_TEST_DEPLOYMENT:-}" == rust-only-v1 && "${UPDATE_TEST_FAILURE:-}" != readonly ]]; then
                     echo /data/chat
                 else
@@ -202,7 +202,7 @@ case " $* " in
             case "$service" in
                 container-backend) echo "$legacy_image" ;;
                 container-code-executor) echo "$executor_image" ;;
-                container-rust-backend) echo "$rust_image" ;;
+                container-back) echo "$rust_image" ;;
                 *) echo "$frontend_image" ;;
             esac
             exit 0
@@ -217,21 +217,21 @@ case " $* " in
         fi
         if [[ "$service" == container-browser-secrets ]]; then
             echo 'exited|0|false||False'
-        elif [[ "$service" != container-backend && "$service" != container-rust-backend && "$service" != container-frontend ]]; then
-            echo 'running|0|false|healthy|False|coexistence-v1'
+        elif [[ "$service" != container-backend && "$service" != container-back && "$service" != container-frontend ]]; then
+            echo 'running|0|false|healthy|False|obsolete-layout'
         else
             case "${UPDATE_TEST_STACK:-}" in
-                stopped) echo 'exited|0|false|unhealthy|False|'"${UPDATE_TEST_DEPLOYMENT-coexistence-v1}" ;;
-                sigterm) echo 'exited|143|false||False|'"${UPDATE_TEST_DEPLOYMENT-coexistence-v1}" ;;
-                killed) echo 'exited|137|false||False|'"${UPDATE_TEST_DEPLOYMENT-coexistence-v1}" ;;
-                oom) echo 'exited|137|true||False|'"${UPDATE_TEST_DEPLOYMENT-coexistence-v1}" ;;
-                failed) echo 'exited|1|false||False|'"${UPDATE_TEST_DEPLOYMENT-coexistence-v1}" ;;
-                unhealthy) echo 'running|0|false|unhealthy|False|'"${UPDATE_TEST_DEPLOYMENT-coexistence-v1}" ;;
-                restarting) echo 'restarting|1|false||False|'"${UPDATE_TEST_DEPLOYMENT-coexistence-v1}" ;;
-                created) echo 'created|0|false||False|'"${UPDATE_TEST_DEPLOYMENT-coexistence-v1}" ;;
-                starting) echo 'running|0|false|starting|False|'"${UPDATE_TEST_DEPLOYMENT-coexistence-v1}" ;;
+                stopped) echo 'exited|0|false|unhealthy|False|'"${UPDATE_TEST_DEPLOYMENT-rust-only-v1}" ;;
+                sigterm) echo 'exited|143|false||False|'"${UPDATE_TEST_DEPLOYMENT-rust-only-v1}" ;;
+                killed) echo 'exited|137|false||False|'"${UPDATE_TEST_DEPLOYMENT-rust-only-v1}" ;;
+                oom) echo 'exited|137|true||False|'"${UPDATE_TEST_DEPLOYMENT-rust-only-v1}" ;;
+                failed) echo 'exited|1|false||False|'"${UPDATE_TEST_DEPLOYMENT-rust-only-v1}" ;;
+                unhealthy) echo 'running|0|false|unhealthy|False|'"${UPDATE_TEST_DEPLOYMENT-rust-only-v1}" ;;
+                restarting) echo 'restarting|1|false||False|'"${UPDATE_TEST_DEPLOYMENT-rust-only-v1}" ;;
+                created) echo 'created|0|false||False|'"${UPDATE_TEST_DEPLOYMENT-rust-only-v1}" ;;
+                starting) echo 'running|0|false|starting|False|'"${UPDATE_TEST_DEPLOYMENT-rust-only-v1}" ;;
                 oneoff) echo 'running|0|false|healthy|True' ;;
-                *) echo "running|0|false|healthy|False|${UPDATE_TEST_DEPLOYMENT-coexistence-v1}" ;;
+                *) echo "running|0|false|healthy|False|${UPDATE_TEST_DEPLOYMENT-rust-only-v1}" ;;
             esac
         fi
         ;;
@@ -248,16 +248,16 @@ case " $* " in
         fi ;;
     *" down "*) [[ "${UPDATE_TEST_FAILURE:-}" != down ]] ;;
     *" dbadmin volume-overlay "*) cat >/dev/null; echo "{}" ;;
-    *" rust-backend dbadmin init-data-volume "*) [[ "${UPDATE_TEST_FAILURE:-}" != data_permissions ]] ;;
-    *" stop frontend backend rust-backend "*)
+    *" back dbadmin init-data-volume "*) [[ "${UPDATE_TEST_FAILURE:-}" != data_permissions ]] ;;
+    *" stop frontend back "*)
         [[ "${UPDATE_TEST_FAILURE:-}" != quiescence ]] || exit 1
         if [[ -n "${UPDATE_TEST_CONTAINER_STATE:-}" ]]; then echo stopped > "$UPDATE_TEST_CONTAINER_STATE"; fi
         ;;
-    *" rm --force frontend backend rust-backend "*|*" rm --stop --force frontend backend rust-backend "*)
+    *" rm --force frontend back "*|*" rm --stop --force frontend back "*)
         [[ "${UPDATE_TEST_FAILURE:-}" != reset ]] || exit 1
         if [[ -n "${UPDATE_TEST_CONTAINER_STATE:-}" ]]; then echo removed > "$UPDATE_TEST_CONTAINER_STATE"; fi
         ;;
-    *" rust-backend dbadmin synchronize --python-coexist "*)
+    *" back dbadmin synchronize "*)
         [[ "$*" == *" -f artifacts/updates/compose.storage.json "* ]]
         [[ -z "${UPDATE_TEST_CONTAINER_STATE:-}" || "$(cat "$UPDATE_TEST_CONTAINER_STATE")" == stopped ]]
         if [[ "${UPDATE_TEST_FAILURE:-}" == rust_schema ]]; then
@@ -280,6 +280,7 @@ esac
 SH
 chmod +x "$case_dir/bin/docker"
 export PATH="$case_dir/bin:$PATH"
+export UPDATE_TEST_DEPLOYMENT=rust-only-v1
 export UPDATE_TEST_LOG="$case_dir/docker.log"
 export legacy_image="sha256:$(printf '%064d' 1)" executor_image="sha256:$(printf '%064d' 2)"
 export rust_image="sha256:$(printf '%064d' 3)" frontend_image="sha256:$(printf '%064d' 4)"
@@ -304,9 +305,9 @@ for deployment_state in running restarting unavailable missing; do
     if grep -Eq ' (build|run|stop|up|rm|start) ' "$UPDATE_TEST_LOG"; then exit 1; fi
 done
 run_update
-grep -q -- '-f compose.dev.yaml -f compose.rust-only.yaml build rust-backend frontend$' "$UPDATE_TEST_LOG"
-# Stop both application runtimes and the proxy before native convergence.
-grep -q ' stop frontend backend rust-backend$' "$UPDATE_TEST_LOG"
+grep -q -- '-f compose.dev.yaml -f compose.rust-only.yaml build back frontend$' "$UPDATE_TEST_LOG"
+# Stop the API and the proxy before native convergence.
+grep -q ' stop frontend back$' "$UPDATE_TEST_LOG"
 test "$(grep -c ' up ' "$UPDATE_TEST_LOG")" -eq 1
 grep -q ' up -d --no-build --no-recreate --pull never --wait --wait-timeout 300$' "$UPDATE_TEST_LOG"
 if grep -Eq ' (down|restart)( |$)' "$UPDATE_TEST_LOG"; then
@@ -349,12 +350,12 @@ done
     make --no-print-directory log >output.log 2>&1
     grep -q ' logs -f$' "$UPDATE_TEST_LOG"
     make --no-print-directory log SERVICE=backend >output.log 2>&1
-    grep -q ' logs -f -- rust-backend$' "$UPDATE_TEST_LOG"
+    grep -q ' logs -f -- back$' "$UPDATE_TEST_LOG"
     make --no-print-directory log SERVICE=frontend >output.log 2>&1
     grep -q ' logs -f -- frontend$' "$UPDATE_TEST_LOG"
     : > "$UPDATE_TEST_LOG"
     make --no-print-directory logs-back >output.log 2>&1
-    grep -q ' logs -f -- rust-backend$' "$UPDATE_TEST_LOG"
+    grep -q ' logs -f -- back$' "$UPDATE_TEST_LOG"
 
     # Exercise the installed SSH data path at the Docker boundary, including
     # failed exports. A partial archive must never be published as a backup.
@@ -367,15 +368,15 @@ done
     make --no-print-directory rebuild-memory-index ARGS='--all'
     make --no-print-directory rebuild-memory-links ARGS='--item-id 00000000-0000-4000-8000-000000000001 --without-suggestions'
     make --no-print-directory rebuild-messenger-contacts
-    grep -q ' exec -T rust-backend galaris-backend memory rebuild-source-memory --recreate --provider native$' "$UPDATE_TEST_LOG"
-    grep -q ' exec -T rust-backend galaris-backend memory rebuild-memory-index --all$' "$UPDATE_TEST_LOG"
-    grep -q ' exec -T rust-backend galaris-backend memory rebuild-memory-links --item-id 00000000-0000-4000-8000-000000000001 --without-suggestions$' "$UPDATE_TEST_LOG"
-    grep -q ' exec -T rust-backend galaris-backend rebuild-messenger-contacts$' "$UPDATE_TEST_LOG"
+    grep -q ' exec -T back galaris-backend memory rebuild-source-memory --recreate --provider native$' "$UPDATE_TEST_LOG"
+    grep -q ' exec -T back galaris-backend memory rebuild-memory-index --all$' "$UPDATE_TEST_LOG"
+    grep -q ' exec -T back galaris-backend memory rebuild-memory-links --item-id 00000000-0000-4000-8000-000000000001 --without-suggestions$' "$UPDATE_TEST_LOG"
+    grep -q ' exec -T back galaris-backend rebuild-messenger-contacts$' "$UPDATE_TEST_LOG"
 )
 
 # A refused live update must leave the storage used for the next start intact.
 storage="$case_dir/artifacts/updates/compose.storage.standalone.json"
-echo '{"services":{"rust-backend":{"user":"700:701"}}}' > "$storage"
+echo '{"services":{"back":{"user":"700:701"}}}' > "$storage"
 cp "$storage" "$case_dir/storage.before"
 if TEST_APPLICATION_STATE=running run_update APP_ENV=prod; then
     echo 'FAIL: replaced live storage configuration' >&2
@@ -387,7 +388,7 @@ if grep -Eq ' (stop|rm|up|start|down|restart|synchronize)( |$)' "$UPDATE_TEST_LO
 
 for app_mode in prod preprod pp test demo custom DEV ''; do
     run_update APP_ENV="$app_mode"
-    grep -q ' build rust-backend frontend$' "$UPDATE_TEST_LOG"
+    grep -q ' build back frontend$' "$UPDATE_TEST_LOG"
     test "$(sort -u "$UPDATE_TEST_LOG.env")" = "$app_mode"
     ! grep -q 'compose.dev.yaml' "$UPDATE_TEST_LOG"
     run_update APP_ENV="$app_mode" RELEASE_DIR=/synthetic-qualified-release
@@ -417,12 +418,12 @@ sha256sum "${map_files[@]}" > "$case_dir/maps.before"
 for app_mode in dev prod demo pp test custom DEV ''; do
     UPDATE_TEST_STALE_DOCS=1 UPDATE_TEST_FAILURE=documentation_sources run_update APP_ENV="$app_mode"
     sha256sum --status --check "$case_dir/maps.before"
-    if grep -Eq 'project_context.py|navigation-context.mjs|architecture_check.py|app.documentation check' "$UPDATE_TEST_LOG"; then
+    if grep -Eq 'project_context.py|navigation-context.mjs|architecture_check.py|corpus check' "$UPDATE_TEST_LOG"; then
         echo 'FAIL: update reran development documentation generation or checks' >&2
         exit 1
     fi
     awk '
-        / build rust-backend frontend$/ { build = NR }
+        / build back frontend$/ { build = NR }
         / up -d --no-build --no-recreate --pull never --wait / { ready = NR }
         /galaris-backend documentation refresh --expected-revision/ { refresh = NR }
         END { exit !(build && ready > build && refresh > ready) }
@@ -466,7 +467,7 @@ for app_mode in dev prod; do
                 exit 1
             fi
         elif [[ "$failure" == readiness ]]; then
-            grep -Eq ' logs --no-color --timestamps --since [^ ]+ backend rust-backend$' "$UPDATE_TEST_LOG"
+            grep -Eq ' logs --no-color --timestamps --since [^ ]+ back$' "$UPDATE_TEST_LOG"
         elif grep -q 'Update complete' "$case_dir/output.log"; then
             echo 'FAIL: update reported success with unavailable documentation' >&2
             exit 1
@@ -483,18 +484,18 @@ unset UPDATE_TEST_FAILURE
 for app_mode in dev prod; do
     run_update APP_ENV="$app_mode"
     awk '
-        / build rust-backend frontend$/ { build = NR }
-        / stop frontend backend rust-backend$/ { stop = NR }
-        / run .* rust-backend dbadmin synchronize --python-coexist$/ { schema = NR; count++ }
-        / rm --force frontend backend rust-backend$/ { reset = NR }
+        / build back frontend$/ { build = NR }
+        / stop frontend back$/ { stop = NR }
+        / run .* back dbadmin synchronize$/ { schema = NR; count++ }
+        / rm --force frontend back$/ { reset = NR }
         / up -d .*--wait / { ready = NR }
         /exec -T frontend wget .*\/api\/health\/ready/ { routed = NR }
-        /exec -T rust-backend galaris-backend documentation refresh --expected-revision/ { refresh = NR }
+        /exec -T back galaris-backend documentation refresh --expected-revision/ { refresh = NR }
         END { exit !(build && stop > build && schema > stop && reset > schema && ready > reset && count == 1 && routed > ready && refresh > routed) }
     ' "$UPDATE_TEST_LOG"
     expected=$(printf '%064d\n' 1)
-    grep -q "exec -T rust-backend galaris-backend documentation refresh --expected-revision $expected$" "$UPDATE_TEST_LOG"
-    ! grep -Eq 'python -m core\.dbadmin|compose\.rust(-dev)?\.yaml' "$UPDATE_TEST_LOG"
+    grep -q "exec -T back galaris-backend documentation refresh --expected-revision $expected$" "$UPDATE_TEST_LOG"
+    ! grep -Eq '(run|exec) .* backend |compose\.rust(-dev)?\.yaml' "$UPDATE_TEST_LOG"
     if UPDATE_TEST_FAILURE=rust_schema run_update APP_ENV="$app_mode"; then
         echo 'FAIL: Rust update proceeded without schema convergence' >&2
         exit 1
@@ -504,7 +505,7 @@ for app_mode in dev prod; do
     grep -q 'stage=rust-schema status=failed exit_code=19$' "$case_dir/$journal"
     grep -q 'PostgreSQL conversion refused (SQLSTATE XX000)' "$case_dir/$journal"
     grep -q 'at core/dbadmin/mod.rs:345 token=\*\*\*' "$case_dir/$journal"
-    if grep -Eq ' rm | up -d .*--wait|documentation refresh|python -m core\.dbadmin' "$UPDATE_TEST_LOG" ||
+    if grep -Eq ' rm | up -d .*--wait|documentation refresh|(run|exec) .* backend ' "$UPDATE_TEST_LOG" ||
         grep -Eq 'Update complete|synthetic-rust-secret' "$case_dir/output.log" "$case_dir/$journal"; then
         echo 'FAIL: Rust readiness ran before schema convergence, or diagnostics leaked a secret' >&2
         exit 1
@@ -543,40 +544,21 @@ if UPDATE_TEST_FAILURE=rust_schema env -u MAKEOVERRIDES MAKEFLAGS= make --no-pri
     echo 'FAIL: start bypassed the failed migration' >&2
     exit 1
 fi
-grep -q ' rust-backend dbadmin synchronize --python-coexist$' "$UPDATE_TEST_LOG"
+grep -q ' back dbadmin synchronize$' "$UPDATE_TEST_LOG"
 test -d "$case_dir/artifacts/.dbadmin-pending"
 if grep -Eq ' (up|rm) ' "$UPDATE_TEST_LOG"; then exit 1; fi
 : > "$UPDATE_TEST_LOG"
 
-touch "$case_dir/verified-backup.tar.gz"
-if env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" restore APP_ENV=dev \
-    FILE="$case_dir/verified-backup.tar.gz" > "$case_dir/output.log" 2>&1; then
-    echo 'FAIL: pre-migration restore accepted a missing archive utility' >&2
-    exit 1
-fi
-grep -q 'Pre-migration backup requires' "$case_dir/output.log"
-if grep -Eq ' (run|up|stop|rm) ' "$UPDATE_TEST_LOG"; then exit 1; fi
-mkdir -p "$case_dir/back-python/core"
-printf 'raise SystemExit("Synthetic archive fixture must never run")\n' > "$case_dir/back-python/core/backup.py"
-env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" restore APP_ENV=dev \
-    FILE="$case_dir/verified-backup.tar.gz" > "$case_dir/output.log" 2>&1
-grep -Fq 'inspect --format {{.Image}} container-backend' "$UPDATE_TEST_LOG"
-grep -Fq 'if eq .Destination "/data"' "$UPDATE_TEST_LOG"
-grep -Fq 'inspect --format {{json .Config.Env}} container-backend' "$UPDATE_TEST_LOG"
-grep -Fq -- "-e GALARIS_BACKUP_IMAGE=$UPDATE_TEST_PREVIOUS_BACKEND" "$UPDATE_TEST_LOG"
-grep -Fq -- "$case_dir/back-python/core/backup.py:/backup-command.py:ro" "$UPDATE_TEST_LOG"
-grep -Fq 'backend /backup-command.py restore /backup/verified-backup.tar.gz' "$UPDATE_TEST_LOG"
-test "$(cat "$UPDATE_TEST_CONTAINER_STATE")" = stopped
-
+# Actual offline restore, drift and archive rejection run in tests-backup.
 run_update APP_ENV=dev
 test ! -e "$case_dir/artifacts/.dbadmin-pending"
-grep -q ' rust-backend dbadmin synchronize --python-coexist$' "$UPDATE_TEST_LOG"
+grep -q ' back dbadmin synchronize$' "$UPDATE_TEST_LOG"
 test "$(cat "$UPDATE_TEST_CONTAINER_STATE")" = running
 unset UPDATE_TEST_CONTAINER_STATE UPDATE_TEST_PREVIOUS_BACKEND UPDATE_TEST_DATA_MOUNT
 : > "$UPDATE_TEST_LOG"
 UPDATE_TEST_STACK=stopped env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" start APP_ENV=dev > "$case_dir/output.log" 2>&1
 grep -q ' up -d --no-build --no-recreate ' "$UPDATE_TEST_LOG"
-grep -q 'dbadmin synchronize' "$UPDATE_TEST_LOG"
+if grep -q 'dbadmin synchronize' "$UPDATE_TEST_LOG"; then exit 1; fi
 echo 'PASS: failed migration preserves restore metadata, blocks plain start, and requires convergence on retry'
 
 # Preserve the first error, every later error and stderr, even beyond the old
@@ -736,17 +718,17 @@ for failure in none release_config rust_schema readiness editors; do
     grep -q 'final error: second independent action' "$release_case/$journal"
     grep -q -- "-f $release_fixture/compose.release.yaml -f artifacts/updates/compose.storage.json logs --no-color --timestamps --since " "$UPDATE_TEST_LOG"
     if [[ "$failure" == readiness ]]; then
-        # This retry must still be treated as an upgrade of the installed pair.
-        grep -Fq -- "release promote /evidence --installed $legacy_image --installed-rust $rust_image --compose-config" "$UPDATE_TEST_LOG"
+        # This retry must still be treated as an upgrade of the installed image.
+        grep -Fq -- "release promote /evidence --installed-rust $rust_image --compose-config" "$UPDATE_TEST_LOG"
         grep -q 'stage=readiness status=failed exit_code=1$' "$release_case/$journal"
         continue
     fi
-    grep -q -- "-f $release_fixture/compose.release.yaml -f artifacts/updates/compose.storage.standalone.json .*compose.rust-only.yaml exec -T rust-backend galaris-backend code-editor update" "$UPDATE_TEST_LOG"
+    grep -q -- "-f $release_fixture/compose.release.yaml -f artifacts/updates/compose.storage.standalone.json .*compose.rust-only.yaml exec -T back galaris-backend code-editor update" "$UPDATE_TEST_LOG"
     grep -q "compose.rust-only.yaml up -d --no-build --pull never" "$UPDATE_TEST_LOG"
     awk '
-        / stop frontend backend rust-backend$/ { stop = NR }
-        / run .*rust-backend dbadmin synchronize --python-coexist$/ { schema = NR }
-        / rm --force frontend backend rust-backend$/ { reset = NR }
+        / stop frontend back$/ { stop = NR }
+        / run .*back dbadmin synchronize$/ { schema = NR }
+        / rm --force frontend back$/ { reset = NR }
         / up -d --no-build --pull never --wait / { ready = NR }
         /galaris-backend documentation refresh --expected-revision/ { refresh = NR }
         /galaris-backend code-editor update/ { editors = NR }
@@ -755,14 +737,14 @@ for failure in none release_config rust_schema readiness editors; do
 done
 unset UPDATE_TEST_CONTAINER_STATE
 # A subsequent release takes its provenance from the installed Rust image.
-# There is no Python service container to inspect or recreate.
+# There is no second API container to inspect or recreate.
 : > "$UPDATE_TEST_LOG"
 UPDATE_TEST_STACK=healthy UPDATE_TEST_DEPLOYMENT=rust-only-v1 \
     bash "$release_case/bin/update-release.sh" "$release_fixture" -f compose.yaml > "$case_dir/output.log" 2>&1
-grep -Fq -- "$rust_image release promote /evidence --installed  --installed-rust $rust_image --compose-config" "$UPDATE_TEST_LOG"
+grep -Fq -- "$rust_image release promote /evidence --installed-rust $rust_image --compose-config" "$UPDATE_TEST_LOG"
 grep -q 'compose.rust-only.yaml up -d --no-build --pull never' "$UPDATE_TEST_LOG"
 if grep -Eq ' (ps -q|exec -T) backend( |$)' "$UPDATE_TEST_LOG"; then
-    echo 'FAIL: release depended on a live Python service' >&2
+    echo 'FAIL: release depended on a second API' >&2
     exit 1
 fi
 # No image may run until one immutable Rust verifier has been identified.
@@ -788,7 +770,7 @@ echo 'PASS: prepared releases require Rust convergence before readiness and main
 : > "$UPDATE_TEST_LOG"
 UPDATE_TEST_DEPLOYMENT=rust-only-v1 UPDATE_TEST_STACK=healthy env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" docs-update APP_ENV=dev \
     WEBRTC_TURN_MODE=disabled POSTGRES_MODE=embedded > "$case_dir/output.log" 2>&1
-grep -q 'exec -T rust-backend galaris-backend documentation refresh --expected-revision' "$UPDATE_TEST_LOG"
+grep -q 'exec -T back galaris-backend documentation refresh --expected-revision' "$UPDATE_TEST_LOG"
 if grep -Eq ' (up|stop|rm|restart)( |$)' "$UPDATE_TEST_LOG"; then
     echo 'FAIL: documentation refresh disrupted application services' >&2
     exit 1
@@ -813,7 +795,7 @@ done
 # Missing APP_ENV defaults to production, including in child Make invocations.
 : > "$case_dir/.env"
 run_update
-grep -q ' build rust-backend frontend$' "$UPDATE_TEST_LOG"
+grep -q ' build back frontend$' "$UPDATE_TEST_LOG"
 test "$(sort -u "$UPDATE_TEST_LOG.env")" = prod
 
 # An explicit shell environment wins over .env and reaches Docker.
@@ -821,47 +803,26 @@ printf 'APP_ENV=prod\n' > "$case_dir/.env"
 : > "$UPDATE_TEST_LOG"
 UPDATE_TEST_STACK=healthy env -u MAKEOVERRIDES MAKEFLAGS= APP_ENV=dev make --no-print-directory -C "$case_dir" update \
     WEBRTC_TURN_MODE=disabled POSTGRES_MODE=embedded > "$case_dir/output.log" 2>&1
-grep -q -- '-f compose.dev.yaml -f compose.rust-only.yaml build rust-backend frontend$' "$UPDATE_TEST_LOG"
+grep -q -- '-f compose.dev.yaml -f compose.rust-only.yaml build back frontend$' "$UPDATE_TEST_LOG"
 
 # An explicitly empty label also overrides .env and never enables development.
 : > "$UPDATE_TEST_LOG"
 UPDATE_TEST_STACK=healthy env -u MAKEOVERRIDES MAKEFLAGS= APP_ENV= make --no-print-directory -C "$case_dir" update \
     WEBRTC_TURN_MODE=disabled POSTGRES_MODE=embedded > "$case_dir/output.log" 2>&1
-grep -q ' build rust-backend frontend$' "$UPDATE_TEST_LOG"
+grep -q ' build back frontend$' "$UPDATE_TEST_LOG"
 ! grep -q 'compose.dev.yaml' "$UPDATE_TEST_LOG"
 echo 'PASS: dev/prod updates, build/readiness failures and environment guards'
 
-# An installed pair migrates directly without starting the Python API.
-for app_mode in dev prod demo; do
-    printf 'APP_ENV=%s\nWEBRTC_TURN_MODE=disabled\n' "$app_mode" > "$case_dir/.env"
-    for failure in none build readiness; do
-        : > "$UPDATE_TEST_LOG"
-        if UPDATE_TEST_STACK=healthy UPDATE_TEST_FAILURE="$failure" env -u APP_ENV -u MAKEOVERRIDES MAKEFLAGS= \
-            make --no-print-directory -C "$case_dir" start > "$case_dir/output.log" 2>&1; then
-            test "$failure" = none
-        else
-            test "$failure" != none
-        fi
-        if ! grep -q 'compose.rust-only.yaml build rust-backend frontend$' "$UPDATE_TEST_LOG"; then
-            echo 'FAIL: start reused potentially stale images without building current sources' >&2
-            exit 1
-        fi
-        if [[ "$failure" == build ]]; then
-            if grep -Eq ' (down|up|rm|stop)( |$)' "$UPDATE_TEST_LOG"; then
-                echo 'FAIL: start changed containers after a failed build' >&2
-                exit 1
-            fi
-        else
-            grep -q ' rust-backend dbadmin synchronize --python-coexist$' "$UPDATE_TEST_LOG"
-            grep -q 'compose.rust-only.yaml up -d --no-build --no-recreate --pull never --wait --wait-timeout 300$' "$UPDATE_TEST_LOG"
-            if grep -Eq ' (build|run|exec) (.* )?backend( |$)' "$UPDATE_TEST_LOG"; then exit 1; fi
-            if [[ "$failure" == readiness ]]; then
-                grep -Eq ' logs --no-color --timestamps --since [^ ]+ backend rust-backend$' "$UPDATE_TEST_LOG"
-            fi
-        fi
-    done
+# Unknown and mixed installations require explicit migration before startup.
+for action in start update; do
+    : > "$UPDATE_TEST_LOG"
+    if UPDATE_TEST_STACK=healthy UPDATE_TEST_FAILURE=mixed env -u MAKEOVERRIDES MAKEFLAGS= \
+        make --no-print-directory -C "$case_dir" "$action" APP_ENV=dev > "$case_dir/output.log" 2>&1; then
+        echo "FAIL: $action accepted a mixed installation" >&2
+        exit 1
+    fi
+    if grep -Eq ' (build|up|stop|rm|run) ' "$UPDATE_TEST_LOG"; then exit 1; fi
 done
-echo 'PASS: start migrates the installed pair to Rust and propagates build/readiness failures'
 
 # Healthy or intentionally stopped containers are reused, including a completed initializer.
 for stack in healthy stopped sigterm killed starting; do
@@ -943,30 +904,30 @@ if grep -Eq ' (up|rm) ' "$UPDATE_TEST_LOG"; then exit 1; fi
 UPDATE_TEST_STACK=healthy UPDATE_TEST_DEPLOYMENT=rust-only-v1 \
     env -u APP_ENV -u MAKEOVERRIDES MAKEFLAGS= \
     make --no-print-directory -C "$case_dir" restart > "$case_dir/output.log" 2>&1
-awk '/ dbadmin synchronize / { sync_count++ } / up / { if (sync_count != 1) exit 1; ready++ }
+awk '/ dbadmin synchronize$/ { sync_count++ } / up / { if (sync_count != 1) exit 1; ready++ }
     END { if (ready != 1) exit 1 }' "$UPDATE_TEST_LOG"
 test ! -e "$case_dir/artifacts/.dbadmin-pending"
 for failure in readiness routed_readiness documentation; do
     if rust_only "$failure"; then echo "Standalone ignored $failure" >&2; exit 1; fi
-    grep -Eq ' logs --no-color --timestamps --since [^ ]+ backend rust-backend$' "$UPDATE_TEST_LOG"
+    grep -Eq ' logs --no-color --timestamps --since [^ ]+ back$' "$UPDATE_TEST_LOG"
 done
 rust_only none
 if grep -Eq ' (run|build|exec) (.* )?backend( |$)' "$UPDATE_TEST_LOG"; then
-    echo 'Standalone required a Python backend image' >&2
+    echo 'Standalone required an extra API image' >&2
     exit 1
 fi
-grep -q ' rust-backend storage-compose 417:418$' "$UPDATE_TEST_LOG"
-grep -q ' rust-backend storage-compose-standalone 417:418$' "$UPDATE_TEST_LOG"
-grep -q ' rust-backend validate-standalone-compose$' "$UPDATE_TEST_LOG"
-grep -q 'compose.rust-only.yaml run .* --entrypoint sh rust-backend -ec ' "$UPDATE_TEST_LOG"
-grep -q 'compose.dev.yaml -f compose.rust-only.yaml build rust-backend frontend$' "$UPDATE_TEST_LOG"
-grep -q ' stop frontend backend rust-backend$' "$UPDATE_TEST_LOG"
-grep -q ' rust-backend dbadmin synchronize --python-coexist$' "$UPDATE_TEST_LOG"
-grep -q ' rm --force frontend backend rust-backend$' "$UPDATE_TEST_LOG"
+grep -q ' back storage-compose 417:418$' "$UPDATE_TEST_LOG"
+grep -q ' back storage-compose-standalone 417:418$' "$UPDATE_TEST_LOG"
+grep -q ' back validate-standalone-compose$' "$UPDATE_TEST_LOG"
+grep -q 'compose.rust-only.yaml run .* --entrypoint sh back -ec ' "$UPDATE_TEST_LOG"
+grep -q 'compose.dev.yaml -f compose.rust-only.yaml build back frontend$' "$UPDATE_TEST_LOG"
+grep -q ' stop frontend back$' "$UPDATE_TEST_LOG"
+grep -q ' back dbadmin synchronize$' "$UPDATE_TEST_LOG"
+grep -q ' rm --force frontend back$' "$UPDATE_TEST_LOG"
 test "$(grep -c ' up ' "$UPDATE_TEST_LOG")" -eq 1
 grep -q 'compose.storage.standalone.json .*compose.rust-only.yaml up -d --no-build --no-recreate --pull never --wait' "$UPDATE_TEST_LOG"
 grep -q 'frontend wget .*api/health/ready$' "$UPDATE_TEST_LOG"
-grep -q 'rust-backend galaris-backend documentation refresh --expected-revision ' "$UPDATE_TEST_LOG"
+grep -q 'back galaris-backend documentation refresh --expected-revision ' "$UPDATE_TEST_LOG"
 # Standalone survives stop/start and restart.
 for action in start restart; do
     : > "$UPDATE_TEST_LOG"
@@ -1009,14 +970,17 @@ if UPDATE_TEST_STACK=healthy UPDATE_TEST_DEPLOYMENT= \
 fi
 if grep -Eq ' (build|run|up|rm|stop) ' "$UPDATE_TEST_LOG"; then exit 1; fi
 : > "$UPDATE_TEST_LOG"
-UPDATE_TEST_STACK=old_storage env -u MAKEOVERRIDES MAKEFLAGS= \
-    make --no-print-directory -C "$case_dir" start APP_ENV=dev > "$case_dir/output.log" 2>&1
-grep -q ' rust-backend storage-compose-standalone 417:418$' "$UPDATE_TEST_LOG"
-grep -q ' compose.rust-only.yaml up -d --no-build --no-recreate ' "$UPDATE_TEST_LOG"
+if UPDATE_TEST_STACK=old_storage env -u MAKEOVERRIDES MAKEFLAGS= \
+    make --no-print-directory -C "$case_dir" start APP_ENV=dev > "$case_dir/output.log" 2>&1; then
+    echo 'FAIL: start accepted missing storage mounts' >&2
+    exit 1
+fi
+grep -q 'missing its required storage mounts' "$case_dir/output.log"
+if grep -Eq ' (build|run|up|rm|stop) ' "$UPDATE_TEST_LOG"; then exit 1; fi
 : > "$UPDATE_TEST_LOG"
 env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" sync-db APP_ENV=dev \
     WEBRTC_TURN_MODE=disabled POSTGRES_MODE=embedded > "$case_dir/output.log" 2>&1
-grep -q 'exec -T rust-backend galaris-backend dbadmin synchronize --python-coexist --mode development$' "$UPDATE_TEST_LOG"
+grep -q 'exec -T back galaris-backend dbadmin synchronize --mode development$' "$UPDATE_TEST_LOG"
 test "$(wc -l < "$UPDATE_TEST_LOG")" -eq 1
 : > "$UPDATE_TEST_LOG"
 generate=(env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" generate-accessors
@@ -1030,8 +994,6 @@ test ! -s "$UPDATE_TEST_LOG"
 test ! -e "$case_dir/back"
 test "$(<"$case_dir/front/core/authorize/definitions.ts")" = 'initial privileges-ts'
 test "$(<"$case_dir/front/core/params/generatedAccess.ts")" = 'initial parameters-ts'
-mkdir -p "$case_dir/back-python/core/authorize"
-echo 'untouched' > "$case_dir/back-python/core/authorize/definitions.py"
 if UPDATE_TEST_FAILURE=parameters-ts UPDATE_TEST_ACCESSORS=partial "${generate[@]}" APP_ENV=dev > "$case_dir/output.log" 2>&1; then
     echo 'FAIL: incomplete parameter accessors were published' >&2
     exit 1
@@ -1040,11 +1002,10 @@ test "$(<"$case_dir/front/core/authorize/definitions.ts")" = 'initial privileges
 test "$(<"$case_dir/front/core/params/generatedAccess.ts")" = 'initial parameters-ts'
 UPDATE_TEST_ACCESSORS=updated "${generate[@]}" APP_ENV=dev > "$case_dir/output.log" 2>&1
 test ! -e "$case_dir/back"
-test "$(<"$case_dir/back-python/core/authorize/definitions.py")" = 'untouched'
 test "$(<"$case_dir/front/core/authorize/definitions.ts")" = 'updated privileges-ts'
 test "$(<"$case_dir/front/core/params/generatedAccess.ts")" = 'updated parameters-ts'
 if grep -Eq 'dbadmin synchronize| (run|build|exec) (.* )?backend( |$)' "$UPDATE_TEST_LOG"; then exit 1; fi
-echo 'PASS: Rust publishes both UI accessors without partial writes or changes to the legacy reference'
+echo 'PASS: Rust publishes both UI accessors without partial writes'
 printf 'APP_ENV=prod\n' > "$case_dir/.env"
 echo 'PASS: obsolete containers require Rust convergence'
 

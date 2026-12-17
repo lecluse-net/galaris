@@ -219,7 +219,7 @@ files remain linked to the originating work. Each provider retains its own capab
 ## Choose models and harnesses for the work
 
 Profiles group conversational, execution and specialised resources, allowing several providers or
-local models to coexist. Select the harness in the Agent record. The Rust server uses Rig and Claude Agent. The Python reference uses Pydantic AI and Claude Agent. Hermes, Codex and DeepSeek Harness have dedicated runtimes. In Chat, `@deep` opens a session with the agent’s assigned harness. [Use Claude Agent](components/claude-agent.md)
+local models to coexist. Select the harness in the Agent record. The Rust server uses Rig and Claude Agent. Hermes, Codex and DeepSeek Harness have dedicated runtimes. In Chat, `@deep` opens a session with the agent’s assigned harness. [Use Claude Agent](components/claude-agent.md)
 
 Bounded choices—routing a work item, selecting a Topic or recognising already-covered knowledge—can use
 a **Decision model**, such as JEV through OpenRouter. Drafting remains with a text model. Traces and

@@ -6,7 +6,7 @@ test_service_naming_upgrade() {
     local policy_action=app.services.retire_conversation_flag
     local identity_before identity_after rejected upgraded repeated receipt rls_ddl connection_id preview journal
 
-    preview=$(dbadmin synchronize --python-coexist --mode test --dry-run)
+    preview=$(dbadmin synchronize --mode test --dry-run)
     [[ "$preview" == *'"verdict":"converged"'* ]]
 
     database <<'SQL' >/dev/null

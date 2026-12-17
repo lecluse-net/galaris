@@ -23,7 +23,7 @@ jobs:
   required:
     name: Quality required
     if: always()
-    needs: [static, claude-smoke, providers, backend-tests, frontend-components, chat-e2e, restore, dependency-review]
+    needs: [static, providers, backend-tests, frontend-components, chat-e2e, restore, dependency-review]
     runs-on: ubuntu-latest
     steps:
       - env:
@@ -36,7 +36,7 @@ jobs:
           .value.result == "success" or
           (.key == "dependency-review" and $event != "pull_request" and .value.result == "skipped") or
           ($full == "false" and .value.result == "skipped" and
-          (.key | IN("claude-smoke", "providers", "backend-tests", "frontend-components", "chat-e2e", "restore"))))'
+          (.key | IN("providers", "backend-tests", "frontend-components", "chat-e2e", "restore"))))'
           <<< "$RESULTS"
 
   static:
@@ -45,6 +45,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Prepare non-production secrets
         run: |
@@ -102,84 +104,12 @@ jobs:
           docker run --rm galaris-browser-quality npm test
           docker run --rm galaris-browser-quality npm audit --omit=dev --audit-level=high
 
-  claude-smoke:
-    name: Python reference and embedded Claude SDK smoke test
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.full == true }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 75
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Build Python reference quality image
-        run: >-
-          docker build
-          --build-context code_executor=./code-executor
-          --build-context galaris_exec_source=./galaris-exec
-          --build-context product_docs=./docs
-          --build-context project_docs=./project
-          --target builder --tag galaris-back-quality back-python
-
-      - name: Python reference strict typing
-        run: >-
-          docker run --rm --network none
-          --env APP_ENV=test
-          --env AUTH_SECRET_KEY=ci-auth-secret-ci-auth-secret-0001
-          --env BROWSER_EXECUTOR_TOKEN=ci-browser-token-ci-browser-00001
-          --env ENCRYPTION_MASTER_KEY=ci-encryption-secret-ci-encryption-01
-          --volume "$PWD/plugins/sample:/app/plugins/sample:ro"
-          galaris-back-quality
-          python -m pyright
-
-      - name: High-confidence Python lint
-        run: docker run --rm galaris-back-quality ruff check app core bridge scripts main.py
-      - name: Every reference source has a coverage floor
-        run: >-
-          docker run --rm galaris-back-quality
-          python scripts/check_critical_coverage.py --check-inventory --config coverage-all-domains.json
-      - name: Format extracted reliability modules
-        run: docker run --rm galaris-back-quality python scripts/check_format.py --check
-
-      - name: Detect changes that can affect the embedded Claude execution
-        id: changes
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          set -euo pipefail
-          if [[ -n "$BASE" ]] && git cat-file -e "${BASE}^{commit}" && git diff --quiet "$BASE" HEAD -- \
-            .github/workflows/quality.yml compose.release-build.yaml back back-python/Dockerfile back-python/pyproject.toml back-python/uv.lock \
-            back-python/app/agent back-python/app/conversation back-python/app/file_share back-python/app/harness back-python/app/llm back-python/app/mcp \
-            back-python/app/services back-python/app/task back-python/core back-python/scripts/qualify_embedded_harness_image.py \
-            bin/test-embedded-harness-image.sh; then
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Build the backend image
-        if: steps.changes.outputs.run == 'true'
-        run: RELEASE_BUILD_SOURCE="$PWD" RELEASE_BUILD_REF="$GITHUB_SHA" docker compose -f compose.release-build.yaml --profile python-reference build backend rust-backend
-      - name: Exercise a Claude Task and its physical provider trace
-        if: steps.changes.outputs.run == 'true'
-        env:
-          EMBEDDED_HARNESS_MODE: smoke
-          EMBEDDED_HARNESS_IMAGE: galaris-release-back:${{ github.sha }}
-          EMBEDDED_HARNESS_RUST_IMAGE: galaris-release-rust-back:${{ github.sha }}
-          EMBEDDED_HARNESS_REVISION: ${{ github.sha }}
-        run: make tests-embedded-harness-image
-      - name: Preserve the smoke test evidence
-        if: always() && steps.changes.outputs.run == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: embedded-claude-smoke
-          path: artifacts/embedded-harness-image/
-          if-no-files-found: ignore
-          retention-days: 14
 
   providers:
-    name: Provider SDK and admission contracts
+    name: Rust agent inference
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.full == true }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Prepare isolated configuration
@@ -187,18 +117,11 @@ jobs:
           cp .env.example .env
           sed -i 's/^APP_ENV=prod$/APP_ENV=test/' .env
           bash bin/update-secrets.sh
-      - name: Exercise SDK requests, provider policies and Task admission
-        run: make tests-providers
-      - name: Preserve provider contract results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: provider-contracts
-          path: artifacts/provider-contracts.xml
-          retention-days: 14
+      - name: Exercise native agent inference with synthetic providers
+        run: make tests-rust-agent
 
   backend-tests:
-    name: Rust backend and Python reference coverage
+    name: Rust backend and workflow tests
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.full == true }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
@@ -215,32 +138,8 @@ jobs:
 
       - name: Test Rust against isolated PostgreSQL
         run: make tests-rust
-      - name: Run Python reference suite with critical branch coverage
-        env:
-          COVERAGE_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          if [[ "$COVERAGE_DIFF_BASE" =~ ^0+$ ]]; then unset COVERAGE_DIFF_BASE; fi
-          make tests-coverage
-      - name: Lifecycle tests detect weakened guards
-        run: make tests-mutations
-      - name: Regression evidence remains executable
-        run: make regression-check
-      - name: Preserve coverage report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: critical-branch-coverage
-          path: |
-            artifacts/coverage.xml
-            artifacts/coverage-domains.json
-            artifacts/coverage-full.xml
-            artifacts/coverage-full.json
-            artifacts/coverage-all-floors.json
-            artifacts/coverage-html/
-            artifacts/backend-junit.xml
-            artifacts/mutations.json
-            artifacts/regression-evidence.json
-          retention-days: 14
+      - name: Exercise Work and Document persistence
+        run: make tests-rust-work tests-rust-document
 
   frontend-components:
     name: Vue component behaviors
@@ -270,6 +169,8 @@ jobs:
         browser: [chromium, firefox, webkit]
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Run isolated workflows on ${{ matrix.browser }}
         run: make tests-e2e ARGS='--project=${{ matrix.browser }} --repeat-each=1 --max-failures=0'
       - name: Preserve browser traces and service logs
@@ -284,7 +185,7 @@ jobs:
     name: Restore and runtime recovery rehearsal
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.full == true }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:

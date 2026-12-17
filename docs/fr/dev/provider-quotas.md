@@ -19,7 +19,7 @@ le solde d’un compte utilisé par d’autres clients.
 | Fournisseur | Disponibilité dans Galaris | Information récupérable et conditions | Référence |
 |---|---|---|---|
 | Fireworks AI | Solde non intégré ; aucun panneau affiché | Aucune route publique de solde prépayé identifiée. `monthly-spend-usd` fournit un plafond de dépenses et son usage, pas l’argent disponible. La route du portail `/api/billing/balance` refuse la clé API testée (401). Aucune jauge de plafond ne remplace le solde. | [Facturation](https://app.fireworks.ai/account/billing), [quotas du compte](https://docs.fireworks.ai/guides/quotas_usage/account-quotas), [Get Quota](https://docs.fireworks.ai/api-reference/get-quota) |
-| ChatGPT / Codex | Intégré | Fenêtres du compte OAuth connecté et solde `credits.balance` en crédits, sans plafond ni pourcentage inventés ; propriété Galaris et rafraîchissement existants. Montants absents ou crédits illimités non présentés comme zéro. Interface spécifique à ChatGPT, distincte de l’API OpenAI et de ses crédits. | [Contrat et tests du bridge](../../../back-python/bridge/openai/tests/test_quota.py), [crédits ChatGPT](https://learn.chatgpt.com/docs/pricing#what-are-tokens-and-credits) |
+| ChatGPT / Codex | Intégré | Fenêtres du compte OAuth connecté et solde `credits.balance` en crédits, sans plafond ni pourcentage inventés ; propriété Galaris et rafraîchissement existants. Montants absents ou crédits illimités non présentés comme zéro. Interface spécifique à ChatGPT, distincte de l’API OpenAI et de ses crédits. | Contrat et tests du bridge, [crédits ChatGPT](https://learn.chatgpt.com/docs/pricing#what-are-tokens-and-credits) |
 | OpenAI API | Possible, non intégré | Usage et dépenses d’organisation avec une clé Admin distincte ; ces rapports ne donnent pas à eux seuls le solde prépayé ou un plafond comparable. | [Usage et Cost API](https://developers.openai.com/cookbook/examples/completions_usage_api) |
 | Anthropic API | Possible, non intégré | Usage et coûts par l’Admin API ; credentials administratifs, pas une clé d’inférence limitée à un workspace. API indisponible pour les comptes individuels. Distinguer Claude Platform de Claude Enterprise. | [Usage and Cost API](https://platform.claude.com/docs/en/manage-claude/usage-cost-api) |
 | OpenRouter | Intégré | Montant restant pour la clé via `/key` ; solde du compte via `/credits` avec la clé de gestion facultative. Affichage du montant seul, sans jauge basée sur le cumul des achats. | [Crédits](https://openrouter.ai/docs/api/api-reference/credits/get-remaining-credits) |
@@ -58,8 +58,8 @@ n’est utilisé. Voir la
 [décision 0146](../../../project/decisions/0146-provider-usage-snapshots.md) et le
 [parcours utilisateur](../user/navigation.md).
 
-Les lecteurs sont couverts par `back-python/app/llm/tests/test_provider_quotas.py` et la couverture
-ChatGPT dans `back-python/bridge/openai/tests/test_quota.py`. La présence et les types des champs de
+Les lecteurs sont couverts par `test_provider_quotas` et la couverture
+ChatGPT dans `test_quota`. La présence et les types des champs de
 crédits ont été confirmés en développement, sans conserver le solde, les identifiants ni les
 données personnelles du compte. Les scénarios de composants couvrent le solde supplémentaire
 et les fenêtres simultanément, zéro, les erreurs, la reprise et les réponses tardives. Le parcours assemblé

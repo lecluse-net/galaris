@@ -20,7 +20,7 @@ protocole ou gère le cycle de vie d’un système autonome externe.
 
 ## Vérifier l’activation
 
-- Backend : `back/modules.py`, avec des noms Python comme `app.agent`.
+- Backend : `back/modules.rs`, avec des noms comme `app.agent`.
 - Frontend : `front/modules.ts`, avec des chemins comme `app/agent`.
 - Cartographie : `docs/fr/architecture/generated/project-map.md`.
 
@@ -33,11 +33,11 @@ résoudre vers un package existant. Après une modification, exécuter `make pro
 Préférer, dans cet ordre :
 
 1. les exports intentionnels du package racine ;
-2. un module public explicite tel que `contracts.py`, `facade.py` ou `interface.py` ;
+2. un module public explicite tel que `contracts.rs` ou `facade.rs` ;
 3. un port enregistré au bootstrap lorsque la dépendance doit être inversée.
 
-Ne pas importer arbitrairement le service interne ou les modèles ORM d’un autre domaine. Une
-composition dans `back/modules.py` ou le bootstrap n’autorise pas le même couplage dans le
+Ne pas importer arbitrairement le service interne ou les modèles privés d’un autre domaine. Une
+composition dans `back/modules.rs` ou le bootstrap n’autorise pas le même couplage dans le
 métier.
 
 Quand plusieurs entrées portent la même opération (HTTP, MCP ou bridge), identifier le
@@ -49,29 +49,10 @@ contexte au niveau des entrées concernées.
 
 ## Composer un module backend
 
-Les fichiers sont ajoutés selon le besoin, et non comme une checklist obligatoire :
-
-```text
-app/<module>/
-├── __init__.py       surface publique légère
-├── contracts.py      protocoles et DTO inter-domaines éventuels
-├── models.py         modèles SQLAlchemy
-├── schemas.py        schémas d’API
-├── service.py        logique métier
-├── router.py         endpoints FastAPI
-├── privileges.py     constantes RBAC
-├── dbadmin.py         DataSource de datasets permanents éventuels
-├── mcp.py            outils MCP éventuels
-├── i18n.py           catalogues backend éventuels
-└── tests/            contrats et régressions
-```
-
-Le chargeur découvre les capacités conventionnelles du module. Garder `__init__.py` léger
-pour éviter les cycles et effets de bord d’import.
-
-`core.dbadmin` compile conventionnellement les `DbAdminDataSource` exposées par les fichiers
-`<module>.dbadmin`. Les lignes restent propriétaires de leur module ; ne constituez pas un fichier
-central de seeds et n’enregistrez pas un pseudo-dataset sous forme de handler opaque.
+Déclarer la surface publique Rust dans `mod.rs`. Réutiliser les contrats de domaine,
+déclarer les modèles et les privilèges dans le module et l’inscrire dans
+`back/modules.rs`. Suivre le montage Axum des routes et le démarrage des traitements
+depuis `back/main.rs`. Tester le parcours complet avec les consommateurs existants.
 
 ## Composer un module frontend
 

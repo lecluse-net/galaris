@@ -21,11 +21,11 @@ online_model() {
     "${standalone[@]}" config --format json | jq -Sce --arg image "$image" --arg env "${APP_ENV-prod}" '
         .services.frontend.ports as $ports |
         if (($ports|length)>0 and all($ports[]; .target == 8484 and .protocol == "tcp")
-            and ((.services["rust-backend"].ports // [])|length) == 0
-            and .services["rust-backend"].hostname == null
-            and .services["rust-backend"].environment.HOSTNAME == null
-            and .services["rust-backend"].environment.GALARIS_ROLLOUT == null
-            and .services["rust-backend"].container_name == null)
+            and ((.services["back"].ports // [])|length) == 0
+            and .services["back"].hostname == null
+            and .services["back"].environment.HOSTNAME == null
+            and .services["back"].environment.GALARIS_ROLLOUT == null
+            and .services["back"].container_name == null)
         then {services: {edge: {image:$image,pull_policy:"never"}}} |
             if $env=="dev" then .services.frontend={ports:$ports, environment:{GALARIS_ROLLOUT:"1"}}
             else .services.edge.ports=$ports end
@@ -41,7 +41,7 @@ online_settings() {
     fi
     "${standalone[@]}" config --format json |
         jq -Sce --arg dependencies "$dependencies" '
-            del(.services.frontend.image, .services["rust-backend"].image) |
+            del(.services.frontend.image, .services["back"].image) |
             walk(if type == "object" then del(.build) else . end) |
             if $dependencies != "" then .viteDependencies=$dependencies else . end' |
         sha256sum | cut -d ' ' -f1
@@ -95,7 +95,7 @@ online_configuration() {
     # Reuse the production frontend proxy, CSP, upload and stream policies.
     # A previous lazy-loaded asset remains available while tabs update.
     printf 'worker_processes auto;\npid /var/run/nginx.pid;\nevents {}\nhttp {\ninclude /etc/nginx/mime.types;\n'
-    sed -e "s/set \\\$api_backend rust-backend:8000;/set \\\$api_backend $backend:8000;/" \
+    sed -e "s/set \\\$api_backend back:8000;/set \\\$api_backend $backend:8000;/" \
         -e "s|root /usr/share/nginx/html;|root /run/galaris-edge/$root;|" \
         -e "/^    location \\/ {$/i\\    location ^~ /assets/ { root /run/galaris-edge; try_files /$root\\\$uri /$previous\\\$uri =404; }" \
         "$edge/$root.proxy" || return
@@ -115,7 +115,7 @@ online_assets() {
         mv -T "$edge/$root.incoming" "$edge/$root" || return
     fi
     docker exec "$id" cat /etc/nginx/conf.d/default.conf > "$edge/$root.proxy" || return
-    grep -Fq 'set $api_backend rust-backend:8000;' "$edge/$root.proxy" &&
+    grep -Fq 'set $api_backend back:8000;' "$edge/$root.proxy" &&
         grep -Fq 'root /usr/share/nginx/html;' "$edge/$root.proxy" ||
         online_fail 'The candidate proxy does not support a pinned upstream and asset directory.'
 }
@@ -153,7 +153,7 @@ online_bootstrap() {
     else
         image=$(online_image frontend) || return
     fi
-    backend=$(online_image rust-backend) || return
+    backend=$(online_image back) || return
     docker run --rm --pull never --network none --entrypoint sh "$backend" -ec \
         'test -s /opt/galaris-online-contract && test -s /opt/galaris-dbadmin.sha256' ||
         { online_fail 'The requested release does not support online updates.'; return; }
@@ -167,7 +167,7 @@ online_bootstrap() {
     online_write "$control/drain" none || return
     # Initial routing is used only while exactly one instance exists.
     docker run --rm --pull never --network none --entrypoint cat "$image" /etc/nginx/conf.d/default.conf >"$edge/initial.proxy" || return
-    online_initial_configuration rust-backend > "$edge/nginx.conf" || return
+    online_initial_configuration back > "$edge/nginx.conf" || return
     chmod 644 "$edge/nginx.conf" || return
     online_compose
     "${online_stack[@]}" config --quiet
@@ -176,7 +176,7 @@ online_bootstrap() {
 online_finish_bootstrap() {
     local gateway old_api old_front
     gateway=$(online_container edge) || return
-    old_api=$(online_container rust-backend) || return
+    old_api=$(online_container back) || return
     old_front=$(online_container frontend) || return
     online_write "$control/owner" "${old_api:0:12}" || return
     online_wait "$old_api" active 60 || return
@@ -196,11 +196,18 @@ online_require() {
 online_running() {
     local -a inventory=(docker compose "$@")
     if [[ -s "$online_overlay" ]]; then inventory+=(-f compose.online.yaml -f "$online_overlay"); fi
-    "${inventory[@]}" ps --all --format json |
+    "${inventory[@]}" ps --all --no-trunc --format json |
         jq -ser '[.[] | if type == "array" then .[] else . end |
-            select(.Service == "frontend" or .Service == "rust-backend" or
+            select(.Service == "frontend" or .Service == "back" or .Service == "rust-backend" or
                    .Service == "backend" or .Service == "edge")] |
-            if (any(.Service=="rust-backend")|not) then error("Missing installed Rust container")
+            if any(.Service=="rust-backend") then
+                if any(.Service=="back" or .Service=="backend") then error("Mixed server installations")
+                elif all(.State == "exited" or .State == "created") then
+                    map(select(.Service=="rust-backend")) |
+                    if length==1 and (.[0].ID | test("^[a-f0-9]{64}$")) then "stopped " + .[0].ID
+                    else error("Expected one stopped previous server") end
+                else error("Stop the previous deployment before renaming rust-backend to back") end
+            elif (any(.Service=="back")|not) then error("Missing installed Rust container")
             elif all(.State == "exited" or .State == "created") then "stopped"
             else "running" end'
 }
@@ -208,7 +215,8 @@ online_running() {
 online_require_stopped() {
     local state
     state=$(online_running "$@") || return
-    [[ "$state" == stopped ]] || online_fail 'Application traffic resumed. Refusing offline convergence.'
+    [[ "$state" == "stopped${previous_server:+ $previous_server}" ]] ||
+        online_fail 'Application traffic resumed or the installation changed. Refusing offline convergence.'
 }
 
 online_before_update() {
@@ -222,6 +230,15 @@ online_before_update() {
         return "$status"
     }
     application_state=${application_state##*$'\n'}
+    previous_server=
+    if [[ "$application_state" =~ ^stopped\ ([a-f0-9]{64})$ ]]; then
+        previous_server=${BASH_REMATCH[1]}
+        application_state=stopped
+        if [[ -e "$pending" || -n "${RELEASE_DIR:-}" ]]; then
+            online_fail 'The service rename requires an offline source update without a pending handover.'
+            return
+        fi
+    fi
     [[ "$application_state" == stopped || "$application_state" == running ]] || {
         online_fail 'Cannot determine the application state. No containers will be stopped.'
         return
@@ -261,7 +278,7 @@ online_compatible() {
                 { online_fail "Release changes $service. Schedule make stop followed by make update."; return; }
         done
     fi
-    "${online_stack[@]}" run --rm --no-deps -T --pull never rust-backend dbadmin verify-online
+    "${online_stack[@]}" run --rm --no-deps -T --pull never back dbadmin verify-online
 }
 
 online_extra() {
@@ -277,10 +294,10 @@ online_extra() {
 
 online_warm() {
     # Compare real mounts and environment before the candidate can write.
-    local -a candidates=(--scale rust-backend=2 rust-backend)
-    if [[ "${APP_ENV-prod}" != dev ]]; then candidates=(--scale rust-backend=2 --scale frontend=2 rust-backend frontend); fi
+    local -a candidates=(--scale back=2 back)
+    if [[ "${APP_ENV-prod}" != dev ]]; then candidates=(--scale back=2 --scale frontend=2 back frontend); fi
     "${online_stack[@]}" up --no-start --no-deps --no-build --pull never --no-recreate "${candidates[@]}" || return
-    new_api=$(online_extra rust-backend "$old_api") || return
+    new_api=$(online_extra back "$old_api") || return
     new_front=$old_front
     if [[ "${APP_ENV-prod}" != dev ]]; then new_front=$(online_extra frontend "$old_front") || return; fi
     [[ -n "$new_api" && -n "$new_front" ]] || { online_fail 'Missing candidate containers'; return; }
@@ -319,7 +336,7 @@ online_prune() {
 
 online_discard() {
     local api front
-    api=$(online_extra rust-backend "$old_api") || return
+    api=$(online_extra back "$old_api") || return
     front=$(online_extra frontend "$old_front") || return
     if [[ -n "$api" ]]; then docker rm -f "$api" || return; fi
     if [[ -n "$front" ]]; then
@@ -391,7 +408,7 @@ online_activate() {
     online_proxy active || { online_fail 'Active server not confirmed through the edge'; return; }
     online_write "$control/drain" none || return
     local id service ids
-    for service in rust-backend frontend; do
+    for service in back frontend; do
         if [[ "$service" == frontend && "$old_front" == "$new_front" ]]; then continue; fi
         if [[ "$service" == frontend ]]; then id=$old_front; else id=$old_api; fi
         ids=$("${online_stack[@]}" ps --all -q "$service") || return
@@ -414,7 +431,7 @@ online_resume() {
     local phase old_api old_front new_api new_front gateway id ids
     read -r phase old_api old_front new_api new_front <"$pending" || return
     gateway=$(online_container edge) || return
-    ids=$("${online_stack[@]}" ps --all -q rust-backend frontend) || return
+    ids=$("${online_stack[@]}" ps --all -q back frontend) || return
     for id in "$old_api" "$old_front" "$new_api" "$new_front"; do
         [[ "$phase" == prepare && -z "$id" ]] && continue
         [[ "$id" =~ ^[0-9a-f]{64}$ ]] || return 2
@@ -434,9 +451,9 @@ online_resume() {
 online_update() {
     local gateway old_api old_front new_api new_front api_image front_image model settings result extra
     gateway=$(online_container edge) || return
-    old_api=$(online_container rust-backend) || return
+    old_api=$(online_container back) || return
     old_front=$(online_container frontend) || return
-    api_image=$(online_image rust-backend) || return
+    api_image=$(online_image back) || return
     front_image=$(online_image frontend) || return
     model=$(online_model "$(docker inspect --format '{{.Image}}' "$gateway")") || return
     settings=$(online_settings) || return
@@ -452,7 +469,7 @@ online_update() {
     fi
     extra=$(online_extra frontend "$old_front") || return
     [[ -z "$extra" ]] || { online_fail 'Unexpected frontend container.'; return; }
-    extra=$(online_extra rust-backend "$old_api") || return
+    extra=$(online_extra back "$old_api") || return
     [[ -z "$extra" ]] || { online_fail 'Unexpected Rust container.'; return; }
     online_write "$pending" "prepare $old_api $old_front" || return
     if online_warm; then

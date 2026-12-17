@@ -56,20 +56,16 @@ fn selected<'a>(images: &'a Images, component: &str) -> Result<&'a str> {
     }
 }
 
-fn validate_upgrade(dir: &Path, images: &Images, proof: &Value) -> Result<()> {
+fn validate_upgrade(images: &Images, proof: &Value) -> Result<()> {
     if proof["candidate_rust_image"] != selected(images, "rust-back")? {
         return Err("Upgrade evidence does not match the candidate Rust image".into());
     }
-    let reference = fs::read_to_string(dir.join("REFERENCE_IMAGE_ID"))?;
-    if !image(reference.trim()) || proof["candidate_image"] != reference.trim() {
-        return Err("Upgrade evidence does not match the reference fixture".into());
-    }
-    if !proof["previous_image"].as_str().is_some_and(image)
-        || proof
-            .get("previous_rust_image")
-            .is_some_and(|id| id != "" && !id.as_str().is_some_and(image))
+    if proof["version"] != 3
+        || !proof["previous_rust_image"].as_str().is_some_and(image)
+        || proof.get("previous_image").is_some()
+        || proof.get("candidate_image").is_some()
     {
-        return Err("Invalid previous image identity".into());
+        return Err("Expected a version 3 upgrade with an immutable Rust predecessor".into());
     }
     if proof["convergence"] != "passed" || proof["restoration"] != "passed" {
         return Err("Upgrade and restoration must both have passed".into());
@@ -92,24 +88,22 @@ fn promote(
     images: &Images,
     proof: &Value,
     hash: &str,
-    installed: &str,
     rust: &str,
 ) -> Result<()> {
     if !hex_id(fs::read_to_string(dir.join("SOURCE_COMMIT"))?.trim(), 40) {
         return Err("A working tree is not a committed release".into());
     }
     let qualification: Value = serde_json::from_slice(&fs::read(dir.join(QUALIFICATION))?)?;
-    if qualification["images"] != json!(images)
+    if qualification["version"] != proof["version"]
+        || qualification["images"] != json!(images)
         || qualification["standalone"] != "rust-only-v1"
         || qualification["upgrade_sha256"] != hash
+        || qualification["browser_workflows"] != "rust-chat-work"
     {
         return Err("Standalone qualification does not match images or upgrade evidence".into());
     }
     let previous = proof["previous_rust_image"].as_str().unwrap_or_default();
-    let pair = proof["previous_image"] == installed && previous == rust;
-    let standalone = installed.is_empty()
-        && (rust.is_empty() || rust == previous || proof["candidate_rust_image"] == rust);
-    if !pair && !standalone {
+    if !rust.is_empty() && rust != previous && proof["candidate_rust_image"] != rust {
         return Err("Installed images differ from the qualified upgrade".into());
     }
     Ok(())
@@ -142,7 +136,7 @@ fn publish_json(dir: &Path, name: &str, proof: &Value) -> Result<()> {
 }
 
 fn record(dir: &Path, images: &Images, proof: Value) -> Result<()> {
-    validate_upgrade(dir, images, &proof)?;
+    validate_upgrade(images, &proof)?;
     for marker in [QUALIFICATION, "TESTED_IMAGE_IDS"] {
         match fs::remove_file(dir.join(marker)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
@@ -153,7 +147,6 @@ fn record(dir: &Path, images: &Images, proof: Value) -> Result<()> {
     let mut checksums = String::new();
     for name in [
         "SOURCE_COMMIT",
-        "REFERENCE_IMAGE_ID",
         "IMAGE_IDS",
         "compose.release.yaml",
         "images.tar.gz",
@@ -178,12 +171,10 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     let mut iter = rest.iter().map(String::as_str);
     while let Some(flag) = iter.next() {
         let value = match (mode.as_str(), flag) {
-            ("qualify", "--standalone-tested") | ("promote", "--compose-config") => "true",
-            ("promote", "--installed" | "--installed-rust")
-            | (
-                "record-upgrade",
-                "--previous" | "--previous-rust" | "--candidate" | "--candidate-rust",
-            )
+            ("qualify", "--standalone-tested" | "--native-browser-tested")
+            | ("promote", "--compose-config") => "true",
+            ("promote", "--installed-rust")
+            | ("record-upgrade", "--previous-rust" | "--candidate-rust")
             | ("record-upgrade" | "qualify", "--tests-commit" | "--tests-sha256") => {
                 iter.next().ok_or("Missing release option value")?
             }
@@ -196,23 +187,19 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     let get = |key: &str| options.get(key).copied().unwrap_or("");
     let images = images(dir)?;
     if mode == "record-upgrade" {
-        return record(
-            dir,
-            &images,
-            json!({
-                "version":2,"created_at":Utc::now().to_rfc3339(),
-                "previous_image":get("--previous"),"candidate_image":get("--candidate"),
-                "previous_rust_image":get("--previous-rust"),"candidate_rust_image":get("--candidate-rust"),
-                "tests_commit":get("--tests-commit"),"tests_sha256":get("--tests-sha256"),
-                "convergence":"passed","restoration":"passed",
-                "dataset":"restore_probe synthetic nonempty fixture; not a production-volume qualification",
-                "backup":"quiescent coordinated database/files/keys","external_harnesses":"not exercised"
-            }),
-        );
+        let proof = json!({
+            "version":3,"created_at":Utc::now().to_rfc3339(),
+            "previous_rust_image":get("--previous-rust"),"candidate_rust_image":get("--candidate-rust"),
+            "tests_commit":get("--tests-commit"),"tests_sha256":get("--tests-sha256"),
+            "convergence":"passed","restoration":"passed",
+            "dataset":"Rust API synthetic documents, revisions, attachment and concurrent writes",
+            "backup":"quiescent coordinated database/files/keys","external_harnesses":"not exercised"
+        });
+        return record(dir, &images, proof);
     }
     let bytes = fs::read(dir.join(UPGRADE))?;
     let proof: Value = serde_json::from_slice(&bytes)?;
-    validate_upgrade(dir, &images, &proof)?;
+    validate_upgrade(&images, &proof)?;
     let hash = format!("{:x}", Sha256::digest(&bytes));
     match mode.as_str() {
         "check-upgrade" => Ok(()),
@@ -222,7 +209,6 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
                 &images,
                 &proof,
                 &hash,
-                get("--installed"),
                 get("--installed-rust"),
             )?;
             if options.contains_key("--compose-config") {
@@ -233,9 +219,13 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             Ok(())
         }
         "qualify" if options.contains_key("--standalone-tested") => {
-            let qualification = json!({"version":2,"images":images,"standalone":"rust-only-v1",
+            if !options.contains_key("--native-browser-tested") {
+                return Err("Browser qualification must match the upgrade format".into());
+            }
+            let qualification = json!({"version":proof["version"],"images":images,"standalone":"rust-only-v1",
                 "tests_commit":get("--tests-commit"),"tests_sha256":get("--tests-sha256"),
-                "upgrade_sha256":hash,"browser_workflows":"passed","image_checks":"passed"});
+                "upgrade_sha256":hash,"browser_workflows":"rust-chat-work",
+                "image_checks":"passed"});
             provenance(&qualification)?;
             publish_json(dir, QUALIFICATION, &qualification)
         }

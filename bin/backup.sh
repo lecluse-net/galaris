@@ -23,51 +23,15 @@ archive=$(realpath -m -- "$archive")
 archive_directory=$(dirname "$archive")
 archive_name=$(basename "$archive")
 resume_options=()
-override=$(mktemp "${TMPDIR:-/tmp}/galaris-backup-compose.XXXXXX.yaml")
 environment_file=$(mktemp "${TMPDIR:-/tmp}/galaris-backup-env.XXXXXX.json")
-trap 'result=$?; rm -f -- "$override" "$environment_file" || true; update_journal_finish "$result"' EXIT
+trap 'result=$?; rm -f -- "$environment_file" || true; update_journal_finish "$result"' EXIT
 backend=$(docker compose "$@" ps --all --quiet backend)
-if [[ -z "$backend" ]]; then
-    source bin/backup-standalone.sh
-    standalone_backup "$@"
-else
-    [[ "$backend" != *$'\n'* ]] || { echo 'Exactly one installed backend is required.' >&2; exit 2; }
-    model=$(docker compose "$@" config --services)
-    if grep -qx rust-backend <<< "$model"; then
-        rust=$(docker compose "$@" ps --all --quiet rust-backend)
-        if [[ -n "$rust" ]]; then
-            deployment=$(docker inspect --format '{{index .Config.Labels "io.galaris.deployment"}}' "$rust")
-            if [[ "$deployment" == rust-only-v1 ]]; then
-                echo 'Refusing a mixed standalone Rust and Python installation.' >&2
-                exit 2
-            fi
-        fi
-    fi
-    # Pre-migration installations may have no Rust image, or only an old
-    # companion without the archive CLI. Keep this recovery path offline.
-    legacy_command="$PWD/back-python/core/backup.py"
-    if [[ ! -f "$legacy_command" || ! -s "$legacy_command" || -L "$legacy_command" ]]; then
-        echo 'Pre-migration backup requires back-python/core/backup.py and the installed legacy image.' >&2
-        exit 2
-    fi
-    image=$(docker inspect --format '{{.Image}}' "$backend")
-    [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo 'Cannot identify the installed backend image.' >&2; exit 2; }
-    data_source=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$backend")
-    [[ -n "$data_source" ]] || { echo 'Installed backend has no persistent /data mount.' >&2; exit 2; }
-    data_source=$(realpath -m -- "$data_source")
-    docker inspect --format '{{json .Config.Env}}' "$backend" > "$environment_file"
-    quoted_data_source=${data_source//\'/\'\'}
-    printf "services:\n  backend:\n    image: %s\n    pull_policy: never\n    volumes:\n      - type: bind\n        source: '%s'\n        target: /data\n" "$image" "$quoted_data_source" > "$override"
-    compose=(docker compose "$@" -f "$override")
-    helper=("${compose[@]}" run --rm --no-deps --pull never -T --user 0:0
-        -e "GALARIS_BACKUP_IMAGE=$image"
-        -e "GALARIS_BACKUP_UID=$(id -u)" -e "GALARIS_BACKUP_GID=$(id -g)"
-        -v "$legacy_command:/backup-command.py:ro"
-        -v "$PWD/.env:/installation.env:ro"
-        -v "$environment_file:/installed-environment.json:ro"
-        -v "$archive_directory:/backup"
-        --entrypoint python backend /backup-command.py)
+if [[ -n "$backend" ]]; then
+    echo 'Backup requires a standalone installation. Use the installed version for other layouts.' >&2
+    exit 2
 fi
+source bin/backup-standalone.sh
+standalone_backup "$@"
 data_source=$(realpath -m -- "$data_source")
 [[ "$data_source" != *$'\n'* ]] || { echo "Unsupported newline in data mount path." >&2; exit 2; }
 case "$archive/" in "$data_source/"*) echo "Store backups outside the data directory." >&2; exit 2 ;; esac
@@ -99,7 +63,6 @@ finish() {
         fi
         if [[ "$1" -ne 0 ]]; then update_phase=$failed_phase; fi
     fi
-    rm -f -- "$override" || { [[ "$result" -ne 0 ]] || result=74; }
     rm -f -- "$environment_file" || { [[ "$result" -ne 0 ]] || result=74; }
     update_journal_finish "$result"
 }

@@ -13,7 +13,7 @@ description: Principes de travail transversaux du dépôt Galaris — environnem
 4. Consulter `AGENTS.md`, `docs/fr/dev/README.md` et la cartographie générée du projet.
 5. Limiter le diff à la demande ; ne pas profiter d’un changement pour réécrire un domaine.
 
-`make tests` et `make tests-python` isolent chaque exécution dans son propre projet
+`make tests` isole chaque exécution dans son propre projet
 Compose. La pile de développement, elle, dérive ses noms de conteneurs de
 `APP_NAME` et publie des ports. Pour une vérification dans le navigateur, identifier
 l’instance qui sert le checkout à qualifier. Si une deuxième instance est nécessaire,
@@ -29,15 +29,13 @@ Consulter `make help` pour l’application et `make help-dev` pour le développe
 | `APP_ENV=dev make start` | Démarrer la stack de développement |
 | `make log SERVICE=backend` / `make log SERVICE=frontend` | Diagnostiquer un service |
 | `make tests` | Exécuter les tests backend avec une base éphémère |
-| `make tests-python ARGS='app/work/tests/test_workflow.py -k terminal'` | Cibler un test de la référence Python |
 | `make typecheck` | Vérifier les types Rust et Vue, les tests frontend et la parité i18n |
 | `make architecture-check` | Vérifier frontières et documentation générée |
 | `make project-context` | Régénérer la cartographie déterministe |
 | `make sync-db` | En développement, faire converger schéma et datasets avec DbAdmin sans redémarrer |
 | `make update` | Construire les sources du checkout courant, sur toute branche ou tag et quel que soit `APP_ENV` ; `RELEASE_DIR` sélectionne facultativement des images qualifiées. Attendre la convergence complète et la disponibilité. |
 
-Ne jamais lancer `pytest` dans le backend de développement : les tests doivent passer par la
-base isolée créée par `make tests-python`.
+Les tests Rust utilisent une base isolée. Les contrôles de compatibilité utilisent des données synthétiques et, pour les mises à niveau, une version Rust précédente.
 
 ## Respecter le hot reload
 
@@ -46,9 +44,9 @@ nécessitent une reconstruction avec `make update`.
 
 ## Gérer les dépendances
 
-- Backend : déclarer dans `back/pyproject.toml`, puis utiliser `make upgrade-deps-back`.
+- Backend : déclarer dans `back/Cargo.toml`, puis utiliser `make upgrade-deps-back`.
 - Frontend : déclarer dans `front/package.json`, puis utiliser `make upgrade-deps-front`.
-- Conserver `back/uv.lock` et `front/package-lock.json` cohérents avec les manifestes.
+- Conserver `back/Cargo.lock` et `front/package-lock.json` cohérents avec les manifestes.
 - Ne pas installer une dépendance directement sur l’hôte.
 - Après le remplacement ou le retrait d’une dépendance frontend, redémarrer le service de
   développement avec `APP_ENV=dev make restart-service SERVICE=frontend`, puis ouvrir un
@@ -72,7 +70,7 @@ objectifs Work, description/suivi Goal et personnalité/fiche de poste Agent uti
 fragments HTML et leur profil versionné. Les prompts, exemples d'outils et tests doivent porter
 ce contrat. Ne pas généraliser la conversion aux titres, messages de transport, JSON, code,
 fichiers Markdown ou `SKILL.md`. Pour les agents connectés, maintenir aussi
-`back/app/skill/system_skills/galaris/SKILL.md`.
+`back/assets/system_skills/galaris/SKILL.md`.
 
 `app.document` possède les documents Texte (HTML) et Données (JSON), leurs métadonnées,
 droits, classements et révisions communs. Les sous-modules `app.document.text` et

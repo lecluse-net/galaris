@@ -7,7 +7,7 @@ mod standalone;
 pub(crate) use standalone::{standalone_storage_overlay, validate_standalone_compose, validate_backend_environment};
 
 const CATALOGUE: &str = "/data/plugins/catalog";
-const ROOTS: [&str; 7] = [
+const ROOTS: [&str; 8] = [
     "/data/memory",
     "/data/files",
     "/data/skills",
@@ -15,6 +15,7 @@ const ROOTS: [&str; 7] = [
     CATALOGUE,
     "/data/thumbnails",
     "/data/chat",
+    "/data/runs",
 ];
 
 fn mount(config: &Value, target: &str) -> Result<Value, &'static str> {
@@ -86,6 +87,13 @@ fn numeric_identity(identity: &str) -> Result<(&str, &str), &'static str> {
 
 pub(crate) fn storage_overlay(config: &Value, identity: &str) -> Result<Value, &'static str> {
     let (uid, gid) = numeric_identity(identity)?;
+    // The offline archive and restore swap operate on the complete data tree.
+    // A separate run disk would leave the SQL references without their bytes.
+    if config["services"]["backend"]["volumes"].as_array().is_some_and(|volumes| {
+        volumes.iter().any(|volume| volume["target"] == "/data/runs")
+    }) {
+        return Err("Private run storage must reside in the application data volume");
+    }
     let catalogue = config["services"]["backend"]["environment"]["PLUGIN_CATALOG_DIRECTORY"]
         .as_str().unwrap_or(CATALOGUE);
     if !catalogue.starts_with("/data/") || catalogue[1..].split('/').any(|p| matches!(p, "" | "." | "..")) {
@@ -112,7 +120,7 @@ pub(crate) fn storage_overlay(config: &Value, identity: &str) -> Result<Value, &
             return Err("Backend storage roots overlap");
         }
     }
-    Ok(json!({"services":{"rust-backend":{
+    Ok(json!({"services":{"back":{
         "user":identity, "read_only":true,
         "tmpfs":[format!("/run/galaris-claude/workspaces:size=256m,mode=0700,uid={uid},gid={gid},nosuid,nodev,noexec"),
             format!("/tmp:size=1g,mode=0700,uid={uid},gid={gid},nosuid,nodev,noexec")],
@@ -137,11 +145,11 @@ mod tests {
         }}});
         let overlay = storage_overlay(&config, "102:105").unwrap();
         assert!(!overlay.to_string().contains("private"));
-        assert_eq!(overlay["services"]["rust-backend"]["tmpfs"][0],
+        assert_eq!(overlay["services"]["back"]["tmpfs"][0],
             "/run/galaris-claude/workspaces:size=256m,mode=0700,uid=102,gid=105,nosuid,nodev,noexec");
-        assert_eq!(overlay["services"]["rust-backend"]["tmpfs"][1],
+        assert_eq!(overlay["services"]["back"]["tmpfs"][1],
             "/tmp:size=1g,mode=0700,uid=102,gid=105,nosuid,nodev,noexec");
-        let mounts = &overlay["services"]["rust-backend"]["volumes"];
+        let mounts = &overlay["services"]["back"]["volumes"];
         assert_eq!(mounts[0]["volume"]["subpath"], "tenant/memory");
         assert_eq!(mounts[1]["source"], "/disk/example");
         assert_eq!(mounts[2]["volume"]["subpath"], "tenant/skills");
@@ -151,13 +159,20 @@ mod tests {
         assert_eq!(mounts[5]["volume"]["subpath"], "tenant/thumbnails");
         assert_eq!(mounts[6]["volume"]["subpath"], "tenant/chat");
         assert_eq!(mounts[6]["read_only"], true);
+        assert_eq!(mounts[7]["target"], "/data/runs");
+        assert_eq!(mounts[7]["volume"]["subpath"], "tenant/runs");
+        let mut split = config.clone();
+        split["services"]["backend"]["volumes"].as_array_mut().unwrap().push(
+            json!({"type":"bind","source":"/disk/separate","target":"/data/runs"})
+        );
+        assert!(storage_overlay(&split, "102:105").is_err());
         let mut custom = config.clone();
         custom["services"]["backend"]["environment"]["PLUGIN_CATALOG_DIRECTORY"] = json!("/data/extensions/packages");
         let custom_mounts = storage_overlay(&custom, "102:105").unwrap();
-        let catalogue = &custom_mounts["services"]["rust-backend"]["volumes"][4];
+        let catalogue = &custom_mounts["services"]["back"]["volumes"][4];
         assert_eq!(catalogue["volume"]["subpath"], "tenant/extensions/packages");
         assert_eq!(catalogue["target"], "/data/plugins/catalog");
-        for bad in ["/data", "/data/files", "/data/chat", "/data/plugins/../", "/etc"] {
+        for bad in ["/data", "/data/files", "/data/chat", "/data/runs", "/data/runs/cache", "/data/plugins/../", "/etc"] {
             custom["services"]["backend"]["environment"]["PLUGIN_CATALOG_DIRECTORY"] = json!(bad);
             assert!(storage_overlay(&custom, "102:105").is_err());
         }
@@ -166,7 +181,7 @@ mod tests {
             json!({"type":"bind","source":"/disk/publishers","target":"/data/plugins"})
         );
         let split = storage_overlay(&dedicated, "102:105").unwrap();
-        assert_eq!(split["services"]["rust-backend"]["volumes"][4]["source"], "/disk/publishers/catalog");
+        assert_eq!(split["services"]["back"]["volumes"][4]["source"], "/disk/publishers/catalog");
         assert_eq!(mounts[1]["bind"]["create_host_path"], false);
         assert!(storage_overlay(&config, "0:0").is_err());
         let mut overlap = config.clone();
@@ -178,6 +193,6 @@ mod tests {
         assert!(storage_overlay(&config, "102:105").is_err());
         config["services"]["backend"]["volumes"][1]["source"] = json!("disk");
         let overlay = storage_overlay(&config, "102:105").unwrap();
-        assert_eq!(overlay["services"]["rust-backend"]["volumes"][1]["volume"], json!({"nocopy":true}));
+        assert_eq!(overlay["services"]["back"]["volumes"][1]["volume"], json!({"nocopy":true}));
     }
 }

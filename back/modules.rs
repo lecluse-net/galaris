@@ -41,14 +41,6 @@ impl Module {
     }
 }
 
-pub(crate) fn python_coexist() -> impl Iterator<Item = &'static Module> {
-    ACTIVE.iter().map(|module| match module.name {
-        "app.services" => &app::services::PYTHON_COEXIST_MODULE,
-        "app.chat" => &app::chat::PYTHON_COEXIST_MODULE,
-        _ => module,
-    })
-}
-
 pub const ACTIVE: &[Module] = &[
     Module {
         name: "core.dbadmin",

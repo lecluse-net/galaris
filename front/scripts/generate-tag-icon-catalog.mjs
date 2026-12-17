@@ -115,7 +115,4 @@ for (const family of ['emoji', 'mdi', 'awesome']) {
     + `const catalog: TagEmojiCatalog = ${JSON.stringify({ icons: entries, messages: {} })}\nexport default catalog\n`)
 }
 await copyFile(path.join(translations, 'LICENSE'), path.join(generated, 'LICENSE.emojibase'))
-const palette = await readFile(path.join(root, 'core/util/solaire.ts'), 'utf8')
-const folders = [...palette.matchAll(/^\s+(\w+): \{ accent:/gm)].flatMap(match => [`folder:${match[1]}`, `folder-open:${match[1]}`])
-await writeFile(path.join(root, '../back-python/app/memory/icon_catalog.json'), JSON.stringify([...icons.map(icon => icon.value), ...folders]) + '\n')
 console.log(Object.fromEntries(['emoji', 'mdi', 'awesome'].map(family => [family, icons.filter(icon => icon.family === family).length])))

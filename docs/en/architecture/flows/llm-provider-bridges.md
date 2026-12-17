@@ -35,8 +35,8 @@ API / agents / messaging / memory
 | `OpenAIProtocolAdapter` | Normalize the common protocol URL |
 | `RequestParameterPolicy` | Declare accepted parameters and combinations per model and protocol |
 
-Implementations receive an immutable `ProviderConnection`. They receive neither a SQLAlchemy
-session nor an ORM model, except when an authentication integration explicitly owns the
+Implementations receive an immutable `ProviderConnection`. They receive neither a SQLx
+transaction nor access to tables, except when an authentication integration explicitly owns the
 persistence of its tokens.
 
 The proxy applies the parameter policy after model and effort resolution, before sending
@@ -55,15 +55,14 @@ identities, including through the profile API. See [decision 0290](../../../../p
 ## Add a Provider
 
 For the installed server, use `back/bridge/`, `back/app/llm/`
-and the `back/modules.rs` registry. The following Python steps apply
-only to the archived reference and its tests.
+and the `back/modules.rs` registry.
 
-1. Create `back-python/bridge/<code>/__init__.py`.
+1. Create `back/bridge/<code>/mod.rs`.
 2. Declare the immutable `ProviderProfile`: identity, key acquisition, capabilities, and
    non-secret configuration fields.
 3. Implement one or more existing facades in the bridge.
 4. Register the profile, services and text parameter policy when the package is loaded.
-5. Add `bridge.<code>` to `back-python/modules.py`.
+5. Add `bridge.<code>` to `back/modules.rs`.
 6. If the provider adds a custom connection type to the interface, contribute a
    `front/bridge/<code>/llmProvider.ts` file.
 7. Test the bridge contract and run `make typecheck`, `make architecture-check`, and the

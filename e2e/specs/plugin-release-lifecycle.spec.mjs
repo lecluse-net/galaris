@@ -1,10 +1,9 @@
+import { seedAccount } from '../account.mjs'
 import { test, expect } from '@playwright/test'
 import { loginPluginOwner, qualificationEditor } from '../plugin-release-fixture.mjs'
 
 test('a broken signed update preserves the browser editor and its saved bytes', async ({ page, request }) => {
-  const seed = await request.post('/api/__test/seed')
-  expect(seed.ok(), await seed.text()).toBeTruthy()
-  const token = await loginPluginOwner(page, await seed.json())
+  const token = await loginPluginOwner(page, await seedAccount())
   const headers = { Authorization: `Bearer ${token}`, 'X-Editorial-Profile-Version': '1' }
   const account = await request.get('/api/auth/me', { headers })
   expect(account.ok(), await account.text()).toBeTruthy()

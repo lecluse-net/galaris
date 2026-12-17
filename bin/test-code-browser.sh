@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Actual IDE and SSH tunnel on synthetic disposable targets; freeze inputs first.
+# Actual IDE on synthetic disposable targets; freeze inputs first.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source bin/validation-source.sh
@@ -17,9 +17,6 @@ chmod 600 "$CODE_TEST_SOURCE_DIR/code-executor/extension/"*
 compose=(docker compose -p "$project" -f "$CODE_TEST_SOURCE_DIR/compose.code-tests.yaml")
 cleanup() {
   "${compose[@]}" logs --no-color fixture > "$CODE_TEST_ARTIFACT_DIR/fixture.log" 2>&1 || true
-  "${compose[@]}" logs --no-color gateway > "$CODE_TEST_ARTIFACT_DIR/gateway.log" 2>&1 || true
-  "${compose[@]}" logs --no-color dbadmin > "$CODE_TEST_ARTIFACT_DIR/dbadmin.log" 2>&1 || true
-  "${compose[@]}" logs --no-color proxy dev-proxy > "$CODE_TEST_ARTIFACT_DIR/proxy.log" 2>&1 || true
   "${compose[@]}" down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true
   rm -rf "$work"
 }
@@ -28,10 +25,3 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 "${compose[@]}" up -d --build --wait fixture
 "${compose[@]}" run --rm --build --no-deps runner
-"${compose[@]}" run --rm --build --no-deps transport
-"${compose[@]}" up -d --build --wait proxy
-"${compose[@]}" run --rm --build --no-deps gateway-runner
-# Both proxies must exercise the same live backend and ephemeral database. A
-# repeated --build may otherwise recreate dependencies with a fresh fixture process.
-"${compose[@]}" up -d --build --wait --no-recreate dev-proxy
-"${compose[@]}" run --rm --build --no-deps dev-gateway-runner

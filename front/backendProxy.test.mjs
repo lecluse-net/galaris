@@ -6,7 +6,8 @@ import { backendProxy } from './backendProxy.ts'
 function outgoing(url, upgrade = false) {
     const key = Object.keys(backendProxy).find(prefix => url.startsWith(prefix))
     const route = backendProxy[key]
-    assert.equal(route.target, process.env.GALARIS_ROLLOUT === '1' ? 'http://edge:8484' : 'http://rust-backend:8000')
+    const direct = process.env.GALARIS_API_SERVICE === 'back' ? 'http://back:8000' : 'http://backend:8000'
+    assert.equal(route.target, process.env.GALARIS_ROLLOUT === '1' ? 'http://edge:8484' : direct)
     assert.equal(route.changeOrigin, false)
     if (upgrade) assert.equal(route.ws, true)
     const path = route.rewrite?.(url) ?? url

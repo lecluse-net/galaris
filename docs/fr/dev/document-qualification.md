@@ -37,16 +37,8 @@ Le nombre de pages source ne prouve pas que le modèle a correctement lu chaque 
 
 ### Parcours RAG avec un agent et un modèle réels
 
-En développement, `make qualify-document-rag` utilise le modèle de conversation configuré,
-les vrais outils MCP de lecture et un provider de fichiers temporaire isolé. Le corpus est
-entièrement synthétique : deux PDF de 20 pages, dont une dernière page scannée, questions
-sur la fin d'un fichier, plusieurs fichiers et une information absente. Aucun Agent, Work,
-Document ou souvenir n'est créé ; seules les traces techniques des appels réels sont enregistrées.
+Les parcours avec des fournisseurs réels exigent une installation de test isolée, des comptes dédiés et une autorisation explicite. Les outils liés aux anciennes interfaces internes ont été retirés. Vérifiez les effets persistés avec les API publiques et consignez les cas non exercés.
 
-```bash
-make qualify-document-rag
-make qualify-document-rag ARGS='--embedding-code my-embedding-model --cases tail scan multiple missing'
-```
 
 Le code d'embedding optionnel sélectionne une ressource déjà configurée pour cette mesure,
 sans modifier le profil partagé. Chaque cas est borné à six requêtes modèle, huit appels
@@ -67,11 +59,6 @@ Une suite de questions doit être vérifiée indépendamment des réponses du mo
 titres visuels, nombres exacts, tableaux, dessins, manuscrits et faits de fin de document.
 Ne pas confondre les résultats historiques et ceux de la version courante.
 
-```bash
-make qualify-documents ARGS='prepare-pipeline /qualification/refs /qualification/results/pipeline-run'
-make qualify-documents ARGS='trial /qualification/refs /qualification/results/corpus-smoke-suite.json /qualification/results/terra-auto.json --profile abonnement-openai --mode auto --max-calls 6 --max-tokens 2500 --base-url https://galaris.example.test'
-make qualify-documents ARGS='trial /qualification/refs /qualification/results/corpus-smoke-suite.json /qualification/results/fireworks-prepared.json --profile exclusif-fireworks --model-slot text --mode prepared --max-calls 6 --max-tokens 2500 --base-url https://galaris.example.test'
-```
 
 Remplacer l'origine HTTPS d'exemple par celle de l'instance locale. Le jeton du compte autorisé
 vient de `DOCUMENT_QUALIFICATION_TOKEN`, jamais d'un argument en ligne de commande.

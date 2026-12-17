@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { createDocument } from '../documents.mjs'
 import { test, expect } from '@playwright/test'
 import { selectOption } from '../select-option.mjs'
@@ -15,7 +16,7 @@ for (const width of [1440, 390]) test(`folder bulk actions preserve distinct set
   test.setTimeout(120_000)
   await page.setViewportSize({ width, height: 1000 })
   const errors = collectPageErrors(page)
-  const seed = await checked(await request.post('/api/__test/seed'))
+  const seed = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(seed.email)
   await page.locator('input[type=password]').fill(seed.password)

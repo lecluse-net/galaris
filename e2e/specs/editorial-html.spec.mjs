@@ -1,8 +1,9 @@
+import { seedAccount } from '../account.mjs'
 import { createDocument } from '../documents.mjs'
 import { test, expect } from '@playwright/test'
 
 test('editorial HTML survives real API storage, browser editing and reload', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed')).json()
+  const fixture = await seedAccount()
   const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await page.goto('/user/login')
   await refresh

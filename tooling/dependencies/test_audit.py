@@ -42,8 +42,8 @@ class DependencyAuditTest(unittest.TestCase):
         return status, audit.read_json(self.output / "report.json")
 
     def test_discovery_covers_nested_locks_dev_tools_and_inline_sdk_pins(self):
-        self.file("back-python/pyproject.toml", '[project]\ndependencies=["synthetic-api==1.0"]\n[dependency-groups]\ndev=["synthetic-tester==2.0"]\n')
-        self.file("back-python/uv.lock", '''[[package]]
+        self.file("synthetic-client/pyproject.toml", '[project]\ndependencies=["synthetic-api==1.0"]\n[dependency-groups]\ndev=["synthetic-tester==2.0"]\n')
+        self.file("synthetic-client/uv.lock", '''[[package]]
 name="synthetic-api"
 version="1.0"
 source={registry="https://pypi.org/simple"}

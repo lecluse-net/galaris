@@ -30,7 +30,7 @@ finish_initial() {
 }
 trap 'finish_initial "$?"' EXIT
 prepare_images() {
-    source_image rust-backend >"$stage/rust"
+    source_image back >"$stage/rust"
 }
 update_stage initial-images
 update_journal_command source-images prepare_images
@@ -56,7 +56,7 @@ update_journal_command compose-database-target validate_target "$@" -f "$stage/d
 # Probe the database without mounting uninitialized storage subpaths.
 cat >"$stage/empty.yaml" <<'YAML'
 services:
-  rust-backend:
+  back:
     volumes: !override []
 YAML
 update_journal_command preflight-compose "${base[@]}" -f "$stage/empty.yaml" config --quiet
@@ -85,11 +85,11 @@ for service in browser-secrets code-secrets; do
     update_journal_command "$service" "${base[@]}" run --rm --no-deps -T --pull never "$service"
 done
 set -- "$@" -f "$update_storage_file"
-native=(docker compose "$@" run --rm --no-deps -T --pull never --entrypoint /usr/local/bin/galaris-backend rust-backend)
+native=(docker compose "$@" run --rm --no-deps -T --pull never --entrypoint /usr/local/bin/galaris-backend back)
 update_stage rust-schema
 # The compatibility contract creates the Web Push identity in the same
 # transaction as the application data. Verify it before admitting traffic.
-update_journal_command rust-dbadmin-synchronize "${native[@]}" dbadmin synchronize --python-coexist
+update_journal_command rust-dbadmin-synchronize "${native[@]}" dbadmin synchronize
 update_stage finalize-secrets
 update_journal_command verify-internal-secrets bash bin/finalize-internal-secrets.sh "$@"
 update_journal_command dbadmin-unfence rmdir -- "$update_dbadmin_pending"

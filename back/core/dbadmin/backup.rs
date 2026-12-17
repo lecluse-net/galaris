@@ -72,6 +72,13 @@ impl Context {
                 *expected == format!("{}:{}", root.dev(), root.ino()),
                 "Data root changed during maintenance",
             )?;
+            if let Ok(expected) = env::var("GALARIS_BACKUP_RUNS") {
+                let runs = fs::symlink_metadata(data.join("runs"))?;
+                check(
+                    runs.is_dir() && expected == format!("{}:{}", runs.dev(), runs.ino()),
+                    "Run storage changed during maintenance",
+                )?;
+            }
         }
         let mut current = Environment::new();
         let configured = installed.try_exists()?;

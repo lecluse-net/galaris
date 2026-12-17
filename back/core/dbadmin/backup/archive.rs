@@ -188,6 +188,18 @@ pub(super) fn pack(data: &Path, path: &Path) -> Result<()> {
     while let Some(relative) = todo.pop() {
         let full = data.join(&relative);
         let meta = fs::symlink_metadata(&full)?;
+        if relative.starts_with("runs") {
+            // The archive travels with the database. A link could either omit
+            // referenced bytes or publish private content in a public store.
+            check(
+                (meta.is_dir() && meta.mode() & 0o7777 == 0o700)
+                    || (relative != Path::new("runs")
+                        && meta.is_file()
+                        && meta.nlink() == 1
+                        && meta.mode() & 0o7777 == 0o600),
+                "Unsafe private run storage",
+            )?;
+        }
         if meta.is_dir() {
             if !relative.as_os_str().is_empty() {
                 tar.append_dir(&relative, &full)?;
@@ -263,6 +275,14 @@ fn inspect(source: &Path) -> Result<BTreeMap<PathBuf, EntryType>> {
         let mut entry = entry?;
         let name = relative(&entry.path()?)?;
         let kind = entry.header().entry_type();
+        if name.starts_with("runs") {
+            let mode = entry.header().mode()? & 0o7777;
+            check(
+                (kind.is_dir() && mode == 0o700)
+                    || (name != Path::new("runs") && kind.is_file() && mode == 0o600),
+                "Unsafe private run archive member",
+            )?;
+        }
         check(
             (kind.is_dir() || kind.is_file() || kind.is_symlink() || kind.is_hard_link())
                 && members.insert(name, kind).is_none(),
@@ -283,14 +303,14 @@ fn inspect(source: &Path) -> Result<BTreeMap<PathBuf, EntryType>> {
     for path in members.keys() {
         for parent in path.ancestors().skip(1) {
             check(
-                members.get(parent).is_none_or(|m| m.is_dir()),
+                members.get(parent).map_or(!parent.starts_with("runs"), |m| m.is_dir()),
                 "Data archive traverses a non-directory",
             )?;
         }
     }
     for target in links {
         check(
-            members.get(&target).is_some_and(|m| m.is_file()),
+            !target.starts_with("runs") && members.get(&target).is_some_and(|m| m.is_file()),
             "Unsafe data archive hardlink",
         )?;
     }

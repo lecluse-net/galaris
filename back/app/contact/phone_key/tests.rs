@@ -11,7 +11,7 @@ struct Oracle {
 
 #[test]
 fn phone_comparison_matches_the_pinned_python_numbering_plans() {
-    let oracle: Oracle = serde_json::from_str(include_str!("python-reference.json")).unwrap();
+    let oracle: Oracle = serde_json::from_str(include_str!("test-vectors.json")).unwrap();
     let cases = oracle.cases.len();
     assert_eq!(oracle.version, "9.0.42");
     let regions = oracle

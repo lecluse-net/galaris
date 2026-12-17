@@ -2,10 +2,7 @@
 
 # Integrating an external process engine
 
-The Python examples in this guide describe the historical contract in
-`back-python/app/process/` for tests and migration comparisons. For the installed
-server, check the capabilities and tests in `back/app/process/`.
-Only a Rust integration can activate an engine on that server.
+The `back/app/process/` domain owns definitions and runs. The n8n integration provides a working Rust bridge example.
 
 ## 1. Choose the integration path
 
@@ -45,295 +42,35 @@ engine argument. Choose distinct public identifiers across engines, preferably w
 prefix, to avoid ambiguous resolution. An active definition has a single `agent_id`
 assignment, which can be empty; an agent cannot launch an unassigned definition.
 
-Sources: [engine contract](../../../back-python/app/process/engine.py),
-[schemas](../../../back-python/app/process/schemas.py),
-[models](../../../back-python/app/process/models.py) and
+Sources: [engine contract](../../../back/app/process/mod.rs),
+[schemas](../../../back/app/process/mod.rs),
+[models](../../../back/app/process/models.rs) and
 [durable flow](../architecture/flows/process.md).
 
 ## 3. Implement the contract
 
-A `ProcessEngine` declares `code`, `supports_cancel` and `cancel_mode`
-(`supported`, `best_effort` or `unsupported`), followed by these asynchronous methods:
+Follow module registration in `back/modules.rs` and the public exports of
+`back/bridge/n8n/mod.rs`. The engine describes its capabilities, timeouts and
+cancellation policy. Process retains ownership of authorization and state
+transitions. Keep discovery separate from authorization.
 
-| Method | Input / output | Responsibility |
-|---|---|---|
-| `health()` | `ProcessEngineHealth` | Check access and authentication without starting work; describe actual cancellation support. |
-| `sync_definitions()` | List of `EngineProcessDefinition` | Return discovered business workflows or a static catalogue with identifier, label, description and active status. |
-| `start_run(operation, run, payload)` | `EngineStartResult` | Submit validated input and files, returning acceptance and a recoverable reference. |
-| `get_run(run)` | `EngineRunSnapshot` | Observe the exact job; normalize status, output, errors and useful diagnostics. |
-| `cancel_run(run)` | `EngineRunSnapshot` | Request a stop; distinguish a pending request from confirmed termination. |
+## 4. The n8n example
 
-`ProcessStartPayload` contains `input`, `files` and `launch_snapshot`.
-The latter is a Galaris checkpoint, not an envelope to forward wholesale to the software:
-it can contain internal authorization metadata.
-`EngineRunReference` only supplies the UUID, external reference, correlation and token.
-The bridge builds its transport from server configuration.
-
-Output is a JSON object, optionally containing result URIs.
-`EngineError` carries `code`, `message` and optional `node_name`.
-`raw` is a bounded diagnostic sanitized before storage; never copy tokens,
-sensitive HTTP bodies or binary files into it. Error codes must remain stable.
-
-The optional `IntegratedProcessEngine` contract adds `prepare_input(agent_id,
-workflow_id, input_data)`, `start_timeout_seconds` and `refresh_timeout_seconds`.
-It is neither specific to n8n nor required for an external bridge.
-Implementing it also changes deduplication and deferred authorization handling;
-do not implement it solely to change a timeout. Ordinary engines use
-`PROCESS_START_TIMEOUT_SECONDS` and `PROCESS_REFRESH_TIMEOUT_SECONDS`.
-
-## 4. Minimal example independent of n8n
-
-The fictional workflow validates an invoice, produces its PDF and registers it. These steps belong to the remote service; the adapter translates its overall state.
-
-The following example implements an adapter for a **fictional service**. Its routes
-are not Galaris endpoints or a standard protocol third-party software must implement:
-
-| Fictional service route | Expected response |
-|---|---|
-| `GET /health` | HTTP 2xx without business effects. |
-| `POST /jobs` | Accepts `operation`, `input`, `files`, `callback`; atomically deduplicates `Idempotency-Key` and returns the same job. |
-| `GET /jobs/{reference}` | Returns the job, including after a restart. |
-| `POST /jobs/{reference}/cancel` | Idempotently requests a stop and returns the observed state. |
-
-A job is an object such as `{"external_id": "job-42", "operation": "invoice-intake",
-"state": "processing"}`. Success can add
-`"output": {"result_uri": "https://processor.example/results/report.pdf"}`.
-That URI must be durable and readable with the required permissions; a remote disk
-path is not a Galaris resource. To publish into a Galaris provider, use
-`app.file_share` with its authorized context.
-
-Place the adapter in `back-python/bridge/example/engine.py`. The imports are current public
-exports; `Any` is restricted to dynamic business JSON. Integrate this example's
-configuration and messages into settings and i18n catalogues before shipping a bridge.
-The `transport` argument supports checks with `httpx.MockTransport` without
-contacting a real service.
-
-```python
-from datetime import datetime, timezone
-from typing import Any, Literal
-from urllib.parse import quote
-
-import httpx
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
-
-from app.process import (
-    EngineError, EngineProcessDefinition, EngineRunReference,
-    EngineRunSnapshot, EngineStartResult, ProcessEngineError,
-    ProcessEngineHealth, ProcessStartPayload,
-)
-from app.process.schemas import ProcessStatus
-
-
-class InvoiceInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    format: Literal["pdf"]
-
-
-class RemoteJob(BaseModel):
-    external_id: str = Field(min_length=1)
-    operation: Literal["invoice-intake"]
-    state: str
-    output: dict[str, Any] | None = None
-
-
-class ExampleProcessEngine:
-    code = "example"
-    supports_cancel = True
-    cancel_mode = "supported"
-
-    def __init__(
-        self, base_url: str, api_token: str, callback_base_url: str,
-        *, transport: httpx.AsyncBaseTransport | None = None,
-    ) -> None:
-        self.base_url = base_url.rstrip("/")
-        self.api_token = api_token
-        self.callback_base_url = callback_base_url.rstrip("/")
-        self.transport = transport
-
-    async def _request(
-        self, method: str, path: str, *,
-        body: dict[str, object] | None = None,
-        idempotency_key: str | None = None,
-    ) -> bytes:
-        headers = {"Authorization": f"Bearer {self.api_token}"}
-        if idempotency_key:
-            headers["Idempotency-Key"] = idempotency_key
-        try:
-            async with httpx.AsyncClient(
-                base_url=self.base_url, timeout=4.0,
-                follow_redirects=False, transport=self.transport,
-            ) as client:
-                async with client.stream(
-                    method, path, json=body, headers=headers,
-                ) as response:
-                    if not 200 <= response.status_code < 300:
-                        status = response.status_code
-                        raise ProcessEngineError(
-                            "unauthorized" if status in {401, 403} else "remote_http_error",
-                            f"External service HTTP {status}",
-                            retryable=status == 429 or status >= 500,
-                        )
-                    data = bytearray()
-                    async for chunk in response.aiter_bytes():
-                        if len(data) + len(chunk) > 64_000:
-                            raise ProcessEngineError("response_too_large", "Response exceeds 64 kB")
-                        data.extend(chunk)
-                    return bytes(data)
-        except httpx.HTTPError as exc:
-            raise ProcessEngineError(
-                "engine_unreachable", "External service unavailable", retryable=True,
-            ) from exc
-
-    @staticmethod
-    def _job(data: bytes) -> RemoteJob:
-        try:
-            return RemoteJob.model_validate_json(data)
-        except ValidationError as exc:
-            raise ProcessEngineError("invalid_response", "Invalid job response") from exc
-
-    @staticmethod
-    def _snapshot(job: RemoteJob) -> EngineRunSnapshot:
-        statuses: dict[str, ProcessStatus] = {
-            "pending": "queued", "processing": "running", "paused": "waiting",
-            "done": "success", "failed": "error", "stopped": "cancelled",
-        }
-        status = statuses.get(job.state, "unknown")
-        return EngineRunSnapshot(
-            status=status, engine_run_id=job.external_id,
-            output=job.output if status == "success" else None,
-            error=EngineError(code="remote_failed", message="External processing failed")
-                if status == "error" else None,
-            raw={"workflowId": f"example:{job.operation}"},
-        )
-
-    async def health(self) -> ProcessEngineHealth:
-        try:
-            await self._request("GET", "/health")
-        except ProcessEngineError as exc:
-            return ProcessEngineHealth(
-                service_code=self.code, status="error",
-                reachable=exc.code != "engine_unreachable",
-                authenticated=exc.code != "unauthorized",
-                supports_cancel=True, cancel_mode="supported",
-                message=exc.message, checked_at=datetime.now(timezone.utc),
-            )
-        return ProcessEngineHealth(
-            service_code=self.code, status="healthy", reachable=True, authenticated=True,
-            supports_cancel=True, cancel_mode="supported",
-            message="External service available", checked_at=datetime.now(timezone.utc),
-        )
-
-    async def sync_definitions(self) -> list[EngineProcessDefinition]:
-        return [EngineProcessDefinition(
-            engine_process_id="example:invoice-intake", label="Validate and register an invoice",
-            description="Input: format=pdf; files: one text/plain source URI. Output: result_uri.",
-            active=True,
-        )]
-
-    async def start_run(
-        self, engine_process_id: str, run: EngineRunReference,
-        payload: ProcessStartPayload,
-    ) -> EngineStartResult:
-        if engine_process_id != "example:invoice-intake":
-            raise ProcessEngineError("invalid_operation", "Unknown invoice workflow")
-        try:
-            validated = InvoiceInput.model_validate(payload.input)
-        except ValidationError as exc:
-            raise ProcessEngineError("invalid_input", "Expected format=pdf") from exc
-        if len(payload.files) != 1 or payload.files[0].content_type != "text/plain":
-            raise ProcessEngineError("invalid_files", "Expected one text/plain source file")
-        body: dict[str, object] = {
-            "operation": "invoice-intake", "input": validated.model_dump(),
-            "files": [item.model_dump(mode="json", exclude={"uri", "runtime", "work_id"})
-                for item in payload.files],
-            "callback": {
-                "url": f"{self.callback_base_url}/api/processes/runs/{run.id}/events",
-                "headers": {"Authorization": f"Bearer {run.callback_token}"},
-            },
-        }
-        job = self._job(await self._request(
-            "POST", "/jobs", body=body, idempotency_key=run.correlation_id,
-        ))
-        return EngineStartResult(accepted=True, engine_run_id=job.external_id)
-
-    async def get_run(self, run: EngineRunReference) -> EngineRunSnapshot:
-        if not run.engine_run_id:
-            return EngineRunSnapshot(status="unknown")
-        job = self._job(await self._request(
-            "GET", f"/jobs/{quote(run.engine_run_id, safe='')}",
-        ))
-        return self._snapshot(job)
-
-    async def cancel_run(self, run: EngineRunReference) -> EngineRunSnapshot:
-        if not run.engine_run_id:
-            raise ProcessEngineError("cancel_unsupported", "Remote job identity is unknown")
-        snapshot = self._snapshot(self._job(await self._request(
-            "POST", f"/jobs/{quote(run.engine_run_id, safe='')}/cancel",
-            idempotency_key=f"{run.correlation_id}:cancel",
-        )))
-        if snapshot.status not in {"success", "error", "cancelled"}:
-            return EngineRunSnapshot(status="cancelling", engine_run_id=run.engine_run_id)
-        return snapshot
-```
-
-The example accepts only `format=pdf` and a `text/plain` source before the POST.
-For a real conversion, adapt validation to the formats actually supported.
-The actual service's DTOs, limits and idempotency guarantees replace those in this
-example. Do not advertise `cancel_mode="supported"` unless that service confirms
-physical termination.
+Read `back/bridge/n8n/engine.rs` and `client.rs` for the protocol translation.
+Trace admission through `back/app/process/external_admission.rs` and
+`external_dispatch.rs`. The bridge associates the local correlation with the
+remote reference. If an acknowledgement is lost, check for the remote run
+before resubmitting. Follow callbacks in `external_callback.rs` and cancellation
+in `external_cancel.rs`. n8n declares `best_effort` cancellation. An accepted
+request does not confirm physical termination.
 
 ## 5. Register, configure and assign
 
-1. In the reference example, add the bridge package to `back-python/modules.py`. Its `__init__.py` registers a
-   configured instance with `registry.register(engine)`, as in
-   [the n8n bridge](../../../back-python/bridge/n8n/__init__.py). Loading must not perform
-   network calls or create jobs. All engines must be registered before bootstrap
-   calls `register_scheduler_jobs()`.
-2. Supply URLs and secrets server-side. Use the existing encrypted parameter
-   infrastructure with suitable declarations and configuration UI. The example's
-   `base_url`, `api_token` and `callback_base_url` are Python arguments, not new
-   settings already available in Galaris. Never place a secret in the definition,
-   `input`, launch snapshot or description visible to the model.
-3. Create a Service whose `code` matches the engine. For a shipped contribution,
-   declare this data through its owner's DbAdmin mechanism; for an installation,
-   use authorized Service CRUD. A Service row does not load engine code, and Python
-   registration does not create that row.
-4. With administrative rights, read `GET /api/processes/services`, check
-   `GET /api/processes/services/example/health`, then call
-   `POST /api/processes/definitions/sync?service_code=example`.
-   “Synchronization” returns the external catalogue; it does not automatically
-   create or assign a `ProcessDefinition`.
-5. Explicitly create the definition with `POST /api/processes/definitions`:
-   `{"service_id": 123, "engine_process_id": "example:invoice-intake", "label": "Invoice intake",
-   "description": "Input format; one source file; output result_uri.", "agent_id": 7}`.
-   These numbers are synthetic: use the actual authorized Service and agent.
-   CRUD uses `PROCESS_ADMIN` and the management scope; global HTTP discovery
-   also requires the global scope.
-6. The agent uses `file_list` on `galaris://processes/`, `file_read` on the returned URI, then `process_start` from the
-   `process` Service. Those functions and the assignment must be authorized.
-   The conversation controller uses `process_start_conversation`.
-   The same Service exposes `process_admin_*` functions. For calls that take an engine,
-   supply `service_code="example"` because the default remains `n8n`.
-7. Regenerate and check documentation and architecture. In development,
-   `make sync-db` applies declared data. Adding a module or its activation
-   configuration requires loading it during bootstrap; ordinary hot reload of
-   an already loaded method does not replace that step.
-
-See the [developer guide](README.md) and [DbAdmin guide](dbadmin.md).
-
-In `__init__.py`, after resolving and validating all three values server-side:
-
-```python
-from app.process import registry
-from .engine import ExampleProcessEngine
-
-registry.register(ExampleProcessEngine(base_url, api_token, callback_base_url))
-```
-
-Human endpoints follow RBAC and management scope; personal tools filter by calling
-agent. An engine's presence does not grant access to every operation.
-Assignment, Service and definition identifier can be changed through authorized CRUD
-with uniqueness validation; do not change them during an active execution.
+Declare the engine in Process and verify the Services advertised by
+`engine_services.rs`. Use standard connection parameters for account credentials.
+Check the agent’s grants and the user’s scope before every launch. Send only
+authorized inputs and contracted file references. Never forward the entire
+internal context or connection secrets.
 
 ## 6. Launch, recovery and network errors
 
@@ -459,7 +196,7 @@ with the actual software: source file, output, recovery and cancellation.
 A health check or simulated transport does not validate that real integration.
 
 ```bash
-make tests-python ARGS='bridge/n8n/tests app/process/tests'
+make tests ARGS=process
 make typecheck
 make architecture-check
 APP_ENV=dev make docs-prepare
@@ -489,8 +226,8 @@ search; the normal `make update` deployment indexes prepared sources.
   these are bridge-specific constraints, not `ProcessEngine` requirements.
 
 Concrete references:
-[n8n adapter](../../../back-python/bridge/n8n/engine.py),
-[workers](../../../back-python/app/process/workers.py),
-[Process service](../../../back-python/app/process/process_service.py),
-[recovery tests](../../../back-python/app/process/tests/test_recovery.py) and
-[crash tests](../../../back-python/app/process/tests/test_crash_recovery.py).
+[n8n adapter](../../../back/bridge/n8n/engine.rs),
+[workers](../../../back/app/process/mod.rs),
+[Process service](../../../back/app/process/mod.rs),
+recovery tests and
+crash tests.

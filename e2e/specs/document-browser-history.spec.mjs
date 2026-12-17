@@ -1,10 +1,11 @@
+import { seedAccount } from '../account.mjs'
 import { createDocument } from '../documents.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 
 test('browser and document arrows share visits in Documents, dialogs and Chat', async ({ page, request }) => {
   const errors = collectPageErrors(page)
-  const fixture = await (await request.post('/api/__test/seed')).json()
+  const fixture = await seedAccount()
   const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await page.goto('/user/login'); await refresh
   await page.locator('input[type=email]').fill(fixture.email)

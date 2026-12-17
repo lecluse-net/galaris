@@ -83,7 +83,7 @@ Une création accepte le code d’un harnais embarqué disponible dans `agent_dr
 Pour une fiche existante, `PUT /api/harnesses/agents/{id}` accepte `driver_code` pour un
 harnais embarqué et `harness_id` pour un harnais du catalogue.
 L’outil MCP `agent_harness_reset` peut recevoir le `driver_code` d’un harnais embarqué disponible.
-Sans ce paramètre, il rétablit Pydantic AI.
+Sans ce paramètre, il rétablit Rig Core.
 Une action n’est admissible que si le fournisseur et l’état courant la proposent.
 Les résultats distinguent `completed`, `in_progress` et `error`. Les logs sont bornés
 à 5 000 lignes, 2 000 caractères par ligne et 200 000 caractères au total, avec expurgation
@@ -139,7 +139,7 @@ son URL temporaire est libérée.
 
 ## Vérification
 
-`back-python/app/agent/tests/test_agent_admin.py` vérifie le parcours CRUD sans contexte HTTP,
+`test_agent_admin` vérifie le parcours CRUD sans contexte HTTP,
 le périmètre, les protections des connexions, les 31 fonctions, la révocation et la disponibilité
 image sur un serveur monté, ainsi que la génération directe sans Process et ses issues d’échec.
 Il exerce aussi le transfert URI réel derrière une frontière fournisseur synthétique,
@@ -149,7 +149,7 @@ création, génération, remplacement, réouverture par navigation Vue sans rech
 civilité renommée et refus après révocation.
 Ces tests ne mesurent pas la qualité photographique d’un fournisseur réel.
 
-Commandes : `make tests-python ARGS='app/agent/tests app/connection/tests app/harnesses/tests app/services/tests app/image/tests app/process/tests core/team/tests'`,
+Commandes : `make tests-rust-agent`,
 `make tests-e2e ARGS='agent-admin.spec.mjs --project=chromium'`, `make typecheck`,
 `make docs-prepare`, `make architecture-check`. DbAdmin supprime l'ancienne colonne de
 révision d'avatar avec `make sync-db` en développement.

@@ -1,1 +1,0 @@
-"""Harness domain tests."""

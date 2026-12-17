@@ -53,14 +53,7 @@ retain their explicit choices. After editing these files,
 recreate only the `search` service using your installation's Compose files and verify
 an actual JSON search.
 
-`make check-search` sends four synthetic public queries (French, English, German) and
-prints the first sources and coverage limitations. The script exits with 0 when every
-query has sources without reported degradation, 1 when a query fails or lacks sources,
-and 2 when all have sources but some engines are degraded. Make treats both nonzero
-codes as failures; read the JSON lines for details. Exit 0 does not certify relevance:
-also review titles and URLs. This opt-in probe is separate from the healthcheck and
-tests without external network access. To compare an isolated instance:
-`make check-search ARGS='--url http://<instance>:8080/search'`.
+Try synthetic public queries in several languages. Check titles, URLs and errors per engine.
 
 Older configurations may force Bing. If the corpus confirms unrelated results, remove
 that override from `data/search/settings.yml` or set `disabled: true` for this engine,
@@ -301,9 +294,7 @@ no separate application debug flag.
 and never returned in plaintext by the API. Adding, replacing, or clearing it applies without
 restarting. Local logs start before the database; remote export starts only after preferences
 load. An existing `.env` token is imported once if the parameter is absent, then `make update`
-removes its old line. When provided, the backend exports FastAPI traces, SQLAlchemy and
-HTTPX spans, Pydantic AI events, system metrics, and Loguru logs to the corresponding Logfire
-project. Headers, HTTP bodies, prompts, and binary contents are not collected by this
+removes its old line. When provided, the backend exports server telemetry to the corresponding Logfire project. Headers, HTTP bodies, prompts, and binary contents are not collected by this
 instrumentation. Without a token, no Logfire export is enabled. Automated tests explicitly
 isolate telemetry; the `APP_ENV=test` label alone does not alter application behavior.
 
@@ -527,10 +518,10 @@ immediately and displays the number of links recreated.
 
 ```bash
 make start
-make log SERVICE=backend
+make log SERVICE=back
 ```
 
-`rust-backend` is the only application server. `make start`
+`back` is the only application server. `make start`
 initializes a new project, reuses installed Rust containers or migrates a
 supported legacy installation. `make restart` follows
 the same rules. Before switching, let Python jobs finish and follow the
@@ -753,7 +744,7 @@ This selector feeds a single durable value on the Agent: `tts:<id>` or
 `realtime:<id>:<encoded-voice-code>`. All other models are resolved from its LLM profile.
 
 The harness selected in the Agent record applies to work items and direct `@deep` sessions. The turn-based voice pipeline uses
-Pydantic AI. A realtime voice keeps its provider's native session.
+the internal harness. A realtime voice keeps its provider's native session.
 
 Matrix and Nextcloud Talk carry real-time calls. Telegram and WhatsApp carry
 their voice notes as incoming media, without thereby becoming call transports. A
@@ -993,7 +984,7 @@ retain their identifiers and organization; other categories are preserved.
 <a id="backup-and-restore"></a>
 ## 9. Backup and Restore
 
-The installed `rust-backend` image provides the backup binary and PostgreSQL
+The installed `back` image provides the backup binary and PostgreSQL
 clients. Keep it and the installed `ssh-executor` container sharing `/data`.
 For a qualified bundle, also retain `RELEASE_DIR` at its original path and the
 associated images. The Rust `release promote` command checks their provenance.
@@ -1099,7 +1090,7 @@ appended to the container's main-process logs.
 
 Before migrating a historical installation, keep a verified backup and check
 the compatibility of intermediate releases. The current source deployment path
-with `make update` requires an installed `rust-backend` service. These points also
+with `make update` requires an installed `back` service. These points also
 cover work still in development; they do not identify a new published release.
 
 - Legacy Mail and Calendar connections become custom provider Services, preserving
@@ -1150,7 +1141,7 @@ Non-destructive commands:
 
 ```bash
 make health
-make log SERVICE=backend
+make log SERVICE=back
 make log SERVICE=frontend
 make log SERVICE=search
 make typecheck
@@ -1185,8 +1176,7 @@ a configuration containing a key.
 - Deleting volumes during uninstallation can erase PostgreSQL.
 - a restore overwrites data; validate the target and backup.
 - manually reducing a schema bypasses DbAdmin and may make the models incompatible.
-- running pytest directly in the development container is rejected: use
-  `make tests`, which creates an isolated ephemeral database.
+- Use `make tests` for a disposable database in an isolated stack.
 
 ## Delegate functional domains
 

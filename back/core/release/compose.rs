@@ -4,7 +4,7 @@ use serde_json::Value;
 pub(super) fn validate(images: &Images, config: &Value) -> Result<()> {
     let services = &config["services"];
     for (name, component, required) in [
-        ("rust-backend", "rust-back", true),
+        ("back", "rust-back", true),
         ("frontend", "front", true),
         ("browser-executor", "browser-executor", false),
         ("browser-secrets", "browser-executor", false),
@@ -34,7 +34,7 @@ pub(super) fn validate(images: &Images, config: &Value) -> Result<()> {
             return Err(format!("{name} must not depend on offline tools").into());
         }
     }
-    let rust = &services["rust-backend"];
+    let rust = &services["back"];
     if !rust["command"].as_array().is_some_and(Vec::is_empty) {
         return Err("The release must start the Rust server without arguments".into());
     }

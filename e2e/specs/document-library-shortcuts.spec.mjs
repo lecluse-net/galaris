@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 
@@ -6,9 +7,7 @@ test.use({ serviceWorkers: 'allow' })
 test('folder and document shortcuts create, rename and confirm deletion in the assembled library', async ({ page, request }, testInfo) => {
   test.setTimeout(120_000)
   const errors = collectPageErrors(page)
-  const seed = await request.post('/api/__test/seed')
-  expect(seed.ok()).toBe(true)
-  const credentials = await seed.json()
+  const credentials = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(credentials.email)
   await page.locator('input[type=password]').fill(credentials.password)

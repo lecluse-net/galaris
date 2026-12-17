@@ -90,6 +90,10 @@
     },
     {
       "source": "app/chat",
+      "target": "app/file_share"
+    },
+    {
+      "source": "app/chat",
       "target": "app/project"
     },
     {
@@ -574,6 +578,10 @@
     },
     {
       "source": "app/process",
+      "target": "app/file_share"
+    },
+    {
+      "source": "app/process",
       "target": "app/share"
     },
     {
@@ -603,6 +611,10 @@
     {
       "source": "app/project",
       "target": "app/agent"
+    },
+    {
+      "source": "app/project",
+      "target": "app/file_share"
     },
     {
       "source": "app/project",

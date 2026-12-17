@@ -4,6 +4,7 @@
 
 This document makes states searchable, but the code constants and tests remain authoritative. Any matrix change must update this file in the same diff.
 
+
 ## Action authorizations
 
 The `service_action_authorizations` journal has `pending`, `approved`, `denied`, `expired`,
@@ -61,7 +62,6 @@ results are immutable; writes using a lost lease are rejected. Resuming submits 
 request again, without resuming remote computation. Each attempt streams committed messages
 followed by exactly one terminal result. Unsubscribing does not stop autonomous execution.
 
-Authority: `back-python/app/llm/contracts.py`, `inference_store.py` and `inference_execution.py`.
 See [0097](../../../project/decisions/0097-durable-inference-lifecycle.md).
 
 ## Agent Harness
@@ -175,7 +175,7 @@ A console receipt can also resolve `error_reported → completed`. See
 If the current native contract explicitly corrects an earlier conservative classification to
 `read` or `idempotent`, resumption reclassifies that effect, closes it as interrupted, and allows
 the model to call the tool again. Unknown and non-idempotent tools never benefit from this fallback.
-A Pydantic AI or asyncio cancellation additionally persists the run history with the status
+A harness interruption additionally persists the run history with the status
 `interrupted`. This history allows a partial response to continue and incomplete tool calls to be
 closed. Resuming a non-idempotent effect requires independent evidence.
 
@@ -244,7 +244,6 @@ It releases a user pause, retries a settled failure or an eligible blocked Work,
 the current state. Automatic waits keep their own resumption conditions. The receipt reports
 `resumed`, `retried`, or `unchanged`. HTTP commands use their existing transitions.
 
-Authority: `back-python/app/work/models.py` and `back-python/app/work/workflow.py`.
 
 ## Text Conversations
 
@@ -311,7 +310,7 @@ While generating a text response, an admission or control commit wakes the room�
 harness. It checks the current lease and any `FROZEN` successor or pending command in a
 short session without marking an effect. A check every two seconds covers commits
 from another worker. The signal cancels inference
-through the Pydantic AI token; hooks between inference and tools prevent a newly stale
+through the cancellation token. Hooks between inference and tools prevent a newly stale
 call from starting. An already started tool finishes before interruption. The final guard
 preserves the transitions above and the partial trace, marked `interrupted_by_new_input`,
 without publishing the draft as a durable answer. Administrative cancellation, lease loss
@@ -342,7 +341,6 @@ detail, including Work/Process links. This command records evidence per attempt,
 leases and stale or conflicting decisions, and replays neither a send nor a Work/Process
 transition. Repeating the same decision with the same evidence is idempotent.
 
-Authority: `back-python/app/conversation/models.py`, `service.py`, and `scheduler.py`.
 
 ## Mail Sending
 
@@ -368,7 +366,6 @@ never starts SMTP again; it only attempts IMAP reconciliation. Two concurrent ap
 serialized by a row lock; once the first enters `submitting`, the second can no longer approve
 the mail.
 
-Authority: `back-python/bridge/mail/models.py` and `service.py`.
 
 ## Voice Conversations
 
@@ -389,7 +386,6 @@ Terminal transitions are idempotent. At the start of a turn, its
 therefore cannot lose any user fragment. A successor references the previous turn through
 `source_turn_id`, which in turn points back through `resolved_by_turn_id`.
 
-Authority: `back-python/app/voice/models.py` and `conversation_service.py`.
 
 
 
@@ -493,7 +489,6 @@ An explicit resumption of `COMPLETED` retains documents, costs, and historical c
 `completed_at`, returns the Goal to `ACTIVE`, and makes a new cycle immediately eligible according
 to the pause, global schedule, and individual restriction.
 
-Authority: `back-python/app/goal/models.py`, `goal_service.py`, and `runner.py`.
 
 ## Dream
 
@@ -546,7 +541,6 @@ The scheduler executes only one operation per pass and rotates the priority mech
 prevent starvation. `DREAM_POLL_SECONDS` starts after that operation finishes before another
 can start; the operation duration therefore never consumes this pause.
 
-Authority: `back-python/app/dream/models.py`, `service.py`, and `scheduler.py`.
 
 ## Media generations and Lab operations
 
@@ -566,9 +560,6 @@ the provider is queried using server credentials. Lab cancellation is a durable 
 without a guarantee of stopping an already submitted call. Media generation does not
 advertise remote cancellation without provider confirmation.
 
-Authority: `back-python/app/multimedia/generation_contracts.py`, `generation_store.py`,
-`generation_execution.py` and `back-python/app/lab/operation_contracts.py`, `operation_store.py`,
-`operation_execution.py`.
 
 ## Processes
 
@@ -587,8 +578,8 @@ Retries recover the same invocation; a new human message may request a fresh exe
 Requested execution records a `waiting` run without activities or a start job. Authorized
 completion moves the same run to `queued` and creates its single job; only input preparation
 permits this `waiting → queued` transition. Refresh and debugger controls cannot bypass
-collection; cancellation requires no engine call. Authority:
-`back-python/app/conversation/process_inputs.py`, `back-python/app/process/input_preparation.py` and decision 0270.
+collection; cancellation requires no engine call. Historical reference in
+`back/app/chat/mod.rs`, `back/app/process/mod.rs` and decision 0270.
 
 Native v2 normalizes inputs before activity intent.
 MCP/REST effects are prepared as `tool_ready`/`rest_ready`, claimed as `claiming`, then
@@ -716,8 +707,8 @@ A transition to the same state is idempotent. Every attempt, accepted or rejecte
 be logged as an event. `started_at` is set upon the first entry into `running` or
 `waiting`; `finished_at` upon entry into a terminal state.
 
-Authority: `TERMINAL_STATUSES` and `TRANSITIONS` in
-`back-python/app/process/process_service.py`.
+Historical reference in `TERMINAL_STATUSES` and `TRANSITIONS` in
+`back/app/process/mod.rs`.
 
 A native `human_work` creates a `human_waiting` attempt and a `waiting` occurrence.
 Only a valid reply by its assigned user moves the attempt to `completed`; the next engine
@@ -767,8 +758,6 @@ the judge alone preserves the candidate output and similarity diagnostic, but le
 score at null (`null`) instead of substituting a misleading percentage. A candidate error is worth
 0% and remains explicitly distinguished from an incorrect answer.
 
-Authority: `back-python/app/lab/models.py`, `dispatcher_evaluation_service.py`,
-`mechanism_registry.py`, `mechanism_rubrics.py`, and `mechanism_evaluation_service.py`.
 
 ## AI Failure Patterns
 
@@ -792,5 +781,3 @@ supersession, lease loss, cancellation, failure and uncertain delivery do not su
 Reopening `resolved → regression` is atomic with
 the addition of the occurrence. The other transitions are administrative review decisions and
 may be corrected manually.
-
-Authority: `back-python/app/incident/models.py` and `service.py`.

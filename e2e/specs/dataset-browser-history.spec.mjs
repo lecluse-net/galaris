@@ -1,10 +1,11 @@
+import { seedAccount } from '../account.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 
 for (const width of [1440, 390]) {
   test(`Data uses common document navigation and retains invalid drafts at ${width}px`, async ({ page, request }) => {
     const errors = collectPageErrors(page)
-    const fixture = await (await request.post('/api/__test/seed')).json()
+    const fixture = await seedAccount()
     await page.setViewportSize({ width, height: 900 })
     await page.goto('/user/login')
     await page.locator('input[type=email]').fill(fixture.email)

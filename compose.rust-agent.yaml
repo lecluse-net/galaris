@@ -1,0 +1,35 @@
+services:
+    backend:
+        networks:
+            default:
+                aliases: [back]
+    agent-ui:
+        build:
+            context: ./front
+            target: prod-stage
+        volumes:
+            - pwa-site:/usr/share/nginx/html
+        healthcheck:
+            test: [CMD, wget, -q, --spider, http://127.0.0.1:8484/]
+            interval: 1s
+            timeout: 3s
+            retries: 30
+    agent-browser:
+        build: ./e2e
+        init: true
+        # Chromium visits localhost. Only the Rust server calls the mock
+        # provider listening on the UI's private network interface.
+        network_mode: service:agent-ui
+        environment:
+            TMPDIR: ${TMPDIR:-/run/agent-browser}
+        tmpfs:
+            - ${TMPDIR:-/run/agent-browser}:mode=1777,size=384m
+        volumes:
+            - ./back/tests/agent:/tests/agent:ro
+            - ${GALARIS_E2E_ARTIFACT_DIR:-./artifacts/e2e}:/artifacts
+            - ./front/core/util/sanitizeHtml.ts:/front/core/util/sanitizeHtml.ts:ro
+            - ./front/core/util/resourceUri.ts:/front/core/util/resourceUri.ts:ro
+            - pwa-site:/pwa-site
+        entrypoint: ["node", "/tests/agent/run.mjs"]
+volumes:
+    pwa-site:

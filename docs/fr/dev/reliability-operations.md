@@ -5,7 +5,7 @@
 ## Schéma et topologie
 
 Consulter [DbAdmin](dbadmin.md) et la [décision 0073](../../../project/decisions/0073-operational-schema-and-runtime-limits.md).
-Exécuter un seul worker Uvicorn par installation. Les caches de paramètres et les connexions
+Exécuter un seul serveur Rust actif par installation. Les caches de paramètres et les connexions
 temps réel ne sont pas distribués. `STAGED` et `DEGRADED` signalent des écarts à corriger sans
 empêcher une application utilisable de démarrer.
 
@@ -202,10 +202,11 @@ L’objectif est de promouvoir les mêmes images, sans promettre une reconstruct
 Un retour arrière d’image ne restaure pas les données supprimées par une contraction. Vérifier
 d’abord la compatibilité du schéma ; sinon restaurer ensemble DB, fichiers et clés.
 
-La machine de qualification construit aussi une image Python de référence pour
-les jeux de données synthétiques et les parcours de test. Son empreinte figure dans
-`REFERENCE_IMAGE_ID`. Seules les cinq images de production sont exportées dans
-`images.tar.gz`.
+Pour une installation Rust autonome, la preuve de version 3 lie les empreintes des
+deux serveurs Rust. Le navigateur se connecte au frontend et au serveur du lot dans
+Chromium, Firefox et WebKit. Il retrouve une autorisation après rechargement, crée
+une tâche et reçoit la fin du travail par Socket.IO. Le test vérifie les écritures
+et les reçus. Le lot exporte les cinq images de production dans `images.tar.gz`.
 
 Le pipeline exécute la CLI `galaris-backend release` de l’image Rust sans réseau.
 La production et la vérification des preuves se font entièrement en Rust.
@@ -213,7 +214,7 @@ La production et la vérification des preuves se font entièrement en Rust.
 | Commande interne | Rôle dans le parcours |
 |---|---|
 | `record-upgrade` | Après la migration et la restauration de test, `make tests-upgrade` enregistre les identités des images et la provenance des tests dans `UPGRADE_QUALIFICATION.json`. Toute qualification antérieure du lot devient caduque. |
-| `check-upgrade` | Avant ses essais, `make tests-release` vérifie les résultats de convergence et de restauration ainsi que les identités du serveur Rust et de l’image de référence. |
+| `check-upgrade` | Avant ses essais, `make tests-release` vérifie les résultats de convergence et de restauration ainsi que les identités des images requises par le format du lot. |
 | `qualify` | Après les essais du serveur autonome, les parcours navigateur et les contrôles d’images, `make tests-release` lie `QUALIFICATION.json` aux images testées et à l’empreinte de la preuve de migration. |
 | `promote` | Le déploiement, la sauvegarde et la restauration vérifient les preuves, les images installées et la configuration Compose effective. |
 
@@ -222,21 +223,17 @@ d’une preuve modifiée après qualification, d’une image remplacée et d’u
 configuration Compose incohérente. Le diagnostic indique le nom du réglage
 en cause sans en afficher la valeur.
 
-Pour produire les preuves, le workflow transmet à `make tests-upgrade` l’image
-historique (`UPGRADE_PREVIOUS_IMAGE`), son éventuelle image Rust
-(`UPGRADE_PREVIOUS_RUST_IMAGE`), la référence de test (`UPGRADE_CANDIDATE_IMAGE`),
-le serveur Rust candidat (`UPGRADE_CANDIDATE_RUST_IMAGE`) et le dossier du lot
-(`UPGRADE_EVIDENCE_DIR`). Il lance ensuite `make tests-release` avec ce même
-dossier dans `RELEASE_DIR`. Le scénario exerce notamment les refus d’accès à
-un document, une seconde synchronisation et la restauration avec l’ancienne
-image sur des données synthétiques. `UPGRADE_FROM=<commit> make tests-upgrade`
-reste un essai de régression depuis les sources, sans qualification d’image.
+Pour qualifier Rust, transmettez les empreintes immuables `UPGRADE_PREVIOUS_RUST_IMAGE`
+et `UPGRADE_CANDIDATE_RUST_IMAGE` ainsi que le dossier `UPGRADE_EVIDENCE_DIR`
+à `make tests-upgrade`.
+Après les deux synchronisations et le retour arrière, exécutez `make tests-release`
+avec ce même dossier dans `RELEASE_DIR`. Le parcours depuis `UPGRADE_FROM` reste
+un test des sources sans preuve de publication.
 
 ### Publier et télécharger un bundle serveur
 
 Sur GitHub, ouvrez **Actions → Release artifact → Run workflow**, choisissez la référence
-source et renseignez l’empreinte de l’image Python historique ainsi que celle
-du serveur Rust si l’installation précédente en comportait un. Cochez
+source et renseignez l’empreinte du serveur Rust installé. Cochez
 `publish_to_ghcr`. Après la qualification, le workflow publie le bundle complet dans le
 paquet OCI `ghcr.io/lecluse-net/galaris-server`. Le résumé du job donne le commit source
 et la référence exacte `@sha256:…`. La publication des installateurs desktop passe par
@@ -360,9 +357,9 @@ d'une sauvegarde distante. Refaire le test avec le volume de production avant d'
 ces objectifs. Le rollback restaure le schéma et les fichiers puis utilise l'ancien code
 ou l'ancienne image ; ne jamais supposer qu'une image précédente tolère une contraction.
 
-L'exercice `make tests-restore` démarre deux producteurs indépendants de documents et de reçus
-fichiers, attend au moins dix écritures de chacun, puis demande et attend leur arrêt avant
-le dump et l'archive. Il vérifie chaque objet et son SHA-256 après restauration, ainsi que
+`make tests-restore` attend que deux producteurs aient chacun écrit dix documents et
+consigné leur contenu sur disque. Il arrête l’API avant la sauvegarde de la base et des
+fichiers. Il vérifie chaque objet et son SHA-256 après restauration, ainsi que
 le nombre d'écritures acquittées. Le RPO mesuré concerne cette frontière de maintenance ;
 il ne promet pas une sauvegarde à chaud atomique de fournisseurs externes.
 
@@ -478,8 +475,6 @@ l'installation ; leur présence dans Git ne déploie pas des alertes chez un fou
 Le délai d'admission locale est distinct de la durée fournisseur. Aucun de ces contrôles
 ne constitue un plafond garanti de facturation.
 
-`make tests-load` exerce pendant une minute deux pairs WebRTC locaux, des lectures HTTP
-authentifiées, l'encodage, une file saturée, une copie de fichier et le heartbeat d'un lease.
 `make tests-rust-dbadmin` couvre les évolutions déclaratives et la reprise avec le moteur natif sur un PostgreSQL jetable.
 
 Le webhook générique accepte `Idempotency-Key` (1 à 255 caractères). Une même clé pour une
@@ -518,15 +513,11 @@ exige aussi le lint ; les erreurs de template et mutations de props sont bloquan
 Les fichiers de routage peuvent conserver leurs noms `index.vue` et `[id].vue`.
 Le typage strict reste assuré par `make typecheck`, y compris Vite et les bridges.
 
-`make tests-coverage` mesure les branches des contrats DbAdmin, session navigateur,
-transitions/budgets travail, Process, reçus multimédia et entrées-sorties bornées. Le seuil
-bloquant de 95 % ne représente pas la couverture de tout Galaris. Les lignes et branches
-manquantes restent visibles dans `artifacts/coverage.xml`. `make tests-mutations` vérifie
-séparément que les gardes de transition sont détectées lorsqu'elles sont affaiblies.
+Les seuils de couverture et les mutations de l’ancien serveur sont archivés. Les contrôles actuels sont décrits dans le [guide des tests](testing.md).
 
 ## Mesures reproductibles de croissance et de volumétrie
 
-`make tests-python ARGS='app/llm/tests/test_retention_growth.py'` simule 84 jours de création,
+Le scénario historique `test_retention_growth.py` simule 84 jours de création,
 consommation et purge. Il mesure chaque semaine les lignes brutes, leurs octets logiques,
 les octets des extraits archivés, les motifs de conservation et la taille physique PostgreSQL.
 Le volume des traces brutes se stabilise et les extraits archivés continuent de s’accumuler.
@@ -534,7 +525,7 @@ PostgreSQL réutilise les pages MVCC. Après consommation, la purge
 conserve les identités, tokens, coûts et résultats métier. Rapport :
 `artifacts/llm-retention-growth.json`.
 
-`make tests-python ARGS='app/memory/tests/test_library_performance.py'` compare une page de
+Le scénario historique `test_library_performance.py` compare une page de
 50 documents sur 100 puis 1 000 documents, avec respectivement 10 000 et 100 000 révisions.
 Le test borne les requêtes SQL, les allocations Python et le temps, vérifie les ACL et
 interdit le chargement des révisions pendant la projection. Rapport :

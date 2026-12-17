@@ -9,15 +9,11 @@ services:
         volumes:
             - smtp_artifacts:/smtp-artifacts
 
-    python-reference:
+    auth-client:
         build:
-            context: ./back-python
-            additional_contexts:
-                code_executor: ./code-executor
-                galaris_exec_source: ./galaris-exec
-                product_docs: ./docs
-                project_docs: ./project
-            target: builder
+            context: ./back/tests
+            dockerfile: auth-client.Dockerfile
+        read_only: true
         environment: &cutover-env
             APP_ENV: test
             APP_HOST: https://app.example.com
@@ -26,26 +22,22 @@ services:
             POSTGRES_DB: rust_cutover
             POSTGRES_USER: rust_test
             POSTGRES_PASSWORD: "synthetic@rust:test/only"
-            LOGFIRE_SEND_TO_LOGFIRE: "false"
-            TMPDIR: /scratch
+
+    rust-cutover:
+        image: ${COMPOSE_PROJECT_NAME}-backend
+        pull_policy: never
+        environment:
+            <<: *cutover-env
+            BACK_ALLOWED_HOSTS: rust-cutover
+        read_only: true
         tmpfs:
-            - /scratch:mode=1777,nosuid,nodev,noexec
-        entrypoint: ["/bin/bash", "/app/entrypoint.sh"]
-        command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
-        healthcheck: &cutover-health
+            - /data:mode=1777,nosuid,nodev,noexec
+        healthcheck:
             test: ["CMD", "curl", "--fail", "--silent", "--max-time", "4", "http://127.0.0.1:8000/api/health/ready"]
             interval: 1s
             timeout: 5s
             start_period: 120s
             retries: 30
-
-    rust-cutover:
-        image: ${COMPOSE_PROJECT_NAME}-backend
-        pull_policy: never
-        environment: *cutover-env
-        tmpfs:
-            - /scratch:mode=1777,nosuid,nodev,noexec
-        healthcheck: *cutover-health
 
     smtp:
         build:

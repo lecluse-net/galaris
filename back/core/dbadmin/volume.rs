@@ -29,7 +29,7 @@ pub(crate) async fn command(arguments: &[String]) -> Option<Result<(), String>> 
             .map(|out| println!("{out}")),
         ("empty-database", [flag]) if flag == "--compose" => match input() {
             Ok(config) => {
-                empty_database(Some(&config["services"]["rust-backend"]["environment"])).await
+                empty_database(Some(&config["services"]["back"]["environment"])).await
             }
             Err(error) => Err(error),
         },
@@ -43,7 +43,9 @@ pub(crate) async fn command(arguments: &[String]) -> Option<Result<(), String>> 
             Err(error) => Err(format!("Cannot open the data directory: {error}")),
         },
         #[cfg(target_os = "linux")]
-        ("init-data-volume", []) => prepare::run(),
+        ("init-data-volume", []) => prepare::run(false),
+        #[cfg(target_os = "linux")]
+        ("init-data-volume", [flag]) if flag == "--runs-only" => prepare::run(true),
         _ => return None,
     })
 }
@@ -232,7 +234,7 @@ fn layout(config: &Value, project: &str) -> Check<String> {
         }
     }
     store(config, data, &mut out)?;
-    let owner = services["rust-backend"]["user"]
+    let owner = services["back"]["user"]
         .as_str()
         .unwrap_or("1000:1000");
     identity(owner)?;
@@ -242,7 +244,7 @@ fn layout(config: &Value, project: &str) -> Check<String> {
 
 fn overlay(config: &Value) -> Check<String> {
     let services = &config["services"];
-    let user = services["rust-backend"]["user"]
+    let user = services["back"]["user"]
         .as_str()
         .ok_or("Missing storage overlay identity")?;
     identity(user)?;
@@ -268,7 +270,7 @@ fn overlay(config: &Value) -> Check<String> {
     }
     let env = json!({"GALARIS_VOLUME_OWNER":user,"PLUGIN_CATALOG_DIRECTORY":catalogue});
     Ok(format!(
-        "services:\n  rust-backend:\n    environment: {env}\n    volumes: !override {}",
+        "services:\n  back:\n    environment: {env}\n    volumes: !override {}",
         json!(volumes)
     )
     .replace('$', "$$"))

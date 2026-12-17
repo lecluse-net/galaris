@@ -37,6 +37,47 @@ fn native_backup_preserves_links_and_excludes_only_the_separate_files_tree() -> 
 }
 
 #[test]
+fn private_runs_restore_after_replay_expiry_and_reject_links() -> Result<()> {
+    workspace(&env::temp_dir(), "fixture", |dir| {
+        let data = dir.join("data");
+        fs::create_dir(&data)?;
+        let runs = data.join("runs");
+        let run = runs.join(Uuid::new_v4().to_string());
+        fs::DirBuilder::new().mode(0o700).recursive(true).create(&run)?;
+        let attempt = Uuid::new_v4();
+        let hash = hex::encode(Sha256::digest(b"retained"));
+        let result_name = format!("{attempt}.{hash}.result.json");
+        let result = run.join(&result_name);
+        let journal = run.join(format!("{attempt}.ndjson"));
+        for (path, value) in [
+            (run.join("input.json"), "input"),
+            (journal.clone(), "expired"),
+            (result.clone(), "retained"),
+        ] {
+            fs::write(&path, value)?;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        }
+        fs::remove_file(journal)?;
+        let archive = dir.join("data.tar");
+        archive::pack(&data, &archive)?;
+        let restored = dir.join("restored");
+        archive::extract(&archive, &restored)?;
+        let restored_run = restored.join(run.strip_prefix(&data).unwrap());
+        assert_eq!(restored_run.metadata()?.mode() & 0o777, 0o700);
+        assert_eq!(fs::read_to_string(restored_run.join("input.json"))?, "input");
+        assert_eq!(fs::read_to_string(restored_run.join(result_name))?, "retained");
+        assert_eq!(fs::read_dir(restored_run)?.count(), 2);
+
+        fs::hard_link(&result, data.join("public"))?;
+        assert!(archive::pack(&data, &dir.join("linked.tar")).is_err());
+        fs::remove_file(data.join("public"))?;
+        symlink("input.json", run.join("redirect"))?;
+        assert!(archive::pack(&data, &dir.join("redirect.tar")).is_err());
+        Ok(())
+    })
+}
+
+#[test]
 fn native_backup_rejects_unsafe_members_before_creating_destination() -> Result<()> {
     workspace(&env::temp_dir(), "fixture", |dir| {
         let source = dir.join("bad.tar");
@@ -45,6 +86,7 @@ fn native_backup_rejects_unsafe_members_before_creating_destination() -> Result<
             ("anchor/child", EntryType::Symlink, "../"),
             ("anchor", EntryType::Regular, ""),
             ("./files/excluded", EntryType::Regular, ""),
+            ("runs/input", EntryType::Regular, ""),
             ("another", EntryType::Link, "files/missing"),
             ("another", EntryType::Fifo, ""),
         ] {

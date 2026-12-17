@@ -275,8 +275,8 @@ la sélection courante. Les lectures périodiques concernées s’arrêtent dans
 puis reprennent à son retour ; les événements temps réel restent traités.
 
 Sources : [guide utilisateur](../user/README.md), [PWA](../user/pwa.md),
-[onboarding](../../../back-python/app/onboarding/), [shell](../../../front/app/index/),
-[aides par compte](../../../back-python/core/user/help_service.py), [navigation](../user/navigation.md),
+[onboarding](../../../back/app/onboarding/mod.rs), [shell](../../../front/app/index/),
+[aides par compte](../../../back/core/user/mod.rs), [navigation](../user/navigation.md),
 [première mission](../../../front/browser-tests/work-experience.spec.mjs),
 [carte des menus](../architecture/generated/navigation.md),
 [attente HTTP](../../../front/core/apiWaiting.test.mjs).
@@ -368,8 +368,8 @@ et paginer les résultats ; les comptes humains ne livrent ni adresse électroni
 de compte. `agent_list` accepte aussi un filtre d’équipe. Cette découverte n’accorde aucun
 droit de contact, de partage ou de gestion.
 
-Sources : [comptes](../../../back-python/core/user/router.py), [autorisations](../../../back-python/core/authorize/router.py),
-[équipes](../user/teams.md), [contrat des équipes](../../../back-python/core/team/contracts.py).
+Sources : [comptes](../../../back/core/user/mod.rs), [autorisations](../../../back/core/authorize/mod.rs),
+[équipes](../user/teams.md), [contrat des équipes](../../../back/core/team/mod.rs).
 
 <a id="agents"></a>
 ## 4. Identité et gestion des agents
@@ -443,7 +443,7 @@ Toute modification de la fiche agent pendant une génération empêche son rempl
 un avatar remplacé puis restauré ; l’état courant reste conservé.
 
 Sources : [contrat Agent](../dev/agent-admin.md),
-[délégation et parcours MCP](../../../back-python/app/agent/tests/test_agent_admin.py),
+délégation et parcours MCP,
 [administration des autorisations](../admin/service-administration.md).
 
 ### Assistant Galaris proposé à l’installation
@@ -472,10 +472,10 @@ le recréent pas après renommage ou suppression dans l’application. Si le cod
 déjà, un suffixe permet de créer la proposition sans modifier l’agent préexistant. L’assistant
 exige toujours un modèle utilisable et les connexions nécessaires pour agir.
 
-Sources : [schémas Agent](../../../back-python/app/agent/schemas.py),
-[API Agent](../../../back-python/app/agent/router.py), [interface Agent](../../../front/app/agent/),
-[initialisation](../../../back-python/app/agent/defaults.py),
-[garanties de personnalisation](../../../back-python/app/agent/tests/test_default_agent.py).
+Sources : [schémas Agent](../../../back/app/agent/mod.rs),
+[API Agent](../../../back/app/agent/mod.rs), [interface Agent](../../../front/app/agent/),
+[initialisation](../../../back/app/agent/defaults.rs),
+garanties de personnalisation.
 
 <a id="modeles"></a>
 ## 5. Modèles IA, profils et fournisseurs
@@ -531,7 +531,7 @@ tronquée par la limite physique ne valide pas le travail.
 Le proxy Responses complète les arguments d’une fonction lorsque le fournisseur n’envoie leur
 fin que dans un événement terminal d’arguments ou de fonction. Il conserve le préfixe déjà reçu
 et les appels distincts ; une contradiction provoque un échec avant l’exécution de l’outil.
-Voir les [contrats du proxy](../../../back-python/tests/test_llm_call_trace.py).
+Voir les contrats du proxy.
 
 ### Actualisation nocturne des tarifs des modèles
 
@@ -547,8 +547,8 @@ des prix manuels ou négociés. Les appels historiques gardent leurs tarifs et c
 La fraîcheur dépend des informations publiées par les sources.
 
 Sources : [configuration des modèles](../user/navigation.md),
-[actualisation des tarifs](../../../back-python/app/llm/pricing_sync.py),
-[garanties tarifaires](../../../back-python/app/llm/tests/test_pricing_sync.py).
+[actualisation des tarifs](../../../back/app/llm/mod.rs),
+garanties tarifaires.
 
 ### Configuration initiale facultative OpenRouter
 
@@ -606,7 +606,7 @@ modèles génératifs utilisés en l’absence de spécialisation ou lorsque le 
 pas silencieusement dans un autre profil. Sans sélection particulière, l’agent ou l’humain suit le
 profil courant. L’interface permet de créer, modifier, supprimer et activer les profils.
 
-Les appels texte passent par **Pydantic AI**, ses profils SDK et les contraintes de l’endpoint
+Les appels texte passent par **Rig Core**, les profils de modèles et les contraintes de l’endpoint
 pour adapter raisonnement, plafonds de tokens et échantillonnage. Un routeur ne reçoit pas un
 profil deviné à partir du préfixe d’un modèle ou emprunté arbitrairement à un autre fournisseur.
 Les extensions inconnues sont transmises au fournisseur. Un refus explicite de paramètre avant
@@ -655,12 +655,12 @@ possède son propre contexte de rotation. Les autres demandes conservent leur to
 source, agent ou demandeur selon le cas : des utilisateurs partageant un profil ne deviennent pas
 un propriétaire unique. Cette attribution ne change ni la priorité ni les droits.
 
-Sources : [API de configuration des profils](../../../back-python/app/llm/profile_router.py),
-[sélection du modèle de secours](../../../back-python/app/llm/llm_service.py),
-[tests du secours](../../../back-python/tests/test_profile_fallback.py),
-[profils d’agent](../../../back-python/app/agent/schemas.py),
-[ordonnanceur fournisseur](../../../back-python/app/llm/provider_scheduler.py),
-[garanties d’admission](../../../back-python/app/llm/tests/test_provider_scheduler.py).
+Sources : [API de configuration des profils](../../../back/app/llm/mod.rs),
+[sélection du modèle de secours](../../../back/app/llm/mod.rs),
+tests du secours,
+[profils d’agent](../../../back/app/agent/mod.rs),
+[ordonnanceur fournisseur](../../../back/app/llm/mod.rs),
+garanties d’admission.
 
 ### Contrats des décisions
 
@@ -696,10 +696,10 @@ d’un appel LLM, les échéances explicites et les limites du workflow s’appl
 qualité, de coût ou de rapidité se mesure dans le Lab : une décision
 suivie d’une rédaction peut ajouter un appel.
 
-Sources : [décisions par profil](../../../back-python/app/llm/profile_decisions.py),
-[inférence spécialisée](../../../back-python/app/llm/decision_service.py),
-[garanties des workflows](../../../back-python/tests/test_decision_workflows.py),
-[configuration initiale](../../../back-python/app/llm/initial_configuration.py).
+Sources : [décisions par profil](../../../back/app/llm/mod.rs),
+[inférence spécialisée](../../../back/app/llm/mod.rs),
+garanties des workflows,
+[configuration initiale](../../../back/app/llm/mod.rs).
 
 ### Fournisseurs présents dans le dépôt
 
@@ -765,7 +765,7 @@ annonce ce mode pour le modèle. La variante conserve les capacités et la fenê
 du modèle standard et peut être choisie séparément dans les profils. Elle utilise le même
 modèle avec le niveau de service prioritaire et une consommation d’abonnement plus élevée ;
 aucune variante n’est inventée pour un modèle qui ne l’annonce pas.
-Voir les [garanties des variantes Fast](../../../back-python/bridge/openai/tests/test_fast_models.py).
+Voir les garanties des variantes Fast.
 
 La configuration du fournisseur connecté par authentification d’appareil affiche les fenêtres
 d’utilisation renvoyées par le compte ChatGPT : **pourcentage consommé**, durée de la fenêtre et
@@ -781,8 +781,8 @@ Le solde des crédits supplémentaires du compte apparaît en crédits à côté
 sans jauge de solde. Zéro reste visible ; une valeur absente ou un accès illimité n’est pas
 converti en zéro. Le rafraîchissement relit ce solde avec les fenêtres.
 
-Sources : [lecture des quotas](../../../back-python/bridge/openai/codex_quota.py),
-[contrôles et erreurs](../../../back-python/bridge/openai/tests/test_quota.py).
+Sources : [lecture des quotas](../../../back/bridge/openai/mod.rs),
+contrôles et erreurs.
 
 Le panneau **Consommation et crédits** est commun aux fournisseurs qui déclarent un lecteur :
 ChatGPT, ElevenLabs, Mammouth AI, OpenRouter, DeepSeek et SunoAPI.org. Il affiche les montants
@@ -795,8 +795,8 @@ sur demande et **toutes les cinq minutes tant que le panneau reste ouvert**, san
 Fireworks n’affiche aucun panneau de solde ou de consommation, car le solde ne peut pas
 être lu avec la clé API ; son plafond mensuel ne remplace jamais l’argent disponible.
 
-Sources : [contrats communs](../../../back-python/app/llm/provider_facade.py),
-[tests fournisseurs](../../../back-python/app/llm/tests/test_provider_quotas.py),
+Sources : [contrats communs](../../../back/app/llm/mod.rs),
+tests fournisseurs,
 [interactions](../../../front/browser-tests/provider-quota.spec.mjs).
 
 ### API publiques fondées sur les profils
@@ -851,7 +851,7 @@ réessayer un chargement échoué et signale l’absence de modèles disponibles
 
 Sources : [API par profil](../user/profile-api.md), [guide Codex](../user/codex.md),
 [guide Claude Code](../user/claude-code.md),
-[garanties des passerelles](../../../back-python/tests/test_profile_gateway.py),
+garanties des passerelles,
 [configurations client](../../../front/browser-tests/client-config.spec.mjs).
 
 ### Inférences durables : lancer, suivre et contrôler une requête
@@ -887,7 +887,7 @@ préservées pour la relecture.
 La préparation des traces volumineuses ne conserve plus le verrou de finalisation des appels :
 le journal peut continuer à enregistrer la progression et renouveler le lease pendant cette
 préparation. Cette garantie de concurrence est couverte par les
-[tests du cycle d’inférence](../../../back-python/tests/test_inference_lifecycle.py).
+tests du cycle d’inférence.
 
 La reprise soumet de nouveau la requête et peut être facturée : elle ne reprend pas le calcul
 interne du fournisseur token par token. Cette couche n’exécute pas d’effets d’outils ; les générations
@@ -902,8 +902,8 @@ Son expiration conserve les sorties partielles et les coûts, et arrête le tran
 prouver l’arrêt physique du fournisseur. Un rejeu explicite crée une autre inférence et peut
 entraîner une nouvelle facturation.
 
-Sources : [contrats d’inférence](../../../back-python/app/llm/contracts.py),
-[façade](../../../back-python/app/llm/facade.py),
+Sources : [contrats d’inférence](../../../back/app/llm/mod.rs),
+[façade](../../../back/app/llm/mod.rs),
 [contrôles durables](../../../project/decisions/0170-execution-scope-and-durable-controls.md),
 [décision sur le cycle de vie durable](../../../project/decisions/0097-durable-inference-lifecycle.md).
 
@@ -921,10 +921,10 @@ Le routage peut retrouver la sélection dans l’historique quand le client ne c
 l’identifiant de conversation. Le guide des préférences fournit l’URL et l’authentification par
 token personnel.
 
-Sources : [API des agents et Janus](../../../back-python/app/agent/openai_router.py),
-[routage Janus](../../../back-python/app/agent/janus.py), [catalogue et API](../../../back-python/app/llm/provider_router.py),
-[profils](../../../back-python/app/llm/profile_schemas.py), [affectation des usages](../../../back-python/app/llm/model_usages.py),
-[politique d’abonnement](../../../back-python/app/llm/subscription_policy.py), [Claude Code](../user/claude-code.md).
+Sources : [API des agents et Janus](../../../back/app/agent/mod.rs),
+[routage Janus](../../../back/app/agent/mod.rs), [catalogue et API](../../../back/app/llm/provider_router.rs),
+[profils](../../../back/app/llm/mod.rs), [affectation des usages](../../../back/app/llm/mod.rs),
+[politique d’abonnement](../../../back/app/llm/mod.rs), [Claude Code](../user/claude-code.md).
 
 <a id="harnais"></a>
 ## 6. Harnais et environnements d’exécution
@@ -1002,10 +1002,10 @@ limités à la requête. Cet index est distinct du catalogue privé de fichiers 
 Sources : [formats, budgets et qualification](../dev/document-qualification.md),
 [parcours de recherche](../user/files.md),
 [routage et limites RAG](../../../project/decisions/0261-capacity-routed-source-owned-document-rag.md),
-[recherche autorisée et cycle de vie](../../../back-python/app/file_share/tests/test_document_rag.py),
-[contrats XLS](../../../back-python/tests/test_legacy_spreadsheets.py),
-[contrats MCP](../../../back-python/app/llm/mcp.py),
-[reprise, couverture et annulation](../../../back-python/tests/test_document_analysis.py).
+recherche autorisée et cycle de vie,
+contrats XLS,
+[contrats MCP](../../../back/app/llm/mod.rs),
+reprise, couverture et annulation.
 
 ### Pièces jointes comprises directement par le modèle
 
@@ -1029,8 +1029,8 @@ des descriptions/transcriptions et les replis. Une URI citée dans du texte ne d
 seule le téléchargement d’un média.
 
 Sources : [flux des médias](../architecture/flows/media-resources.md),
-[capacités natives effectives](../../../back-python/app/llm/native_media.py),
-[tests du parcours multimodal](../../../back-python/app/harness/tests/test_native_media.py).
+[capacités natives effectives](../../../back/app/llm/mod.rs),
+tests du parcours multimodal.
 
 ### Politique, annulation et acceptation du résultat
 
@@ -1054,7 +1054,7 @@ Sources : [flux des médias](../architecture/flows/media-resources.md),
 Sources complémentaires : [contrat commun de harnais](../../../project/decisions/0100-harness-capability-and-recovery-contract.md),
 [choix du dispatcher](../../../project/decisions/0102-harness-dispatch-choices.md).
 
-Sources : [contrats](../../../back-python/app/harnesses/contracts.py), [API](../../../back-python/app/harnesses/router.py),
+Sources : [contrats](../../../back/app/harnesses/mod.rs), [API](../../../back/app/harnesses/router.rs),
 [Claude Agent](../components/claude-agent.md).
 
 <a id="chat"></a>
@@ -1396,14 +1396,14 @@ Travail a déjà livré son résultat avec une preuve de transport, le système 
 même résultat. Une livraison à l’issue inconnue est distinguée d’un échec certain ; un opérateur
 peut résoudre explicitement les cas prévus sans relancer aveuglément les effets.
 
-Sources complémentaires : [contexte documentaire](../../../back-python/app/messenger/document_focus.py),
+Sources complémentaires : [contexte documentaire](../../../back/app/messenger/mod.rs),
 [contexte et sauvegardes testés](../../../front/browser-tests/chat-document-workspace.spec.mjs),
 [panneaux et reprises](../../../front/browser-tests/chat-recovery.spec.mjs),
-[projection des travaux](../../../back-python/app/conversation/tests/test_service.py).
+projection des travaux.
 
-Sources : [contrats Chat](../../../back-python/app/chat/schemas.py), [API Chat](../../../back-python/app/chat/router.py),
-[contrats Conversation](../../../back-python/app/conversation/contracts.py),
-[admission et commandes](../../../back-python/app/conversation/mcp.py),
+Sources : [contrats Chat](../../../back/app/chat/mod.rs), [API Chat](../../../back/app/chat/mod.rs),
+[contrats Conversation](../../../back/app/chat/mod.rs),
+[admission et commandes](../../../back/app/chat/mod.rs),
 [états et remplacement](../architecture/state-machines.md), [flux](../architecture/flows/messaging.md).
 
 <a id="messageries"></a>
@@ -1529,9 +1529,9 @@ autres agents autorisés. Ce contrôle vaut pour les envois et réceptions ; une
 interne vérifie les deux connexions avant admission. Il ne change pas les droits de dialogue
 avec les humains et ne partage pas les ressources citées.
 
-Sources : [interface Messenger](../../../back-python/app/messenger/interface.py),
-[fonctions Messenger](../../../back-python/app/messenger/mcp.py), [bridges](../architecture/flows/messaging.md),
-[Telegram/WhatsApp](../bridges/telegram-whatsapp.md), [contacts](../../../back-python/app/contact/router.py).
+Sources : [interface Messenger](../../../back/app/messenger/mod.rs),
+[fonctions Messenger](../../../back/app/messenger/mod.rs), [bridges](../architecture/flows/messaging.md),
+[Telegram/WhatsApp](../bridges/telegram-whatsapp.md), [contacts](../../../back/app/contact/router.rs).
 
 <a id="voix"></a>
 ## 9. Voix et appels en direct
@@ -1612,7 +1612,7 @@ est affichée mais ne coupe pas automatiquement une route WebRTC qui fonctionne 
 Le début de parole conservé avant confirmation est borné par la durée du son PCM et non par
 le nombre de trames : changer leur taille ne fait pas perdre les premiers mots.
 
-Sources : [voix](../../../back-python/app/voice/), [appels natifs](../../../back-python/app/chat/router.py),
+Sources : [voix](../../../back/app/voice/mod.rs), [appels natifs](../../../back/app/chat/mod.rs),
 [parcours vocal](../user/README.md),
 [flux voix](../architecture/flows/messaging.md).
 
@@ -1671,8 +1671,8 @@ ou expirée sans réponse produit une erreur sans démarrer l’exécution ; une
 que l’agent peut inspecter ne nécessite pas à elle seule une question humaine.
 
 Sources : [organisation adaptative](../../../project/decisions/0171-adaptive-task-organization.md),
-[contrat des jalons](../../../back-python/app/agent/work_contracts.py),
-[persistance et concurrence](../../../back-python/app/work/tests/test_work_tracking.py).
+[contrat des jalons](../../../back/app/agent/mod.rs),
+persistance et concurrence.
 
 ### Conserver le périmètre demandé
 
@@ -1695,7 +1695,7 @@ L’activité restitue un résumé du périmètre et les décisions ; les ancien
 conservent leur parcours. Le suivi d’un Goal ne crée pas de nouvelles autorisations.
 
 Sources : [portée et provenance](../../../project/decisions/0170-execution-scope-and-durable-controls.md),
-[garanties des effets](../../../back-python/app/work/tests/test_execution_scope.py).
+garanties des effets.
 
 ### Planifier et déléguer
 
@@ -1721,8 +1721,8 @@ plan excessif échoue explicitement, sans concentrer silencieusement le travail 
 L’ordre reste séquentiel, la progression inclut les éléments connus encore non matérialisés,
 et **Réessayer** conserve les succès et l’inventaire figé pour reprendre les éléments en erreur.
 
-Sources : [contrats du planner](../../../back-python/app/agent/planner_contracts.py),
-[parcours de collections et reprise](../../../back-python/app/agent/tests/test_planner_collections.py).
+Sources : [contrats du planner](../../../back/app/agent/mod.rs),
+parcours de collections et reprise.
 
 Le harnais interne autorise la planification. La politique Hermès utilise une exécution autonome
 directe.
@@ -1743,7 +1743,7 @@ reste en erreur et expose la cause, le résultat partiel et la décision attendu
 préserve les réussites, reprend le travail inachevé et réarme la clôture pour actualiser le bilan.
 
 Sources : [clôture après échec](../../../project/decisions/0172-requested-closing-actions-after-failure.md),
-[reprise et bilans](../../../back-python/app/agent/tests/test_planner_service.py).
+reprise et bilans.
 
 ### Clarification et approbation
 
@@ -1866,7 +1866,7 @@ Une mise à jour sur place doit viser l’URI complète demandée. La récupéra
 échouée par une réponse modèle vide exige elle aussi cette correspondance ; une réussite directe
 déjà déclarée par le driver conserve son contrat de résultat terminal.
 
-Source : [correspondance des preuves](../../../back-python/app/agent/delivery_evidence.py).
+Source : [correspondance des preuves](../../../back/app/agent/mod.rs).
 
 ### Temps observés et coûts conservés
 
@@ -1909,9 +1909,9 @@ l’équité du scheduler.
 Ces limites contrôlent l’admission de nouvelles phases. Elles ne sont pas un plafond contractuel
 sur la facture fournisseur : une phase en cours peut dépasser sa réservation.
 
-Sources : [contrat travail](../../../back-python/app/work/schemas.py), [commandes](../../../back-python/app/work/router.py),
-[contrats agentiques](../../../back-python/app/agent/contracts.py), [flux](../architecture/flows/agent-execution.md),
-[machines d’état](../architecture/state-machines.md), [tests métier](../../../back-python/app/work/tests/).
+Sources : [contrat travail](../../../back/app/work/mod.rs), [commandes](../../../back/app/work/mod.rs),
+[contrats agentiques](../../../back/app/agent/mod.rs), [flux](../architecture/flows/agent-execution.md),
+[machines d’état](../architecture/state-machines.md), tests métier.
 
 <a id="objectifs"></a>
 ## 11. Objectifs durables
@@ -2008,8 +2008,8 @@ par défaut. En l’absence de réponse au terme prévu, le Goal se met en pause
 reprendre le travail selon l’état courant. Une simple information de progression utilise un envoi
 Messenger sans ouvrir cette attente.
 
-Sources : [schémas Goal](../../../back-python/app/goal/schemas.py), [API](../../../back-python/app/goal/router.py),
-[outils](../../../back-python/app/goal/mcp.py), [tests](../../../back-python/app/goal/tests/).
+Sources : [schémas Goal](../../../back/app/goal/mod.rs), [API](../../../back/app/goal/router.rs),
+[outils](../../../back/app/goal/mcp.rs), tests.
 
 <a id="memoire"></a>
 ## 12. Mémoire et recherche de connaissances
@@ -2043,7 +2043,7 @@ souvenirs partagés deviennent des documents ; les anciens titres privés rejoig
 Une sauvegarde SQL vérifiée précède le transfert et reste conservée avec les ressources référencées ;
 elle ne remplace pas la sauvegarde des fichiers. Voir la
 [décision d’indépendance](../../../project/decisions/0223-memory-document-independence.md) et les
-[tests historiques de conservation](../../../back-python/tests/dbadmin-cutover-coverage.md).
+tests historiques de conservation.
 
 La recherche utilise le contenu courant complet des documents et leur synthèse, ainsi que les
 souvenirs autonomes. Elle renvoie un seul résultat par couple document/synthèse et applique les
@@ -2110,7 +2110,7 @@ lorsqu’une équivalence complète est prouvée ; un simple lien ne protège pa
 Une correction explicite avec cible et révision conserve les deux affirmations et leur lien de
 contradiction, sans effacer ni déclarer automatiquement fausse la précédente.
 
-Sources : [faits atomiques](../../../back-python/app/memory/tests/test_atomic_facts.py),
+Sources : faits atomiques,
 [contrat et priorité des sources](../../../project/decisions/0257-atomic-memory-facts-and-source-priority.md).
 
 Si le profil effectif dispose d’un modèle Décision, la similarité vectorielle ne suffit plus
@@ -2121,14 +2121,14 @@ l’attente du modèle ; un changement concurrent préserve la nouvelle connaiss
 ajoute une provenance sans réécrire ni supprimer le souvenir existant. Sans spécialisation,
 le parcours de dédoublonnage existant reste utilisé.
 
-Sources : [acquisition Memory](../../../back-python/app/memory/acquisition_service.py),
-[équivalence et concurrence](../../../back-python/tests/test_decision_workflows.py).
+Sources : [acquisition Memory](../../../back/app/memory/mod.rs),
+équivalence et concurrence.
 
 Les écritures mémoire refusent les credentials détectés dans le contenu ou les métadonnées,
 avec un diagnostic qui demande leur retrait sans les recopier. Le mot « secret » dans une phrase
 ordinaire ne suffit pas à bloquer le texte ; les affectations de secrets, tokens et clés restent
 contrôlées. L’extraction automatique masque les éléments détectés ou écarte un contenu non récupérable.
-Voir les [garanties de filtrage](../../../back-python/app/memory/tests/test_safety.py).
+Voir les garanties de filtrage.
 
 ### Temporalité partielle et rappels à venir
 
@@ -2148,9 +2148,9 @@ supplémentaires, jusqu’à 500 résultats par page. Cet ancrage concerne les r
 pas toute date historique citée dans un texte. Il reste distinct de la validité et ne déclenche
 ni notification, ni travail, ni expiration.
 
-Sources : [contrat temporel](../../../back-python/app/memory/temporal.py),
-[cas temporels et droits](../../../back-python/app/memory/tests/test_temporal.py),
-[outils Memory](../../../back-python/app/memory/mcp.py).
+Sources : [contrat temporel](../../../back/app/memory/mod.rs),
+cas temporels et droits,
+[outils Memory](../../../back/app/memory/mod.rs).
 
 ### Recherche hybride et rappel contextuel
 
@@ -2199,7 +2199,7 @@ d’une autre occurrence du même nœud.
 Les pages qui se recouvrent sont contrôlées occurrence par occurrence : chaque extrait et chemin
 doit correspondre à son propre instantané. Les occurrences valides répétées gardent leur ordre ;
 un lien supprimé ou redevenu suggéré n’est plus une preuve de chemin confirmé.
-Voir les [garanties d’admission du rappel](../../../back-python/app/memory/tests/test_recall_admission.py).
+Voir les garanties d’admission du rappel.
 
 Les documents sont recherchables par leur contenu complet, y compris les passages éloignés du
 début. Chaque document contribue un résultat avec au plus trois passages, leurs références et
@@ -2285,7 +2285,7 @@ ne peut pas repeupler une vue invalidée. Une reconnexion revalide les accès sa
 restent accordés par ailleurs.
 
 Sources : [structure documentaire](../../../project/decisions/0106-document-structure-memory.md),
-[tests de structure et de droits](../../../back-python/app/memory/tests/test_document_structure.py).
+tests de structure et de droits.
 
 ### Portée des interlocuteurs
 
@@ -2381,11 +2381,11 @@ Une réconciliation répare les liens structurels, de façon ciblée après cert
 périodiquement pendant l’inactivité ou sur lancement manuel. La prévisualisation de la rétention
 est une estimation sans suppression. L’oubli explicite permet de supprimer une connaissance.
 
-Sources : [API Memory](../../../back-python/app/memory/router.py), [schémas](../../../back-python/app/memory/schemas.py),
+Sources : [API Memory](../../../back/app/memory/router.rs), [schémas](../../../back/app/memory/mod.rs),
 [parcours de consultation et d’aperçu](../../../front/browser-tests/memory.spec.mjs),
 [navigation 3D et actualisation](../../../front/browser-tests/memory-3d.spec.mjs),
-[partage](../../../back-python/app/document/item_sharing.py), [rappel et maintenance](../architecture/flows/memory.md),
-[garanties de recherche documentaire](../../../back-python/app/memory/tests/test_document_retrieval.py).
+[partage](../../../back/app/document/mod.rs), [rappel et maintenance](../architecture/flows/memory.md),
+garanties de recherche documentaire.
 
 <a id="documents"></a>
 ## 13. Documents, cartes mentales, Datasets et applications
@@ -2432,8 +2432,8 @@ droits et URI restent conservés. Les anciens champs `document_type` et la route
 `/documents/types` sont retirés. Le registre prépare les contributions. Les versions des formats suivent leur contrat de compatibilité.
 
 Sources : [contrat des formats et qualification](../dev/document-formats.md),
-[cycle de vie et permissions](../../../back-python/app/document/tests/test_formats.py),
-[migration des formats](../../../back-python/app/document/tests/test_format_migration.py).
+cycle de vie et permissions,
+migration des formats.
 
 ### Insérer des données et les présenter en graphique
 
@@ -2511,7 +2511,7 @@ transmettre l’URI et la révision de la carte ouverte. Pour désigner un nœud
 donner son titre ou son chemin. L’agent demande une précision si plusieurs branches correspondent.
 
 [Guide utilisateur](../user/documents.md) · [Contrat technique](../dev/document-formats.md) ·
-[Tests du format et du MCP](../../../back-python/app/document/tests/test_mindmap.py) ·
+Tests du format et du MCP ·
 [Tests de l’éditeur](../../../front/browser-tests/mindmap.spec.mjs) ·
 [Garanties et parcours intégré](../dev/functional-tests.md)
 
@@ -2686,7 +2686,7 @@ maximum et `next_offset`. L’accès à un document rend ses dossiers et ancêtr
 ouvrir ses voisins. Chaque lecture revérifie les droits ; joindre le dossier ne partage rien.
 
 Sources : [partage des répertoires](../user/documents.md),
-[garanties de portée, pagination et révocation](../../../back-python/app/document/tests/test_folder_resources.py).
+garanties de portée, pagination et révocation.
 
 ### Importer ou copier un document
 
@@ -2705,7 +2705,7 @@ contenu sont conservés ; les images et pièces jointes d’un Texte reçoivent 
 L’historique et les partages d’origine ne sont pas repris. Le titre, le propriétaire et le classement
 du nouveau document sont choisis lors de la création.
 
-Source : [garanties d’import et de copie](../../../back-python/app/document/tests/test_file_import.py).
+Source : garanties d’import et de copie.
 
 ### Résumé courant
 
@@ -2853,9 +2853,9 @@ native reste distincte du rappel Memory général ; aucun index Memory concurren
 Les anciens liens documentaires vérifiés ouvrent le document Données avec ses droits actuels.
 
 Sources : [parcours Dataset](../user/datasets.md), [contrats et alias](../dev/datasets.md),
-[propriété](../../../back-python/app/dataset/tests/test_ownership.py),
-[classement personnel](../../../back-python/app/dataset/tests/test_library.py),
-[utilisations et partage](../../../back-python/app/dataset/tests/test_management.py).
+propriété,
+classement personnel,
+utilisations et partage.
 
 `app.document.data` fournit aussi le **codec de valeurs typées** commun : types primitifs, références Agent,
 User, File, Document, Dataset et conteneurs récursifs, avec validation des entiers exacts, nulls,
@@ -3045,7 +3045,7 @@ Sources : [conversion HTML](../../../front/core/util/pasteDocumentHtml.ts),
 [conversion Markdown](../../../front/core/util/pasteMarkdown.ts),
 [parcours de collage](../../../front/browser-tests/markdown-paste.spec.mjs),
 [images et persistance](../../../front/browser-tests/document-resources.spec.mjs),
-[droits d’import](../../../back-python/app/document/tests/test_document_resources.py).
+droits d’import.
 
 ### Une miniature courante par document
 
@@ -3141,11 +3141,11 @@ jointe et ouverte séparément conserve son propre périmètre ; son rendu ne s�
 à l’impression du document parent.
 
 Sources : [guide complet d’édition](../user/rich-content.md),
-[API documentaire](../../../back-python/app/document/router.py), [contrats HTML](../dev/editorial-html.md),
+[API documentaire](../../../back/app/document/mod.rs), [contrats HTML](../dev/editorial-html.md),
 [composants documentaires](../../../front/app/document/),
 [contrat des applications et Datasets](../dev/document-apps.md),
-[tests des Datasets natifs](../../../back-python/app/dataset/tests/test_datasets.py),
-[tests des accès et quotas applicatifs](../../../back-python/app/document/tests/test_document_apps.py),
+tests des Datasets natifs,
+tests des accès et quotas applicatifs,
 [tests de l’éditeur, de l’isolation et des exports](../../../front/browser-tests/document-apps.spec.mjs),
 [classement](../../../front/browser-tests/document-classification.spec.mjs),
 [suppression et aperçus historiques](../../../front/browser-tests/document-deletion.spec.mjs).
@@ -3228,11 +3228,11 @@ pas les identifiants bruts des Topics. Les sujets du Lab restent des enregistrem
 Annulation, erreur, retrait de droits et changement de contexte ne permettent pas à une réponse
 tardive de remplacer une sélection plus récente.
 
-Sources : [contrats Topic](../../../back-python/app/topic/schemas.py), [API](../../../back-python/app/topic/router.py),
-[outils](../../../back-python/app/topic/mcp.py), [détection et tests](../../../back-python/app/topic/tests/),
-[classement à l’admission](../../../back-python/app/dream/live_topics.py),
-[garanties de publication](../../../back-python/tests/test_live_topic_decisions.py),
-[héritage vocal](../../../back-python/app/voice/tests/test_conversation_service.py).
+Sources : [contrats Topic](../../../back/app/topic/mod.rs), [API](../../../back/app/topic/router.rs),
+[outils](../../../back/app/topic/mod.rs), détection et tests,
+[classement à l’admission](../../../back/app/dream/mod.rs),
+garanties de publication,
+héritage vocal.
 
 <a id="dream"></a>
 ## 15. Dream et apprentissage
@@ -3293,7 +3293,7 @@ cette seule preuve conversationnelle. Un fait explicitement oublié n’est pas 
 depuis une révision tardive du même round.
 
 Sources : [preuves acquises](../../../project/decisions/0169-conversation-memory-acquired-evidence.md),
-[extraction et revalidation](../../../back-python/app/dream/tests/test_conversation_memory.py).
+extraction et revalidation.
 
 ### Analyser les pièces jointes encore sans description
 
@@ -3318,8 +3318,8 @@ du document empêche l’application du résultat préparé. Les reçus permette
 description déjà calculée sans rappeler le modèle ; les droits du document continuent de gouverner
 la consultation de son compagnon.
 
-Sources : [analyses et formats](../../../back-python/app/dream/attachment_processing.py),
-[garanties de persistance et de reprise](../../../back-python/app/memory/tests/test_dream_attachments.py),
+Sources : [analyses et formats](../../../back/app/dream/mod.rs),
+garanties de persistance et de reprise,
 [réglages indépendants](../../../front/browser-tests/dream-settings.spec.mjs).
 
 ### Suivi et reprise
@@ -3350,9 +3350,9 @@ Dans **Objectifs → Auto-apprentissage**, chaque agent dispose d’un objectif 
 
 La rétrospective examine les résultats des travaux de la période, relève les accès manquants et peut créer ou réviser une procédure personnelle. Consultez ses preuves et son score dans **Compétences personnelles**. Par défaut, trois travaux distinctes et un score de 0,75 rendent une candidate utilisable, dans la limite des compétences apprises actives. Une révision respecte les modifications manuelles et la désactivation explicite. [Gérer les compétences personnelles](../user/skills.md)
 
-Sources : [flux Dream](../architecture/flows/dream.md), [registre actif](../../../back-python/app/dream/registry.py),
-[mécanismes](../../../back-python/app/dream/),
-[apprentissage](../../../back-python/app/skill/learning_service.py), [suivi Dream](../../../back-python/app/dream/router.py).
+Sources : [flux Dream](../architecture/flows/dream.md), [registre actif](../../../back/app/dream/mod.rs),
+[mécanismes](../../../back/app/dream/mod.rs),
+[apprentissage](../../../back/app/skill/mod.rs), [suivi Dream](../../../back/app/dream/mod.rs).
 
 <a id="skills"></a>
 ## 16. Bibliothèque de compétences
@@ -3510,7 +3510,7 @@ Les consommateurs de l’ancienne API `/api/tools` doivent migrer. Le terme « o
 celui des fonctions du protocole ; la route web historique `/tools` redirige vers Services.
 
 Sources : [format, cache et compatibilité du catalogue](../dev/service-catalog.md),
-[tests du catalogue portable](../../../back-python/app/services/tests/test_service_catalog.py).
+tests du catalogue portable.
 
 ### Huit services système obligatoires
 
@@ -3600,7 +3600,7 @@ tardifs ne rétablissent pas un accord retiré. Les diagnostics exposent statut/
 Ce parcours ne concerne ni stdio ni REST et ne modifie pas les droits des fonctions Galaris.
 
 Sources : [parcours REST et OAuth](../admin/service-administration.md),
-[contrats OAuth exercés](../../../back-python/app/connection/tests/test_mcp_oauth.py).
+contrats OAuth exercés.
 
 ### Déléguer la configuration des Services
 
@@ -3631,8 +3631,8 @@ les résultats des agents déjà traités sont conservés et un résultat partie
 sans rejouer la mutation déjà enregistrée. Les catalogues incomplets ne déclenchent pas d’élagage.
 
 Sources : [parcours Services](../admin/service-administration.md),
-[portées locales](../../../back-python/app/services/tests/test_management_scopes.py),
-[délégation, secrets et conflits](../../../back-python/app/services/tests/test_service_admin.py).
+portées locales,
+délégation, secrets et conflits.
 
 ### Autoriser une action ou mémoriser un accord
 
@@ -3666,7 +3666,7 @@ peuvent être modifiés ou retirés, sans rejouer les actions bloquées. Les con
 restent proposées ; la configuration technique, les compétences et les droits des ressources
 conservent leurs écrans dédiés. Un catalogue externe indisponible conserve ses règles connues.
 
-Sources : [demandes et préconditions](../../../back-python/app/services/tests/test_action_authorizations.py),
+Sources : demandes et préconditions,
 [permissions](../admin/service-administration.md).
 
 ### Arguments d’outils et aide à la correction
@@ -3684,9 +3684,9 @@ L’accord porte sur les arguments réellement exécutés ; les droits, révocat
 préconditions restent vérifiés.
 
 Sources : [contrat et limites](../../../project/decisions/0164-tolerant-tool-arguments.md),
-[normalisation](../../../back-python/app/services/tool_arguments.py),
-[garanties de schéma](../../../back-python/app/services/tests/test_tool_arguments.py),
-[avertissement et reprise](../../../back-python/app/harness/tests/test_execution_evidence.py).
+[normalisation](../../../back/app/services/mod.rs),
+garanties de schéma,
+avertissement et reprise.
 
 ### Chargement à la demande
 
@@ -3762,12 +3762,12 @@ En cas de charge ou d’échec du fournisseur d’embeddings, l’indexation rep
 progressif, jusqu’à dix minutes, en conservant les lots validés. Les nouveaux passages restent
 recherchables textuellement et les recherches interactives ne doivent pas attendre ce rattrapage.
 
-Sources : [contrats Service](../../../back-python/app/services/schemas.py), [API Service](../../../back-python/app/services/router.py),
-[connexions](../../../back-python/app/connection/router.py), [MCP](../../../back-python/app/mcp/router.py),
-[services intégrés](../../../back-python/app/services/mandatory_services.py),
+Sources : [contrats Service](../../../back/app/services/mod.rs), [API Service](../../../back/app/services/mod.rs),
+[connexions](../../../back/app/connection/mod.rs), [MCP](../../../back/app/mcp/mod.rs),
+[services intégrés](../../../back/app/services/mod.rs),
 [activation de la connaissance produit](../admin/product-knowledge.md),
-[contrats documentaires](../../../back-python/app/documentation/contracts.py),
-[tests d’accès et de recherche](../../../back-python/app/documentation/tests/test_documentation.py).
+[contrats documentaires](../../../back/app/documentation/mod.rs),
+tests d’accès et de recherche.
 
 <a id="fichiers"></a>
 ## 18. Fichiers et ressources
@@ -3839,7 +3839,7 @@ nécessaire. Depuis `file://`, seuls les fichiers indépendants sont supprimable
 jointes conservent les règles de leur domaine. Une erreur conserve la possibilité d’actualiser
 et de vérifier ce qui reste avant de réessayer.
 
-Source : [droits et mutations des fichiers](../../../back-python/app/file_share/tests/test_browser_mutations.py).
+Source : droits et mutations des fichiers.
 
 ### Lire et modifier les ressources
 
@@ -3899,7 +3899,7 @@ une manipulation manuelle. Une sélection de page ambiguë reste à clarifier. L
 sont isolés et bornés ; l’annulation attend leur arrêt avant de nettoyer les temporaires.
 
 Sources : [conversions et droits des ressources](../architecture/flows/media-resources.md),
-[conversion PDF](../../../back-python/app/file_share/mcp.py), [page PDF en image](../../../back-python/app/image/mcp.py).
+[conversion PDF](../../../back/app/file_share/mod.rs), [page PDF en image](../../../back/app/image/mod.rs).
 
 ### Partages Samba et Windows
 
@@ -3926,8 +3926,8 @@ SMB 1, accès invités, Kerberos et liens publics ne sont pas proposés. Les lis
 les anciennes configurations Grav sont refusées comme service inconnu.
 
 Sources : [parcours Samba](../user/samba.md),
-[contrats du bridge](../../../back-python/bridge/samba/file_share.py),
-[garanties d’accès et de version](../../../back-python/bridge/samba/tests/test_file_share.py).
+[contrats du bridge](../../../back/bridge/samba/mod.rs),
+garanties d’accès et de version.
 
 ### Catalogue privé et indexation durable des fichiers
 
@@ -3964,8 +3964,8 @@ L’indexation possède ses droits de lecture et de commande propres, sans exige
 ni à l’explorateur.
 
 Sources : [réglages et parcours](../admin/service-administration.md),
-[catalogue, couverture et droits](../../../back-python/app/memory/tests/test_file_catalogue.py),
-[identité des copies](../../../back-python/app/memory/tests/test_file_identity.py).
+catalogue, couverture et droits,
+identité des copies.
 
 ### Transfert transparent et matérialisation
 
@@ -3994,8 +3994,8 @@ refusés et les limites de téléchargement restent contrôlés. Une page HTML d
 la place d’un blob est refusée ; une véritable pièce jointe HTML reste lisible. Ce transport ne
 constitue pas une synchronisation générale des pages AFFiNE.
 
-Sources : [transport AFFiNE](../../../back-python/app/file_share/bridges.py),
-[garanties de lecture et de copie](../../../back-python/app/file_share/tests/test_affine_blobs.py).
+Sources : [transport AFFiNE](../../../back/app/file_share/mod.rs),
+garanties de lecture et de copie.
 
 Nextcloud utilise les préconditions de version pour les remplacements et suppressions, et refuse
 l’écrasement implicite. Une source modifiée pendant un déplacement inter-provider n’est pas
@@ -4047,7 +4047,7 @@ Ses limites sont 32 Mo et deux millions de sommets par aperçu. Elle ne joue pas
 animations, ne charge pas les dépendances externes d’un glTF, ne lit pas STEP/IFC/FBX et ne remplace
 pas une application de CAO. Meshopt est pris en charge ; Draco/KTX2 ne le sont pas.
 
-Sources : [façade et outils](../../../back-python/app/file_share/mcp.py),
+Sources : [façade et outils](../../../back/app/file_share/mod.rs),
 [flux des ressources](../architecture/flows/media-resources.md), [aperçus 3D](../components/resource-previews.md),
 [visionneuses](../../../front/core/util/resourceViewer.ts).
 
@@ -4112,8 +4112,8 @@ Les sessions expirent et ne constituent pas un profil personnel permanent de nav
 catalogue de fonctions exposées reste limité aux actions ci-dessus : il ne faut pas supposer une
 API d’automatisation arbitraire simplement parce que Chromium est présent.
 
-Sources : [outils navigateur](../../../back-python/app/browser/mcp.py),
-[flux et limites](../architecture/flows/browser.md), [recherche](../../../back-python/app/services/mcp.py).
+Sources : [outils navigateur](../../../back/app/browser/mod.rs),
+[flux et limites](../architecture/flows/browser.md), [recherche](../../../back/app/services/mod.rs).
 
 <a id="console"></a>
 ## 20. Console, environnement Linux et code source
@@ -4171,7 +4171,7 @@ Un reçu `running` confirme le démarrage de `console_start`, mais ne termine pa
 `console_poll` avec le même identifiant. Sans reçu ni politique autorisant le rejeu, l’issue reste
 bloquée ; une mise à jour du helper ne reconstruit pas les reçus manquants d’anciennes opérations.
 
-Sources : [Console](../../../back-python/app/console/), [exécuteur embarqué](../components/ssh-executor.md),
+Sources : [Console](../../../back/app/console/mod.rs), [exécuteur embarqué](../components/ssh-executor.md),
 [terminal](../../../front/app/console/).
 
 ### Dépôts Git et VS Code dans le Chat
@@ -4216,8 +4216,8 @@ et restaurer les profils ; les défaillances de mise à niveau produisent des di
 La disponibilité dépend du runtime installé sur l’exécuteur embarqué ou la Console externe.
 
 Sources : [parcours code](../user/code-editor.md), [administration et maintenance](../admin/code-editor.md),
-[contrats et droits](../../../back-python/app/code/tests/test_workspaces.py),
-[bridge code-server](../../../back-python/bridge/code_server/).
+contrats et droits,
+[bridge code-server](../../../back/bridge/code_server/mod.rs).
 
 <a id="medias"></a>
 ## 21. Images, audio, musique et vidéo
@@ -4331,9 +4331,9 @@ de providers — ne font pas partie de cette surface. La connexion Multimedia es
 défaut ; les désactivations explicites sont conservées. Sans ressource compatible, la fonction
 concernée reste absente du catalogue de l’agent.
 
-Sources : [image](../../../back-python/app/image/mcp.py), [audio](../../../back-python/app/audio/mcp.py),
-[Multimedia](../components/multimedia.md), [contrats Multimedia](../../../back-python/app/multimedia/mcp.py),
-[YouTube](../../../back-python/bridge/youtube/).
+Sources : [image](../../../back/app/image/mod.rs), [audio](../../../back/app/audio/mod.rs),
+[Multimedia](../components/multimedia.md), [contrats Multimedia](../../../back/app/multimedia/mod.rs),
+YouTube.
 
 <a id="mail"></a>
 ## 22. Courrier électronique
@@ -4420,8 +4420,8 @@ Les destinataires Bcc restent dans l’enveloppe SMTP, sans apparaître dans les
 Si une personne est désignée uniquement par son nom, la recherche des contacts précède l’envoi ;
 un résultat absent ou ambigu exige une précision.
 
-Sources : [flux Mail](../architecture/flows/mail.md), [fonctions](../../../back-python/bridge/mail/mcp.py),
-[validation et historique](../../../back-python/bridge/mail/router.py).
+Sources : [flux Mail](../architecture/flows/mail.md), [fonctions](../../../back/bridge/mail/mod.rs),
+[validation et historique](../../../back/bridge/mail/mod.rs).
 
 <a id="calendrier"></a>
 ## 23. Agendas, calendriers et rappels
@@ -4465,8 +4465,8 @@ L’agenda gère les engagements datés et les rappels ponctuels. Goal conserve 
 ses cycles de travail ; les consignes interdisent de dupliquer un cycle Goal
 dans un rappel. Les travaux de calendrier ne modifient pas l’ordonnancement des objectifs.
 
-Sources : [calendrier](../architecture/flows/calendar.md), [API](../../../back-python/app/calendar/router.py),
-[fonctions](../../../back-python/app/calendar/mcp.py).
+Sources : [calendrier](../architecture/flows/calendar.md), [API](../../../back/app/calendar/router.rs),
+[fonctions](../../../back/app/calendar/mcp.rs).
 
 <a id="processus"></a>
 ## 24. Processus métier, n8n et webhooks
@@ -4636,10 +4636,10 @@ un run terminal utilise ses entrées et la dernière définition, avec une nouve
 Les quanta et leases techniques ne sont pas des plafonds métier de durée, coût ou itérations.
 
 Sources : [parcours natif](../user/internal-processes.md), [profils et moteur](../dev/native-processes.md),
-[BPMN et activités](../../../back-python/app/process/bpmn.py),
-[contrats exercés](../../../back-python/app/process/tests/test_native_bpmn.py),
-[échanges humains](../../../back-python/app/process/tests/test_human_messaging.py),
-[questions d’activité](../../../back-python/app/process/tests/test_activity_controls.py).
+[BPMN et activités](../../../back/app/process/mod.rs),
+contrats exercés,
+échanges humains,
+questions d’activité.
 
 ### Intégration n8n et reprise fiable
 
@@ -4673,9 +4673,9 @@ disponibles passent par les intégrations dédiées : callbacks Process, canaux 
 API authentifiées. Les callbacks des bridges conservent leurs propres contrôles ; les messages
 conversationnels sont normalisés et admis par Messenger.
 
-Sources : [Process](../../../back-python/app/process/router.py), [contrats](../../../back-python/app/process/schemas.py),
-[flux](../architecture/flows/process.md), [n8n](../../../back-python/bridge/n8n/),
-[webhook](../../../back-python/app/webhook/router.py), [exemple n8n](../n8n/README.md).
+Sources : [Process](../../../back/app/process/mod.rs), [contrats](../../../back/app/process/mod.rs),
+[flux](../architecture/flows/process.md), [n8n](../../../back/bridge/n8n/mod.rs),
+[webhook](../../../back/app/webhook/mod.rs), [exemple n8n](../n8n/README.md).
 
 <a id="lab"></a>
 ## 25. Lab IA et évaluation
@@ -4709,7 +4709,7 @@ enregistrée et transfert vers d’autres formulations. Ces simulations ne prouv
 persistant réel ni la généralisation du modèle.
 
 Sources : [corpus et protocole](../dev/lab-reference-corpus.md),
-[contrôles de résultat](../../../back-python/app/lab/tests/test_executor_outcomes.py).
+contrôles de résultat.
 
 ### Campagnes de processus natifs
 
@@ -4729,9 +4729,9 @@ doublons. L’inspection est paginée et l’annulation demande aussi l’arrêt
 y compris si la campagne a échoué. Ces contrôles ne prouvent pas à eux seuls la qualité métier
 d’un processus pour toutes les entrées.
 
-Sources : [campagnes Process du Lab](../../../back-python/app/lab/process_evaluation.py),
-[fonctions dédiées](../../../back-python/app/lab/mcp.py),
-[preuves d’exécution](../../../back-python/app/process/tests/test_native_bpmn.py).
+Sources : [campagnes Process du Lab](../../../back/app/lab/mod.rs),
+[fonctions dédiées](../../../back/app/lab/mcp.rs),
+preuves d’exécution.
 
 ### Jeux et cas des mécanismes IA
 
@@ -4843,9 +4843,9 @@ limites d’appels et faits/références exacts. Des corpus synthétiques FR/EN 
 humaines, le choix des capacités et le transfert à d’autres missions. Ces contrôles examinent
 les actions simulées enregistrées, sans prouver un effet externe réel.
 
-Sources : [contrôles de résultat](../../../back-python/app/lab/executor_outcomes.py),
-[garanties des exécuteurs synthétiques](../../../back-python/app/lab/tests/test_executor_outcomes.py),
-[garanties du bilan des coûts](../../../back-python/app/lab/tests/test_cost_report.py).
+Sources : [contrôles de résultat](../../../back/app/lab/mod.rs),
+garanties des exécuteurs synthétiques,
+garanties du bilan des coûts.
 
 ### Comparaisons avant/après et régressions
 
@@ -4870,7 +4870,7 @@ nouveaux résultats ou jugements.
 
 Sources : [parcours avant/après](../user/lab-ai.md),
 [protocole de comparaison](../dev/lab-reference-corpus.md),
-[contrat de comparaison](../../../back-python/app/lab/comparison_schemas.py).
+[contrat de comparaison](../../../back/app/lab/mod.rs).
 
 ### Revue humaine et diagnostic
 
@@ -4969,11 +4969,11 @@ La route de revue masque le jugement automatique jusqu’au dépôt de l’avis 
 masquage ne prouve pas que l’agent n’a jamais consulté les scores par une autre route. Le run
 conserve également l’agent et le travail à l’origine de son lancement pour suivre la campagne.
 
-Sources : [guide du Lab](../user/lab-ai.md), [contrats](../../../back-python/app/lab/contracts.py),
-[API](../../../back-python/app/lab/router.py), [architecture](../architecture/ai-lab-evaluation.md),
-[génération synthétique](../../../back-python/app/lab/tests/test_synthetic_datasets.py),
-[fonctions MCP](../../../back-python/app/lab/mcp.py), [contrôles d’accès](../../../back-python/app/lab/mcp_access.py),
-[parcours agentiques testés](../../../back-python/app/lab/tests/test_mcp.py).
+Sources : [guide du Lab](../user/lab-ai.md), [contrats](../../../back/app/lab/mod.rs),
+[API](../../../back/app/lab/mod.rs), [architecture](../architecture/ai-lab-evaluation.md),
+génération synthétique,
+[fonctions MCP](../../../back/app/lab/mcp.rs), [contrôles d’accès](../../../back/app/lab/mod.rs),
+parcours agentiques testés.
 
 <a id="supervision"></a>
 ## 26. Activité, coûts et incidents
@@ -5064,9 +5064,9 @@ d’inactivité du travail ; un travail composé de plusieurs appels peut donc d
 Les nouveaux appels prennent les nouveaux réglages. La détection de raisonnement répétitif tient
 compte des mots et snapshots cumulés, sans compter comme répétitions les fragments d’un même mot.
 
-Sources : [échéance par appel](../../../back-python/app/llm/call_deadline.py),
-[arrêt, portée et conservation](../../../back-python/tests/test_inference_lifecycle.py),
-[garde de raisonnement](../../../back-python/app/agent/tests/test_reasoning_guard.py).
+Sources : [échéance par appel](../../../back/app/llm/mod.rs),
+arrêt, portée et conservation,
+garde de raisonnement.
 
 ### Journal durable des incidents
 
@@ -5095,11 +5095,11 @@ sans effacer leur diagnostic ni résoudre automatiquement le motif agrégé. Les
 runs restent inchangées. Attente d’autorisation, interruption, remplacement, perte de lease,
 annulation, échec ou livraison incertaine ne constituent pas une récupération réussie.
 
-Voir les [garanties de récupération](../../../back-python/app/incident/tests/test_capture.py).
+Voir les garanties de récupération.
 
-Sources : [dashboard](../../../back-python/app/dashboard/schemas.py), [appels LLM](../../../back-python/app/llm/schemas.py),
-[API d’inspection](../../../back-python/app/llm/call_router.py),
-[incidents](../../../back-python/app/incident/schemas.py), [API Incidents](../../../back-python/app/incident/router.py).
+Sources : [dashboard](../../../back/app/dashboard/mod.rs), [appels LLM](../../../back/app/llm/mod.rs),
+[API d’inspection](../../../back/app/llm/call_router.rs),
+[incidents](../../../back/app/incident/mod.rs), [API Incidents](../../../back/app/incident/router.rs).
 
 <a id="exploitation"></a>
 ## 27. Réglages, hébergement et exploitation
@@ -5109,9 +5109,9 @@ Sources : [dashboard](../../../back-python/app/dashboard/schemas.py), [appels LL
 | Socle technique | Capacités et garanties |
 |---|---|
 | Architecture modulaire | Activation explicite backend/frontend ; `core` fournit l’infrastructure, `app` les domaines métier et `bridge` les systèmes externes. Façades/contrats publics et ports de composition encadrent les dépendances ; contrôles statiques de frontières, cycles et dette. |
-| API | FastAPI, validation Pydantic, contrats HTTP/WebSocket, documentation OpenAPI et API compatibles de modèles/agents ; authentification, RBAC et ACL appliqués côté serveur. |
-| Persistance | PostgreSQL/pgvector, SQLAlchemy async, transactions, historique et verrouillage optimiste ; leases et claims pour répartir les exécutions durables. DbAdmin dérive le schéma et applique les contributions idempotentes. |
-| Orchestration | Agent fournit façade, registre, résolution, dispatcher, planner et résultat ; Harness exécute Pydantic AI ou Claude Agent embarqué ; travail possède états, tentatives et scheduler. Les drivers rendent un unique résultat terminal après leurs événements. |
+| API | Axum, validation des données, contrats HTTP/WebSocket, documentation OpenAPI et API compatibles de modèles/agents ; authentification, RBAC et ACL appliqués côté serveur. |
+| Persistance | PostgreSQL/pgvector, SQLx, transactions, historique et verrouillage optimiste ; leases et claims pour répartir les exécutions durables. DbAdmin dérive le schéma et applique les contributions idempotentes. |
+| Orchestration | Agent fournit façade, registre, résolution, dispatcher, planner et résultat ; Harness exécute Rig Core ou Claude Agent embarqué ; travail possède états, tentatives et scheduler. Les drivers rendent un unique résultat terminal après leurs événements. |
 | Messages | Messenger possède conversations, capacités, journal entrant et déduplication ; les bridges traduisent les protocoles. Les fichiers conservent leur URI et provenance dans la chronologie. |
 | Ressources | Document possède les documents typés, Memory les souvenirs personnels, Process le BPMN et ses runs, Storage les octets. File Sharing unifie leurs URI sans déplacer leur autorité ni leurs droits. |
 | Interface | Vue/Quasar, Pinia, routes dérivées des fichiers, navigation déclarée, catalogue i18n par domaine et composants partagés chargés à la demande ; contrôles de parité FR/EN, thème et frontière mobile communs. |
@@ -5191,7 +5191,7 @@ Dans **Administrer → Plugins**, choisissez une version au catalogue ou inspect
 - Cycle de vie distinct : `make stop` arrête les conteneurs sans les supprimer ; `make build`
   construit les images seules. `make start` initialise un projet neuf, migre une installation
   compatible ou réutilise les conteneurs installés. `make restart` applique les mêmes règles
-  après arrêt. Le service `rust-backend` assure seul l’API et les connexions WebSocket.
+  après arrêt. Le service `back` assure seul l’API et les connexions WebSocket.
 - Désinstallation limitée au projet avec `make uninstall`. Trois confirmations séparées,
   négatives par défaut, permettent de supprimer les volumes et leurs données, les images
   locales générées et les conteneurs orphelins. Configuration, montages hôte, ressources externes
@@ -5282,7 +5282,7 @@ Sources : [textes en base](../dev/memory-text-storage.md), [fichiers et reprise]
 [Datasets](../dev/datasets.md), [BPMN](../dev/native-processes.md), [partages](../dev/sharing.md),
 [mise à jour](../dev/reliability-operations.md), [éditeurs SSH](../admin/code-editor.md).
 
-La topologie applicative prise en charge reste **un worker Uvicorn par installation** : les
+La topologie applicative prise en charge reste **un serveur Rust actif par installation** : les
 caches de paramètres et connexions temps réel ne sont pas distribués. Les leases et verrous
 durables ne constituent pas à eux seuls une prise en charge générale de plusieurs réplicas API.
 
@@ -5309,7 +5309,7 @@ sécurité et qualification des images. Ils constituent des moyens de vérifier 
 existence n’équivaut pas à une certification de toutes les combinaisons de fournisseurs.
 
 Sources : [préférences](../../../front/core/params/presentation.ts),
-[champs configurables](../../../front/core/params/settingsCatalog.ts), [paramètres](../../../back-python/core/params/),
+[champs configurables](../../../front/core/params/settingsCatalog.ts), [paramètres](../../../back/core/params/mod.rs),
 [administration](../admin/README.md), [installation](../admin/installation.md),
 [DbAdmin](../dev/dbadmin.md), [exploitation](../dev/reliability-operations.md),
 [tests fonctionnels](../dev/functional-tests.md), [tests](../dev/testing.md),
@@ -6002,7 +6002,7 @@ Ces fonctions exigent également les autorisations d’inspection de Galaris et 
 
 ### Comment ce catalogue est établi
 
-La revue croise les déclarations `back/modules.rs`, `back-python/modules.py` et `front/modules.ts`, la cartographie générée,
+La revue croise les déclarations `back/modules.rs` et `front/modules.ts`, la cartographie générée,
 les routers HTTP/WebSocket, les schémas et contrats, les déclarations MCP, les services des parcours,
 les tests métier, les catalogues d’interface et les guides. Une route de compatibilité ou une table
 ne devient pas artificiellement une nouvelle fonctionnalité : les capacités sont regroupées par
@@ -6032,7 +6032,7 @@ d’activation et de configuration restent celles du runtime.
 | `app.plugin` | [Installation, activation et retrait de bundles signés](../dev/plugin-bundles.md), [API Plugins](../dev/plugin-api.md) |
 | `app.agent` | [Identité, administration déléguée et portraits](#agents), [organisation adaptative, portée, plans et preuves de livraison](#taches), [API agents et Janus](#modeles) |
 | `app.share` | [Partage commun, droits exclusifs par ressource, groupes et révocation](#documents) |
-| `app.harness` | [Exécution interne Pydantic AI](#harnais) |
+| `app.harness` | [Exécution interne Rig Core](#harnais) |
 | `app.harnesses` | [Catalogue, sélection et cycle de vie des harnais](#harnais) |
 | `app.connection` | [Connexions par agent et paramètres](#outils) |
 | `app.skill` | [Bibliothèque et autorisations](#skills), [apprentissage](#dream) |

@@ -8,40 +8,30 @@ cd "$(dirname "$0")/.."
 scope="${1:-}"
 filter=""
 usage() {
-    printf 'Usage: %s [TEST_FILTER|--agentic|--work|--project|--memory|--calendar|--dbadmin|--auth|--checkout|--document|--console-admin|--upgrade]\n' "$0" >&2
-    echo 'For Python paths and pytest flags, use make tests-python ARGS=...' >&2
+    printf 'Usage: %s [TEST_FILTER|--agentic|--agent-browser|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade]\n' "$0" >&2
     exit 2
 }
-(($# <= 1)) || usage
+playwright=()
+if [[ "$scope" == --agent-browser && "${2:-}" == --playwright ]]; then
+    playwright=("${@:3}")
+else
+    (($# <= 1)) || usage
+fi
 case "$scope" in
-    ""|--agentic|--work|--project|--memory|--calendar|--dbadmin|--auth|--checkout|--document|--console-admin|--upgrade) ;;
+    ""|--agentic|--agent-browser|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade) ;;
     *)
         [[ "$scope" =~ ^[[:alnum:]_:]+$ ]] || usage
         filter=$scope
         scope=--filter
         ;;
 esac
-if [[ "$scope" == "--upgrade" ]]; then
-    if [[ -z "${RUST_DBADMIN_LEGACY_IMAGE:-}" ]]; then
-        echo 'Set RUST_DBADMIN_LEGACY_IMAGE to the local image of the Python release to qualify.' >&2
-        exit 2
-    fi
-    reference=$(docker image inspect --format '{{.Id}}' -- "$RUST_DBADMIN_LEGACY_IMAGE")
-    # A tag can move during the Rust build. Select its immutable ID and reject
-    # a non-Python candidate before creating the disposable test environment.
-    if ! docker run --pull=never --rm --network none --read-only --entrypoint python "$reference" \
-        -c 'from pathlib import Path; assert Path("/app/core/dbadmin/__main__.py").is_file()'; then
-        echo 'RUST_DBADMIN_LEGACY_IMAGE must contain the Python DbAdmin executable.' >&2
-        exit 2
-    fi
-    RUST_DBADMIN_LEGACY_IMAGE=$reference
-fi
 project="galaris-rust-tests-$$"
 export GALARIS_RUST_TEST_NETWORK="${project}-network"
 network_created=false
 compose=(docker compose --env-file /dev/null -p "$project" -f compose.rust-tests.yaml)
 if [[ "$scope" == "--checkout" ]]; then compose+=(--profile checkout); fi
 if [[ "$scope" == "--console-admin" ]]; then compose+=(-f compose.rust-console-tests.yaml); fi
+if [[ "$scope" == "--agent-browser" ]]; then compose+=(-f compose.rust-agent.yaml); fi
 
 remove_project_images() {
     local images image users failed=0
@@ -65,7 +55,7 @@ cleanup() {
     if ((status != 0)); then
         local diagnostic_services=(backend postgres)
         if [[ "$scope" == "--console-admin" ]]; then diagnostic_services+=(ssh-executor); fi
-        if [[ "$scope" == "--auth" ]]; then diagnostic_services+=(smtp python-reference rust-cutover); fi
+        if [[ "$scope" == --auth* ]]; then diagnostic_services+=(smtp rust-cutover); fi
         "${compose[@]}" logs --no-color --tail 120 "${diagnostic_services[@]}" >&2 || true
     fi
     if ! "${compose[@]}" down --volumes; then
@@ -90,7 +80,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 network_options=()
-if [[ "$scope" == "--filter" || "$scope" == "--auth" || "$scope" == "--checkout" || "$scope" == "--console-admin" || "$scope" == "--upgrade" ]]; then network_options+=(--internal); fi
+if [[ "$scope" == "--filter" || "$scope" == "--agent-browser" || "$scope" == --auth* || "$scope" == "--checkout" || "$scope" == "--console-admin" || "$scope" == "--upgrade" ]]; then network_options+=(--internal); fi
 if network_error=$(docker network create "${network_options[@]}" "$GALARIS_RUST_TEST_NETWORK" 2>&1); then
     network_created=true
 elif [[ "$network_error" == *'address pools have been fully subnetted'* ]]; then
@@ -130,10 +120,11 @@ services:
 YAML
 }
 
+
 if [[ "$scope" == "--upgrade" ]]; then
     "${compose[@]}" build backend
     start_dbadmin_cli
-    source back/tests/dbadmin/legacy-python.sh
+    source back/tests/dbadmin/populated.sh
     exit 0
 fi
 
@@ -263,6 +254,52 @@ checkout_database_test() {
         checkout sh /build/console-sftp-fixture.sh --disposable-docker-build --release --locked --offline
 }
 
+if [[ "$scope" == "--agent-browser" ]]; then
+    pinned=false
+    if [[ -n "${GALARIS_RELEASE_RUST_IMAGE:-}${GALARIS_RELEASE_FRONTEND_IMAGE:-}" ]]; then
+        [[ "${GALARIS_RELEASE_RUST_IMAGE:-}" =~ ^sha256:[0-9a-f]{64}$ &&
+           "${GALARIS_RELEASE_FRONTEND_IMAGE:-}" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 2
+        pinned=true
+        compose+=(-f compose.release-agent.yaml)
+        "${compose[@]}" build agent-browser
+    else
+        "${compose[@]}" build backend agent-ui agent-browser
+    fi
+    "${compose[@]}" up --no-build --detach --wait --wait-timeout 60 postgres
+    "${compose[@]}" run --rm --no-deps backend dbadmin synchronize --mode test >/dev/null
+    reader=$(database -q < back/tests/agent/seed.sql)
+    "${compose[@]}" up --no-build --detach --wait --wait-timeout 90 backend agent-ui
+    if "$pinned"; then
+        for service in backend agent-ui; do
+            expected=$GALARIS_RELEASE_RUST_IMAGE
+            if [[ "$service" == agent-ui ]]; then expected=$GALARIS_RELEASE_FRONTEND_IMAGE; fi
+            container=$("${compose[@]}" ps -q "$service")
+            test "$(docker inspect --format '{{.Image}}' "$container")" = "$expected"
+        done
+    fi
+    observed=$(printf '%s' "$reader" | "${compose[@]}" run --rm -T --no-deps \
+        -e "AGENT_BROWSER=${AGENT_BROWSER:-chromium}" agent-browser)
+    report=$(database -q < back/tests/agent/verify.sql)
+    mapfile -t records <<< "$report"
+    # One row of task and message IDs, then four input/result pairs. The two Chat generations
+    # straddle one approval checkpoint within the same inference.
+    if [[ -z "$observed" || ${#records[@]} != 9 || "$observed" != "${records[0]}" ]]; then
+        echo 'Task receipt, Chat deliveries or run file count did not match persisted data.' >&2
+        exit 1
+    fi
+    printf '%s\n' "${records[@]:1}" | "${compose[@]}" exec -T backend sha256sum --strict --status -c -
+    echo 'Chat approval, recovery, task creation and dispatched Work verified.'
+    if ((${#playwright[@]})); then
+        # The PWA journey reopens the verified conversation. Keep disposable
+        # credentials on stdin, outside the command line, logs and reports.
+        printf '%s' "$reader" | "${compose[@]}" run --rm -T --no-deps --entrypoint sh agent-browser -ec '
+            export GALARIS_E2E_READER=$(cat)
+            exec xvfb-run -a npm test -- "$@"
+        ' sh "${playwright[@]}"
+    fi
+    exit 0
+fi
+
 if [[ "$scope" == "--checkout" ]]; then
     "${compose[@]}" build backend
     "${compose[@]}" up --detach --wait --wait-timeout 60 postgres
@@ -307,32 +344,35 @@ if [[ "$scope" == "--document" ]]; then
     exit 0
 fi
 
-if [[ "$scope" == "--auth" ]]; then
+if [[ "$scope" == --auth* ]]; then
     compose+=(-f compose.rust-auth-tests.yaml)
-    "${compose[@]}" build backend unit smtp python-reference
-    "${compose[@]}" up --detach --wait --wait-timeout 60 backend smtp
-    # First signup must run without other accounts, independent of the two HTTP fixtures below.
-    database -c 'CREATE DATABASE rust_account_observer' >/dev/null
-    "${compose[@]}" run --rm --no-deps -e POSTGRES_HOST=postgres -e POSTGRES_DB=rust_account_observer \
-        backend dbadmin synchronize --mode test >/dev/null
-    "${compose[@]}" run --rm --no-deps -e APP_ENV=test \
-        -e 'GALARIS_ACCOUNT_OBSERVER_TEST_DATABASE_URL=postgres://rust_test:synthetic%40rust%3Atest%2Fonly@postgres:5432/rust_account_observer' \
-        unit sh -ec '
-            result=$(cargo test --release --locked --offline "$1" -- --exact --ignored --test-threads=1) || {
+    "${compose[@]}" build backend auth-client smtp
+    "${compose[@]}" up --detach --wait --wait-timeout 60 postgres smtp
+    if [[ "$scope" == --auth ]]; then
+        "${compose[@]}" build unit
+        # First signup must run without other accounts, independent of the two HTTP fixtures below.
+        database -c 'CREATE DATABASE rust_account_observer' >/dev/null
+        "${compose[@]}" run --rm --no-deps -e POSTGRES_HOST=postgres -e POSTGRES_DB=rust_account_observer \
+            backend dbadmin synchronize --mode test >/dev/null
+        "${compose[@]}" run --rm --no-deps -e APP_ENV=test \
+            -e 'GALARIS_ACCOUNT_OBSERVER_TEST_DATABASE_URL=postgres://rust_test:synthetic%40rust%3Atest%2Fonly@postgres:5432/rust_account_observer' \
+            unit sh -ec '
+                result=$(cargo test --release --locked --offline "$1" -- --exact --ignored --test-threads=1) || {
+                    printf "%s\n" "$result"
+                    exit 1
+                }
                 printf "%s\n" "$result"
-                exit 1
-            }
-            printf "%s\n" "$result"
-            printf "%s\n" "$result" | grep -q "^test result: ok\. 1 passed; 0 failed;"
-        ' sh core::user::accounts::tests::account_lifecycle_observer_sees_only_committed_changes
-    "${compose[@]}" exec -T postgres psql -X -v ON_ERROR_STOP=1 -U rust_test -d rust_test -c 'CREATE DATABASE rust_cutover' >/dev/null
-    "${compose[@]}" run --rm --no-deps rust-cutover dbadmin synchronize --python-coexist --mode test >/dev/null
-    "${compose[@]}" up --no-build --detach python-reference
-    "${compose[@]}" exec -T backend galaris-backend dbadmin synchronize --mode test >/dev/null
+                printf "%s\n" "$result" | grep -q "^test result: ok\. 1 passed; 0 failed;"
+            ' sh core::user::accounts::tests::account_lifecycle_observer_sees_only_committed_changes
+    fi
+    database -c 'CREATE DATABASE rust_cutover' >/dev/null
+    "${compose[@]}" run --rm --no-deps rust-cutover dbadmin synchronize --mode test >/dev/null
+    "${compose[@]}" run --rm --no-deps backend dbadmin synchronize --mode test >/dev/null
+    "${compose[@]}" up --no-build --detach --wait --wait-timeout 60 backend
     source back/tests/auth.sh
-    "${compose[@]}" exec -T python-reference python - < back/tests/realtime.py
     source back/tests/auth_cutover.sh
-    agent_database_tests
+    "${compose[@]}" run --rm --no-deps -T auth-client realtime.py
+    if [[ "$scope" == --auth ]]; then agent_database_tests; fi
     exit 0
 fi
 
@@ -4028,11 +4068,6 @@ if "${compose[@]}" exec -T -e ENCRYPTION_MASTER_KEY='a different synthetic maste
     exit 1
 fi
 test "$(database -c "SELECT value FROM params WHERE name = 'AUTH_SECRET_KEY'")" = "$previous_key"
-
-# The Python database must not inherit the HTTP fixture's disk identity.
-if [[ -n "${RUST_DBADMIN_LEGACY_IMAGE:-}" ]]; then
-    source back/tests/dbadmin/legacy-python.sh
-fi
 
 # Keep background workers offline until schema and data migration tests finish.
 # The server's multimedia worker needs a managed FileStore for readiness.

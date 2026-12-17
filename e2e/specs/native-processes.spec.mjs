@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
 import { selectOption } from '../select-option.mjs'
 import { test, expect } from '@playwright/test'
@@ -36,7 +37,7 @@ async function humanRequestRoom(request, fixture, headers, title) {
 }
 
 test('CASE WHEN keeps its separate outputs and their execution order after reopening', async ({ page, request }, testInfo) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -118,7 +119,7 @@ test('CASE WHEN keeps its separate outputs and their execution order after reope
 })
 
 test('a new IF and work keep their selected processing and execution actor', async ({ page, request }, testInfo) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -208,7 +209,7 @@ test('a new IF and work keep their selected processing and execution actor', asy
 })
 
 test('an IF return persists through the editor and repeats the real code decision until False', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -257,7 +258,7 @@ test('an IF return persists through the editor and repeats the real code decisio
 })
 
 test('an edited Complex Message rule starts the receiving BPMN process', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -318,7 +319,7 @@ test('an edited Complex Message rule starts the receiving BPMN process', async (
 })
 
 test('an edited Complex Error rule interrupts the activity and takes its BPMN error path', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -377,7 +378,7 @@ test('an edited Complex Error rule interrupts the activity and takes its BPMN er
 })
 
 test('typed Escalation associations survive editing the code and deliver the computed value', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -443,7 +444,7 @@ test('typed Escalation associations survive editing the code and deliver the com
 })
 
 test('an Escalation from a BPMN Call Activity reaches its interrupting handler', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -495,7 +496,7 @@ test('an Escalation from a BPMN Call Activity reaches its interrupting handler',
 })
 
 test('a BPMN Error Event Sub-Process can select a completed activity to compensate', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -560,7 +561,7 @@ test('a BPMN Error Event Sub-Process can select a completed activity to compensa
 })
 
 test('Complex Escalation rules edited and added in BPMN trigger their shared boundary', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -635,7 +636,7 @@ for (const [behavior, implicit, sequential] of [
 ]) {
 test(`BPMN completion signals survive a cardinality edit and reach their boundary · ${behavior}${implicit ? ' (default)' : ''}${sequential ? ' · created instances' : ''}`, async ({ page, request }) => {
   const complex = behavior === 'Complex'
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -715,7 +716,7 @@ test(`BPMN completion signals survive a cardinality edit and reach their boundar
 }
 
 test('an imported BPMN parallel gateway synchronizes repeated timer arrivals twice', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -776,7 +777,7 @@ for (const { family, tag, label, expected } of [
   { family: 'exclusive', tag: 'exclusiveGateway', label: /^(Exclusive gateway|Passerelle exclusive) · decision$/, expected: ['second_end'] },
   { family: 'inclusive', tag: 'inclusiveGateway', label: /^(Inclusive gateway|Passerelle inclusive) · decision$/, expected: ['first_end', 'second_end'] },
 ]) test(`an imported BPMN ${family} gateway keeps the edited routing`, async ({ page, request }, testInfo) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -847,7 +848,7 @@ for (const { family, tag, label, expected } of [
 })
 
 test('BPMN activity output conditions and fallback survive editing and drive execution', async ({ page, request }, testInfo) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -910,7 +911,7 @@ test('BPMN activity output conditions and fallback survive editing and drive exe
 })
 
 test('BPMN implicit start and completion survive editing, reopening and execution', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -974,7 +975,7 @@ test('BPMN implicit start and completion survive editing, reopening and executio
 })
 
 test('BPMN None and imported Link events survive editing and route the execution', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -1050,7 +1051,7 @@ test('BPMN None and imported Link events survive editing and route the execution
 
 test('a BPMN Signal resumes all active matching executions', async ({ page, request }) => {
   test.setTimeout(60_000)
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -1136,7 +1137,7 @@ test('a BPMN Signal resumes all active matching executions', async ({ page, requ
 })
 
 test('a root BPMN Signal Start creates a run with its typed data', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -1200,7 +1201,7 @@ test('a root BPMN Signal Start creates a run with its typed data', async ({ page
 })
 
 test('the BPMN editor saves an additional start and launching it runs only its path', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -1251,7 +1252,7 @@ test('the BPMN editor saves an additional start and launching it runs only its p
 })
 
 test('direct process calls select a compatible child and detect later changes on validation', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -1326,7 +1327,7 @@ test('direct process calls select a compatible child and detect later changes on
 })
 
 test('BPMN Call Activity starts its child at the entry selected by each incoming flow', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -1402,7 +1403,7 @@ test('BPMN Call Activity starts its child at the entry selected by each incoming
 })
 
 test('editing one BPMN process preserves the collaboration document', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -1519,7 +1520,7 @@ test('editing one BPMN process preserves the collaboration document', async ({ p
 })
 
 test('an imported BPMN Message wait resumes only for its qualified reference', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -1598,7 +1599,7 @@ for (const form of ['events', 'work_items', 'payload', 'structured payload', 'tr
     : poolWaits ? 'resumes the sole active wait in a pool with two possible receivers'
     : sharedPools ? 'resumes only the addressed pool when two pools share a process' : `resumes its receiving process using ${form}`
   test(`a BPMN Message Flow automatically ${behavior}`, async ({ page, request }) => {
-    const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+    const fixture = await seedAccount()
     await page.goto('/user/login')
     await page.locator('input[type=email]').fill(fixture.email)
     await page.locator('input[type=password]').fill(fixture.password)
@@ -1877,7 +1878,7 @@ for (const form of ['events', 'work_items', 'payload', 'structured payload', 'tr
 for (const scoped of [true, false]) test(scoped
   ? 'a Parallel Multiple Event Sub-Process interrupts only after both Messages arrive'
   : 'a Parallel Multiple Intermediate Catch wins a gateway only after both Messages arrive', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -1957,7 +1958,7 @@ for (const scoped of [true, false]) test(scoped
 
 test('a Parallel Multiple boundary interrupts the attached activity after both Messages', async ({ page, request }, testInfo) => {
   test.setTimeout(60_000)
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -2055,7 +2056,7 @@ const multipleEndScenarios = ['two Messages', 'the same Message twice', 'a Messa
 for (const scenario of multipleEndScenarios) test(scenario.startsWith('an intermediate')
   ? `${scenario} delivers every result and continues`
   : `a BPMN Multiple End Event delivers each result once using ${scenario}`, async ({ page, request }, testInfo) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -2247,7 +2248,7 @@ for (const scenario of multipleEndScenarios) test(scenario.startsWith('an interm
 })
 
 test('the native editor persists a complex gateway condition and default BPMN flow', async ({ page, request }, testInfo) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -2312,7 +2313,7 @@ test('the native editor persists a complex gateway condition and default BPMN fl
 })
 
 test('a standard BPMN sequence flow cycle runs repeatedly and stops when terminated', async ({ page, request }, testInfo) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -2368,7 +2369,7 @@ test('a standard BPMN sequence flow cycle runs repeatedly and stops when termina
 })
 
 test('an existing BPMN standard loop evaluates its edited XPath and respects its cap', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -2420,7 +2421,7 @@ test('an existing BPMN standard loop evaluates its edited XPath and respects its
 })
 
 test('a multi-instance subprocess publishes its scoped outputs as an array', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -2478,7 +2479,7 @@ test('a multi-instance subprocess publishes its scoped outputs as an array', asy
 })
 
 test('a multi-instance work updates the total and publishes the per-instance result array', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -2544,7 +2545,7 @@ test('a multi-instance work updates the total and publishes the per-instance res
 })
 
 test('a new FOREACH is saved, reopened and continues when its array is empty', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -2587,7 +2588,7 @@ test('a new FOREACH is saved, reopened and continues when its array is empty', a
 
 for (const mode of ['code', 'human']) {
 test(`a real ${mode} IF follows its boolean branch after Dataset code execution`, async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -2706,7 +2707,7 @@ for (const fileOnly of [false, true]) {
 test(fileOnly ? 'a file-only chat reply completes its pending process with the original attachment URI'
   : 'typed human activity validates defaults and preserves false and omitted nullable outputs', async ({ page, request }) => {
   await page.setViewportSize({ width: 390, height: 844 })
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -2773,7 +2774,7 @@ test(fileOnly ? 'a file-only chat reply completes its pending process with the o
 }
 
 test('an execution failure stops the run before its next work and displays the error code', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -2807,7 +2808,7 @@ test('an execution failure stops the run before its next work and displays the e
 })
 
 test('a visually edited native process runs its saved Work and retains its own graph and data', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed')).json()
+  const fixture = await seedAccount()
   const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await page.goto('/user/login')
   await refresh
@@ -2907,7 +2908,7 @@ test('a visually edited native process runs its saved Work and retains its own g
 })
 
 test('an activity inserted from a handle waits for its human and resumes after one submitted result', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)

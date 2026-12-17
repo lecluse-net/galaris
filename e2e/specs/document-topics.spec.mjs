@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { test, expect } from '@playwright/test'
 import { createDocument } from '../documents.mjs'
 import { collectPageErrors } from '../page-errors.mjs'
@@ -22,7 +23,7 @@ test('topic/tag moves persist while preserving the editor, other tags and manual
     } finally { await page.mouse.up() }
   }
   await page.addLocatorHandler(notificationPrompt(page), prompt => prompt.getByRole('button', { name: /^(Plus tard|Later)$/, exact: true }).click())
-  const fixture = await (await request.post('/api/__test/seed')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)

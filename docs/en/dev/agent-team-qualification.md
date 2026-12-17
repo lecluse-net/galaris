@@ -7,62 +7,7 @@ permissions, inbound journaling, work items, scheduling and the internal harness
 decisions and replies are not scripted. This is neither a Lab benchmark nor a deterministic
 E2E suite. Collaboration gains remain to be measured.
 
-## Prepare without provider inference
-
-Prerequisite: the development backend image `galaris-backend` must already exist.
-`GALARIS_TEAM_BACKEND_IMAGE` selects another compatible image. Run from the development checkout
-using Docker; no host toolchain is needed.
-
-```bash
-make agent-team-pilot ARGS='prepare'
-make agent-team-pilot ARGS='prepare --case conflict --mode directed'
-```
-
-Each command owns a separate Compose project, empty database/storage, three fictional agents
-(leader, logistics, finance), three HTML sources and an existing summary. The agents belong
-to a dedicated three-member team with no global access to other agents.
-Preflight checks team memberships before submission; document read grants to colleagues
-remain separate. For preparation only, the provider is
-disabled, Dream is off and fixtures do not provision SSH consoles. Preparation checks
-authentication and resource reads, then opens the actual Chat in
-Chromium and saves a screenshot. It submits no mission. `prepare --api-only` checks backend
-preparation only and supplies no browser evidence. `APP_ENV=qualification` retains production
-protections.
-
-Services do not reuse the application's `.env`, an existing database, or external messaging
-connections. Agent tools are limited to the dossier. Existing agents' profiles and provider
-credentials are not copied.
-
-## Run a real mission
-
-Copy `back-python/tests/agent_team_pilot/provider.example.json` under local `artifacts/` or outside
-the checkout. Set `base_url` and `model` for an OpenAI Chat compatible endpoint supporting tools
-and structured output. One model serves all three agents and text-based structured choices.
-The profile uses public capability validation, with no specialized native Decisions binding;
-preflight verifies these selections before submission. There is no automatic model discovery
-or fallback. OAuth/subscription models and external harnesses are outside this
-first version's coverage.
-
-Keep the provider key in a separate `0600` file, never in JSON, command arguments or tracked files.
-For a local endpoint without a key, explicitly set `allow_no_api_key: true`. Optional
-`input_usd_per_million` and `output_usd_per_million` enable estimated cost tracking. Missing prices
-do not imply free inference. `max_tokens` and `timeout_seconds` bound admission; an engaged call
-may exceed an estimate. They are not provider billing caps.
-
-```bash
-make agent-team-pilot ARGS='run --case baseline --mode spontaneous --config /absolute/provider.json --key-file /absolute/provider-key'
-make agent-team-pilot ARGS='run --case conflict --mode directed --config /absolute/provider.json --key-file /absolute/provider-key'
-make agent-team-pilot ARGS='run --case amendment --mode directed --config /absolute/provider.json --key-file /absolute/provider-key'
-```
-
-`run` requests real inference and incurs its costs. A single mission is submitted through the
-actual Chat composer with `@work`. The application chooses calls, delegations, objectives and
-synthesis. The observer creates no delegated work items and fabricates no colleague answers. It collects the
-authenticated Chat and Work APIs; the normal backend exposes no pilot fixture routes.
-
-A browser error after the submission receipt never resubmits the mission: the pilot collects
-the admitted work before cleanup. The primary failure code and browser diagnostics survive
-even if observation or capture also fails. Missing receipts never trigger automatic resubmission.
+Real-provider journeys require an isolated installation, dedicated accounts and explicit authorization. Tools tied to retired internal interfaces have been removed. Verify persisted effects through public APIs and record untested cases.
 
 ## Scenarios and organization
 
@@ -116,10 +61,6 @@ arithmetically correct partial total may still mislead the decision.
 
 ### Interrupt the backend process
 
-```bash
-make agent-team-pilot ARGS='run --case amendment --mode directed --restart-after-amendment --config /absolute/provider.json --key-file /absolute/provider-key'
-make agent-team-pilot ARGS='run --case amendment --mode directed --restart-after-write --config /absolute/provider.json --key-file /absolute/provider-key'
-```
 
 The observer waits for a durable unapplied instruction and at least one completed contribution.
 It records a snapshot and rechecks the instruction before requesting interruption. The host

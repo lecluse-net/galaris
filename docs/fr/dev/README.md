@@ -59,9 +59,7 @@ autre valeur appliquent les mêmes protections et comportements que `prod`.
 
 Après `make install`, configurez `.env` et les montages, puis lancez `make start`.
 Le serveur Rust de `back/` est l’unique backend de Galaris. Le frontend envoie
-toutes les requêtes d’API et les connexions WebSocket au service `rust-backend`.
-Le répertoire `back-python/` conserve la référence Python et les données de test synthétiques.
-Les exemples Python de ce guide décrivent cette implémentation de référence.
+toutes les requêtes d’API et les connexions WebSocket au service `back`.
 
 `make update VERSIONS` liste les tags serveur, hors tags `desktop-*` (versions les plus élevées d’abord), puis les branches
 par ordre alphabétique, depuis le dépôt distant de la branche courante (`origin` par défaut).
@@ -95,10 +93,9 @@ applique les changements sans redémarrage en mode `dev`.
 Stack principale :
 
 - Rust, Axum, SQLx et Rig pour le serveur autonome ;
-- Python 3.14, FastAPI, Pydantic 2, SQLAlchemy 2 async et Pydantic AI pour la référence ;
 - PostgreSQL 17 avec pgvector, DbAdmin Rust natif ;
 - Vue 3, Quasar 2, Pinia 4, Vue Router 5, vue-i18n 11 et TypeScript ;
-- MCP/FastMCP pour les outils ;
+- MCP sur Axum et outils natifs Rust
 - Playwright/Chromium dans un sidecar isolé pour le Service navigateur ;
 - Docker Compose pour l’environnement reproductible.
 
@@ -123,11 +120,12 @@ frontend doit rester séparé afin qu’une panne du proxy ne falsifie pas la sa
 jetable dans une pile Docker isolée de l’installation.
 `make tests-rust-auth` couvre les comptes, les autorisations, SMTP et la
 reprise et révocation de sessions et jetons historiques par le serveur Rust.
+La cible `make tests-rust-auth-http` exécute les parcours réseau avec un client
+indépendant qui prépare des données synthétiques au format historique.
 Le test Socket.IO couvre les deux transports du navigateur, les droits des salons,
 la révocation et la notification d’un message Chat réellement enregistré.
 `make tests-rust-agent` exerce le Chat, les tâches et le CLI Claude épinglé sur
-une pile isolée. `make tests-inference-parity` compare les requêtes fournisseur,
-les réponses et la comptabilité de Rust et de Pydantic AI sur des données synthétiques.
+une pile isolée. `make tests-process-python` vérifie les calculs isolés de Process.
 
 `make tests-rust-work` cible les Travaux sur PostgreSQL jetable. Le parcours de
 lecture couvre la liste filtrée, les enfants et la dernière tentative, y compris
@@ -137,10 +135,7 @@ natif vérifie sa révision. L’API Rust expose `/api/work`. La reprise
 d’une tentative Python dans le planificateur Rust reste à qualifier.
 
 Sur un projet neuf, `make start` initialise des volumes ou dossiers vides et une
-base vide. Avant de migrer une installation historique, laissez finir les travaux
-Python et sauvegardez la base, les fichiers et les clés. `make start` migre les
-installations compatibles ou réutilise les conteneurs Rust déjà installés.
-`make restart` applique les mêmes règles après arrêt.
+base vide. Les mises à jour directes exigent une installation Rust autonome. Pour une installation plus ancienne, terminez les travaux, sauvegardez la base, les fichiers et les clés, puis migrez avec une version intermédiaire compatible. Conservez le projet Compose, les montages et `APP_ENV`.
 
 Pour reconstruire depuis les sources, utilisez `make update`. Ajoutez
 `VERSION=<référence>` pour sélectionner une révision compatible. Conservez
@@ -153,14 +148,12 @@ Le binaire `galaris-backend` prépare les volumes, vérifie les secrets internes
 fournit la commande de maintenance des éditeurs Console. `make save` et `make restore`
 exécutent sa commande `backup` avec les clients PostgreSQL de l’image Rust
 installée. Gardez cette image et le conteneur `ssh-executor` avec sa racine
-partagée `/data`. L’ancien backend Python reste nécessaire uniquement avant
-la fin de la migration d’une installation historique.
+partagée `/data`.
 
 Pour un lot qualifié, gardez le dossier `RELEASE_DIR` complet à son emplacement
 initial et les images qualifiées. La CLI Rust `galaris-backend release` de
 `back/core/release.rs` produit et vérifie les preuves de livraison.
-L’image Python de référence reste sur la machine de qualification pour les tests.
-Le lot conserve son identifiant dans `REFERENCE_IMAGE_ID`. Voir le
+Voir le
 [parcours de qualification](reliability-operations.md).
 Après restauration, les services restent arrêtés.
 
@@ -185,12 +178,25 @@ dans ce port. L’API Code enregistre le checkout Git et retrouve le même
 espace sans rétablir les droits révoqués. L’ouverture d’une session
 interactive dépend encore du proxy navigateur.
 
-`make tests-rust-console` exerce aussi la découverte Git et la récupération
-SFTP des reçus terminaux v2/v3 sans relancer de commande. Le branchement de ces
-reçus à la reprise des Travaux, le dispatch gouverné des outils MCP Console et
-le proxy Code pour le navigateur restent à migrer.
+`make tests-rust-console` vérifie la découverte Git, le shell SSH standard et
+la récupération SFTP des reçus terminaux v2/v3 sans relancer de commande.
+`make tests-rust-checkout` passe par l’API Travaux, le binaire Claude Agent
+de l’image et la passerelle locale, avec un fournisseur Anthropic simulé.
+L’agent utilise une connexion active du propriétaire du Travail. Chaque
+commande occupe un tour distinct. Par défaut, `console_exec`, `console_start`,
+`console_write` et `console_stop` demandent un accord. `console_poll` est activé.
+Les contrôles exigent un lancement attesté dans cette exécution du Travail,
+avec la même connexion et le même compte distant. Un jeton MCP seul ne permet
+pas d’ouvrir un shell.
 
-`make sync-db` appelle DbAdmin dans `rust-backend` avec le catalogue compatible Python.
+Sur SSH standard, seul `console_exec` attend la fin de la commande. Avec
+`galaris-exec` v2 ou v3, l’identifiant du lancement sert aussi à consulter la
+sortie par blocs de 32 Kio par flux. En cas de perte de la réponse, le serveur
+tente de lire le reçu terminal par SFTP. Si le résultat reste inconnu,
+une relance ne peut pas reprendre le dernier tour confirmé. Vérifiez les
+effets sur la cible avant toute nouvelle commande.
+
+`make sync-db` appelle DbAdmin dans `back` avec le catalogue Rust.
 
 Depuis le conteneur Rust, `galaris-backend dbadmin ddl export SCHEMA...` exporte la
 DDL JSON des schémas sélectionnés. `dbadmin ddl diff FICHIER` prévisualise les
@@ -212,20 +218,6 @@ back/                  serveur Rust
 ├── app/                  domaines métier
 └── bridge/               intégrations externes
 
-back-python/              référence Python et tests
-├── core/                 infrastructure réutilisable
-│   ├── api, database, authorize, user, params, i18n, websocket
-├── app/                  domaines métier Galaris
-│   ├── agent/            façade et orchestration agentiques génériques
-│   ├── harness/            harnais interne Pydantic AI
-│   ├── work/             persistance et ordonnanceur de travaux
-│   ├── llm, tools, messenger, memory, process, browser, ...
-│   ├── file_share/       URI de ressources, providers et transferts streamés
-│   └── audio/            normalisation multimédia et tool MCP de transcription
-└── bridge/               intégrations avec des systèmes autonomes
-    ├── n8n, matrix, one_bot, nextcloud
-    └── youtube/          validation d’URL et récupération des sous-titres publics
-
 front/
 ├── core/                 API, auth, RBAC, navigation, i18n, utilitaires
 ├── app/                  pages et états des domaines métier
@@ -235,8 +227,7 @@ bridge/
 ```
 
 Le registre actif est `back/modules.rs`. Le serveur compose les routes et
-les traitements de fond dans `back/main.rs`. La description Python
-ci-dessous concerne l’archive `back-python/modules.py` et ses tests.
+les traitements de fond dans `back/main.rs`.
 
 Les traitements périodiques des domaines reçoivent le contrat
 `core.scheduling.PeriodicJobRegistrar` depuis `main` ; Process reçoit aussi le retrait des jobs
@@ -267,18 +258,7 @@ Règles de dépendance :
 - les imports de bootstrap peuvent assembler les modules, mais la logique métier ne doit
   pas s’appuyer sur leur ordre d’import implicite.
 
-Ces règles sont aussi exprimées comme budgets exécutables dans `back-python/architecture.toml`.
-Chaque module actif y déclare ses dépendances `app`/`bridge` autorisées et son fan-out maximal.
-`back-python/architecture-baseline.json` isole la dette historique : imports inter-modules qui ne
-passent pas encore par une racine publique, `contracts`, `facade` ou `interface`, ainsi que les
-composantes cycliques existantes. `make architecture-check` refuse une nouvelle dépendance non
-déclarée, une hausse du budget, un nouvel import privé ou un cycle nouveau ou élargi.
-
-Lorsqu'une dette est supprimée, exécuter `make architecture-baseline`, relire la réduction du
-diff puis conserver le budget réduit dans `back-python/architecture.toml`. Cette cible ne doit jamais
-servir à accepter machinalement une régression.
-
-Le frontend possède le même filet progressif dans `front/architecture-baseline.json`. La
+Le frontend possède un filet progressif dans `front/architecture-baseline.json`. La
 cartographie analyse les imports TypeScript/Vue aliasés ou relatifs et publie fan-in, fan-out,
 cycles directs et composantes fortement connexes. Une nouvelle dépendance, un nouvel import privé
 ou un cycle nouveau/élargi fait échouer `make architecture-check`.
@@ -299,7 +279,7 @@ ou un cycle nouveau/élargi fait échouer `make architecture-check`.
 
 Le serveur Rust utilise Rig et Claude Agent. Les endpoints OpenAI Messages exploités indépendamment restent configurables dans **Administrer → Préférences → Harnais → Harnais externes**. `app.harnesses` porte le catalogue des endpoints externes, leur affectation et les politiques d’exécution. Aucun conteneur n’est provisionné.
 
-`app.work` possède les modèles SQLAlchemy, la machine d’état durable, les leases, tentatives,
+`app.work` possède la persistance PostgreSQL, la machine d’état durable, les leases, tentatives,
 reprises, commandes d’administration et le scheduler. Il ne choisit ni le driver, ni le
 modèle, ni l’usage du planner.
 
@@ -355,8 +335,7 @@ les métadonnées serveur du salon et de l'interlocuteur.
 humaine identifiée, la lecture suit le contact exact à travers les rooms et connexions ; la room
 continue de borner le round conversationnel et son routage. Dès qu'une ligne canonique existe, les
 historiques locaux des runtimes ne sont plus fusionnés :
-ils ne sont que des replis. Le harnais interne remet ce snapshot sous la forme de l'historique natif
-Pydantic AI. Hermès reçoit la même conversation canonique, son cache de session restant
+ils ne sont que des replis. Le harnais interne remet ce snapshot sous la forme de son historique natif. Hermès reçoit la même conversation canonique, son cache de session restant
 non-autoritatif. Les messages de ce snapshot ne sont jamais proposés une seconde fois à la capsule
 de continuité. Dans le prompt conversationnel, le rappel durable et la continuité opérationnelle
 ou documentaire possèdent respectivement les sections `Long-term memory` et `Continuity context`.
@@ -623,7 +602,7 @@ au modèle ; les autres restent expurgées tout en conservant un diagnostic acti
 sont retirés avant la validation et l'autorisation, pour les outils natifs et les proxies externes.
 Le résultat conserve sa sortie structurée et ajoute un avertissement `galaris.tool-arguments/v1` :
 noms ignorés, paramètres disponibles et obligatoires, sans les valeurs ignorées. L'adaptation
-Pydantic AI transmet aussi cet avertissement au modèle et au checkpoint. Un outil sans argument
+Le harnais interne transmet aussi cet avertissement au modèle et au checkpoint. Un outil sans argument
 reçoit donc `{}` même si le modèle invente une clé. Les paramètres obligatoires, types, valeurs
 et objets métier imbriqués restent validés ; les dictionnaires ouverts, `patternProperties`
 et schémas composés conservent leurs clés autorisées ou ambiguës. Le rejet de validation natif
@@ -781,7 +760,7 @@ puisque leur résultat appartient à la projection `GoalCycle`.
 ### Flux d’exécution
 
 ```text
-Work SQLAlchemy
+Work (SQLx)
     │  app.work.agent_adapter
     ▼
 AgentWork + app.agent facade
@@ -793,7 +772,7 @@ AgentWork + app.agent facade
     ▼
 AgentRunRequest immuable
     │
-    ├── Pydantic AI (Python) / Rig (Rust)
+    ├── Rig / Claude Agent
     ├── Claude Agent SDK
     └── OpenAI Messages
     ▼
@@ -854,7 +833,7 @@ nettoie console, MCP et sessions browser ; Hermès associe temporairement l’UU
 traitement historique : reclaim du worker puis archivage de la carte.
 
 Le harnais interne checkpoint chaque effet MCP avant et après son exécution. Une reprise recharge
-l’historique typé Pydantic AI et réutilise les résultats terminés. Un checkpoint arrêté entre les
+l’historique typé du harnais interne et réutilise les résultats terminés. Un checkpoint arrêté entre les
 deux écritures reste non reprenable automatiquement, car l’effet externe peut avoir réussi sans
 que son résultat ait été persisté. La livraison Messenger de secours utilise le même journal et,
 une fois confirmée, reprend directement sur son résultat terminal.
@@ -868,7 +847,7 @@ elles peuvent utiliser explicitement un outil Messenger requis par leur étape.
 
 Les outils du harnais interne explicitement déclarés `safe` peuvent s'exécuter en parallèle sous
 une limite bornée ; les outils `exclusive` restent des barrières. Chaque appel natif ouvre sa
-propre session SQLAlchemy courte. Le journal de checkpoint sérialise seulement ses écritures et
+propre transaction SQLx courte. Le journal de checkpoint sérialise seulement ses écritures et
 les persiste dans des transactions indépendantes qui rechargent le travail sous verrou. Une erreur et
 son rollback ne peuvent donc contaminer ni un autre outil, ni la session du scheduler. Le driver
 conserve cette session séquentielle pendant son initialisation, puis le harnais interne libère sa
@@ -908,10 +887,6 @@ ensuite cette décision ; elles ne relancent pas une seconde décision cachée.
 `app.work.agent_adapter` au bootstrap. Le port expose seulement les opérations nécessaires :
 charger, lister les candidats, créer, amender, lire l’état opérationnel, sauver, changer de phase,
 suspendre, reprendre et coordonner les enfants.
-
-SQLAlchemy représente les attributs par `Mapped[T]`, ce qui ne satisfait pas directement le
-protocole mutable aux yeux de Pyright. La conversion statique est centralisée dans
-`as_agent_work`; ne dispersez pas des `cast()` dans les domaines consommateurs.
 
 ### Ajouter un futur driver
 
@@ -1014,7 +989,7 @@ leur lien durable après libération du lease ; les anciennes travaux Messenger 
 avis direct.
 
 Dans une feuille planifiée, les outils choisis restent chargés avidement. Les autres outils MCP
-autorisés ne sont plus supprimés : Pydantic AI les marque différés et expose `search_tools`, dont
+autorisés ne sont plus supprimés : le harnais interne les marque différés et expose `search_tools`, dont
 la stratégie utilise la même recherche hybride. L’appel effectif repasse toujours par le toolset
 MCP filtré et les contrôles serveur.
 
@@ -1067,7 +1042,7 @@ Le parcours d’interface se trouve dans le [guide opérateur](../user/lab-ai.md
 
 ## 5. Base de données et synchronisation
 
-DbAdmin Rust est responsable du schéma PostgreSQL, des données de référence et des privilèges du déploiement. Si un consommateur Python demeure, gardez son modèle SQLAlchemy aligné avec le catalogue Rust. Déclarez les tables, les jeux de données et les actions conditionnelles dans leur module Rust propriétaire. L’entrypoint Python ne synchronise jamais la base.
+DbAdmin Rust est responsable du schéma PostgreSQL, des données de référence et des privilèges du déploiement. Déclarez les tables, les jeux de données et les actions conditionnelles dans leur module Rust propriétaire.
 
 En développement, utilisez `make sync-db` pour appliquer le catalogue natif. Sur un site actif, `make update` vérifie la compatibilité avant de basculer le trafic en ligne. Pour exécuter une migration, lancez `make update` sur une installation déjà arrêtée. Le [guide DbAdmin](dbadmin.md) décrit les phases des actions, la reprise et les vérifications.
 
@@ -1092,7 +1067,7 @@ réponse. Les erreurs HTTP visibles doivent passer par le catalogue i18n lorsqu�
 destinées à l’utilisateur.
 
 Déclarez les privilèges avec des codes stables. `make generate-accessors` régénère les définitions
-Python et frontend sans accès à la base. `make sync-db` applique le catalogue de privilèges Rust
+frontend sans accès à la base. `make sync-db` applique le catalogue de privilèges Rust
 à PostgreSQL. Ne renommez pas un code existant comme une simple traduction :
 les codes sont des identifiants persistés, les libellés sont traduisibles.
 
@@ -1150,10 +1125,10 @@ lu par `file_read`/`file_info`. Un snapshot complet est accepté si ses identit�
 restent inchangées ; un objet partiel conserve les champs omis. Les autres projections métier
 et les opérations de suppression, déplacement et ajout restent protégées.
 
-Les fonctions MCP natives sont découvertes dans le `mcp.py` de chaque module déclaré. Le décorateur
-`mcp_tool(service_code, name=...)` rattache une fonction à un outil intégré ; la connexion active de
-l’agent sélectionne ensuite les groupes réellement montés dans son toolset. Les états de fonction
-au niveau outil puis connexion affinent cette exposition.
+Le serveur Rust définit les capacités natives dans `back/app/services/native_capabilities.rs`.
+`back/app/mcp/native.rs` sélectionne les outils du harnais selon l’agent, la connexion,
+les autorisations et le contexte d’exécution. `back/app/mcp/tools.rs` traite les appels
+MCP publics. Le catalogue des Services décrit les outils sans accorder de droit d’exécution.
 
 Le prompt de chaque driver reçoit un inventaire compact construit depuis cette même projection
 d’autorisation : connexion active, capacité du runtime, état de fonction et éventuel scope de la
@@ -1278,12 +1253,11 @@ et révisions sont vérifiées par `app.skill.interface`, commun à MCP et File 
 `file_*`. Les personnels sont privés au propriétaire et exclus de la matrice générique.
 Voir le [guide des compétences](../user/skills.md).
 
-Le wrapper MCP central ouvre exactement une session courte avec `get_db_session` pour chaque appel.
-La fonction MCP et tous les services qu'elle appelle réutilisent cette session avec `get_db()` : ils
-n'ouvrent jamais de session imbriquée. Les erreurs restent récupérables par le wrapper central, qui
-porte seul le commit ou le rollback. Les appels explicitement sûrs peuvent s'exécuter en parallèle,
-mais chacun possède alors sa propre session. Les tests doivent vérifier la découverte par code
-d’outil, le montage FastMCP, l’inactivité par défaut et le mapping des contrats vers les services.
+Les outils natifs partagent la transaction SQLx de leur appelant pour les opérations
+locales. Pour une commande SSH, le serveur enregistre l’autorisation ou la réservation,
+libère la transaction, puis vérifie à nouveau les droits et la connexion avant de publier
+le résultat. Testez la découverte, le refus, la perte de droits et la conservation du reçu
+depuis le consommateur de l’outil.
 
 ### Audio, vidéo et fichiers volumineux
 
@@ -1345,7 +1319,7 @@ réduction hiérarchique → synthèse .summary.md
 ```
 
 `bridge.youtube` est un client pur sans routeur, modèle ni enregistrement au démarrage ; il n’est
-donc pas déclaré dans `back-python/modules.py`. Il accepte uniquement HTTPS, refuse les ports et
+donc pas déclaré dans `back/modules.rs`. Il accepte uniquement HTTPS, refuse les ports et
 identifiants dans l’URL, allow-liste les hôtes YouTube et reconnaît `watch`, `youtu.be`, `shorts`,
 `live` et `embed`. La bibliothèque cliente étant synchrone et créant une `requests.Session` non
 thread-safe, chaque appel construit sa propre instance dans `asyncio.to_thread`. Ses erreurs sont
@@ -1384,7 +1358,7 @@ livraison finale automatique ne soit pas supprimée par le garde anti-doublon.
 
 Les compétences différées volumineuses ne doivent pas annuler cette économie de contexte. Au-delà de
 12 000 caractères, `app.harness.skills` n'injecte qu'un index de titres dans la capability
-Pydantic AI. Le tool `skill_<code>_read_file` accepte alors `section` pour lire un seul chapitre
+du harnais interne. Le tool `skill_<code>_read_file` accepte alors `section` pour lire un seul chapitre
 Markdown. En parallèle, le processeur d'historique vide le contenu déjà réinjecté du résultat
 typé `load_capability`, tout en conservant l'appel et son identifiant afin que la capability reste
 active. Ne retirez pas ces deux protections : les instructions actives sont autrement dupliquées
@@ -1583,7 +1557,7 @@ Le backend ne conserve jamais le jeton opaque : `refresh_session_service.py` sto
 condensat, fait la rotation sous verrou SQL et utilise une courte grâce déterministe pour les
 rafales concurrentes. Un rejeu tardif révoque la famille. Toute modification de ce contrat doit
 conserver les contrôles d’origine, les attributs du cookie et les tests de
-`back-python/core/user/tests/test_refresh_session.py`.
+`back/core/user/mod.rs`.
 
 Les mots de passe font au minimum 12 caractères. Un échec de mot de passe ou de second facteur
 incrémente un compteur persistant sous verrou SQL ; à partir du cinquième échec, le compte subit un
@@ -1604,8 +1578,7 @@ lu dans le `.env` dès le démarrage. Après hydratation des paramètres, le tok
 Système : le SDK remplace ses exporteurs sans réinstaller les instrumentations, hors de la
 boucle asynchrone de l’API. Un token vide coupe explicitement l’export, même si une ancienne
 variable d’environnement ou un fichier de credentials Logfire subsiste. Avec ce token, le backend
-centralise les traces FastAPI, les spans SQLAlchemy et HTTPX, les événements Pydantic AI, les
-métriques système et les journaux Loguru. Les en-têtes, corps HTTP, contenus de prompts et
+centralise la télémétrie du serveur Rust. Les en-têtes, corps HTTP, contenus de prompts et
 contenus binaires ne sont pas collectés. Sans jeton, l’instrumentation reste locale.
 `APP_ENV=test` conserve l’instrumentation normale. Seules les compositions de tests
 automatisés isolent explicitement la télémétrie et les quotas HTTP, fournissent leurs
@@ -1613,7 +1586,7 @@ propres secrets et demandent `--mode test` à DbAdmin.
 
 Les spans SQL conservent leur parent, leur durée, leurs erreurs et le texte de la requête.
 Les commentaires SQL de trace sont désactivés pour que le cache de requêtes préparées
-asyncpg réutilise un texte stable. L’identifiant de trace n’est donc plus injecté dans
+SQLx réutilise un texte stable. L’identifiant de trace n’est donc plus injecté dans
 le SQL visible dans les journaux PostgreSQL ; la corrélation reste disponible dans Logfire.
 
 `app.incident` complète cette télémétrie par un journal PostgreSQL durable de chaque appel LLM ou
@@ -1652,13 +1625,12 @@ langue ; utilisez des paramètres nommés.
 
 Voir aussi le [guide d’exploitation de la fiabilité](reliability-operations.md) pour les budgets,
 la rétention, les images à promouvoir et les exercices d’upgrade/restauration.
-`make lint` bloque les erreurs Python à forte confiance ; `make tests-coverage` mesure les branches
-de DbAdmin, du budget et de la machine d’états travail, avec un seuil bloquant de 95 %.
+La commande `make lint` exécute Clippy et le lint du frontend.
 
 ```bash
 make typecheck
 make tests
-make tests-python ARGS='app/agent/tests/test_registry.py'
+make tests-rust-agent
 make tests-browser
 make quality
 ```
@@ -1666,19 +1638,10 @@ make quality
 `make typecheck` exécute `cargo check` sur le serveur Rust, `vue-tsc` sur le
 frontend, puis le contrôle de parité des catalogues frontend. Celui-ci vérifie les clés, les
 types de valeurs et les paramètres nommés entre l’anglais et le français, ainsi que les
-catalogues chinois simplifié. Les tests Python
-utilisent beaucoup de mocks et monkeypatch dynamiques : ils sont validés par pytest, tandis
-que le runtime reste strictement typé.
+catalogues chinois simplifié.
 
-`make tests-python` démarre une base PostgreSQL pgvector éphémère, exécute le même DbAdmin que la
-production puis lance pytest dans un conteneur one-shot. Son Compose autonome utilise un seul
-réseau par défaut, propre au projet de test, puis le supprime systématiquement à la fin de
-l'exécution ; il ne charge aucun réseau de la stack applicative.
-`back-python/conftest.py` refuse une base dont
-`APP_ENV` n’est pas `test` ou dont le nom n’est pas `test_db`. Les fixtures entourent chaque
-test d’une transaction externe avec savepoints et rollback, même si un service appelle
-`commit()`. Les tests de `core.i18n` imposent également la parité des clés et placeholders
-de tous les catalogues backend anglais/français.
+`make tests` utilise PostgreSQL éphémère. Les scénarios navigateur historiques exercent l’ancienne API.
+Utilisez `make tests ARGS=--agent-browser` pour le parcours Chat et Work natif.
 
 Les configurations CI GitLab et GitHub définissent ces portes pour les demandes de fusion : typage et build de production,
 cartographie générée, frontières d’architecture, tests backend avec PostgreSQL éphémère et tests
@@ -1687,8 +1650,7 @@ Dependabot suit les verrous Python, npm, Docker et GitHub Actions.
 L'activation du runner et des protections du distant GitLab est décrite dans
 [le guide de tests](testing.md) ; un YAML présent ne garantit pas leur activation.
 
-Ne lancez pas pytest dans le backend de développement : l’ancien comportement pouvait créer
-des travaux et modifier des données réelles.
+Exécutez les tests serveur dans la pile isolée avec `make tests`.
 
 Tests attendus pour une modification agentique :
 
@@ -1769,7 +1731,7 @@ Format de commit conseillé :
 
 ```text
 refactor(agent): isolate runtime drivers behind the agent facade
-fix(work): keep pytest writes out of the development database
+fix(work): isolate tests from the development database
 docs: rebuild user, administrator and developer guides
 ```
 

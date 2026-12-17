@@ -51,7 +51,8 @@
         <li v-for="technology in technologies" :key="technology.key">
           <a :href="technology.url" target="_blank" rel="noopener noreferrer" class="about-technology">
             <span class="about-technology__logo" aria-hidden="true">
-              <img :src="'/technology-logos/' + technology.logo" alt="" width="40" height="40" loading="lazy" />
+              <q-icon v-if="'icon' in technology" :name="technology.icon" size="40px" color="dark" />
+              <img v-else :src="'/technology-logos/' + technology.logo" alt="" width="40" height="40" loading="lazy" />
             </span>
             <span>
               <span class="about-technology__name">{{ t(`index.about.technologies.${technology.key}.name`) }} <q-icon name="open_in_new" size="14px" aria-hidden="true" /></span>
@@ -102,8 +103,8 @@ const technologies = [
   { key: 'mathlive', logo: 'mathlive.webp', url: 'https://mathlive.io/mathfield/' },
   { key: 'libreoffice', logo: 'libreoffice.svg', url: 'https://www.libreoffice.org/' },
   { key: 'vscode', logo: 'vscode.png', url: 'https://github.com/coder/code-server' },
-  { key: 'pydanticAi', logo: 'pydantic-ai.svg', url: 'https://ai.pydantic.dev/' },
-  { key: 'fastapi', logo: 'fastapi.svg', url: 'https://fastapi.tiangolo.com/' },
+  { key: 'rig', icon: 'smart_toy', url: 'https://docs.rs/rig-core/' },
+  { key: 'axum', icon: 'api', url: 'https://docs.rs/axum/' },
   { key: 'postgresql', logo: 'postgresql.svg', url: 'https://www.postgresql.org/' },
   { key: 'searxng', logo: 'searxng.svg', url: 'https://docs.searxng.org/' },
   { key: 'n8n', logo: 'n8n.svg', url: 'https://n8n.io/' },

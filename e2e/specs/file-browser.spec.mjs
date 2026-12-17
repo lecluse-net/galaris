@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
 import { createDocument } from '../documents.mjs'
 import { test, expect } from '@playwright/test'
@@ -9,9 +10,7 @@ for (const width of [1440, 390]) test(`Files browses real agent resources and re
   await page.setViewportSize({ width, height: 900 })
   const errors = collectPageErrors(page)
   await page.addLocatorHandler(notificationPrompt(page), prompt => prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())
-  const seeded = await request.post('/api/__test/seed')
-  expect(seeded.ok(), await seeded.text()).toBeTruthy()
-  const fixture = await seeded.json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)

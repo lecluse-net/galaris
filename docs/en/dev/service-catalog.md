@@ -2,7 +2,7 @@
 
 # Self-contained service catalog
 
-The catalog ships in `back-python/app/services/service_catalog/`. `index.yaml` contains
+The catalog ships in `back/assets/service_catalog/`. `index.yaml` contains
 `format_version: 1` and `services`, a list of YAML filenames. Each entry uses the standard
 editor and import/export `ServiceCreate` contract, with two additional fields:
 

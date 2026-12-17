@@ -26,12 +26,7 @@ services:
     networks:
       - galaris_net
 
-  backend:
-    depends_on:
-      postgres:
-        condition: service_healthy
-
-  rust-backend:
+  back:
     depends_on:
       postgres:
         condition: service_healthy

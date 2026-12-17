@@ -1,15 +1,14 @@
+import { seedAccount } from '../account.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 import { selectOption } from '../select-option.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
 
 test('an occupied agent code is explained and becomes reusable after archival', async ({ page, request }) => {
-  const seeded = await request.post('/api/__test/seed')
-  expect(seeded.ok()).toBeTruthy()
   const pageErrors = collectPageErrors(page)
   await page.addLocatorHandler(notificationPrompt(page), prompt =>
     prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())
-  const fixture = await seeded.json()
+  const fixture = await seedAccount()
   const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await pageErrors.settle()
   await page.goto('/user/login')

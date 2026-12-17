@@ -29,10 +29,14 @@ installed_image() {
     docker inspect --format '{{.Image}}' "$container"
   fi
 }
-installed_id=$(installed_image backend "$@")
-installed_rust_id=$(installed_image rust-backend "$@")
-if [[ -z "$installed_id" && -n "$installed_rust_id" ]]; then
-  installed_container=$(docker compose "$@" ps --all --quiet rust-backend)
+extra=$(docker compose "$@" ps --all --quiet backend)
+if [[ -n "$extra" ]]; then
+  echo 'Only a standalone installation can receive this release.' >&2
+  exit 2
+fi
+installed_rust_id=$(installed_image back "$@")
+if [[ -n "$installed_rust_id" ]]; then
+  installed_container=$(docker compose "$@" ps --all --quiet back)
   if [[ ! -s artifacts/online/compose.json ]]; then
     installed_files=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$installed_container")
     if [[ ",$installed_files," == *'/compose.online.yaml,'* ]]; then
@@ -41,7 +45,7 @@ if [[ -z "$installed_id" && -n "$installed_rust_id" ]]; then
     fi
   fi
   if [[ "$(docker inspect --format '{{index .Config.Labels "io.galaris.deployment"}}' "$installed_container")" != rust-only-v1 ]]; then
-    echo 'Incomplete previous deployment. Restore the qualified backend pair or a standalone installation.' >&2
+    echo 'Incomplete previous deployment. Restore the standalone installation.' >&2
     exit 2
   fi
 fi
@@ -52,7 +56,7 @@ qualify_release_compose() {
   resolved=$(docker compose "${release_compose[@]}" config --format json) || return
   docker run --rm --interactive --pull never --network none --read-only --user "$(id -u):$(id -g)" \
     -v "$release_directory:/evidence:ro" "$candidate_rust_id" \
-    release promote /evidence --installed "$installed_id" --installed-rust "$installed_rust_id" --compose-config \
+    release promote /evidence --installed-rust "$installed_rust_id" --compose-config \
     <<< "$resolved"
 }
 update_journal_command release-compose-qualification qualify_release_compose
@@ -60,14 +64,8 @@ expected_docs=$(docker run --rm --network none --pull never "$candidate_rust_id"
 [[ "$expected_docs" =~ ^[0-9a-f]{64}$ ]] || { echo 'Invalid release documentation revision' >&2; exit 1; }
 update_stage storage-mounts
 release_storage() {
-  local identity=1000:1000 legacy
-  if [[ -n "$installed_id" ]]; then
-    # A legacy release owned the data as a named user. Inspect its container
-    # filesystem without executing the old application or assuming its GID.
-    legacy=$(docker compose "$@" ps --all --quiet backend) || return
-    [[ -n "$legacy" && "$legacy" != *$'\n'* ]] || return 2
-    identity=$(docker cp "$legacy:/etc/passwd" - | tar -xO | awk -F: '$1=="app" {print $3 ":" $4}') || return
-  elif [[ -n "$installed_rust_id" ]]; then
+  local identity=1000:1000
+  if [[ -n "$installed_rust_id" ]]; then
     identity=$(docker inspect --format '{{.Config.User}}' "$installed_container") || return
   fi
   if [[ ! "$identity" =~ ^[1-9][0-9]*:[1-9][0-9]*$ || "$identity" == 65534:* ]]; then
@@ -80,7 +78,7 @@ release_storage() {
 update_journal_command storage-compose release_storage "${release_compose[@]}"
 standalone=(docker compose "${release_compose[@]}" -f "$standalone_storage_file" -f compose.rust-only.yaml)
 validator=(docker compose "${release_compose[@]}" run --rm --no-deps -T --pull never \
-  --entrypoint /usr/local/bin/galaris-backend rust-backend)
+  --entrypoint /usr/local/bin/galaris-backend back)
 release_compose+=(-f "$update_storage_file")
 update_stage database-target
 update_journal_command compose-database-target validate_target "${release_compose[@]}"
@@ -107,7 +105,7 @@ fi
 update_stage image-identities
 while read -r expected_id image_tag; do
   case "$image_tag" in
-    galaris-release-rust-back:*) service=rust-backend ;;
+    galaris-release-rust-back:*) service=back ;;
     galaris-release-front:*) service=frontend ;;
     galaris-release-browser-executor:*) service=browser-executor ;;
     galaris-release-ssh-executor:*) service=ssh-executor ;;
@@ -117,7 +115,7 @@ while read -r expected_id image_tag; do
   container=$("${standalone[@]}" ps -q "$service")
   # Optional executor services may be disabled by the deployment's profiles.
   case "$service" in
-    rust-backend|frontend)
+    back|frontend)
       [[ -n "$container" ]] || { echo "Required release service did not start: $service" >&2; exit 1; } ;;
   esac
   if [[ -n "$container" ]]; then
@@ -128,9 +126,9 @@ update_stage finalize-secrets
 update_journal_command verify-internal-secrets bash bin/finalize-internal-secrets.sh "${release_compose[@]}"
 update_stage documentation
 echo 'Updating the shared documentation search index from the deployed release...'
-update_journal_command documentation-refresh "${standalone[@]}" exec -T rust-backend \
+update_journal_command documentation-refresh "${standalone[@]}" exec -T back \
   galaris-backend documentation refresh --expected-revision "$expected_docs"
 echo 'Checking configured external code editors from the deployed release...'
 update_stage editors
-update_journal_command editor-update "${standalone[@]}" exec -T rust-backend \
+update_journal_command editor-update "${standalone[@]}" exec -T back \
   galaris-backend code-editor update

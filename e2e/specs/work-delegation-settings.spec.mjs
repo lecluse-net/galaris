@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { test, expect } from '@playwright/test'
 import { notificationPrompt } from '../notification-prompt.mjs'
 import { collectPageErrors } from '../page-errors.mjs'
@@ -9,7 +10,7 @@ test('Work connection settings separate delegation from management', async ({ pa
     expect(response.ok(), await response.text()).toBeTruthy()
     return response.json()
   }
-  const fixture = await checked(await request.post('/api/__test/seed'))
+  const fixture = await seedAccount()
   await checked(await request.post(`/api/__test/agent-admin/${fixture.agent_id}/setup`))
   await page.addLocatorHandler(notificationPrompt(page), prompt =>
     prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())

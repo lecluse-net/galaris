@@ -28,8 +28,7 @@ override GALARIS_BUILD_REVISION := $(shell git rev-parse HEAD 2>/dev/null || pri
 export GALARIS_BUILD_REVISION
 
 # Base compose command configuration
-# Include the legacy service definition for offline tools and migration
-# inspection. Runtime activation always applies the standalone overlay last.
+# Resolve storage overrides offline. The runtime overlay removes the volume descriptor.
 COMPOSE_TOOLING := $(if $(wildcard compose.tools.yaml),-f compose.tools.yaml)
 COMPOSE_FILES := -f compose.yaml $(COMPOSE_TOOLING)
 COMPOSE_STOP_FILES := -f compose.yaml $(COMPOSE_TOOLING) -f compose.turn.yaml
@@ -72,7 +71,7 @@ ifneq ($(APP_ENV),dev)
 endif
 endif
 # Pass the filter as one positional argument, even when it starts with a dash.
-export GALARIS_COMPOSE_SERVICE := $(patsubst backend,rust-backend,$(strip $(SERVICE)))
+export GALARIS_COMPOSE_SERVICE := $(patsubst backend,back,$(strip $(SERVICE)))
 COMPOSE_SERVICE = $(if $(GALARIS_COMPOSE_SERVICE),-- "$$GALARIS_COMPOSE_SERVICE")
 
 # Remove only disabled optional services, without loading their Compose files or
@@ -178,10 +177,10 @@ else
 endif
 .PHONY: _update-backend
 
-log: ## Follow all logs or filter by SERVICE=backend (shortcut: make logs-back)
+log: ## Follow all logs or filter by SERVICE=back (shortcut: make logs-back)
 	docker compose $(COMPOSE_RUNTIME) logs -f $(COMPOSE_SERVICE)
 
-logs-back: COMPOSE_SERVICE := -- rust-backend
+logs-back: COMPOSE_SERVICE := -- back
 logs-back: log
 .PHONY: log logs-back
 

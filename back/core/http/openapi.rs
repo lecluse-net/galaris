@@ -215,10 +215,7 @@ mod tests {
         }
         let app = Router::new()
             .route("/api/documents/{id}", get(unexpected))
-            .route(
-                "/internal/health/coexist/ready",
-                get(|| async { "private" }),
-            );
+            .route("/internal/probe", get(|| async { "private" }));
         let mut app = attach(app, "A</title><script>1</script>", &[])
             .await
             .unwrap();

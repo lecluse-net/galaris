@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 
@@ -161,7 +162,7 @@ for (const width of [1440, 390]) {
   test(`File preferences load real indexing, reopen and reject excluded roots at ${width}px`, async ({ page, request }, testInfo) => {
     await page.setViewportSize({ width, height: 900 })
     const errors = collectPageErrors(page)
-    const fixture = await (await request.post('/api/__test/seed')).json()
+    const fixture = await seedAccount()
     const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
     await errors.settle()
     await page.goto('/user/login')

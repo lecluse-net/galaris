@@ -50,7 +50,7 @@ identifiant. À la reprise, un reçu `running` confirme le lancement de `console
 termine pas un `console_exec` interrompu. Une issue inconnue reste bloquée ; la mise à jour du
 helper ne peut pas recréer les reçus absents des anciennes opérations.
 
-Les agents Pydantic AI et Claude Agent embarqué peuvent recevoir une Console par défaut.
+Les agents Rig Core et Claude Agent embarqué peuvent recevoir une Console par défaut.
 Quand la Console signale la perte d’un reçu, la tentative s’arrête avant une nouvelle inférence.
 Pour reprendre un travail embarquée après la perte d’un reçu, Galaris relit l’opération par son
 identifiant sur la connexion et le compte SSH d’origine. Galaris revérifie la connexion et les

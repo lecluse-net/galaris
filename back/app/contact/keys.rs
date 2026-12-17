@@ -40,7 +40,7 @@ pub(super) enum KeyError {
     ValidatorUnavailable,
 }
 
-/// Providers implement the Python reference's validation semantics. A phone
+/// Providers implement the public validation rules. A phone
 /// result includes any extension, since E.164 itself does not carry one.
 pub(super) trait PhoneValidator {
     fn possible_international_phone(

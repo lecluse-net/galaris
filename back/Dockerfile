@@ -69,7 +69,7 @@ WORKDIR /package
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl unzip \
     && rm -rf /var/lib/apt/lists/*
-# The hashes and wheel version match the Python backend's lock. Only the native
+# The wheel is pinned per architecture. Only the native
 # executable is copied to runtime.
 RUN set -eu; \
     case "$TARGETARCH" in \
@@ -106,9 +106,10 @@ COPY --from=bpmn-schemas /opt/galaris-bpmn/ /opt/galaris-bpmn/
 RUN cargo test --release --locked --offline --no-run --jobs "$(bash cargo-jobs.sh)"
 CMD ["sh", "-ec", "cargo test --release --locked --offline && cargo test --release --locked --offline official_cli_ -- --ignored --test-threads=1"]
 
-# Same pinned remote packages as the Python backend. Rust never needs to
+# Pin the remote packages for both supported architectures. No need to
 # execute code-server or the remote helper inside its own runtime image.
 FROM rust:1.97.1-slim-trixie@sha256:8e8cf8f7fd54a2d23d5a743b3a03f56e26b6c774276c33fa0595111704ebb15c AS console-bundle
+RUN mkdir -p /work
 WORKDIR /work
 ENV TMPDIR=/work/scratch
 RUN mkdir -p "$TMPDIR" && rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
@@ -146,7 +147,7 @@ RUN mkdir /vscode-archives && for architecture in amd64 arm64; do \
       tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf "/vscode-archives/$architecture.tar.gz" -C "/vscode/$architecture" . || exit; \
     done
 
-# Package only the existing legacy removal adapter, not a Python backend.
+# Standalone cleanup utility for remote Console installations.
 FROM ubuntu:26.04@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c AS console-legacy-removal
 RUN apt-get update \
     && apt-get install -y --no-install-recommends zip \

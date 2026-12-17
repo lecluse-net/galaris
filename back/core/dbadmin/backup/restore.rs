@@ -97,6 +97,7 @@ impl Swap<'_> {
         let new = self.work.join("new");
         fs::create_dir(&old)?;
         archive::extract(&dir.join("data.tar"), &new)?;
+        provision_legacy_runs(&self.ctx.data, &new)?;
         // Both directions use same-filesystem renames. The excluded files
         // directory (possibly its own mount) stays in place throughout.
         for child in names(&self.ctx.data)? {
@@ -179,6 +180,40 @@ impl Swap<'_> {
         }
         Ok(())
     }
+}
+
+// Archives written before file-backed executions have no runs directory.
+// Retain the installed mount's owner, but never mix in newer run content.
+fn provision_legacy_runs(current: &Path, staged: &Path) -> Result<()> {
+    let runs = staged.join("runs");
+    if runs.try_exists()? {
+        return Ok(());
+    }
+    let meta = match fs::symlink_metadata(current.join("runs")) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    check(meta.is_dir(), "Unsafe installed run storage")?;
+    fs::DirBuilder::new().mode(0o700).create(&runs)?;
+    std::os::unix::fs::chown(runs, Some(meta.uid()), Some(meta.gid()))
+}
+
+#[test]
+fn legacy_restore_keeps_private_mount_without_later_executions() -> Result<()> {
+    workspace(&env::temp_dir(), "legacy", |root| {
+        let staged = root.join("staged");
+        fs::create_dir(&staged)?;
+        fs::create_dir(root.join("runs"))?;
+        fs::write(root.join("runs/newer"), "retired")?;
+        provision_legacy_runs(root, &staged)?;
+        let runs = staged.join("runs");
+        let meta = runs.metadata()?;
+        assert_eq!(meta.mode() & 0o777, 0o700);
+        assert_eq!(meta.uid(), root.join("runs").metadata()?.uid());
+        assert_eq!(fs::read_dir(runs)?.count(), 0);
+        Ok(())
+    })
 }
 
 fn names(root: &Path) -> Result<Vec<OsString>> {

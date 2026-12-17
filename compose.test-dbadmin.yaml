@@ -1,4 +1,4 @@
-# Reused by disposable test stacks for the current Python application schema.
+# Disposable PostgreSQL schema initialized by the application server.
 # Consumers must supply the credentials of their own isolated PostgreSQL.
 services:
   dbadmin:
@@ -12,5 +12,5 @@ services:
         service_catalog_source: ./back/assets/service_catalog
         product_docs: ./docs
         project_docs: ./project
-    command: [dbadmin, synchronize, --python-coexist, --mode, test]
+    command: [dbadmin, synchronize, --mode, test]
     restart: "no"

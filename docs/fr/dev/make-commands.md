@@ -15,7 +15,7 @@ Pour la première installation, suivez le [guide d’installation](../admin/inst
 | `make start` | Initialiser une nouvelle installation ou relancer les conteneurs existants. |
 | `make stop` | Arrêter les services en conservant les conteneurs et les données. |
 | `make update` | Mettre à jour en ligne une installation active compatible. Une migration nécessite une installation déjà arrêtée. |
-| `make log` | Suivre les journaux. Ajouter `SERVICE=backend`, `SERVICE=frontend`, `SERVICE=search`, `SERVICE=browser-executor` ou `SERVICE=ssh-executor` pour cibler un service. Le raccourci `make logs-back` équivaut à `make log SERVICE=backend`. |
+| `make log` | Suivre les journaux. Ajouter `SERVICE=back`, `SERVICE=frontend`, `SERVICE=search`, `SERVICE=browser-executor` ou `SERVICE=ssh-executor` pour cibler un service. Le raccourci `make logs-back` équivaut à `make log SERVICE=back`. |
 | `make health` | Interroger la disponibilité de l’API, de PostgreSQL et des traitements de fond via la passerelle ou le frontend. |
 | `make restart` | Enchaîner un arrêt et un démarrage. |
 | `make uninstall` | Retirer les services et les réseaux. Choisir séparément la suppression des volumes, des images locales et des conteneurs orphelins. |
@@ -25,7 +25,7 @@ Pour la première installation, suivez le [guide d’installation](../admin/inst
 `make health` passe par le port interne 8484 du service qui reçoit le trafic.
 La commande renvoie un code non nul si le service est inaccessible, si la réponse
 est invalide ou si un contrôle échoue, même en mode dégradé. Vérifiez ensuite
-`make log SERVICE=backend`. La sonde locale ne vérifie pas le proxy TLS externe.
+`make log SERVICE=back`. La sonde locale ne vérifie pas le proxy TLS externe.
 
 `make update VERSIONS` liste les tags puis les branches sans déployer.
 `VERSION=<référence>` sélectionne les sources. Hors développement,
@@ -73,7 +73,6 @@ Utilisez `make help-dev` pour la liste complète, classée par thème.
 | `build` | Construire les images sans modifier les conteneurs. |
 | `status` | Inspecter les conteneurs, avec filtre `SERVICE` facultatif. |
 | `restart-service` | Redémarrer uniquement le service indiqué par `SERVICE`, sans reconstruire. |
-| `check-search` | Tester la recherche avec quatre requêtes publiques réelles. |
 | `sync-db` | Synchroniser schéma et données sans redémarrage en développement. |
 | `generate-accessors` | Générer les accesseurs TypeScript à partir du serveur Rust sans synchroniser la base. |
 | `upgrade-deps-back` | Actualiser le verrou Cargo avec la version de compilation. |
@@ -86,11 +85,8 @@ Utilisez `make help-dev` pour la liste complète, classée par thème.
 | `docs-update` | En développement, préparer la documentation puis vérifier le corpus actif et synchroniser sa recherche textuelle. |
 | `architecture-baseline` | Actualiser les baselines de dette après revue du diff ; seules ces deux sorties JSON sont inscriptibles. |
 | `architecture-check` | Vérifier cartographie, frontières et tests d'architecture. |
-| `qualify-lab` | Lancer un exercice Lab explicitement budgété ou comparer des runs ; `ARGS`, `LAB_ACCESS_TOKEN`. |
-| `benchmark-operating-knowledge` | En développement, figer ou exécuter une comparaison appariée du guide opérationnel ; `ARGS='--max-cost 5 [--run]'`. Preuves sous `artifacts/`. |
-| `qualify-matrix` | Envoyer un texte/fichier synthétique dans un salon Matrix de test explicitement autorisé. |
 
-Les diagnostics de gestion utilisent le service `rust-backend`.
+Les diagnostics de gestion utilisent le service `back`.
 Voir [Tester les comportements](testing.md).
 
 ## Validation et livraison
@@ -101,12 +97,10 @@ Voir [Tester les comportements](testing.md).
 | `lint` | Clippy pour Rust et lint frontend. |
 | `format-check` | Vérifier le formatage Rust avec rustfmt. |
 | `tests`, `tests-rust` | Construire le serveur Rust et tester ses sondes HTTP sur PostgreSQL jetable. |
-| `typecheck-python`, `lint-python`, `format-check-python` | Vérifier les types, le lint et le formatage de l’archive Python. |
-| `tests-python` | Tests Python avec PostgreSQL éphémère ; sélection via `ARGS`. |
+| `tests-rust-auth-http` | Vérifier les comptes, SMTP, Socket.IO et les identifiants historiques avec Rust et une base jetable. |
 | `tests-recovery` | Sélection de tests de reprise, reçus durables, retries et propriété des tentatives. |
 | `tests-harness-contracts` | Contrats de harnais, adaptateurs et intégration travail. |
 | `tests-providers` | Contrats fournisseurs sans appels API externes. |
-| `tests-load` | Charge mixte locale WebRTC, HTTP et fichiers avec maintien du lease. |
 | `tests-browser` | Tests unitaires de l'exécuteur navigateur. |
 | `tests-executor` | Concurrence du registre SSH et permissions Unix réelles. |
 | `tests-front-tooling` | Vérifier que le contrôle TypeScript refuse le code invalide. |
@@ -114,23 +108,19 @@ Voir [Tester les comportements](testing.md).
 | `tests-processes` | Qualification du moteur Process, du Lab, du lancement et de l’éditeur. |
 | `tests-processes-e2e` | Parcours Process sur l’application isolée dans Chromium, Firefox et WebKit. |
 | `tests-focus-gates` | Vérifier que les configurations Playwright refusent les tests focalisés. |
-| `tests-e2e` | Parcours navigateur et mises à jour PWA dans une stack isolée. |
+| `tests-e2e` | Exercer les parcours navigateur sur Rust, avec les images locales ou celles de `RELEASE_DIR`. |
 | `tests-update` | Vérifier installation, configuration conservée, mises à jour et échecs avec Docker simulé. |
 | `tests-backup` | Exercer `make save/restore` avec Docker et PostgreSQL isolés, contrôle d'intégrité et exclusion rsync. |
 | `tests-documentation` | Vérifier le lanceur documentaire hors ligne, puis son confinement dans de vrais conteneurs. |
 | `tests-install` | Installer réellement une copie isolée avec volumes neufs, vérifier la disponibilité HTTP et la conservation des conteneurs après stop/start. Port de test : `INSTALL_TEST_PORT=18484` par défaut. |
 | `tests-validation-source` | Vérifier la conservation et l'empreinte des changements non committés lors de la validation. |
-| `tests-coverage` | Exécuter la couverture backend, produire les rapports et appliquer les seuils. |
-| `coverage-check` | Contrôler les rapports de couverture existants et les branches modifiées. |
-| `tests-mutations` | Vérifier des mutations ciblées sur des copies jetables des sources. |
-| `regression-check` | Vérifier les liens entre régressions et rapports de tests/mutations réussis. |
 | `quality` | Enchaîner les contrôles locaux ; certains nécessitent la stack de développement active. |
 | `validate` | Qualifier un instantané isolé, incluant les changements non committés, sans stack de développement. |
 | `security-check` | Scanner dépendances, secrets et code sensible. |
 | `dependencies-audit` | Produire le [rapport de dépendances et versions](security-validation.md) de tous les sous-projets ; `FAIL_ON=HIGH` par défaut, `ALL_VERSIONS=1` pour les versions transitives, images locales avec `IMAGES='image1 image2'`. |
 | `tests-dependencies-audit` | Vérifier la découverte, les rapports et les échecs scanner/registre sur des cas synthétiques. |
-| `tests-restore` | Répéter la restauration DB, fichiers et clés sur des données isolées. |
-| `tests-upgrade` | Répéter une mise à jour isolée depuis `UPGRADE_PREVIOUS_IMAGE` ou `UPGRADE_FROM`. |
+| `tests-restore` | Restaurer la base, les fichiers et les clés puis vérifier l’API Rust. `RESTORE_TEST_IMAGE` sélectionne une image locale. |
+| `tests-upgrade` | Tester la mise à niveau et le retour arrière depuis `UPGRADE_FROM` ou `UPGRADE_PREVIOUS_RUST_IMAGE`. |
 | `build-release` | Construire/exporter les images immuables de `RELEASE_REF` (HEAD committé par défaut). |
 | `tests-release` | Qualifier les images de production exactes de `RELEASE_DIR`. |
 
@@ -142,7 +132,6 @@ CI, utiliser `make validate` et lire son rapport ; `make quality` n'est pas un s
 `quality` est conservée pour les contrôles sur l'environnement de développement existant.
 `validate` fige les sources et lance les contrôles dans un environnement isolé, dont les
 contrats des harnais. La qualification des SDK embarqués se lance séparément avec
-`make tests-embedded-harness-image`. `quality` et `validate` ne sont pas des alias.
 
 Les cibles de test servent aux contrôles ciblés, à la CI ou à la qualification des releases. Une cible appelée par une autre reste utile pour
 relancer un contrôle isolément.

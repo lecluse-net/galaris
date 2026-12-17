@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { randomUUID } from 'node:crypto'
 import { test, expect } from '@playwright/test'
 import { createDocument } from '../documents.mjs'
@@ -227,7 +228,7 @@ test('revoking project access removes task metadata from Documents, exports and 
   test.setTimeout(120_000)
   const errors = collectPageErrors(page)
   const { user, authorization, fixture } = await signIn(page, request)
-  const { email, password } = await checked(await request.post('/api/__test/seed'))
+  const { email, password } = await seedAccount()
   const session = await checked(await request.post('/api/auth/login-json', { data: { email, password } }))
   const owner = project(request, headers(session))
   const { id: project_id } = await owner.createProject('Rencontre')

@@ -25,9 +25,9 @@ shift
 compose=(docker compose -f compose.yaml)
 case "$command" in
     rebuild-messenger-contacts)
-        "${compose[@]}" exec -T rust-backend galaris-backend "$command" ;;
+        "${compose[@]}" exec -T back galaris-backend "$command" ;;
     rebuild-*)
-        "${compose[@]}" exec -T rust-backend galaris-backend memory "$command" "$@" ;;
+        "${compose[@]}" exec -T back galaris-backend memory "$command" "$@" ;;
     status-executor)
         "${compose[@]}" ps ssh-executor
         "${compose[@]}" exec -T ssh-executor python3 /opt/galaris-executor/executord.py healthcheck ;;

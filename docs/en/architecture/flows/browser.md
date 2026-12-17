@@ -151,9 +151,7 @@ retain their separate concurrency limit.
 
 ## Entry Points to Read
 
-- Service and client: `back-python/app/browser/mcp.py`, `service.py`, `schemas.py`.
+- Service and client: `back/app/browser/mod.rs`.
 - Executor: `browser-executor/server.mjs`, `network-proxy.mjs` and `lib.mjs`.
-- Policy and decisions: `back-python/app/browser/network.py`, `back-python/app/messenger/permissions.py`.
-- Connection governance: `back-python/app/services/mandatory_services.py`,
-  `back-python/app/services/mcp_loader.py`.
-- Hermes alignment: `back-python/bridge/hermes/manager.py`.
+- Policy and decisions: `back/app/browser/network.rs`, `back/app/messenger/mod.rs`.
+- Connection governance: `back/app/services/mandatory.rs`, `back/app/connection/mod.rs`.

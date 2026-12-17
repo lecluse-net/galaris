@@ -1,7 +1,42 @@
-# Migration Python → Rust · reste à faire au 13 décembre 2026
+# Migration Python → Rust · point de reprise du 17 décembre 2026
+
+Le retrait de `back-python/` est présent dans le checkout local. Le serveur Rust
+assure l’API et les traitements de fond. Les exécuteurs isolés, les clients de
+test et les outils autonomes ont un cycle de vie distinct. La
+[décision 0343](project/decisions/0343-retire-python-server.md) détaille les
+contrôles de remplacement et les parcours encore à qualifier.
+
+**Telegram.** Le [lecteur](back/bridge/telegram/live.rs) enregistre désormais les
+pièces jointes et le curseur dans la même transaction Messenger. Avant correction,
+le [scénario de réception](back/bridge/telegram/live/tests.rs) échouait sur
+`MediaPending` avant le texte suivant. Après correction, les 12 tests filtrés par
+`telegram` et deux tests Messenger de téléchargement et de livraison passent
+avec PostgreSQL jetable et des fournisseurs simulés, en profil Rust `local`.
+Ils couvrent le rejeu d’un album, l’annulation de la transaction sur échec du
+curseur, la réouverture d’une photo par son URI et le consentement. Les légendes
+restent dans l’historique sans déclencher de réponse automatique. Le test avec
+un vrai compte Telegram et le traitement multimodal restent à qualifier.
+
+**Console.** Les deux parcours classés absents le 13 décembre sont maintenant
+couverts. Le [scénario Travaux](back/app/work/native_router/tests/claude/console.rs)
+a abouti sur le serveur Rust en profil `local` avec le CLI Claude épinglé, un
+fournisseur Anthropic simulé, PostgreSQL, OpenSSH et l’exécuteur signé v3.
+L’opérateur refuse une commande, en approuve deux et vérifie le code de sortie,
+les deux flux, une entrée, la reprise par curseur et le double arrêt. Une autre
+tâche ne peut pas piloter la session. Une perte de bail après écriture laisse
+un seul effet et interdit la relance HTTP. Le test du routeur MCP interdit
+également les commandes avec un jeton public. Le shell standard et l’ancien
+exécuteur v2 ont été contrôlés séparément. La qualification des éditeurs et
+du terminal interactif reste ouverte.
+
+**Suite.** Vérifier les reprises Work et les effets MCP. Les chiffres ci-dessous
+restent ceux du dernier relevé comparatif. Son générateur a été retiré avec le
+serveur Python.
+
+## Inventaire historique du 13 décembre 2026
 
 - HEAD : `7d9bea80`. Empreinte des entrées locales : `41f78ee60474992ad762c5168a7e47d8d0d0617be423cfc6f67e5a48352cdeff`.
-- [Rapport statique](rust-migration-status.md) · [Registre des contrats](tooling/rust-migration/contracts.txt) · [Plan et preuves de réception](project/plans/migration-progressive-rust.md)
+- [Rapport statique](rust-migration-status.md) · [Plan et preuves de réception](project/plans/migration-progressive-rust.md)
 
 **53 des 76 modules déclarés restent à réceptionner.** Les 23 autres sont reçus, ainsi que `core.websocket` hors liste. Rust reçoit déjà le trafic HTTP et WebSocket. La réception porte sur les fonctionnalités, les droits, les données et les effets durables observés par les consommateurs.
 
@@ -17,9 +52,11 @@ Le registre compte **261 contrats** dont **2 absents, 44 partiels et 215 branch�
 
 ## Rapport de reprise du 13 décembre 2026
 
-**Exploitation.** [Nginx](front/nginx.conf) et [Vite](front/backendProxy.ts) ciblent `rust-backend:8000`. La [configuration autonome](compose.rust-only.yaml) retire le serveur Python. Les commandes historiques de test, certains contrôles de démarrage et des exécuteurs utilisent encore Python. Conserver `back-python` pour les comparaisons tant que ces dépendances et la réception restent ouvertes. Ce bilan décrit le dépôt, sans contrôle du déploiement.
+**Exploitation.** [Nginx](front/nginx.conf) et [Vite](front/backendProxy.ts) ciblent `back:8000`. La [configuration autonome](compose.rust-only.yaml) utilise uniquement le serveur Rust. Ce bilan décrit le dépôt, sans contrôle du déploiement.
 
-**Prochaine correction recommandée.** Dans [le lecteur Telegram](back/bridge/telegram/live.rs), `AccountJournal::commit` renvoie `MediaPending` avant toute écriture dès qu’un message contient un fichier. [Le test existant](back/bridge/telegram/live/tests.rs) attend encore ce refus et un curseur inchangé. Le même événement peut donc bloquer tous les suivants sur ce compte. Enregistrer ensemble le message, les positions des pièces jointes et le nouveau curseur. Vérifier un album rejoué, une interruption avant validation et le passage du texte suivant. Conserver la règle de consentement et empêcher qu’une légende seule déclenche une réponse automatique.
+**Blocage observé le 13 décembre.** Le refus des fichiers Telegram empêchait
+l’avancement du curseur. Voir la correction et les contrôles du 17 décembre en
+tête de ce document.
 
 | Parcours restant à vérifier ou compléter | Contrats ouverts | Résultat attendu |
 |---|---:|---|
@@ -38,13 +75,13 @@ Le registre compte **261 contrats** dont **2 absents, 44 partiels et 215 branch�
 
 ### `app.console/agent-command-execution` · Exécution
 
-- [ ] Exposer `console_exec` et `console_start` selon les droits de l’agent. Vérifier résultat immédiat, identifiant de commande longue et refus avant exécution.
+- [x] Exposer `console_exec` et `console_start` selon les droits de l’agent. Vérifier résultat immédiat, identifiant de commande longue et refus avant exécution.
 
 ### `app.console/agent-session-controls` · Commande en cours
 
-- [ ] Relire la sortie avec `console_poll`, fournir une entrée avec `console_write` et arrêter avec `console_stop`. Vérifier l’isolation des commandes, la fin de session et le double arrêt.
+- [x] Relire la sortie avec `console_poll`, fournir une entrée avec `console_write` et arrêter avec `console_stop`. Vérifier l’isolation des commandes, la fin de session et le double arrêt.
 
-Comparer les [outils Console Python](back-python/app/console/mcp.py) au [contrôle de disponibilité Rust](back/app/services/native_capabilities/console.rs). La reconnaissance d’un ancien appel lors d’une reprise ne prouve pas qu’un agent peut lancer une nouvelle commande.
+Les [capacités Console](back/app/services/native_capabilities/console.rs) sont distinctes du contrôle de disponibilité. Voir les [scénarios de réception](docs/fr/dev/functional-tests.md) pour les commandes, les approbations et l’isolation des sessions.
 
 ## 2. Les 44 contrats partiels
 
@@ -111,7 +148,7 @@ Pour chaque ligne, vérifier le parcours de référence depuis son consommateur,
 
 ### Trois points où le code précise le registre
 
-- **Memory.** Le [schéma Python](back-python/app/memory/schemas.py) admet une modification sans contenu et décrit plusieurs formes de contenu. Le [routeur Rust](back/app/memory/item_router.rs) peut retourner HTTP 501 sans contenu ou avec certains formats. Rejouer une modification du seul titre et comparer les formats réellement pris en charge par les deux services avant de décider des adaptations.
+- **Memory.** Le schéma Python admet une modification sans contenu et décrit plusieurs formes de contenu. Le [routeur Rust](back/app/memory/item_router.rs) peut retourner HTTP 501 sans contenu ou avec certains formats. Rejouer une modification du seul titre et comparer les formats réellement pris en charge par les deux services avant de décider des adaptations.
 - **Lab.** Le [test du parcours MCP](back/app/mcp/tests/administration/lab.rs) contient déjà des assertions sur l’absence d’appel avant accord et sur le contenu généré. Vérifier le rejeu, la facturation et la reprise avant de solder le contrat.
 - **Travaux.** [La route de récupération](back/app/work/native_router.rs) et [son scénario](back/app/work/native_router/tests/explicit_exec/recovery.rs) existent. Concentrer la qualification sur les anciennes tentatives et l’incertitude des effets.
 
@@ -121,63 +158,63 @@ Les contrôles suivants proviennent de la comparaison statique des sources et de
 
 ### app.dream
 
-[Référence Python](back-python/app/dream/tests) · [Point de contrôle Rust](back/app/dream/scheduler/tests.rs)
+Référence Python · [Point de contrôle Rust](back/app/dream/scheduler/tests.rs)
 
 - [ ] Rejouer les déclenchements, pauses, délais et reprises avec reçus.
 - [ ] Comparer extraction des pièces jointes, souvenirs de conversation et de voix, bilan des travaux, contacts, résumés, mémoire obsolète, classement des sujets et audience des événements en direct.
 
 ### app.project
 
-[Référence Python](back-python/app/project/mcp.py) · [Point de contrôle Rust](back/app/project/tests.rs)
+Référence Python · [Point de contrôle Rust](back/app/project/tests.rs)
 
 - [ ] Comparer les 17 actions Projet, de la consultation à la configuration.
 - [ ] Rejouer édition concurrente, transfert, héritage, commentaires, pièces jointes, temps, archivage et liens depuis MCP et l’interface.
 
 ### bridge.anthropic
 
-[Référence Python](back-python/bridge/anthropic/parameters.py) · [Point de contrôle Rust](back/app/llm/provider_resources.rs)
+Référence Python · [Point de contrôle Rust](back/app/llm/provider_resources.rs)
 
 - [ ] Vérifier découverte des modèles et appel via le profil compatible OpenAI.
 - [ ] Comparer paramètres par modèle, budget de réflexion et exclusion des paramètres d’échantillonnage incompatibles.
 
 ### bridge.code_server
 
-[Référence Python](back-python/bridge/code_server/deployment.py) · [Point de contrôle Rust](back/app/console/deployment/update.rs)
+Référence Python · [Point de contrôle Rust](back/app/console/deployment/update.rs)
 
 - [ ] Découvrir la cible, installer puis mettre à niveau l’éditeur distant.
 - [ ] Rejouer ouverture, interruption, reconnexion et erreur de mise à jour en préservant les fichiers et les diagnostics.
 
 ### bridge.google
 
-[Référence Python](back-python/bridge/google/speech.py) · [Point de contrôle Rust](back/bridge/google/native_image.rs)
+Référence Python · [Point de contrôle Rust](back/bridge/google/native_image.rs)
 
 - [ ] Comparer catalogue, paramètres de modèle, dimensions et lecture des images générées.
 - [ ] Qualifier séparément synthèse vocale et diffusion continue avec les voix disponibles.
 
 ### bridge.huggingface
 
-[Référence Python](back-python/bridge/huggingface/inference.py) · [Point de contrôle Rust](back/bridge/huggingface/audio.rs)
+Référence Python · [Point de contrôle Rust](back/bridge/huggingface/audio.rs)
 
 - [ ] Vérifier le choix de la route par modèle et capacité, puis les erreurs de fournisseur indisponible.
 - [ ] Comparer transcriptions, voix, images et vecteurs avec les résultats attendus.
 
 ### bridge.mammouth
 
-[Référence Python](back-python/bridge/mammouth/resources.py) · [Point de contrôle Rust](back/app/llm/provider_specialized.rs)
+Référence Python · [Point de contrôle Rust](back/app/llm/provider_specialized.rs)
 
 - [ ] Comparer URL, profils, catalogue enrichi, métadonnées et quotas.
 - [ ] Rejouer génération d’image et analyse multimédia avec les limites du modèle sélectionné.
 
 ### bridge.matrix
 
-[Référence Python](back-python/bridge/matrix/tests) · [Point de contrôle Rust](back/bridge/matrix/incoming.rs)
+Référence Python · [Point de contrôle Rust](back/bridge/matrix/incoming.rs)
 
 - [ ] Vérifier recherche d’utilisateurs, synchronisation, journal avant acquittement, réponse et révocation.
 - [ ] Distinguer appel entrant et appel sortant, puis tester la reprise des questions Goal.
 
 ### bridge.nextcloud
 
-[Référence Python](back-python/bridge/nextcloud/tests) · [Point de contrôle Rust](back/bridge/nextcloud/webdav.rs)
+Référence Python · [Point de contrôle Rust](back/bridge/nextcloud/webdav.rs)
 
 - [ ] Le [lecteur Talk](back/bridge/nextcloud/talk/inbox.rs) reprend le texte privé après interruption et journalise les fichiers sans légende. La lecture WebDAV refuse le remplacement du compte après le premier point de reprise. Qualifier les archives antérieures, les changements de participants, les groupes, les médias différés et la signalisation HPB.
 - [ ] Comparer historique, annuaire et cycle de vie des appels.
@@ -185,7 +222,7 @@ Les contrôles suivants proviennent de la comparaison statique des sources et de
 
 ### bridge.one_bot
 
-[Référence Python](back-python/bridge/one_bot/tests/test_router_routing.py) · [Point de contrôle Rust](back/bridge/one_bot/directory/transport.rs)
+Référence Python · [Point de contrôle Rust](back/bridge/one_bot/directory/transport.rs)
 
 - [ ] Les réponses privées et de groupe sont séparées en test, y compris avec un même identifiant. L’image et l’audio sont journalisés sans doublon. File Share lit les octets de `get_file` renvoyés en base64 et rejette un retrait pendant le transfert. Les tests MCP et Work couvrent `file_info` et `file_read` sur les URI reçues. Le Work refuse de réutiliser les deux résultats après changement de compte. Le départ de l’expéditeur ou du bot avant envoi produit `SKIPPED`. Qualifier la perte de l’accusé après envoi.
 - [x] Deux comptes simulés de même identifiant avec secrets distincts ont des annuaires séparés. Seule la bonne connexion reçoit le dernier événement avant fermeture.
@@ -193,42 +230,43 @@ Les contrôles suivants proviennent de la comparaison statique des sources et de
 
 ### bridge.openai
 
-[Référence Python](back-python/bridge/openai/tests) · [Point de contrôle Rust](back/bridge/openai/codex)
+Référence Python · [Point de contrôle Rust](back/bridge/openai/codex)
 
 - [ ] Comparer profils, modèles rapides, renouvellement OAuth Codex, quotas et réponses.
 - [ ] Vérifier images, transcription et temps réel, y compris interruption du flux.
 
 ### bridge.openrouter
 
-[Référence Python](back-python/bridge/openrouter/usage.py) · [Point de contrôle Rust](back/bridge/openrouter/generation.rs)
+Référence Python · [Point de contrôle Rust](back/bridge/openrouter/generation.rs)
 
 - [ ] Comparer choix du modèle, décisions, quotas, usage et coût réellement signalé.
 - [ ] Rejouer image, transcription et multimédia jusqu’au résultat final ou à l’échec.
 
 ### bridge.samba
 
-[Référence Python](back-python/bridge/samba/tests) · [Point de contrôle Rust](back/bridge/samba/client.rs)
+Référence Python · [Point de contrôle Rust](back/bridge/samba/client.rs)
 
 - [ ] Comparer découverte des partages, navigation, métadonnées, lecture partielle et intégrité.
 - [ ] Vérifier les mutations, conflits et suppressions dans les limites du partage sélectionné.
 
 ### bridge.telegram
 
-[Référence Python](back-python/bridge/telegram/tests/test_delivery_retry.py) · [Point de contrôle Rust](back/bridge/telegram/polling.rs)
+Référence Python · [Point de contrôle Rust](back/bridge/telegram/polling.rs)
 
-- [ ] Lever le blocage `MediaPending` détaillé dans le rapport de reprise, puis vérifier le curseur après arrêt et la réponse dans le même salon.
-- [ ] Distinguer lecture rejouable, limitation explicite et envoi ambigu à ne pas répéter.
+- [x] Lever le blocage `MediaPending`, vérifier le curseur à la reprise et la réponse dans le même salon avec une API simulée.
+- [x] Distinguer lecture rejouable, limitation explicite et envoi ambigu à ne pas répéter avec une API simulée.
+- [ ] Qualifier le parcours sur un compte Telegram de test et vérifier séparément le traitement multimodal.
 
 ### bridge.whatsapp
 
-[Référence Python](back-python/bridge/whatsapp/tests) · [Point de contrôle Rust](back/bridge/whatsapp/receive.rs)
+Référence Python · [Point de contrôle Rust](back/bridge/whatsapp/receive.rs)
 
 - [ ] Vérifier sélection du compte, validation des événements et déduplication des messages.
 - [ ] Rejouer médias sans légende, consentement, historique et livraison sortante.
 
 ### core.storage
 
-[Référence Python](back-python/core/storage/tests) · [Point de contrôle Rust](back/core/storage/lifecycle.rs)
+Référence Python · [Point de contrôle Rust](back/core/storage/lifecycle.rs)
 
 - [ ] Migrer un volume avec marqueur historique et contrôler identité, noms, ressources et dérivés.
 - [ ] Relire les versions conservées, vérifier rétention et suppression sans perdre les fichiers référencés.

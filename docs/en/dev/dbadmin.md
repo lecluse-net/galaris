@@ -9,17 +9,17 @@ It handles the SQLx connection, catalogue queries, row formatting, and SQL
 quoting. The table, dataset, and DDL managers use this driver. PostgreSQL is
 the sole driver shipped.
 
-The `rust-backend` service is the sole authority for schema, migration actions,
+The `back` service is the sole authority for schema, migration actions,
 reference data, and privileges. In development, `make sync-db` synchronizes
 the native catalogue, retaining the tables and fields needed for legacy data.
 The engine compares PostgreSQL catalogues and preserves tables outside the model
-catalogue. Run the commands below in `rust-backend` as `galaris-backend dbadmin COMMAND`.
+catalogue. Run the commands below in `back` as `galaris-backend dbadmin COMMAND`.
 
 On a running site, `make update` checks compatibility with a read-only
 `dbadmin verify-online`. If a migration is required, the command leaves the
 site running. Schedule an interruption and back up the data. After `make stop`,
 `make update` runs the candidate Rust image's migration. Only `converged` allows startup. The command checks
-`rust-backend` readiness through the frontend and refreshes the packaged
+`back` readiness through the frontend and refreshes the packaged
 documentation index. Failed convergence leaves application services stopped
 and retains redacted diagnostics in `artifacts/updates/`. There is no Atlas fallback.
 
@@ -30,12 +30,11 @@ then start the original images. `make tests-install` exercises a fresh installat
 volumes. `make tests-backup` exercises backup and restore.
 
 To qualify local images against disposable historical data, run
-`bash bin/test-rust-deployment.sh` with `RUST_DBADMIN_LEGACY_IMAGE` (Python 0.3.1),
+`bash bin/test-rust-deployment.sh` with `RUST_DEPLOYMENT_PREVIOUS_IMAGE`,
 `RUST_DEPLOYMENT_TEST_IMAGE` (Rust) and `RUST_DEPLOYMENT_TEST_FRONT_IMAGE` (frontend).
 The `pgvector/pgvector:pg17` image must also be available locally.
 The scenario checks lock contention, migration and replay, the proxy to Rust,
 documentation indexing and restoration into a separate database and volume.
-The Python image only prepares and restores historical data.
 
 The Rust binary prepares storage with `dbadmin init-data-volume`. Before removing
 obsolete entries from `.env`, deployment checks persisted secrets with
@@ -44,8 +43,6 @@ For installation archives, `make save` and `make restore` use the installed
 binary's `backup` command and PostgreSQL clients. The `dbadmin backup` command
 below handles JSON backups of selected schemas.
 
-Refer to tag `0.3.1` for the old workflow. Its legacy SQLAlchemy target and Python
-DbAdmin CLI are not part of the current deployment path.
 The Rust catalogue migrates legacy Service codes such as `agent_admin` and
 `goal_management` in `public`. Renames keep identities. Merges transfer recognized
 policies and receipts. An unresolved conflict rolls back the transaction.
@@ -903,16 +900,4 @@ existing PostgreSQL backup path. Qualification of Galaris’s existing upgrade
 actions and the Rust APIs follows the
 [progressive migration plan](../../../project/plans/migration-progressive-rust.md).
 
-`make tests-rust-dbadmin` runs DbAdmin unit and integration tests against the
-Rust backend and disposable PostgreSQL, without a frontend. Set
-`RUST_DBADMIN_LEGACY_IMAGE` to a local Python image to
-also initialize a database using that image, preview the upgrade when the
-historical Services catalogue is present, and synchronize twice with Rust.
-The test checks catalogue preservation after preview and replay, contention on
-the lock shared with Python, settings, the signing key, and a Work item with its
-attempt and lease.
-For just this upgrade scenario, run
-`make tests-rust-upgrade RUST_DBADMIN_LEGACY_IMAGE=<local-python-image>`.
-This target requires an existing Python image, pins its immutable identity and
-runs both binaries on an internal Docker network. It qualifies DbAdmin
-convergence and does not replace the `make update` journey.
+`make tests-rust-dbadmin` checks the engine and its integrations on disposable PostgreSQL. `make tests-rust-upgrade` injects synthetic historical records and checks the PostgreSQL lock, encrypted secrets, signing key and repeat synchronization. Use `make tests-upgrade` with a previous Rust image to exercise two different server versions.

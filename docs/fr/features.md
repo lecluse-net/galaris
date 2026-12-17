@@ -235,7 +235,7 @@ au travail d’origine. Chaque fournisseur conserve ses capacités et ses limite
 
 Les profils regroupent les ressources de conversation, d’exécution et les usages spécialisés.
 Ils permettent de faire cohabiter plusieurs fournisseurs ou des modèles locaux. Les harnais
-sont sélectionnables dans la fiche Agent. Le serveur Rust utilise Rig et Claude Agent. La référence Python utilise Pydantic AI et Claude Agent. Hermès, Codex et DeepSeek Harness disposent de runtimes dédiés. Dans le Chat, `@deep` ouvre une session avec le harnais affecté à l’agent. [Utiliser Claude Agent](components/claude-agent.md)
+sont sélectionnables dans la fiche Agent. Le serveur Rust utilise Rig et Claude Agent. Hermès, Codex et DeepSeek Harness disposent de runtimes dédiés. Dans le Chat, `@deep` ouvre une session avec le harnais affecté à l’agent. [Utiliser Claude Agent](components/claude-agent.md)
 
 Certaines décisions bornées — orienter un travail, choisir un sujet, reconnaître une connaissance
 déjà couverte — peuvent utiliser un **modèle décisionnel**, comme JEV via OpenRouter. La rédaction

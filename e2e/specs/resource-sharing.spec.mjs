@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
 import { createDocument } from '../documents.mjs'
 import { test, expect } from '@playwright/test'
@@ -24,7 +25,7 @@ async function login(page, credentials) {
 
 for (const kind of ['document', 'process']) test(`${kind} sharing survives reopening, grants editing without resharing and revokes access`, async ({ page, request, browser }) => {
   test.setTimeout(120_000)
-  const owner = await checked(await request.post('/api/__test/seed'))
+  const owner = await seedAccount()
   const ownerErrors = collectPageErrors(page)
   const headers = await login(page, owner)
   // Processes use the page under the mobile drawer; Documents use a dialog

@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { test, expect } from '@playwright/test'
 import { notificationPrompt } from '../notification-prompt.mjs'
 import { collectPageErrors } from '../page-errors.mjs'
@@ -5,7 +6,7 @@ import fs from 'node:fs/promises'
 
 test('A bundled service preset is saved, reopened and round-tripped as YAML with its icon and connection', async ({ page, request }, testInfo) => {
   const errors = collectPageErrors(page)
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.addLocatorHandler(notificationPrompt(page), prompt => prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)

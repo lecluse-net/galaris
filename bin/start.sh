@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exit 11 requests migration or resumption of an installed stack. Exit 12
+# Exit 11 requests resumption of an interrupted synchronization. Exit 12
 # delegates a new installation to the initializer and its empty-store checks.
 set -euo pipefail
 source bin/update-journal.sh
@@ -17,7 +17,7 @@ refuse_start() {
 # never be treated as evidence that the project is new.
 "${compose[@]}" config --services >/dev/null || exit 1
 declare -A labels=()
-for service in rust-backend frontend backend; do
+for service in back frontend backend; do
     container=$("${compose[@]}" ps --all --quiet "$service") || exit 1
     [[ -n "$container" ]] || continue
     [[ "$container" != *$'\n'* ]] || refuse_start "Multiple installed containers for $service"
@@ -37,11 +37,7 @@ if (( ${#labels[@]} == 0 )); then
     done
     exit 12
 fi
-if [[ "${labels[rust-backend]:-}" == coexistence-v1 &&
-      "${labels[frontend]:-}" == coexistence-v1 && "${labels[backend]:-}" == coexistence-v1 ]]; then
-    exit 11
-fi
-if [[ "${labels[rust-backend]:-}" != rust-only-v1 || "${labels[frontend]:-}" != rust-only-v1 ||
+if [[ "${labels[back]:-}" != rust-only-v1 || "${labels[frontend]:-}" != rust-only-v1 ||
       -n "${labels[backend]+present}" ]]; then
     refuse_start 'Incomplete, mixed or unsupported application deployment'
 fi
@@ -58,7 +54,7 @@ if [[ -d artifacts/online ]]; then
 fi
 compose+=(-f compose.rust-only.yaml)
 services=$("${compose[@]}" config --services) || exit 1
-if grep -Fxq backend <<< "$services" || ! grep -Fxq rust-backend <<< "$services" || ! grep -Fxq frontend <<< "$services"; then
+if grep -Fxq backend <<< "$services" || ! grep -Fxq back <<< "$services" || ! grep -Fxq frontend <<< "$services"; then
     refuse_start 'Invalid standalone service configuration'
 fi
 while IFS= read -r service; do
@@ -72,14 +68,15 @@ while IFS= read -r service; do
         [[ "${oneoff,,}" != true ]] || continue
         found=true
         case "$service" in
-            backend|rust-backend|frontend)
+            backend|back|frontend)
                 [[ "$deployment" == rust-only-v1 ]] || refuse_start "$service does not match the installed deployment"
                 ;;
         esac
-        if [[ "$service" == rust-backend ]]; then
+        if [[ "$service" == back ]]; then
             storage=$(docker inspect --format '{{range .Mounts}}{{if .RW}}{{println .Destination}}{{else}}{{println "ro:" .Destination}}{{end}}{{end}}' "$container") || exit 1
             if ! grep -Fxq /data/chat <<< "$storage" || ! grep -Fxq /data/files <<< "$storage" || ! grep -Fxq /data/memory <<< "$storage" ||
                 ! grep -Fxq /data/skills <<< "$storage" || ! grep -Fxq /data/service-catalog <<< "$storage" ||
+                ! grep -Fxq /data/runs <<< "$storage" ||
                 ! grep -Fxq /data/thumbnails <<< "$storage" || ! grep -Fxq /data/plugins/catalog <<< "$storage"; then
                 refuse_start "The Rust backend is missing its required storage mounts"
             fi

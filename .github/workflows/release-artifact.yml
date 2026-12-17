@@ -3,13 +3,9 @@ name: Release artifact
 on:
   workflow_dispatch:
     inputs:
-      previous_backend_image:
-        description: Previous Python reference fixture or legacy API digest (registry/name@sha256:...)
-        required: true
-        type: string
       previous_rust_backend_image:
-        description: Previously deployed Rust server digest, empty for an Atlas-era deployment
-        required: false
+        description: Previously deployed Rust digest (registry/name@sha256:...), required for standalone Rust
+        required: true
         type: string
       publish_to_ghcr:
         description: Publish the successfully qualified bundle to GitHub Container Registry
@@ -34,17 +30,14 @@ jobs:
           sed -i 's/^APP_ENV=prod$/APP_ENV=test/' .env
           bash bin/update-secrets.sh
       - run: make tests-rust
-      - run: make tests-restore
       - name: Build immutable production bundle
         run: RELEASE_DIR=artifacts/release make build-release
       - name: Rehearse upgrade between exact production images
         env:
-          UPGRADE_PREVIOUS_IMAGE: ${{ inputs.previous_backend_image }}
           UPGRADE_PREVIOUS_RUST_IMAGE: ${{ inputs.previous_rust_backend_image }}
           UPGRADE_EVIDENCE_DIR: artifacts/release
         run: |
           set -euo pipefail
-          export UPGRADE_CANDIDATE_IMAGE="$(docker image inspect --format '{{.Id}}' "galaris-release-back:$GITHUB_SHA")"
           export UPGRADE_CANDIDATE_RUST_IMAGE="$(docker image inspect --format '{{.Id}}' "galaris-release-rust-back:$GITHUB_SHA")"
           make tests-upgrade
       - name: Test and scan the exact exported production images
@@ -91,7 +84,7 @@ jobs:
             --annotation "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --annotation "org.opencontainers.image.revision=$GITHUB_SHA" \
             --format 'go-template={{.digest}}' \
-            SOURCE_COMMIT:text/plain REFERENCE_IMAGE_ID:text/plain IMAGE_IDS:text/plain TESTED_IMAGE_IDS:text/plain \
+            SOURCE_COMMIT:text/plain IMAGE_IDS:text/plain TESTED_IMAGE_IDS:text/plain \
             compose.release.yaml:application/yaml images.tar.gz:application/gzip \
             UPGRADE_QUALIFICATION.json:application/json \
             QUALIFICATION.json:application/json SHA256SUMS:text/plain)

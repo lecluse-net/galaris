@@ -14,53 +14,7 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-  backend:
-    profiles: [python-reference]
-    user: app
-    build:
-      context: ./back-python
-      additional_contexts:
-        code_executor: ./code-executor
-        galaris_exec_source: ./galaris-exec
-        product_docs: ./docs
-        project_docs: ./project
-      target: builder
-    environment:
-      TZ: ${TZ:-UTC}
-      APP_ENV: test
-      APP_NAME: galaris
-      APP_HOST: http://localhost:8484
-      POSTGRES_USER: testuser
-      POSTGRES_PASSWORD: testpassword
-      POSTGRES_HOST: db-e2e
-      POSTGRES_DB: test_db
-      ENCRYPTION_MASTER_KEY: e2e-encryption-only-for-isolated-tests
-      PYTHONPATH: /repo/back-python
-      PYTHONFAULTHANDLER: '1'
-      LOGFIRE_SEND_TO_LOGFIRE: 'false'
-      CONVERSATION_WORKER_CONCURRENCY: ${CONVERSATION_WORKER_CONCURRENCY:-4}
-    volumes:
-      - ./back-python:/repo/back-python:ro
-      - ./e2e/fixtures/browser-token:/run/galaris-browser/token:ro
-      - e2e-data:/data
-    tmpfs:
-      - /run/galaris-claude:size=256m,mode=1777,nosuid,nodev,noexec
-    working_dir: /repo/back-python
-    command: [ uvicorn, "tests.e2e_app:app", --host, "0.0.0.0", --port, "8000", --proxy-headers, --forwarded-allow-ips, "*" ]
-    networks:
-      default:
-        aliases: [ galaris-back ]
-    depends_on:
-      db-e2e:
-        condition: service_healthy
-      browser-executor:
-        condition: service_healthy
-    healthcheck:
-      test: [ CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/__test/ready')" ]
-      interval: 3s
-      timeout: 3s
-      retries: 80
-  rust-backend:
+  back:
     user: ${GALARIS_E2E_STORAGE_USER:-1000:1000}
     volumes:
       - e2e-data:/data
@@ -119,7 +73,7 @@ services:
     volumes:
       - pwa-site:/usr/share/nginx/html
     depends_on:
-      rust-backend:
+      back:
         condition: service_healthy
     healthcheck:
       test: [ CMD, wget, -q, --spider, http://127.0.0.1:8484/ ]

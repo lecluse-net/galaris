@@ -25,16 +25,10 @@ Thumbs.db
 .coverage.*
 htmlcov/
 /artifacts/
-# Local diagnostics can contain live conversation and connection data.
-/back-python/tests/manual/*.log
-/back-python/tests/manual/*.jsonl
-/back-python/tests/manual/*.local.json
 
 /refs/
 
-# Data directory - ignore root /data but keep /back-python/data
 /data/
-!/back-python/data/
 
 # Local data and service files from the retired host manager.
 /harness_manager/

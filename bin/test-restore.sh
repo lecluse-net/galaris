@@ -1,56 +1,189 @@
 #!/usr/bin/env bash
-# Never loads application Compose files or touches live volumes.
-set -euo pipefail
+# Restore into a different database and storage tree. Never load the installation.
+set -Eeuo pipefail
 cd "$(dirname "$0")/.."
-restore_root=$(mktemp -d "${TMPDIR:-/tmp}/galaris-restore.XXXXXX")
-chmod 700 "$restore_root"
-compose=(docker compose -p "galaris-restore-$$" -f compose.test.yaml)
+umask 077
+root=$(mktemp -d -t "galaris-restore.XXXXXX")
+project="galaris-restore-$$"
+export GALARIS_RUST_TEST_NETWORK="$project"
+built_image=false
+compose=(docker compose --env-file /dev/null -p "$project" -f compose.restore.yaml)
+export RESTORE_TEST_USER="$(id -u):$(id -g)"
+export RESTORE_TEST_DATA="$root/source/data" RESTORE_TEST_DATABASE=rust_test
+export RESTORE_TEST_KEY="synthetic restore master key $$"
 cleanup() {
-  "${compose[@]}" down --remove-orphans --rmi local >/dev/null 2>&1 || true
-  rm -rf "$restore_root"
+  local status=$?
+  trap - EXIT
+  if ! "${compose[@]}" down --volumes --remove-orphans; then
+    echo "Cleanup failed for $project" >&2
+    if ((status == 0)); then status=1; fi
+  fi
+  if "$built_image"; then
+    docker image rm "$project-backend" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$root"
+  exit "$status"
 }
 trap cleanup EXIT
+trap 'echo "Restore rehearsal failed at line $LINENO" >&2' ERR
 trap 'exit 130' INT
 trap 'exit 143' TERM
-mkdir -p "$restore_root/source/data" "$restore_root/restored" "$restore_root/backup"
-umask 077
-rehearsal_started=$SECONDS
-"${compose[@]}" up --detach --wait db-test
-"${compose[@]}" run --rm --build --no-deps dbadmin
-"${compose[@]}" run --rm --no-deps --user "$(id -u):$(id -g)" \
-  -v "$restore_root/source/data:/data" -v "$restore_root/source:/restore" backend \
-  python tests/restore_probe.py seed
-# Exercise independent DB/file writers before taking the documented quiescence
-# boundary. Await complete operations before pg_dump and the filesystem archive.
-"${compose[@]}" run --rm --no-deps --user "$(id -u):$(id -g)" \
-  -v "$restore_root/source/data:/data" -v "$restore_root/source:/restore" backend \
-  python tests/restore_concurrency.py write > "$restore_root/writers.log" 2>&1 &
-writer_pid=$!
-deadline=$((SECONDS + 60))
-until [[ -f "$restore_root/source/writer-0-ready" && -f "$restore_root/source/writer-1-ready" ]]; do
-  if (( SECONDS >= deadline )) || ! kill -0 "$writer_pid" 2>/dev/null; then
-    cat "$restore_root/writers.log" >&2
+mkdir -p "$root"/{backup,restored,source/{receipts,keys,data/{files,runs,skills,memory,chat,ssh-executor,harness-manager}}}
+printf '%s' "$RESTORE_TEST_KEY" > "$root/source/keys/ENCRYPTION_MASTER_KEY"
+for directory in skills memory ssh-executor/homes/agent harness-manager/agent/data/{workspace,.galaris} chat/attachments; do
+  mkdir -p "$RESTORE_TEST_DATA/$directory"
+  printf 'Synthetic %s data\n' "$directory" > "$RESTORE_TEST_DATA/$directory/marker"
+done
+if [[ -n "${RESTORE_TEST_IMAGE:-}" ]]; then
+  RESTORE_TEST_IMAGE=$(docker image inspect --format '{{.Id}}' "$RESTORE_TEST_IMAGE")
+  export RESTORE_TEST_IMAGE
+  echo "Testing local Rust image $RESTORE_TEST_IMAGE"
+else
+  "${compose[@]}" build backend
+  built_image=true
+fi
+candidate=${RESTORE_TEST_IMAGE:-$project-backend}
+previous=$candidate
+if [[ $# -gt 0 ]]; then
+  [[ $# == 2 && "$1" == --upgrade ]] || exit 2
+  previous=$(docker image inspect --format '{{.Id}}' "$2")
+  echo "Seeding with Rust image $previous"
+fi
+export RESTORE_TEST_IMAGE="$previous"
+"${compose[@]}" up -d --wait postgres
+synchronize() {
+  "${compose[@]}" run --rm --no-deps -T backend dbadmin synchronize --mode test
+}
+start_api() {
+  local container
+  "${compose[@]}" up -d --no-deps --no-build --wait --wait-timeout 75 backend || {
+    "${compose[@]}" logs --tail 25 backend >&2
+    return 1
+  }
+  container=$("${compose[@]}" ps -q backend)
+  test "$(docker inspect --format '{{.Image}}' "$container")" = "$(docker image inspect --format '{{.Id}}' "$RESTORE_TEST_IMAGE")"
+}
+synchronize
+start_api
+source back/tests/document-accounts.sh
+collection="$document_origin/documents"
+owner_id=$(document_sql -c "SELECT id FROM users WHERE email='document-owner@example.com'")
+store=$(document_sql -q -c "INSERT INTO file_stores(id,code) VALUES(gen_random_uuid(),'disk') ON CONFLICT(code) DO NOTHING; SELECT id FROM file_stores WHERE code='disk'")
+printf '%s\n' "$store" > "$RESTORE_TEST_DATA/files/.store-uuid"
+editor=(-H 'X-Editorial-Profile-Version: 1' "${document_json[@]}")
+owner() { document_http --fail-with-body "${document_owner[@]}" "$@"; }
+create_document() {
+  owner "${document_json[@]}" -d "{\"owner_kind\":\"user\",\"owner_id\":$owner_id,\"title\":\"$1\",\"document_format\":\"$2\"}" "$collection" | jq -er '.id'
+}
+write_document() {
+  local body
+  body=$(jq -nc --arg type "$2" --arg content "$3" --argjson version "${4:-1}" \
+    '{expected_revision:$version,expected_lock_version:$version,media_type:$type,payload:{text:$content}}')
+  owner "${editor[@]}" -X PATCH -d "$body" "$collection/$1" >/dev/null
+}
+text_id=$(create_document 'Synthetic restoration' text)
+data_id=$(create_document 'Synthetic structured data' data)
+write_document "$text_id" text/html '<p>Earlier text</p>'
+# Advance the synthetic autosave timer, then wait for the real worker to seal the version.
+document_sql -c "UPDATE document_automation_jobs SET available_at=clock_timestamp()
+  WHERE kind='document_revision' AND idempotency_key='document_revision:$text_id'" >/dev/null
+deadline=$((SECONDS + 30))
+until [[ "$(document_sql -c "SELECT 1 FROM document_revisions WHERE document_id='$text_id' AND revision=2 AND document_content_version")" == 1 ]]; do
+  if ((SECONDS >= deadline)); then
+    echo 'Document revision was not sealed before backup.' >&2
     exit 1
   fi
-  sleep 0.2
+  sleep 1
 done
-touch "$restore_root/source/quiesce"
-wait "$writer_pid"
-cat "$restore_root/writers.log"
-"${compose[@]}" exec -T db-test pg_dump -U testuser -d test_db --format=custom \
-  > "$restore_root/backup/database.dump"
-tar -czf "$restore_root/backup/files-and-keys.tar.gz" -C "$restore_root/source" .
+write_document "$text_id" text/html '<p>Restored text</p>' 2
+write_document "$data_id" application/json '[42]'
+owner "${editor[@]}" -X PUT -d '{"payload":{"text":"<p>Restored summary</p>"},"keywords":["restore"]}' "$collection/$text_id/summary" >/dev/null
+attachment=$(printf 'Synthetic attachment' | owner -F 'file=@-;filename=proof.txt;type=text/plain' "$collection/$text_id/attachments" | jq -er '.id')
+write_batch() {
+  local worker=$1 index id content
+  for index in {1..10}; do
+    content="<p>Worker $worker, sequence $index</p>"
+    id=$(create_document "Synthetic $worker/$index" text)
+    write_document "$id" text/html "$content"
+    printf '%s' "$content" > "$root/source/receipts/$id"
+  done
+}
+write_batch 1 & first=$!
+write_batch 2 & second=$!
+# Both writers must finish their filesystem receipts before the dump.
+failed=0
+wait "$first" || failed=1
+wait "$second" || failed=1
+test "$failed" = 0
+"${compose[@]}" rm -sf backend
+pg() { "${compose[@]}" exec -T postgres "$@"; }
+pg pg_dump -U rust_test -d rust_test --format=custom > "$root/backup/database.dump"
+(cd "$root/source" && find . -type f -exec sha256sum {} +) > "$root/backup/contents"
+tar -czf "$root/backup/files-and-keys.tar.gz" -C "$root/source" .
 (
-  cd "$restore_root/backup"
+  cd "$root/backup"
   sha256sum database.dump files-and-keys.tar.gz > SHA256SUMS
   sha256sum --check SHA256SUMS
 )
-"${compose[@]}" exec -T db-test createdb -U testuser test_restored
-"${compose[@]}" exec -T db-test pg_restore -U testuser -d test_restored \
-  --exit-on-error --no-owner --no-acl < "$restore_root/backup/database.dump"
-tar -xzf "$restore_root/backup/files-and-keys.tar.gz" -C "$restore_root/restored"
-"${compose[@]}" run --rm --no-deps --user "$(id -u):$(id -g)" -e POSTGRES_DB=test_restored \
-  -v "$restore_root/restored/data:/data" -v "$restore_root/restored:/restore" backend python tests/restore_probe.py verify
-"${compose[@]}" run --rm --no-deps --user "$(id -u):$(id -g)" -e POSTGRES_DB=test_restored \
-  -v "$restore_root/restored/data:/data" -v "$restore_root/restored:/restore" backend python tests/restore_concurrency.py verify
-echo "Restore verified: PostgreSQL, persistent files, managed-runtime canaries and encryption master key. Rehearsal duration: $((SECONDS - rehearsal_started)) seconds."
+check_private() {
+  local status
+  status=$(document_status "${document_reader[@]}" "$1")
+  [[ "$status" == 403 || "$status" == 404 ]]
+}
+verify_api() {
+  local tree=$1 path receipt
+  local receipts=("$tree/receipts/"*)
+  # Signed tokens minted before the dump and a fresh login must both work.
+  owner "$collection/$text_id" | jq -e '.item.payload.text=="<p>Restored text</p>"' >/dev/null
+  document_http --fail "${document_json[@]}" -d "$document_owner_json" "$document_origin/auth/login-json" |
+    jq -e '.access_token | length > 0' >/dev/null
+  test "$(owner "$collection/$text_id/attachments/$attachment")" = 'Synthetic attachment'
+  test "$(owner "$collection/$text_id/source?revision=2")" = '<p>Earlier text</p>'
+  owner "$collection/$text_id/summary" |
+    jq -e '.payload.text=="<p>Restored summary</p>" and .keywords==["restore"]' >/dev/null
+  test "$(owner "$collection/$data_id/source")" = '[42]'
+  test "$(owner "$collection/$data_id/source?revision=1")" = '[]'
+  for path in "$text_id" "$text_id/source?revision=2" "$text_id/summary" "$text_id/attachments/$attachment" "$data_id" "$data_id/source?revision=1"; do
+    check_private "$collection/$path"
+  done
+  test "${#receipts[@]}" = 20
+  for receipt in "${receipts[@]}"; do
+    owner "$collection/${receipt##*/}/source" | cmp "$receipt" -
+  done
+}
+
+if [[ ${1:-} == --upgrade ]]; then
+  RESTORE_TEST_IMAGE=$candidate
+  synchronize
+  start_api
+  verify_api "$root/source"
+  "${compose[@]}" rm -sf backend
+  synchronize | jq -e '.verdict=="converged" and .schema_changed==false' >/dev/null
+  start_api
+  verify_api "$root/source"
+  "${compose[@]}" rm -sf backend
+  echo 'PASS: candidate API after upgrade and repeated synchronization'
+  RESTORE_TEST_IMAGE=$previous
+fi
+
+pg createdb -U rust_test rust_restored
+pg pg_restore -U rust_test -d rust_restored --exit-on-error --no-owner --no-acl < "$root/backup/database.dump"
+tar -xzf "$root/backup/files-and-keys.tar.gz" -C "$root/restored"
+export RESTORE_TEST_DATA="$root/restored/data" RESTORE_TEST_DATABASE=rust_restored
+RESTORE_TEST_KEY=$(<"$root/restored/keys/ENCRYPTION_MASTER_KEY")
+test "$(stat -c %a "$root/restored/keys/ENCRYPTION_MASTER_KEY")" = 600
+(cd "$root/restored" && sha256sum --quiet --check "$root/backup/contents")
+# Remove the original database so the checks cannot accidentally read it.
+pg dropdb -U rust_test rust_test
+if RESTORE_TEST_KEY="different synthetic restore passphrase" synchronize > "$root/rejected" 2>&1; then
+  echo 'A different master key unexpectedly unlocked the restored database.' >&2
+  exit 1
+fi
+grep -Fq 'cannot be authenticated with the configured master key' "$root/rejected" || {
+  cat "$root/rejected" >&2
+  exit 1
+}
+synchronize
+start_api
+verify_api "$root/restored"
+echo 'PASS: native Rust restore, keys, permissions, document history, attachments and 20 concurrent writes'

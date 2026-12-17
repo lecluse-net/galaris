@@ -34,16 +34,8 @@ batches, calls and fallback reason. Source page counts do not prove semantic cov
 
 ### RAG journeys with a real agent and model
 
-In development, `make qualify-document-rag` uses the configured conversation model,
-real MCP read functions and an isolated temporary filesystem provider. The corpus is
-entirely synthetic: two 20-page PDFs, including a scanned final page, questions about
-the tail, multiple files and an absent fact. No Agent, Work, Document or memory is
-created; only technical traces of real model calls are recorded.
+Real-provider journeys require an isolated installation, dedicated accounts and explicit authorization. Tools tied to retired internal interfaces have been removed. Verify persisted effects through public APIs and record untested cases.
 
-```bash
-make qualify-document-rag
-make qualify-document-rag ARGS='--embedding-code my-embedding-model --cases tail scan multiple missing'
-```
 
 The optional embedding code selects an already configured resource for this measurement
 without changing the shared profile. Each case is bounded by six model requests, eight
@@ -63,11 +55,6 @@ review the question suite before evaluating model answers: visual titles, exact
 numbers, tables, drawings, handwriting and facts on final pages. Keep historical
 results separate from results for the current implementation.
 
-```bash
-make qualify-documents ARGS='prepare-pipeline /qualification/refs /qualification/results/pipeline-run'
-make qualify-documents ARGS='trial /qualification/refs /qualification/results/corpus-smoke-suite.json /qualification/results/terra-auto.json --profile abonnement-openai --mode auto --max-calls 6 --max-tokens 2500 --base-url https://galaris.example.test'
-make qualify-documents ARGS='trial /qualification/refs /qualification/results/corpus-smoke-suite.json /qualification/results/fireworks-prepared.json --profile exclusif-fireworks --model-slot text --mode prepared --max-calls 6 --max-tokens 2500 --base-url https://galaris.example.test'
-```
 
 Replace the example HTTPS origin with the local instance's origin. Pass the authorized account token through
 `DOCUMENT_QUALIFICATION_TOKEN`, never a command-line argument. `--max-calls` limits

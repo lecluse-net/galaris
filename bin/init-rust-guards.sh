@@ -76,6 +76,6 @@ empty_database() {
                 --entrypoint /usr/local/bin/galaris-backend "$rust" dbadmin empty-database --compose
     else
         "${base[@]}" -f "$stage/empty.yaml" run --rm --no-deps -T --pull never \
-            --entrypoint /usr/local/bin/galaris-backend rust-backend dbadmin empty-database
+            --entrypoint /usr/local/bin/galaris-backend back dbadmin empty-database
     fi
 }

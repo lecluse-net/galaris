@@ -1,7 +1,6 @@
 # Disposable runtime qualification, applied over the exact release E2E images.
 services:
-  backend: !reset null
-  rust-backend:
+  back:
     command: []
     environment:
       GALARIS_MEMORY_ROOT: /data/memory

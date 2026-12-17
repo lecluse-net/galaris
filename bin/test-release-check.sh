@@ -25,34 +25,13 @@ cat > "$case_root/commands/docker" <<'SH'
 set -euo pipefail
 printf 'docker %s\n' "$*" >> "$CALLS"
 if [[ ${UPGRADE_CAPTURE:-0} == 1 ]]; then
-  source_config=''
-  for argument in "$@"; do
-    if [[ $argument == */previous-source.yaml ]]; then source_config=$argument; fi
-  done
-  if [[ " $* " == *' build backend '* && -n "$source_config" ]]; then
-    jq -e --arg source "$UPGRADE_EXPECTED_SOURCE" --arg reference "${UPGRADE_EXPECTED_REFERENCE:-back}" '
-      (.services.backend.image | startswith("galaris-upgrade-previous:")) and
-      .services.backend.build.context == ($source + "/" + $reference) and
-      .services.backend.working_dir == ("/repo/" + $reference) and
-      .services.backend.environment.PYTHONPATH == ("/repo/" + $reference + ":/repo") and
-      .services.backend.build.additional_contexts.harness_manager == ($source + "/harness_manager") and
-      .services.backend.build.additional_contexts.code_executor == ($source + "/code-executor") and
-      .services.backend.build.additional_contexts.product_docs == ($source + "/docs") and
-      .services.backend.build.additional_contexts.project_docs == ($source + "/project")
-    ' "$source_config" >/dev/null
-    if [[ ${UPGRADE_BUILD_FAIL:-0} == 1 ]]; then exit 19; fi
-    cp "$source_config" "$RESPONSES/previous-built.json"
+  if [[ " $* " == *' image inspect --format '* && "${!#}" == sha256:* ]]; then
+    printf '%s\n' "${!#}"
+    exit 0
   fi
+  if [[ " $* " == *' build dbadmin '* && ${UPGRADE_BUILD_FAIL:-0} == 1 ]]; then exit 19; fi
   if [[ " $* " == *' image inspect --format '*'galaris-upgrade-previous-'*'-dbadmin '* ]]; then
     printf 'sha256:%064d\n' 42
-  fi
-  if [[ " $* " == *' run '* && "${!#}" == dbadmin ]]; then
-    echo '{"verdict":"converged","schema_changed":false}'
-  fi
-  if [[ " $* " == *' /probe.py seed'* && -n ${UPGRADE_EXPECTED_SOURCE:-} ]]; then
-    test -f "$RESPONSES/previous-built.json" || { echo 'Historical source has no matching dependency image' >&2; exit 23; }
-    test -n "$source_config"
-    cmp "$source_config" "$RESPONSES/previous-built.json"
   fi
   exit 0
 fi
@@ -187,7 +166,7 @@ quality_gate=$(awk '
 ' "$release_test_source/.github/workflows/quality.yml")
 test -n "$quality_gate"
 quality_results=$(jq -n '{static:{result:"success"}, "dependency-review":{result:"skipped"}} +
-  (["claude-smoke","providers","backend-tests","frontend-components","chat-e2e","restore"] |
+  (["providers","backend-tests","frontend-components","chat-e2e","restore"] |
     map({key:.,value:{result:"skipped"}}) | from_entries)')
 FULL=false EVENT=push RESULTS="$quality_results" bash -euc "$quality_gate" > "$case_root/output" 2>&1
 if FULL=true EVENT=workflow_dispatch RESULTS="$quality_results" bash -euc "$quality_gate" > "$case_root/output" 2>&1; then exit 1; fi
@@ -301,38 +280,55 @@ if bash bin/security-check.sh image synthetic-image > "$case_root/output" 2>&1; 
 grep -q 'review expired' "$case_root/output"
 echo 'PASS: scoped VEX retains every raw finding; failed proof, wrong image/version/CVE, expiry and missing assessment block'
 
-# Historical source must use its own complete runtime, including removed dependencies.
-historical_source="$case_root/historical source"
-mkdir -p "$historical_source/"{back,harness_manager,code-executor,docs,project}
-printf '# synthetic historical models\n' > "$historical_source/back/modules.py"
-printf 'synthetic-retired-dependency==1.0\n' > "$historical_source/back/pyproject.toml"
-green
-UPGRADE_CAPTURE=1 UPGRADE_EXPECTED_SOURCE="$historical_source" UPGRADE_SOURCE="$historical_source" \
-  bash bin/test-upgrade.sh > "$case_root/output" 2>&1
-test "$(grep -c 'docker compose .* build backend' "$CALLS")" -eq 1
-test "$(grep -c 'previous-source.yaml.* run .* /probe.py' "$CALLS")" -eq 2
-echo 'PASS: historical-source seed and rollback share their own dependency image'
-
-green
-if UPGRADE_CAPTURE=1 UPGRADE_EXPECTED_SOURCE="$historical_source" UPGRADE_SOURCE="$historical_source" UPGRADE_BUILD_FAIL=1 \
-  bash bin/test-upgrade.sh > "$case_root/output" 2>&1; then exit 1; fi
-if grep -q 'up --detach --wait db-test' "$CALLS"; then exit 1; fi
-echo 'PASS: historical image build failure stops before creating the test database'
-
-green
-mv "$historical_source/back" "$historical_source/back-python"
-printf 'services: {}\n' > "$historical_source/compose.test-dbadmin.yaml"
-UPGRADE_CAPTURE=1 UPGRADE_EXPECTED_SOURCE="$historical_source" UPGRADE_SOURCE="$historical_source" \
-  UPGRADE_EXPECTED_REFERENCE=back-python bash bin/test-upgrade.sh > "$case_root/output" 2>&1
-grep -Fq -- "-f $historical_source/compose.test-dbadmin.yaml build dbadmin" "$CALLS"
-grep -q 'previous-rust.yaml run --rm --no-deps dbadmin' "$CALLS"
-if grep -q 'python -m core.dbadmin' "$CALLS"; then exit 1; fi
-echo 'PASS: renamed reference snapshots use their own Rust DbAdmin for the seed'
-
 green
 immutable_previous="sha256:$(printf '%064d' 1)"
-UPGRADE_CAPTURE=1 UPGRADE_PREVIOUS_IMAGE="$immutable_previous" \
-  bash bin/test-upgrade.sh > "$case_root/output" 2>&1
-if grep -q 'docker compose .* build backend' "$CALLS"; then exit 1; fi
-if grep -q "docker image rm $immutable_previous" "$CALLS"; then exit 1; fi
-echo 'PASS: supplied immutable previous images are reused and never removed'
+native_source="$case_root/native source"
+mkdir -p "$native_source/back"
+touch "$native_source/back/Cargo.toml" "$native_source/compose.rust-only.yaml"
+cat > bin/test-restore.sh <<'SH'
+set -eu
+test "$1" = --upgrade
+test "$2" = "sha256:$(printf '%064d' 42)"
+echo native-upgrade >> "$CALLS"
+if [[ ${FAIL_RESTORE:-0} == 1 ]]; then exit 19; fi
+SH
+printf 'services: {}\n' > "$native_source/compose.test-dbadmin.yaml"
+UPGRADE_CAPTURE=1 UPGRADE_SOURCE="$native_source" bash bin/test-upgrade.sh > "$case_root/output" 2>&1
+grep -Fq -- "-f $native_source/compose.test-dbadmin.yaml build dbadmin" "$CALLS"
+grep -qx native-upgrade "$CALLS"
+if grep -Eq '^docker build ' "$CALLS"; then exit 1; fi
+echo 'PASS: standalone snapshots seed the native rehearsal with their own Rust image'
+
+green
+if UPGRADE_CAPTURE=1 UPGRADE_BUILD_FAIL=1 UPGRADE_SOURCE="$native_source" \
+  bash bin/test-upgrade.sh > "$case_root/output" 2>&1; then exit 1; fi
+if grep -qx native-upgrade "$CALLS"; then exit 1; fi
+echo 'PASS: predecessor build failure stops before the rehearsal'
+
+green
+if UPGRADE_EVIDENCE_DIR="$case_root" UPGRADE_SOURCE="$native_source" \
+  bash bin/test-upgrade.sh > "$case_root/output" 2>&1; then exit 1; fi
+test ! -s "$CALLS"
+echo 'PASS: a source rehearsal cannot qualify an immutable release'
+
+green
+native_evidence="$case_root/native-evidence"
+mkdir -p "$native_evidence" back/tests back/core/release
+touch back/tests/document-accounts.sh back/core/release.rs back/core/release/tests.rs \
+  compose.restore.yaml compose.rust-tests.yaml compose.test-dbadmin.yaml
+native_previous="sha256:$(printf '%064d' 42)"
+native_candidate="sha256:$(printf '%064d' 43)"
+echo "$native_candidate galaris-release-rust-back:synthetic" > "$native_evidence/IMAGE_IDS"
+native_upgrade() {
+  UPGRADE_CAPTURE=1 UPGRADE_PREVIOUS_RUST_IMAGE="$native_previous" UPGRADE_CANDIDATE_RUST_IMAGE="$1" \
+    UPGRADE_EVIDENCE_DIR="$native_evidence" bash bin/test-upgrade.sh > "$case_root/output" 2>&1
+}
+if native_upgrade candidate:latest || native_upgrade "$immutable_previous"; then exit 1; fi
+if grep -q native-upgrade "$CALLS"; then exit 1; fi
+if FAIL_RESTORE=1 native_upgrade "$native_candidate"; then exit 1; fi
+grep -qx native-upgrade "$CALLS"
+if grep -q record-upgrade "$CALLS"; then exit 1; fi
+native_upgrade "$native_candidate"
+grep -Fq "$native_candidate release record-upgrade /evidence --previous-rust $native_previous --candidate-rust $native_candidate" "$CALLS"
+if grep -Eq '^docker build ' "$CALLS"; then exit 1; fi
+echo 'PASS: only a successful native upgrade between pinned images records Rust evidence'

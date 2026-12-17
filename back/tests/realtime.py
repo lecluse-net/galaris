@@ -81,11 +81,11 @@ async def main():
             original, _, _, disconnected = await connect(token, transports, ["chat.activity"])
             original_id = original.sid
             assert original.transport() == "websocket"
-            # Interrupt only the listener on this disposable database, not the
-            # HTTP application's database connections or the Socket.IO service.
+            # pg_stat_activity exposes only the last LISTEN. The Socket.IO relay
+            # also listens for rule changes, while Memory ends on galaris_realtime.
             listeners = await db.fetch(
                 "SELECT pid FROM pg_stat_activity WHERE datname=current_database() "
-                "AND pid<>pg_backend_pid() AND query LIKE 'LISTEN %galaris_realtime%'",
+                "AND pid<>pg_backend_pid() AND state='idle' AND query LIKE 'LISTEN %galaris_dream_rules%'",
             )
             assert len(listeners) == 1
             assert await db.fetchval("SELECT pg_terminate_backend($1)", listeners[0]["pid"])
@@ -203,8 +203,8 @@ async def main():
             )
             assert len(works) == 130
             for work in works:
-                await membership(client, "TaskRunRoom", work["id"])
-            await membership(client, "TaskRunRoom", works[0]["id"])
+                await membership(client, "WorkRunRoom", work["id"])
+            await membership(client, "WorkRunRoom", works[0]["id"])
 
         try:
             polling = BACKEND + "/socket.io/?EIO=4&transport=polling"
@@ -298,7 +298,7 @@ async def main():
             api, _, _, api_revoked = await connect(api_token["token"], "websocket", [])
             assert all((member.connected, ignored.connected, stranger.connected, api.connected))
             for kind, resource_id in [("ChatRoom", room), ("DocumentRoom", document),
-                                      ("DreamRoom", "monitoring"), ("TaskRunRoom", work)]:
+                                      ("DreamRoom", "monitoring"), ("WorkRunRoom", work)]:
                 await membership(member, kind, resource_id)
                 await membership(stranger, kind, resource_id, False)
             await membership(member, "DreamRoom", "monitoring", event="room.display")

@@ -15,8 +15,8 @@ struct Case {
 }
 
 #[test]
-fn email_comparison_and_form_syntax_match_the_python_reference_vectors() {
-    let reference: Reference = serde_json::from_str(include_str!("python-reference.json")).unwrap();
+fn email_comparison_and_form_syntax_match_the_test_vectors() {
+    let reference: Reference = serde_json::from_str(include_str!("test-vectors.json")).unwrap();
     for case in reference.cases {
         assert_eq!(
             coordinate(&case.raw),

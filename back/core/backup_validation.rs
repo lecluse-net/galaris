@@ -121,6 +121,13 @@ fn storage(base: &Value, reference: &Value, rust: &Value, ssh: &Value) -> Check<
             _ => {}
         }
     }
+    if rust["Mounts"].as_array().is_some_and(|mounts| {
+        mounts.iter().any(|m| {
+            m["Destination"].as_str().is_some_and(|p| p.starts_with("/data/runs/"))
+        })
+    }) {
+        return Err("Split run storage");
+    }
     for suffix in [
         "memory",
         "skills",
@@ -129,6 +136,7 @@ fn storage(base: &Value, reference: &Value, rust: &Value, ssh: &Value) -> Check<
         "thumbnails",
         "chat",
         "files",
+        "runs",
     ] {
         let target = format!("/data/{suffix}");
         let children = mount(rust, &target)?;
@@ -189,7 +197,7 @@ fn installation(input: &Value, directory: &str, project: &str) -> Check<[String;
     let release = files
         .split(',')
         .any(|f| f.ends_with("/compose.release.yaml"));
-    for (installed, service) in [(rust, "rust-backend"), (ssh, "ssh-executor")] {
+    for (installed, service) in [(rust, "back"), (ssh, "ssh-executor")] {
         let labels = &installed["Config"]["Labels"];
         if labels["com.docker.compose.project"] != project
             || labels["com.docker.compose.service"] != service
@@ -203,7 +211,7 @@ fn installation(input: &Value, directory: &str, project: &str) -> Check<[String;
         }
     }
     let reference = &base["services"]["backend"];
-    let runtime = &live["services"]["rust-backend"];
+    let runtime = &live["services"]["back"];
     let env = rust["Config"]["Env"]
         .as_array()
         .ok_or("Missing installed environment")?;
@@ -269,7 +277,7 @@ mod tests {
                 "io.galaris.deployment":"rust-only-v1","com.docker.compose.project.config_files":"/garden/compose.yaml,/garden/compose.rust-only.yaml"
             })
         };
-        let mut rust = json!({"Config":{"Labels":labels("rust-backend"),"Env":env},"Mounts":[],"HostConfig":{"Mounts":[]},
+        let mut rust = json!({"Config":{"Labels":labels("back"),"Env":env},"Mounts":[],"HostConfig":{"Mounts":[]},
             "NetworkSettings":{"Networks":{"garden_net":{"NetworkID":""}}}});
         for suffix in [
             "memory",
@@ -279,6 +287,7 @@ mod tests {
             "thumbnails",
             "chat",
             "files",
+            "runs",
         ] {
             let path = format!("/data/{suffix}");
             rust["Mounts"]
@@ -292,7 +301,7 @@ mod tests {
         }
         let ssh = json!({"Config":{"Labels":labels("ssh-executor")},"Mounts":[{"Type":"volume","Name":"garden_vol","RW":true,"Destination":"/data","Source":"/volumes/garden/root"}],"HostConfig":{"Mounts":[{"Target":"/data","VolumeOptions":{"Subpath":"root"}}]}});
         let base = json!({"name":"garden","volumes":{"data":{"name":"garden_vol"}},"services":{"backend":{"environment":config,"volumes":[{"type":"volume","source":"data","target":"/data","volume":{"subpath":"root"}}]}}});
-        let live = json!({"name":"garden","networks":{"galaris_net":{"name":"garden_net"}},"services":{"rust-backend":{"environment":config}}});
+        let live = json!({"name":"garden","networks":{"galaris_net":{"name":"garden_net"}},"services":{"back":{"environment":config}}});
         let data = json!([base, live, [rust, ssh]]);
         let check = |data: &Value| installation(data, "/garden", "garden");
         assert_eq!(
@@ -306,8 +315,9 @@ mod tests {
         );
         for key in [
             "/0/services/backend/environment/POSTGRES_DB",
-            "/1/services/rust-backend/environment/ENCRYPTION_MASTER_KEY",
+            "/1/services/back/environment/ENCRYPTION_MASTER_KEY",
             "/2/0/HostConfig/Mounts/1/VolumeOptions/Subpath",
+            "/2/0/HostConfig/Mounts/7/VolumeOptions/Subpath",
             "/2/1/Mounts/0/Name",
             "/2/1/Config/Labels/com.docker.compose.project.working_dir",
         ] {
@@ -315,5 +325,10 @@ mod tests {
             *changed.pointer_mut(key).unwrap() = json!("changed");
             assert!(check(&changed).is_err(), "{key}");
         }
+        let mut split = data;
+        split[2][0]["Mounts"].as_array_mut().unwrap().push(json!({
+            "Type":"volume", "Name":"other", "RW":true, "Destination":"/data/runs/subtree"
+        }));
+        assert!(check(&split).is_err());
     }
 }

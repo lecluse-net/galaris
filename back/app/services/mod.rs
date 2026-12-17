@@ -121,12 +121,9 @@ pub(crate) const MODULE: Module = Module {
     models: models::MODELS,
     privileges: privileges::DEFINITIONS,
     dataset: Some(|context| {
-        Box::pin(async move {
-            builtin_console::synchronize(context.connection).await?;
-            mandatory::synchronize(context.connection).await?;
-            service_catalogue::synchronize_definition(context.connection).await?;
-            assistant_installation::synchronize_optional_catalogue(context.connection).await
-        })
+        Box::pin(legacy_service_migration::synchronize_catalogue(
+            context.connection,
+        ))
     }),
     actions: &[
         &naming_migration::RENAME_DOMAIN,
@@ -137,13 +134,4 @@ pub(crate) const MODULE: Module = Module {
         SchemaProjection::RenameAliases(naming_migration::ALIASES),
     )],
     ..Module::new("app.services")
-};
-
-pub(crate) const PYTHON_COEXIST_MODULE: Module = Module {
-    dataset: Some(|context| {
-        Box::pin(legacy_service_migration::synchronize_catalogue(
-            context.connection,
-        ))
-    }),
-    ..MODULE
 };

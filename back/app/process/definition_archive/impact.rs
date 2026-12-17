@@ -251,7 +251,7 @@ pub(in crate::app::process) async fn check(
 
 #[test]
 fn confirmation_survives_python_to_rust_handoff_with_non_ascii_titles() {
-    // Produced independently with json.dumps and hashlib in the Python backend.
+    // Produced independently with json.dumps and hashlib.
     let mut digest = Sha256::new();
     digest.update(legacy(&json!(["child", 3, "archive"])));
     digest.update(legacy(&json!([

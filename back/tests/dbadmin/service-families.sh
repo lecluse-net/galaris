@@ -1,4 +1,4 @@
-# This scenario expects an already provisioned synthetic coexistence schema
+# This scenario expects an already provisioned synthetic schema
 # and the database/dbadmin helpers for that schema. It does not provision it.
 test_legacy_service_families() {
     local rejected migrated repeated
@@ -45,7 +45,7 @@ FROM public.connections c JOIN public.agents a ON a.id=c.agent_id JOIN public.se
 WHERE a.code='service-family-one' AND s.code='search';
 SQL
 
-    if rejected=$(dbadmin synchronize --python-coexist --mode test 2>&1); then
+    if rejected=$(dbadmin synchronize --mode test 2>&1); then
         echo 'DbAdmin unexpectedly accepted an unmapped legacy Service connection parameter.' >&2
         return 1
     fi
@@ -57,7 +57,7 @@ SQL
         JOIN public.agents a ON a.id=c.agent_id WHERE s.code='browser' AND a.code='service-family-one'")" = t
     database -c "DELETE FROM public.connection_params WHERE param_name='fixture.unmapped_parameter'" >/dev/null
 
-    migrated=$(dbadmin synchronize --python-coexist --mode test)
+    migrated=$(dbadmin synchronize --mode test)
     [[ "$migrated" == *'"verdict":"converged"'* ]]
     test "$(database -c "SELECT count(*) FROM public.services WHERE code IN ('audio','image','search')")" = 0
     test "$(database -c "SELECT count(*) FROM public.service_function_state p JOIN public.services s ON s.id=p.service_id
@@ -91,7 +91,7 @@ JOIN public.connections c ON c.id=auth.connection_id
 WHERE auth.operation_key LIKE 'fixture-service-families-%';
 SQL
 )" = t
-    repeated=$(dbadmin synchronize --python-coexist --mode test)
+    repeated=$(dbadmin synchronize --mode test)
     [[ "$repeated" == *'"verdict":"converged"'* && "$repeated" == *'"schema_changed":false'* ]]
     test "$(database -c "SELECT count(*) FROM public.service_action_authorizations WHERE operation_key LIKE 'fixture-service-families-%'")" = 2
     database <<'SQL' >/dev/null

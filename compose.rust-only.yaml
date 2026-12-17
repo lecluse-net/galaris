@@ -6,7 +6,7 @@
 services:
     backend: !reset null
 
-    rust-backend:
+    back:
         labels:
             io.galaris.deployment: rust-only-v1
         # The image entrypoint starts all application workers with no arguments.
@@ -29,5 +29,5 @@ services:
             io.galaris.deployment: rust-only-v1
         depends_on:
             backend: !reset null
-            rust-backend:
+            back:
                 condition: service_healthy

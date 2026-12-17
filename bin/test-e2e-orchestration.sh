@@ -58,14 +58,24 @@ for ((index=1; index <= $#; index++)); do
   fi
 done
 case " $* " in
-  *' rust-backend dbadmin synchronize --python-coexist --mode test '*)
+  *' backend dbadmin synchronize --mode test '*)
     mkdir -p "$E2E_PROOF_DIR/migrated"
     touch "$E2E_PROOF_DIR/migrated/$project"
     ;;
-  *' up '*frontend' '*)
+  *' up '*agent-ui' '*)
     test -f "$E2E_PROOF_DIR/migrated/$project"
     ;;
-  *' run '*runner' '*)
+  *' exec -T postgres psql '*)
+    if grep 'Cross-check the browser journey' >/dev/null; then
+      printf '%s\n' observed 1 2 3 4 5 6 7 8
+    else
+      echo '{}'
+    fi
+    ;;
+  *' exec -T backend sha256sum '*) cat >/dev/null ;;
+  *' run '*AGENT_BROWSER=*) cat >/dev/null; echo observed ;;
+  *' run '*agent-browser' '*)
+    cat >/dev/null
     mkdir -p "$E2E_PROOF_DIR/started"
     touch "$E2E_PROOF_DIR/started/$project"
     # A serial implementation cannot reach this barrier.

@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::params::crypto::Encryption;
 
-pub(crate) mod coexist_limit;
+pub(crate) mod rate_limit;
 pub(crate) mod openapi;
 #[cfg(target_os = "linux")]
 pub(crate) mod file_response;

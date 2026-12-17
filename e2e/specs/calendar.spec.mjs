@@ -1,10 +1,11 @@
+import { seedAccount } from '../account.mjs'
 import { test, expect } from '@playwright/test'
 import { notificationPrompt } from '../notification-prompt.mjs'
 import { collectPageErrors } from '../page-errors.mjs'
 
 test('Memory agenda uses live source content and shared temporal preferences without Work launches', async ({ page, request }, testInfo) => {
   const errors = collectPageErrors(page)
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.addLocatorHandler(notificationPrompt(page), prompt => prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
@@ -72,7 +73,7 @@ test('Memory agenda uses live source content and shared temporal preferences wit
 
 test('a Goal fixed series is visible in the assembled agenda and only its future changes after saving', async ({ page, request }, testInfo) => {
   const errors = collectPageErrors(page)
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.addLocatorHandler(notificationPrompt(page), prompt => prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
@@ -142,7 +143,7 @@ test('a Goal fixed series is visible in the assembled agenda and only its future
 
 test('a real agenda event and its scheduled Work survive editing, navigation and reopening', async ({ page, request }, testInfo) => {
   const errors = collectPageErrors(page)
-  const fixture = await (await request.post('/api/__test/seed?mode=process-human')).json()
+  const fixture = await seedAccount()
   await page.addLocatorHandler(notificationPrompt(page), prompt => prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)

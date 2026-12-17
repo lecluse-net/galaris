@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::core::{
     authorize, database, dbadmin, health,
-    http::{AppState, coexist_limit::CoexistRateLimit},
+    http::{AppState, rate_limit::RateLimit},
     params::{self, crypto::Encryption},
     settings::Settings,
     user, websocket,
@@ -154,7 +154,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     };
     let shutdown = CancellationToken::new();
     let rollout_id = health::rollout::configure()?;
-    let rate_limit = CoexistRateLimit::load(&pool, &settings).await?;
+    let rate_limit = RateLimit::load(&pool, &settings).await?;
     let (runtime, runtime_monitor) = health::Runtime::start(shutdown.clone());
     let rate_refresh = tokio::spawn(rate_limit.clone().refresh(pool.clone(), shutdown.clone()));
     runtime.watch("http_rate_refresh", true, &rate_refresh);
@@ -462,7 +462,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     let app = core::http::openapi::attach(app, &settings.app_name, app::lab::PUBLIC_ALIASES).await?;
     let app = app.route_layer(axum::middleware::from_fn_with_state(
         rate_limit,
-        CoexistRateLimit::enforce,
+        RateLimit::enforce,
     ));
     let (app, realtime) = websocket::attach(app, state, &settings.app_host, &app::realtime::POLICIES);
     let chat_push_dispatch = if let Some(worker) = chat_push {
@@ -1312,12 +1312,10 @@ async fn command(
         ["dbadmin", "synchronize", args @ ..] => {
             let mut mode = if settings.is_dev() { "development" } else { "production" };
             let mut dry_run = false;
-            let mut python_coexist = false;
             let mut args = args.iter();
             while let Some(&arg) = args.next() {
                 match arg {
                     "--dry-run" => dry_run = true,
-                    "--python-coexist" => python_coexist = true,
                     "--mode" => mode = match args.next() {
                         Some(&"development") => "development", Some(&"test") => "test", Some(&"production") => "production",
                         _ => return Err("DbAdmin mode must be development, test or production".into()),
@@ -1325,16 +1323,14 @@ async fn command(
                     _ => return Err("Unknown DbAdmin option".into()),
                 }
             }
-            let result = if python_coexist {
-                dbadmin::synchronize_coexist(pool, settings, mode, dry_run, modules::python_coexist()).await
-            } else {
-                dbadmin::synchronize(pool, settings, mode, dry_run).await
-            }.map_err(|error| error.to_string())?;
+            let result = dbadmin::synchronize(pool, settings, mode, dry_run)
+                .await
+                .map_err(|error| error.to_string())?;
             println!("{}", serde_json::to_string(&result).map_err(|error| error.to_string())?);
             Ok(if result.verdict == "converged" { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         _ => Err(concat!(
-            "Usage: galaris-backend dbadmin [synchronize [--dry-run] [--mode MODE] [--python-coexist] | status --latest",
+            "Usage: galaris-backend dbadmin [synchronize [--dry-run] [--mode MODE] | status --latest",
             " | ddl models | ddl (filters|positions) FILE|DIRECTORY|- | ddl reorder DDL POSITIONS",
             " | ddl filter FILE|DIRECTORY|- FILTERS|-",
             " | ddl split FILE|- DIRECTORY [--update] | ddl assemble DIRECTORY",

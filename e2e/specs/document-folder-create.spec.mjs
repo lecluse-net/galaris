@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 
@@ -7,9 +8,7 @@ test.use({ serviceWorkers: 'allow' })
 
 test('creating documents in folders and under documents persists the personal hierarchy', async ({ page, request }, testInfo) => {
   const pageErrors = collectPageErrors(page)
-  const seed = await request.post('/api/__test/seed')
-  expect(seed.ok()).toBeTruthy()
-  const fixture = await seed.json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)

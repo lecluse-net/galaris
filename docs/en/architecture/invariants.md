@@ -6,7 +6,7 @@ These invariants reduce the ambiguities that are most costly during diagnosis or
 
 | ID | Invariant | Primary authority |
 |---|---|---|
-| INV-01 | PostgreSQL is the durable source of work items, goals, processes, and business logs. | SQLAlchemy models and services |
+| INV-01 | PostgreSQL is the durable source of work items, goals, processes, and business logs. | Rust modules and SQLx transactions |
 | INV-02 | `back/core` never depends on `app` or `bridge`. | `architecture_check.py` |
 | INV-03 | Domains communicate through a public package, `contracts`, `facade`, `interface`, or port. | AST tests and reviews |
 | INV-04 | `app.agent` orchestrates; `app.work` persists and schedules, with no direct reverse dependency. | `AgentWorkPort` and agent tests |
@@ -17,7 +17,7 @@ These invariants reduce the ambiguities that are most costly during diagnosis or
 | INV-09 | Durable deduplication of a message includes the connection, remote identifier, and direction. | Messenger journal constraint |
 | INV-10 | Process transitions are monotonic; a terminal state does not reopen. | `process_service.TRANSITIONS` |
 | INV-11 | A temporary path materialized by the server is bounded, cleaned up, and never becomes a URI. `console://` is the only visible local filesystem, and only with an active console. | `app.file_share` transports |
-| INV-12 | Rust DbAdmin converges the native catalogue, reference data and privileges before `rust-backend`, the sole API server, starts. | `core.dbadmin`, `make update`, `make sync-db` |
+| INV-12 | Rust DbAdmin converges the native catalogue, reference data and privileges before `back`, the sole API server, starts. | `core.dbadmin`, `make update`, `make sync-db` |
 | INV-13 | The backend enforces RBAC; frontend navigation is only a representation. | Routers and access tests |
 | INV-14 | Every visible string maintains English/French parity. | `make typecheck` i18n checks |
 | INV-15 | Any tool that exchanges a file receives and returns an `app.file_share` URI; a local need is satisfied by bounded, cleaned-up temporary materialization, without imposing a persistent copy on the caller. | `resource_service.materialize_resource`, image/audio/Messenger tools |
@@ -38,10 +38,10 @@ These invariants reduce the ambiguities that are most costly during diagnosis or
 | INV-30 | The implicit context of a human Work is selected by canonical contact, never by Topic or a room alone. Its bounded manifest is frozen at the root before dispatch and shared by the entire plan; only the current Working Set remains dynamic. Without a proven contact, no collective history is injected. | `app.agent.context`, Messenger/Memory/Work providers, and ADR 0032 |
 | INV-31 | Every file resource exchanged between domains, tools, or steps has a canonical URI resolved by `app.file_share`. The external scheme is the connected Service code; native protocols and schemes are reserved, relative paths are rejected, and no URI bypasses ACLs or SSRF validation. | `app.file_share`, Working Set, and ADR 0046 |
 | INV-32 | An effective connection parameter follows a single cascade: imposed global value, otherwise non-empty local override, otherwise non-empty global value. Secrets remain encrypted, and synchronization of an integrated Service never replaces its administered global values. | `app.services.global_params`, `app.connection.connection_service`, and ADR 0035 |
-| INV-34 | Inter-domain dependencies remain below the declared ceilings; no new private import or new or expanded cycle is admitted without an explicit reduction of the backend and frontend baselines. | `back-python/architecture.toml`, `back-python/architecture-baseline.json`, `front/architecture-baseline.json`, `architecture_check.py` |
+| INV-34 | `core` remains independent of `app` and `bridge`. Agent uses a port for Work. The frontend stays within the reviewed limits for dependencies, private imports and cycles. | `tooling/documentation/architecture_check.py`, `front/architecture-baseline.json` |
 | INV-35 | Every agentic stream is interrupted and fails without automatic retry when the same reasoning or generated-text pattern repeats more than 30 consecutive times without tool activity. | `app.agent.reasoning_guard`, `app.agent` facade, and `app.work` scheduler |
 | INV-36 | A prompt-type Param follows its default while its durable value remains `NULL`. A customization retains the fingerprint of the localized default bundle on which it is based; DbAdmin advances only followers, and the administrator explicitly resolves any newer default without overwriting at startup. | `core.params`, `PromptSettingEditor` component, and ADR 0048 |
-| INV-37 | An application service, called facade, or MCP function exclusively consumes the contextual session with `get_db()`. Only audited autonomous boundaries—special request, scheduler/worker, listener, detached callback, runtime, or CLI/infrastructure—open a transaction with `get_db_session()`; no SQLAlchemy session is shared between concurrent branches, and long-lived MCP/WebSocket channels do not inherit the HTTP session. | `core.database`, central MCP wrapper, and session-boundary AST test |
+| INV-37 | The owning domain defines transaction boundaries. Concurrent operations do not share an active connection. Long-lived MCP and WebSocket channels hold no HTTP transaction open. | SQLx and domain PostgreSQL tests |
 
 ## Persistence and concurrency
 
@@ -57,7 +57,7 @@ Liveness describes the HTTP process. Readiness adds PostgreSQL and critical comp
 
 ## Agentic boundaries
 
-`app.work.agent_adapter` registers the durable port consumed by `app.agent`. The scheduler may call the agentic facade, but agentic contracts and drivers do not know the SQLAlchemy `Work` model. The internal Pydantic AI harness remains in `app.harness`, and Claude Agent in the same module.
+`app.work.agent_adapter` registers the durable port consumed by `app.agent`. The scheduler may call the agentic facade, but agentic contracts and drivers do not know the `Work` storage model. The internal Rig harness remains in `app.harness`, and Claude Agent in the same module.
 
 A controlled exception exists for `RESUME_COLLABORATION`: it may reopen the phase of a completed work in order to aggregate coordination children without replaying effects that have already succeeded. This is not a general authorization to rewrite a terminal state.
 

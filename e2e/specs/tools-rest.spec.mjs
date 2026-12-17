@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { openCustomService, addServiceProtocol } from '../services.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
@@ -5,7 +6,7 @@ import { selectOption } from '../select-option.mjs'
 
 test('REST Service configuration persists with connection credentials kept write-only', async ({ page, request }, testInfo) => {
   const pageErrors = collectPageErrors(page)
-  const fixture = await (await request.post('/api/__test/seed')).json()
+  const fixture = await seedAccount()
   const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await page.goto('/user/login')
   await refresh

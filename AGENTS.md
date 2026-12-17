@@ -51,11 +51,11 @@ before acting, then load only the references you need.
 |---|---|
 | Any modification | `general` |
 | Module architecture or declaration | `modules`; `create-module` for complete CRUD functionality |
-| Backend Python, SQLAlchemy, RBAC | `back-conventions`; add `database` when the schema changes |
+| Backend Rust, SQLx, RBAC | `back-conventions`; add `database` when the schema changes |
 | Data migrations, permanent datasets, or actions triggered by model deltas | `core-dbadmin` with `database` and `back-conventions` |
 | Vue/Quasar | `front-ui-conventions`, `vue-skilld`, `quasar-skilld` |
 | Pinia, routes, or translations | `pinia-skilld`, `vue-router-skilld`, `vue-i18n-skilld` depending on imports |
-| Agent, work, driver, planner | `galaris-agent-execution`; add `building-pydantic-ai-agents` for the internal harness |
+| Agent, work, driver, planner | `galaris-agent-execution` |
 | Messaging or conversational bridges | `galaris-messaging-bridges`; add `onebot-11` for OneBot |
 | MCP, tools, processes, n8n, files | `galaris-process-services` |
 | Logfire | The `logfire-*` skill matching instrumentation, querying, or UI work |
@@ -160,18 +160,16 @@ APP_ENV=dev make start
 make help                   # Application commands
 make help-dev               # Development, tests and release commands
 make health                 # Readiness through the active frontend or gateway
-make log SERVICE=backend
+make log SERVICE=back
 make tests                  # Server probes with disposable PostgreSQL
 make tests-rust-agent       # Rust agent and Chat workflows
-make tests-python           # Archived Python reference tests
-make tests-python ARGS='app/agent/tests/test_registry.py'
+make tests-process-python   # Rust BPMN, TLS test peer and disposable Python images
 make typecheck
 make architecture-check
 make project-context        # Regenerate the deterministic project map
 make project-context-check  # Check that it still matches the code
 make docs-prepare           # Regenerate maps and check the FR/EN documentation corpus
 make docs-update            # Dev: preparation + active corpus check + text index
-make architecture-baseline  # Reduce/update coupling debt after reviewing the diff
 make sync-db                # Dev only: DbAdmin schema/datasets, without restarting
 make update                 # Source build and online handover in every APP_ENV
 make update RELEASE_DIR=... # Online handover with qualified immutable images
@@ -181,10 +179,9 @@ make restore FILE=...       # Verified offline restore; keep services stopped af
 
 - Use `make` targets whenever they exist.
 - The frontend supports hot reload. Changes to the Rust server require a rebuild.
-- Backend tests use an ephemeral PostgreSQL database. Never run `pytest` in the development
-  container.
+- Backend tests use an ephemeral PostgreSQL database.
 - Native Rust DbAdmin owns the `public` schema, migration actions, reference datasets and
-  privileges. Preserve historical data and test upgrades against the archived reference.
+  privileges. Preserve historical data and test upgrades using synthetic historical data and previous Rust releases.
   In development, `make sync-db` calls the Rust server. On a running site, `make update`
   verifies compatibility and switches traffic online or refuses the change. Only an
   already stopped installation runs native convergence. New installations include
@@ -193,18 +190,15 @@ make restore FILE=...       # Verified offline restore; keep services stopped af
 
 The installed server is Rust, Axum and SQLx in `back/`, with PostgreSQL 17 and
 pgvector. The frontend uses Vue 3, Quasar 2, Pinia 4, Vue Router 5, vue-i18n 11 and
-TypeScript. Docker Compose runs `rust-backend` as the sole API, WebSocket and
+TypeScript. Docker Compose runs `back` as the sole API, WebSocket and
 background worker service. Keep all deployed routes on this server.
 
-The `back-python/` archive retains the Python 3.14, FastAPI, Pydantic 2 and
-SQLAlchemy 2 reference for isolated tests, fixtures and migration checks. It is
-outside the installed runtime. Use the Rust server for new backend behavior and
-verify compatibility on real consumer workflows before claiming parity.
+Keep backend changes and regression tests in Rust. Upgrade and browser checks use
+the current sources or pinned Rust images and disposable databases.
 
 ## Repository architecture
 
 The active module lists are `back/modules.rs` and `front/modules.ts`.
-`back-python/modules.py` describes the historical reference only.
 
 | Layer | Responsibility | Dependency rule |
 |---|---|---|
@@ -215,10 +209,8 @@ The active module lists are `back/modules.rs` and `front/modules.ts`.
 | `front/app` | Domain pages and state | Declared modules and file-based routes |
 | `front/bridge` | External system configuration and guides | Contributes to generic screens without duplicating business domains |
 
-Expose stable Rust interfaces through the owning module's public API. The archived
-Python equivalent is the root package or a public module named `contracts.py`,
-`facade.py`, or `interface.py`. Avoid importing another domain's internal service
-or ORM model. Composition imports during bootstrap are an exception.
+Expose stable Rust interfaces through the owning module’s public API. Keep composition
+imports in bootstrap code.
 
 ### Resource domain boundaries
 
@@ -241,7 +233,7 @@ persistence and API tests whenever resource creation, storage or listing changes
 
 - `app.agent` is the single facade and contract: drivers, registry, dispatcher, planner,
   model resolution, streaming, and result application.
-- The Rust server uses Rig and Claude Agent. The archived reference uses Pydantic AI.
+- The Rust server uses Rig and Claude Agent.
 - `app.work` owns persistence, transitions, leases, attempts, and the scheduler. It provides
   a port to `app.agent`; `app.agent` never imports `app.work`.
 - `app.harnesses` selects independently operated OpenAI Messages endpoints; execution still goes through the
@@ -281,6 +273,11 @@ MCP tools, connections, and files use the contracts of `app.services`, `app.mcp`
 workflows can execute through the n8n bridge, and the native engine executes BPMN processes. See
 `docs/fr/dev/native-processes.md` for its supported executable profile and remaining limits.
 
+Keep `process-runner/` independent. It owns disposable Python execution for
+Process activities and Monty calculations. Rust persists the workflow and
+communicates over authenticated HTTPS. Never run user code in the server
+or mount the runner's Docker socket in the application.
+
 Never create a process definition, run, or engine adapter to wrap a standalone function,
 MCP tool, or technical operation. Duration, callbacks, retries, and durable tracking do
 not make an operation a business workflow; its owning domain retains that state.
@@ -298,9 +295,6 @@ that language for the content under test.
 
 - Use Axum, SQLx and the existing Rust domain interfaces. Keep PostgreSQL changes
   in the owning Rust module and exercise persistence with disposable PostgreSQL.
-- In the Python archive, keep strict Pyright types, limit `Any` to dynamic boundaries
-  and use SQLAlchemy 2 with `Mapped[T]`, `mapped_column`, async queries and the
-  contextual session provided by `core.database`.
 - A primary key is either an auto-incrementing integer or a UUID. A column whose name ends
   in `_id` is exclusively a real foreign key to another table's primary key, with the same
   type. Identifiers provided by an external system use an explicit name such as `external_id`,
@@ -308,7 +302,7 @@ that language for the content under test.
 - Business logic belongs in domain functions/services; routers validate, authorize,
   and delegate.
 - Protect endpoints with the existing RBAC mechanism and test denials as well as successes.
-- Use `tracing` for the Rust server and Loguru for the archived Python reference.
+- Use `tracing` for the Rust server.
 
 ### Frontend
 
@@ -466,7 +460,7 @@ that language for the content under test.
   regenerating it or running static documentation checks. After startup, it refreshes the active
   backend's index and checks the result before reporting success; do not bypass indexing failures
   by copying files into a container or changing agent permissions.
-- Reduce `back-python/architecture.toml` and `back-python/architecture-baseline.json` when a dependency,
+- Reduce `front/architecture-baseline.json` when a dependency,
   private import, or cycle disappears. Never increase the baseline without explicit review.
 - Add or update a decision in `project/decisions/` when a structural choice changes.
 - Update `project/plans/README.md` when a plan changes status. A `design` or `approved` plan

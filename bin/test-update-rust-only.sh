@@ -19,8 +19,10 @@ set -euo pipefail
 printf '%s\n' "$*" >> "$STANDALONE_TRACE"
 source "$TEST_ONLINE_DOCKER"
 case " $* " in
-    *" ps --all --quiet rust-backend "*)
-        if [[ "$failure" != absent ]]; then echo rust-container; fi ;;
+    *" ps --all --quiet back "*)
+        if [[ "$failure" != absent && "${TEST_PREVIOUS_SERVER:-}" != yes ]]; then echo rust-container; fi ;;
+    *" ps --all --quiet backend "*) ;;
+    *" inspect "*io.galaris.deployment*) echo rust-only-v1 ;;
     *" inspect "*config_files*)
         if [[ "$failure" == release ]]; then echo "$PWD/compose.yaml,$PWD/compose.release.yaml"
         elif [[ "$failure" == unrelated ]]; then echo "/other/compose.yaml,/other/compose.rust-only.yaml"
@@ -29,6 +31,8 @@ case " $* " in
     *" inspect "*Config.User*)
         if [[ "$failure" == identity ]]; then echo 0:0; else echo 102:103; fi ;;
     *" config --format json "*) echo '{}' ;;
+    *" dbadmin volume-overlay "*) cat >/dev/null; echo 'services: {}' ;;
+    *" dbadmin init-data-volume --runs-only "*) if [[ "$failure" == runs ]]; then exit 33; fi ;;
     *" storage-compose"*|*" validate-standalone-compose "*)
         cat >/dev/null
         if [[ "$failure" == target && "$*" == *validate-standalone-compose* ]]; then exit 31; fi
@@ -43,7 +47,7 @@ chmod +x "$sandbox/tools/docker"
 export PATH="$sandbox/tools:$PATH"
 git init -q --initial-branch=main "$seed"
 cp "$repo/"{Makefile,compose.yaml,compose.tools.yaml} "$seed/"
-cp "$repo/bin/"{start-rust-only,init-rust-runtime,update-journal,update-source}.sh "$repo/bin/redact-update-log.awk" "$seed/bin/"
+cp "$repo/bin/"{start-rust-only,init-rust-runtime,init-data-volume,update-journal,update-source}.sh "$repo/bin/redact-update-log.awk" "$seed/bin/"
 printf '.env\n/artifacts/\ncompose.override.yaml\n' > "$seed/.gitignore"
 git -C "$seed" add .
 git -C "$seed" commit -qm 'Companion-only fixture'
@@ -81,10 +85,11 @@ refuse_selection() {
     if grep -Eq ' (build|run|stop|up|rm|start|exec) ' "$STANDALONE_TRACE"; then exit 1; fi
 }
 check_start() {
-    grep -q 'compose.override.yaml .*compose.rust-only.yaml build rust-backend frontend$' "$STANDALONE_TRACE"
-    grep -q ' rust-backend dbadmin synchronize --python-coexist$' "$STANDALONE_TRACE"
+    grep -q 'compose.override.yaml .*compose.rust-only.yaml build back frontend$' "$STANDALONE_TRACE"
+    grep -q ' back dbadmin synchronize$' "$STANDALONE_TRACE"
+    grep -q ' back dbadmin init-data-volume --runs-only$' "$STANDALONE_TRACE"
     grep -q 'compose.rust-only.yaml up -d .*--wait ' "$STANDALONE_TRACE"
-    grep -q 'rust-backend galaris-backend documentation refresh --expected-revision' "$STANDALONE_TRACE"
+    grep -q 'back galaris-backend documentation refresh --expected-revision' "$STANDALONE_TRACE"
     if grep -Eq ' (run|build|exec) (.* )?backend( |$)' "$STANDALONE_TRACE"; then exit 1; fi
     cmp "$site/.env" "$sandbox/original.env"
     cmp "$site/compose.override.yaml" "$sandbox/original.override"
@@ -123,9 +128,20 @@ failure=symlink run_update GIT_UPDATE=0 VERSION=missing
 check_start
 target=_update-backend run_update
 check_start
+TEST_PREVIOUS_SERVER=yes TEST_APPLICATION_STATE=running refuse_selection GIT_UPDATE=0
+TEST_PREVIOUS_SERVER=yes run_update GIT_UPDATE=0
+check_start
+awk '/ back dbadmin synchronize$/ { sync_at=NR }
+     /^rm 0+9$/ { removed=NR }
+     / up -d / { started=NR }
+     END { exit !(sync_at && removed > sync_at && started > removed) }' "$STANDALONE_TRACE"
 if failure=target run_update GIT_UPDATE=0; then echo 'Mismatched target accepted' >&2; exit 1; fi
 if grep -Eq ' (stop|rm|up) ' "$STANDALONE_TRACE"; then exit 1; fi
-if failure=schema run_update GIT_UPDATE=0; then echo 'Schema failure ignored' >&2; exit 1; fi
+if failure=runs run_update GIT_UPDATE=0; then echo 'Run storage failure ignored' >&2; exit 1; fi
+if grep -Eq ' (stop|rm|up) ' "$STANDALONE_TRACE"; then exit 1; fi
+grep -q 'stage=data-volume .*exit_code=33 command=initialize-run-storage' "$site"/artifacts/updates/*.log
+if TEST_PREVIOUS_SERVER=yes failure=schema run_update GIT_UPDATE=0; then echo 'Schema failure ignored' >&2; exit 1; fi
+if grep -q '^rm ' "$STANDALONE_TRACE"; then exit 1; fi
 test -d "$site/artifacts/.dbadmin-pending"
 if grep -Eq ' (up|rm) ' "$STANDALONE_TRACE"; then exit 1; fi
 grep -q 'stage=rust-schema .*exit_code=32' "$site"/artifacts/updates/*.log

@@ -2,9 +2,9 @@
 
 # Provider parameter compatibility
 
-Audit dated September 12, 2026. Sources of truth are the policies under `back-python/bridge/`,
-the contract in `back-python/app/llm/request_parameters.py` and HTTP scenarios in
-`back-python/tests/test_provider_parameters.py`. The structural decision is
+The September 2026 review covered provider policies,
+the contract in `request_parameters` and HTTP scenarios in
+`test_provider_parameters`. The structural decision is
 [ADR 0088](../../../project/decisions/0088-provider-request-parameters.md).
 
 ## Current contract — September 14, 2026
@@ -73,7 +73,7 @@ a validation error naming fields without exposing their values. User JSON schema
 and message content are not traversed. Validation runs again after bridge transformation and
 during authentication refresh; a late rejection finalizes the trace as an error.
 
-`back-python/tests/fixtures/provider_parameters.json` contains examples for every control and accepted
+`provider_parameters.json` contains examples for every control and accepted
 field lists for simulated endpoints. It is independent of production policies: never regenerate
 it from their allowlists. Tests fail when a control has no example, an outgoing field lacks
 review or a catalog provider lacks a scenario. A catalog provider without an explicit policy
@@ -94,13 +94,12 @@ To add a parameter:
 
 1. Check endpoint contracts and classify the field in `CONTROL_PARAMETERS`, or its nested
    field in `NESTED_PARAMETERS`. Content fields belong in `PAYLOAD_PARAMETERS`.
-2. First check Pydantic AI settings, profiles and integrations. Keep endpoint constraints
+2. First check provider settings, profiles and integrations. Keep endpoint constraints
    independent of model names in provider configuration. Record SDK gaps in the convergence
    plan instead of adding model-name heuristics. Never silently remove a functional capability.
 3. Add its example and justified permissions to the independent fixture. The entire matrix
    will automatically exercise it; add a specific scenario for interactions with other fields.
-4. Run `make tests-providers`, then the usual checks. This suite is also collected by
-   `make tests-python`, `make tests-coverage` and the GitHub/GitLab backend CI jobs.
+4. Run `make tests-providers` to exercise native agent inference.
 
 This closed vocabulary replaces unrestricted forwarding of undeclared native extensions on
 the text gateway. Legitimate extensions now require a contract and a scenario.
@@ -113,7 +112,7 @@ code, without a discovery request on every generation.
 | Provider | Main adaptation | Reference |
 |---|---|---|
 | OpenAI API | Astra: no sampling; GPT-5: version/effort restrictions; native token caps | [OpenAI](https://developers.openai.com/api/docs/guides/latest-model), [GPT-5.1](https://developers.openai.com/api/docs/models/gpt-5.1), [GPT-5.6](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-5.6) |
-| ChatGPT (`openai-codex`) | Additional endpoint restrictions, including temperature, top-p and output cap | `back-python/bridge/openai/codex.py`, `back-python/tests/test_codex_provider.py`; reproduced production rejection |
+| ChatGPT (`openai-codex`) | Additional endpoint restrictions, including temperature, top-p and output cap | `codex`, `test_codex_provider`; reproduced production rejection |
 | Anthropic API | OpenAI compatibility without adjustable effort; generation-specific sampling, temperature ≤ 1, temperature/top-p exclusion | [Claude compatibility](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk) |
 | DeepSeek | V4: separate Chat effort and thinking toggle; sampling removed with thinking; forced tools rejected with thinking | [Thinking](https://api-docs.deepseek.com/guides/thinking_mode/), [Responses](https://api-docs.deepseek.com/api/create-response/) |
 | Gemini | Gemini effort scale; disabling restricted to relevant models; temperature preserved | [Google compatibility](https://ai.google.dev/gemini-api/docs/openai) |

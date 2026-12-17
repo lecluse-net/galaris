@@ -9,18 +9,18 @@ Il gère la connexion SQLx, les requêtes de catalogue, le format des lignes et
 l’échappement SQL. Les managers de tables, de données et de DDL l’utilisent.
 PostgreSQL est le seul pilote livré.
 
-Le service `rust-backend` est la seule autorité pour le schéma, les migrations de
+Le service `back` est la seule autorité pour le schéma, les migrations de
 données, le catalogue de référence et les privilèges. En développement,
 `make sync-db` synchronise le catalogue natif, qui conserve les tables et champs
 nécessaires à la reprise des données historiques. Le moteur compare les catalogues PostgreSQL et préserve les tables hors
-catalogue. Les commandes ci-dessous s’exécutent dans le service `rust-backend` sous
+catalogue. Les commandes ci-dessous s’exécutent dans le service `back` sous
 la forme `galaris-backend dbadmin COMMANDE`.
 
 Sur un site actif, `make update` vérifie la compatibilité avec `dbadmin verify-online`
 en lecture seule. Si une migration est nécessaire, la commande laisse le site en service.
 Planifiez alors un arrêt et sauvegardez les données. Après `make stop`, `make update`
 lance la synchronisation avec l’image Rust candidate. Seul `converged` autorise le démarrage.
-La commande vérifie la disponibilité de `rust-backend` à travers le frontend,
+La commande vérifie la disponibilité de `back` à travers le frontend,
 puis actualise l’index des guides embarqués. Un échec de synchronisation laisse
 les services applicatifs arrêtés et conserve les diagnostics assainis dans
 `artifacts/updates/`. Il n’existe aucun repli sur Atlas.
@@ -33,12 +33,11 @@ d’avant migration et le stockage correspondant, puis utilisez les images d’o
 `make tests-backup` exerce les commandes de sauvegarde et de restauration.
 
 Pour qualifier des images locales sur des données historiques jetables, lancez
-`bash bin/test-rust-deployment.sh` avec `RUST_DBADMIN_LEGACY_IMAGE` (Python 0.3.1),
+`bash bin/test-rust-deployment.sh` avec `RUST_DEPLOYMENT_PREVIOUS_IMAGE`,
 `RUST_DEPLOYMENT_TEST_IMAGE` (Rust) et `RUST_DEPLOYMENT_TEST_FRONT_IMAGE` (frontend).
 L’image `pgvector/pgvector:pg17` doit aussi être disponible localement.
 Le scénario vérifie la contention, la migration et son rejeu, le proxy vers Rust,
 l’index des guides et la restauration dans une base et un volume distincts.
-L’image Python sert uniquement à préparer et restaurer l’historique.
 
 Le binaire Rust prépare le volume avec `dbadmin init-data-volume`. Avant de retirer
 les anciennes variables de `.env`, le déploiement vérifie les secrets persistés
@@ -90,7 +89,7 @@ et de l’énumération d’état. La synchronisation réelle adapte les référ
 les privilèges installés. Si le nom cible est déjà occupé, DbAdmin arrête la mise à niveau
 sans fusionner les tables. Voir la [décision Work](../../../project/decisions/0336-work-domain.md).
 
-Le registre `back/modules.rs` reprend les modules déclarés côté Python.
+Le registre `back/modules.rs` déclare les modules actifs.
 Chaque module déclare ses tables, ses ENUM et ses codes de privilèges lorsqu’il
 en possède. DbAdmin enregistre ces codes et les associe au rôle administrateur.
 Les modèles applicatifs et les bridges peuvent ainsi préparer leur stockage avant
@@ -996,16 +995,4 @@ nécessitent le chemin de sauvegarde PostgreSQL habituel. La qualification de
 la reprise des actions historiques de Galaris et des API Rust suit le plan de
 [migration progressive](../../../project/plans/migration-progressive-rust.md).
 
-`make tests-rust-dbadmin` lance les tests du moteur DbAdmin et ses scénarios
-d’intégration sur le backend Rust et un PostgreSQL jetable, sans frontend. Avec
-`RUST_DBADMIN_LEGACY_IMAGE` défini sur une image Python locale, la suite crée aussi
-une base avec cette image, prévisualise la montée si elle retrouve le catalogue
-historique des Services, puis synchronise deux fois avec Rust. Elle contrôle le
-catalogue après prévisualisation et après le rejeu, la contention sur le verrou
-partagé avec Python, les réglages, la clé de signature et la conservation d’un
-Travail avec sa tentative et son bail.
-Pour rejouer uniquement cette montée, lancer
-`make tests-rust-upgrade RUST_DBADMIN_LEGACY_IMAGE=<image-python-locale>`.
-Cette cible exige une image Python existante, la sélectionne par son identité
-immuable et exécute les deux binaires sur un réseau Docker interne. Elle qualifie
-la convergence de DbAdmin, sans remplacer le parcours `make update`.
+`make tests-rust-dbadmin` vérifie le moteur et ses intégrations sur PostgreSQL jetable. `make tests-rust-upgrade` injecte des données historiques synthétiques et vérifie le verrou PostgreSQL, les secrets chiffrés, la clé de signature et le rejeu de la synchronisation. Pour exercer deux versions distinctes du serveur, utilisez `make tests-upgrade` avec une image Rust précédente.

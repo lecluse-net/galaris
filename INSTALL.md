@@ -22,11 +22,11 @@ before running `make start`, `make restart` or `make update`.
 make start
 ```
 
-The Rust server in `back/` runs as the Compose service `rust-backend`.
+The Rust server in `back/` runs as the Compose service `back`.
 It handles all API traffic, WebSocket connections and background
 jobs. Use a new Compose project, empty storage and an empty database for
 a fresh installation. Rust DbAdmin prepares storage, initializes PostgreSQL
-and checks internal secrets before startup. The Python reference remains in `back-python/`.
+and checks internal secrets before startup.
 
 1. Open <http://localhost:8484> (or your configured address).
 2. Click **Log in** and create the first administrator account.
@@ -82,19 +82,23 @@ checks the actual database state before services resume. Keep the pending marker
 in place and review the redacted journal in `artifacts/updates/` if the problem persists. To go back,
 restore the pre-upgrade backup and matching files before starting the previous version.
 Never connect an older release to the migrated database. The source updater
-requires an installed `rust-backend` service and checks that the target supports
-standalone Rust before checkout.
+checks that the target supports standalone Rust before checkout. For a source
+installation still named `rust-backend`, run `make stop` with the previous
+Compose files before switching revisions. Rename the service in local overrides
+to `back`, then run `make update` from the new sources. Keep the stopped container
+until the updater verifies its storage identity and completes DbAdmin. If this
+step fails, retry `make update` with the same sources.
 The historical Service transfers now run in the existing `public` schema. The full
 DbAdmin update still uses a temporary comparison schema and can require an archive schema.
 See the [database administration guide](docs/en/dev/dbadmin.md) for details.
 
 ## Migration checks
 
-Before upgrading a legacy source installation, let pending Python jobs finish
-and back up the database, files and encryption keys. Retain the old Python
-backend container and image until migration finishes. Keep the same `APP_ENV`,
-mounts and Compose project. Both `make start` and `make restart` migrate supported
-legacy installations to Rust. Subsequent starts reuse the installed containers.
+Direct upgrades require an existing standalone Rust installation. For an older
+layout, first finish pending jobs, back up the database, files and encryption
+keys, and migrate with an intermediate release supporting that layout. Keep
+the same environment, mounts and Compose project. Startup refuses mixed or
+incomplete deployments.
 
 Check login, a Chat reply after reloading the page and the outcome of a representative
 job before resuming normal activity. Some older workflows still need qualification.
@@ -106,16 +110,14 @@ recovery. Never remove the DbAdmin fence to bypass a failed initialization.
 
 ## BACKUP AND RESTORE
 
-Keep the installed `rust-backend` image and the SSH executor sharing its `/data`
+Keep the installed `back` image and the SSH executor sharing its `/data`
 root. Backup and restore use the installed Rust binary and its PostgreSQL
-clients (`pg_dump`, `pg_restore`, `psql`) in a temporary container. These
-operations need no Python backend image after migration.
+clients (`pg_dump`, `pg_restore`, `psql`) in a temporary container.
 
 For a release, retain the complete `RELEASE_DIR` at its original path and the
 qualified images. Deployment, backup and restore run `galaris-backend release promote`
 offline in the Rust image to check the evidence and effective Compose configuration.
-The Python reference image is used only for test fixtures on the qualification
-host. Keep its recorded identity (`REFERENCE_IMAGE_ID`) in the bundle.
+Only native version 3 evidence is accepted.
 
 ```bash
 make save
@@ -162,6 +164,6 @@ make start
 Run `make help` for the application commands. Use `make health` to check the API,
 database and workers through the running frontend or gateway. A failed or degraded
 probe returns a nonzero exit code. Follow logs with `make log` or filter them with
-`make log SERVICE=backend`. Development and test commands are listed by `make help-dev`.
+`make log SERVICE=back`. Development and test commands are listed by `make help-dev`.
 
 See the [detailed installation guide](docs/en/admin/installation.md) for advanced configuration.

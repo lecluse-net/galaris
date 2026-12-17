@@ -1,0 +1,11 @@
+# Use the qualified pair in the isolated Chat/Work browser journey.
+services:
+    backend:
+        image: ${GALARIS_RELEASE_RUST_IMAGE:?required}
+        build: !reset null
+        pull_policy: never
+        volumes: !reset []
+    agent-ui:
+        image: ${GALARIS_RELEASE_FRONTEND_IMAGE:?required}
+        build: !reset null
+        pull_policy: never

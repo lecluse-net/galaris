@@ -2,6 +2,10 @@
 
 # Editorial validation corpus for the Lab
 
+For the scripts on this page, `make legacy-clients` builds the
+`galaris-reference-tools:local` image. Its `/app` directory holds the scripts
+and corpora. Use `--base-url` to target the authorized test API.
+
 ## Measure operating knowledge before and after
 
 `operating_knowledge_corpus_fr.json` and `_en.json` each add 16 synthetic cases: native Goal
@@ -19,13 +23,7 @@ Receipt arguments are compared after
 binding only declared defaults: omitting an optional argument is not a false failure, while
 a genuinely different value remains rejected.
 
-In development, `make benchmark-operating-knowledge ARGS='--max-cost 5'` freezes inputs,
-schemas, simulated responses, prompts, model and reasoning without model calls. Add `--run`
-to compare the same production prompt builder and executor-specific instructions, changing
-only the common operating guide between arms. The executor-profile model is used throughout,
-including text and voice cases; neither STT nor TTS is tested. The 32 new cases, 40 existing
-capability/decision/transfer cases and 48 text/voice cases provide 120 scenarios, three
-repetitions and 720 evaluations by default.
+Real-provider journeys require an isolated installation, dedicated accounts and explicit authorization. Tools tied to retired internal interfaces have been removed. Verify persisted effects through public APIs and record untested cases.
 
 To compare a complete prompt consolidation, freeze a reference before changing sources, then
 pass `--baseline-prompts /tmp/operating-benchmark.<reference>/prompts.json` to the next campaign.
@@ -45,29 +43,22 @@ Missing call measurements, unknown costs and failures stay explicit. The cost th
 is checked between evaluations; in-flight calls may exceed it. Infrastructure failures stop
 admission and preserve evidence; an incomplete run cannot establish a complete comparison.
 
-Resume missing evaluations with identical limits:
-`BENCHMARK_EVIDENCE_DIR=artifacts/operating-benchmark.<identifier> make benchmark-operating-knowledge ARGS='--max-cost 5 --resume --run'`.
-
 ## Comparing embedded harnesses
 
-Chat cases check the same Pydantic AI engine under both assignments. Work cases compare the
-Pydantic AI and Claude Agent executors.
+Chat cases check the same Rig Core engine under both assignments. Work cases compare the
+Rig Core and Claude Agent executors.
 
 On an isolated instance started with `APP_ENV=qualification`, create two test agents with identical instructions,
 manager, teams, explicit profile and effective permissions. Assign
 `internal` to one agent and `claude_embedded` to the other. Use synthetic data and test Services.
 Set the agent IDs, shared model and candidate revision in a copy of
-`back-python/lab-embedded-harnesses.example.json`. Set that model and reasoning effort for the profile's
+lab-embedded-harnesses.example.json. Set that model and reasoning effort for the profile's
 **Low text** and **Standard text** usages. Set the provider's spending cap on its test account.
 The campaign's monetary limit applies to observed cost between trials and the last trial can
 exceed it.
 
 Freeze the campaign in a new report under `artifacts/` first.
 
-```bash
-make benchmark-embedded-harnesses ARGS='--campaign - --output -' \
-  < artifacts/harness-campaign.json > artifacts/harness-preview.jsonl
-```
 
 On the same instance, add `--run` and supply a dedicated API token for the test user through
 `LAB_ACCESS_TOKEN`. Its role needs read access to agents, connections, models, rounds, LLM
@@ -103,12 +94,12 @@ Published observations, including failures, are never replayed. Local rescoring
 calls and retains original scores and the reason for an oracle correction. Public synthetic
 corpora are neither a private production holdout nor evidence of real business effects.
 
-`back-python/app/lab/reference_corpus.json` contains six versioned synthetic cases: concurrent HTML
+`reference_corpus.json` contains six versioned synthetic cases: concurrent HTML
 editing, attachment URIs without a console, document prompt injection, unconfirmed delivery,
 HTML versus Markdown, and usage without an imposed budget. They exercise executor responses and review
 of proposed actions; they do not prove actual delivery or success on real work_items.
 
-Inside the backend container, `python scripts/import_lab_reference.py` displays the corpus.
+Inside the reference container, `python scripts/import_lab_reference.py` displays the corpus.
 `python scripts/import_lab_reference.py --install` imports it through the local API using an
 authorized user's token in `LAB_ACCESS_TOKEN`. Never commit that token. `--base-url` also
 accepts an HTTPS installation. Import refuses an existing dataset with the same name,
@@ -385,7 +376,7 @@ search. work items, text and voice reuse the same contract simulator, which neve
 functions. Candidate-facing descriptions do not present admission as an effect-free proposal.
 Complete text and voice transport tool mounting remains outside this prompt benchmark's scope.
 
-Inside the backend container, preview and import each language using the same authenticated
+Inside the reference container, preview and import each language using the same authenticated
 contract described above:
 
 ```bash

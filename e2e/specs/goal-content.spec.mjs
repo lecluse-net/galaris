@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 import { selectOption } from '../select-option.mjs'
@@ -8,7 +9,7 @@ test('Goal descriptions and private categories persist while tracking stays inde
     expect(response.ok(), await response.text()).toBeTruthy()
     return response.json()
   }
-  const fixture = await checked(await request.post('/api/__test/seed'))
+  const fixture = await seedAccount()
   const renamedTitle = `Renamed synthetic Goal ${fixture.agent_id}`
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)

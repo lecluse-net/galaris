@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { openCustomService, addServiceProtocol } from '../services.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
 import { test, expect } from '@playwright/test'
@@ -12,7 +13,7 @@ for (const mobile of [false, true]) {
     if (mobile) await page.setViewportSize({ width: 390, height: 844 })
     const pageErrors = collectPageErrors(page)
     await page.addLocatorHandler(notificationPrompt(page), prompt => prompt.getByRole('button', { name: /^(Plus tard|Later|稍后)$/, exact: true }).click())
-    const fixture = await (await request.post('/api/__test/seed')).json()
+    const fixture = await seedAccount()
     const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
     await page.goto('/user/login')
     await refresh

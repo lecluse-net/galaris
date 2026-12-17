@@ -57,7 +57,7 @@ pub(super) fn endpoint(value: &str) -> Option<&str> {
 
 /// JavaScript publishes milliseconds since the epoch, including a possible fraction.
 pub(super) fn expiration(milliseconds: f64) -> Option<DateTime<Utc>> {
-    // Keep the UTC range accepted by the Python reference and reject overflow.
+    // Keep the supported UTC range and reject overflow.
     if !milliseconds.is_finite() || !(0.0..253_402_300_800_000.0).contains(&milliseconds) {
         return None;
     }

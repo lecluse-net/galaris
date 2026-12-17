@@ -58,7 +58,7 @@ services:
       interval: 1s
       timeout: 3s
       retries: 20
-  rust-backend:
+  back:
     image: ${ONLINE_TEST_IMAGE}
     networks: [galaris_net, executor_net]
     environment:
@@ -100,20 +100,20 @@ USER nginx
 EXPOSE 8484
 DOCKER
 for version in a b broken; do
-    if [[ "$version" == broken ]]; then sed -i 's/set $api_backend rust-backend:8000;/set $api_backend invalid:8000;/' nginx.conf; fi
+    if [[ "$version" == broken ]]; then sed -i 's/set $api_backend back:8000;/set $api_backend invalid:8000;/' nginx.conf; fi
     docker build --network none -q -t "$project-front:$version" --build-arg GENERATION="$version" .
 done
 export FRONT_IMAGE="$project-front:a"
 "${base[@]}" up -d --wait --pull never postgres
-"${base[@]}" run --rm --no-deps -T --pull never --user 0:0 --entrypoint chown rust-backend 65534:65534 /data/files
-"${base[@]}" run --rm --no-deps -T --pull never rust-backend dbadmin synchronize --python-coexist --mode test >/dev/null
+"${base[@]}" run --rm --no-deps -T --pull never --user 0:0 --entrypoint chown back 65534:65534 /data/files
+"${base[@]}" run --rm --no-deps -T --pull never back dbadmin synchronize --mode test >/dev/null
 online_bootstrap
 "${online_stack[@]}" up -d --pull never
 online_finish_bootstrap
 online_before_update "${base[@]:2}"
 [[ "$application_state" == running ]]
 gateway=$(online_container edge)
-initial=$(online_container rust-backend)
+initial=$(online_container back)
 fetch() {
     docker exec "$gateway" wget -T 3 -t 1 -qO- "http://127.0.0.1:8484/$1"
 }
@@ -132,7 +132,7 @@ authenticated() {
 authenticated -X PUT "$api/auth/me/help-dismissals/before" >/dev/null
 export FRONT_IMAGE="$project-front:broken"
 if online_update; then echo 'Invalid proxy accepted.' >&2; exit 1; fi
-[[ ! -e "$pending" && $(online_container rust-backend) == "$initial" && $(fetch '') == a ]]
+[[ ! -e "$pending" && $(online_container back) == "$initial" && $(fetch '') == a ]]
 online_proxy active
 export FRONT_IMAGE="$project-front:b"
 sql() {
@@ -140,7 +140,7 @@ sql() {
 }
 sql 'ALTER TABLE dbadmin_runs ADD COLUMN unexpected_column int'
 if online_update; then echo 'Schema drift accepted.' >&2; exit 1; fi
-[[ $(online_container rust-backend) == "$initial" ]]
+[[ $(online_container back) == "$initial" ]]
 sql 'ALTER TABLE dbadmin_runs DROP COLUMN unexpected_column'
 before=$(sql 'SELECT count(*) FROM dbadmin_runs')
 # A failure after a write on the candidate must not replay that request.
@@ -158,7 +158,7 @@ pause_after_routing
 authenticated -X PUT "$api/auth/me/help-dismissals/rollback" >/dev/null
 docker stop --timeout 15 "$candidate"
 if online_resume; then echo 'Dead candidate was accepted.' >&2; exit 1; fi
-[[ ! -e "$pending" && $(online_container rust-backend) == "$initial" && $(fetch '') == a ]]
+[[ ! -e "$pending" && $(online_container back) == "$initial" && $(fetch '') == a ]]
 online_proxy active
 authenticated "$api/auth/me/help-dismissals" | jq -e 'sort==["before","rollback"]' >/dev/null
 docker exec "$gateway" sh -ec '
@@ -192,7 +192,7 @@ online_update
 wait "$transfer"
 unset transfer
 [[ $(<stream-result) == 204 ]]
-[[ $(online_container rust-backend) != "$initial" && ! -e "$pending" ]]
+[[ $(online_container back) != "$initial" && ! -e "$pending" ]]
 [[ $(fetch '') == b && $(fetch assets/a.js) == a && $(fetch assets/b.js) == b ]]
 online_proxy active
 authenticated "$api/auth/me/help-dismissals" | jq -e 'sort==["before","rollback","stream"]' >/dev/null
@@ -202,7 +202,7 @@ pause_after_routing
 [[ $(fetch '') == a ]]
 authenticated -X PUT "$api/auth/me/help-dismissals/during" >/dev/null
 online_resume
-[[ ! -e "$pending" && $(online_container rust-backend) == "$candidate" ]]
+[[ ! -e "$pending" && $(online_container back) == "$candidate" ]]
 [[ $(fetch '') == a && $(online_container edge) == "$gateway" ]]
 online_proxy active
 authenticated "$api/auth/me/help-dismissals" | jq -e 'sort==["before","during","rollback","stream"]' >/dev/null
@@ -224,7 +224,7 @@ printf 'Two handovers, %s successful HTTP probe pairs, zero failures.\n' "$count
 
 # In development the published Vite process must keep serving its original
 # port while the proxy switches the backend. Run Vite with the actual proxy.
-"${online_stack[@]}" rm -s -f edge rust-backend frontend
+"${online_stack[@]}" rm -s -f edge back frontend
 export APP_ENV=dev APP_NAME=$project FRONT_IMAGE="$project-front:dev"
 standalone=("${base[@]}" -f compose.rust-only.yaml)
 mkdir front
@@ -243,7 +243,7 @@ online_bootstrap
 "${online_stack[@]}" up -d --pull never
 online_finish_bootstrap
 gateway=$(online_container edge)
-initial=$(online_container rust-backend)
+initial=$(online_container back)
 vite=$(online_container frontend)
 binding=$("${online_stack[@]}" port frontend 8484)
 printf 'FROM %s\nLABEL fixture=next\n' "$ONLINE_TEST_IMAGE" |
@@ -253,11 +253,11 @@ online_before_update "${base[@]:2}"
 [[ "$application_state" == running ]]
 echo ' ' >> front/package-lock.json
 if online_update; then echo 'Outdated Vite dependencies accepted.' >&2; exit 1; fi
-[[ $(online_container rust-backend) == "$initial" && $(online_container frontend) == "$vite" ]]
+[[ $(online_container back) == "$initial" && $(online_container frontend) == "$vite" ]]
 online_proxy active
 cp "$repo/front/package-lock.json" front/
 online_update
 online_proxy active
-[[ $(online_container rust-backend) != "$initial" && $(online_container frontend) == "$vite" ]]
+[[ $(online_container back) != "$initial" && $(online_container frontend) == "$vite" ]]
 [[ $(online_container edge) == "$gateway" && $("${online_stack[@]}" port frontend 8484) == "$binding" ]]
 echo 'Development handover preserved Vite and its published port.'

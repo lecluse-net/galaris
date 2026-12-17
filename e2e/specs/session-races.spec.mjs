@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { createDocument } from '../documents.mjs'
 import { leaveLoadingDocument, observeSubscriptions } from '../document-subscription-race.mjs'
 import { test, expect } from '@playwright/test'
@@ -13,7 +14,7 @@ async function signIn(page, fixture) {
 
 test('page subscriptions stop on navigation while global message notifications remain active', async ({ page, request }) => {
   const subscriptions = observeSubscriptions(page)
-  const fixture = await (await request.post('/api/__test/seed')).json()
+  const fixture = await seedAccount()
   await signIn(page, fixture)
   await expect.poll(subscriptions.ready).toBe(true)
   await page.locator('a[href="/params"]').first().click()
@@ -39,7 +40,7 @@ test('page subscriptions stop on navigation while global message notifications r
 
 test('leaving goals during its initial load does not leave an orphan live subscription', async ({ page, request }) => {
   const subscriptions = observeSubscriptions(page)
-  const fixture = await (await request.post('/api/__test/seed')).json()
+  const fixture = await seedAccount()
   await signIn(page, fixture)
   await expect.poll(subscriptions.ready).toBe(true)
   await page.locator('a[href="/params"]').first().click()
@@ -70,7 +71,7 @@ test('leaving goals during its initial load does not leave an orphan live subscr
 
 test('leaving a loading document editor does not restore its subscription after navigation', async ({ page, request }) => {
   const subscriptions = observeSubscriptions(page)
-  const fixture = await (await request.post('/api/__test/seed')).json()
+  const fixture = await seedAccount()
   await signIn(page, fixture)
   const token = await page.evaluate(() => localStorage.getItem('access_token'))
   const created = await createDocument(request, {
@@ -84,7 +85,7 @@ test('leaving a loading document editor does not restore its subscription after 
 })
 
 test('Dream live monitoring follows page navigation without reconnecting the socket', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed')).json()
+  const fixture = await seedAccount()
   const frames = []
   let connections = 0
   page.on('websocket', socket => {
@@ -108,7 +109,7 @@ test('Dream live monitoring follows page navigation without reconnecting the soc
 })
 
 test('a failed identity lookup keeps login open with its diagnostic and allows retry', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.route('**/api/auth/me', route => route.fulfill({
     status: 503,
@@ -127,8 +128,8 @@ test('a failed identity lookup keeps login open with its diagnostic and allows r
 })
 
 test('a delayed identity response cannot restore account A after account B signs in from another tab', async ({ page, context, request }) => {
-  const a = await (await request.post('/api/__test/seed')).json()
-  const b = await (await request.post('/api/__test/seed')).json()
+  const a = await seedAccount()
+  const b = await seedAccount()
   await signIn(page, a)
   const other = await context.newPage()
   await other.goto('/')
@@ -165,7 +166,7 @@ test('a delayed identity response cannot restore account A after account B signs
 })
 
 test('goals, processes, documents and settings load their authorized production pages', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed')).json()
+  const fixture = await seedAccount()
   const failures = []
   page.on('pageerror', error => failures.push(error.message))
   await signIn(page, fixture)
@@ -192,7 +193,7 @@ test('goals, processes, documents and settings load their authorized production 
 for (const width of [390, 1440]) {
   test(`memory and documents show existing data on their first direct load at ${width}px`, async ({ page, request }) => {
     await page.setViewportSize({ width, height: 1000 })
-    const fixture = await (await request.post('/api/__test/seed')).json()
+    const fixture = await seedAccount()
     await signIn(page, fixture)
     const token = await page.evaluate(() => localStorage.getItem('access_token'))
     for (const nodeKind of ['memory', 'document']) {

@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { createDocument } from '../documents.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
@@ -6,7 +7,7 @@ import { withSidebarDismissal } from '../sidebar.mjs'
 for (const width of [1440, 390]) test(`attachment names survive document and file-browser reopening at ${width}px`, async ({ page, request }, info) => {
   const errors = collectPageErrors(page)
   await page.setViewportSize({ width, height: 1000 })
-  const fixture = await (await request.post('/api/__test/seed')).json()
+  const fixture = await seedAccount()
   const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await page.goto('/user/login')
   await refresh

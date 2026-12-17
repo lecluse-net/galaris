@@ -5,7 +5,7 @@
 ## Schema and topology
 
 See [DbAdmin](dbadmin.md) and [decision 0073](../../../project/decisions/0073-operational-schema-and-runtime-limits.md).
-Run one Uvicorn worker per installation. Parameter caches and realtime connections are not
+Run one active Rust server per installation. Parameter caches and realtime connections are not
 distributed. `STAGED` and `DEGRADED` report discrepancies without preventing a usable app from starting.
 
 ## Budgets and retention
@@ -186,9 +186,10 @@ reproducible rebuild is not promised.
 An image rollback cannot undo destructive schema contraction. Verify schema compatibility first;
 otherwise restore the database, files and keys together.
 
-The qualification host also builds a Python reference image for synthetic
-fixtures and test workflows. The bundle records its digest in `REFERENCE_IMAGE_ID`.
-Only the five production images are exported in `images.tar.gz`.
+On standalone Rust installations, version 3 evidence binds the previous and candidate
+Rust digests. Chromium, Firefox and WebKit connect to the bundle's frontend and
+server. They reopen a pending approval, create a task and receive the Work result
+through Socket.IO. The test checks the database effects and receipts. The bundle exports five production images in `images.tar.gz`.
 
 The pipeline runs the Rust image's `galaris-backend release` CLI with networking
 disabled. Rust handles all evidence generation and verification.
@@ -196,7 +197,7 @@ disabled. Rust handles all evidence generation and verification.
 | Internal command | Role in the workflow |
 |---|---|
 | `record-upgrade` | After the migration and restore rehearsal, `make tests-upgrade` records image identities and test provenance in `UPGRADE_QUALIFICATION.json`. This invalidates any previous qualification of the bundle. |
-| `check-upgrade` | Before running tests, `make tests-release` verifies convergence and restoration results and checks the Rust and reference image identities. |
+| `check-upgrade` | Before running tests, `make tests-release` verifies convergence and restoration results and checks the image identities required by the bundle format. |
 | `qualify` | After standalone server checks, browser workflows and image checks, `make tests-release` binds `QUALIFICATION.json` to the tested images and the digest of the upgrade evidence. |
 | `promote` | Deployment, backup and restore verify the evidence, installed images and effective Compose configuration. |
 
@@ -204,21 +205,16 @@ Tests in `back/core/release/tests.rs` cover rejection of evidence changed
 after qualification, replaced images and inconsistent Compose settings.
 Diagnostics identify the affected setting without revealing its value.
 
-To produce evidence, the workflow passes the previous image
-(`UPGRADE_PREVIOUS_IMAGE`), its optional Rust counterpart
-(`UPGRADE_PREVIOUS_RUST_IMAGE`), the test reference (`UPGRADE_CANDIDATE_IMAGE`),
-the candidate Rust server (`UPGRADE_CANDIDATE_RUST_IMAGE`) and the bundle
-directory (`UPGRADE_EVIDENCE_DIR`) to `make tests-upgrade`. It then runs
-`make tests-release` with that same directory in `RELEASE_DIR`. The rehearsal
-checks document access denials, repeated synchronization and restoration using
-the previous image on synthetic data. `UPGRADE_FROM=<commit> make tests-upgrade`
-remains a source regression test without image qualification.
+To qualify Rust, pass immutable `UPGRADE_PREVIOUS_RUST_IMAGE` and
+`UPGRADE_CANDIDATE_RUST_IMAGE` references and the bundle directory
+`UPGRADE_EVIDENCE_DIR` to `make tests-upgrade`. After repeated synchronization
+and rollback, run `make tests-release` with that directory in `RELEASE_DIR`.
+`UPGRADE_FROM` remains a source regression test without image qualification.
 
 ### Publish and download a server bundle
 
 On GitHub, open **Actions → Release artifact → Run workflow**, select the source reference,
-enter the previous Python image digest and the previous Rust image digest if
-that installation included Rust. Select `publish_to_ghcr`. After
+enter the digest of the previously deployed Rust server. Select `publish_to_ghcr`. After
 qualification, the workflow publishes the complete bundle to the
 `ghcr.io/lecluse-net/galaris-server` OCI package. The job summary records the source commit
 and exact `@sha256:…` reference. Desktop installers are published through
@@ -322,8 +318,8 @@ with its real data volume. Scripts report drill duration, excluding incident det
 backup transfer. Rollback restores the schema and files before using old code/images; never
 assume an old image tolerates a schema contraction.
 
-`make tests-restore` starts two independent document/file-receipt writers, waits for at least
-ten writes each, then requests and awaits their shutdown before dumping and archiving.
+`make tests-restore` waits for two independent writers to complete ten document writes
+each and record the expected content on disk. It stops the API before dumping and archiving.
 Every restored object, SHA-256 and acknowledged write count is verified. Measured RPO applies
 to that maintenance boundary; this does not promise atomic hot backup of external providers.
 
@@ -428,8 +424,7 @@ define metrics, thresholds, duration, diagnosis and repair. Operators must confi
 alerts in their monitoring service; committing the file does not deploy remote alerts.
 Local admission delay is separate from provider latency and is not a billing ceiling.
 
-`make tests-load` runs one minute of local WebRTC, authenticated HTTP, encoding, saturated
-admission, file copying and lease renewal on an ephemeral database. `make tests-rust-dbadmin` covers native schema transitions and recovery on disposable PostgreSQL.
+`make tests-rust-dbadmin` covers native schema transitions and recovery on disposable PostgreSQL.
 
 Generic webhooks accept `Idempotency-Key` (1–255 characters). Replaying the same payload
 for the same connection returns the original Work. Reusing that key with another payload
@@ -463,21 +458,18 @@ invalid templates and prop mutations fail the gate. File-based routes keep `inde
 and `[id].vue` names. Strict typing remains enforced through `make typecheck`, including
 Vite configuration and bridges.
 
-`make tests-coverage` measures branches in DbAdmin, browser sessions, Work transitions/budgets,
-Process, multimedia receipts and bounded IO. Its 95% gate is not whole-product
-coverage. Missing branches remain visible in `artifacts/coverage.xml`.
-`make tests-mutations` separately proves that weakened transition guards are detected.
+Coverage thresholds and mutation checks for the former server are archived. See the [testing guide](testing.md) for current checks.
 
 ## Reproducible growth and volume measurements
 
-`make tests-python ARGS='app/llm/tests/test_retention_growth.py'` simulates 84 days of creation,
+The historical `test_retention_growth.py` scenario simulates 84 days of creation,
 consumption and pruning. Weekly measurements include raw rows and logical bytes, archived
 prompt bytes, retention reasons and PostgreSQL physical size. Raw trace volume stabilizes
 while archived excerpts continue to accumulate. PostgreSQL reuses MVCC pages.
 After consumption, pruning preserves identities,
 tokens, costs and business results. Report: `artifacts/llm-retention-growth.json`.
 
-`make tests-python ARGS='app/memory/tests/test_library_performance.py'` compares a 50-document
+The historical `test_library_performance.py` scenario compares a 50-document
 page over 100 and 1,000 documents, with 10,000 and 100,000 revisions respectively. It bounds
 SQL queries, Python allocations and time, checks ACLs and prevents revision loading during
 projection. Report: `artifacts/memory-library-benchmark.json`. Python allocations are not

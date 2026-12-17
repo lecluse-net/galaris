@@ -1,11 +1,10 @@
+import { seedAccount } from '../account.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 
 test('manual pricing survives saving and reopening in the assembled application', async ({ page, request }, testInfo) => {
   test.setTimeout(120_000)
-  const seeded = await request.post('/api/__test/seed')
-  expect(seeded.ok()).toBeTruthy()
-  const fixture = await seeded.json()
+  const fixture = await seedAccount()
   const errors = collectPageErrors(page)
   const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await page.goto('/user/login')

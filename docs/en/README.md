@@ -83,7 +83,7 @@ This path describes the code contract:
 - separation of `app.agent`, `app.harness`, `app.harnesses`, and `app.work`;
 - control planes for text and voice conversations, governed memory, Dream, and AI Lab;
 - creation of a module and a future `AgentDriver`;
-- SQLAlchemy, Atlas, RBAC, API, MCP toolsets, Vue, Pinia, and i18n;
+- SQLx, DbAdmin, RBAC, API, MCP toolsets, Vue, Pinia, and i18n;
 - isolated tests, strict typing, and contribution rules.
 
 Before publishing the tag, run `make release-check RELEASE_REF=<commit>`. This requires a successful Security workflow for that exact commit and a fresh source scan. Quality results are reported separately. [Pre-publication checks](dev/security-validation.md)
@@ -104,7 +104,7 @@ in the [project decisions](../../project/decisions/README.md).
 In case of discrepancies, the order of trust is as follows:
 
 1. contracts, models, implementation and tests present in the repository;
-2. `.env.example`, `back-python/core/settings.py` and module declarations;
+2. `.env.example`, `back/core/settings.rs` and module declarations;
 3. this documentation and accepted decisions;
 4. the generated map, as a static index of the code;
 5. plans, old tickets, screenshots, or discussions.

@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
@@ -6,9 +7,7 @@ import { withSidebarDismissal } from '../sidebar.mjs'
 for (const [provider, service] of [['Telegram', 'telegram'], ['Matrix', 'matrix']]) {
 test(`${provider} setup creates the actual Service and preserves its configuration on reopening`, async ({ page, request }, testInfo) => {
   const errors = collectPageErrors(page)
-  const seeded = await request.post('/api/__test/seed')
-  expect(seeded.ok(), await seeded.text()).toBeTruthy()
-  const fixture = await seeded.json()
+  const fixture = await seedAccount()
   const matrixHomeserver = `https://matrix-${fixture.agent_id}.example.test`
   const refreshed = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await page.goto('/user/login')

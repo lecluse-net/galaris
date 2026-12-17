@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 
@@ -20,7 +21,7 @@ for (const [language, width, labels] of [
     expect(response.ok(), await response.text()).toBeTruthy()
     return response.json()
   }
-  const fixture = await checked(await request.post('/api/__test/seed'))
+  const fixture = await seedAccount()
   const session = await checked(await request.post('/api/auth/login-json', {
     data: { email: fixture.email, password: fixture.password },
   }))

@@ -26,11 +26,13 @@ services:
                 product_docs: ./docs
                 project_docs: ./project
             args:
+                SERVER_PROFILE: ${RUST_TEST_PROFILE:-release}
                 GALARIS_BUILD_VERSION: ${GALARIS_BUILD_VERSION:-unknown}
             target: runtime
         read_only: true
         tmpfs:
             - /dataset-generated:mode=0700,uid=65534,gid=65534
+            - /data/runs:size=128m,mode=0700,uid=65534,gid=65534,nosuid,nodev,noexec
             - /run/galaris-claude/workspaces:size=256m,mode=0700,uid=65534,gid=65534,nosuid,nodev,noexec
         volumes:
             - ./back/tests/fixtures/dataset-sources:/dataset-fixtures:ro
@@ -61,6 +63,7 @@ services:
             GALARIS_FILE_ROOT: /run/galaris-file-fixtures
         tmpfs:
             - /run/galaris-claude/workspaces:size=256m,mode=0700,nosuid,nodev,noexec
+            - /data/runs:size=128m,mode=0700,nosuid,nodev,noexec
             - /run/galaris-file-fixtures:size=32m,mode=0700,nosuid,nodev,noexec
 
     checkout:
@@ -75,6 +78,8 @@ services:
         environment:
             GALARIS_FILE_ROOT: /run/galaris-file-fixtures
         tmpfs:
+            - /run/galaris-claude/workspaces:size=256m,mode=0700,nosuid,nodev,noexec
+            - /data/runs:size=128m,mode=0700,nosuid,nodev,noexec
             - /run/galaris-file-fixtures:size=32m,mode=0700,nosuid,nodev,noexec
 
 volumes:

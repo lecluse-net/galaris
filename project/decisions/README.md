@@ -1,5 +1,6 @@
 # Décisions d'architecture
 
+- [0343 — One Rust server throughout the product lifecycle](0343-retire-python-server.md)
 - [0342 — Online application updates](0342-online-application-updates.md)
 - [0338 — Project tasks and execution evidence](0338-project-tasks.md)
 - [0337 — Retirer les harnais managés](0337-retire-managed-harnesses.md)

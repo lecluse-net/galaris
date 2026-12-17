@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { randomUUID } from 'node:crypto'
 import { notificationPrompt } from '../notification-prompt.mjs'
 import { test, expect } from '@playwright/test'
@@ -9,7 +10,7 @@ test('agent consultation shows agents from each of the user’s teams', async ({
     expect(response.ok(), await response.text()).toBeTruthy()
     return response.json()
   }
-  const fixture = await read(await request.post('/api/__test/seed'))
+  const fixture = await seedAccount()
   const admin = await read(await request.post('/api/auth/login-json', { data: { email: fixture.email, password: fixture.password } }))
   const headers = { Authorization: `Bearer ${admin.access_token}`, 'X-Editorial-Profile-Version': '1' }
   const unique = randomUUID()
@@ -51,7 +52,7 @@ test('agent consultation shows agents from each of the user’s teams', async ({
 
 async function setupAdministration(page, request) {
   const pageErrors = collectPageErrors(page)
-  const fixture = await (await request.post('/api/__test/seed')).json()
+  const fixture = await seedAccount()
   const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await pageErrors.settle()
   await page.goto('/user/login')
@@ -92,7 +93,7 @@ async function setupAdministration(page, request) {
   return { fixture, setup, headers, prefix, invoke, pageErrors }
 }
 
-test('the agent form defaults to Pydantic AI and keeps Claude selectable', async ({ page, request }) => {
+test('the agent form defaults to Rig Core and keeps Claude selectable', async ({ page, request }) => {
   const { fixture, headers, pageErrors } = await setupAdministration(page, request)
   const original = await (await request.get(`/api/agents/${fixture.agent_id}`, { headers })).json()
   await page.goto('/agent')
@@ -109,7 +110,7 @@ test('the agent form defaults to Pydantic AI and keeps Claude selectable', async
   await dialog.getByLabel('Prénom *', { exact: true }).fill(name)
   await dialog.getByRole('combobox', { name: 'Civilité *', exact: true }).click()
   await page.getByRole('option', { name: `${original.title.label} (M)`, exact: true }).click()
-  await expect(harness).toHaveValue('Pydantic AI')
+  await expect(harness).toHaveValue('Rig Core')
   const creation = page.waitForResponse(response => new URL(response.url()).pathname === '/api/agents' && response.request().method() === 'POST')
   await dialog.getByRole('button', { name: 'Créer', exact: true }).click()
   const created = await creation
@@ -119,10 +120,10 @@ test('the agent form defaults to Pydantic AI and keeps Claude selectable', async
   await expect(dialog).toHaveCount(0)
 
   const card = page.locator('.agent-card').filter({ has: page.getByText(name, { exact: true }) })
-  await expect(card.getByText('Pydantic AI', { exact: true })).toBeVisible()
+  await expect(card.getByText('Rig Core', { exact: true })).toBeVisible()
   const open = card.getByRole('button', { name: /Modifier l.agent/ })
   await open.click()
-  await expect(harness).toHaveValue('Pydantic AI')
+  await expect(harness).toHaveValue('Rig Core')
   await chooseHarness('Claude Agent')
   const assignment = page.waitForResponse(response => new URL(response.url()).pathname === `/api/harnesses/agents/${saved.id}` && response.request().method() === 'PUT')
   await dialog.getByRole('button', { name: 'Modifier', exact: true }).click()

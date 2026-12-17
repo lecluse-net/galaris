@@ -21,7 +21,7 @@ update_render_storage_overlay() (
     trap 'rm -f -- "$draft"' EXIT
     docker compose "$@" config --format json |
         docker compose "$@" run --rm --no-deps -T --pull never \
-            --entrypoint /usr/local/bin/galaris-backend rust-backend "$command" "$identity" >"$draft" || return
+            --entrypoint /usr/local/bin/galaris-backend back "$command" "$identity" >"$draft" || return
     if [[ ! -s "$draft" ]]; then
         echo 'Missing generated Rust storage configuration.' >&2
         return 2
@@ -129,19 +129,21 @@ update_converge_application() {
     if [[ ! -d "$update_dbadmin_pending" ]]; then
         update_journal_command dbadmin-fence mkdir -m 700 -- "$update_dbadmin_pending" || return
     fi
-    # Do not let the old Python entrypoint or either application runtime
-    # touch PostgreSQL once convergence starts.
+    # Refuse any application traffic before touching PostgreSQL.
     update_journal_command verify-offline online_require_stopped "$@" || return
-    update_journal_command compose-stop docker compose "$@" stop frontend backend rust-backend || return
+    update_journal_command compose-stop docker compose "$@" stop frontend back || return
     update_stage rust-schema
     echo 'Synchronizing the PostgreSQL schema and reference data with Rust DbAdmin...'
     # This starts only the database dependency (if embedded), with no published ports.
     update_journal_command rust-dbadmin-synchronize docker compose "$@" run \
         --rm -T --interactive=false --pull never --entrypoint /usr/local/bin/galaris-backend \
-        rust-backend dbadmin synchronize --python-coexist || return
+        back dbadmin synchronize || return
     update_stage backend-reset
+    if [[ -n "${previous_server:-}" ]]; then
+        update_journal_command remove-previous-server docker rm "$previous_server" || return
+    fi
     update_journal_command edge-reset "${online_stack[@]}" rm --stop --force edge browser-executor || return
-    update_journal_command compose-reset docker compose "$@" rm --force frontend backend rust-backend || return
+    update_journal_command compose-reset docker compose "$@" rm --force frontend back || return
     update_journal_command dbadmin-unfence rmdir -- "$update_dbadmin_pending"
 }
 
@@ -151,7 +153,7 @@ update_journal_collect_backend() {
     # No tail limit: the first DbAdmin error may precede hundreds of later lines.
     # Include successful/staged startups too, since nonfatal issues matter as well.
     if update_journal_command backend-startup-logs "${update_backend_compose[@]}" \
-        logs --no-color --timestamps --since "$update_started_at" backend rust-backend; then
+        logs --no-color --timestamps --since "$update_started_at" back; then
         return 0
     else
         result=$?

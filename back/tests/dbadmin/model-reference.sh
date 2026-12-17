@@ -15,27 +15,27 @@ model_preview_dbadmin() {
         -e POSTGRES_PASSWORD=synthetic-preview-only backend galaris-backend dbadmin "$@"
 }
 test "$(model_preview_dbadmin ddl models)" = "$model_ddl"
-restricted_preview=$(model_preview_dbadmin synchronize --python-coexist --mode test --dry-run)
+restricted_preview=$(model_preview_dbadmin synchronize --mode test --dry-run)
 [[ "$restricted_preview" == *'"schema_changed":true'* ]]
 test "$(database -d model_preview -c "SELECT to_regclass('public.users') IS NULL")" = t
-installed=$(model_preview_dbadmin synchronize --python-coexist --mode test)
+installed=$(model_preview_dbadmin synchronize --mode test)
 [[ "$installed" == *'"verdict":"converged"'* ]]
 database -d model_preview <<'SQL' >/dev/null
 ALTER TABLE public.users ALTER COLUMN email DROP NOT NULL;
 INSERT INTO public.users(id,email,hashed_password,is_active)
 VALUES (910000007,NULL,'synthetic',true);
 SQL
-if pending=$(model_preview_dbadmin synchronize --python-coexist --mode test); then
+if pending=$(model_preview_dbadmin synchronize --mode test); then
     echo 'DbAdmin unexpectedly accepted an incomplete backfill.' >&2
     exit 1
 fi
 jq -e '.verdict == "staged" and .required_columns == ["users.email"]' <<<"$pending" >/dev/null
 test "$(database -d model_preview -c 'SELECT email IS NULL FROM public.users WHERE id=910000007')" = t
 database -d model_preview -c "UPDATE public.users SET email='backfill@example.invalid' WHERE id=910000007" >/dev/null
-repaired=$(model_preview_dbadmin synchronize --python-coexist --mode test)
+repaired=$(model_preview_dbadmin synchronize --mode test)
 [[ "$repaired" == *'"verdict":"converged"'*'"schema_changed":true'* ]]
 test "$(database -d model_preview -c "SELECT attnotnull FROM pg_attribute WHERE attrelid='public.users'::regclass AND attname='email'")" = t
-replayed=$(model_preview_dbadmin synchronize --python-coexist --mode test)
+replayed=$(model_preview_dbadmin synchronize --mode test)
 [[ "$replayed" == *'"verdict":"converged"'*'"schema_changed":false'* ]]
 test "$(database -d model_preview -c 'SELECT email FROM public.users WHERE id=910000007')" = backfill@example.invalid
 # A dry-run must recognize the same legacy partial index as an actual upgrade,

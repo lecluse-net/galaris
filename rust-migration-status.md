@@ -1,4 +1,7 @@
-# Suivi de la migration Rust
+# Migration Rust · relevé historique du 13 décembre 2026
+
+Le générateur comparatif a été retiré. Consulter le [point de reprise](rust-migration-todo.md)
+pour les travaux en cours et les limites de ce relevé.
 
 - HEAD : `7d9bea80`. Empreinte des entrées locales : `41f78ee60474992ad762c5168a7e47d8d0d0617be423cfc6f67e5a48352cdeff`.
 - Portes du relevé : `inference` **non exécutée**, `dbadmin` **non exécutée**, `work` **non exécutée**, `memory` **non exécutée**, `document` **non exécutée**, `calendar` **non exécutée**, `auth` **non exécutée**, `console-admin` **non exécutée**.

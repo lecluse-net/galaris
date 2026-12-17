@@ -76,7 +76,7 @@ Les fournisseurs IA et leurs clés se configurent ensuite dans l’interface.
 make start
 ```
 
-Le service Compose `rust-backend` assure seul l’API, les connexions
+Le service Compose `back` assure seul l’API, les connexions
 WebSocket et les traitements de fond. `make start` détecte l’installation locale
 sans changer de révision Git.
 
@@ -84,11 +84,13 @@ sans changer de révision Git.
   Prévoyez des volumes neufs ou des répertoires de données vides et une base vide.
   DbAdmin Rust prépare le volume, initialise PostgreSQL et vérifie les secrets
   internes avant l’ouverture du service.
-- **Migration d’une ancienne installation**. Avant de lancer la commande, laissez finir
-  les travaux Python, sauvegardez la base, les fichiers et les clés, puis conservez
-  le même projet Compose, les montages et `APP_ENV`. Gardez le conteneur et
-  l’image de l’ancien backend Python jusqu’à la fin de la migration. Lancez
-  `make stop` avant la migration pour permettre l’installation de la passerelle.
+- **Ancienne installation**. Les mises à jour directes exigent une installation Rust autonome. Pour une installation plus ancienne, terminez les travaux, sauvegardez la base, les fichiers et les clés, puis migrez avec une version intermédiaire compatible. Conservez le projet Compose, les montages et `APP_ENV`.
+- **Renommage du service sur une installation depuis les sources**. Si le service
+  s’appelle encore `rust-backend`, lancez `make stop` avec les anciens fichiers
+  Compose avant de changer de version. Remplacez ce nom par `back` dans vos
+  surcharges locales, puis lancez `make update` avec les nouvelles sources.
+  Gardez le conteneur arrêté pour que la mise à jour vérifie le propriétaire
+  des données. Si DbAdmin échoue, relancez `make update` avec les mêmes sources.
 - **Installation Rust existante**. La commande réutilise les conteneurs installés.
   `make restart` arrête les services puis suit les mêmes règles que `make start`.
 
@@ -222,7 +224,7 @@ Les opérations sur PostgreSQL, la passerelle ou l’hôte demandent une mainten
 
 Depuis les sources, `make update` construit les images, vérifie les montages et
 applique le schéma, les migrations de données, les données de référence et les
-privilèges avec DbAdmin Rust. Elle vérifie la disponibilité de `rust-backend`
+privilèges avec DbAdmin Rust. Elle vérifie la disponibilité de `back`
 via le frontend, puis actualise l’index documentaire.
 
 Conservez une sauvegarde vérifiée d’avant migration, ses clés de chiffrement et le
@@ -281,18 +283,15 @@ symboliques sont conservés sans suivre leur cible. Les sockets ne sont pas des 
 persistants et ne sont pas archivés. L'archive contient des secrets ; ses droits sont `0600`.
 Elle n'est pas chiffrée et doit être stockée dans un emplacement protégé.
 
-Conservez l’image installée de `rust-backend` et le conteneur `ssh-executor` avec
+Conservez l’image installée de `back` et le conteneur `ssh-executor` avec
 sa racine partagée `/data`. La sauvegarde et la restauration exécutent le binaire
 Rust et ses clients PostgreSQL (`pg_dump`, `pg_restore`, `psql`) dans un conteneur
-temporaire. Après la migration, ces opérations ne requièrent plus d’image du
-backend Python.
+temporaire.
 
 Pour un déploiement par images, gardez le dossier `RELEASE_DIR` complet à son
 emplacement initial et les images qualifiées. Le déploiement, la sauvegarde et
 la restauration utilisent `galaris-backend release promote` dans l’image Rust
 pour contrôler les preuves et la configuration Compose effective hors ligne.
-L’image Python de référence sert aux tests sur la machine de qualification.
-Le lot contient son identifiant `REFERENCE_IMAGE_ID`, à conserver sur place.
 
 La sauvegarde s’effectue sans synchronisation DbAdmin.
 Elle suspend les services applicatifs actifs pour figer leurs écritures.
@@ -319,7 +318,7 @@ avant le redémarrage. La création d'une archive de secours ne protège pas d'u
 qui la contient ; conservez une copie extérieure. `make tests-backup` exerce ces commandes sur
 une installation Docker entièrement synthétique.
 
-Si le démarrage échoue, consultez `make log SERVICE=backend` ou `make log`.
+Si le démarrage échoue, consultez `make log SERVICE=back` ou `make log`.
 
 [Configuration avancée et exploitation](README.md) ·
 [Guide utilisateur](../user/README.md) · [Toutes les commandes Make](../dev/make-commands.md)

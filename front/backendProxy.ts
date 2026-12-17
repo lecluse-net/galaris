@@ -11,9 +11,13 @@ function forwarded(outgoing: ClientRequest, incoming: IncomingMessage) {
     }
 }
 
+// A mounted Vite config reloads before an existing Compose network is replaced.
+// Older dev containers only know the standalone server's backend alias.
+const service = process.env.GALARIS_API_SERVICE === 'back' ? 'back' : 'backend'
+
 function target(ws = false): ProxyOptions {
     return {
-        target: process.env.GALARIS_ROLLOUT === '1' ? 'http://edge:8484' : 'http://rust-backend:8000',
+        target: process.env.GALARIS_ROLLOUT === '1' ? 'http://edge:8484' : `http://${service}:8000`,
         changeOrigin: false,
         ws,
         configure(proxy) {

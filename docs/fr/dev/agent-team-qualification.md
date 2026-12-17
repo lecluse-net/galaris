@@ -7,65 +7,7 @@ les droits, le journal entrant, les WorkItems, l'ordonnanceur et le harnais inte
 Les décisions et réponses des agents ne sont pas scriptées. Ce n'est ni un benchmark du Lab
 ni une suite E2E déterministe. Aucun gain de collaboration n'est présumé.
 
-## Préparer sans appel au fournisseur
-
-Prérequis : l'image backend de développement `galaris-backend` doit déjà être construite.
-`GALARIS_TEAM_BACKEND_IMAGE` permet de sélectionner une autre image compatible. Les commandes
-s'exécutent depuis le dépôt de développement, avec Docker ; aucune toolchain hôte n'est requise.
-
-```bash
-make agent-team-pilot ARGS='prepare'
-make agent-team-pilot ARGS='prepare --case conflict --mode directed'
-```
-
-Chaque commande crée son propre projet Compose, une base et un stockage vides, trois agents
-fictifs (responsable, logistique, finances), trois sources HTML et une synthèse existante.
-Les trois agents appartiennent à une équipe dédiée, sans droit global sur les autres agents.
-La préparation vérifie leurs appartenances avant toute soumission ; les droits des documents
-restent accordés séparément, en lecture aux deux collègues.
-Les fixtures ne provisionnent pas de Console SSH et Dream est désactivé pour isoler cette mission.
-Le fournisseur est désactivé. Le pilote vérifie l'authentification et la lecture des ressources,
-puis ouvre réellement le Chat dans Chromium et enregistre une capture. Il ne soumet aucune
-mission. `prepare --api-only` vérifie uniquement la préparation backend ; ce résultat ne prouve
-pas le parcours navigateur. `APP_ENV=qualification` conserve les protections de production.
-
-La stack n'utilise ni `.env` applicatif comme configuration de service, ni base existante,
-ni connexion de messagerie externe. Les outils des agents sont limités aux fonctions nécessaires
-au dossier. Les profils et la clé de fournisseur des agents habituels ne sont pas copiés.
-
-## Lancer une mission réelle
-
-Copier `back-python/tests/agent_team_pilot/provider.example.json` vers un fichier local sous `artifacts/`
-ou hors du dépôt. Renseigner `base_url` et `model` pour un endpoint OpenAI Chat compatible,
-capable d'appels d'outils et de sorties structurées. Le modèle unique sert aux trois agents et
-aux choix structurés par la voie texte. Le profil passe par la validation publique des capacités ;
-aucun service natif Decisions n'est sélectionné. La préparation vérifie ces bindings avant
-soumission. Le pilote ne découvre ni ne remplace automatiquement un modèle.
-Les modèles sous OAuth/abonnement et les harnais externes ne sont pas couverts par cette version.
-
-Conserver la clé dans un fichier séparé de droits `0600`. Ne pas la placer dans le JSON,
-la commande ou un fichier versionné. Pour un endpoint local sans clé, configurer explicitement
-`allow_no_api_key: true`. Les prix optionnels `input_usd_per_million` et
-`output_usd_per_million` permettent le suivi estimé des coûts. Une absence de prix ne vaut pas
-gratuité. `max_tokens` et `timeout_seconds` bornent l'admission ; un appel déjà engagé peut
-dépasser une estimation. Ils ne constituent pas un plafond de facturation fournisseur.
-
-```bash
-make agent-team-pilot ARGS='run --case baseline --mode spontaneous --config /absolute/provider.json --key-file /absolute/provider-key'
-make agent-team-pilot ARGS='run --case conflict --mode directed --config /absolute/provider.json --key-file /absolute/provider-key'
-make agent-team-pilot ARGS='run --case amendment --mode directed --config /absolute/provider.json --key-file /absolute/provider-key'
-```
-
-`run` autorise des appels réels et leur coût. La mission est envoyée une seule fois depuis le
-véritable compositeur Chat avec la directive `@work`. L'application choisit les appels, les
-délégations, leurs objectifs et la synthèse. L'observateur ne crée aucune travail délégué et ne
-fabrique aucune réponse de collègue. Il collecte ensuite les API authentifiées du Chat et
-des WorkItems, sans route de fixture exposée dans le backend normal.
-
-Une erreur navigateur après réception du reçu d'envoi ne provoque pas de nouvel envoi :
-le pilote collecte le travail déjà admis avant nettoyage. Le code d'échec initial et les
-diagnostics navigateur restent conservés, même si l'observation ou la capture échoue aussi.
-Sans reçu, la mission n'est pas resoumise automatiquement.
+Les parcours avec des fournisseurs réels exigent une installation de test isolée, des comptes dédiés et une autorisation explicite. Les outils liés aux anciennes interfaces internes ont été retirés. Vérifiez les effets persistés avec les API publiques et consignez les cas non exercés.
 
 ## Scénarios et organisation
 
@@ -120,10 +62,6 @@ comparé, avec son statut provisoire ; un total partiel arithmétiquement exact 
 
 ### Interrompre réellement le backend
 
-```bash
-make agent-team-pilot ARGS='run --case amendment --mode directed --restart-after-amendment --config /absolute/provider.json --key-file /absolute/provider-key'
-make agent-team-pilot ARGS='run --case amendment --mode directed --restart-after-write --config /absolute/provider.json --key-file /absolute/provider-key'
-```
 
 L'observateur attend une consigne durable encore non appliquée et au moins une contribution
 terminée. Il conserve un snapshot puis revérifie la consigne avant de demander l'interruption.

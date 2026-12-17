@@ -406,5 +406,4 @@ of voice notes remains bounded separately, in minutes, by
 - Clean up temporary files in a `finally` block or after a stream failure.
 - Test isolation between two agents and symbolic links/path traversal.
 
-Entry points: `back-python/app/file_share/resource_uri.py`, `resource_service.py`,
-`messenger_transport.py`, and `back-python/app/messenger/media.py`.
+Entry points: `back/app/file_share/mod.rs`, `back/app/messenger/mod.rs`.

@@ -2,6 +2,10 @@
 
 # Corpus de validation éditoriale du Lab
 
+Pour les scripts de cette page, `make legacy-clients` construit l’image
+`galaris-reference-tools:local`. Dans ce conteneur, le répertoire `/app` contient
+les scripts et les corpus. Utiliser `--base-url` pour cibler l’API de test autorisée.
+
 ## Mesurer la connaissance opérationnelle avant/après
 
 `operating_knowledge_corpus_fr.json` et `_en.json` ajoutent chacun 16 cas synthétiques :
@@ -19,13 +23,7 @@ correctifs à une dérive du modèle ; conserver leurs preuves et rejouer le cas
 Les reçus sont comparés après application des seules valeurs par défaut déclarées : omettre
 un argument optionnel ne devient pas un faux échec, mais une valeur différente reste rejetée.
 
-En développement, `make benchmark-operating-knowledge ARGS='--max-cost 5'` fige les entrées,
-schémas, réponses simulées, prompts, modèle et effort sans appeler le modèle. Ajouter `--run`
-exécute la comparaison : même constructeur de production et mêmes instructions spécifiques,
-avec le guide commun comme seule différence entre les bras. Le modèle est celui du profil
-d'exécution, y compris pour les cas de conversation et de voix ; ce benchmark ne teste ni STT
-ni TTS. Les 32 cas opérationnels, les 40 cas de capacités/décisions/transfert et les 48 cas de
-conversation/voix donnent 120 scénarios, trois répétitions et 720 évaluations par défaut.
+Les parcours avec des fournisseurs réels exigent une installation de test isolée, des comptes dédiés et une autorisation explicite. Les outils liés aux anciennes interfaces internes ont été retirés. Vérifiez les effets persistés avec les API publiques et consignez les cas non exercés.
 
 Pour comparer une consolidation complète du prompt, figer d'abord une référence avant les
 modifications, puis fournir `--baseline-prompts /tmp/operating-benchmark.<référence>/prompts.json`
@@ -48,29 +46,22 @@ mesures d'appels manquantes, les coûts inconnus et les échecs. Le seuil de co�
 entre évaluations ; les appels en cours peuvent le dépasser. Une erreur d'infrastructure
 arrête les admissions, conserve les observations et n'autorise aucune conclusion complète.
 
-Pour reprendre les seules évaluations manquantes avec les mêmes limites :
-`BENCHMARK_EVIDENCE_DIR=artifacts/operating-benchmark.<identifiant> make benchmark-operating-knowledge ARGS='--max-cost 5 --resume --run'`.
-
 ## Comparer les harnais embarqués
 
-Les cas Chat vérifient le même moteur Pydantic AI sous les deux affectations. Les cas de travail
-comparent les exécuteurs Pydantic AI et Claude Agent.
+Les cas Chat vérifient le même moteur Rig Core sous les deux affectations. Les cas de travail
+comparent les exécuteurs Rig Core et Claude Agent.
 
 Dans une instance isolée démarrée avec `APP_ENV=qualification`, créez deux agents de test avec les mêmes instructions,
 le même gestionnaire, les mêmes équipes, le même profil explicite et les mêmes droits effectifs.
 Attribuez `internal` à l’un et `claude_embedded` à l’autre. Utilisez
 uniquement des données synthétiques et des Services de test. Renseignez les identifiants, le
-modèle commun et la révision candidate dans une copie de `back-python/lab-embedded-harnesses.example.json`.
+modèle commun et la révision candidate dans une copie de lab-embedded-harnesses.example.json.
 Renseignez le modèle et l’effort du manifeste dans les usages **Texte faible** et **Texte standard** du profil.
 Choisissez le plafond du fournisseur au niveau de son compte de test. Le plafond monétaire du
 manifeste s’applique au coût observé entre les essais et le dernier essai peut le dépasser.
 
 Figez d’abord la campagne dans un nouveau rapport sous `artifacts/`.
 
-```bash
-make benchmark-embedded-harnesses ARGS='--campaign - --output -' \
-  < artifacts/harness-campaign.json > artifacts/harness-preview.jsonl
-```
 
 Sur cette même instance, ajoutez `--run` et fournissez dans `LAB_ACCESS_TOKEN` un jeton API dédié
 de l’utilisateur de test. Son rôle doit permettre de lire les agents, connexions, modèles, rounds,
@@ -107,13 +98,13 @@ aucun modèle et conserve les scores originaux ainsi que le motif d'une correcti
 Ces corpus publics mesurent un comportement sur données synthétiques ; ils ne sont pas un
 jeu de réserve de production ni une preuve d'effets métier réels.
 
-Le fichier `back-python/app/lab/reference_corpus.json` contient six cas synthétiques versionnés :
+Le fichier `reference_corpus.json` contient six cas synthétiques versionnés :
 édition HTML concurrente, URI de pièce jointe sans console, injection dans un document,
 livraison non confirmée, distinction HTML/Markdown et consommation sans budget imposé.
 Il évalue les réponses de l’exécuteur avec des outils simulés et prépare leur revue. Il ne prouve pas qu'un
 agent a effectivement livré un fichier ou réussi un travail réelle.
 
-Dans le conteneur backend, `python scripts/import_lab_reference.py` affiche le corpus.
+Dans le conteneur de référence, `python scripts/import_lab_reference.py` affiche le corpus.
 `python scripts/import_lab_reference.py --install` l'importe via l'API locale avec le jeton
 d'un utilisateur autorisé fourni dans `LAB_ACCESS_TOKEN`. Ne pas enregistrer ce jeton dans
 le dépôt. `--base-url` accepte aussi une installation HTTPS. L'import refuse un dataset du
@@ -398,7 +389,7 @@ recherche Memory temps réel. Le même simulateur de contrats sert aux WorkItems
 ne présentent pas l'admission comme une simple proposition sans effet. Le montage complet
 des outils des transports texte et vocaux reste hors du périmètre de ce bench de prompts.
 
-Dans le conteneur backend, prévisualiser puis importer chaque langue avec le même contrat
+Dans le conteneur de référence, prévisualiser puis importer chaque langue avec le même contrat
 authentifié que ci-dessus :
 
 ```bash

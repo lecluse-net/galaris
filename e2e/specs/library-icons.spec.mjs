@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 
@@ -6,7 +7,7 @@ test.use({ serviceWorkers: 'allow' })
 for (const width of [1440, 390]) {
   test(`folder image uploads persist in the shared document library at ${width}px`, async ({ page, request }, testInfo) => {
     const errors = collectPageErrors(page)
-    const fixture = await (await request.post('/api/__test/seed')).json()
+    const fixture = await seedAccount()
     await page.setViewportSize({ width, height: 900 })
     await page.goto('/user/login')
     await page.locator('input[type=email]').fill(fixture.email)

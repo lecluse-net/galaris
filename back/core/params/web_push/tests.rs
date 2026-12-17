@@ -12,7 +12,7 @@ const PUBLIC_KEY: &str =
     "BI5TO2-gv3tGJbswZnwB-2B--fi4qA_vWzAGKHAxh7Kjc-sdveAzGDZtBp-DpvWQAFPHNjPLBBshxV4ahsH0ALQ";
 const INPUT: &[u8] = b"synthetic VAPID signing input";
 
-// Produced by the qualified Python backend using synthetic P-256 scalar 7,
+// Produced by independently using synthetic P-256 scalar 7,
 // its own VAPID validator, and its own Fernet serializer. Not deployed keys.
 const PYTHON_RAW: &str = "gAAAAABrF9niuFhiyph5vjEeDR5Im5LiKEEVYPgdQmveu7pUYjeiuTi2hbRKEdwTM8MESE7jmHO-VMI9_2FFmcmHplyQ7YeHcu2WmtTrSfhN2Nhs6EhRXZBNDrEWULrJpojD-qsnpubp-JOkmSvINMF7tV7RQ92h6BZWM57ttHE5eRreH_3iBpSHsyhdTe0gT11rtJuyoNT25YJTPwW5K9X-AVKeQJ6uesDBcX8V1XiIQb1ILjTJ81LOuUhSIl279Gfw_-yUlV2kmGS5WK6Jyfn1MYwOJ513IHihAhVSRcZPT0-LhGdaKuI=";
 const PYTHON_SEC1: &str = "gAAAAABrF9niaDXLad04zBKAMIhphB6MEOECSgy5YAXeUJXt1SrFqKsz-AuMiEVEEHgwirQiUtpgtpAY3A8uTExWM_eF__VfXx_G31OJpynUcE9awmtk4rk0szqdFw8AiPhXrcHZxcoy5OVAMZ_Aq3cgV9tuELm0LbAbbaEDU_N0PKj8dgNR4pPxFg1XPIXNWUgH8P-pBn8l-eoq_gh_L6SdYRqV7iGYBfe4WM9e-w3J1QOsaMTOQ2tbecSJMC9ltj8MCYmzKJb3ub9AxpQGTQ8zSg9WrgBvRw1DAGCa_OsViHLatb-No7do2vS8jKPA5kSv1F6tIiCqV7VwBV7hr39VtTkd891RAXmOmqAIm46DfVIiVAJTO8q9HL11OdqQ9l0lTP64WemJDsV7BNAERf6s_u-ypYdgiRD3dGyclhDjn1M7-1v_YzyI05e6YlhBJJ5LXoG7MQJm";

@@ -362,7 +362,7 @@ async fn model_ddl_from(
 /// A live promotion never runs migration hooks or prepares a projected schema.
 /// The updater separately compares the two images' data and protocol contracts.
 pub(crate) async fn verify_online(pool: &PgPool) -> Result<(), DbAdminError> {
-    let catalogue = catalogue(crate::modules::python_coexist())?;
+    let catalogue = catalogue(ACTIVE)?;
     let owned = catalogue.models.iter().map(|model| model.table).collect();
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -394,18 +394,6 @@ pub async fn synchronize(
     dry_run: bool,
 ) -> Result<ResultSummary, DbAdminError> {
     let mut catalogue = catalogue(ACTIVE)?;
-    catalogue.prepare_web_push = true;
-    synchronize_catalogue(pool, settings, mode, dry_run, &catalogue).await
-}
-
-pub(crate) async fn synchronize_coexist(
-    pool: &PgPool,
-    settings: &Settings,
-    mode: &'static str,
-    dry_run: bool,
-    modules: impl IntoIterator<Item = &'static Module>,
-) -> Result<ResultSummary, DbAdminError> {
-    let mut catalogue = catalogue(modules)?;
     catalogue.prepare_web_push = true;
     synchronize_catalogue(pool, settings, mode, dry_run, &catalogue).await
 }

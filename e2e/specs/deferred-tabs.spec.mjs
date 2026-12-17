@@ -1,10 +1,11 @@
+import { seedAccount } from '../account.mjs'
 import { createDocument } from '../documents.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 
 test('a late document library response cannot cancel navigation to another lazy page', async ({ page, request }) => {
   const pageErrors = collectPageErrors(page)
-  const fixture = await (await request.post('/api/__test/seed')).json()
+  const fixture = await seedAccount()
   const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await pageErrors.settle()
   await page.goto('/user/login')
@@ -58,10 +59,8 @@ for (const width of [390, 1440]) {
   ]) {
     test(`${scenario.path} ${scenario.tab} loads usable agent choices and preserves them across tabs at ${width}px`, async ({ page, request }) => {
       await page.setViewportSize({ width, height: 900 })
-      const seeded = await request.post('/api/__test/seed')
-      expect(seeded.ok()).toBeTruthy()
       const pageErrors = collectPageErrors(page)
-      const fixture = await seeded.json()
+      const fixture = await seedAccount()
       const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
       await pageErrors.settle()
       await page.goto('/user/login')

@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { createDocument } from '../documents.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
@@ -6,7 +7,7 @@ import { prepareClipboard } from '../clipboard.mjs'
 test('activity and topic references persist as compact cards and open modals after reloading a document', async ({ page, request, context, browserName }) => {
   await prepareClipboard(context, browserName)
   const errors = collectPageErrors(page)
-  const fixture = await (await request.post('/api/__test/seed')).json()
+  const fixture = await seedAccount()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)

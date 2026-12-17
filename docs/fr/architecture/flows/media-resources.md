@@ -468,5 +468,4 @@ des notes vocales reste bornée séparément, en minutes, par
 - Nettoyer les temporaires dans un `finally` ou après échec du stream.
 - Tester l’isolation entre deux agents et les liens symboliques/path traversal.
 
-Points d’entrée : `back-python/app/file_share/resource_uri.py`, `resource_service.py`,
-`messenger_transport.py` et `back-python/app/messenger/media.py`.
+Points d’entrée : `back/app/file_share/mod.rs`, `back/app/messenger/mod.rs`.

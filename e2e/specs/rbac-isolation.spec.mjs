@@ -1,3 +1,4 @@
+import { seedAccount } from '../account.mjs'
 import { randomUUID } from 'node:crypto'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
@@ -65,7 +66,7 @@ const checked = async response => {
 }
 
 test.beforeAll(async ({ request }) => {
-  const fixture = await checked(await request.post('/api/__test/seed'))
+  const fixture = await seedAccount()
   const session = await checked(await request.post('/api/auth/login-json', { data: { email: fixture.email, password: fixture.password } }))
   const headers = { Authorization: `Bearer ${session.access_token}`, 'X-Editorial-Profile-Version': '1' }
   const suffix = randomUUID()

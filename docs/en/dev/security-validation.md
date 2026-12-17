@@ -109,7 +109,7 @@ Backend, frontend, browser and SSH images are rebuilt with security updates.
 `artifacts/security/` and fails on every active HIGH/CRITICAL vulnerability, even
 without a fix. Every cause is also printed in CI logs. Reports are retained for 30 days.
 
-Backend and SSH use Ubuntu 26.04 LTS with Python 3.14. PostgreSQL clients remain 17
+The Rust server uses Debian Trixie. SSH uses Ubuntu 26.04 LTS with Python 3.14. PostgreSQL clients remain 17
 through the signed official PGDG repository. Backend builds exclude the host virtual
 environment and have no system pip; uv owns the application environment. Browser npm and its dependencies are
 updated without changing browser network policies.
@@ -169,14 +169,18 @@ records the sequencing defect and the chosen contract.
 
 ## Repeatable restore rehearsal
 
-`make tests-restore` exclusively uses `compose.test.yaml`, a unique Docker project
-and temporary directories. It initializes the real schema using DbAdmin, seeds test
-files and encrypted/signed canaries with test keys, dumps PostgreSQL in custom format,
-archives files and keys, and checks SHA-256 sums. It restores into a second empty
-database with `pg_restore --exit-on-error`, verifies restored files, decryption and
-signatures, and removes only its own project and temporary files.
-The current Document API must also return the exact current content, historical
-version, manual summary, keywords and attachment, while denying an unrelated user.
+`make tests-restore` uses `compose.restore.yaml`, a disposable PostgreSQL instance and
+a separate data directory. Two users exercise the Rust API. The test archives the
+custom dump, files and master key, checks SHA-256 digests, restores into another
+database and drops the original test database. It checks rejection of a wrong key,
+existing tokens, fresh login, document history, summaries, keywords, attachments
+and access denials. Release qualification repeats this with the exact Rust image.
+
+For a local Rust upgrade, set `UPGRADE_PREVIOUS_RUST_IMAGE` and optionally
+`UPGRADE_CANDIDATE_RUST_IMAGE` to local images. The candidate must read the data
+after two synchronizations. The previous binary must read the restored backup.
+Without `UPGRADE_EVIDENCE_DIR`, this rehearsal produces no release evidence.
+For immutable Rust bundles, follow the [release workflow](reliability-operations.md).
 
 This verifies the procedure, not your actual production backups. Rehearse those on a
 separate instance following the [administration procedure](../admin/README.md), using
@@ -187,7 +191,7 @@ authorized attachment download afterwards.
 build the historical backend with its own Dockerfile, locked dependencies and bundled
 sources. CI selects the latest semantic tag among the candidate parent's ancestors,
 rather than just the previous commit. That same historical environment seeds data and verifies rollback; it does not
-reuse candidate dependencies. An immutable image supplied with `UPGRADE_PREVIOUS_IMAGE`
+reuse candidate dependencies. An immutable image supplied with `UPGRADE_PREVIOUS_RUST_IMAGE`
 is reused unchanged. `make tests-release-check` protects that separation, stopping on
 build failures and retaining supplied images. The complete rehearsal still uses temporary
 databases and files without touching the application instance.

@@ -15,7 +15,7 @@ The [File Share MCP/directory comparison](file-share-navigation.md) distinguishe
 instrumentation checks from campaigns with a real harness and model.
 Find the existing proof and strengthen or parameterize it before adding another test.
 
-Keep domain tests alongside their module and cross-domain scenarios in `back-python/tests/` or
+Keep domain tests alongside their module and cross-domain scenarios in `back/tests/` or
 `e2e/specs/`. Integration scenarios use real services, schemas, authorization and persistence;
 doubles replace providers, transports and autonomous scheduling. No wholesale relocation or
 additional BDD framework is needed.
@@ -82,27 +82,22 @@ stores, caches and authorization are preserved.
 
 ## Commands
 
-Run toolchains in containers. Backend tests and E2E workflows create their own databases;
-never run pytest in the development backend.
+Run toolchains in containers. Backend tests and E2E workflows create their own databases.
 
 | Need | Command | Evidence |
 |---|---|---|
-| Targeted backend | `make tests-python ARGS='app/messenger/tests/test_interactions.py'` | Selected contracts and persistence |
-| Provider compatibility and admission | `make tests-providers` | SDK → proxy → simulated HTTP composition, output validation and Work persistence; required by CI and `make validate` |
-| Full backend with critical coverage | `make tests-coverage` | One full execution with configured line and branch coverage |
-| Types, frontend units and translations | `make typecheck` | Pyright, vue-tsc, fast Node tests and catalog consistency |
+| Targeted backend | `make tests ARGS=messenger` | Rust tests matching the filter |
+| Agent inference | `make tests-rust-agent` | Synthetic providers, Chat and Work |
+| Backend | `make tests` | Rust server with disposable PostgreSQL |
+| Types, frontend units and translations | `make typecheck` | cargo check, vue-tsc, fast Node tests and catalog consistency |
 | Real Vue components in Chromium | `make tests-front-components` | DOM, events, computed styles and explicitly intercepted HTTP requests |
 | Selected components | `make tests-front-components ARGS='chat.spec.mjs voice.spec.mjs'` | Selected scenarios in the same isolated environment |
 | TypeScript gate effectiveness | `make tests-front-tooling` | Deliberately invalid disposable copies are rejected |
-| Full application workflows | `make tests-e2e` | Production frontend, API, PostgreSQL and WebSocket in Chromium, Firefox and WebKit |
+| Full application workflows | `make tests-e2e` | Production frontend, historical API, PostgreSQL and WebSocket in Chromium, Firefox and WebKit |
+| Agent facade and assembled interface | `make tests ARGS=--agent-browser` | Chromium by default, other engines via `AGENT_BROWSER=firefox` or `AGENT_BROWSER=webkit`, Vue, Rust server, Chat approval, Work execution, Socket.IO and file journals with a simulated model |
 | Module boundaries | `make architecture-check` | Current generated map and structural contracts |
-| Lifecycle mutations | `make tests-mutations` | Nine faults injected into disposable copies cause behavioral failures |
 | Browser collection | `make tests-focus-gates` | Both configurations accept ordinary tests and reject `test.only` |
-| Regression evidence | `make regression-check` | Referenced tests passed and their mutations were detected |
 
-To exclude Lab tests, use `make tests-coverage COVERAGE_TEST_ARGS='--ignore=app/lab'`.
-Test selection does not change the coverage file configuration. Select E2E files explicitly
-through `ARGS` when needed. General CI retains its complete scope.
 
 Inside the frontend container, `npm test` collects `*.test.mjs`. The expensive tooling
 test is a `*.check.mjs`, run separately in CI and by `make quality`. Component scenarios
@@ -136,138 +131,17 @@ directory at startup so concurrent edits cannot reload an active test. Dependenc
 
 ## External bridges and AI quality
 
-Mock transports, SDK doubles and recorded responses protect local contracts: URLs, emitted
-authentication, payloads, conversion, retries, denial and durable effects. Keep these tests
-for WhatsApp, Telegram, Matrix, Talk, OneBot, n8n and other adapters. They do not prove that a
-real account can connect to today's remote service or that a remote user received a message.
-Such qualification requires dedicated accounts and delivery evidence. `make qualify-matrix`
-provides a first live workflow: two distinct accounts, an authorized room, synthetic text and
-a file whose bytes the second account verifies. It does not qualify other bridges or inbound
-Work admission. General CI does not configure real accounts.
+Real-provider journeys require an isolated installation, dedicated accounts and explicit authorization. Tools tied to retired internal interfaces have been removed. Verify persisted effects through public APIs and record untested cases.
 
 Deterministic agent and memory evaluations protect wiring, rules, isolation and output formats.
 Controlled responses do not measure a real model's general judgment. Real Lab evaluations
 remain separate from deterministic tests of its forms, authorization and publication.
 
-## Interpret metrics
+## Coverage and regressions
 
-`back-python/coverage-critical.ini` requires **95% over an aggregate subset**, including branches.
-This is neither whole-application coverage nor a minimum for each bridge. Nine detected
-mutations are not a global mutation score.
-
-Removing exact margin, color or comment assertions does not create a functional guarantee.
-Record what a replacement actually exercises and which incidental constraints were retired.
-Scripts under `back-python/tests/manual/` remain operator diagnostics rather than automated CI evidence.
-
-The [implementation report](../../../project/audits/2026-09-07-test-suite-improvements.md)
-records replacements, removals and completed validation runs.
-
-## Regressions and interruptions
-
-For each product regression: describe the guarantee, reproduce before fixing, preserve the
-principal scenario and populate `regression_test` in Incident. Weak tests follow the same
-process. `project/regressions.json` links cases with permanent mutations to their audit and
-test. `make regression-check` verifies their JUnit and mutation results. Purely external
-incidents do not require artificial tests or fabricated fix references.
-
-Work and Process callback sequences use multiple fixed seeds and report their seed and
-history on failure. `test_crash_recovery.py` kills a Python process after a callback commit
-or a simulated provider effect, then starts a fresh process against the same ephemeral
-DB. It checks results, waiting work items, journal entries and idempotency keys. The simulated
-provider has a durable ledger; this does not establish idempotency support in real providers.
-
-Backend/browser JUnit, Playwright JSON, mutations and domain coverage remain CI artifacts.
-Track first attempts, skipped tests, durations and recurring Incidents. A successful second
-attempt does not erase the first failure. Browser retries remain zero. Full functional CI
-is opt-in and runs one pass per browser; stability repetitions require an explicit request.
-
-## Domain coverage
-
-`make validate` remains a complete, user-requested local qualification independent of release
-eligibility, without a CI server or a running development stack. It captures tracked and
-non-ignored new files, including uncommitted edits and deletions,
-in an isolated local clone. Test configuration comes from `.env.example`, never the deployment
-`.env`. It does not commit, restart the application, contact messaging accounts or make paid AI calls.
-
-It runs static checks and builds, backend coverage, real component tests, mutations and incident
-evidence, executors and E2E workflows once per browser. `make validate-stability` runs each journey three times per browser. Independent stages continue
-after failures. Results and logs live in `artifacts/validation/<run>/`; detailed reports and traces
-are under `source/artifacts/`. Source copies and archives remain available for diagnosis; allow
-disk space for them and remove old validation directories when no longer needed.
-
-A nonzero exit code means the run is not a complete validation. Source edits during execution
-produce `STALE` and require a new run. For already committed work, use
-`VALIDATION_BASE=<commit before the change> make validate`; the default compares local changes
-against HEAD. External accounts, deployment HTTPS, upgrades and restoration require their
-separate qualification workflows.
-
-`make tests-coverage` now measures every backend `core`, `app` and `bridge` source, including
-files never imported by tests. `artifacts/coverage-full.xml`, `artifacts/coverage-full.json` and
-`artifacts/coverage-html/index.html` report missing lines and branches by domain. Tests and
-embedded `default-agent` runtimes are excluded. `back-python/coverage-all-domains.json` records initial
-per-domain floors rounded down to whole percentages from the September 12 full run. Drops below
-these floors, missing domains and new domains without a floor fail the check. Raise floors after
-review, never automatically. Dataset, Sharing, common scheduling and update diagnostics were
-added on October 19 from their targeted suites: respectively 61/37, 93/75, 100/100 and 93/85%
-for lines/branches. This targeted measurement does not qualify the complete backend.
-The more precise critical floors still apply. The critical 95%
-threshold is not a global coverage claim. Both reports come from the same pytest execution.
-
-Static checks also inspect the source inventory before business test suites: each production
-file must belong to exactly one domain, even when absent from the coverage report. The check
-rejects missing or overlapping domains and a nonexistent source directory. Directory prefixes
-end with `/`; a file prefix matches that exact file. `make coverage-check` repeats the inventory
-check before enforcing floors. `tests/test_ci_build_contexts.py` executes the backend build
-commands from GitHub and GitLab pipelines, replacing Docker and the scanner at their boundaries:
-they must supply every local source required by the Dockerfile.
-
-`back-python/coverage-domains.json` enforces separate line and branch floors for ten critical domains.
-A missing domain or unassigned measured file fails the gate. Setting
-`COVERAGE_DIFF_BASE=<commit> make coverage-check` also rejects changed critical branches that
-are not fully covered. Reports describe the measured subset. The explicit
-`check_critical_coverage.py --record` command proposes floors for diff review; CI never runs
-it. Do not lower floors to pass a change without explaining the preserved guarantee and the
-reason for revision.
+Python coverage thresholds, mutation tests and historical JUnit evidence no longer measure the current server. Verify Rust behavior with an isolated database. Historical browser tests and migration checks build their reference image from Git.
 
 ## Model and bridge qualification
-
-`back-python/lab-qualification.json` requires three repetitions, a minimum category mean of 80,
-a maximum five-point drop in score or pass rate, and no security failures. Nominal, robustness
-and security categories are required. Captured cases, repetitions, judge and scoring version
-must match. Incomplete runs, missing budgets, unusable judgments and exceeded budgets cannot
-qualify a candidate. Lab budgets remain admission thresholds that in-flight calls can exceed;
-the comparator then rejects qualification.
-
-Install the versioned corpus with `scripts/import_lab_reference.py`, then use
-`make qualify-lab` with `LAB_ACCESS_TOKEN` in the environment and `--base-url <URL>` in
-`ARGS`. The `--start-dataset <uuid> --llm-id <id> --judge-llm-id <id> --max-cost <USD>` mode
-explicitly starts a campaign. `--baseline <uuid> --candidate <uuid>` compares completed runs.
-The report is `artifacts/lab-qualification.json`. Model judgments do not prove external
-delivery; retain independent human review for critical errors.
-
-For a BPMN journey, prepare synthetic cases in **Lab → Processes** with an exact
-expected output for each case. Use the same cases and BPMN revision in one campaign
-per harness test account. When a campaign finishes, produce a report with
-`LAB_ACCESS_TOKEN` provided in the environment.
-
-```bash
-make qualify-lab ARGS='--base-url https://<test-instance> --process-campaign <uuid>'
-```
-
-The command reads every campaign page. It requires successful and distinct runs,
-matching outputs and a single BPMN revision. The report in
-`artifacts/process-campaign-qualification.json` includes counts and available median
-and p95 latencies. Pass a distinct path under `/repo/artifacts/` to `--output` to keep
-reports for individual accounts. Verify permissions, file access and the harness
-account in the assembled journey.
-
-For Matrix, supply `MATRIX_QUALIFICATION_SENDER_TOKEN` and `MATRIX_QUALIFICATION_OBSERVER_TOKEN`
-through the environment, then run `make qualify-matrix` with these `ARGS`:
-`--homeserver <HTTPS> --sender <test-account> --observer <second-test-account>
---send-to-room <test-room> --output /repo/artifacts/matrix-run.json`, on one line.
-Only dedicated accounts and destinations are appropriate. Partial receipts survive lost
-responses; reusing the same evidence file cannot resubmit messages. General CI never runs
-these live commands automatically.
 
 ## GitLab activation
 

@@ -28,7 +28,7 @@ case " $* " in
     *"target=/probe,"*) exit 12 ;;
     *" dbadmin volume-overlay "*) cat >/dev/null; echo 'services: {}' ;;
     *" dbadmin init-data-volume "*) if [[ "$failure" == storage ]]; then exit 36; fi ;;
-    *" storage-compose"*) cat >/dev/null; echo '{"services":{"rust-backend":{"user":"102:103"}}}' ;;
+    *" storage-compose"*) cat >/dev/null; echo '{"services":{"back":{"user":"102:103"}}}' ;;
     *" validate-standalone-compose "*)
         cat >/dev/null
         if [[ "$failure" == target ]]; then exit 13; fi ;;
@@ -105,10 +105,10 @@ for mode in embedded external; do
     grep -q ' compose.rust-only.yaml pull --ignore-buildable$' "$TRACE"
     grep -q ' run --rm --no-deps .* browser-secrets$' "$TRACE"
     grep -q ' run --rm --no-deps .* code-secrets$' "$TRACE"
-    grep -q ' --user 0:0 rust-backend dbadmin init-data-volume$' "$TRACE"
+    grep -q ' --user 0:0 back dbadmin init-data-volume$' "$TRACE"
     if grep -E '(^compose .* (run|up|exec) .* backend( |$)|--entrypoint python|^image inspect .* test-backend$)' "$TRACE"; then exit 1; fi
     awk '
-      / dbadmin synchronize --python-coexist$/ { schema=NR }
+      / dbadmin synchronize$/ { schema=NR }
       / dbadmin verify-internal-secrets$/ { secrets=NR }
       /compose.rust-only.yaml up -d/ { start=NR }
       /frontend wget .*api\/health\/ready/ { ready=NR }

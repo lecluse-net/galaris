@@ -1,4 +1,4 @@
-# PostgreSQL fixture for the actual Python-to-Rust upgrade, not a second schema.
+# Preserve historical Chat accounts and policies on an isolated PostgreSQL schema.
 
 prepare_legacy_chat() {
     local services_table service_key rule_table approval_table

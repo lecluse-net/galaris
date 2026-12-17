@@ -1,4 +1,4 @@
-# Shared Rust/Python journey. Runtime wrappers provide auth_http and auth_db.
+# Rust credential journey. Runtime wrappers provide auth_http and auth_db.
 exercise_auth_security() (
     set -Eeuo pipefail
     local runtime=$1 origin=$2 owner=$3

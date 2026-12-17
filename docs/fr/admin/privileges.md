@@ -105,7 +105,7 @@ Pour chaque famille ci-dessous, le droit de modification permet aussi de consult
 
 Les secrets restent masqués et chiffrés. Les clés internes de signature et Web Push ne sont
 pas exposées par cette API. La référence exécutable est
-[`core.params.access`](../../../back-python/core/params/access.py) ; le frontend en dérive les
+[`core.params.access`](../../../back/core/params/mod.rs) ; le frontend en dérive les
 droits de chaque champ. Un refus via une route spécialisée ne peut pas être contourné par
 une écriture sur l'API générique des paramètres.
 
@@ -154,7 +154,7 @@ catégories supprimées : l'initialisation est enregistrée une seule fois par c
 La séparation des anciens droits larges dispose d'une reprise ponctuelle des rôles existants,
 décrite dans la [décision 0233](../../../project/decisions/0233-functional-domain-privileges.md)
 et implémentée dans
-[`domain_projection.py`](../../../back-python/core/authorize/domain_projection.py).
+[`domain_projection.py`](../../../back/core/authorize/mod.rs).
 Elle ne constitue pas une équivalence permanente entre les anciens et les nouveaux droits.
 Les nouveaux rôles doivent être configurés explicitement ; un droit révoqué n'est pas
 réattribué à la synchronisation suivante. Les droits de réglages supplémentaires doivent
