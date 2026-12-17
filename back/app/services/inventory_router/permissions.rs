@@ -130,7 +130,6 @@ async fn probe(pool: sqlx::PgPool, id: i32, target: Inventory) -> (i32, Inventor
 
 pub(super) async fn catalog(
     State(state): State<AppState>,
-    Extension(worker): Extension<Worker>,
     actor: Actor,
     headers: HeaderMap,
     Path(agent): Path<i32>,
@@ -171,7 +170,7 @@ pub(super) async fn catalog(
         .await?;
     actor.lock_identity(&mut tx, &headers).await?;
     let driver = check(&mut tx, &actor, agent).await?;
-    let runtime = worker.capabilities(&mut tx, &driver).await?;
+    let runtime = super::capabilities_for_driver(&mut tx, &driver).await?;
     let accounts=sqlx::query_as::<_,(i32,i32,bool)>("SELECT c.id,c.service_id,c.active FROM public.connections c
         JOIN public.services s ON s.id=c.service_id WHERE c.agent_id=$1 AND ($2::int IS NULL OR c.id=$2) ORDER BY s.code,c.id")
         .bind(agent).bind(scope.connection_id).fetch_all(&mut *tx).await?.into_iter()

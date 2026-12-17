@@ -36,7 +36,6 @@ mod push_worker;
 pub(crate) use active_agents::routes as active_agent_routes;
 pub(crate) use push_delivery::{install_native_commit_observer, set_native_push_sockets};
 pub(crate) use inbox_router::routes as inbox_routes;
-pub(crate) use push_router::coexist_routes as push_coexist_routes;
 pub(crate) use push_router::routes as push_routes;
 pub(crate) use push_worker::Worker as PushWorker;
 

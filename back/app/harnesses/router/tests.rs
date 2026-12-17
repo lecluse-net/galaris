@@ -9,6 +9,9 @@ use super::*;
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
 async fn postgres_harness_switch_retires_authority_and_removal_preserves_busy_assignments() {
+    use crate::core::params::crypto::Encryption;
+    use std::sync::Arc;
+
     let url = std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap();
     let pool = PgPoolOptions::new().max_connections(6).connect(&url).await.unwrap();
     assert_eq!(sqlx::query_scalar::<_, String>("SELECT current_database()").fetch_one(&pool).await.unwrap(), "rust_test");
@@ -21,12 +24,16 @@ async fn postgres_harness_switch_retires_authority_and_removal_preserves_busy_as
     ).fetch_one(&pool).await.unwrap();
     let one = Uuid::new_v4();
     let two = Uuid::new_v4();
+    let encryption = Arc::new(Encryption::from_master_key(
+        Some("synthetic 32 byte master for Harness probe"), false,
+    ).unwrap());
     let mut agents = Vec::new();
     for endpoint in [one, two] {
         sqlx::query("INSERT INTO public.harnesses
             (id,name,provider_code,driver_code,enabled,model,base_url,api_token_encrypted)
-            VALUES ($1,$2,'openai_messages','openai_messages',true,'synthetic','https://synthetic.invalid/v1','synthetic-private')")
-            .bind(endpoint).bind(format!("Synthetic {endpoint}")).execute(&pool).await.unwrap();
+            VALUES ($1,$2,'openai_messages','openai_messages',true,'synthetic','https://synthetic.invalid/v1',$3)")
+            .bind(endpoint).bind(format!("Synthetic {endpoint}")).bind(encryption.encrypt("synthetic-private"))
+            .execute(&pool).await.unwrap();
         let agent: i32 = sqlx::query_scalar("INSERT INTO public.agents
             (code,user_id,title_id,first_name,last_name,agent_driver)
             VALUES ($1,$2,$3,'Synthetic','Agent','internal') RETURNING id")
@@ -36,8 +43,8 @@ async fn postgres_harness_switch_retires_authority_and_removal_preserves_busy_as
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/harnesses", listener.local_addr().unwrap());
-    let app = coexist_routes().with_state(AppState {
-        pool: pool.clone(), encryption: None, secure_cookies: false, shutdown: CancellationToken::new(),
+    let app = routes().with_state(AppState {
+        pool: pool.clone(), encryption: Some(encryption), secure_cookies: false, shutdown: CancellationToken::new(),
     });
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -49,9 +56,10 @@ async fn postgres_harness_switch_retires_authority_and_removal_preserves_busy_as
     let mut identities = Vec::new();
     for id in [one, one, two] {
         let response = select(agents[0], &editor, id).send().await.unwrap();
-        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        let status = response.status();
         let body = response.text().await.unwrap();
         assert!(!body.contains("synthetic-private"));
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
         let selection: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(selection["harness_id"], json!(id));
         assert_eq!(selection["revision"], 1);
@@ -103,10 +111,9 @@ async fn postgres_harness_policy_http_preserves_legacy_limits_and_rejects_stale_
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let settings = format!("http://{}/api/harnesses", listener.local_addr().unwrap());
-    let pilot = format!("http://{}/pilot/api/harnesses", listener.local_addr().unwrap());
     let list_url = format!("{settings}/execution-configurations");
     let policy_url = format!("{list_url}/claude_embedded");
-    let app = routes().nest("/pilot", coexist_routes()).with_state(AppState {
+    let app = routes().with_state(AppState {
         pool: pool.clone(), encryption: None, secure_cookies: false, shutdown: CancellationToken::new(),
     });
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -173,7 +180,7 @@ async fn postgres_harness_policy_http_preserves_legacy_limits_and_rejects_stale_
     assert!(raw.get("max_parallel_tasks").is_none());
     tx.commit().await.unwrap();
 
-    let remote_url = format!("{pilot}/execution-configurations/openai_messages");
+    let remote_url = format!("{list_url}/openai_messages");
     let update = json!({"expected_revision":0,"policy":{"disabled_capabilities":["streaming"]}});
     let remote = client.put(&remote_url).bearer_auth(&operator).json(&update)
         .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
@@ -251,8 +258,7 @@ async fn postgres_harness_catalogue_keeps_disabled_selections_with_live_scope() 
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/harnesses", listener.local_addr().unwrap());
-    let pilot = format!("http://{}/pilot/api/harnesses", listener.local_addr().unwrap());
-    let app = routes().nest("/pilot", coexist_routes()).with_state(AppState {
+    let app = routes().with_state(AppState {
         pool: pool.clone(), encryption: None, secure_cookies: false, shutdown: CancellationToken::new(),
     });
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -278,7 +284,7 @@ async fn postgres_harness_catalogue_keeps_disabled_selections_with_live_scope() 
         .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert!(!active.iter().any(|entry| entry["id"] == external.to_string()));
     let (agent, assignment) = agents[0];
-    let endpoint = format!("{pilot}/catalog/{external}");
+    let endpoint = format!("{base}/catalog/{external}");
     assert_eq!(client.get(&endpoint).bearer_auth(&owner_token).send().await.unwrap().status().as_u16(), 403);
     let data = client.get(&endpoint).bearer_auth(&config_token).send().await.unwrap()
         .error_for_status().unwrap().text().await.unwrap();
@@ -288,8 +294,8 @@ async fn postgres_harness_catalogue_keeps_disabled_selections_with_live_scope() 
     assert_eq!(detail["assigned_agents"], 0);
     assert_eq!(detail["capabilities"], json!(["execute","streaming"]));
     assert_eq!(detail["max_parallel_work_items"], 1);
-    assert!(detail.get("selectable").is_none());
-    let providers: Value = client.get(format!("{pilot}/providers")).bearer_auth(&owner_token)
+    assert_eq!(detail["selectable"], false);
+    let providers: Value = client.get(format!("{base}/providers")).bearer_auth(&owner_token)
         .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(providers[0]["code"], detail["provider_code"]);
     assert_eq!(providers[0]["capabilities"], detail["capabilities"]);
@@ -314,7 +320,7 @@ async fn postgres_harness_catalogue_keeps_disabled_selections_with_live_scope() 
     assert!(embedded["harness_id"].is_null());
 
     // The form checks open roots before switching a Harness. Failed attempts
-    // remain visible until the root settles, including Python-owned retries.
+    // remain visible until the root settles, including historical retries.
     let blockers = |token: &str| client.get(format!("{base}/agents/{agent}/work-blockers")).bearer_auth(token);
     let no_edit = grant(&pool, &[MANAGE_ALL, "WORK_ACCESS"]).await;
     for token in [&peer_token, &no_edit] {
@@ -426,7 +432,7 @@ async fn postgres_harness_discovery_keeps_saved_credentials_on_their_endpoint() 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/harnesses/catalog", listener.local_addr().unwrap());
     let encryption = Arc::new(Encryption::from_master_key(Some("synthetic 32 byte master for Harness probe"), false).unwrap());
-    let server = coexist_routes().with_state(AppState {
+    let server = routes().with_state(AppState {
         pool: pool.clone(), encryption: Some(encryption.clone()), secure_cookies: false, shutdown: CancellationToken::new(),
     });
     let server = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });

@@ -608,7 +608,6 @@ async fn exchange(grant: &Grant, arguments: &[(&str, &str)]) -> Result<Token, Ap
 }
 
 async fn complete(
-    worker: super::refresh::Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -644,7 +643,7 @@ async fn complete(
         .ok_or_else(|| administration::missing(&headers))?;
     administration::editable(&config, None, &headers)?;
     if raw["grant"]["purpose"] != "calendar" {
-        return oauth::complete(worker, &state, &actor, &headers, tx, account, raw, &hash, data).await;
+        return oauth::complete(&state, &actor, &headers, tx, account, raw, &hash, data).await;
     }
     let mut pending = read::<Pending>(&stored, key)?;
     if pending.user_id != actor.user.id || pending.grant.purpose != "calendar" {
@@ -697,7 +696,7 @@ async fn complete(
         .bind(id).bind(write(&pending.grant,key)?).execute(&mut *tx).await?;
     authorization_changed(&mut tx, id).await?;
     tx.commit().await?;
-    Box::pin(super::refresh::after_change(worker, &state, &[account.agent_id])).await;
+    Box::pin(super::refresh::after_change(&state, &[account.agent_id])).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -709,7 +708,6 @@ async fn authorization_changed(db: &mut PgConnection, id: i32) -> Result<(), Api
 }
 
 async fn disconnect(
-    worker: super::refresh::Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -730,7 +728,7 @@ async fn disconnect(
         authorization_changed(&mut tx, id).await?;
     }
     tx.commit().await?;
-    Box::pin(super::refresh::after_change(worker, &state, &[account.agent_id])).await;
+    Box::pin(super::refresh::after_change(&state, &[account.agent_id])).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

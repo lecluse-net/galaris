@@ -1,4 +1,4 @@
-//! Service documentation submissions share a stable identity across schedulers.
+//! Service documentation submissions keep their original, deterministic identity.
 //! The caller owns the session, grants and source locks until commit.
 use super::{LaunchError, admitted_scope, native_text};
 use crate::{
@@ -45,7 +45,7 @@ fn work_id(agent: i32, service: i32, requester: i32, operation: Uuid) -> Uuid {
     Uuid::new_v5(&Uuid::NAMESPACE_URL, key.as_bytes())
 }
 
-fn scope(id: Uuid, objective: &str, target: &str, native: bool) -> Result<Value, LaunchError> {
+fn scope(id: Uuid, objective: &str, target: &str) -> Result<Value, LaunchError> {
     // Even a pasted URI in the Service label must not extend the authority
     // of this request beyond the single intended SKILL.md.
     let mut scope = admitted_scope(id, objective, 1)?;
@@ -55,19 +55,17 @@ fn scope(id: Uuid, objective: &str, target: &str, native: bool) -> Result<Value,
     {
         return Err(LaunchError::InvalidInput);
     }
-    if native {
-        scope["grants"][0]["capability"] = json!("file_create");
-    }
+    scope["grants"][0]["capability"] = json!("file_create");
     Ok(scope)
 }
 
 async fn insert(
     db: &mut PgConnection,
     draft: &Draft,
-    role: Option<i32>,
+    role_id: i32,
 ) -> Result<(Uuid, bool), LaunchError> {
-    // Match work_service.submission_identity and its lock across both servers,
-    // including the replay of an already terminal or archived submission.
+    // Recognize a replay even for an archived or terminal submission made
+    // before the migration. Never reopen it or widen its original grant.
     let id = work_id(draft.agent, draft.service, draft.requester, draft.operation);
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind((id.as_u128() >> 64) as i64)
@@ -88,23 +86,22 @@ async fn insert(
         }
         return Ok((id, false));
     }
-    let scope = scope(id, &draft.objective, &draft.target, role.is_some())?;
-    let mut data = json!({
-        "language":draft.language, "_original_demand":draft.objective, "execution_scope":scope
+    let scope = scope(id, &draft.objective, &draft.target)?;
+    let receipt = Receipt {
+        service_id: draft.service,
+        operation_id: draft.operation,
+        role_id,
+        target: draft.target.clone(),
+    };
+    let data = json!({
+        "language":draft.language, "_original_demand":draft.objective,
+        "execution_scope":scope, "native_service_skill":receipt,
     });
-    if let Some(role_id) = role {
-        data["native_service_skill"] = json!(Receipt {
-            service_id: draft.service,
-            operation_id: draft.operation,
-            role_id,
-            target: draft.target.clone()
-        });
-    }
     sqlx::query(
         "INSERT INTO public.work
            (id,label,objective,objective_media_type,status,paused,ai,cost,effort,
             agent_id,requester_user_id,created_by,updated_by,data,lease_owner,forced_route,forced_effort)
-         VALUES ($1,$2,$3,'text/html','CREATE',false,false,0,'standard',$4,$5,$5,$5,$6,$7,$8,$9)",
+         VALUES ($1,$2,$3,'text/html','CREATE',false,false,0,'standard',$4,$5,$5,$5,$6,$7,'EXEC','standard')",
     )
     .bind(id)
     .bind(&draft.label)
@@ -112,20 +109,11 @@ async fn insert(
     .bind(draft.agent)
     .bind(draft.requester)
     .bind(data)
-    .bind(role.map(|_|native_text::WORKER))
-    .bind(role.map(|_|"EXEC"))
-    .bind(role.map(|_|"standard"))
+    .bind(native_text::WORKER)
     .execute(&mut *db)
     .await?;
     notify(db, "task.create", None, json!({"id":id})).await?;
     Ok((id, true))
-}
-
-pub(crate) async fn admit(db: &mut PgConnection, draft: Draft) -> Result<Uuid, LaunchError> {
-    let (id, _) = insert(db, &draft, None).await?;
-    // The coexisting scheduler can recover a lost wake on an idempotent retry.
-    notify(db, "task.wake", None, json!({"id":id})).await?;
-    Ok(id)
 }
 
 pub(crate) async fn launch(
@@ -136,7 +124,7 @@ pub(crate) async fn launch(
     encryption: Option<&Encryption>,
 ) -> Result<Uuid, LaunchError> {
     let role = role.ok_or(LaunchError::Forbidden)?;
-    let (id, created) = insert(db, &draft, Some(role)).await?;
+    let (id, created) = insert(db, &draft, role).await?;
     if created {
         Box::pin(native_text::launch_draft_in(
             pool,
@@ -189,7 +177,7 @@ pub(crate) async fn authorized(
         || work != work_id(agent, receipt.service_id, requester, receipt.operation_id)
         || data["_original_demand"] != objective
         || data["execution_scope"]
-            != scope(work, &objective, &receipt.target, true)
+            != scope(work, &objective, &receipt.target)
                 .map_err(|_| InferenceError::Forbidden)?
     {
         return Err(InferenceError::Forbidden);

@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::ExecutionHost;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgConnection, Postgres, Transaction, types::Json};
@@ -171,36 +170,18 @@ pub(crate) async fn native_capabilities(
     tx: &mut Transaction<'_, Postgres>,
     driver: &str,
 ) -> Result<BTreeSet<&'static str>, ReadError> {
-    effective_capabilities(tx, driver, ExecutionHost::Native).await
-}
-
-/// Administrative projection while the Python worker owns execution. These
-/// capabilities must never be used to admit a native Rust operation.
-pub(crate) async fn python_capabilities(
-    tx: &mut Transaction<'_, Postgres>,
-    driver: &str,
-) -> Result<BTreeSet<&'static str>, ReadError> {
-    effective_capabilities(tx, driver, ExecutionHost::Python).await
-}
-
-async fn effective_capabilities(
-    tx: &mut Transaction<'_, Postgres>,
-    driver: &str,
-    host: ExecutionHost,
-) -> Result<BTreeSet<&'static str>, ReadError> {
     let Some(provider) = PROVIDERS.iter().find(|p| p.driver == driver) else {
         return Ok(BTreeSet::new());
     };
     let policy = load_for_execution(tx, provider.code).await?;
-    Ok(enabled_capabilities(provider, &policy, host))
+    Ok(enabled_capabilities(provider, &policy))
 }
 
 fn enabled_capabilities(
     provider: &Provider,
     policy: &ExecutionPolicy,
-    host: ExecutionHost,
 ) -> BTreeSet<&'static str> {
-    let mut enabled = provider.implemented(host);
+    let mut enabled = provider.implemented();
     enabled.retain(|name| !policy.disabled_capabilities.contains(*name));
     if !enabled.contains("execute") {
         enabled.clear();
@@ -227,7 +208,7 @@ pub(crate) async fn direct_internal_target(
         .find(|p| p.driver == INTERNAL)
         .ok_or(ReadError::InvalidStoredPolicy)?;
     let (revision, policy) = revisioned_policy_for_execution(tx, provider.code).await?;
-    let enabled = enabled_capabilities(provider, &policy, ExecutionHost::Native);
+    let enabled = enabled_capabilities(provider, &policy);
     Ok((format!("driver:{INTERNAL}:{revision}"), policy, enabled))
 }
 
@@ -352,23 +333,8 @@ struct PipelinePolicy {
 }
 
 impl Provider {
-    pub(super) fn implemented(&self, host: ExecutionHost) -> BTreeSet<&'static str> {
-        let mut supported: BTreeSet<_> = self.capabilities.iter().copied().collect();
-        if host == ExecutionHost::Python {
-            // These declarations describe the worker in charge of the shared
-            // policy during coexistence, independently of native readiness.
-            supported.extend(self.stored_controls.iter().copied());
-            supported.extend([
-                "local_interrupt",
-                "checkpoints",
-                "semantic_events",
-                "normalized_usage",
-            ]);
-            if EMBEDDED.contains(&self.code) {
-                supported.insert("structured_tool_events");
-            }
-        }
-        supported
+    pub(super) fn implemented(&self) -> BTreeSet<&'static str> {
+        self.capabilities.iter().copied().collect()
     }
 
     fn allows_restricting(&self, name: &str) -> bool {
@@ -503,9 +469,8 @@ fn describe(
     provider: &Provider,
     policy: ExecutionPolicy,
     revision: i32,
-    host: ExecutionHost,
 ) -> Configuration {
-    let implemented = provider.implemented(host);
+    let implemented = provider.implemented();
     let configurable = implemented
         .iter()
         .copied()
@@ -542,7 +507,6 @@ fn describe(
 
 pub(super) async fn list(
     db: &mut PgConnection,
-    host: ExecutionHost,
 ) -> Result<Vec<Configuration>, Error> {
     let codes = PROVIDERS
         .iter()
@@ -553,7 +517,7 @@ pub(super) async fn list(
         .iter()
         .map(|provider| {
             let (revision, policy) = effective_policy(provider.code, &rows)?;
-            Ok(describe(provider, policy, revision, host))
+            Ok(describe(provider, policy, revision))
         })
         .collect()
 }
@@ -563,7 +527,6 @@ pub(super) async fn save(
     provider_code: &str,
     update: Update,
     actor_id: i32,
-    host: ExecutionHost,
 ) -> Result<Configuration, Error> {
     let provider = PROVIDERS
         .iter()
@@ -630,7 +593,7 @@ pub(super) async fn save(
             return Err(Error::Conflict);
         }
     }
-    Ok(describe(provider, update.policy, revision, host))
+    Ok(describe(provider, update.policy, revision))
 }
 
 #[cfg(test)]
@@ -678,7 +641,7 @@ mod tests {
             ExecutionPolicy::from_storage(json!({"disabled_capabilities": ["resume"]})).unwrap();
         assert!(provider.allows_restricting("resume"));
         assert!(!provider.allows_restricting("voice_calling"));
-        let read = describe(provider, stored, 7, ExecutionHost::Native);
+        let read = describe(provider, stored, 7);
         assert!(
             read.descriptor
                 .policy

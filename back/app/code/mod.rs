@@ -11,7 +11,7 @@ mod privileges;
 mod repositories;
 pub(crate) mod resources;
 pub(crate) mod presentation;
-pub(crate) use repositories::{coexist_routes, routes};
+pub(crate) use repositories::routes;
 
 pub(crate) const MODULE: Module = Module {
     models: models::MODELS,

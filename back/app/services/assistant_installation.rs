@@ -46,15 +46,6 @@ pub(super) const CONNECTIONS: &[&str] = &[
     "work",
 ];
 
-pub(super) async fn synchronize_optional_catalogue(
-    db: &mut PgConnection,
-) -> Result<(), DbAdminError> {
-    if legacy_pending(db).await? {
-        return Ok(());
-    }
-    seed_missing_optional_services(db, None).await
-}
-
 pub(super) async fn seed_missing_optional_services(
     db: &mut PgConnection,
     codes: Option<&[&str]>,

@@ -48,26 +48,23 @@ pub(super) async fn probe(
 }
 
 pub(super) async fn create(
-    Extension(host): Extension<ExecutionHost>,
     State(state): State<AppState>,
     AccountActor(actor): AccountActor,
     body: Result<Json<Edit>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Entry>), ApiError> {
-    Ok((StatusCode::CREATED, save_entry(host, &state, &actor, None, body).await?))
+    Ok((StatusCode::CREATED, save_entry(&state, &actor, None, body).await?))
 }
 
 pub(super) async fn update(
-    Extension(host): Extension<ExecutionHost>,
     State(state): State<AppState>,
     AccountActor(actor): AccountActor,
     Path(id): Path<Uuid>,
     body: Result<Json<Edit>, JsonRejection>,
 ) -> Result<Json<Entry>, ApiError> {
-    save_entry(host, &state, &actor, Some(id), body).await
+    save_entry(&state, &actor, Some(id), body).await
 }
 
 async fn save_entry(
-    host: ExecutionHost,
     state: &AppState,
     actor: &Actor,
     id: Option<Uuid>,
@@ -81,7 +78,7 @@ async fn save_entry(
     let scope = write_scope(&mut tx, actor, &headers, EDIT, id.is_some()).await?;
     ensure_unchanged(&mut tx, id, &before).await?;
     let id = prepared.save(&mut tx, before.as_ref(), actor.user.id).await?;
-    let entry = catalogue::list(&mut tx, scope, false, Some(id), host).await?
+    let entry = catalogue::list(&mut tx, scope, false, Some(id)).await?
         .pop().ok_or_else(ApiError::internal)?;
     tx.commit().await?;
     Ok(Json(entry))

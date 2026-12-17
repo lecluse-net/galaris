@@ -103,7 +103,7 @@ async fn postgres_code_http_room_history_and_direct_reads_recheck_access()
         shutdown: CancellationToken::new(),
         secure_cookies: false,
     };
-    let app = coexist_routes()
+    let app = routes()
         .merge(crate::app::code::launch_routes("https://example.invalid".into(), false))
         .with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

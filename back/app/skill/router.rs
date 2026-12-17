@@ -32,14 +32,7 @@ mod policy;
 pub(crate) fn routes() -> Router<AppState> {
     with_library(Library::default()).route(
         "/api/services/{id}/generate-skill",
-        axum::routing::post(generation::request::<false>),
-    )
-}
-
-pub(crate) fn coexist_routes() -> Router<AppState> {
-    with_library(Library::default()).route(
-        "/api/services/{id}/generate-skill",
-        axum::routing::post(generation::request::<true>),
+        axum::routing::post(generation::request),
     )
 }
 
@@ -99,7 +92,7 @@ async fn transaction(
 }
 
 /// Keep the catalogue identity stable while opening files. Ownership changes
-/// swap directories under the same advisory lock in Python and Rust.
+/// swap directories under the same advisory lock as catalogue reads.
 async fn catalogue_read(
     state: &AppState,
     actor: &Actor,

@@ -6,8 +6,6 @@ use axum::{
 use super::*;
 use crate::app::{agent::management_read::avatar_content, services::management_read as services};
 
-/// During coexistence Python handles submissions, so the composer must use
-/// its driver directives independently of native Work and Deep readiness.
 pub(super) async fn commands(
     State(state): State<AppState>,
     LocalizedAccount(actor, headers): LocalizedAccount,

@@ -2,6 +2,10 @@
 
 # Functional guarantees catalogue
 
+This catalogue also retains historical scenarios. Unlinked test names identify guarantees to check. Only results from the current suites establish Rust coverage.
+
+`make tests-process-python` covers HTTP authoring and launch, TLS retries, typed CPython output and a Monty decision. Neither invalid output nor confirmed cancellation may activate a successor. See the [Python profile](native-processes.md#python-capabilities).
+
 `make tests ARGS=telegram` checks reception with a simulated Bot API and
 disposable PostgreSQL. It covers token rotation, album replay, reopening a photo,
 a voice message without a caption and the following text. A failed offset write

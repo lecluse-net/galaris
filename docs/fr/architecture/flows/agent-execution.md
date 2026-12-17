@@ -372,7 +372,7 @@ et une replanification. Le modèle peut poursuivre le travail indépendant autor
 automatiquement par ce diagnostic.
 
 Une demande d’autorisation suspend l’appel avant effet. Le checkpoint v5 conserve les requêtes
-différées Pydantic AI et leur identité ; l’accord reprend cet appel sans nouvelle décision du
+différées Rig Core et leur identité ; l’accord reprend cet appel sans nouvelle décision du
 modèle. Le résultat v2 expose `waiting_for_authorization` et les UUIDs exacts. La tentative
 Travail libère son lease pendant l’attente ; les rounds texte et voix exposent aussi cette
 disposition. Les harnais gérés conservent leurs callbacks dans un acteur runtime et valident
@@ -409,7 +409,7 @@ aucune cible ne provient des seules suggestions de soumission. Voir [0206](../..
 
 La frontière MCP commune retire les clés inconnues de premier niveau d’un schéma fermé
 avant validation et autorisation. Le résultat ajoute un avis `galaris.tool-arguments/v1`
-sans les valeurs ignorées ; la projection Pydantic AI le transmet au modèle et le checkpoint
+sans les valeurs ignorées ; la projection Rig Core le transmet au modèle et le checkpoint
 le conserve. Rejouer cette réponse ne réexécute pas l’effet. Paramètres obligatoires, valeurs,
 objets imbriqués et schémas ouverts ou composés gardent leur validation habituelle.
 Voir [0164](../../../../project/decisions/0164-tolerant-tool-arguments.md).
@@ -509,7 +509,7 @@ Work PostgreSQL ── app.work scheduler/agent_adapter ──► AgentWorkPort
                       ┌───────┴────────┐
                       ▼                ▼
        app.harness           app.harnesses
- Pydantic AI / Rig / Claude  OpenAI Messages externe
+ Rig / Claude Agent         OpenAI Messages externe
                       └───────┬────────┘
                               ▼
               messages* + ExecutionResult unique
@@ -545,7 +545,7 @@ Deep. Voir la [décision 0332](../../../../project/decisions/0332-embedded-claud
 | Session conversationnelle | projection du journal `app.messenger` |
 | Rappel de mémoire durable | `app.memory`, ACL et budget avant le driver |
 | Ressources actives du travail | Working Set racine possédé par `app.work` |
-| Adaptation au runtime Pydantic AI | `app.harness` |
+| Adaptation au runtime Rig Core | `app.harness` |
 | Adaptation aux Harness réseau | client commun `app.harnesses` |
 | Claude Agent | SDK embarqué dans `app.harness` |
 | Validation du stream et application du résultat | façade `app.agent` |
@@ -572,7 +572,7 @@ leur fin.
 ## Séquence nominale
 
 1. Le scheduler réclame un travail éligible avec un lease durable et crée un `WorkAttempt`.
-2. L’adapter convertit le modèle ORM en contrat agentique sans exposer SQLAlchemy au driver.
+2. L’adapter convertit les données persistées en contrat agentique sans exposer SQLx au driver.
 3. Le dispatcher construit les couples route/effort déclarés par le harnais sélectionné, applique
    les contraintes et n'appelle un modèle que s'il reste plusieurs choix. Un choix unique est
    déterministe ; des contraintes incompatibles échouent, même sans modèle configuré. La décision
@@ -720,15 +720,10 @@ leur fin.
    second DTO de message, ne reconstruisent jamais un faux flux depuis le texte terminal et ne
    mélangent jamais les blocs `thinking` à la réponse conversationnelle visible.
    Un endpoint externe peut produire des événements sémantiques compatibles avec le client.
-   Le harnais interne applique le même invariant terminal aux événements Pydantic AI : les deltas
-   précédant des outils restent visibles comme progrès, puis le `AgentRunResultEvent.output`
-   remplace exactement le résultat final. Pour un profil et un modèle dont le bridge déclare une
-   politique Responses native, il utilise directement l'adaptateur Responses de Pydantic AI à
-   travers le proxy en processus de Galaris, sans conversion Chat Completions. La politique choisit
-   le profil du modèle routé et les extensions compatibles afin de conserver le raisonnement et les
-   appels d'outils sans envoyer de champ propre à un autre fournisseur. Les autres modèles restent
-   sur l’adaptateur Chat Completions compatible.
-8. Le résultat structuré est appliqué au contrat de travail, puis le port SQLAlchemy persiste la
+   Le harnais interne applique le même invariant terminal. Les deltas avant un appel
+   d’outil restent visibles comme progression. Seul le résultat terminal clôt le tour.
+   Le fournisseur et le modèle déterminent le protocole et les paramètres transmis.
+8. Le résultat structuré est appliqué au contrat de travail, puis le port de Work persiste la
    transition et les données produites.
 9. Les observers terminaux inscrivent uniquement les projections déterministes nécessaires. Aucun
    driver ni Harness ne transforme implicitement le texte terminal en envoi Messenger : il rend
@@ -757,7 +752,7 @@ opaque éventuellement attribué par le runtime. Une reprise du même objectif a
 conserve le run logique ; un changement de driver crée une nouvelle identité.
 
 `AgentRunEnvelopeV1` est la future frontière de transport. Elle ne contient ni configuration
-secrète du driver, ni objet SQLAlchemy, ni callback Python, ni chemin hôte. Les ressources y sont
+secrète du driver, ni connexion SQL, ni fonction de rappel, ni chemin hôte. Les ressources y sont
 référencées par URI canonique et les champs variables sont bornés. `AgentRunRequest` demeure le
 contrat local afin que les drivers actuels conservent leur control plane sans le rendre
 transportable par accident.
@@ -830,7 +825,7 @@ repli explicite.
 
 Les drivers rapportent un `AgentUsage` commun : tokens d'entrée et de sortie, cache, raisonnement,
 requêtes, appels d'outils et coût. Chaque dimension porte une qualité explicite. Le harnais interne
-normalise l'usage Pydantic AI ; Hermès agrège ses appels LLM corrélés via le gateway Galaris et
+normalise l'usage Rig Core ; Hermès agrège ses appels LLM corrélés via le gateway Galaris et
 marque les dimensions absentes comme `partial` ou `unknown`. Le client commun des harnais réseau
 gérés agrège de la même manière les `LLMCall` du `run_id` pour Claude Agent, DeepSeek et Codex ; la
 télémétrie propre au runtime ne sert que de repli lorsqu'aucun appel corrélé n'existe. Le coût exact
@@ -980,8 +975,8 @@ Voir [ADR 0062](../../../../project/decisions/0062-identified-message-streams.md
 
 Un message humain Messenger est relié directement à un round de sa `Room` par `app.conversation`.
 Son scheduler réclame le round seul et utilise le niveau texte `low` du profil effectif de
-l’agent. Les nouveaux rounds utilisent Pydantic AI. Le harnais sélectionné exécute les travaux.
-Les anciens tours sans checkpoint ni effet passent aussi sur Pydantic AI. Un tour avec des
+l’agent. Les nouveaux rounds utilisent Rig Core. Le harnais sélectionné exécute les travaux.
+Les anciens tours sans checkpoint ni effet passent aussi sur Rig Core. Un tour avec des
 effets ou un checkpoint est clos en conservant ses données. Le relais MCP contrôle
 l’identifiant de l’appel, la tentative active et les droits du Service avant de transmettre une
 lecture ou une action affichée dans le catalogue conversationnel. Un tour inventé dans la
@@ -1005,7 +1000,7 @@ La recherche et l’appel revérifient la visibilité actuelle. Le journal d’e
 après accord utilisent l’identité de l’outil physique. Les résultats de recherche expirent à
 la fin de la tentative.
 
-Claude embarqué et Pydantic AI utilisent les mêmes affectations de compétences de bibliothèque
+Claude embarqué et Rig Core utilisent les mêmes affectations de compétences de bibliothèque
 et personnelles. Claude reçoit les guides configurés en chargement immédiat dans le prompt
 système. Ce prompt contient aussi le catalogue des compétences différées, que `load_capability`
 charge par identifiant. `read_skill_file` lit une ressource ou une section Markdown d’une compétence chargée.
@@ -1022,7 +1017,7 @@ sont préparées si la reprise appelle de nouveau le modèle. Si un effet a ét�
 l’échec de la réponse, le résultat conserve le motif d’échec et signale l’effet confirmé.
 Les nouveaux appels modèle appartiennent à la tentative de reprise.
 
-Dans Chat ordinaire, Pydantic AI stocke son journal dans le checkpoint chiffré du round. Un nouveau message peut
+Dans Chat ordinaire, Rig Core stocke son journal dans le checkpoint chiffré du round. Un nouveau message peut
 invalider son autorisation encore en attente. Une action déjà en cours se termine avant l’arrêt du
 tour précédent. Les messages et les appels modèle gardent leur rattachement à leur round d’origine.
 
@@ -1151,7 +1146,7 @@ un rappel d'incarnation immédiatement avant le suffixe configurable ; cette ré
 est volontaire et distincte d'une duplication de politique.
 
 Dans les conversations texte et voix, chaque message natif expose seulement une enveloppe visible
-`[horodatage ISO local | auteur]`. Pydantic AI conserve parallèlement son timestamp et les données
+`[horodatage ISO local | auteur]`. Rig Core conserve parallèlement son timestamp et les données
 d'expéditeur structurées pour la trace ; Hermès reçoit la même projection textuelle. Le rôle
 humain/assistant reste celui du protocole natif et les pièces jointes restent dans leur message
 d'origine. Langue, canal, room, expéditeur courant, localisation et état de continuité sont rendus
@@ -1176,7 +1171,7 @@ Galaris n’impose aucun plafond de sortie ni budget cumulé en tokens aux exéc
 conversation et voix, ni aux mécanismes LLM spécialisés. Un historique ou un prompt déjà
 constitué ne doit jamais empêcher une réponse à cause d’une borne applicative. La fenêtre de
 contexte physique et les limites propres au fournisseur restent applicables. Les mécanismes Dream
-n’ajoutent pas non plus de `request_limit` Pydantic AI : leurs reprises de validation restent
+n’ajoutent pas non plus de `request_limit` Rig Core : leurs reprises de validation restent
 bornées par le contrat de sortie ou par leur boucle métier explicite. Dans leur suivi, `attempts`
 compte les exécutions revendiquées du mécanisme, tandis que les requêtes LLM corrélées sont comptées
 et affichées séparément : une exécution peut en contenir plusieurs. Un round textuel, qui doit rester
@@ -1242,7 +1237,7 @@ traitements est un `ConversationRound`. Pour le pipeline STT → agent → TTS, 
 directement un `AgentRunRequest(work_id=None)` avec `ConversationRound.id` comme `run_id` et
 `conversation_round_id`, compose les mêmes providers
 de contexte puis fige le driver `internal` et le modèle de conversation du profil effectif (avec
-la même absence de repli que le texte). L’exécuteur Pydantic AI utilise le prompt conversationnel et exactement la
+la même absence de repli que le texte). L’exécuteur Rig Core utilise le prompt conversationnel et exactement la
 projection `conversation_only`; le driver travail configuré, notamment Hermès, et son catalogue
 complet ne participent jamais au tour. Le contrat de stream terminal reste inchangé. Le scheduler,
 les leases et les `WorkAttempt` ne participent pas à ce chemin.
@@ -1276,7 +1271,7 @@ autorise la parole et les consultations bornées. Toute autre action doit lancer
 Process affecté via `process_start_conversation`, ou un travail autosuffisante via
 `work_run`; le runtime conversationnel ne réalise jamais cette action directement.
 
-Le pipeline vocal utilise Pydantic AI à chaque nouveau round. Les appels sont journalisés
+Le pipeline vocal utilise Rig Core à chaque nouveau round. Les appels sont journalisés
 en `conversation.audio` avec leur round et le demandeur.
 
 Le mode vocal `realtime` ne découpe pas l’audio en exécutions textuelles. `app.agent` compose une
@@ -1366,7 +1361,7 @@ clôt le tour en conservant ses traces. Le tour suivant travaille sur ses propre
 
 | Driver | Effort `standard` | Effort `high` |
 |---|---|---|
-| `internal` | exécution Pydantic AI directe | exécution Pydantic AI directe |
+| `internal` | exécution Rig Core directe | exécution Rig Core directe |
 | `claude_embedded` | SDK Claude Agent embarqué | SDK Claude Agent embarqué |
 | `openai_messages` | Endpoint externe compatible | Non disponible |
 
@@ -1392,16 +1387,15 @@ clôt le tour en conservant ses traces. Le tour suivant travaille sur ses propre
   n'alimente ni les incidents ni les compteurs d'échec.
 - `cancel_requested` est durable ; la capacité d’annulation du driver doit être déclarée.
 - Le harnais interne enregistre chaque run actif sous son `run_id` et son `work_id`.
-  Une annulation demandée au driver utilise le `CancellationToken` Pydantic AI ; une pause de
+  Une annulation demandée au driver utilise le `CancellationToken` du driver ; une pause de
   Travail ou une perte de lease peut conserver son annulation asyncio externe. Dans les deux cas,
   le runtime récupère l'historique détaché du run, persiste un checkpoint `interrupted`, interrompt
   la requête fournisseur et l’appel MCP en cours, arrête la commande console active, puis ferme
-  toutes les ressources enregistrées. La reprise fournit cet historique à Pydantic AI, qui répare
+  toutes les ressources enregistrées. La reprise fournit cet historique à Rig Core, qui répare
   les appels d'outils incomplets avant le prochain tour ; le journal d'effets Galaris reste seul
   autoritaire pour décider si cette reprise est sûre.
 - Le harnais interne accepte les appels d’outils parallèles et les borne à la limite du run.
-  Le wrapper MCP central donne à chaque outil natif sa propre session SQLAlchemy courte ; la
-  fonction MCP et ses services la récupèrent uniquement avec `get_db()`. Les checkpoints et événements
+  Chaque appel d’outil natif conserve sa propre transaction. Les checkpoints et événements
   sont verrouillés dans l'ordre du journal puis persistés par une transaction indépendante. Une
   défaillance locale effectue donc son rollback sans invalider la session d'un autre outil ni la
   transaction durable du travail. Les outils déclarés `exclusive` restent des barrières, tandis
@@ -1412,7 +1406,7 @@ clôt le tour en conservant ses traces. Le tour suivant travaille sur ses propre
 - Trois résultats d’échec identiques et consécutifs pour le même outil et les mêmes arguments
   interrompent le run interne : le modèle ne peut pas transformer une erreur déterministe en boucle
   de milliers d’appels. Une lecture de ressource de compétence invalide utilise en plus le protocole de
-  retry Pydantic AI avec deux reprises maximum et fournit la liste des chemins réellement présents.
+  retry du harnais avec deux reprises maximum et fournit la liste des chemins réellement présents.
 - Trois succès identiques et consécutifs sans progression pour le même outil et les mêmes arguments
   interrompent également l'exploration. Pour `file_create`, la signature ignore le contenu
   généré et compare le chemin et le nom afin d'empêcher une série de nouveaux brouillons
@@ -1422,7 +1416,7 @@ clôt le tour en conservant ses traces. Le tour suivant travaille sur ses propre
   un échec. Son texte partiel reste observable dans la trace mais n’est jamais livré comme réponse
   Messenger terminale.
 - Avant un appel d’outil interne, un checkpoint durable marque l’effet `started`. Son résultat et
-  l’historique Pydantic AI rendent le checkpoint reprenable après passage à `completed`, ou à
+  l’historique de conversation rendent le checkpoint reprenable après passage à `completed`, ou à
   `failed` pour un rejet prouvé avant effet. `ModelRetry` seul ne prouve pas ce rejet : un timeout
   peut survenir après une mutation. Le serveur natif fournit une preuve liée à l’UUID de l’appel.
   Une erreur historique de validation structurée peut réparer le journal si le nom et l’identifiant
@@ -1441,21 +1435,13 @@ clôt le tour en conservant ses traces. Le tour suivant travaille sur ses propre
 
 ## Points d’entrée à lire
 
-- Contrats : `back-python/app/agent/contracts.py`, `work_port.py`.
-- Orchestration : `back-python/app/agent/facade.py`, `dispatcher.py`, `planner_service.py`,
-  `model_resolver.py`.
-- Harnais interne : `back-python/app/harness/driver.py`, `executor.py`, `run_control.py`,
-  `checkpoint.py`.
-- Découverte des outils : `back-python/app/services/catalog.py`, `tool_search_service.py` et
-  `back-python/app/harness/mcp_toolset.py`.
-- Persistance : `back-python/app/work/agent_adapter.py`, `workflow.py`, `scheduler.py`, `models.py`.
-- Tests de frontière : `back-python/app/agent/tests/test_architecture.py`.
-- Contexte et observers : `back-python/app/agent/context.py`, `observers.py` et
-  [flux mémoire](memory.md).
-- Conversation vocale : `back-python/app/voice/conversation_service.py`, `engine.py`,
-  `realtime_engine.py` et `session.py`.
-- Conversation texte : `back-python/app/conversation/`, `back-python/app/harness/conversation.py` et
-  [flux Messenger](messaging.md).
+- Contrats et exécution — `back/app/agent/mod.rs`, `back/app/harness/mod.rs`.
+- Sélection du moteur — `back/app/harnesses/configuration.rs`.
+- Découverte des outils — `back/app/services/inventory_router.rs`.
+- Persistance et commandes — `back/app/work/mod.rs`.
+- Contexte — [flux mémoire](memory.md).
+- Conversations — `back/app/voice/mod.rs`, `back/app/chat/mod.rs`, [Messenger](messaging.md).
+
 ## Portée sourcée et remplacement coordonné
 
 `ExecutionScopeV1` (`galaris.execution-scope/v1`) est admis côté serveur dans

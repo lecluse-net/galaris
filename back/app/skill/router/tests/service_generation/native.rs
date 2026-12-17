@@ -12,12 +12,12 @@ use crate::{
 
 mod ask;
 
-async fn configure(pool: &PgPool, assistant: i32) -> i32 {
+async fn configure(pool: &PgPool, assistant: i32, encryption: &Encryption) -> i32 {
     let code = format!("skill-{}", Uuid::new_v4().simple());
     sqlx::query(
         "WITH provider AS (
-            INSERT INTO public.llm_providers(name,base_url)
-            VALUES($1,'https://synthetic.invalid/v1') RETURNING id
+            INSERT INTO public.llm_providers(name,catalog_code,base_url,api_key)
+            VALUES($1,'anthropic-api','https://synthetic.invalid/v1',$3) RETURNING id
         ), model AS (
             INSERT INTO public.llms(llm_provider_id,code,llm_name,label)
             SELECT id,$1,'synthetic-model','Synthetic skill' FROM provider RETURNING id
@@ -29,6 +29,7 @@ async fn configure(pool: &PgPool, assistant: i32) -> i32 {
     )
     .bind(code)
     .bind(assistant)
+    .bind(encryption.encrypt("synthetic-skill-provider"))
     .execute(pool)
     .await
     .unwrap();
@@ -78,7 +79,7 @@ pub(super) async fn exercise(
     manager: i32,
     encryption: &Encryption,
 ) {
-    let connection = configure(pool, assistant).await;
+    let connection = configure(pool, assistant, encryption).await;
     let fixture = Fixture::new();
     let other = format!("accounts-{}", Uuid::new_v4().simple());
     let other_id: i32 = sqlx::query_scalar(
@@ -103,9 +104,9 @@ pub(super) async fn exercise(
         let work = Uuid::new_v5(&Uuid::NAMESPACE_URL, identity.as_bytes());
         assert_eq!(first, (StatusCode::ACCEPTED, json!({"work_id":work})));
         assert_eq!(first, second);
-        let (scope,claim,lease_token,request,count):(Value,Value,Uuid,Value,i64)=sqlx::query_as(
+        let (scope,claim,lease_token,inference,request,count):(Value,Value,Uuid,Uuid,Value,i64)=sqlx::query_as(
             "SELECT w.data->'execution_scope',a.data#>'{native_text,claim}',w.lease_token,
-                    i.request,(SELECT count(*) FROM public.work_attempts WHERE work_id=w.id)
+                    i.id,i.request,(SELECT count(*) FROM public.work_attempts WHERE work_id=w.id)
              FROM public.work w JOIN public.work_attempts a ON a.work_id=w.id AND a.lease_token=w.lease_token
              JOIN public.llm_inferences i ON to_jsonb(i.id)=a.data#>'{native_text,inference_id}'
              WHERE w.id=$1 AND w.status='EXEC' AND NOT w.auto_approve AND a.status='CLAIMED'")
@@ -116,8 +117,11 @@ pub(super) async fn exercise(
             json!([{"target":target,"capability":"file_create",
             "requirement_key":"demand","source_reference":format!("galaris://work/{work}")}])
         );
+        let request = crate::app::llm::store::hydrate_input(inference, request).await.unwrap();
         assert!(request["prompt"].as_str().unwrap().contains(&target));
-        assert!(!request.to_string().contains("synthetic-secret"));
+        for secret in ["synthetic-secret", "private-path"] {
+            assert!(!request.to_string().contains(secret));
+        }
         let claim: WorkClaim = serde_json::from_value(claim).unwrap();
         let context = Context::Work { claim, lease_token };
         if id == other_id {
@@ -149,6 +153,13 @@ pub(super) async fn exercise(
             call(client, Method::POST, &url, Some(jwt), Some(body)).await,
             first
         );
+        // Release the single Claude slot before testing a second service.
+        let stop = format!("{}/work/{work}/force-terminate", base.strip_suffix("/services").unwrap());
+        let (status, stopped) = call(
+            client, Method::POST, &stop, Some(jwt), Some(json!({"expected_revision":1})),
+        ).await;
+        assert_eq!(status, StatusCode::OK, "{stopped}");
+        assert_eq!(stopped["status"], "ERROR");
     }
 }
 

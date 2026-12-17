@@ -1005,13 +1005,10 @@ heuristique entre plateformes.
 
 ## Où intervenir
 
-- Contrat commun : `back-python/app/messenger/interface.py`, `models.py`, `facade.py`.
-- Réception : `inbound.py`, `journal.py`, `service.py`.
-- Contacts observés et rejeu : `contact_memory.py`.
-- Session commune : `session.py` et `tests/test_session.py`.
-- Recherche d'utilisateurs et routage sortant : `service.py`, `mcp.py`, `router.py`.
-- Adaptation : `back-python/bridge/<transport>/`.
-- Transfert de pièces jointes : `back-python/app/file_share/messenger_transport.py`.
+- Contrat commun : `back/app/messenger/mod.rs`.
+- Réception et envoi — `back/app/messenger/external_ingress.rs`, `back/app/messenger/external_delivery.rs`.
+- Adaptation : `back/bridge/<transport>/`.
+- Transfert de pièces jointes : `back/app/file_share/mod.rs`.
 - Référence fichier canonique : `<service.code>://<room-locator-provider>/<attachment-uuid-local>`,
   résolue par `app.file_share` avec contrôle de la connexion, de la room et de l'agent. Messenger
   reste une capability du Service et ne possède aucun schéma propre.

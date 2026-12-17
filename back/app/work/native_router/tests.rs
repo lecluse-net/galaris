@@ -20,7 +20,7 @@ use crate::{
 };
 
 mod claude;
-mod coexist_handoff;
+mod legacy_handoff;
 mod explicit_exec;
 mod explicit_plan;
 mod force_terminate;
@@ -172,7 +172,6 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
     let base = format!("http://{}/api/work", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         let api = routes()
-            .nest("/pilot", coexist_routes())
             .merge(crate::app::llm::embedded_anthropic::routes())
             .merge(crate::app::agent::openai::routes())
             .merge(native_text::openai::routes().layer(axum::Extension(crate::bridge::n8n::EXECUTION_LOOKUP)));
@@ -842,7 +841,9 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
     }
 
     openai::verify(&pool, &base, owner, agent, &reader_token, &stranger_token,&encryption).await;
-    coexist_handoff::verify(&pool, &base, agent, &owner_token, &reader_token, &encryption).await;
+    legacy_handoff::verify(
+        &pool, &base, agent, &owner_token, &reader_token, &encryption, (owner, editor),
+    ).await;
     shutdown.cancel();
     llm_worker.await.unwrap();
     work_worker.await.unwrap();

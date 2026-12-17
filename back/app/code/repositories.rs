@@ -30,10 +30,6 @@ const ACCESS: &[&str] = &["CODE_ACCESS"];
 mod rooms;
 
 pub(crate) fn routes() -> Router<AppState> {
-    coexist_routes()
-}
-
-pub(crate) fn coexist_routes() -> Router<AppState> {
     Router::new()
         .merge(rooms::routes())
         .route("/api/code/agents/{agent}/repository", post(register))
@@ -171,8 +167,8 @@ async fn register_for(
         return Err(unavailable());
     }
     let checkout = &target.checkout;
-    // Same lock key as the Python writer. Never recreate a revoked grant on
-    // an already registered repository, even when the caller owns the Agent.
+    // Serialize registrations for the same checkout. An agent owner cannot
+    // recreate a revoked grant by registering the repository again.
     let digest = hex::encode(Sha256::digest(format!("{connection}:{}", checkout.root)));
     let lock = i64::from_str_radix(&digest[..15], 16).map_err(|_| ApiError::internal())?;
     sqlx::query("SELECT pg_advisory_xact_lock($1)")

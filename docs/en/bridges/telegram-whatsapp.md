@@ -193,7 +193,7 @@ OGG/Opus and sent with `audio.voice=true`.
 Local tests use an ephemeral database, synthetic signed webhooks and a simulated Meta transport:
 
 ```bash
-make tests-python ARGS='bridge/whatsapp/tests app/conversation/tests/test_contact_authorization.py'
+make tests ARGS=messenger
 ```
 
 They cover reception, duplicates, manager approval or denial, replies and transport errors.
@@ -314,7 +314,7 @@ this bridge’s declared capabilities.
 ### 3. Verify locally
 
 ```bash
-make tests-python ARGS='bridge/one_bot/tests app/conversation/tests/test_contact_authorization.py'
+make tests ARGS=messenger
 ```
 
 The shared journey uses a synthetic adapter over a real local WebSocket to the assembled API:

@@ -771,7 +771,6 @@ pub(super) async fn store_params_in(
 }
 
 async fn create(
-    worker: super::refresh::Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -794,7 +793,7 @@ async fn create(
         store_params(&mut tx, &state, id, &cfg, params, delegated).await?;
     }
     tx.commit().await?;
-    Box::pin(super::refresh::after_change(worker, &state, &[body.agent_id])).await;
+    Box::pin(super::refresh::after_change(&state, &[body.agent_id])).await;
     Ok((
         StatusCode::CREATED,
         Json(Identity {
@@ -807,7 +806,6 @@ async fn create(
 }
 
 async fn update(
-    worker: super::refresh::Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -857,7 +855,7 @@ async fn update(
         store_params(&mut tx, &state, id, &cfg, params, delegated).await?;
     }
     tx.commit().await?;
-    Box::pin(super::refresh::after_change(worker, &state, &[existing.agent_id, agent_id])).await;
+    Box::pin(super::refresh::after_change(&state, &[existing.agent_id, agent_id])).await;
     Ok(Json(Identity {
         id,
         service_id,
@@ -867,7 +865,6 @@ async fn update(
 }
 
 async fn remove(
-    worker: super::refresh::Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -894,7 +891,7 @@ async fn remove(
             }
         })?;
     tx.commit().await?;
-    Box::pin(super::refresh::after_change(worker, &state, &[existing.agent_id])).await;
+    Box::pin(super::refresh::after_change(&state, &[existing.agent_id])).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -926,7 +923,6 @@ fn exact_body(id: i32, body: i32) -> Result<(), ApiError> {
 }
 
 async fn set_params(
-    worker: super::refresh::Worker,
     state: &AppState,
     actor: &Actor,
     headers: &HeaderMap,
@@ -945,12 +941,11 @@ async fn set_params(
         .bind(id).bind(name).fetch_one(&mut *tx).await? { return Err(missing(headers)); }
     let result = store_params(&mut tx, state, id, &cfg, params, delegated).await?;
     tx.commit().await?;
-    Box::pin(super::refresh::after_change(worker, state, &[account.agent_id])).await;
+    Box::pin(super::refresh::after_change(state, &[account.agent_id])).await;
     Ok(result)
 }
 
 async fn add_param(
-    worker: super::refresh::Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -959,7 +954,6 @@ async fn add_param(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     exact_body(id, body.connection_id)?;
     let mut values = set_params(
-        worker,
         &state,
         &actor,
         &headers,
@@ -975,7 +969,6 @@ async fn add_param(
 }
 
 async fn add_params(
-    worker: super::refresh::Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -985,12 +978,11 @@ async fn add_params(
     exact_body(id, body.connection_id)?;
     Ok((
         StatusCode::CREATED,
-        Json(set_params(worker, &state, &actor, &headers, id, body.params, None).await?),
+        Json(set_params(&state, &actor, &headers, id, body.params, None).await?),
     ))
 }
 
 async fn patch_param(
-    worker: super::refresh::Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -998,7 +990,6 @@ async fn patch_param(
     Json(body): Json<ParamPatch>,
 ) -> Result<Json<Value>, ApiError> {
     let mut values = set_params(
-        worker,
         &state,
         &actor,
         &headers,
@@ -1011,7 +1002,6 @@ async fn patch_param(
 }
 
 async fn remove_param(
-    worker: super::refresh::Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -1036,7 +1026,7 @@ async fn remove_param(
         return Err(missing(&headers));
     }
     tx.commit().await?;
-    Box::pin(super::refresh::after_change(worker, &state, &[account.agent_id])).await;
+    Box::pin(super::refresh::after_change(&state, &[account.agent_id])).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1049,18 +1039,16 @@ struct Delegation {
 }
 
 async fn delegation(
-    worker: super::refresh::Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<i32>,
     Json(body): Json<Delegation>,
 ) -> Result<StatusCode, ApiError> {
-    set_delegation_scope(worker, &state, &actor, &headers, id, MANAGEMENT_SCOPE, body.value).await
+    set_delegation_scope(&state, &actor, &headers, id, MANAGEMENT_SCOPE, body.value).await
 }
 
 async fn work_delegation(
-    worker: super::refresh::Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -1068,7 +1056,6 @@ async fn work_delegation(
     Json(body): Json<Delegation>,
 ) -> Result<StatusCode, ApiError> {
     set_delegation_scope(
-        worker,
         &state,
         &actor,
         &headers,
@@ -1080,7 +1067,6 @@ async fn work_delegation(
 }
 
 async fn set_delegation_scope(
-    worker: super::refresh::Worker,
     state: &AppState,
     actor: &Actor,
     headers: &HeaderMap,
@@ -1124,7 +1110,7 @@ async fn set_delegation_scope(
     )
     .await?;
     tx.commit().await?;
-    Box::pin(super::refresh::after_change(worker, state, &[account.agent_id])).await;
+    Box::pin(super::refresh::after_change(state, &[account.agent_id])).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

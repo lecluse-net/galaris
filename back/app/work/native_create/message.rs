@@ -1,4 +1,4 @@
-//! Persist the canonical message snapshot expected by both schedulers. Provider
+//! Normalize stored message snapshots, including historical submissions. Provider
 //! IDs identify messages, but only a local UUID may identify a stored file.
 use std::{
     collections::{BTreeMap, BTreeSet},

@@ -11,7 +11,6 @@ use uuid::Uuid;
 
 pub(in crate::app::work) mod coexist;
 pub(super) use coexist::adopt;
-pub(in crate::app::work) use coexist::remember;
 
 pub(super) const BLOCKED: &str =
     "Automatic launch unavailable. Check permissions and configuration before resuming.";

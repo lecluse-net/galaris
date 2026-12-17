@@ -4,10 +4,7 @@
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 
-use super::{
-    ExecutionHost,
-    catalogue::{self, SelectionError},
-};
+use super::catalogue::{self, SelectionError};
 use crate::app::{harness::contracts::InferenceError, work};
 
 pub(crate) async fn get_admin_harness(
@@ -26,7 +23,6 @@ pub(crate) async fn get_admin_harness(
         encryption_configured,
         scope,
         agent_id,
-        ExecutionHost::Native,
     )
     .await
     .map(|s| s.administration())

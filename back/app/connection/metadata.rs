@@ -88,8 +88,8 @@ mod tests {
     use tokio::net::TcpListener;
 
     #[tokio::test]
-    async fn coexist_public_client_accepts_only_loopback_redirects_and_no_anonymous_writes() {
-        let app = crate::app::connection::coexist_routes("https://app.example.invalid/".into())
+    async fn public_client_accepts_only_loopback_redirects_and_no_anonymous_writes() {
+        let app = crate::app::connection::test_routes("https://app.example.invalid/".into())
             .with_state(AppState {
                 pool: PgPool::connect_lazy("postgres://localhost/unused").unwrap(),
                 encryption: None,

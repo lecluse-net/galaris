@@ -1,5 +1,5 @@
-//! A submission to the shared queue remains Python-owned until standalone
-//! claims it. Never guess a past session's role from today's assignments.
+//! Recover submissions signed before the shared scheduler was retired.
+//! Never guess a past session's role from today's assignments.
 use super::{Encryption, Tx, Uuid, WORKER, json};
 use crate::app::work::{legacy_recovery, native_create};
 use serde_json::Value;
@@ -14,6 +14,7 @@ fn ticket(work: Uuid, user: i32, role: i32, key: &Encryption) -> Value {
     json!({"user":user, "role":role, "coexist":hex::encode(proof)})
 }
 
+#[cfg(test)]
 pub(in crate::app::work) async fn remember(
     tx: &mut Tx<'_>,
     id: Uuid,

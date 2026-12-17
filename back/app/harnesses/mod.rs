@@ -15,15 +15,7 @@ mod privileges;
 mod router;
 
 pub(crate) use configuration::driver_catalogue;
-pub(crate) use router::{assign_endpoint, coexist_routes, routes};
-
-/// Management requests can reach Rust while the Python workers still own
-/// execution. Never use their declarations to authorize a native run.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ExecutionHost {
-    Native,
-    Python,
-}
+pub(crate) use router::{assign_endpoint, routes};
 
 pub(crate) const MODULE: Module = Module {
     models: models::MODELS,

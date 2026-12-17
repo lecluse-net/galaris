@@ -2,7 +2,7 @@
 //! declarations in inventory_router/definitions.json alongside the native tools.
 //! Presence here never authorizes or registers an executable tool.
 use axum::{
-    Extension, Json, Router,
+    Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
@@ -86,28 +86,16 @@ fn bundled_inventory_has_unambiguous_names_and_valid_parameters() {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Worker {
-    python: bool,
-}
-
-impl Worker {
-    async fn capabilities(
-        self,
-        tx: &mut Transaction<'_, Postgres>,
-        driver: &str,
-    ) -> Result<BTreeSet<&'static str>, ApiError> {
-        use crate::app::harnesses::configuration;
-        if self.python {
-            configuration::python_capabilities(tx, driver).await
-        } else {
-            configuration::native_capabilities(tx, driver).await
-        }
+async fn capabilities_for_driver(
+    tx: &mut Transaction<'_, Postgres>,
+    driver: &str,
+) -> Result<BTreeSet<&'static str>, ApiError> {
+    crate::app::harnesses::configuration::native_capabilities(tx, driver)
+        .await
         .map_err(|_| ApiError::internal())
-    }
 }
 
-pub(super) fn routes(python: bool) -> Router<AppState> {
+pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/services/tool-inventory", get(inventory))
         .route(
@@ -126,7 +114,6 @@ pub(super) fn routes(python: bool) -> Router<AppState> {
             "/api/services/agents/{agent}/permissions",
             get(permissions::catalog),
         )
-        .layer(Extension(Worker { python }))
 }
 
 fn missing() -> ApiError {

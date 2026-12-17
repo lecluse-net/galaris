@@ -86,17 +86,15 @@ async fn postgres_work_management_reads_legacy_attempts_with_current_agent_scope
         shutdown: CancellationToken::new(),
     };
     let server = tokio::spawn(async move {
-        let api = routes().nest("/pilot", coexist_routes());
-        axum::serve(listener, api.with_state(state)).await.unwrap()
+        axum::serve(listener, routes().with_state(state)).await.unwrap()
     });
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
     let owner_token = token(owner, &owner_email, reader, &signing_key);
     let stranger_token = token(stranger, &stranger_email, reader, &signing_key);
-    let pilot = base.replace("/api/work", "/pilot/api/work");
-    let pilot_get = |path: &str| {
+    let read_path = |path: &str| {
         client
-            .get(format!("{pilot}{path}"))
+            .get(format!("{base}{path}"))
             .bearer_auth(&owner_token)
     };
     for path in [
@@ -106,16 +104,16 @@ async fn postgres_work_management_reads_legacy_attempts_with_current_agent_scope
         "/recent?active=unknown",
     ] {
         assert_eq!(
-            pilot_get(path).send().await.unwrap().status(),
+            read_path(path).send().await.unwrap().status(),
             StatusCode::UNPROCESSABLE_ENTITY
         );
     }
     for path in ["/active", "/active-agents"] {
-        let rows: Value = pilot_get(path).send().await.unwrap().json().await.unwrap();
+        let rows: Value = read_path(path).send().await.unwrap().json().await.unwrap();
         assert_eq!(rows, json!([]));
     }
     let active_agents: Value = client
-        .get(format!("{pilot}/active-agents"))
+        .get(format!("{base}/active-agents"))
         .bearer_auth(&stranger_token)
         .send()
         .await
@@ -126,7 +124,7 @@ async fn postgres_work_management_reads_legacy_attempts_with_current_agent_scope
     assert_eq!(active_agents, json!([agents[1]]));
     for path in ["", "/children", "/costs", "/full", "/budget"] {
         assert_eq!(
-            pilot_get(&format!("/{private}{path}"))
+            read_path(&format!("/{private}{path}"))
                 .send()
                 .await
                 .unwrap()
@@ -136,7 +134,7 @@ async fn postgres_work_management_reads_legacy_attempts_with_current_agent_scope
     }
     assert_eq!(
         client
-            .delete(format!("{pilot}/{parent}"))
+            .delete(format!("{base}/{parent}"))
             .bearer_auth(&owner_token)
             .send()
             .await
@@ -144,7 +142,7 @@ async fn postgres_work_management_reads_legacy_attempts_with_current_agent_scope
             .status(),
         StatusCode::FORBIDDEN
     );
-    // The pilot accepts DELETE now. WORK_ACCESS alone must leave the entire tree intact.
+    // WORK_ACCESS alone must leave the entire tree intact.
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM work WHERE id IN ($1,$2) AND deleted_at IS NULL"
@@ -162,7 +160,7 @@ async fn postgres_work_management_reads_legacy_attempts_with_current_agent_scope
         .execute(&pool)
         .await
         .unwrap();
-    let filtered: Value = pilot_get("/recent?errors_only=1&active=false")
+    let filtered: Value = read_path("/recent?errors_only=1&active=false")
         .send()
         .await
         .unwrap()
@@ -177,7 +175,7 @@ async fn postgres_work_management_reads_legacy_attempts_with_current_agent_scope
         ("synthetic-private", 0),
         ("checkpoint", 0),
     ] {
-        let results: Value = pilot_get(&format!("/recent?q=Historic%20{term}"))
+        let results: Value = read_path(&format!("/recent?q=Historic%20{term}"))
             .send()
             .await
             .unwrap()
@@ -188,7 +186,7 @@ async fn postgres_work_management_reads_legacy_attempts_with_current_agent_scope
     }
     let command = |work, operation: &str| {
         client
-            .post(format!("{pilot}/{work}/{operation}"))
+            .post(format!("{base}/{work}/{operation}"))
             .bearer_auth(&owner_token)
     };
     assert_eq!(
@@ -391,7 +389,7 @@ async fn postgres_work_management_reads_legacy_attempts_with_current_agent_scope
     .execute(&pool)
     .await
     .unwrap();
-    let costs = pilot_get(&format!("/{parent}/costs"))
+    let costs = read_path(&format!("/{parent}/costs"))
         .send()
         .await
         .unwrap()
@@ -476,7 +474,7 @@ async fn postgres_work_management_reads_legacy_attempts_with_current_agent_scope
     Box::pin(admission::journey(
         &pool,
         client,
-        &pilot,
+        &base,
         &owner_token,
         &agents,
         private,
@@ -499,17 +497,13 @@ async fn postgres_work_management_reads_legacy_attempts_with_current_agent_scope
     .await
     .unwrap();
     let recovery = json!({"run_id":run,"request_id":Uuid::new_v4(),"expected_control_version":0});
+    // The historical worker is gone. A live-looking legacy lease must
+    // neither accept recovery requests nor allow a new executor to take over.
     for _ in 0..2 {
-        let state: Value = command(child, "recover-call")
-            .json(&recovery)
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(state["version"], 1);
-        assert_eq!(state["state"], "requested");
+        assert_eq!(
+            command(child, "recover-call").json(&recovery).send().await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
     }
     let saved: Value = sqlx::query_scalar("SELECT data FROM public.work_attempts WHERE work_id=$1")
         .bind(child)
@@ -517,34 +511,21 @@ async fn postgres_work_management_reads_legacy_attempts_with_current_agent_scope
         .await
         .unwrap();
     assert_eq!(saved["agent_checkpoint"]["receipt"], "saved");
-    assert_eq!(saved["call_recovery"]["request_id"], recovery["request_id"]);
+    assert!(saved.get("call_recovery").is_none());
     assert!(saved.get("native_recovery_call").is_none());
     assert_eq!(
         command(private, "pause").send().await.unwrap().status(),
         StatusCode::NOT_FOUND
     );
-    let paused: Value = command(child, "pause")
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(paused["status"], "DISPATCH");
-    assert_eq!(paused["data"]["pause_reasons"], json!(["user"]));
-    assert_eq!(
-        command(child, "run").send().await.unwrap().status(),
-        StatusCode::BAD_REQUEST
-    );
-    let resumed: Value = command(child, "resume")
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(resumed["paused"], false);
-    assert_eq!(resumed["status"], "DISPATCH");
+    for action in ["pause", "run", "resume"] {
+        let reply = command(child, action).send().await.unwrap();
+        assert_eq!(reply.status(), StatusCode::CONFLICT, "{action}: {}", reply.text().await.unwrap());
+    }
+    let retained: bool = sqlx::query_scalar(
+        "SELECT status='EXEC' AND NOT paused AND lease_owner='synthetic-python-scheduler'
+            AND lease_token IS NOT NULL AND attempt_count=1 FROM work WHERE id=$1",
+    ).bind(child).fetch_one(&pool).await.unwrap();
+    assert!(retained);
     sqlx::query(
         "UPDATE public.work_attempts SET finished_at=now(),status='SUCCESS' WHERE work_id=$1",
     )

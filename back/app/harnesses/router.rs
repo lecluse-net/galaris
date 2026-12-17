@@ -1,5 +1,5 @@
 use axum::{
-    Extension, Json, Router,
+    Json, Router,
     extract::{Path, Query, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
     routing::{get, post, put},
@@ -16,7 +16,6 @@ use crate::core::{
 };
 
 use super::{
-    ExecutionHost,
     catalogue::{self, Entry, Scope, Selection, SelectionError},
     changes::{self, Choice},
     configuration::{self, Configuration, Error, PipelineOption, Update},
@@ -33,25 +32,15 @@ const AGENT_READ: &[&str] = &["AGENT_ACCESS", "AGENT_EDIT"];
 const CATALOGUE_READ: &[&str] = &[ACCESS, EDIT, "AGENT_ACCESS", "AGENT_EDIT"];
 
 pub(crate) fn routes() -> Router<AppState> {
-    management_routes(ExecutionHost::Native)
-}
-
-pub(crate) fn coexist_routes() -> Router<AppState> {
-    management_routes(ExecutionHost::Python)
-}
-
-fn management_routes(host: ExecutionHost) -> Router<AppState> {
     let assignment = get(read_selection).put(set_selection).delete(reset_selection);
     let endpoint = get(read_catalogue).put(endpoints::update).delete(delete_catalogue);
     let catalogue = get(list_catalogue).post(endpoints::create);
     let mut router = Router::new().route("/api/harnesses/catalog/probe", post(endpoints::probe));
-    if host == ExecutionHost::Native {
-        // Only the standalone runtime owns Work cancellation and follow-ups.
-        router = router.route(
-            "/api/harnesses/agents/{id}/work-blockers/terminate-paused",
-            post(terminate_paused),
-        );
-    }
+    // Only the standalone runtime owns Work cancellation and follow-ups.
+    router = router.route(
+        "/api/harnesses/agents/{id}/work-blockers/terminate-paused",
+        post(terminate_paused),
+    );
     router
         .route("/api/harnesses/providers", get(providers))
         .route("/api/harnesses/catalog", catalogue)
@@ -61,7 +50,6 @@ fn management_routes(host: ExecutionHost) -> Router<AppState> {
         .route("/api/harnesses/execution-configurations/{provider}", put(save))
         .route("/api/harnesses/pipeline-options", get(pipeline_options))
         .route("/api/harnesses/agents/{id}/work-blockers", get(work_blockers))
-        .layer(Extension(host))
 }
 
 async fn write_scope(
@@ -98,23 +86,21 @@ fn change_error(error: changes::Error, headers: &HeaderMap) -> ApiError {
 }
 
 async fn set_selection(
-    Extension(host): Extension<ExecutionHost>,
     State(state): State<AppState>,
     AccountActor(actor): AccountActor,
     Path(id): Path<i32>,
     body: Result<Json<Choice>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Selection>), ApiError> {
-    change_selection(host, &state, &actor, id, body.ok().map(|Json(choice)| choice)).await
+    change_selection(&state, &actor, id, body.ok().map(|Json(choice)| choice)).await
 }
 
 async fn reset_selection(
-    Extension(host): Extension<ExecutionHost>,
     State(state): State<AppState>,
     AccountActor(actor): AccountActor,
     Path(id): Path<i32>,
 ) -> Result<(StatusCode, Json<Selection>), ApiError> {
     let choice = Choice::Embedded { driver_code: "internal".into() };
-    change_selection(host, &state, &actor, id, Some(choice)).await
+    change_selection(&state, &actor, id, Some(choice)).await
 }
 
 pub(crate) async fn assign_endpoint(
@@ -137,7 +123,6 @@ pub(crate) async fn assign_endpoint(
 }
 
 async fn change_selection(
-    host: ExecutionHost,
     state: &AppState,
     actor: &Actor,
     id: i32,
@@ -148,14 +133,14 @@ async fn change_selection(
     let scope = write_scope(&mut tx, actor, &headers, "AGENT_EDIT", false).await?;
     let choice = choice.ok_or_else(|| ApiError::invalid_body("value_error", "Invalid Harness selection"))?;
     match choice {
-        Choice::Endpoint { harness_id } if host == ExecutionHost::Native => {
+        Choice::Endpoint { harness_id } => {
             assign_endpoint(&mut tx, state, actor.user.id, scope.global, id, harness_id, &headers).await?
         }
-        _ => changes::select(&mut tx, scope, actor.user.id, id, choice)
+        Choice::Embedded { .. } => changes::select(&mut tx, scope, actor.user.id, id, choice)
             .await
             .map_err(|error| change_error(error, &headers))?,
     };
-    let selected = catalogue::selection(&mut tx, state.encryption.is_some(), scope, id, host).await
+    let selected = catalogue::selection(&mut tx, state.encryption.is_some(), scope, id).await
         .map_err(|error| match error {
             SelectionError::Database(error) => error.into(),
             _ => ApiError::new(StatusCode::CONFLICT, "The agent Harness selection is inconsistent."),
@@ -186,13 +171,12 @@ fn denied(headers: &HeaderMap) -> ApiError {
 }
 
 async fn providers(
-    Extension(host): Extension<ExecutionHost>,
     State(state): State<AppState>,
     AccountActor(actor): AccountActor,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let headers = account_language(&state, actor.user.language.as_deref()).await?;
     authorize::require_any(&state.pool, &actor, &headers, &["AGENT_ACCESS", "AGENT_EDIT", ACCESS, EDIT]).await?;
-    Ok(Json(catalogue::providers(host)))
+    Ok(Json(catalogue::providers()))
 }
 
 async fn work_blockers(
@@ -266,13 +250,12 @@ async fn read_scope(
 async fn list_catalogue(
     State(state): State<AppState>,
     AccountActor(actor): AccountActor,
-    Extension(host): Extension<ExecutionHost>,
     Query(query): Query<CatalogueQuery>,
 ) -> Result<Json<Vec<Entry>>, ApiError> {
     let headers = account_language(&state, actor.user.language.as_deref()).await?;
     let mut tx = state.pool.begin().await?;
     let scope = read_scope(&mut tx, &actor, &headers, CATALOGUE_READ).await?;
-    let catalogue = catalogue::list(&mut tx, scope, query.enabled_only, None, host).await?;
+    let catalogue = catalogue::list(&mut tx, scope, query.enabled_only, None).await?;
     tx.commit().await?;
     Ok(Json(catalogue))
 }
@@ -280,13 +263,12 @@ async fn list_catalogue(
 async fn read_catalogue(
     State(state): State<AppState>,
     AccountActor(actor): AccountActor,
-    Extension(host): Extension<ExecutionHost>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Entry>, ApiError> {
     let headers = account_language(&state, actor.user.language.as_deref()).await?;
     let mut tx = state.pool.begin().await?;
     let scope = read_scope(&mut tx, &actor, &headers, &[ACCESS, EDIT]).await?;
-    let entry = catalogue::list(&mut tx, scope, false, Some(id), host).await?
+    let entry = catalogue::list(&mut tx, scope, false, Some(id)).await?
         .pop().ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Harness not found."))?;
     tx.commit().await?;
     Ok(Json(entry))
@@ -296,18 +278,14 @@ async fn read_selection(
     State(state): State<AppState>,
     AccountActor(actor): AccountActor,
     Path(id): Path<i32>,
-    Extension(host): Extension<ExecutionHost>,
 ) -> Result<Json<Selection>, ApiError> {
     let headers = account_language(&state, actor.user.language.as_deref()).await?;
     let mut tx = state.pool.begin().await?;
     let scope = read_scope(&mut tx, &actor, &headers, AGENT_READ).await?;
-    let selection = catalogue::selection(&mut tx, state.encryption.is_some(), scope, id, host).await.map_err(|error| {
+    let selection = catalogue::selection(&mut tx, state.encryption.is_some(), scope, id).await.map_err(|error| {
         let (status, messages) = match error {
             SelectionError::NotVisible if !scope.global => return denied(&headers),
             SelectionError::MissingHarness => return ApiError::new(StatusCode::CONFLICT, "The selected Harness no longer exists."),
-            SelectionError::Inconsistent if host == ExecutionHost::Python => {
-                return ApiError::new(StatusCode::CONFLICT, "The agent Harness selection is inconsistent.");
-            }
             SelectionError::NotVisible => (StatusCode::NOT_FOUND, [
                 "Agent not found.", "Agent introuvable.", "找不到智能体。",
             ]),
@@ -338,32 +316,25 @@ async fn pipeline_options(
 async fn list(
     State(state): State<AppState>,
     AccountActor(actor): AccountActor,
-    Extension(host): Extension<ExecutionHost>,
 ) -> Result<Json<Vec<Configuration>>, ApiError> {
     let headers = account_language(&state, actor.user.language.as_deref()).await?;
     authorize::require_any(&state.pool, &actor, &headers, &[ACCESS, EDIT]).await?;
     let mut db = state.pool.acquire().await?;
-    configuration::list(&mut db, host).await.map(Json).map_err(|error| map_error(error, &headers))
+    configuration::list(&mut db).await.map(Json).map_err(|error| map_error(error, &headers))
 }
 
 async fn save(
     State(state): State<AppState>,
     AccountActor(actor): AccountActor,
     Path(provider): Path<String>,
-    Extension(host): Extension<ExecutionHost>,
     body: Result<Json<Update>, JsonRejection>,
 ) -> Result<Json<Configuration>, ApiError> {
     let headers = account_language(&state, actor.user.language.as_deref()).await?;
     let mut tx = state.pool.begin().await?;
     write_scope(&mut tx, &actor, &headers, EDIT, true).await?;
     let Json(update) = body.map_err(|_| map_error(Error::InvalidPolicy, &headers))?;
-    let saved = configuration::save(&mut tx, &provider, update, actor.user.id, host)
-        .await.map_err(|error| match error {
-            Error::Conflict if host == ExecutionHost::Python => ApiError::new(
-                StatusCode::CONFLICT, "The Harness configuration changed; reload it before saving.",
-            ),
-            error => map_error(error, &headers),
-        })?;
+    let saved = configuration::save(&mut tx, &provider, update, actor.user.id)
+        .await.map_err(|error| map_error(error, &headers))?;
     tx.commit().await?;
     Ok(Json(saved))
 }

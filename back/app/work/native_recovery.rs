@@ -131,7 +131,6 @@ pub(super) async fn request(
     scope: super::native_read::Scope,
     work: Uuid,
     command: Command,
-    coexist: bool,
 ) -> Result<Control, Conflict> {
     let visible = sqlx::query_scalar::<_, Uuid>(
         "SELECT w.id FROM public.work w JOIN public.agents a ON a.id=w.agent_id
@@ -146,25 +145,7 @@ pub(super) async fn request(
     if visible.is_none() {
         return Err(Conflict::Missing);
     }
-    // The Python scheduler checks call_recovery on its own lease heartbeat.
-    // It does not own native generations and must never receive those commands.
-    let eligible = if coexist {
-        r#"SELECT w.id work_id,a.id attempt,w.data#>>'{_agent_run_identity,request_run_id}' AS run,
-                  a.data->'call_recovery' AS control, NULL::uuid AS generation
-           FROM public.work w JOIN public.work_attempts a
-             ON a.work_id=w.id AND a.lease_token=w.lease_token AND a.finished_at IS NULL
-           WHERE w.id=ANY($1) AND w.status='EXEC' AND w.deleted_at IS NULL
-             AND NOT w.paused AND NOT w.cancel_requested AND w.lease_owner IS DISTINCT FROM $2
-             AND w.lease_expires_at>clock_timestamp()
-             AND jsonb_typeof(w.data#>'{_agent_run_identity,driver_code}')='string'
-             AND w.data#>>'{_agent_run_identity,driver_code}'<>''
-             AND w.data#>'{_agent_run_identity,local_interrupt}'='true'::jsonb
-             AND w.data#>'{_agent_run_identity,call_recovery}'='true'::jsonb
-             AND w.data#>>'{_agent_run_identity,request_run_id}' IS NOT NULL"#
-    } else {
-        ACTIVE
-    };
-    let active = sqlx::query_as::<_, Active>(&format!("{eligible} FOR UPDATE OF a"))
+    let active = sqlx::query_as::<_, Active>(&format!("{ACTIVE} FOR UPDATE OF a"))
         .bind([work])
         .bind(super::native_text::WORKER)
         .fetch_optional(&mut *db)
@@ -187,9 +168,7 @@ pub(super) async fn request(
     if command.expected_control_version != previous.map_or(0, |state| state.version) {
         return Err(Conflict::Stale);
     }
-    if !coexist && active.generation.is_none() {
-        return Err(Conflict::Unavailable);
-    }
+    let generation = active.generation.ok_or(Conflict::Unavailable)?;
     let control = Control {
         run_id: command.run_id,
         request_id: command.request_id,
@@ -199,10 +178,7 @@ pub(super) async fn request(
             .ok_or(Conflict::Stale)?,
         state: Status::Requested,
     };
-    let mut patch = json!({"call_recovery":control});
-    if let Some(generation) = active.generation {
-        patch["native_recovery_call"] = json!(generation);
-    }
+    let patch = json!({"call_recovery":control,"native_recovery_call":generation});
     sqlx::query("UPDATE public.work_attempts
                  SET data=coalesce(nullif(data,'null'::jsonb),'{}'::jsonb)||$2::jsonb WHERE id=$1")
         .bind(active.attempt).bind(patch).execute(db).await?;

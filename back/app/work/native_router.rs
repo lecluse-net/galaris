@@ -31,9 +31,7 @@ const EDIT: &str = "WORK_EDIT";
 const ACCESS: &str = "WORK_ACCESS";
 const MANAGE_ALL: &str = "AGENT_MANAGE_ALL";
 
-mod coexist;
-
-fn management_routes() -> Router<AppState> {
+pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/work", get(list))
         .route("/api/work/recent", get(recent))
@@ -46,31 +44,6 @@ fn management_routes() -> Router<AppState> {
         .route("/api/work/{work_id}/budget", get(budget))
         .route("/api/work/cleanup", delete(cleanup))
         .route("/api/work/{work_id}/restore", post(restore))
-}
-
-/// Keep command delivery with the scheduler that owns the existing Work lease.
-pub(crate) fn coexist_routes() -> Router<AppState> {
-    management_routes()
-        .route("/api/work/{work_id}", put(update).delete(coexist::remove))
-        .route("/api/work", post(create_draft))
-        .route("/api/work/activity", post(activity))
-        .route("/api/work/{work_id}/retry", post(coexist::retry))
-        .route("/api/work/{work_id}/cancel", post(coexist::cancel))
-        .route(
-            "/api/work/{work_id}/force-terminate",
-            post(force_terminate::<true>),
-        )
-        .route(
-            "/api/work/{work_id}/recover-call",
-            post(recover_call::<true>),
-        )
-        .route("/api/work/{work_id}/pause", post(coexist::pause))
-        .route("/api/work/{work_id}/resume", post(coexist::resume))
-        .route("/api/work/{work_id}/run", post(coexist::run))
-}
-
-pub(crate) fn routes() -> Router<AppState> {
-    management_routes()
         .route("/api/work", post(create))
         .route("/api/work/activity", post(activity))
         .route("/api/work/{work_id}", put(update).delete(remove))
@@ -78,15 +51,9 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/work/{work_id}/pause", post(pause))
         .route("/api/work/{work_id}/resume", post(run))
         .route("/api/work/{work_id}/retry", post(retry))
-        .route(
-            "/api/work/{work_id}/recover-call",
-            post(recover_call::<false>),
-        )
+        .route("/api/work/{work_id}/recover-call", post(recover_call))
         .route("/api/work/{work_id}/cancel", post(cancel))
-        .route(
-            "/api/work/{work_id}/force-terminate",
-            post(force_terminate::<false>),
-        )
+        .route("/api/work/{work_id}/force-terminate", post(force_terminate))
 }
 
 async fn cleanup(
@@ -397,27 +364,6 @@ async fn children(
     Ok(Json(children))
 }
 
-async fn create_draft(
-    State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
-    Json(body): Json<native_create::Draft>,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let mut tx = state.pool.begin().await?;
-    let global = lock_scope(&mut tx, &actor, &[EDIT], &headers).await?;
-    require_editorial(&headers)?;
-    if body.project_task_uri.is_some() {
-        lock_scope(&mut tx, &actor, &["PROJECT_EDIT"], &headers).await?;
-    }
-    let id = native_create::admit_draft(&mut tx, actor.user.id, global, body)
-        .await
-        .map_err(|error| map_error(error, &headers))?;
-    native_text::initial::remember(&mut tx, id, actor.user.id, actor.role_id, state.encryption.as_deref()).await?;
-    let work = work_projection(&mut tx, actor.user.id, global, id, &headers).await?;
-    tx.commit().await?;
-    Ok((StatusCode::CREATED, Json(work)))
-}
-
 async fn create(
     State(state): State<AppState>,
     actor: Actor,
@@ -634,7 +580,7 @@ async fn cancel(
     work_response(&state, &actor, work_id, &[EDIT], &headers).await
 }
 
-async fn force_terminate<const COEXIST: bool>(
+async fn force_terminate(
     State(state): State<AppState>,
     actor: Actor,
     Path(work_id): Path<Uuid>,
@@ -661,7 +607,7 @@ async fn force_terminate<const COEXIST: bool>(
         user: actor.user.id,
         global,
     };
-    stop_and_notify(&state, tx, scope, work_id, &headers, COEXIST).await?;
+    stop_and_notify(&state, tx, scope, work_id, &headers).await?;
     // Rendering or a follow-up failure must never roll back the committed stop.
     work_response(&state, &actor, work_id, &[EDIT], &headers).await
 }
@@ -698,7 +644,7 @@ pub(crate) async fn terminate_paused(
             user: actor.user.id,
             global,
         };
-        stop_and_notify(state, tx, scope, work_id, headers, false).await?;
+        stop_and_notify(state, tx, scope, work_id, headers).await?;
     }
     Ok(())
 }
@@ -709,7 +655,6 @@ async fn stop_and_notify(
     scope: Scope,
     work_id: Uuid,
     headers: &HeaderMap,
-    coexist: bool,
 ) -> Result<(), ApiError> {
     let reason = localized(
         headers,
@@ -719,15 +664,6 @@ async fn stop_and_notify(
             "工作事项已由用户强制终止。",
         ],
     );
-    let active = if coexist {
-        Some(
-            coexist::lock_status(&mut tx, scope, work_id, headers)
-                .await?
-                .0,
-        )
-    } else {
-        None
-    };
     let changed = native_control::force_terminate(&mut tx, scope, work_id, reason)
         .await
         .map_err(|error| map_error(error, headers))?;
@@ -757,7 +693,7 @@ async fn stop_and_notify(
             None
         }
     };
-    if child && !coexist {
+    if child {
         match tokio::time::timeout(
             std::time::Duration::from_secs(3),
             super::collaboration::apply_terminal(&state.pool, work_id, revision),
@@ -776,36 +712,6 @@ async fn stop_and_notify(
     if changed || goal_id.is_some() {
         let notification = tokio::time::timeout(std::time::Duration::from_secs(2), async {
             let mut connection = state.pool.acquire().await?;
-            if coexist {
-                if active == Some(true) {
-                    let current: Option<i32> = sqlx::query_scalar(
-                        "SELECT revision FROM public.work WHERE id=$1 AND status='ERROR'
-                         AND lease_token IS NULL AND deleted_at IS NULL
-                         AND (revision=$2 OR ($3 AND revision=$2+1))",
-                    )
-                    .bind(work_id)
-                    .bind(revision)
-                    .bind(goal_id.is_some())
-                    .fetch_optional(&mut *connection)
-                    .await?;
-                    if let Some(current) = current {
-                        crate::core::websocket::notify(
-                            &mut connection,
-                            "task.terminal",
-                            None,
-                            json!({"id":work_id,"revision":current}),
-                        )
-                        .await?;
-                    }
-                }
-                return crate::core::websocket::notify(
-                    &mut connection,
-                    "task.update",
-                    None,
-                    json!({"id":work_id}),
-                )
-                .await;
-            }
             crate::core::websocket::notify(
                 &mut connection,
                 "task.update",
@@ -976,7 +882,7 @@ fn not_found(headers: &HeaderMap) -> ApiError {
     )
 }
 
-async fn recover_call<const COEXIST: bool>(
+async fn recover_call(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -990,7 +896,7 @@ async fn recover_call<const COEXIST: bool>(
         user: actor.user.id,
         global,
     };
-    let control=native_recovery::request(&mut transaction,scope,work,command,COEXIST).await.map_err(|error|match error {
+    let control=native_recovery::request(&mut transaction,scope,work,command).await.map_err(|error|match error {
         Conflict::Missing=>not_found(&headers),
         Conflict::Database(error)=>ApiError::from(error),
         Conflict::Unavailable=>ApiError::new(StatusCode::CONFLICT,localized(&headers,[

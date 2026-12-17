@@ -108,9 +108,8 @@ async fn postgres_chat_push_routes_keep_the_shared_identity_and_manage_only_the_
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let root = format!("http://{}/api/chat/push", listener.local_addr().unwrap());
-    let coexist = format!("http://{}/coexist/api/chat/push", listener.local_addr().unwrap());
     let worker = tokio::spawn(async move {
-        let app = routes().nest("/coexist", coexist_routes()).with_state(state);
+        let app = routes().with_state(state);
         axum::serve(listener, app)
             .await
             .unwrap()
@@ -119,8 +118,6 @@ async fn postgres_chat_push_routes_keep_the_shared_identity_and_manage_only_the_
     let client = transport.inner().unwrap();
     let config = format!("{root}/configuration");
     let subscriptions = format!("{root}/subscriptions");
-    let shared_config = format!("{coexist}/configuration");
-    let shared_subscriptions = format!("{coexist}/subscriptions");
     let endpoint = format!("https://push.example.invalid/device/{stamp}?opaque=keep%2f");
     let payload = json!({"endpoint": format!(" {endpoint} "), "expiration_time": 1_800_000_000_123.125,
         "keys":{"p256dh":"synthetic-device-public-key","auth":"synthetic-device-secret"}});
@@ -132,10 +129,8 @@ async fn postgres_chat_push_routes_keep_the_shared_identity_and_manage_only_the_
     );
     for (method, url, data) in [
         (Method::GET, &config, None),
-        (Method::GET, &shared_config, None),
         (Method::POST, &subscriptions, Some(&payload)),
         (Method::DELETE, &subscriptions, Some(&disable)),
-        (Method::DELETE, &shared_subscriptions, Some(&disable)),
     ] {
         assert_eq!(
             request(&client, method, url, Some(&outsider_token), data)
@@ -144,13 +139,8 @@ async fn postgres_chat_push_routes_keep_the_shared_identity_and_manage_only_the_
             StatusCode::FORBIDDEN
         );
     }
-    let (status, identity) = request(&client, Method::GET, &shared_config, Some(&owner_token), None).await;
+    let (status, identity) = request(&client, Method::GET, &config, Some(&owner_token), None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        client.post(&shared_subscriptions).bearer_auth(&owner_token)
-            .json(&payload).send().await.unwrap().status(),
-        StatusCode::METHOD_NOT_ALLOWED
-    );
     let public = identity["public_key"].as_str().unwrap();
     let point = URL_SAFE_NO_PAD.decode(public).unwrap();
     assert_eq!(point.len(), 65);
@@ -241,7 +231,7 @@ async fn postgres_chat_push_routes_keep_the_shared_identity_and_manage_only_the_
         request(
             &client,
             Method::DELETE,
-            &shared_subscriptions,
+            &subscriptions,
             Some(&other_token),
             Some(&disable)
         )
@@ -253,7 +243,7 @@ async fn postgres_chat_push_routes_keep_the_shared_identity_and_manage_only_the_
         request(
             &client,
             Method::DELETE,
-            &shared_subscriptions,
+            &subscriptions,
             Some(&owner_token),
             Some(&disable)
         )

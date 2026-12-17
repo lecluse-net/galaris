@@ -40,6 +40,13 @@ the browser evidence. Earlier paired proofs cannot authorize promotion.
   its private object model are no longer test objectives. Offline synthetic
   memory scoring remains independent. Real-provider pilots and administrative
   probes tied to private imports need new API clients before use.
+- Web Push, Code, Service skill generation and Work use their deployed routers
+  in integration tests. The retired pilot no longer needs a separate HTTP 405
+  on Web Push, a wildcard grant for new skills, a wake for a second scheduler,
+  or a recovery command for a foreign lease. Historical rows are seeded directly.
+  The tests still require a replay to preserve the original grant and attempts,
+  an authorized edit to keep the draft's origin, and the worker to reject
+  forged or incompatible tickets.
 - Browser checks use an isolated PostgreSQL database per engine. They verify
   the persisted effects of Chat approval, project task creation and dispatched
   Work. Browser contracts that depended on injected server routes require

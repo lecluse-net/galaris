@@ -87,7 +87,7 @@ impl Fixture {
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_services_and_connections_http_permission_options_exclude_inactive_before_pagination()
  {
-    let fixture = fixture(crate::app::connection::coexist_routes(
+    let fixture = fixture(crate::app::connection::test_routes(
         "https://app.example.invalid".into(),
     ))
     .await;
@@ -193,7 +193,7 @@ async fn postgres_services_and_connections_http_permission_options_exclude_inact
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_services_and_connections_http_lookup_uses_effective_values_and_hides_secrets() {
-    let fixture = fixture(crate::app::connection::coexist_routes(
+    let fixture = fixture(crate::app::connection::test_routes(
         "https://app.example.invalid".into(),
     ))
     .await;
@@ -619,7 +619,7 @@ async fn postgres_services_and_connections_http_inventory_rechecks_permission_ki
         Json(json!({"jsonrpc":"2.0","id":call["id"],"result":result})).into_response()
     }
     let fixture = fixture(
-        crate::app::connection::coexist_routes("https://app.example.invalid".into())
+        crate::app::connection::test_routes("https://app.example.invalid".into())
             .merge(crate::app::services::coexist_routes()),
     )
     .await;

@@ -366,9 +366,9 @@ async fn admit_project(
     Ok(task)
 }
 
-mod admission;
+mod message;
 mod scope;
-pub(super) use admission::{Draft, admit_draft, normalize_messages};
+pub(super) use message::normalize as normalize_messages;
 pub(super) use scope::inherited;
 
 pub(super) fn root_scope(

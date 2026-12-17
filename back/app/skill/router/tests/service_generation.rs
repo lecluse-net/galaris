@@ -42,8 +42,8 @@ async fn postgres_skill_service_generation_authorizes_and_replays_one_work() {
         .unwrap();
     let jwt = session(&pool, manager, &key).await;
     let denied = session(&pool, editor, &key).await;
-    let app = coexist_routes()
-        .nest("/native", routes())
+    let app = routes()
+        .merge(crate::app::work::native_router::routes())
         .with_state(AppState {
             pool: pool.clone(),
             secure_cookies: false,
@@ -95,6 +95,16 @@ async fn postgres_skill_service_generation_authorizes_and_replays_one_work() {
         .execute(&pool)
         .await
         .unwrap();
+    // The operation identity predates the Rust worker. Reopening its result
+    // must not issue a fresh grant, enqueue a new attempt or rewrite history.
+    let identity = format!("galaris:work:{assistant}:service-skill:{id}:{manager}:{operation}");
+    let work = Uuid::new_v5(&Uuid::NAMESPACE_URL, identity.as_bytes());
+    sqlx::query("INSERT INTO public.work
+        (id,agent_id,requester_user_id,label,status,ai,cost,attempt_count,data)
+        VALUES ($1,$2,$3,'Historical service skill','SUCCESS',false,0,1,$4)")
+        .bind(work).bind(assistant).bind(manager)
+        .bind(json!({"execution_scope":{"grants":[{"target":format!("galaris://skill/service-{code}/SKILL.md"),"capability":"*"}]}}))
+        .execute(&pool).await.unwrap();
     let (first, second) = tokio::join!(
         call(&client, Method::POST, &url, Some(&jwt), Some(body.clone())),
         call(&client, Method::POST, &url, Some(&jwt), Some(body.clone()))
@@ -103,7 +113,7 @@ async fn postgres_skill_service_generation_authorizes_and_replays_one_work() {
     let native = std::panic::AssertUnwindSafe(native::exercise(
         &pool,
         &client,
-        &format!("http://{address}/native/api/services"),
+        &format!("http://{address}/api/services"),
         &jwt,
         assistant,
         id,
@@ -114,6 +124,10 @@ async fn postgres_skill_service_generation_authorizes_and_replays_one_work() {
     .catch_unwind()
     .await;
     server.abort();
+    sqlx::query("UPDATE public.llm_providers SET catalog_code=NULL WHERE id=(
+        SELECT m.llm_provider_id FROM public.agents a JOIN public.llm_profiles p ON a.profile_id=p.id
+        JOIN public.llms m ON m.id=p.text_standard_llm_id WHERE a.id=$1 AND m.llm_name='synthetic-model')")
+        .bind(assistant).execute(&pool).await.unwrap();
     if let Some(value) = previous {
         sqlx::query("UPDATE public.params SET value=$1 WHERE name='galaris.agent_id'")
             .bind(value)
@@ -126,20 +140,19 @@ async fn postgres_skill_service_generation_authorizes_and_replays_one_work() {
             .await
             .unwrap();
     }
-    let identity = format!("galaris:work:{assistant}:service-skill:{id}:{manager}:{operation}");
-    let work = Uuid::new_v5(&Uuid::NAMESPACE_URL, identity.as_bytes());
     assert_eq!(archived.0, StatusCode::CONFLICT, "{}", archived.1);
     assert_eq!(first, (StatusCode::ACCEPTED, json!({"work_id":work})));
     assert_eq!(first, second);
-    let (owner, requester, objective, data): (i32, i32, String, Value) = sqlx::query_as(
-        "SELECT agent_id,requester_user_id,objective,data FROM public.work WHERE id=$1",
+    let (status, attempts, data): (String, i32, Value) = sqlx::query_as(
+        "SELECT status::text,attempt_count,data FROM public.work WHERE id=$1",
     )
     .bind(work)
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!((owner, requester), (assistant, manager));
-    assert!(!objective.contains("synthetic-secret") && !objective.contains("private-path"));
+    assert_eq!(status, "SUCCESS");
+    assert_eq!(attempts, 1);
+    assert!(data.get("native_service_skill").is_none());
     let grants = data["execution_scope"]["grants"].as_array().unwrap();
     assert_eq!(grants.len(), 1);
     assert_eq!(

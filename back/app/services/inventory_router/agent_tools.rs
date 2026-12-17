@@ -35,7 +35,6 @@ impl Projection {
         agent: i32,
         driver: &str,
         include_inactive: bool,
-        worker: Worker,
     ) -> Result<Self, ApiError> {
         let channels = read::configured_channels(tx).await?;
         let services = sqlx::query_as::<_, Service>(&format!(
@@ -91,7 +90,7 @@ impl Projection {
                 .or_default()
                 .insert(name, policy);
         }
-        let visibility = Visibility::load(tx, state, agent, driver, &services, worker).await?;
+        let visibility = Visibility::load(tx, state, agent, driver, &services).await?;
         let mut groups = Vec::new();
         for service in services {
             let tools = service.native(&channels);
@@ -112,7 +111,7 @@ impl Projection {
     }
 
     fn permitted(&self, group: &Group, account: &Account, name: &str) -> bool {
-        // Python's default blocked set is bound to the exact Service code.
+        // The default blocked set is bound to the exact Service code.
         // Protocol families mounted on a custom service use its own overrides.
         let definition = group
             .tools
@@ -156,9 +155,8 @@ pub(crate) async fn native(
     state: &AppState,
     agent: i32,
     driver: &str,
-    python: bool,
 ) -> Result<Vec<&'static Definition>, ApiError> {
-    let projection = Projection::read(tx, state, agent, driver, false, Worker { python }).await?;
+    let projection = Projection::read(tx, state, agent, driver, false).await?;
     let mut entries = BTreeMap::new();
     for group in &projection.groups {
         for &tool in group.tools.values() {
@@ -317,7 +315,7 @@ pub(crate) async fn local_catalog(
     driver: &str,
 ) -> Result<(Vec<Value>, BTreeSet<&'static str>), ApiError> {
     let projection =
-        Projection::read(tx, state, agent, driver, true, Worker { python: false }).await?;
+        Projection::read(tx, state, agent, driver, true).await?;
     let tools = render_catalog(
         tx,
         state,
@@ -332,7 +330,6 @@ pub(crate) async fn local_catalog(
 
 pub(super) async fn catalog(
     State(state): State<AppState>,
-    Extension(worker): Extension<Worker>,
     actor: Actor,
     headers: HeaderMap,
     Path(agent): Path<i32>,
@@ -348,7 +345,7 @@ pub(super) async fn catalog(
     if current != version {
         return Err(denied());
     }
-    let projection = Projection::read(&mut tx, &state, agent, &driver, true, worker).await?;
+    let projection = Projection::read(&mut tx, &state, agent, &driver, true).await?;
     let failure = localized(
         &headers,
         [

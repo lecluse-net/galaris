@@ -80,8 +80,9 @@ pub(crate) async fn has_any_active_tool_connection(
     .await
 }
 
-pub(crate) fn coexist_routes(app_host: String) -> axum::Router<crate::core::http::AppState> {
-    routes().merge(metadata_routes(app_host)).layer(axum::Extension(refresh::PythonWorker))
+#[cfg(test)]
+pub(crate) fn test_routes(app_host: String) -> axum::Router<crate::core::http::AppState> {
+    routes().merge(metadata_routes(app_host))
 }
 
 pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {

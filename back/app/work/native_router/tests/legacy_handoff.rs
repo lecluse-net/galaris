@@ -1,3 +1,4 @@
+//! Transferring an untouched signed draft to the Rust scheduler.
 use super::*;
 use native_text::initial;
 
@@ -8,23 +9,10 @@ pub(super) async fn verify(
     owner: &str,
     reader: &str,
     key: &Encryption,
+    (user, role): (i32, i32),
 ) {
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
-    let pilot = base.replace("/api/work", "/pilot/api/work");
-    let submit = |paused: bool| {
-        let objective = if paused {
-            "<p>Pending review.</p>"
-        } else {
-            "<p>Answer the synthetic work.</p>"
-        };
-        client
-            .post(&pilot)
-            .bearer_auth(owner)
-            .header("X-Editorial-Profile-Version", "1")
-            .json(&json!({"label":"Synthetic handoff","objective":objective,
-                "agent_id":agent,"paused":paused}))
-    };
     let command = |id: Uuid, action: &str, token: &str| {
         client
             .post(format!("{base}/{id}/{action}"))
@@ -32,11 +20,39 @@ pub(super) async fn verify(
     };
     let mut ids = Vec::new();
     for paused in [false, true, false, false, false, false] {
-        let response = submit(paused).send().await.unwrap();
-        assert_eq!(response.status(), StatusCode::CREATED);
-        let work: Value = response.json().await.unwrap();
+        // Recreate the pre-cutover queue directly. Today's HTTP endpoint
+        // always selects the native worker and cannot issue a shared ticket.
+        let id = Uuid::new_v4();
+        let objective = if paused {
+            "<p>Pending review.</p>"
+        } else {
+            "<p>Answer the synthetic work.</p>"
+        };
+        let mut data = json!({"language":"en","_original_demand":objective,
+            "execution_scope":native_create::draft_scope(id,objective,1)});
+        if paused {
+            data["pause_reasons"] = json!(["user"]);
+        }
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO public.work
+            (id,label,agent_id,requester_user_id,created_by,updated_by,ai,cost,objective,objective_media_type,
+             data,lifecycle_timing,status,paused,effort)
+            VALUES ($1,'Synthetic handoff',$2,$3,$3,$3,false,0,$4,'text/html',$5,
+                jsonb_build_object('phase','CREATE','state',$6::text,'enqueued_at',now(),
+                  'phases','{}'::jsonb,'seconds','{}'::jsonb),'CREATE',$7,'standard')")
+            .bind(id).bind(agent).bind(user).bind(objective).bind(data)
+            .bind(if paused {"user_pause"} else {"queue"}).bind(paused)
+            .execute(&mut *tx).await.unwrap();
+        initial::coexist::remember(&mut tx, id, user, Some(role), Some(key))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let work = response(
+            client.get(format!("{base}/{id}")).bearer_auth(reader),
+            StatusCode::OK,
+        )
+        .await;
         assert!(work["data"].get("native_initial").is_none());
-        let id: Uuid = serde_json::from_value(work["id"].clone()).unwrap();
         let state:(bool, bool, i32, bool)=sqlx::query_as(
             "SELECT lease_owner IS NULL,lease_token IS NULL,attempt_count,paused FROM public.work WHERE id=$1"
         ).bind(id).fetch_one(pool).await.unwrap();
@@ -45,7 +61,7 @@ pub(super) async fn verify(
     }
     let [automatic, held, old, unsafe_id, copied, started]: [Uuid; 6] = ids.try_into().unwrap();
     client
-        .put(format!("{pilot}/{held}"))
+        .put(format!("{base}/{held}"))
         .bearer_auth(owner)
         .header("X-Editorial-Profile-Version", "1")
         .json(&json!({"expected_revision":1,"objective":"<p>Answer the synthetic work.</p>"}))

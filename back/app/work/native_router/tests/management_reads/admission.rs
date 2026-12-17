@@ -1,28 +1,24 @@
 use super::*;
 
-/// A management request follows the complete coexistence journey. Keep this
-/// separate from the standalone owner assertions and share the scoped fixture.
+/// Imported drafts must keep their scope, message provenance and redaction.
+/// Clients cannot supply the scheduler's lineage or execution fields.
 pub(super) async fn journey(
     pool: &PgPool,
     client: &reqwest::Client,
-    pilot: &str,
+    base: &str,
     owner_token: &str,
     agents: &[i32],
     private: Uuid,
 ) {
     let command = |work: Uuid, operation: &str| {
         client
-            .post(format!("{pilot}/{work}/{operation}"))
+            .post(format!("{base}/{work}/{operation}"))
             .bearer_auth(owner_token)
     };
-    let pilot_get = |path: &str| {
-        client
-            .get(format!("{pilot}{path}"))
-            .bearer_auth(owner_token)
-    };
+    let read_path = |path: &str| client.get(format!("{base}{path}")).bearer_auth(owner_token);
     let create = |body: Value| {
         client
-            .post(pilot)
+            .post(base)
             .bearer_auth(owner_token)
             .header("x-editorial-profile-version", "1")
             .json(&body)
@@ -31,47 +27,57 @@ pub(super) async fn journey(
         json!({"requester_agent_id":agents[1]}),
         json!({"source_work_id":private}),
         json!({"parent_id":private}),
+        json!({"data":{"execution_scope":{"grants":[{"target":"forged"}]}}}),
     ] {
-        let mut payload = json!({"label":"Synthetic hidden origin","agent_id":agents[0]});
+        let mut payload = json!({"label":"Synthetic hidden origin","agent_id":agents[0],"objective":"<p>Inspect.</p>"});
         payload
             .as_object_mut()
             .unwrap()
             .extend(links.as_object().unwrap().clone());
         assert_eq!(
             create(payload).send().await.unwrap().status(),
-            StatusCode::NOT_FOUND
+            StatusCode::UNPROCESSABLE_ENTITY
         );
     }
     assert_eq!(
-        create(json!({"label":"Retired approval","agent_id":agents[0],"auto_approve":true}))
+        create(json!({"label":"Retired approval","objective":"<p>First</p>","agent_id":agents[0],"auto_approve":true}))
             .send()
             .await
             .unwrap()
             .status(),
-        StatusCode::UNPROCESSABLE_ENTITY
+        StatusCode::CONFLICT
     );
-    let draft:Value=client.post(pilot).bearer_auth(owner_token)
-        .header("x-editorial-profile-version","1")
-        .json(&json!({"label":"Synthetic draft","objective":"<p>First</p>","agent_id":agents[0],"paused":true}))
-        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
-    let draft_id: Uuid = serde_json::from_value(draft["id"].clone()).unwrap();
-    let edited: Value = client
-        .put(format!("{pilot}/{draft_id}"))
-        .bearer_auth(owner_token)
-        .header("x-editorial-profile-version", "1")
-        .json(
-            &json!({"expected_revision":draft["revision"],"objective":"<p>Review docs://item</p>"}),
-        )
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let draft_id = Uuid::new_v4();
+    let source_id = Uuid::new_v4();
+    let delegated_id = Uuid::new_v4();
+    let trigger = Uuid::new_v4();
+    let file = Uuid::new_v4();
+    let original = "<p>First</p>";
+    let draft_scope = native_create::draft_scope(draft_id, original, 1);
+    let messages = native_create::normalize_messages(&[json!({"text":"Synthetic file",
+        "file_ids":[file],"room_external_id":"my room","service_code":"sample"})])
+    .unwrap();
+    // Load the historical shapes directly. Editing the objectives through
+    // the current API must replace stale grants and inherit the parent's scope.
+    sqlx::query("INSERT INTO public.work
+        (id,agent_id,requester_user_id,created_by,updated_by,label,objective,objective_media_type,
+         status,paused,ai,cost,data,revision,effort)
+        SELECT $1,id,user_id,user_id,user_id,'Synthetic draft',$3,'text/html',
+          'CREATE',true,false,0,$4,1,'standard' FROM public.agents WHERE id=$2")
+        .bind(draft_id).bind(agents[0]).bind(original)
+        .bind(json!({"execution_scope":draft_scope,"_original_demand":original,"language":"en","pause_reasons":["user"]}))
+        .execute(pool).await.unwrap();
+    let edit = |id: Uuid, objective: &str| {
+        client
+            .put(format!("{base}/{id}"))
+            .bearer_auth(owner_token)
+            .header("x-editorial-profile-version", "1")
+            .json(&json!({"expected_revision":1,"objective":objective}))
+    };
+    let draft = response(read_path(&format!("/{draft_id}")), StatusCode::OK).await;
+    let edited = response(edit(draft_id, "<p>Review docs://item</p>"), StatusCode::OK).await;
     let activity: Vec<Value> = client
-        .post(format!("{pilot}/activity"))
+        .post(format!("{base}/activity"))
         .bearer_auth(owner_token)
         .json(&json!({"work_ids":[draft_id,private]}))
         .send()
@@ -86,12 +92,20 @@ pub(super) async fn journey(
     assert_eq!(activity[0]["execution_scope"]["grant_count"], 1);
     assert_eq!(activity[0]["execution_scope"]["revision"], 2);
     assert_eq!(activity[0]["operational"]["amendable"], true);
-    let trigger = Uuid::new_v4();
-    let source:Value=create(json!({"label":"Synthetic calendar work","agent_id":agents[0],
-        "status":"SUCCESS","reasoning_effort_override":"high","message_group_id":"synthetic-room",
-        "data":{"calendar_trigger_id":trigger,"execution_scope":{"grants":[{"target":"forged"}]},
-            "_original_demand":"forged","scope_preflights":[{"tool":"forged"}],"objective_blocker":"forged"}
-    })).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    sqlx::query("INSERT INTO public.work
+        (id,agent_id,requester_user_id,label,objective,objective_media_type,status,ai,cost,data,
+         revision,effort,message_group_id,reasoning_effort_override)
+        SELECT $1,id,user_id,'Synthetic calendar work','<p>First</p>','text/html','CREATE',false,0,$3,
+               1,'standard','synthetic-room','high' FROM public.agents WHERE id=$2")
+        .bind(source_id).bind(agents[0])
+        .bind(json!({"calendar_trigger_id":trigger,"execution_scope":{"grants":[{"target":"forged"}]},
+                     "_original_demand":"forged","scope_preflights":[{"tool":"forged"}]}))
+        .execute(pool).await.unwrap();
+    let source = response(
+        edit(source_id, "<p>Inspect the calendar.</p>"),
+        StatusCode::OK,
+    )
+    .await;
     assert_eq!(
         source["data"]["execution_scope"]["grants"][0]["capability"],
         "messenger.send"
@@ -101,11 +115,19 @@ pub(super) async fn journey(
         "messenger://room/synthetic-room"
     );
     assert!(!source.to_string().contains("forged"));
-    let file = Uuid::new_v4();
-    let delegated:Value=create(json!({"label":"Synthetic child","agent_id":agents[0],"requester_agent_id":agents[0],
-        "source_work_id":source["id"],"parent_id":draft_id,"objective":"<p>Inspect docs://unrelated</p>",
-        "messages":[{"text":"Synthetic file","file_ids":[file],"room_external_id":"my room","service_code":"sample"}],
-        "data":{"delegated":true}})).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    sqlx::query("INSERT INTO public.work
+        (id,agent_id,requester_user_id,requester_agent_id,label,objective,objective_media_type,status,
+         ai,cost,data,revision,effort,source_work_id,parent_id,messages,reasoning_effort_override)
+        SELECT $1,agent_id,requester_user_id,agent_id,'Synthetic child','<p>First</p>','text/html',
+            'CREATE',false,0,$2,1,'standard',id,$3,$4,reasoning_effort_override
+            FROM public.work WHERE id=$5")
+        .bind(delegated_id).bind(json!({"calendar_trigger_id":trigger,"delegated":true}))
+        .bind(draft_id).bind(messages).bind(source_id).execute(pool).await.unwrap();
+    let delegated = response(
+        edit(delegated_id, "<p>Inspect docs://unrelated</p>"),
+        StatusCode::OK,
+    )
+    .await;
     assert_eq!(delegated["reasoning_effort_override"], "high");
     assert_eq!(delegated["data"]["calendar_trigger_id"], json!(trigger));
     assert_eq!(
@@ -116,11 +138,9 @@ pub(super) async fn journey(
         delegated["messages"][0]["attachments"][0]["uri"],
         format!("sample://my%20room/{file}")
     );
-    let delegated_id: Uuid = serde_json::from_value(delegated["id"].clone()).unwrap();
-    let source_id: Uuid = serde_json::from_value(source["id"].clone()).unwrap();
     let snapshot = || {
         client
-            .post(format!("{pilot}/activity"))
+            .post(format!("{base}/activity"))
             .bearer_auth(owner_token)
             .json(&json!({"work_ids":[draft_id]}))
     };
@@ -241,28 +261,8 @@ pub(super) async fn journey(
         .execute(pool)
         .await
         .unwrap();
-    let stopped: Value = command(draft_id, "cancel")
-        .json(&json!({"expected_revision":edited["revision"]}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(stopped["status"], "ERROR");
-    let retry: Value = command(draft_id, "retry")
-        .json(&json!({"expected_revision":stopped["revision"]}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(retry["status"], "DISPATCH");
+    // A canceled or stale legacy attempt cannot be reissued to the removed
+    // worker. The emergency termination path remains available to the owner.
     let forced: Value = command(draft_id, "force-terminate")
         .json(&json!({"expected_revision":1}))
         .send()
@@ -275,8 +275,17 @@ pub(super) async fn journey(
         .unwrap();
     assert_eq!(forced["status"], "ERROR");
     assert_eq!(
+        command(draft_id, "retry")
+            .json(&json!({"expected_revision":forced["revision"]}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
         client
-            .delete(format!("{pilot}/{draft_id}"))
+            .delete(format!("{base}/{draft_id}"))
             .bearer_auth(owner_token)
             .send()
             .await
@@ -285,7 +294,7 @@ pub(super) async fn journey(
         StatusCode::NO_CONTENT
     );
     assert_eq!(
-        pilot_get(&format!("/{draft_id}"))
+        read_path(&format!("/{draft_id}"))
             .send()
             .await
             .unwrap()

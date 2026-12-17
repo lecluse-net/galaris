@@ -206,7 +206,6 @@ async fn store_token(
 }
 
 pub(super) async fn complete(
-    worker: super::refresh::Worker,
     state: &AppState,
     actor: &Actor,
     headers: &HeaderMap,
@@ -266,7 +265,6 @@ pub(super) async fn complete(
     store_token(&mut tx, id, key, grant, token).await?;
     tx.commit().await?;
     Box::pin(super::refresh::after_change(
-        worker,
         state,
         &[account.agent_id],
     ))
@@ -283,7 +281,6 @@ fn waiting(seconds: u64) -> Json<Value> {
 }
 
 async fn device(
-    worker: super::refresh::Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -355,7 +352,6 @@ async fn device(
         store_token(&mut tx, id, key, pending["grant"].take(), data).await?;
         tx.commit().await?;
         Box::pin(super::refresh::after_change(
-            worker,
             &state,
             &[account.agent_id],
         ))

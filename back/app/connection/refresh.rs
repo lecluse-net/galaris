@@ -18,10 +18,6 @@ use crate::{
 
 mod index;
 
-/// Supplied only by coexist_routes. A client cannot switch the executing worker.
-#[derive(Clone, Copy)]
-pub(super) struct PythonWorker;
-pub(super) type Worker = Option<axum::Extension<PythonWorker>>;
 use index::Document;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -56,7 +52,7 @@ pub(crate) struct CatalogueRefresh {
 
 impl CatalogueRefresh {
     pub(crate) async fn agent(&mut self, state: &AppState, id: i32) -> Result<(), ApiError> {
-        let report = reconcile(None, state, &[id], false).await?;
+        let report = reconcile(state, &[id], false).await?;
         if !report.complete {
             self.failed.push(id);
         }
@@ -91,7 +87,6 @@ impl CatalogueRefresh {
 }
 
 async fn refresh(
-    worker: Worker,
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -124,21 +119,21 @@ async fn refresh(
             - before;
     }
     tx.commit().await?;
-    let mut report = reconcile(worker, &state, &ids, global).await?;
+    let mut report = reconcile(&state, &ids, global).await?;
     report.created = created;
     Ok(Json(report))
 }
 
 /// Changes are already committed. A failing remote server must not turn a
 /// successful write into an apparent failure that a client could retry.
-pub(super) async fn after_change(worker: Worker, state: &AppState, agents: &[i32]) {
+pub(super) async fn after_change(state: &AppState, agents: &[i32]) {
     let ids = agents
         .iter()
         .copied()
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
-    match reconcile(worker, state, &ids, false).await {
+    match reconcile(state, &ids, false).await {
         Ok(report) if report.complete => (),
         _ => tracing::warn!(
             agents = ids.len(),
@@ -148,7 +143,6 @@ pub(super) async fn after_change(worker: Worker, state: &AppState, agents: &[i32
 }
 
 async fn reconcile(
-    worker: Worker,
     state: &AppState,
     ids: &[i32],
     global: bool,
@@ -162,7 +156,7 @@ async fn reconcile(
         .fetch_one(&state.pool)
         .await?;
     for id in ids {
-        match catalogue(worker.is_some(), state, *id).await {
+        match catalogue(state, *id).await {
             Ok((entries, failures)) => {
                 report.agents_refreshed += 1;
                 report.source_failures += failures;
@@ -181,7 +175,6 @@ async fn reconcile(
 }
 
 async fn catalogue(
-    python: bool,
     state: &AppState,
     id: i32,
 ) -> Result<(Vec<Document>, usize), ApiError> {
@@ -197,7 +190,7 @@ async fn catalogue(
     ) {
         return Err(ApiError::internal());
     }
-    let mut tools = native(python, &mut tx, state, id, &driver).await?;
+    let mut tools = native(&mut tx, state, id, &driver).await?;
     let expected=sqlx::query_scalar::<_,i64>("SELECT count(*) FROM public.connections c JOIN public.services s ON s.id=c.service_id
        WHERE c.agent_id=$1 AND c.active AND s.mcp_config IS NOT NULL AND s.mcp_config<>'null'::jsonb")
         .bind(id).fetch_one(&mut *tx).await? as usize;
@@ -286,13 +279,12 @@ fn public_metadata(target: &external_mcp::Inventory, value: &Value) -> bool {
 }
 
 async fn native(
-    python: bool,
     tx: &mut Transaction<'_, Postgres>,
     state: &AppState,
     agent: i32,
     driver: &str,
 ) -> Result<Vec<Document>, ApiError> {
-    let tools = inventory_router::agent_tools::native(tx, state, agent, driver, python).await?;
+    let tools = inventory_router::agent_tools::native(tx, state, agent, driver).await?;
     let mut entries = Vec::new();
     for tool in tools {
         // The dashboard may advertise tools conditional on a live conversation

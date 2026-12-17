@@ -113,7 +113,7 @@ fn instructions(service: &Service, messages: &Messages) -> Result<(String, Strin
     Ok((objective, target))
 }
 
-pub(super) async fn request<const COEXIST: bool>(
+pub(super) async fn request(
     State(state): State<AppState>,
     actor: Actor,
     Path(id): Path<i32>,
@@ -161,21 +161,16 @@ pub(super) async fn request<const COEXIST: bool>(
         target,
         language,
     };
-    let work = if COEXIST {
-        skill_admission::admit(&mut db, draft).await
-    } else {
-        skill_admission::launch(
-            &mut db,
-            &state.pool,
-            draft,
-            actor.role_id,
-            state.encryption.as_deref(),
-        )
-        .await
-    }
+    let work = skill_admission::launch(
+        &mut db,
+        &state.pool,
+        draft,
+        actor.role_id,
+        state.encryption.as_deref(),
+    )
+    .await
     .map_err(|error| match error {
         LaunchError::Storage(error) => ApiError::from(error),
-        LaunchError::Conflict if COEXIST => conflict("Skill generation operation already in use"),
         LaunchError::InvalidInput => invalid("Invalid skill generation scope"),
         other => crate::app::work::native_router::map_error(other, &headers),
     })?;

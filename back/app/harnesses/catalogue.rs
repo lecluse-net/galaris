@@ -8,17 +8,16 @@ use uuid::Uuid;
 
 
 use super::configuration::{PROVIDERS, Provider, execution_drivers};
-use super::ExecutionHost;
 
 const EXTERNAL: &str = "openai_messages";
 const ENDPOINT_CAPABILITIES: &[&str] = &["execute", "streaming"];
 
-pub(super) fn providers(host: ExecutionHost) -> Value {
+pub(super) fn providers() -> Value {
     let endpoint = provider(EXTERNAL).expect("external Harness provider declaration");
     json!([{
         "code": endpoint.code, "label": endpoint.label, "driver_code": endpoint.driver,
         "containerized": false, "max_parallel_work_items": endpoint.max_parallel_tasks,
-        "capabilities": if host == ExecutionHost::Native { endpoint.capabilities } else { ENDPOINT_CAPABILITIES },
+        "capabilities": endpoint.capabilities,
     }])
 }
 
@@ -36,8 +35,7 @@ pub(super) struct Entry {
     provider_label: &'static str,
     driver_code: &'static str,
     enabled: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    selectable: Option<bool>,
+    selectable: bool,
     base_url: Option<String>,
     model: Option<String>,
     token_configured: bool,
@@ -90,7 +88,6 @@ pub(super) async fn list(
     scope: Scope,
     enabled_only: bool,
     target: Option<Uuid>,
-    host: ExecutionHost,
 ) -> Result<Vec<Entry>, sqlx::Error> {
     let external = provider(EXTERNAL).expect("external Harness provider declaration");
     let mut entries = sqlx::query_as::<_, External>(
@@ -122,15 +119,15 @@ pub(super) async fn list(
         provider_label: external.label,
         driver_code: external.driver,
         enabled: row.enabled,
-        selectable: (host == ExecutionHost::Native).then_some(row.enabled
+        selectable: row.enabled
             && row.base_url.as_deref().is_some_and(|url| super::endpoints::normalized(url).is_ok())
-            && row.model.as_ref().is_some_and(|model| !model.trim().is_empty())),
+            && row.model.as_ref().is_some_and(|model| !model.trim().is_empty()),
         base_url: public_url(row.base_url),
         model: row.model,
         token_configured: row.token_configured,
         settings: row.streams_ai_messages.map_or_else(|| json!({}), |value| json!({"streams_ai_messages": value})),
         revision: row.revision,
-        capabilities: if host == ExecutionHost::Native { external.capabilities } else { ENDPOINT_CAPABILITIES },
+        capabilities: external.capabilities,
         containerized: false,
         max_parallel_work_items: external.max_parallel_tasks,
         assigned_agents: row.assigned_agents,
@@ -192,7 +189,6 @@ pub(super) async fn selection(
     encryption_configured: bool,
     scope: Scope,
     agent_id: i32,
-    host: ExecutionHost,
 ) -> Result<Selection, SelectionError> {
     let row = sqlx::query_as::<_, Assigned>(
         "SELECT a.agent_driver, a.work_harness_id, ah.id AS assignment_id,
@@ -218,24 +214,20 @@ pub(super) async fn selection(
     if row.assignment_id.is_none() {
         let registry = execution_drivers(encryption_configured);
         let driver = registry.iter().find(|driver| driver.transport == "embedded" && driver.name == row.agent_driver);
-        let driver = driver.or_else(|| {
-            registry.iter().find(|driver| host == ExecutionHost::Python && driver.name == "internal")
-        }).ok_or(SelectionError::Inconsistent)?;
+        let driver = driver.ok_or(SelectionError::Inconsistent)?;
         let provider = provider(driver.name).expect("declared embedded Harness provider");
-        let ready = host == ExecutionHost::Python || driver.available;
-        let capabilities = match (host, driver.name) {
-            (ExecutionHost::Python, "internal") => {
-                vec!["execute", "streaming", "skills", "runtime_files", "mcp", "memory"]
-            }
-            _ if ready => provider.implemented(host).into_iter().collect(),
-            _ => Vec::new(),
+        let ready = driver.available;
+        let capabilities = if ready {
+            provider.implemented().into_iter().collect()
+        } else {
+            Vec::new()
         };
         return Ok(Selection {
             id: None,
             harness_id: None,
             agent_id,
             internal: true,
-            name: match (host,driver.name) { (ExecutionHost::Python,"internal") => "Pydantic AI", (ExecutionHost::Native,"internal") => "Rig Core", _ => driver.label_key }.to_owned(),
+            name: if driver.name == "internal" { "Rig Core" } else { driver.label_key }.to_owned(),
             provider_code: driver.name,
             driver_code: driver.name,
             base_url: None,
@@ -278,7 +270,7 @@ pub(super) async fn selection(
         lifecycle_status: row.lifecycle_status.ok_or(SelectionError::Inconsistent)?,
         revision: row.revision.ok_or(SelectionError::Inconsistent)?,
         capabilities: ENDPOINT_CAPABILITIES.iter().copied().filter(|name| {
-            (host == ExecutionHost::Python || external.capabilities.contains(name)) && row.capabilities.as_ref().and_then(Value::as_array)
+            external.capabilities.contains(name) && row.capabilities.as_ref().and_then(Value::as_array)
                 .is_some_and(|values| values.iter().any(|value| {
                     value == *name || (*name == "streaming" && value == "stream")
                 }))

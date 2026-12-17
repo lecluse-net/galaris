@@ -1,6 +1,6 @@
 //! Agent profile predicates for discovery. A human browsing another agent's
 //! catalog cannot lend it their own privileges, account or model configuration.
-use super::{ApiError, AppState, BTreeSet, Definition, Postgres, Service, Transaction, Worker};
+use super::{ApiError, AppState, BTreeSet, Definition, Postgres, Service, Transaction};
 use crate::app::{
     connection::parameters::MANAGEMENT_SCOPE,
     harness::contracts::InferenceError,
@@ -31,17 +31,15 @@ impl Visibility {
         agent: i32,
         driver: &str,
         services: &[Service],
-        worker: Worker,
     ) -> Result<Self, ApiError> {
-        let runtime = worker.capabilities(tx, driver).await?;
+        let runtime = super::capabilities_for_driver(tx, driver).await?;
         let (owner, selected): (i32, Option<i32>) = sqlx::query_as(
             "SELECT user_id,profile_id FROM public.agents WHERE id=$1 AND deleted_at IS NULL",
         )
         .bind(agent)
         .fetch_one(&mut **tx)
         .await?;
-        // Python admin_available explicitly clears the viewing role when it
-        // evaluates the delegated manager's full set of active assignments.
+        // Check all active assignments of the delegated manager.
         let privileges = sqlx::query_scalar::<_, String>(
             "SELECT DISTINCT p.code FROM public.users u
              JOIN public.assignments a ON a.user_id=u.id AND a.deleted_at IS NULL
@@ -70,7 +68,7 @@ impl Visibility {
             privileges,
             ..Self::default()
         };
-        if !worker.python && driver == "internal" && profile.privileges.contains("CHAT_CALL") {
+        if driver == "internal" && profile.privileges.contains("CHAT_CALL") {
             profile.voice_controls = crate::app::services::native_capabilities::voice_tools_enabled(tx)
                 .await.map_err(|_| ApiError::internal())?;
         }

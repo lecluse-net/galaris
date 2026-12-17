@@ -31,10 +31,9 @@ pub(crate) async fn dispatch_process_wait(
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(LaunchError::NotFound)?;
-    let origin = sqlx::query_as::<_, Parent>(include_str!("admission/origins.sql"))
-        .bind([parent].as_slice())
+    let origin = sqlx::query_as::<_, Parent>(include_str!("process_wait.sql"))
+        .bind(parent)
         .bind(owner)
-        .bind(false)
         .bind(WORKER)
         .bind(super::super::native_plan::RECEIPT_VERSION)
         .fetch_optional(&mut **tx)

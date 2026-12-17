@@ -2,7 +2,7 @@ use axum::{
     Json, Router,
     extract::{State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
-    routing::{delete, get, post},
+    routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -19,19 +19,11 @@ const ACCESS: &str = "CHAT_ACCESS";
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/chat/push/configuration", get(configuration::<true>))
+        .route("/api/chat/push/configuration", get(configuration))
         .route(
             "/api/chat/push/subscriptions",
             post(register).delete(disable),
         )
-}
-
-/// DbAdmin initializes the identity before Python takes its startup snapshot.
-/// Keep registration with the worker that owns delivery during coexistence.
-pub(crate) fn coexist_routes() -> Router<AppState> {
-    Router::new()
-        .route("/api/chat/push/configuration", get(configuration::<false>))
-        .route("/api/chat/push/subscriptions", delete(disable))
 }
 
 #[derive(Serialize)]
@@ -72,24 +64,12 @@ struct MutationResult {
     ok: bool,
 }
 
-async fn configuration<const INITIALIZE: bool>(
+async fn configuration(
     State(state): State<AppState>,
     LocalizedAccount(actor, headers): LocalizedAccount,
 ) -> Result<Json<Configuration>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, &[ACCESS]).await?;
-    let identity = if INITIALIZE {
-        identity(&state).await
-    } else if let Some(encryption) = state.encryption.as_deref() {
-        let mut connection = state.pool.acquire().await?;
-        web_push::read_locked(&mut connection, encryption)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, "Shared Web Push identity unavailable");
-                None
-            })
-    } else {
-        None
-    };
+    let identity = identity(&state).await;
     Ok(Json(Configuration {
         available: identity.is_some(),
         public_key: identity.map_or_else(String::new, |identity| identity.public_key().to_owned()),
