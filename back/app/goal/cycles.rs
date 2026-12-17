@@ -2,6 +2,17 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::{FromRow, PgConnection, types::Json};
 use uuid::Uuid;
+use crate::core::events::Fact;
+
+pub(super) fn decision_facts(stopped: bool, execution_finished: bool) -> Vec<Fact> {
+    let mut facts = Vec::new();
+    if execution_finished {
+        facts.push(Fact::GoalCycleExecutionFinished);
+    }
+    facts.push(Fact::GoalCycleDecided);
+    facts.push(if stopped { Fact::GoalCycleStopped } else { Fact::GoalCycleContinued });
+    facts
+}
 
 #[derive(FromRow, Serialize)]
 struct Cycle {

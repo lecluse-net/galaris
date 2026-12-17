@@ -107,7 +107,7 @@ impl Call {
             language,
             owner: Some(owner),
         };
-        tx.commit().await.ok()?;
+        crate::core::events::Fact::VoiceStarted.commit(tx).await.ok()?;
         Some(call)
     }
 
@@ -153,7 +153,9 @@ async fn close(pool: &PgPool, id: Uuid, failed: bool) -> Result<(), sqlx::Error>
     if result.rows_affected() == 1 {
         history_notice::notify_update(&mut tx, id).await?;
     }
-    tx.commit().await
+    use crate::core::events::Fact;
+    let fact = if failed { Fact::VoiceFailed } else { Fact::VoiceEnded };
+    fact.commit_if(tx, result.rows_affected() == 1).await
 }
 
 impl Drop for Call {

@@ -12,12 +12,16 @@
     <q-tabs v-model="activeTab" class="dream-tabs text-primary" active-color="primary" indicator-color="primary" align="left">
       <q-tab name="tracking" icon="bedtime" :label="t('dream.tabs.tracking')" />
       <q-tab name="history" icon="history" :label="t('dream.tabs.history')" />
+      <q-tab v-if="canReadEvents" name="events" icon="account_tree" :label="t('dream.events.title')" />
     </q-tabs>
     <q-separator class="q-mb-md" />
 
     <q-banner v-if="error" rounded class="bg-solaire-red-light text-negative q-mb-md">
       <template #avatar><q-icon name="error" /></template>
       {{ error }}
+      <template v-if="monitoringDenied" #action>
+        <q-btn color="primary" :label="t('common.retry')" :loading="loading" @click="loadAll" />
+      </template>
     </q-banner>
 
     <q-tab-panels v-model="activeTab" animated class="bg-transparent">
@@ -350,6 +354,9 @@
         </q-card>
 
       </q-tab-panel>
+      <q-tab-panel v-if="canReadEvents" name="events" class="q-pa-none">
+        <EventPanel :editable="privilegeStore.hasPrivilege(privileges.DREAM_EDIT)" @receipt="openReceiptId" />
+      </q-tab-panel>
     </q-tab-panels>
 
     <q-dialog v-model="detailOpen">
@@ -410,15 +417,14 @@
                 </div>
               </div>
 
-              <q-btn
-                v-if="selectedWorkId && canViewWorkItems"
-                class="q-mt-md"
-                outline
-                color="primary"
-                icon="psychology"
-                :label="t('dream.detail.work')"
-                @click="detailWorkId = selectedWorkId"
-              />
+              <div v-if="canReadEvents || (selectedWorkId && canViewWorkItems)" class="row q-gutter-sm q-mt-sm">
+                <q-btn v-if="selectedWorkId && canViewWorkItems" color="primary" icon="psychology"
+                  :label="t('dream.detail.work')" @click="detailWorkId = selectedWorkId" />
+                <q-btn v-if="canReadEvents" color="primary" icon="list_alt"
+                  :label="t('dream.events.receiptHistory')" @click="receiptEvents = true" />
+              </div>
+              <EventTrace v-if="receiptEvents && canReadEvents" :key="selectedReceipt.id"
+                :scope="{ receipt_id: selectedReceipt.id }" @close="receiptEvents = false" @denied="denyReceiptEvents" />
             </q-card-section>
 
             <q-separator />
@@ -552,16 +558,17 @@
 
 <script setup lang="ts">
 import { navigationIcon } from '@/core/navigation'
-import { computed, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
 import type { QTableColumn, QTableProps } from 'quasar'
 import { LlmCalls } from '@/app/llm'
 import { BaseRoom, websocket } from '@/core/websocket'
+import { sessionGeneration } from '@/core/api'
 import { ExecutionDateFilters, PageHeader, ResourceDetailDialog, useResourceDetail } from '@/core/util'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
-import { dreamService } from '../services/dreamService'
+import { dreamRequestDenied, dreamService } from '../services/dreamService'
 import type {
   DreamOverview,
   DreamMechanismKey,
@@ -587,16 +594,46 @@ const $q = useQuasar()
 const route = useRoute()
 const privilegeStore = usePrivilegeStore()
 const canViewWorkItems = computed(() => privilegeStore.hasAnyPrivilege([privileges.WORK_ACCESS, privileges.WORK_EDIT]))
-const activeTab = ref<'tracking' | 'history'>('tracking')
+const EventPanel = defineAsyncComponent(() => import('../components/EventPanel.vue'))
+const EventTrace = defineAsyncComponent(() => import('../components/EventTrace.vue'))
+const receiptEvents = ref(false)
+const monitoringDenied = ref(false)
+let monitoringVersion = 0
+const canReadReceipts = computed(() => privilegeStore.hasPrivilege(privileges.DREAM_ACCESS)
+  && privilegeStore.hasPrivilege(privileges.AGENT_MANAGE_ALL))
+const canReadEvents = computed(() => !monitoringDenied.value && canReadReceipts.value
+  && privilegeStore.hasPrivilege(privileges.DREAM_CONFIG_ACCESS))
+const activeTab = ref<'tracking' | 'history' | 'events'>('tracking')
+watch(canReadEvents, allowed => {
+  if (!allowed) receiptEvents.value = false
+  if (!allowed && activeTab.value === 'events') {
+    detailOpen.value = false
+    activeTab.value = 'tracking'
+  }
+})
 const overview = ref<DreamOverview | null>(null)
 const overviewRequests = ref(0)
 const receipts = ref<DreamReceiptSummary[]>([])
 const selectedReceipt = ref<DreamReceiptDetail | null>(null)
 const { id: detailWorkId, target: detailWorkTarget } = useResourceDetail('work')
-watch(() => selectedReceipt.value?.id, () => { detailWorkId.value = null })
+watch(() => selectedReceipt.value?.id, () => {
+  detailWorkId.value = null
+  receiptEvents.value = false
+})
 const loading = ref(false)
 const detailLoading = ref(false)
 const detailOpen = ref(false)
+let receiptRequest = 0
+watch(canReadReceipts, allowed => {
+  if (!allowed) denyMonitoring()
+  else void loadAll()
+})
+watch(detailOpen, opened => {
+  if (opened) return
+  receiptRequest++
+  selectedReceipt.value = null
+  detailLoading.value = false
+}, { flush: 'sync' })
 const error = ref('')
 const search = ref('')
 const statusFilter = ref<DreamReceiptStatus | null>(null)
@@ -776,10 +813,33 @@ const outcomeDiagnostics = computed<DreamOutcomeDiagnostics | null>(() => {
   }
 })
 
+function denyMonitoring() {
+  // Overview, receipt details, history and the event registry all require
+  // monitoring access. Invalidate sibling reads already in flight.
+  monitoringVersion++
+  monitoringDenied.value = true
+  detailOpen.value = false
+  overview.value = null
+  receipts.value = []
+  pagination.value.rowsNumber = 0
+  refreshRequested = false
+  if (realtimeRefreshTimer) clearTimeout(realtimeRefreshTimer)
+  error.value = t('dream.monitoringDenied')
+}
+
+function monitoringError(reason: unknown) {
+  if (dreamRequestDenied(reason)) denyMonitoring()
+  else error.value = reason instanceof Error ? reason.message : t('dream.loadError')
+}
+
 async function loadOverview(): Promise<void> {
+  const version = monitoringVersion
   overviewRequests.value += 1
   try {
-    overview.value = await dreamService.overview()
+    const data = await dreamService.overview()
+    if (version === monitoringVersion) overview.value = data
+  } catch (reason) {
+    if (version === monitoringVersion) monitoringError(reason)
   } finally {
     overviewRequests.value -= 1
   }
@@ -789,6 +849,7 @@ async function loadReceipts(
   page: number = pagination.value.page,
   pageSize: number = pagination.value.rowsPerPage,
 ): Promise<void> {
+  const version = monitoringVersion
   const response = await dreamService.receipts({
     page,
     pageSize,
@@ -799,6 +860,7 @@ async function loadReceipts(
     mechanism: mechanismFilter.value,
     search: search.value,
   })
+  if (version !== monitoringVersion) return
   receipts.value = response.items
   pagination.value = {
     page: response.page,
@@ -812,12 +874,14 @@ async function loadAll(): Promise<void> {
     refreshRequested = true
     return
   }
+  const version = monitoringVersion
   loading.value = true
   error.value = ''
   try {
     await Promise.all([loadOverview(), loadReceipts(), refreshSelectedReceipt()])
+    if (version === monitoringVersion && !error.value) monitoringDenied.value = false
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : t('dream.loadError')
+    if (version === monitoringVersion) monitoringError(reason)
   } finally {
     loading.value = false
     if (refreshRequested) {
@@ -830,16 +894,18 @@ async function loadAll(): Promise<void> {
 async function refreshSelectedReceipt(): Promise<void> {
   const receiptId = detailOpen.value ? selectedReceipt.value?.id : null
   if (!receiptId) return
-  selectedReceipt.value = await dreamService.receipt(receiptId)
+  await loadReceiptDetail(receiptId)
 }
 
 async function onRequest(request: TableRequest): Promise<void> {
+  if (monitoringDenied.value) return
+  const version = monitoringVersion
   loading.value = true
   error.value = ''
   try {
     await loadReceipts(request.pagination.page, request.pagination.rowsPerPage)
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : t('dream.loadError')
+    if (version === monitoringVersion) monitoringError(reason)
   } finally {
     loading.value = false
   }
@@ -857,6 +923,7 @@ function toggleErrors(): void {
 }
 
 function scheduleRealtimeRefresh(): void {
+  if (monitoringDenied.value) return
   if (realtimeRefreshTimer) clearTimeout(realtimeRefreshTimer)
   realtimeRefreshTimer = setTimeout(() => {
     realtimeRefreshTimer = null
@@ -876,13 +943,33 @@ async function openReceiptId(receiptId: string): Promise<void> {
   detailOpen.value = true
   detailLoading.value = true
   selectedReceipt.value = null
+  await loadReceiptDetail(receiptId)
+}
+
+function denyReceiptEvents() {
+  // A nested lookup can detect revocation before the privilege store refreshes.
+  detailOpen.value = false
+  if (activeTab.value === 'events') activeTab.value = 'tracking'
+  error.value = t('dream.events.denied')
+}
+
+async function loadReceiptDetail(receiptId: string): Promise<void> {
+  const request = ++receiptRequest
+  const session = sessionGeneration()
   try {
-    selectedReceipt.value = await dreamService.receipt(receiptId)
+    const receipt = await dreamService.receipt(receiptId)
+    if (request !== receiptRequest) return
+    if (session !== sessionGeneration()) {
+      detailOpen.value = false
+      return
+    }
+    selectedReceipt.value = receipt
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : t('dream.loadError')
+    if (request !== receiptRequest) return
+    if (session === sessionGeneration()) monitoringError(reason)
     detailOpen.value = false
   } finally {
-    detailLoading.value = false
+    if (request === receiptRequest) detailLoading.value = false
   }
 }
 
@@ -980,7 +1067,10 @@ onMounted(() => {
   websocket.onEvent('dream', 'update', scheduleRealtimeRefresh)
 })
 
-onBeforeUnmount(() => websocket.setDisplayedRoom(null))
+onBeforeUnmount(() => {
+  receiptRequest++
+  websocket.setDisplayedRoom(null)
+})
 
 onUnmounted(() => {
   if (realtimeRefreshTimer) clearTimeout(realtimeRefreshTimer)

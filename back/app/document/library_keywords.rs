@@ -169,7 +169,7 @@ async fn replace_keywords(
     let batch = Batch::try_from(input)?;
     let mut tx = scoped_transaction(&state, &actor, &headers, EDIT, true).await?;
     let changed = replace_in(&mut tx, &actor, batch).await?;
-    tx.commit().await?;
+    crate::core::events::Fact::DocumentKeywordsChanged.commit_if(tx, !changed.is_empty()).await?;
     if !changed.is_empty() {
         super::after_document_updates(&state.pool, &changed, actor.user.id).await;
     }

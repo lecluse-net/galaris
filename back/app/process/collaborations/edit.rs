@@ -50,7 +50,7 @@ pub(super) async fn save(
         .ok_or_else(|| invalid("Process revision limit reached"))?;
     let result = catalogue(&content, revision)?;
     let sources = validate(&content, &identity, previous, sources.as_ref()).await?;
-    definition_archive::store_revision(
+    let revised = definition_archive::store_revision(
         &mut tx,
         current.id,
         actor.user.id,
@@ -58,7 +58,9 @@ pub(super) async fn save(
         sources.as_ref(),
     )
     .await?;
-    tx.commit().await?;
+    crate::core::events::Fact::ProcessDefinitionRevised
+        .commit_if(tx, revised)
+        .await?;
     Ok(Json(result))
 }
 

@@ -172,27 +172,46 @@ async fn counts(db: &mut PgConnection) -> Result<Value, sqlx::Error> {
     ))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Publication {
+    Startup,
+    Heartbeat,
+    Standby,
+}
+
 async fn publish(
     db: &mut PgConnection,
     id: Uuid,
-    first: bool,
+    mode: Publication,
     snapshot: &Snapshot,
     changed: bool,
 ) -> Result<Option<bool>, sqlx::Error> {
-    let query = if first {
-        "INSERT INTO public.dream_monitoring(id,publisher,runtime,published_at)
-         VALUES(1,$1,$2,clock_timestamp()) ON CONFLICT(id) DO UPDATE SET
-         publisher=excluded.publisher,runtime=excluded.runtime,published_at=excluded.published_at,
-         pending=NULL,pending_at=NULL RETURNING pending_requested"
-    } else {
-        "UPDATE public.dream_monitoring SET runtime=$2,published_at=clock_timestamp()
-         WHERE id=1 AND publisher=$1 RETURNING pending_requested"
-    };
-    let requested = sqlx::query_scalar(query)
+    let query = if mode == Publication::Heartbeat {
+        sqlx::query_scalar(
+            "UPDATE public.dream_monitoring SET runtime=$2,published_at=clock_timestamp()
+             WHERE id=1 AND publisher=$1 RETURNING pending_requested",
+        )
         .bind(id)
         .bind(json!(snapshot))
-        .fetch_optional(&mut *db)
-        .await?;
+    } else {
+        // A newly started server takes over immediately. Older servers only
+        // compete after a stop or five missed beats, before the HTTP reader's
+        // 15-second freshness limit. Keep any outstanding count request.
+        sqlx::query_scalar(
+            "INSERT INTO public.dream_monitoring AS m(id,publisher,runtime,published_at)
+             VALUES(1,$1,$2,clock_timestamp()) ON CONFLICT(id) DO UPDATE SET
+             publisher=excluded.publisher,runtime=excluded.runtime,published_at=clock_timestamp(),
+             pending=NULL,pending_at=NULL
+             WHERE $3 OR m.publisher=excluded.publisher
+                OR m.runtime->>'worker_running'='false'
+                OR m.published_at < clock_timestamp() - interval '10 seconds'
+             RETURNING pending_requested",
+        )
+        .bind(id)
+        .bind(json!(snapshot))
+        .bind(mode == Publication::Startup)
+    };
+    let requested = query.fetch_optional(&mut *db).await?;
     if requested.is_some()
         && changed
         && matches!(
@@ -252,8 +271,8 @@ async fn refresh(pool: PgPool, id: Uuid) {
 }
 
 pub(super) async fn run(pool: &PgPool, mut rx: watch::Receiver<Snapshot>) {
-    let id = Uuid::new_v4();
-    let mut first = true;
+    let mut id = Uuid::new_v4();
+    let mut mode = Publication::Startup;
     let mut scans = JoinSet::new();
     let mut last = None;
     loop {
@@ -261,7 +280,7 @@ pub(super) async fn run(pool: &PgPool, mut rx: watch::Receiver<Snapshot>) {
         let stopping = !snapshot.worker_running;
         if stopping {
             scans.abort_all();
-            if first {
+            if mode != Publication::Heartbeat {
                 return;
             }
         }
@@ -270,7 +289,7 @@ pub(super) async fn run(pool: &PgPool, mut rx: watch::Receiver<Snapshot>) {
             let requested = publish(
                 &mut tx,
                 id,
-                first,
+                mode,
                 &snapshot,
                 last != Some(snapshot.state_changed_at),
             )
@@ -283,9 +302,20 @@ pub(super) async fn run(pool: &PgPool, mut rx: watch::Receiver<Snapshot>) {
             return;
         }
         match result {
-            Ok(Ok(None)) => return,
+            Ok(Ok(None)) => {
+                if mode != Publication::Standby {
+                    // A scan started before replacement must never be able to
+                    // complete against a later tenure of the same process.
+                    scans.abort_all();
+                    id = Uuid::new_v4();
+                    mode = Publication::Standby;
+                    last = None;
+                }
+                sleep(Duration::from_secs(2)).await;
+                continue;
+            }
             Ok(Ok(Some(requested))) => {
-                first = false;
+                mode = Publication::Heartbeat;
                 last = Some(snapshot.state_changed_at);
                 while scans.try_join_next().is_some() {}
                 if requested && scans.is_empty() {

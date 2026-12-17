@@ -111,15 +111,15 @@ pub(crate) async fn assign_endpoint(
     agent: i32,
     harness_id: Uuid,
     headers: &HeaderMap,
-) -> Result<(), ApiError> {
+) -> Result<Vec<crate::core::events::Fact>, ApiError> {
     let scope = Scope { user_id: actor, global };
-    changes::select(tx, scope, actor, agent, Choice::Endpoint { harness_id })
+    let facts = changes::select(tx, scope, actor, agent, Choice::Endpoint { harness_id })
         .await
         .map_err(|error| change_error(error, headers))?;
     if super::external::resolve(tx, agent, state.encryption.as_deref()).await?.is_none() {
         return Err(ApiError::new(StatusCode::CONFLICT, "The selected Harness is unavailable."));
     }
-    Ok(())
+    Ok(facts)
 }
 
 async fn change_selection(
@@ -132,7 +132,7 @@ async fn change_selection(
     let mut tx = state.pool.begin().await?;
     let scope = write_scope(&mut tx, actor, &headers, "AGENT_EDIT", false).await?;
     let choice = choice.ok_or_else(|| ApiError::invalid_body("value_error", "Invalid Harness selection"))?;
-    match choice {
+    let facts = match choice {
         Choice::Endpoint { harness_id } => {
             assign_endpoint(&mut tx, state, actor.user.id, scope.global, id, harness_id, &headers).await?
         }
@@ -145,7 +145,7 @@ async fn change_selection(
             SelectionError::Database(error) => error.into(),
             _ => ApiError::new(StatusCode::CONFLICT, "The agent Harness selection is inconsistent."),
         })?;
-    tx.commit().await?;
+    crate::core::events::commit(tx, facts).await?;
     Ok((StatusCode::ACCEPTED, Json(selected)))
 }
 
@@ -158,7 +158,7 @@ async fn delete_catalogue(
     let mut tx = state.pool.begin().await?;
     write_scope(&mut tx, &actor, &headers, EDIT, true).await?;
     changes::remove(&mut tx, actor.user.id, id).await.map_err(|error| change_error(error, &headers))?;
-    tx.commit().await?;
+    crate::core::events::Fact::HarnessRetired.commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -21,6 +21,7 @@ use crate::{
     app::{agent::dialogue, services::management_read as services},
     core::{
         authorize,
+        events::{self, Fact},
         http::{ApiError, AppState, localized, query_flag},
         user::Actor,
     },
@@ -706,6 +707,28 @@ fn delegation_authorized(
     Ok(true)
 }
 
+#[derive(Default)]
+pub(super) struct StoredParams {
+    values: Vec<Value>,
+    changed: bool,
+    facts: Vec<Fact>,
+}
+
+fn scope_change(
+    schema: &Value,
+    name: &str,
+    previous: Option<&str>,
+    next: Option<&str>,
+) -> Option<Fact> {
+    let fact = match name {
+        MANAGEMENT_SCOPE => Fact::ConnectionScopeChanged,
+        WORK_DELEGATION_SCOPE => Fact::ConnectionDelegationChanged,
+        _ => return None,
+    };
+    let default = schema["params"][name]["default"].as_str();
+    (previous.or(default) != next.or(default)).then_some(fact)
+}
+
 async fn store_params(
     db: &mut PgConnection,
     state: &AppState,
@@ -713,7 +736,7 @@ async fn store_params(
     configuration: &services::ConnectionConfiguration,
     params: LocalParams,
     delegated: bool,
-) -> Result<Vec<Value>, ApiError> {
+) -> Result<StoredParams, ApiError> {
     store_params_in(db,state.encryption.as_deref(),id,configuration,params,delegated).await
 }
 
@@ -724,7 +747,7 @@ pub(super) async fn store_params_in(
     configuration:&services::ConnectionConfiguration,
     params:LocalParams,
     delegated:bool,
-)->Result<Vec<Value>,ApiError>{
+) -> Result<StoredParams, ApiError> {
     let globals: GlobalParams = if configuration.globals.is_null() {
         GlobalParams::new()
     } else {
@@ -760,12 +783,20 @@ pub(super) async fn store_params_in(
         next.clone(),
         encryption,
     );
-    let mut saved = Vec::with_capacity(next.len());
+    let mut saved = StoredParams::default();
     for (name, value) in next {
+        let previous = before.get(&name);
+        let old = previous.and_then(Option::as_deref);
+        if previous.is_none()
+            || !parameters::same_value(&configuration.schema, &name, old, value.as_deref(), encryption)
+        {
+            saved.changed = true;
+            saved.facts.extend(scope_change(&configuration.schema, &name, old, value.as_deref()));
+        }
         let parameter:i32=sqlx::query_scalar("INSERT INTO public.connection_params(connection_id,param_name,param_value) VALUES($1,$2,$3)
            ON CONFLICT(connection_id,param_name) DO UPDATE SET param_value=EXCLUDED.param_value RETURNING id")
           .bind(id).bind(&name).bind(value).fetch_one(&mut *db).await?;
-        saved.push(json!({"id":parameter,"connection_id":id,"param_name":name,"param_value":sanitized.remove(&name).flatten()}));
+        saved.values.push(json!({"id":parameter,"connection_id":id,"param_name":name,"param_value":sanitized.remove(&name).flatten()}));
     }
     Ok(saved)
 }
@@ -792,7 +823,7 @@ async fn create(
         let delegated = delegation_authorized(&params, &actor, global, &headers)?;
         store_params(&mut tx, &state, id, &cfg, params, delegated).await?;
     }
-    tx.commit().await?;
+    crate::core::events::Fact::ConnectionCreated.commit(tx).await?;
     Box::pin(super::refresh::after_change(&state, &[body.agent_id])).await;
     Ok((
         StatusCode::CREATED,
@@ -850,11 +881,22 @@ async fn update(
     }
     sqlx::query("UPDATE public.connections SET service_id=$2,agent_id=$3,active=$4,singleton_key=$5 WHERE id=$1")
        .bind(id).bind(service_id).bind(agent_id).bind(active).bind(cfg.mail.is_null().then_some(0i32)).execute(&mut *tx).await?;
+    let mut facts = Vec::new();
     if let Some(params) = body.params {
         let delegated = delegation_authorized(&params, &actor, global, &headers)?;
-        store_params(&mut tx, &state, id, &cfg, params, delegated).await?;
+        let saved = store_params(&mut tx, &state, id, &cfg, params, delegated).await?;
+        if saved.changed {
+            facts.push(Fact::ConnectionParametersUpdated);
+            facts.extend(saved.facts);
+        }
     }
-    tx.commit().await?;
+    if moved || active != existing.active || !facts.is_empty() {
+        facts.push(Fact::ConnectionUpdated);
+    }
+    if active != existing.active {
+        facts.push(if active { Fact::ConnectionEnabled } else { Fact::ConnectionDisabled });
+    }
+    events::commit(tx, facts).await?;
     Box::pin(super::refresh::after_change(&state, &[existing.agent_id, agent_id])).await;
     Ok(Json(Identity {
         id,
@@ -890,7 +932,7 @@ async fn remove(
                 error.into()
             }
         })?;
-    tx.commit().await?;
+    crate::core::events::Fact::ConnectionDeleted.commit(tx).await?;
     Box::pin(super::refresh::after_change(&state, &[existing.agent_id])).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -929,6 +971,7 @@ async fn set_params(
     id: i32,
     params: LocalParams,
     existing_name: Option<&str>,
+    event: Fact,
 ) -> Result<Vec<Value>, ApiError> {
     let (mut tx, global) = begin_write(state, actor, headers).await?;
     let account = lock_account(&mut tx, id, None, actor, global, headers).await?;
@@ -939,10 +982,13 @@ async fn set_params(
     editable(&cfg, Some(&params), headers)?;
     if let Some(name)=existing_name && !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM public.connection_params WHERE connection_id=$1 AND param_name=$2)")
         .bind(id).bind(name).fetch_one(&mut *tx).await? { return Err(missing(headers)); }
-    let result = store_params(&mut tx, state, id, &cfg, params, delegated).await?;
-    tx.commit().await?;
+    let mut saved = store_params(&mut tx, state, id, &cfg, params, delegated).await?;
+    if saved.changed {
+        saved.facts.push(event);
+    }
+    events::commit(tx, saved.facts).await?;
     Box::pin(super::refresh::after_change(state, &[account.agent_id])).await;
-    Ok(result)
+    Ok(saved.values)
 }
 
 async fn add_param(
@@ -960,6 +1006,7 @@ async fn add_param(
         id,
         LocalParams::from([(body.param_name, body.param_value)]),
         None,
+        Fact::ConnectionParameterSet,
     )
     .await?;
     Ok((
@@ -978,7 +1025,7 @@ async fn add_params(
     exact_body(id, body.connection_id)?;
     Ok((
         StatusCode::CREATED,
-        Json(set_params(&state, &actor, &headers, id, body.params, None).await?),
+        Json(set_params(&state, &actor, &headers, id, body.params, None, Fact::ConnectionParametersUpdated).await?),
     ))
 }
 
@@ -996,6 +1043,7 @@ async fn patch_param(
         id,
         LocalParams::from([(name.clone(), body.param_value)]),
         Some(&name),
+        Fact::ConnectionParameterSet,
     )
     .await?;
     Ok(Json(values.pop().ok_or_else(ApiError::internal)?))
@@ -1015,17 +1063,17 @@ async fn remove_param(
     let params = LocalParams::from([(name.clone(), None)]);
     delegation_authorized(&params, &actor, global, &headers)?;
     editable(&cfg, Some(&params), &headers)?;
-    if sqlx::query("DELETE FROM public.connection_params WHERE connection_id=$1 AND param_name=$2")
-        .bind(id)
-        .bind(name)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected()
-        == 0
-    {
-        return Err(missing(&headers));
-    }
-    tx.commit().await?;
+    let previous: Option<String> = sqlx::query_scalar(
+        "DELETE FROM public.connection_params WHERE connection_id=$1 AND param_name=$2 RETURNING param_value",
+    )
+    .bind(id)
+    .bind(&name)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| missing(&headers))?;
+    let mut facts = vec![Fact::ConnectionParameterRemoved];
+    facts.extend(scope_change(&cfg.schema, &name, previous.as_deref(), None));
+    events::commit(tx, facts).await?;
     Box::pin(super::refresh::after_change(&state, &[account.agent_id])).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1100,7 +1148,7 @@ async fn set_delegation_scope(
             "Choose a declared management scope or reset to its default",
         ));
     }
-    store_params(
+    let saved = store_params(
         &mut tx,
         state,
         id,
@@ -1109,7 +1157,7 @@ async fn set_delegation_scope(
         true,
     )
     .await?;
-    tx.commit().await?;
+    events::commit(tx, saved.facts).await?;
     Box::pin(super::refresh::after_change(state, &[account.agent_id])).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1135,10 +1183,20 @@ async fn voice_auto_answer(
     if cfg.code != "chat" {
         return Err(invalid("Voice auto-answer requires a Chat connection"));
     }
-    sqlx::query("INSERT INTO public.connection_params(connection_id,param_name,param_value) VALUES($1,$2,$3)
-       ON CONFLICT (connection_id,param_name) DO UPDATE SET param_value=EXCLUDED.param_value")
-       .bind(id).bind(VOICE_AUTO_ANSWER).bind(body.enabled.to_string()).execute(&mut *tx).await?;
-    tx.commit().await?;
+    // The account lock serializes writers. The subquery reads the pre-write
+    // snapshot, where a missing opt-in is equivalent to false.
+    let previous: bool = sqlx::query_scalar(
+        "INSERT INTO public.connection_params(connection_id,param_name,param_value) VALUES($1,$2,$3)
+         ON CONFLICT (connection_id,param_name) DO UPDATE SET param_value=EXCLUDED.param_value
+         RETURNING EXISTS(SELECT FROM public.connection_params AS prior
+                          WHERE prior.connection_id=$1 AND prior.param_name=$2 AND prior.param_value='true')",
+    )
+    .bind(id)
+    .bind(VOICE_AUTO_ANSWER)
+    .bind(body.enabled.to_string())
+    .fetch_one(&mut *tx)
+    .await?;
+    Fact::ConnectionAutoAnswerChanged.commit_if(tx, previous != body.enabled).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

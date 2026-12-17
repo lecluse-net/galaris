@@ -162,6 +162,8 @@ async fn finish_one(pool: &PgPool, selected: Option<Uuid>) -> Result<bool, sqlx:
         serde_json::json!({"id": row.goal}),
     )
     .await?;
-    tx.commit().await?;
+    // Missing references allow reconciliation but do not prove execution.
+    let facts = cycles::decision_facts(stopped, row.outcome.is_some());
+    crate::core::events::commit(tx, facts).await?;
     Ok(true)
 }

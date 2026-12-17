@@ -128,6 +128,18 @@ pub(super) async fn update(
     if data.active == Some(false) && is_personal_default(&mut tx, id).await? {
         return Err(invalid("The default personal agenda cannot be disabled"));
     }
+    use crate::core::events::Fact;
+    let mut facts = Vec::new();
+    if let Some(active) = data.active && active != before.active {
+        facts.push(if active { Fact::CalendarEnabled } else { Fact::CalendarDisabled });
+    }
+    if !facts.is_empty()
+        || data.label.as_ref().is_some_and(|label| label != &before.label)
+        || data.owner_label.as_ref().is_some_and(|owner| owner != &before.owner_label)
+        || data.actions_enabled.is_some_and(|enabled| enabled != before.actions_enabled)
+    {
+        facts.push(Fact::CalendarUpdated);
+    }
     sqlx::query(
         "UPDATE public.calendar_feeds SET label=COALESCE($2,label),
              owner_label=CASE WHEN $3 THEN $4 ELSE owner_label END, active=COALESCE($5,active),
@@ -162,7 +174,7 @@ pub(super) async fn update(
         .next()
         .ok_or_else(|| missing("Calendar not found"))?
         .project(state.encryption.as_deref(), true)?;
-    tx.commit().await?;
+    crate::core::events::commit(tx, facts).await?;
     Ok(Json(result))
 }
 
@@ -194,7 +206,7 @@ pub(super) async fn delete(
     .bind(actor.user.id)
     .execute(&mut *tx)
     .await?;
-    tx.commit().await?;
+    crate::core::events::Fact::CalendarDeleted.commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

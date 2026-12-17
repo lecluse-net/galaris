@@ -175,7 +175,7 @@ pub(super) async fn dataset(
         .bind(&mechanism).bind(input.name.trim()).bind(input.description.trim()).bind(input.purpose)
         .bind(suffix).bind(config).bind(super::edit::defaults(&mechanism)?).bind(actor.user.id)
         .fetch_one(&mut *tx).await?;
-    tx.commit().await?;
+    crate::core::events::Fact::LabDatasetCreated.commit(tx).await?;
     Ok((StatusCode::CREATED, Json(row)))
 }
 
@@ -205,6 +205,6 @@ pub(super) async fn case(
         .bind(id).bind(&mechanism).bind(input.name.trim()).bind(&template.input_data)
         .bind(&template.expected_output).bind(actor.user.id)
         .fetch_optional(&mut *tx).await?.ok_or_else(||missing_dataset(&headers))?;
-    tx.commit().await?;
+    crate::core::events::Fact::LabCaseAdded.commit(tx).await?;
     Ok((StatusCode::CREATED, Json(row)))
 }

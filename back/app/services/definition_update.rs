@@ -78,6 +78,7 @@ pub enum Outcome {
     Updated {
         definition: Value,
         publish_roots: bool,
+        changed: bool,
     },
     Rejected(Rejection),
 }
@@ -695,6 +696,7 @@ pub async fn create_locked(
     Ok(Outcome::Updated {
         definition,
         publish_roots: false,
+        changed: true,
     })
 }
 
@@ -750,7 +752,8 @@ pub async fn write_locked(
     if let Some(names) = retired {
         crate::app::connection::retire_service_auth(&mut **tx, id, &names, encryption).await?;
     }
-    if !changes.is_empty() {
+    let changed = !changes.is_empty();
+    if changed {
         // JSON null is defined by the mapping of each Service column. Unchanged
         // columns retain their existing SQL/JSON Null representation.
         query("UPDATE public.services SET
@@ -778,5 +781,6 @@ pub async fn write_locked(
     Ok(Outcome::Updated {
         definition: service.public,
         publish_roots: label_supplied,
+        changed,
     })
 }

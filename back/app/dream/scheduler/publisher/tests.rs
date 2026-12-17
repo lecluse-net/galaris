@@ -22,14 +22,14 @@ async fn postgres_dream_publisher_fences_replacements_and_counts_replayable_work
         .execute(&mut *tx)
         .await?;
     assert_eq!(
-        publish(&mut tx, first, true, &state, true).await?,
+        publish(&mut tx, first, Publication::Startup, &state, true).await?,
         Some(false)
     );
     sqlx::query("UPDATE public.dream_monitoring SET pending_requested=true WHERE id=1")
         .execute(&mut *tx)
         .await?;
     assert_eq!(
-        publish(&mut tx, first, false, &state, false).await?,
+        publish(&mut tx, first, Publication::Heartbeat, &state, false).await?,
         Some(true)
     );
     let baseline = counts(&mut tx).await?;
@@ -41,11 +41,14 @@ async fn postgres_dream_publisher_fences_replacements_and_counts_replayable_work
     assert_eq!(overview["runtime"]["cycle_count"], 1);
     assert_eq!(overview["mechanisms"][8]["pending"], baseline[8]["pending"]);
     assert_eq!(
-        publish(&mut tx, successor, true, &state, true).await?,
+        publish(&mut tx, successor, Publication::Startup, &state, true).await?,
         Some(false)
     );
     state.stop();
-    assert_eq!(publish(&mut tx, first, false, &state, true).await?, None);
+    assert_eq!(
+        publish(&mut tx, first, Publication::Heartbeat, &state, true).await?,
+        None
+    );
     sqlx::query("UPDATE public.dream_monitoring SET pending_requested=true WHERE id=1")
         .execute(&mut *tx)
         .await?;
@@ -58,7 +61,35 @@ async fn postgres_dream_publisher_fences_replacements_and_counts_replayable_work
     .fetch_one(&mut *tx)
     .await?;
     assert_eq!(current, (true, true, true));
-    complete(&mut tx, successor, None).await?;
+    let standby = Uuid::new_v4();
+    let running = Snapshot::starting();
+    assert_eq!(
+        publish(&mut tx, standby, Publication::Standby, &running, true).await?,
+        None
+    );
+    sqlx::query("UPDATE public.dream_monitoring SET published_at=clock_timestamp()-interval '11 seconds' WHERE id=1")
+        .execute(&mut *tx)
+        .await?;
+    assert_eq!(
+        publish(&mut tx, standby, Publication::Standby, &running, true).await?,
+        Some(true)
+    );
+    complete(&mut tx, successor, Some(baseline.clone())).await?;
+    assert_eq!(
+        publish(&mut tx, standby, Publication::Heartbeat, &state, true).await?,
+        Some(true)
+    );
+    // A clean shutdown releases the observation without waiting for expiry.
+    let resumed = Uuid::new_v4();
+    assert_eq!(
+        publish(&mut tx, resumed, Publication::Standby, &running, true).await?,
+        Some(true)
+    );
+    assert_eq!(
+        publish(&mut tx, standby, Publication::Heartbeat, &state, true).await?,
+        None
+    );
+    complete(&mut tx, resumed, None).await?;
     assert!(
         !sqlx::query_scalar::<_, bool>(
             "SELECT pending_requested FROM public.dream_monitoring WHERE id=1"

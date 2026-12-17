@@ -46,6 +46,12 @@ pub(crate) use super::imap::fixture::{
 };
 
 impl Plan {
+    pub(super) fn verifies(&self, account: i32, receipt: uuid::Uuid) -> bool {
+        self.account == account && self.body.as_ref().is_some_and(|grant| {
+            grant.receipt.id == receipt && grant.receipt.authorized && !grant.pending
+        })
+    }
+
     pub(crate) async fn prepare(
         tx: &mut Transaction<'_, Postgres>,
         key: &Encryption,

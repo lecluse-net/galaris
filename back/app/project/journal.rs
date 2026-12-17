@@ -8,7 +8,8 @@ pub(super) async fn record(
     action: &str,
     cause: Option<Uuid>,
     changes: Value,
-) -> Result<()> {
+    file_keys: Option<Vec<Uuid>>,
+) -> Result<Option<access_events::Capture>> {
     let versioned = !matches!(action, "comment" | "time" | "work");
     if versioned && action != "create" {
         sqlx::query("UPDATE project_tasks SET lock_version=lock_version+1,updated_at=clock_timestamp(),updated_by=$2 WHERE id=$1")
@@ -16,16 +17,37 @@ pub(super) async fn record(
     }
     // Explicit projection keeps descriptions and indirect references out of
     // history even if more editorial fields are introduced later.
-    sqlx::query("INSERT INTO project_task_events(id,task_id,version,snapshot,event_type,actor_user_id,actor_agent_id,cause_event_id,changes)
+    let readers = sqlx::query_scalar("INSERT INTO project_task_events(id,task_id,version,snapshot,event_type,actor_user_id,actor_agent_id,cause_event_id,changes)
         SELECT $1,t.id,CASE WHEN $3 THEN lock_version END,
           CASE WHEN $3 THEN jsonb_build_object('title',title,'priority',priority,'status',s.code,'progress',progress,
             'tracker_id',tracker_id,'category_id',category_id,'owner_user_id',owner_user_id,'owner_agent_id',owner_agent_id,
             'start_date',start_date,'due_date',due_date,'archived_at',t.archived_at,'completed_at',completed_at,'closed_at',closed_at) END,
           $4,$5,$6,$7,$8
-        FROM project_tasks t JOIN project_task_status s ON s.id=t.status_id WHERE t.id=$2")
+        FROM project_tasks t JOIN project_task_status s ON s.id=t.status_id WHERE t.id=$2
+        RETURNING CASE WHEN $9::uuid[] IS NOT NULL THEN project_file_readers(NULL,task_id,$9) END")
     .bind(event).bind(id).bind(versioned).bind(action).bind(a.user).bind(a.agent).bind(cause).bind(changes)
-    .execute(db).await?;
-    Ok(())
+    .bind(file_keys).fetch_one(db).await?;
+    Ok(readers)
+}
+
+pub(super) fn progress_events(
+    batch: &mut events::Batch,
+    event: Uuid,
+    status_changed: bool,
+    before: i16,
+    after: i16,
+) {
+    if status_changed {
+        batch.fact(Fact::ProjectTaskStatusChanged, event);
+    }
+    if before != after {
+        batch.fact(Fact::ProjectTaskProgressChanged, event);
+        if after == 100 {
+            batch.fact(Fact::ProjectTaskCompleted, event);
+        } else if before == 100 {
+            batch.fact(Fact::ProjectTaskReopened, event);
+        }
+    }
 }
 
 pub(super) async fn rollup(
@@ -33,6 +55,7 @@ pub(super) async fn rollup(
     a: &Caller,
     parents: &[i32],
     cause: Uuid,
+    batch: &mut events::Batch,
 ) -> Result<()> {
     // At a shared ancestor both affected branches must already be current.
     let path:Vec<i32>=sqlx::query_scalar(
@@ -42,14 +65,14 @@ pub(super) async fn rollup(
        ) SELECT id FROM path GROUP BY id ORDER BY max(depth),id"
     ).bind(parents).fetch_all(&mut *db).await?;
     for id in path {
-        if sqlx::query(include_str!("rollup.sql"))
+        if let Some((status_changed, before, after)) = sqlx::query_as(include_str!("rollup.sql"))
             .bind(id)
-            .execute(&mut *db)
+            .fetch_optional(&mut *db)
             .await?
-            .rows_affected()
-            > 0
         {
-            record(db, a, id, Uuid::new_v4(), "rollup", Some(cause), json!({})).await?;
+            let event = Uuid::new_v4();
+            record(db, a, id, event, "rollup", Some(cause), json!({}), None).await?;
+            progress_events(batch, event, status_changed, before, after);
         }
     }
     Ok(())

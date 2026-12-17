@@ -219,7 +219,7 @@ async fn change_owner(
     if transfer {
         websocket::notify(&mut tx, "document.invalidate", None, json!({})).await?;
     }
-    tx.commit().await?;
+    crate::core::events::Fact::DocumentOwnerChanged.commit_if(tx, transfer).await?;
     if refresh {
         super::after_document_updates(&state.pool, &[id], actor.user.id).await;
     }

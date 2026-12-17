@@ -9,6 +9,7 @@ use super::{
     commands, manual_run,
 };
 use crate::core::params::crypto::Encryption;
+use crate::core::events::{self, Fact};
 
 const MATERIALIZE_LIMIT: usize = 100;
 const CANDIDATE_LIMIT: i64 = 16;
@@ -122,12 +123,13 @@ pub(super) async fn materialize(pool: &PgPool, now: DateTime<Utc>) -> Result<(),
         if !config.valid() {
             continue;
         }
+        let mut facts = Vec::new();
         while let Some(at) = plan
             .next_at
             .filter(|at| *at <= now && plan.valid_until.is_none_or(|end| *at < end))
         {
             let expiry = expires(config, at);
-            sqlx::query(
+            let inserted = sqlx::query(
                 "INSERT INTO public.goal_occurrences
                     (id,goal_id,plan_id,scheduled_at,title,timezone,expires_at,state)
                  VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (plan_id,scheduled_at) DO NOTHING",
@@ -142,6 +144,13 @@ pub(super) async fn materialize(pool: &PgPool, now: DateTime<Utc>) -> Result<(),
             .bind(if now > expiry { "skipped" } else { "waiting" })
             .execute(&mut *tx)
             .await?;
+            if inserted.rows_affected() == 1 {
+                facts.push(if now > expiry {
+                    Fact::GoalOccurrenceSkipped
+                } else {
+                    Fact::GoalOccurrenceDue
+                });
+            }
             plan.next_at = config
                 .next(at, false)
                 .filter(|next| plan.valid_until.is_none_or(|end| *next < end));
@@ -155,7 +164,7 @@ pub(super) async fn materialize(pool: &PgPool, now: DateTime<Utc>) -> Result<(),
             .bind(plan.next_at)
             .execute(&mut *tx)
             .await?;
-        tx.commit().await?;
+        events::commit(tx, facts).await?;
     }
 
     let expired: Vec<Uuid> = sqlx::query_scalar(
@@ -173,11 +182,11 @@ pub(super) async fn materialize(pool: &PgPool, now: DateTime<Utc>) -> Result<(),
         if !lock_goal(&mut tx, goal).await? {
             continue;
         }
-        sqlx::query("UPDATE public.goal_occurrences SET state='skipped' WHERE id IN (
+        let expired = sqlx::query("UPDATE public.goal_occurrences SET state='skipped' WHERE id IN (
             SELECT id FROM public.goal_occurrences WHERE goal_id=$1 AND state='waiting' AND expires_at<$2
             ORDER BY expires_at,id LIMIT 100)")
             .bind(goal).bind(now).execute(&mut *tx).await?;
-        tx.commit().await?;
+        events::commit(tx, vec![Fact::GoalOccurrenceSkipped; expired.rows_affected() as usize]).await?;
     }
     Ok(())
 }
@@ -322,7 +331,7 @@ pub(super) async fn advance_one(
     } else {
         return Ok(());
     };
-    if manual_run::stage_cycle(
+    if let Some(admission) = manual_run::stage_cycle(
         pool,
         &mut tx,
         encryption,
@@ -335,9 +344,8 @@ pub(super) async fn advance_one(
         },
     )
     .await?
-    .is_some()
     {
-        tx.commit().await?;
+        admission.finish(tx).await?;
     }
     Ok(())
 }

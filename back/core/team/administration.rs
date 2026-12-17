@@ -139,7 +139,8 @@ pub(super) async fn create_team(
         json!({"before":null,"after":after.fields}),
     )
     .await?;
-    tx.commit().await?;
+    use crate::core::events::{self, Fact};
+    events::commit(tx, vec![Fact::TeamCreated, Fact::TeamUserJoined]).await?;
     Ok((StatusCode::CREATED, Json(after)))
 }
 
@@ -161,7 +162,7 @@ pub(super) async fn update_team(
     } else {
         before.manager_user_id
     };
-    sqlx::query(
+    let update = sqlx::query(
         "UPDATE public.agent_groups SET name=$2,description=$3,\"order\"=coalesce($4,\"order\"),
             manager_user_id=$5,updated_by=$6,updated_at=now()
          WHERE id=$1 AND (name IS DISTINCT FROM $2 OR description IS DISTINCT FROM $3
@@ -183,7 +184,7 @@ pub(super) async fn update_team(
         json!({"before":before,"after":after.fields}),
     )
     .await?;
-    tx.commit().await?;
+    crate::core::events::Fact::TeamUpdated.commit_if(tx, update.rows_affected() > 0).await?;
     Ok(Json(after))
 }
 
@@ -213,7 +214,7 @@ pub(super) async fn archive_team(
         .execute(&mut *tx)
         .await?;
     (project.0)(&mut tx, team, None).await?;
-    tx.commit().await?;
+    crate::core::events::Fact::TeamArchived.commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

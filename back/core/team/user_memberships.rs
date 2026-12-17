@@ -11,6 +11,7 @@ use sqlx::{FromRow, PgConnection, PgExecutor, Postgres, Transaction, types::Json
 
 use crate::core::{
     authorize,
+    events::Fact,
     http::{ApiError, AppState, query_flag},
     user::{AccountActor, Actor, LocalizedAccount, lock_account_sharing},
 };
@@ -297,7 +298,7 @@ pub(crate) async fn assign_manager(
     actor: i32,
     team: i32,
     user: i32,
-) -> Result<(), ApiError> {
+) -> Result<bool, ApiError> {
     let previous = require_team(&mut *db, team, true).await?;
     validate_manager(db, team, user).await?;
     if previous != Some(user) {
@@ -317,7 +318,7 @@ pub(crate) async fn assign_manager(
         )
         .await?;
     }
-    Ok(())
+    Ok(previous != Some(user))
 }
 
 pub(super) async fn validate_manager(
@@ -383,13 +384,14 @@ async fn change_membership(
 ) -> Result<StatusCode, ApiError> {
     let mut tx = begin(&state.pool, &actor, &headers, MEMBERS, true).await?;
     let Json(body) = body.map_err(|_| invalid("Invalid membership request"))?;
-    if set_membership(&mut tx, actor.user.id, team, user, body.present)
+    let changed = set_membership(&mut tx, actor.user.id, team, user, body.present)
         .await?
-        .is_some()
-    {
+        .is_some();
+    if changed {
         (projection.0)(&mut tx, team, Some(user)).await?;
     }
-    tx.commit().await?;
+    let fact = if body.present { Fact::TeamUserJoined } else { Fact::TeamUserLeft };
+    fact.commit_if(tx, changed).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -404,7 +406,7 @@ async fn change_manager(
     if body.user_id < 1 {
         return Err(invalid("Invalid user identifier"));
     }
-    assign_manager(&mut tx, actor.user.id, team, body.user_id).await?;
-    tx.commit().await?;
+    let changed = assign_manager(&mut tx, actor.user.id, team, body.user_id).await?;
+    Fact::TeamUpdated.commit_if(tx, changed).await?;
     Ok(StatusCode::NO_CONTENT)
 }

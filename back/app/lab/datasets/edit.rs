@@ -336,7 +336,9 @@ async fn save(
     if mechanism == "dispatcher" {
         row.prompt_suffix = None;
     }
-    tx.commit().await?;
+    crate::core::events::Fact::LabDatasetUpdated
+        .commit_if(tx, row.revision != revision)
+        .await?;
     Ok(Json(row))
 }
 

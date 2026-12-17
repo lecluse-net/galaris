@@ -422,6 +422,16 @@ caller actually ends the conversation.
 Senders recognized as AI agents retain the work item collaboration workflow. A human entry without an
 exact reply address temporarily remains on the legacy path to avoid silent loss.
 
+On the Rust server, an IMAP search records the headers. Approval and a read through
+`mail_get` are independent of Work creation. To [explicitly admit a receipt](dream.md),
+the agent owner calls `POST /api/mail/inbound/{receipt_id}/admit`. The journal
+stores a direct link to this user-requested Work. A receipt previously reserved
+by the transport or linked to an earlier Messenger Work cannot create a second
+one. The journal keeps projecting existing Messenger links.
+
+The automatic listener described below is historical.
+The Rust pilot does not install an IMAP listener.
+
 Mail journals headers before advancing its IMAP cursor. The first poll establishes a baseline
 without replaying history; a generation change or a cursor beyond the current mailbox watermark
 reestablishes that baseline. The body is read only after `mail_process` authorization: by default,

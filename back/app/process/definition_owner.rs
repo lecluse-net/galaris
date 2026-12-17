@@ -152,6 +152,7 @@ async fn transfer(
         ));
     }
     let target = owner_principal(&mut tx, input.kind, input.id, user, global, admin).await?;
+    let mut facts = Vec::new();
     if target != (row.agent_id, row.owner_user_id) {
         // Preserve the previous owner's edit grant without rewriting any other
         // recipient or converting an inherited group policy to explicit grants.
@@ -202,8 +203,9 @@ async fn transfer(
         .bind(user)
         .execute(&mut *tx)
         .await?;
+        facts.push(crate::core::events::Fact::ProcessDefinitionOwnerChanged);
     }
-    definition_detail::finish_read(tx, row.id, &actor, false).await
+    definition_detail::finish_response(tx, row.id, &actor, false, facts).await
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::app::calendar::dispatch;
 use crate::core::{
     http::AppState,
     params::{self, crypto::Encryption},
@@ -285,6 +286,40 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
         write(Method::POST, &relaunch, request, StatusCode::CREATED).await?,
         replay
     );
+    // A conflicting Work receipt keeps the same trigger retryable. Once the
+    // matching proof arrives, concurrent dispatchers must recover it once.
+    let delivery: Uuid = serde_json::from_value(replay["id"].clone())?;
+    let work = Uuid::new_v5(
+        &Uuid::NAMESPACE_URL,
+        format!("galaris:work:{agent}:calendar:{delivery}").as_bytes(),
+    );
+    sqlx::query("INSERT INTO work(id,agent_id,label,status,ai,cost,data)
+        VALUES($1,$2,'Synthetic recovery','ERROR',true,0,'{}')")
+        .bind(work).bind(agent).execute(&pool).await?;
+    let submit = || dispatch::admit(&pool, &key, feed, event, delivery, user);
+    for _ in 0..2 {
+        submit().await.unwrap();
+        let state: (String, Option<Uuid>) = sqlx::query_as(
+            "SELECT status,work_id FROM calendar_triggers WHERE id=$1",
+        )
+        .bind(delivery)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(state, ("error".into(), None));
+    }
+    sqlx::query("UPDATE work SET data=$2 WHERE id=$1")
+        .bind(work).bind(json!({"calendar_trigger_id":delivery})).execute(&pool).await?;
+    let (a, b) = tokio::join!(submit(), submit());
+    a.unwrap();
+    b.unwrap();
+    let admitted: (String, Uuid) = sqlx::query_as(
+        "SELECT status,work_id FROM calendar_triggers WHERE id=$1 AND completed_at IS NOT NULL",
+    )
+    .bind(delivery)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(admitted, ("submitted".into(), work));
+
     let actions = format!("{path}/actions");
     let action = json!({"instructions":"Synthetic reminder","request_key":Uuid::new_v4()});
     let created = write(Method::POST, &actions, action.clone(), StatusCode::CREATED).await?;
@@ -350,6 +385,39 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
     )
     .await?;
     assert_eq!(read(&path).await?["deleted"], true);
+    // A stale event revision takes precedence over lateness. Neither
+    // terminal decision may be repeated by a later poll.
+    let past = Utc::now() - chrono::TimeDelta::hours(5);
+    for expected in ["skipped", "cancelled"] {
+        let body = json!({
+            "summary": "Synthetic expired reminder", "timezone": "UTC",
+            "uid": format!("reminder-{expected}"),
+            "start": past.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            "end": (past + chrono::TimeDelta::hours(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        });
+        let receipt = write(Method::POST, &events, body, StatusCode::CREATED).await?;
+        let id: Uuid = serde_json::from_value(receipt["event_id"].clone())?;
+        let trigger: Uuid = sqlx::query_scalar(
+            "SELECT id FROM calendar_triggers WHERE event_id=$1 AND status='scheduled'",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await?;
+        if expected == "cancelled" {
+            sqlx::query("UPDATE calendar_triggers SET event_revision=event_revision+1 WHERE id=$1")
+                .bind(trigger).execute(&pool).await?;
+        }
+        for _ in 0..2 {
+            dispatch::admit(&pool, &key, feed, id, trigger, user).await.unwrap();
+        }
+        let outcome: String = sqlx::query_scalar(
+            "SELECT status FROM calendar_triggers WHERE id=$1 AND work_id IS NULL AND process_run_id IS NULL",
+        )
+        .bind(trigger)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(outcome, expected);
+    }
     let feed_path = format!("/{feed}");
     write(
         Method::POST,

@@ -316,7 +316,7 @@ pub(super) async fn update(
          RETURNING *")
         .bind(id).bind(data.name.as_deref().map(str::trim)).bind(data.categories.map(|v|json!(v)))
         .bind(input).bind(output).bind(actor.user.id).fetch_optional(&mut *tx).await?;
-    tx.commit().await?;
+    crate::core::events::Fact::LabCaseUpdated.commit_if(tx, updated.is_some()).await?;
     Ok(Json(updated.unwrap_or(previous)))
 }
 

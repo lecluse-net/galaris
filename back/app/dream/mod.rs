@@ -4,6 +4,7 @@ use futures_util::future::BoxFuture;
 use sqlx::PgPool;
 
 mod actions;
+pub(crate) mod events;
 mod findings;
 mod manual;
 mod structure;

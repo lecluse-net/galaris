@@ -43,6 +43,37 @@ async fn postgres_goal_recurrence_projects_and_recovers_exact_durable_passage()
         "rust_test"
     );
     let (owner, editor) = user(&pool, &["GOAL_EDIT"]).await;
+    let rules: Vec<_> = [
+        "goal.cycle.started", "goal.occurrence_linked", "goal.cycle.work_admitted",
+        "goal.cycle.decided", "goal.cycle.continued", "goal.cycle.stopped", "goal.failed",
+    ].into_iter().map(|event| json!({
+        "key":event, "event":event, "source":"goal", "enabled":true,
+        "level":"normal", "actions":["refresh_dream"]
+    })).collect();
+    let revision: i32 = sqlx::query_scalar(
+        "INSERT INTO dream_event_rulesets(id,rules,published_by)
+         SELECT coalesce(max(id),0)+1,$1,$2 FROM dream_event_rulesets RETURNING id",
+    ).bind(json!(rules)).bind(owner).fetch_one(&pool).await?;
+    let engine = crate::app::dream::events::Engine::default();
+    engine.refresh(&pool).await?;
+    let result = events::with_test_publisher(engine, recurrence(&pool, owner, editor, revision)).await;
+    sqlx::query("DELETE FROM dream_event_deliveries d USING dream_event_occurrences e
+        WHERE d.occurrence_id=e.id AND e.ruleset_id=$1").bind(revision).execute(&pool).await?;
+    sqlx::query("DELETE FROM dream_event_occurrences WHERE ruleset_id=$1").bind(revision).execute(&pool).await?;
+    sqlx::query("DELETE FROM dream_event_rulesets WHERE id=$1").bind(revision).execute(&pool).await?;
+    result
+}
+
+async fn recurrence(
+    pool: &PgPool, owner: i32, editor: String, revision: i32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let pool = pool.clone();
+    let signals = async || -> Result<Value, sqlx::Error> {
+        sqlx::query_scalar("SELECT coalesce(jsonb_object_agg(event_type,n),'{}') FROM (
+            SELECT event_type,count(*) AS n FROM dream_event_occurrences e
+            JOIN dream_event_deliveries d ON d.occurrence_id=e.id WHERE e.ruleset_id=$1
+            GROUP BY event_type) seen").bind(revision).fetch_one(&pool).await
+    };
     let (_, outsider) = user(&pool, &["GOAL_ACCESS", "GOAL_EDIT"]).await;
     let (_, anonymous) = user(&pool, &[]).await;
     let (requester, _) = user(&pool, &[]).await;
@@ -230,6 +261,7 @@ async fn postgres_goal_recurrence_projects_and_recovers_exact_durable_passage()
         .await?;
     advance(&pool, &encryption, &mut None).await?;
     assert_eq!(counts(&pool, goal).await, (1, 0, 0));
+    assert_eq!(signals().await?, json!({}));
     let (_, waiting) = call(&client, Method::GET, &url, Some(&editor), None).await;
     assert_eq!(get(&waiting, goal)["id"], planned["id"]);
     assert_eq!(get(&waiting, goal)["state"], "waiting");
@@ -249,6 +281,9 @@ async fn postgres_goal_recurrence_projects_and_recovers_exact_durable_passage()
     right?;
     advance(&pool, &encryption, &mut None).await?;
     assert_eq!(counts(&pool, goal).await, (1, 1, 1));
+    assert_eq!(signals().await?, json!({
+        "goal.cycle.started":1,"goal.occurrence_linked":1,"goal.cycle.work_admitted":1
+    }));
     let (_, linked) = call(&client, Method::GET, &url, Some(&editor), None).await;
     let actual = get(&linked, goal);
     assert_eq!(actual["id"], planned["id"]);
@@ -317,6 +352,10 @@ async fn postgres_goal_recurrence_projects_and_recovers_exact_durable_passage()
     ))
     .await?;
     let (runner, route) = another().await?;
+    assert_eq!(signals().await?, json!({
+        "goal.cycle.started":4,"goal.occurrence_linked":4,"goal.cycle.work_admitted":1,
+        "goal.cycle.decided":3,"goal.cycle.continued":2,"goal.cycle.stopped":1,"goal.failed":1
+    }));
     let start = async |delay: Value, parent: Value| {
         let body = json!({"agent_id":runner,"title":"Automatic inventory","description":"<p>Verify inventory.</p>",
             "referrer":{"type":"MESSENGER","connection_id":route,

@@ -250,7 +250,7 @@ pub(super) async fn replace(
     user: i32,
     author_agent: Option<i32>,
     draft: &Draft,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     let hash = digest(&draft.html);
     let keywords: Vec<String> = match &draft.keywords {
         Some(keywords) => keywords.clone(),
@@ -259,7 +259,7 @@ pub(super) async fn replace(
     };
     let reindex = hash != head.content_hash || json!(keywords) != head.keywords;
     if !reindex && draft.temporal == head.temporal {
-        return Ok(());
+        return Ok(false);
     }
     let title: String = draft.visible.chars().take(120).collect();
     let semantic = fingerprint(&hash, &title, &keywords, "text", "text/html", "");
@@ -299,7 +299,7 @@ pub(super) async fn replace(
     if reindex {
         stage_index(db, head.id, &semantic).await?;
     }
-    Ok(())
+    Ok(true)
 }
 
 pub(super) async fn public_item(

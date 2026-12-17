@@ -14,6 +14,7 @@ pub(crate) static POLICIES: Registry = Registry {
     events: &[
         super::chat::realtime::EVENTS,
         super::document::realtime::EVENTS,
+        super::dream::events::EVENTS,
         super::goal::EVENTS,
         super::project::EVENTS,
         super::memory::realtime::EVENTS,

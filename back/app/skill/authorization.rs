@@ -154,35 +154,39 @@ pub(super) async fn assign(
     target: Assignment,
     agent: i32,
     state: State,
-) -> Result<(), sqlx::Error> {
-    let (query, target_id) = match target {
-        Assignment::Skill(skill) => (
-            "INSERT INTO public.agent_skills (agent_id,skill_id,active) VALUES($1,$2,$3)
-             ON CONFLICT(agent_id,skill_id) DO UPDATE SET active=EXCLUDED.active", skill),
-        Assignment::Category(category) => (
-            "INSERT INTO public.agent_skill_categories (agent_id,category_id,active) VALUES($1,$2,$3)
-             ON CONFLICT(agent_id,category_id) DO UPDATE SET active=EXCLUDED.active", category),
+) -> Result<bool, sqlx::Error> {
+    let (table, column, target_id) = match target {
+        Assignment::Skill(skill) => ("agent_skills", "skill_id", skill),
+        Assignment::Category(category) => ("agent_skill_categories", "category_id", category),
     };
-    sqlx::query(query)
+    // Missing rows and an explicit default both inherit the parent policy.
+    // Writers already hold the catalogue lock.
+    sqlx::query_scalar(&format!(
+        "WITH changed AS (
+            INSERT INTO public.{table} (agent_id,{column},active) VALUES($1,$2,$3)
+            ON CONFLICT(agent_id,{column}) DO UPDATE SET active=EXCLUDED.active
+        )
+        SELECT (SELECT active FROM public.{table} WHERE agent_id=$1 AND {column}=$2)
+            IS DISTINCT FROM $3"
+    ))
         .bind(agent)
         .bind(target_id)
         .bind(state.value())
-        .execute(db)
-        .await?;
-    Ok(())
+        .fetch_one(db)
+        .await
 }
 
 pub(super) async fn change_global(
     db: &mut PgConnection,
     skill: i32,
     enabled: bool,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE public.skills SET global_enabled=$2 WHERE id=$1")
+) -> Result<bool, sqlx::Error> {
+    let changed = sqlx::query("UPDATE public.skills SET global_enabled=$2 WHERE id=$1 AND global_enabled IS DISTINCT FROM $2")
         .bind(skill)
         .bind(enabled)
         .execute(db)
         .await?;
-    Ok(())
+    Ok(changed.rows_affected() != 0)
 }
 
 pub(super) async fn agent_in_scope(

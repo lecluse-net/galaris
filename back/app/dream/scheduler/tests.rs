@@ -19,7 +19,11 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
     sqlx::query("UPDATE public.voice_sessions SET status='COMPLETED' WHERE status='ACTIVE'")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("UPDATE public.dream_receipts SET status='error' WHERE mechanism_key=ANY($1) AND status IN ('running','retry')").bind(MECHANISMS.as_slice()).execute(&mut *tx).await?;
+    sqlx::query("UPDATE public.dream_receipts SET status='error' WHERE
+        (mechanism_key=ANY($1) OR (mechanism_key='memory.file_catalogue' AND subject_kind='file_directory'))
+        AND status IN ('running','retry')").bind(MECHANISMS.as_slice()).execute(&mut *tx).await?;
+    sqlx::query("UPDATE file_index_runs SET status='cancelled' WHERE status IN ('queued','running','retry')")
+        .execute(&mut *tx).await?;
     sqlx::query(concat!(
         "INSERT INTO public.dream_receipts(id,mechanism_key,subject_kind,subject_id,status)
          SELECT gen_random_uuid(),$1,'process_projection',subject,'success' FROM (",
@@ -69,24 +73,44 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
     .bind(user)
     .execute(&mut *tx)
     .await?;
+    let mut batch = Batch::new(None);
     let mut config = settings(&mut tx).await?;
     let (runtime, _observations) = watch::channel(Snapshot::starting());
     assert!(config.enabled);
-    assert!(select(&mut tx, &config, &runtime).await?.0.is_none());
+    assert!(
+        select(&mut tx, &config, &runtime, &mut batch)
+            .await?
+            .0
+            .is_none()
+    );
     sqlx::query("UPDATE public.work SET next_attempt_at=now()+interval '1 hour' WHERE id=$1")
         .bind(source)
         .execute(&mut *tx)
         .await?;
     assert!(idle(&mut tx).await?);
     config.enabled = false;
-    assert!(select(&mut tx, &config, &runtime).await?.0.is_none());
+    assert!(
+        select(&mut tx, &config, &runtime, &mut batch)
+            .await?
+            .0
+            .is_none()
+    );
     config.enabled = true;
-    let first = select(&mut tx, &config, &runtime).await?.0.unwrap();
+    event_launch_order(&mut tx, &config, &runtime, user).await?;
+    let first = select(&mut tx, &config, &runtime, &mut batch)
+        .await?
+        .0
+        .unwrap();
     assert_eq!(first.identity(), Some(source));
-    assert!(select(&mut tx, &config, &runtime).await?.0.is_none());
+    assert!(
+        select(&mut tx, &config, &runtime, &mut batch)
+            .await?
+            .0
+            .is_none()
+    );
     let mut competitor = pool.begin().await?;
     assert!(
-        select(&mut competitor, &config, &runtime)
+        select(&mut competitor, &config, &runtime, &mut batch)
             .await?
             .0
             .is_none()
@@ -100,27 +124,38 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
      SELECT gen_random_uuid(),id,'fixture','Synthetic room','direct','audio' FROM c RETURNING id)
      INSERT INTO public.voice_sessions(id,messenger_room_id,started_at) SELECT $3,id,now() FROM r")
     .bind(format!("voice-{}",source.simple())).bind(agent).bind(source).execute(&mut *tx).await?;
-    assert!(!apply(&mut tx, &first).await.unwrap());
-    settle(&mut tx, &first, config.attempts, true).await?;
-    assert!(select(&mut tx, &config, &runtime).await?.0.is_none());
+    assert!(!apply(&mut tx, &first, None, &mut batch).await.unwrap());
+    settle(&mut tx, &first, config.attempts, true, &mut batch).await?;
+    assert!(
+        select(&mut tx, &config, &runtime, &mut batch)
+            .await?
+            .0
+            .is_none()
+    );
     sqlx::query("UPDATE public.voice_sessions SET status='COMPLETED' WHERE id=$1")
         .bind(source)
         .execute(&mut *tx)
         .await?;
-    let resumed = select(&mut tx, &config, &runtime).await?.0.unwrap();
+    let resumed = select(&mut tx, &config, &runtime, &mut batch)
+        .await?
+        .0
+        .unwrap();
     assert_eq!(resumed.id, first.id);
     assert_ne!(resumed.lease_token, first.lease_token);
-    assert!(!apply(&mut tx, &first).await.unwrap());
+    assert!(!apply(&mut tx, &first, None, &mut batch).await.unwrap());
     sqlx::query(
         "UPDATE public.dream_receipts SET lease_expires_at=now()-interval '1 minute' WHERE id=$1",
     )
     .bind(first.id)
     .execute(&mut *tx)
     .await?;
-    let recovered = select(&mut tx, &config, &runtime).await?.0.unwrap();
+    let recovered = select(&mut tx, &config, &runtime, &mut batch)
+        .await?
+        .0
+        .unwrap();
     assert_eq!(recovered.id, first.id);
-    assert!(apply(&mut tx, &recovered).await.unwrap());
-    settle(&mut tx, &resumed, config.attempts, false).await?;
+    assert!(apply(&mut tx, &recovered, None, &mut batch).await.unwrap());
+    settle(&mut tx, &resumed, config.attempts, false, &mut batch).await?;
     let receipt: (String, i32, i32, Option<Uuid>) = sqlx::query_as(
         "SELECT status,attempts,result_count,lease_token FROM public.dream_receipts WHERE id=$1",
     )
@@ -128,33 +163,39 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
     .fetch_one(&mut *tx)
     .await?;
     assert_eq!(receipt, ("success".into(), 2, 1, None));
-    let next = select(&mut tx, &config, &runtime).await?.0.unwrap();
+    let next = select(&mut tx, &config, &runtime, &mut batch)
+        .await?
+        .0
+        .unwrap();
     assert_eq!(next.identity(), Some(folder));
-    assert!(apply(&mut tx, &next).await.unwrap());
+    assert!(apply(&mut tx, &next, None, &mut batch).await.unwrap());
     assert!(sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM public.document_tags t JOIN public.memory_items m
     ON m.id=t.memory_item_id WHERE t.id=$1 AND m.owner_user_id=$2 AND m.node_kind='folder' AND m.deleted_at IS NULL)")
     .bind(folder).bind(user).fetch_one(&mut *tx).await?);
-    assert!(select(&mut tx, &config, &runtime).await?.1 == Outcome::Empty);
+    assert!(select(&mut tx, &config, &runtime, &mut batch).await?.1 == Outcome::Empty);
     sqlx::query("UPDATE public.memory_items SET lock_version=lock_version+1 WHERE id=$1")
         .bind(source)
         .execute(&mut *tx)
         .await?;
-    let changed = select(&mut tx, &config, &runtime).await?.0.unwrap();
+    let changed = select(&mut tx, &config, &runtime, &mut batch)
+        .await?
+        .0
+        .unwrap();
     assert_ne!(first.id, changed.id);
     sqlx::query("UPDATE public.dream_receipts SET prepared_payload=$2 WHERE id=$1")
         .bind(changed.id)
         .bind(json!({"identity":folder}))
         .execute(&mut *tx)
         .await?;
-    assert!(!apply(&mut tx, &changed).await.unwrap());
-    settle(&mut tx, &changed, config.attempts, false).await?;
-    assert!(select(&mut tx, &config, &runtime).await?.1 == Outcome::Empty);
+    assert!(!apply(&mut tx, &changed, None, &mut batch).await.unwrap());
+    settle(&mut tx, &changed, config.attempts, false, &mut batch).await?;
+    assert!(select(&mut tx, &config, &runtime, &mut batch).await?.1 == Outcome::Empty);
     sqlx::query("UPDATE public.dream_receipts SET attempts=$2 WHERE id=$1")
         .bind(changed.id)
         .bind(config.attempts)
         .execute(&mut *tx)
         .await?;
-    assert!(select(&mut tx, &config, &runtime).await?.1 == Outcome::Empty);
+    assert!(select(&mut tx, &config, &runtime, &mut batch).await?.1 == Outcome::Empty);
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT status FROM public.dream_receipts WHERE id=$1")
             .bind(changed.id)
@@ -178,19 +219,25 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
     .await?;
     assert_eq!(process::count(&mut tx).await?, 1);
     runtime.send_modify(Snapshot::begin);
-    let projection = select(&mut tx, &config, &runtime).await?.0.unwrap();
+    let projection = select(&mut tx, &config, &runtime, &mut batch)
+        .await?
+        .0
+        .unwrap();
     assert_eq!(projection.mechanism_key, process::KEY);
     assert_eq!(
         projection.subject_id,
         format!("definition:{definition}:-:-")
     );
     assert_eq!(process::count(&mut tx).await?, 0);
-    settle(&mut tx, &projection, config.attempts, true).await?;
-    let retry = select(&mut tx, &config, &runtime).await?.0.unwrap();
+    settle(&mut tx, &projection, config.attempts, true, &mut batch).await?;
+    let retry = select(&mut tx, &config, &runtime, &mut batch)
+        .await?
+        .0
+        .unwrap();
     assert_eq!(retry.id, projection.id);
-    assert!(!apply(&mut tx, &projection).await.unwrap());
-    assert!(apply(&mut tx, &retry).await.unwrap());
-    assert!(!apply(&mut tx, &retry).await.unwrap());
+    assert!(!apply(&mut tx, &projection, None, &mut batch).await.unwrap());
+    assert!(apply(&mut tx, &retry, None, &mut batch).await.unwrap());
+    assert!(!apply(&mut tx, &retry, None, &mut batch).await.unwrap());
     let result: (i32, Value) = sqlx::query_as(
         "SELECT result_count,prepared_payload FROM public.dream_receipts WHERE id=$1 AND status='success'",
     )
@@ -208,14 +255,125 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
         .bind(definition)
         .execute(&mut *tx)
         .await?;
-    let archive = select(&mut tx, &config, &runtime).await?.0.unwrap();
+    let archive = select(&mut tx, &config, &runtime, &mut batch)
+        .await?
+        .0
+        .unwrap();
     assert_ne!(archive.subject_id, retry.subject_id);
-    assert!(apply(&mut tx, &archive).await.unwrap());
+    assert!(apply(&mut tx, &archive, None, &mut batch).await.unwrap());
     assert_eq!(process::count(&mut tx).await?, 0);
     assert!(!sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT FROM public.memory_items WHERE managed_source_kind='process_definition'
            AND managed_source_ref=$1 AND deleted_at IS NULL)"
     ).bind(format!("process_definition:{definition}")).fetch_one(&mut *tx).await?);
     tx.rollback().await?;
+    Ok(())
+}
+
+async fn event_launch_order(
+    tx: &mut Tx<'_>,
+    config: &Settings,
+    runtime: &watch::Sender<Snapshot>,
+    user: i32,
+) -> Result<(), sqlx::Error> {
+    let mut batch = Batch::new(None);
+    let rules = json!([{"key":"file","enabled":true,"event":"file.created",
+        "level":"normal","actions":["revalidate_files"]}]);
+    let revision: i32 = sqlx::query_scalar(
+        "INSERT INTO dream_event_rulesets(id,rules,published_by)
+         SELECT coalesce(max(id),0)+1,$1,$2 FROM dream_event_rulesets RETURNING id",
+    )
+    .bind(rules)
+    .bind(user)
+    .fetch_one(&mut **tx)
+    .await?;
+    let ids = [
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    ];
+    for (id, priority) in ids.into_iter().zip([3, 2, 1, 1]) {
+        let input = json!({"id":id, "kind":"file.created", "source":"project","recipient":user,
+            "branches":[{"key":"file","action":"revalidate_files","priority":priority}]});
+        assert_eq!(queue::admit(tx, revision, &[input.clone(), input.clone()]).await?, 1);
+        assert_eq!(queue::admit(tx, revision, &[input]).await?, 0);
+    }
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM dream_event_deliveries WHERE occurrence_id=ANY($1)",
+    )
+    .bind(ids.as_slice())
+    .fetch_one(&mut **tx)
+    .await?;
+    assert_eq!(count, 4);
+    for (index, expected) in [ids[2], ids[3], ids[1], ids[0]].into_iter().enumerate() {
+        let mut row = select(tx, config, runtime, &mut batch).await?.0.unwrap();
+        assert_eq!(row.mechanism_key, queue::KEY);
+        assert!(select(tx, config, runtime, &mut batch).await?.0.is_none());
+        let occurrence: Uuid =
+            sqlx::query_scalar("SELECT occurrence_id FROM dream_event_deliveries WHERE id=$1")
+                .bind(row.id)
+                .fetch_one(&mut **tx)
+                .await?;
+        assert_eq!(occurrence, expected);
+        if index == 0 {
+            sqlx::query("UPDATE dream_event_deliveries SET lease_expires_at=now()-interval '1 minute' WHERE id=$1")
+                .bind(row.id).execute(&mut **tx).await?;
+            let next = select(tx, config, runtime, &mut batch).await?.0.unwrap();
+            assert_eq!(next.id, row.id);
+            assert_ne!(next.lease_token, row.lease_token);
+            assert!(!apply(tx, &row, None, &mut batch).await.unwrap());
+            row = next;
+        }
+        assert!(apply(tx, &row, None, &mut batch).await.unwrap());
+        assert!(!apply(tx, &row, None, &mut batch).await.unwrap());
+        let expirations: i32 = sqlx::query_scalar(
+            "SELECT lease_expirations FROM dream_event_deliveries WHERE id=$1",
+        )
+        .bind(row.id)
+        .fetch_one(&mut **tx)
+        .await?;
+        assert_eq!(expirations, i32::from(index == 0));
+    }
+    let delivery = |priority: i32| {
+        json!({"id":Uuid::new_v4(), "kind":"file.created",
+        "source":"project","recipient":user,
+        "branches":[{"key":"file","action":"revalidate_files","priority":priority}]})
+    };
+    let deliveries = [delivery(3), delivery(1), delivery(2)];
+    queue::admit(tx, revision, &deliveries).await?;
+    sqlx::query(
+        "UPDATE dream_event_deliveries SET
+        available_at=CASE WHEN priority=1 THEN now()+interval '1 hour' ELSE now() END,
+        status=CASE WHEN priority=3 THEN 'retry' ELSE status END
+        WHERE status='pending'",
+    )
+    .execute(&mut **tx)
+    .await?;
+    let late = delivery(1);
+    for (index, expected) in [&deliveries[2], &deliveries[1], &deliveries[0], &late]
+        .into_iter()
+        .enumerate()
+    {
+        let row = select(tx, config, runtime, &mut batch).await?.0.unwrap();
+        let occurrence: Uuid =
+            sqlx::query_scalar("SELECT occurrence_id FROM dream_event_deliveries WHERE id=$1")
+                .bind(row.id)
+                .fetch_one(&mut **tx)
+                .await?;
+        assert_eq!(json!(occurrence), expected["id"]);
+        if index == 0 {
+            sqlx::query(
+                "UPDATE dream_event_deliveries SET available_at=now() WHERE status='pending'",
+            )
+            .execute(&mut **tx)
+            .await?;
+        }
+        if index == 2 {
+            queue::admit(tx, revision, std::slice::from_ref(&late)).await?;
+            assert!(select(tx, config, runtime, &mut batch).await?.0.is_none());
+        }
+        assert!(apply(tx, &row, None, &mut batch).await.unwrap());
+    }
     Ok(())
 }

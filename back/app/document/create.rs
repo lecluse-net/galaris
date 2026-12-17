@@ -146,10 +146,12 @@ pub(super) async fn managed(
     .await?;
     let id = projected_id(&projection)?;
     super::source::normalize_dates(&mut projection)?;
+    let mut facts = vec![crate::core::events::Fact::DocumentCreated];
     if let Some(prepared) = imported {
         prepared.finish(&mut tx, id, &mut projection).await?;
+        facts.push(crate::core::events::Fact::DocumentImported);
     }
-    tx.commit().await?;
+    crate::core::events::commit(tx, facts).await?;
     if !matches!(input.document_format, Format::Data)
         && crate::app::memory::enqueue_document_projection(&state.pool, id)
             .await

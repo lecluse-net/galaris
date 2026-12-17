@@ -199,8 +199,10 @@ async fn install(
     let upload = read_upload(body, true).await?;
     let (archive, bundle) = verify(upload.file, &policy).await?;
     let mut db = writer(&state, &actor, &headers).await?;
+    let mut facts = Vec::new();
     let release = registry::install(
         &mut db,
+        &mut facts,
         &policy,
         actor.user.id,
         &archive,
@@ -212,7 +214,7 @@ async fn install(
     )
     .await
     .map_err(api_error)?;
-    db.commit().await?;
+    crate::core::events::commit(db, facts).await?;
     Ok(Json(release))
 }
 
@@ -251,8 +253,10 @@ async fn change(
     };
     let policy = policy(config, mode)?;
     let mut db = writer(&state, &actor, &headers).await?;
+    let mut facts = Vec::new();
     let selection = registry::change(
         &mut db,
+        &mut facts,
         &policy,
         actor.user.id,
         &code,
@@ -264,7 +268,7 @@ async fn change(
     .await
     .map_err(api_error)?;
     let value = serde_json::to_value(selection).map_err(|_| ApiError::internal())?;
-    db.commit().await?;
+    crate::core::events::commit(db, facts).await?;
     Ok(Json(value))
 }
 

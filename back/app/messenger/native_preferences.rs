@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use super::native_history::{membership, membership_for_update};
 use super::native_recipients::IdentityMapping;
+use crate::core::events::Fact;
 
 pub(crate) enum Link {
     Linked(IdentityMapping),
@@ -145,22 +146,24 @@ pub(crate) enum Change<'a> {
     },
 }
 
+/// A missing membership denies the change. A successful replay has no facts.
 pub(crate) async fn update(
     db: &mut Transaction<'_, Postgres>,
     room: Uuid,
     viewer: i32,
     change: Change<'_>,
-) -> Result<bool, sqlx::Error> {
+) -> Result<Option<Vec<Fact>>, sqlx::Error> {
     let identity = match membership_for_update(db, room, viewer).await? {
         Some(member) => member.identity_id,
         None => {
             let Some((identity, _)) = external_membership(db, room, viewer, true).await? else {
-                return Ok(false);
+                return Ok(None);
             };
             identity
         }
     };
-    let updated = match change {
+    let mut facts = Vec::new();
+    match change {
         Change::Mute(muted) => {
             // The membership is locked above. A retry of the same value still
             // succeeds without waking the viewer's other sessions again.
@@ -181,14 +184,47 @@ pub(crate) async fn update(
                     serde_json::json!({"user_id":viewer}),
                 )
                 .await?;
+                facts.push(if muted { Fact::ChatRoomMuted } else { Fact::ChatRoomUnmuted });
             }
-            return Ok(true);
         }
-        Change::Archive(archived) => sqlx::query("UPDATE public.messenger_room_users SET archived=$3 WHERE room_id=$1 AND user_id=$2")
-            .bind(room).bind(identity).bind(archived).execute(&mut **db).await?,
-        Change::Presentation { label, show_last_message } => sqlx::query(
-            "UPDATE public.messenger_room_users SET custom_label=$3,show_last_message=$4 WHERE room_id=$1 AND user_id=$2",
-        ).bind(room).bind(identity).bind(label).bind(show_last_message).execute(&mut **db).await?,
-    };
-    Ok(updated.rows_affected() == 1)
+        Change::Archive(archived) => {
+            let result = sqlx::query(
+                "UPDATE public.messenger_room_users SET archived=$3
+                 WHERE room_id=$1 AND user_id=$2 AND archived IS DISTINCT FROM $3",
+            )
+            .bind(room)
+            .bind(identity)
+            .bind(archived)
+            .execute(&mut **db)
+            .await?;
+            if result.rows_affected() != 0 {
+                facts.push(if archived { Fact::ChatRoomArchived } else { Fact::ChatRoomUnarchived });
+            }
+        }
+        Change::Presentation { label, show_last_message } => {
+            // Compare the label displayed to this member, including the room
+            // fallback. The member and room are already locked above.
+            let changes = sqlx::query_as::<_, (bool, bool)>(
+                "UPDATE public.messenger_room_users m SET custom_label=$3,show_last_message=$4
+                 FROM public.messenger_room_users previous
+                 JOIN public.messenger_rooms r ON r.id=previous.room_id
+                 WHERE m.room_id=$1 AND m.user_id=$2
+                   AND previous.room_id=m.room_id AND previous.user_id=m.user_id
+                   AND (m.custom_label,m.show_last_message) IS DISTINCT FROM ($3,$4)
+                 RETURNING coalesce(nullif(previous.custom_label,''),r.label) IS DISTINCT FROM $3,
+                           previous.show_last_message IS DISTINCT FROM $4",
+            )
+            .bind(room)
+            .bind(identity)
+            .bind(label)
+            .bind(show_last_message)
+            .fetch_optional(&mut **db)
+            .await?;
+            if let Some((renamed, updated)) = changes {
+                if renamed { facts.push(Fact::ChatRoomRenamed); }
+                if updated { facts.push(Fact::ChatRoomUpdated); }
+            }
+        }
+    }
+    Ok(Some(facts))
 }

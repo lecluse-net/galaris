@@ -16,6 +16,7 @@ use super::{
 };
 use crate::core::{
     authorize,
+    events::{self, Fact},
     http::{ApiError, AppState},
     user::Actor,
 };
@@ -205,7 +206,7 @@ async fn create_goal(
     let row = read::projected_detail(&mut db, goal, actor.user.id, global)
         .await?
         .ok_or_else(ApiError::internal)?;
-    db.commit().await?;
+    crate::core::events::Fact::GoalCreated.commit(db).await?;
     Ok((StatusCode::CREATED, Json(row)))
 }
 
@@ -267,7 +268,7 @@ async fn apply_command(
 ) -> Result<Json<Value>, ApiError> {
     let mut db = transaction(&state, &actor, &headers, EDIT, false).await?;
     let global = authorize::lock_any(&mut db, actor.user.id, actor.role_id, MANAGE_ALL).await?;
-    commands::apply(
+    let facts = commands::apply(
         &mut db,
         &actor,
         global,
@@ -276,7 +277,7 @@ async fn apply_command(
         action,
     )
     .await?;
-    finish_native_update(db, &actor, global, goal).await
+    finish_native_update(db, &actor, global, goal, facts).await
 }
 
 async fn finish_native_update(
@@ -284,13 +285,14 @@ async fn finish_native_update(
     actor: &Actor,
     global: bool,
     goal: Uuid,
+    facts: Vec<Fact>,
 ) -> Result<Json<Value>, ApiError> {
     let row = read::projected_detail(&mut db, goal, actor.user.id, global)
         .await?
         .ok_or_else(commands::missing)?;
     crate::core::websocket::notify(&mut db, "goal.update", None, serde_json::json!({"id":goal}))
         .await?;
-    db.commit().await?;
+    events::commit(db, facts).await?;
     Ok(Json(row))
 }
 
@@ -334,7 +336,7 @@ async fn create_category(
 ) -> Result<(StatusCode, Json<categories::Category>), ApiError> {
     let mut db = transaction(&state, &actor, &headers, EDIT, false).await?;
     let category = categories::create(&mut db, actor.user.id, category_label(&payload)?).await?;
-    db.commit().await?;
+    crate::core::events::Fact::GoalCategoryCreated.commit(db).await?;
     Ok((StatusCode::CREATED, Json(category)))
 }
 
@@ -349,7 +351,7 @@ async fn rename_category(
     let category = categories::rename(&mut db, actor.user.id, id, category_label(&payload)?)
         .await?
         .ok_or_else(missing_category)?;
-    db.commit().await?;
+    crate::core::events::Fact::GoalCategoryUpdated.commit(db).await?;
     Ok(Json(category))
 }
 
@@ -363,7 +365,7 @@ async fn delete_category(
     if !categories::delete(&mut db, actor.user.id, id).await? {
         return Err(missing_category());
     }
-    db.commit().await?;
+    crate::core::events::Fact::GoalCategoryDeleted.commit(db).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -536,7 +538,7 @@ async fn delete_goal(
             "The Goal is required, has sub-goals, or has an unresolved cycle.",
         ));
     }
-    db.commit().await?;
+    crate::core::events::Fact::GoalDeleted.commit(db).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -660,9 +662,9 @@ async fn update_goal<const NATIVE: bool>(
     Json(input): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
     let (mut db, global) = shared_edit(&state, &actor, &headers).await?;
-    commands::update_shared(&mut db, (&actor).into(), global, goal, input, NATIVE, None).await?;
+    let facts = commands::update_shared(&mut db, (&actor).into(), global, goal, input, NATIVE, None).await?;
     if NATIVE {
-        return finish_native_update(db, &actor, global, goal).await;
+        return finish_native_update(db, &actor, global, goal, facts).await;
     }
     finish_shared(db, &actor, global, goal, "goal.update").await
 }

@@ -1,6 +1,7 @@
 //! Project tasks use a single transaction boundary for users and service callers.
 use crate::core::{
     authorize,
+    events::Fact,
     http::{ApiError, AppState},
     websocket,
 };
@@ -8,7 +9,9 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
+use crate::app::dream::events;
 
+mod access_events;
 mod attachments;
 mod dbadmin;
 mod journal;
@@ -29,6 +32,7 @@ pub(crate) use read::{can_edit, chat_readers};
 pub(crate) use router::{EVENTS, routes};
 pub(crate) const MODULE: crate::modules::Module = crate::modules::Module {
     models: models::MODELS,
+    objects: access_events::OBJECTS,
     enums: models::ENUMS,
     privileges: privileges::DEFINITIONS,
     dataset: Some(|context| Box::pin(dbadmin::seed(context.connection))),
@@ -129,15 +133,16 @@ impl Caller {
     }
 }
 
-async fn execute(state: &AppState, actor: Caller, action: &str, payload: Value) -> Result<Value> {
+async fn execute(state: &AppState, actor: Caller, action: &str, payload: Value, context: events::Context) -> Result<Value> {
     let mut db = state.pool.begin().await?;
     if is_read(action) {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             .execute(&mut *db)
             .await?;
     }
-    let response = run(&mut db, state.encryption.as_deref(), actor, action, payload).await?;
-    db.commit().await?;
+    let mut batch = events::Batch::new(context);
+    let response = run_with_files(&mut db, state.encryption.as_deref(), actor, action, payload, &mut [], &mut batch).await?;
+    batch.commit(db).await?;
     Ok(response)
 }
 
@@ -155,7 +160,8 @@ async fn run(
     action: &str,
     payload: Value,
 ) -> Result<Value> {
-    run_with_files(db, encryption, actor, action, payload, vec![]).await
+    // The calling MCP transport owns the outer commit, not this savepoint.
+    run_with_files(db, encryption, actor, action, payload, &mut [], &mut events::Batch::new(None)).await
 }
 
 async fn run_with_files(
@@ -164,7 +170,8 @@ async fn run_with_files(
     mut actor: Caller,
     action: &str,
     payload: Value,
-    files: Vec<attachments::Upload>,
+    files: &mut [attachments::Upload],
+    batch: &mut events::Batch,
 ) -> Result<Value> {
     if !payload.is_object() {
         return Err(invalid());
@@ -186,13 +193,17 @@ async fn run_with_files(
             catalog
         }
         "projects" | "project" | "save_project" | "delete_project" | "select_project"
-        | "share_project" => projects::handle(db, &actor, action, &payload).await?,
+        | "share_project" => projects::handle(db, &actor, action, &payload, batch).await?,
         "preview" => write::preview(db, &actor, &payload).await?,
         "configure" | "reorder" => {
             let result = if action == "reorder" {
-                write::reorder(db, &payload).await?
+                let result = write::reorder(db, &payload).await?;
+                if payload["from"] != payload["to"] {
+                    batch.fact(Fact::ProjectConfigReordered, Uuid::new_v4());
+                }
+                result
             } else {
-                write::configure(db, &payload).await?
+                write::configure(db, &payload, batch).await?
             };
             websocket::notify(db, "project.invalidate", None, json!({})).await?;
             result
@@ -215,7 +226,7 @@ async fn run_with_files(
                     hex::encode(sha2::Sha256::digest(&bytes))
                 }
             };
-            write::mutate(db, &actor, action, &payload, &receipt, files).await?
+            write::mutate(db, &actor, action, &payload, &receipt, files, batch).await?
         }
     };
     // PostgreSQL delivers transactional NOTIFY only after successful COMMIT.

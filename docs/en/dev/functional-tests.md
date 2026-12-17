@@ -43,6 +43,162 @@ and before its receipt, retry must return HTTP 409 and preserve a single write.
 standard SSH shell, including a large stderr stream. `make tests-rust-console-admin`
 checks launch deduplication and timeout on the built-in v2 account.
 
+`make tests ARGS=--events` exercises the Files and Projects pilot on two
+disposable Rust servers and PostgreSQL. It checks access to bytes, scoped
+notifications, revocation rollback on admission failure, and Dream suspension
+and recovery. Measurements under `artifacts/events/` compare sharing commands
+for 1 and 100 recipients with an initially empty queue, a backlog and a queue
+that Dream is draining. After the second server stops, the first must resume
+monitoring without a restart. Chromium reopens Dream, checks for server errors
+and retries a single failed action.
+
+`make tests ARGS=--events-admin` isolates installation over existing history,
+publication and targeted retry in Chromium, then a PostgreSQL restore to another
+database. Pruning keeps deduplication keys and the siblings of failed deliveries.
+The test checks batches of 500, 1 and 0, retained deliveries across an upgrade,
+the expiration counter after restore and retry, and priority and branch statistics
+with known delays, including one outside the window. On mobile, it opens a single
+branch, both actions of one occurrence and the source receipt's deliveries.
+Component scenarios in
+`dream-events.spec.mjs` cover publication conflicts, revoked access, read-only
+mobile access, on-demand loading, a late response after opening another receipt
+and retrying a failure beyond the first page. Denied access to a receipt clears
+loaded rules and history. A fresh authorized read restores access.
+The Dream receipt HTTP test revokes
+configuration access while keeping edit privileges. Publication, suspension,
+resumption and retry must then return 403 and preserve the previous state.
+
+`make tests ARGS=--events-consumers` checks the existing domain workflows alongside
+the new signals. Two teams grant access to the same file. A user and an agent lose
+read access only after leaving the second team. For a Process wait, the timer
+wins against a signal emitted at the deadline. Two earlier signals produce a
+single wake receipt. The suite also covers uncertain
+Mail delivery, Chat drafts and replies, Process
+callbacks, Goal decisions, document and skill permissions, sessions and plugins.
+A passing result does not establish emission of a conditional event.
+
+`make tests ARGS=--events-commands` sends HTTP commands to the installed server.
+The first journey changes the Web Push delay and contact with Dream paused.
+It checks resumption, a second pause and restoration of the default setting.
+Equivalent writes produce no transition event. For the other journeys, the
+client keeps Dream paused, publishes a rule revision per journey and compares
+pending delivery types and counts. Denials, conflicts and replays must produce
+no additional delivery. Saving a topic, memory item, Lab dataset or external
+process definition without changes preserves its revision or stored record.
+The suite distinguishes metadata, BPMN, ownership and archive changes to
+native definitions. It covers concurrent writes to a connection parameter,
+preserving a secret and changing enforcement of a global parameter. Reading
+a manual maintenance receipt still requires permission. Rejected delivery
+admission rolls back a topic assignment, a document upload or a room mute.
+Batch classification checks removal from the original topic and addition
+to the new topic after a version conflict. Invitations use a
+synthetic SMTP server on the internal test network. After the first journey,
+delivery checks stop at admission.
+
+`make tests ARGS=--events-producers` runs selected Rust scenarios individually
+on disposable PostgreSQL. The test binary counts event names after commit and
+checks their multiplicity without logging business content. This works even
+without active rules. Calendar checks distinguish Work and Process admissions,
+repeated failures, cancellation and relaunch. Connection checks also cover
+changes to management scope, delegation and permission inheritance.
+The library covers Data and Process links, duplicate internal references and
+document application consent. The Chat scenario exercises two room members
+and a linked external identity.
+Separate checks cover delivery and the effect observed by the recipient.
+
+The `postgres_file_index_` scenarios cover URI revalidation, truncated listings,
+duplicates, moves and HTTP cancellation. They check both catalogue state and
+Dream deliveries after a lost reservation, a projection failure or a change
+to connection parameters.
+
+The `domains` HTTP scenario compares the live catalogue with both project
+inventories by event name, source and level. It covers rollback on delivery
+failure, replay, parent progress, connections, roles, skill categories and
+folders. Project settings cover permission denial and an unchanged save.
+Goals cover changes to the referrer and cadence, resumption, a repeated
+run request, pausing and completion. Requests stay pending during the replay
+check. The calendar journey distinguishes a move at constant duration
+from an extension. A duplicate UID and a stale revision emit no event.
+The `postgres_goal_recurrence_projects_and_recovers_exact_durable_passage` test
+checks actual cycle deliveries under concurrent admissions and Process decisions.
+The agent editor repeats two team changes. The Skills journey replays a policy
+update and reuses a package key after an injected admission failure.
+The Rust test `event_launch_domain_signals_are_source_bound_and_payload_free`
+exercises routing for every business signal. Producer verification also
+requires the corresponding command journey.
+
+The indexing scenario reconciles Dream claims, successes and failures with
+delivered refreshes. A refresh cannot create another monitored run. The
+`cache` scenario opens the catalogue ten times with an active rule and counts
+rule fetches in PostgreSQL. It allows for independent server renewals.
+The sharing transaction measurement also checks for zero registry reads.
+
+`make tests ARGS=--events-files` checks recovery of a projection after lease
+expiry. Failure of the next attempt schedules one retry. Once the budget is
+exhausted, the receipt remains in error with no lease. The test also checks
+claim, start and result ordering, their shared receipt and access denial for
+another user. It isolates the HTTP, Samba and WebDAV journeys included in
+`--events`. A disposable Samba server hosts a synthetic file. The client
+creates the connection over HTTP, lists the directory and renames the file.
+It then tries to rename the directory to an occupied destination (409) and
+retries with a free name. The test checks the bytes on Samba, catalogue
+identity, one immediate wake and one Dream delivery per expected event.
+
+The same scenario requests a recursive traversal and checks Memory links,
+depth and entry limits, then pagination across 501 files. A SQL constraint
+rejects the final write of a page to verify full rollback. The test pauses
+Samba during a read and cancels the traversal or changes the connection
+before the server receives the response. The PostgreSQL scheduler test
+also covers recovery after lease expiry and exhaustion of the retry budget.
+
+The Nextcloud client queries a synthetic WebDAV HTTP server. Two recursive scans
+check filename encoding, account isolation and retention of a file omitted from the
+second listing, without another first observation or a deletion.
+
+In the same suite two synthetic Mail accounts receive the same reference.
+The HTTP journey checks the scope of the `high` rule, denial without permission
+or on a blocked receipt, rollback of Work creation when the queue rejects a
+delivery and uniqueness across concurrent requests. It revokes `mail_process`
+after a claim and checks the `access_lost` reason. Work stays paused and no
+request reaches a provider.
+
+The scenario suspends and resumes one rule across two servers. It checks
+permission denials, revision conflicts and preservation of pending deliveries.
+It freezes one instance, later rejects its lease renewal and checks that a
+rejected edit after expiry leaves project rights and version unchanged. A
+filter change during admission blocks the old direct call at confirmation.
+
+Lock contention must not announce the same idle slot twice. A request waits
+without an attempt while both work and a call are active. Once both end,
+the test forces another action to fail. Only that action may retry, at or
+after its due time and within two seconds of it.
+
+The PDF journey shares two PDFs and a text file whose name ends in `.pdf`.
+It checks simulation, two reader tabs and the absence of notices to a third
+party. A forced receipt failure rolls back the summaries while keeping the
+classification. Revoking one share prevents that PDF's summary retry and
+its suspended thumbnail from publishing. For the other PDF, the test checks
+page references and WebP bytes through the file browser, then reads the
+same receipts from a second server.
+
+The 100-recipient run checks that the backlog shrinks while new requests
+arrive. The monitoring scenario compares actual WebSocket signals with
+per-recipient receipts. It separates projects and revisions and checks suspended
+rules. Rejecting a secondary receipt still lets the leased action complete.
+Failure of the leased action rolls back both the notification and the related
+receipts. The configured delay is measured between operations that emit signals.
+With 6,000 requests from one project queued during a pause, the test checks
+all three priority levels and times the oldest request, queued at `low`.
+
+In Chromium, `back/tests/events-browser.mjs` opens a shared file in two Files
+tabs and from a Project task. Revocation closes all three previews and keeps
+another file open without downloading it again. The test times local delivery,
+reconnection and periodic catch-up after revocation on the other server
+separately. It then switches accounts and reloads the page. The component
+tests in `file-browser.spec.mjs` and `project-attachments.spec.mjs` delay replies
+to verify that a stale authorization cannot reopen cached content and that an
+authorized read can finish during a refresh.
+
 `app/document/tests/test_mindmap.py` covers structural interchange, library import,
 revision export under the document ACL and atomic MCP branch commands.
 `front/browser-tests/mindmap.spec.mjs` exercises keyboard branch creation,
@@ -72,9 +228,11 @@ imports. These guarantees do not replace assembled-application E2E tests.
 The service catalog and self-contained YAML are covered by
 `app/services/tests/test_service_catalog.py`: SVG/PNG/GIF icons, legacy YAML, secret-free
 presets, compatibility and atomic refresh with offline fallback.
-`app/services/tests/test_naming_migration.py` checks identities, connections, secrets and
-permissions. `back/tests/dbadmin/service-naming.sh` covers native convergence,
-failure and replay. Messenger configuration tests check that a driver change does not
+`back/tests/dbadmin/service-naming.sh` checks identities, connections, secrets
+and permissions. It requires rejection when distinct services occupy the old
+and current names. With a single identity, it checks the transition from
+`tool_admin` to `service`, policies and receipts on replay.
+Messenger configuration tests check that a driver change does not
 reconcile the Services catalogue.
 `front/browser-tests/service-catalog.spec.mjs` covers copying, retry after failed saves,
 parameter retention and permissions. For YAML imports it verifies the preview,

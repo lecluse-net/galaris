@@ -271,6 +271,20 @@ pub(crate) async fn write<'a>(
     level: Level,
     state: State,
 ) -> Result<Resolution<'a>, Error> {
+    let (policy, _) = write_with_local_change(db, connection, service, capability, level, state).await?;
+    Ok(policy)
+}
+
+/// Return the previous and current local states only when the override
+/// changed. Service-wide writes can leave the selected override untouched.
+pub(super) async fn write_with_local_change<'a>(
+    db: &mut Transaction<'_, Postgres>,
+    connection: i32,
+    service: i32,
+    capability: Capability<'a>,
+    level: Level,
+    state: State,
+) -> Result<(Resolution<'a>, Option<(State, State)>), Error> {
     validate(capability)?;
     if !lock_service(db, service).await? {
         return Err(Error::Missing);
@@ -287,25 +301,34 @@ pub(crate) async fn write<'a>(
         return Err(Error::Missing);
     }
     let kind = capability.kind.as_str();
-    match level {
+    let previous = match level {
         Level::Connection if state == State::Default => {
-            clear_local(db, connection, kind, capability.name).await?;
+            clear_local(db, connection, kind, capability.name).await?
         }
         Level::Connection => {
-            sqlx::query("INSERT INTO public.connection_function_state(connection_id,capability_kind,function_name,state,enabled)
+            // The account is locked. The subquery sees the version before
+            // this statement, including legacy boolean-only assignments.
+            sqlx::query_scalar::<_, Option<State>>(
+                "INSERT INTO public.connection_function_state(connection_id,capability_kind,function_name,state,enabled)
                  VALUES ($1,$2,$3,$4,$5) ON CONFLICT (connection_id,capability_kind,function_name) DO UPDATE
-                 SET state=EXCLUDED.state, enabled=EXCLUDED.enabled")
+                 SET state=EXCLUDED.state, enabled=EXCLUDED.enabled
+                 RETURNING (SELECT COALESCE(p.state, CASE p.enabled WHEN true THEN 'enabled' WHEN false THEN 'disabled' END)::text
+                            FROM public.connection_function_state p WHERE p.connection_id=$1
+                            AND p.capability_kind=$2 AND p.function_name=$3)")
                 .bind(connection).bind(kind).bind(capability.name).bind(state.as_str()).bind(state == State::Enabled)
-                .execute(&mut **db).await?;
+                .fetch_one(&mut **db).await?
         }
         Level::Service { inherit_connection } => {
             write_global(db, service, capability, state).await?;
-            if inherit_connection {
-                clear_local(db, connection, kind, capability.name).await?;
+            if !inherit_connection {
+                return Ok((resolve(db, connection, service, capability).await?, None));
             }
+            clear_local(db, connection, kind, capability.name).await?
         }
-    }
-    resolve(db, connection, service, capability).await
+    }.unwrap_or(State::Default);
+    let policy = resolve(db, connection, service, capability).await?;
+    let current = policy.connection_state;
+    Ok((policy, (previous != current).then_some((previous, current))))
 }
 
 async fn clear_local(
@@ -313,10 +336,12 @@ async fn clear_local(
     connection: i32,
     kind: &str,
     name: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM public.connection_function_state WHERE connection_id=$1 AND capability_kind=$2 AND function_name=$3")
-        .bind(connection).bind(kind).bind(name).execute(db).await?;
-    Ok(())
+) -> Result<Option<State>, sqlx::Error> {
+    Ok(sqlx::query_scalar(
+        "DELETE FROM public.connection_function_state WHERE connection_id=$1 AND capability_kind=$2 AND function_name=$3
+         RETURNING COALESCE(state, CASE enabled WHEN true THEN 'enabled' WHEN false THEN 'disabled' END)::text",
+    )
+    .bind(connection).bind(kind).bind(name).fetch_optional(db).await?.flatten())
 }
 
 pub(crate) async fn write_global(

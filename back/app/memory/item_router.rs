@@ -457,7 +457,7 @@ async fn create(
         Some(body) => body,
         None => items::public_item(&mut tx, item, true).await?,
     };
-    tx.commit().await?;
+    crate::core::events::Fact::MemoryItemCreated.commit_if(tx, duplicate.is_none()).await?;
     Ok((StatusCode::CREATED, Json(body)))
 }
 
@@ -518,9 +518,10 @@ async fn replace(
     )
     .await?;
     draft.temporal = temporal(input.other.get("temporal"), row.temporal.as_ref())?;
-    items::replace(&mut tx, &row, actor.user.id, query.actor_agent_id, &draft).await?;
+    let changed =
+        items::replace(&mut tx, &row, actor.user.id, query.actor_agent_id, &draft).await?;
     let body = items::public_item(&mut tx, item, global || !row.read_only).await?;
-    tx.commit().await?;
+    crate::core::events::Fact::MemoryItemUpdated.commit_if(tx, changed).await?;
     Ok(Json(body))
 }
 

@@ -332,6 +332,7 @@ struct Rename {
 
 async fn rename(
     State(state): State<AppState>,
+    context: crate::app::dream::events::Context,
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
@@ -348,6 +349,10 @@ async fn rename(
     if !row.can_rename {
         return Err(unavailable(&headers));
     }
+    let mut batch = crate::app::dream::events::Batch::new(context);
+    if row.name != name {
+        batch.record(crate::app::dream::events::FILE_RENAMED, "file_share", Uuid::new_v4(), Some(id), Some(actor.user.id));
+    }
     sqlx::query(
         "UPDATE public.files SET name=$2,updated_at=clock_timestamp(),updated_by=$3 WHERE id=$1",
     )
@@ -358,7 +363,7 @@ async fn rename(
     .await?;
     row.name = name;
     let result = row.descriptor()?;
-    db.commit().await?;
+    batch.commit(db).await?;
     Ok(Json(result))
 }
 
@@ -455,6 +460,7 @@ pub(super) async fn remove(
     agent: i32,
     uri: &str,
     recursive: bool,
+    context: crate::app::dream::events::Context,
 ) -> Result<Json<Value>, ApiError> {
     let document = uri.strip_prefix("document://");
     let grants: &[&str] = if document.is_some() {
@@ -476,7 +482,7 @@ pub(super) async fn remove(
     } else {
         let id = managed::file_id(uri).ok_or_else(invalid)?;
         let root = configured_file_root().ok_or_else(|| unavailable(headers))?;
-        retire(state, db, &root, agent, id, actor.user.id, headers).await?;
+        retire(state, db, &root, agent, id, actor.user.id, headers, context).await?;
     }
     Ok(Json(
         json!({"uri":uri,"operation":"delete","state":"deleted","indexing_status":"excluded"}),
@@ -491,7 +497,9 @@ async fn retire(
     id: Uuid,
     user: i32,
     headers: &HeaderMap,
+    context: crate::app::dream::events::Context,
 ) -> Result<(), ApiError> {
+    use crate::app::dream::events;
     use crate::core::storage::{PurgeError, purge_retired_file, retire_file_reference};
     let alias = format!("agent-file://{agent}/{id}");
     let deleted = sqlx::query("DELETE FROM public.file_owners WHERE file_id=$1 AND agent_id=$2")
@@ -519,7 +527,9 @@ async fn retire(
             crate::app::memory::ContactForgetError::Database(cause) => ApiError::from(cause),
             _ => ApiError::new(StatusCode::CONFLICT, "Linked memory could not be retired"),
         })?;
-    db.commit().await?;
+    let mut batch = events::Batch::new(context);
+    batch.record(events::FILE_DELETED, "file_share", Uuid::new_v4(), Some(id), Some(user));
+    batch.commit(db).await?;
     if purge_retired_file(&state.pool, root, id).await.is_err() {
         tracing::warn!(file_id=%id,"Managed file removal committed, physical cleanup pending");
     }

@@ -26,7 +26,7 @@ use socketioxide::{
     handler::ConnectHandler,
 };
 use sqlx::{PgConnection, PgPool, postgres::PgListener};
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 
 use super::{authorize, http::AppState, user::Actor};
 
@@ -128,6 +128,15 @@ struct Context {
     app: AppState,
     registry: &'static Registry,
     ready: Arc<AtomicBool>,
+    wakeups: Vec<Wakeup>,
+}
+
+/// Internal change signals share the listener connection. Their payloads
+/// never enter the client event registry or the WebSocket delivery path.
+#[derive(Clone)]
+pub(crate) struct Wakeup {
+    pub channel: &'static str,
+    pub signal: Arc<Notify>,
 }
 
 struct Session {
@@ -148,12 +157,14 @@ struct View {
 }
 
 impl View {
-    fn accepts(&self, notice: &Notice<'_>, explicit: bool, joined: bool, displayed: bool) -> bool {
+    fn subscribed(&self, event: &str, explicit: bool) -> bool {
         self.subscriptions
             .as_ref()
-            .map_or(!explicit, |subscriptions| {
-                subscriptions.contains(notice.name.as_ref())
-            })
+            .map_or(!explicit, |subscriptions| subscriptions.contains(event))
+    }
+
+    fn accepts(&self, notice: &Notice<'_>, explicit: bool, joined: bool, displayed: bool) -> bool {
+        self.subscribed(&notice.name, explicit)
             && (!displayed || self.display.as_deref() == notice.room.as_deref())
             && (!joined
                 || notice
@@ -201,17 +212,29 @@ pub(crate) async fn notify(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn attach(
     app: Router,
     state: AppState,
     app_host: &str,
     registry: &'static Registry,
 ) -> (Router, SocketIo) {
+    attach_with_wakeups(app, state, app_host, registry, vec![])
+}
+
+pub(crate) fn attach_with_wakeups(
+    app: Router,
+    state: AppState,
+    app_host: &str,
+    registry: &'static Registry,
+    wakeups: Vec<Wakeup>,
+) -> (Router, SocketIo) {
     let origin = HeaderValue::from_str(app_host.trim().trim_end_matches('/')).ok();
     let context = Context {
         app: state,
         registry,
         ready: Arc::new(AtomicBool::new(false)),
+        wakeups,
     };
     let (layer, io) = SocketIo::builder()
         .max_payload(32 * 1024)
@@ -330,6 +353,23 @@ async fn connected(socket: SocketRef) {
 
 fn get_session(socket: &SocketRef) -> Option<Arc<Session>> {
     socket.extensions.get::<Arc<Session>>()
+}
+
+/// Local hint only. Protected data still goes through the authorized API.
+pub(crate) fn invalidate_files(io: &SocketIo, user: i32) -> Result<(), ()> {
+    let mut result = Ok(());
+    for socket in io.sockets() {
+        if socket.connected()
+            && let Some(session) = get_session(&socket)
+            && session.user_id == user
+            && let Ok(view) = session.view.lock()
+            && view.subscribed("file.invalidate", true)
+            && socket.emit("file.invalidate", &json!({"data": {}})).is_err()
+        {
+            result = Err(());
+        }
+    }
+    result
 }
 
 /// A subscription or room join is not presence. Only the authenticated
@@ -533,6 +573,11 @@ async fn listen(io: SocketIo, context: Context) {
 async fn consume(io: &SocketIo, context: &Context) -> Result<(), sqlx::Error> {
     let mut listener = PgListener::connect_with(&context.app.pool).await?;
     listener.listen(CHANNEL).await?;
+    for wakeup in &context.wakeups {
+        listener.listen(wakeup.channel).await?;
+        // Catch commits between the initial read (or disconnection) and LISTEN.
+        wakeup.signal.notify_one();
+    }
     // Clients on the previous listener may have missed invalidations. Only
     // disconnect them once LISTEN is restored: the browser reconnects as soon
     // as /auth/me returns, and a rejected handshake stops Socket.IO's retries.
@@ -542,6 +587,14 @@ async fn consume(io: &SocketIo, context: &Context) -> Result<(), sqlx::Error> {
         socket.close_connection();
     }
     while let Some(published) = listener.try_recv().await? {
+        if published.channel() != CHANNEL {
+            for wakeup in &context.wakeups {
+                if published.channel() == wakeup.channel {
+                    wakeup.signal.notify_one();
+                }
+            }
+            continue;
+        }
         if published.payload().len() <= MAX_NOTICE_BYTES
             && let Ok(notice) = serde_json::from_str(published.payload())
         {

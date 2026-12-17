@@ -19,6 +19,7 @@ use super::{
 };
 use crate::core::{
     authorize,
+    events::Fact,
     http::{ApiError, AppState},
     user::Actor,
 };
@@ -177,7 +178,8 @@ async fn create(
     .await?;
     Ok((
         StatusCode::CREATED,
-        definition_detail::finish_read(tx, id, &actor, true).await?,
+        definition_detail::finish_response(tx, id, &actor, true, vec![Fact::ProcessDefinitionCreated])
+            .await?,
     ))
 }
 
@@ -253,7 +255,7 @@ async fn update(
     // Imported models may be renamed without replacing their immutable source
     // files. Never permit a graph conversion or an explicit empty bundle to
     // silently discard dependencies outside the standalone compiler.
-    if let Some(bundle) = previous
+    let revised = if let Some(bundle) = previous
         .as_ref()
         .filter(|v| v["imports"].as_object().is_some_and(|m| !m.is_empty()))
     {
@@ -274,7 +276,7 @@ async fn update(
             &row.bpmn_xml,
             Some(bundle),
         )
-        .await?;
+        .await?
     } else {
         let namespace = if body["graph"].is_null() {
             None
@@ -295,13 +297,23 @@ async fn update(
             }
         }
         definition_archive::store_revision(&mut tx, row.id, actor.user.id, &xml, sources.as_ref())
-            .await?;
+            .await?
+    };
+    let mut facts = Vec::new();
+    if revised {
+        facts.push(Fact::ProcessDefinitionRevised);
     }
     if title.is_some() || meta.description.is_some() {
-        sqlx::query("UPDATE public.process_definitions SET label=coalesce($2,label),description=coalesce($3,description) WHERE id=$1")
+        let update = sqlx::query("UPDATE public.process_definitions
+            SET label=coalesce($2,label),description=coalesce($3,description)
+            WHERE id=$1 AND (label IS DISTINCT FROM coalesce($2,label)
+                OR description IS DISTINCT FROM coalesce($3,description))")
             .bind(row.id).bind(title).bind(meta.description).execute(&mut *tx).await?;
+        if update.rows_affected() == 1 {
+            facts.push(Fact::ProcessDefinitionUpdated);
+        }
     }
-    Ok(definition_detail::finish_read(tx, row.id, &actor, true)
+    Ok(definition_detail::finish_response(tx, row.id, &actor, true, facts)
         .await?
         .into_response())
 }

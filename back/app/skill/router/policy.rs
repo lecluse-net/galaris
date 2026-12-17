@@ -179,10 +179,10 @@ async fn set_global(
         skill_id: Some(id),
         ..policy::Filters::default()
     };
-    policy::change_global(&mut db, id, value).await?;
+    let changed = policy::change_global(&mut db, id, value).await?;
     let after = policy::matrix(&mut db, &filters, actor.user.id, true).await?;
     let response = assigned_authorization(library, after, query.agent_id).await?;
-    db.commit().await?;
+    Fact::SkillPermissionChanged.commit_if(db, changed).await?;
     Ok(response)
 }
 
@@ -199,7 +199,7 @@ async fn set_agent(
     service::lock_catalogue(&mut db).await?;
     require_agent(&mut db, agent, &actor, global).await?;
     record(&mut db, id).await?;
-    policy::assign(&mut db, policy::Assignment::Skill(id), agent, payload.state).await?;
+    let changed = policy::assign(&mut db, policy::Assignment::Skill(id), agent, payload.state).await?;
     let filters = policy::Filters {
         agent_id: Some(agent),
         skill_id: Some(id),
@@ -207,7 +207,7 @@ async fn set_agent(
     };
     let rows = policy::matrix(&mut db, &filters, actor.user.id, global).await?;
     let response = assigned_authorization(library, rows, agent).await?;
-    db.commit().await?;
+    Fact::SkillPermissionChanged.commit_if(db, changed).await?;
     Ok(response)
 }
 
@@ -236,7 +236,7 @@ async fn create_category(
     }
     let category =
         policy::change_category(&mut db, previous.map(|(id, _)| id), label, actor.user.id).await?;
-    db.commit().await?;
+    crate::core::events::Fact::SkillCategoryCreated.commit(db).await?;
     Ok((
         StatusCode::CREATED,
         Json(CategoryResult {
@@ -263,7 +263,7 @@ async fn rename_category(
         return Err(conflict("Une catégorie utilise déjà ce libellé"));
     }
     let category = policy::change_category(&mut db, Some(id), label, actor.user.id).await?;
-    db.commit().await?;
+    crate::core::events::Fact::SkillCategoryUpdated.commit(db).await?;
     Ok(Json(CategoryResult {
         category,
         affected_agent_ids: vec![],
@@ -285,7 +285,7 @@ async fn delete_category(
     let mut db = global_edit(&state, &actor, &headers).await?;
     require_category(&mut db, id).await?;
     let affected_skill_ids = policy::remove_category(&mut db, id, actor.user.id).await?;
-    db.commit().await?;
+    crate::core::events::Fact::SkillCategoryDeleted.commit(db).await?;
     Ok(Json(CategoryDeleted {
         affected_skill_ids,
         affected_agent_ids: Vec::new(),
@@ -312,14 +312,14 @@ async fn set_category_for_agent(
     let global = authorize::lock_any(&mut db, actor.user.id, actor.role_id, MANAGE_ALL).await?;
     require_agent(&mut db, agent, &actor, global).await?;
     require_category(&mut db, id).await?;
-    policy::assign(
+    let changed = policy::assign(
         &mut db,
         policy::Assignment::Category(id),
         agent,
         payload.state,
     )
     .await?;
-    db.commit().await?;
+    Fact::SkillCategoryPermissionChanged.commit_if(db, changed).await?;
     Ok(Json(CategoryAuthorization {
         category_id: id,
         agent_id: agent,
@@ -351,14 +351,14 @@ async fn assign_category(
         return Err(invalid("Identifiant de catégorie invalide"));
     }
     let mut db = global_edit(&state, &actor, &headers).await?;
-    record(&mut db, id).await?;
+    let previous = record(&mut db, id).await?;
     if let Some(category) = payload.category_id {
         require_category(&mut db, category).await?;
     }
     policy::set_category(&mut db, id, payload.category_id).await?;
     let row = record(&mut db, id).await?;
     let skill = io(move || Ok(row.inspect(&library))).await?;
-    db.commit().await?;
+    crate::core::events::Fact::SkillCategoryChanged.commit_if(db, previous.category_id != payload.category_id).await?;
     Ok(Json(CategoryAssignment {
         skill,
         affected_agent_ids: Vec::new(),

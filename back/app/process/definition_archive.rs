@@ -16,6 +16,7 @@ use sqlx::{Postgres, Transaction};
 use super::{definition_detail, run_access::NATIVE_WRITE_ACL, sharing_router::definition_access};
 use crate::core::{
     authorize,
+    events::Fact,
     http::{ApiError, AppState, query_flag},
     user::Actor,
 };
@@ -112,7 +113,7 @@ async fn archive(
         }
         discard(&mut tx, row.id).await?;
     }
-    sqlx::query(
+    let update = sqlx::query(
         "UPDATE public.process_definitions SET archived=$2,updated_at=clock_timestamp(),updated_by=$3
          WHERE id=$1 AND archived<>$2",
     )
@@ -121,7 +122,15 @@ async fn archive(
     .bind(actor.user.id)
     .execute(&mut *tx)
     .await?;
-    Ok(definition_detail::finish_read(tx, row.id, &actor, false)
+    let mut facts = Vec::new();
+    if update.rows_affected() == 1 {
+        facts.push(if archived {
+            Fact::ProcessDefinitionArchived
+        } else {
+            Fact::ProcessDefinitionRestored
+        });
+    }
+    Ok(definition_detail::finish_response(tx, row.id, &actor, false, facts)
         .await?
         .into_response())
 }
@@ -186,8 +195,12 @@ async fn restore(
     {
         return Ok(reply);
     }
-    store_revision(&mut tx, row.id, actor.user.id, &xml, sources.as_ref()).await?;
-    Ok(definition_detail::finish_read(tx, row.id, &actor, true)
+    let mut facts = Vec::new();
+    if store_revision(&mut tx, row.id, actor.user.id, &xml, sources.as_ref()).await? {
+        facts.push(Fact::ProcessDefinitionRevised);
+        facts.push(Fact::ProcessDefinitionRevisionRestored);
+    }
+    Ok(definition_detail::finish_response(tx, row.id, &actor, true, facts)
         .await?
         .into_response())
 }
@@ -208,7 +221,7 @@ pub(super) async fn store_revision(
     user: i32,
     xml: &str,
     sources: Option<&Value>,
-) -> Result<(), ApiError> {
+) -> Result<bool, ApiError> {
     let (revision, changed): (i32, bool) = sqlx::query_as(
         "WITH content AS (
             SELECT d.id,d.bpmn_xml IS DISTINCT FROM $2 OR
@@ -231,7 +244,7 @@ pub(super) async fn store_revision(
         .bind(id).bind(revision).bind(xml).bind(sources)
         .execute(&mut **tx).await?;
     }
-    Ok(())
+    Ok(changed)
 }
 
 #[cfg(test)]

@@ -142,7 +142,8 @@ async fn postgres_project_tasks() {
         )
         .unwrap(),
     );
-    let app = super::routes().with_state(AppState {
+    let events = crate::app::dream::events::Engine::default();
+    let app = super::routes().layer(axum::Extension(events.clone())).with_state(AppState {
         pool: pool.clone(),
         encryption: Some(encryption.clone()),
         secure_cookies: false,
@@ -164,7 +165,24 @@ async fn postgres_project_tasks() {
     // The concurrent create scenario checks the owner's first open task.
     let root = concurrent_edits(&owner).await;
     project_selection(&owner, &colleague).await;
+    let rules = ["file.created","file.renamed","attachment.linked","attachment.unlinked",
+        "file.access_gained","file.access_lost","share.granted","share.revoked"]
+        .map(|event| json!({"key":event,"event":event,"source":"project","enabled":true,
+            "level":"normal","actions":["refresh_dream"]}));
+    let revision: i32 = sqlx::query_scalar("INSERT INTO dream_event_rulesets(id,rules,published_by)
+        SELECT coalesce(max(id),0)+1,$1,$2 FROM dream_event_rulesets RETURNING id")
+        .bind(json!(rules)).bind(owner.user_id).fetch_one(&pool).await.unwrap();
+    events.refresh(&pool).await.unwrap();
     attachment_roundtrip(&pool, &owner, &colleague).await;
+    sqlx::query("DELETE FROM dream_event_deliveries d USING dream_event_occurrences e
+        WHERE d.occurrence_id=e.id AND e.ruleset_id=$1").bind(revision).execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM dream_event_occurrences WHERE ruleset_id=$1")
+        .bind(revision).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO dream_event_rulesets(id,rules,published_by) VALUES($1,'[]',$2)")
+        .bind(revision+1).bind(owner.user_id).execute(&pool).await.unwrap();
+    events.refresh(&pool).await.unwrap();
+    sqlx::query("DELETE FROM dream_event_rulesets WHERE published_by=$1")
+        .bind(owner.user_id).execute(&pool).await.unwrap();
     rollup(&owner, root).await;
     moving_and_revocation(&owner, &colleague).await;
     relations(&owner, &colleague).await;
@@ -697,6 +715,11 @@ async fn attachment_roundtrip(pool: &PgPool, owner: &Session, colleague: &Sessio
     ).bind(owner.user_id).bind(format!("reader-{}", Uuid::new_v4().simple()))
         .fetch_one(pool).await.unwrap();
     let uuid = Uuid::parse_str(file).unwrap();
+    let transitions = || sqlx::query_as::<_, (String,Option<i32>,Option<i32>)>(
+        "SELECT event_type,recipient_id,agent_id FROM dream_event_occurrences
+         WHERE resource_key=$1 AND (agent_id=$2 OR recipient_id=$3) ORDER BY created_at,id")
+        .bind(uuid).bind(agent).bind(colleague.user_id).fetch_all(pool);
+    assert!(transitions().await.unwrap().is_empty());
     let agent_reads = || async {
         let mut db = pool.acquire().await.unwrap();
         crate::app::file_share::managed_metadata(&mut db, agent, &[uuid]).await.unwrap().contains_key(&uuid)
@@ -735,9 +758,16 @@ async fn attachment_roundtrip(pool: &PgPool, owner: &Session, colleague: &Sessio
     colleague.apply(private, "attach", json!({"resource_uri":uri})).await;
     owner.apply(target, "comment", json!({"content":"Shared","resource_uris":[uri]})).await;
     share_task_project(owner, id, 3, revoke.clone()).await;
+    let grants = transitions().await.unwrap();
+    assert_eq!(grants.len(),2);
+    assert!(grants.contains(&("file.access_gained".into(),Some(colleague.user_id),None)));
+    assert!(grants.contains(&("file.access_gained".into(),None,Some(agent))));
     assert!(agent_reads().await);
     assert_eq!(read(colleague).send().await.unwrap().status(), StatusCode::NOT_FOUND);
     share_task_project(owner, target, 2, revoke).await;
+    let after = transitions().await.unwrap();
+    assert_eq!(after.len(),3);
+    assert!(after.contains(&("file.access_lost".into(),None,Some(agent))));
     assert!(!agent_reads().await);
     let mut db = pool.begin().await.unwrap();
     assert!(crate::app::file_share::open_managed_file(&mut db, &root, agent, uuid).await.is_err());
@@ -760,6 +790,13 @@ async fn attachment_roundtrip(pool: &PgPool, owner: &Session, colleague: &Sessio
     let read_copy = || colleague.client.get(&retained).bearer_auth(&colleague.token);
     assert_eq!(read_copy().send().await.unwrap().bytes().await.unwrap().as_ref(), b"example");
     colleague.apply(private, "detach", json!({"attachment_id":linked["id"]})).await;
+    let final_rights = transitions().await.unwrap();
+    assert!(final_rights.contains(&("file.access_lost".into(),Some(colleague.user_id),None)));
+    let changes: Vec<String> = sqlx::query_scalar(
+        "SELECT event_type FROM dream_event_occurrences WHERE resource_key=$1 AND
+         event_type IN ('file.created','file.renamed') ORDER BY created_at")
+        .bind(uuid).fetch_all(pool).await.unwrap();
+    assert_eq!(changes, ["file.created", "file.renamed"]);
     assert_eq!(read_copy().send().await.unwrap().status(), StatusCode::NOT_FOUND);
     assert!(sqlx::query_scalar::<_,bool>(
         "SELECT deleted_at IS NOT NULL AND NOT EXISTS(SELECT FROM file_user_access WHERE file_id=$1)

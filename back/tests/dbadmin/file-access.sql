@@ -33,12 +33,30 @@ VALUES(:'file',:task,'file://'||:'file');
 
 CREATE FUNCTION pg_temp.check_file_readers(target uuid, humans integer[], bots integer[], stage text)
 RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    grants jsonb;
 BEGIN
     IF ARRAY(SELECT user_id FROM file_user_access WHERE file_id=target ORDER BY user_id)
         <> ARRAY(SELECT unnest(humans) ORDER BY 1)
     OR ARRAY(SELECT agent_id FROM file_agent_access WHERE file_id=target ORDER BY agent_id)
         <> ARRAY(SELECT unnest(bots) ORDER BY 1) THEN
         RAISE EXCEPTION 'Unexpected file readers at %',stage;
+    END IF;
+    -- Check the projection used by the Project event producer even when the
+    -- last reader has left. Rebuilding rights alone never publishes a fact.
+    SELECT item->2 INTO STRICT grants
+      FROM jsonb_array_elements(project_file_readers(NULL,NULL,ARRAY[target])) item
+     WHERE item->>0=target::text;
+    IF ARRAY(SELECT (r->>1)::integer FROM jsonb_array_elements(grants) r
+            WHERE NOT (r->>0)::boolean ORDER BY 1)
+        <> ARRAY(SELECT unnest(humans) ORDER BY 1)
+    OR ARRAY(SELECT (r->>1)::integer FROM jsonb_array_elements(grants) r
+            WHERE (r->>0)::boolean ORDER BY 1)
+        <> ARRAY(SELECT unnest(bots) ORDER BY 1) THEN
+        RAISE EXCEPTION 'Unexpected event recipients at %',stage;
+    END IF;
+    IF EXISTS(SELECT FROM dream_event_occurrences WHERE resource_key=target) THEN
+        RAISE EXCEPTION 'Access maintenance published an event at %',stage;
     END IF;
 END $$;
 
@@ -64,9 +82,28 @@ INSERT INTO agent_teams(team_id,agent_id)
 VALUES(:team,:bot);
 
 SELECT pg_temp.check_file_readers(:'file', ARRAY[:person,:colleague], ARRAY[:bot], 'team grant');
-DELETE FROM team_users WHERE user_id=:colleague;
-DELETE FROM agent_teams WHERE agent_id=:bot;
+INSERT INTO agent_groups(name) VALUES('Second team') RETURNING id AS second_team \gset
+INSERT INTO share_grants(id,share_id,team_id)
+VALUES(gen_random_uuid(),:'policy',:second_team);
+INSERT INTO team_users(team_id,user_id) VALUES(:second_team,:colleague);
+INSERT INTO agent_teams(team_id,agent_id) VALUES(:second_team,:bot);
+DELETE FROM team_users WHERE team_id=:team AND user_id=:colleague;
+DELETE FROM agent_teams WHERE team_id=:team AND agent_id=:bot;
+SELECT pg_temp.check_file_readers(:'file', ARRAY[:person,:colleague], ARRAY[:bot], 'second team retained');
+DELETE FROM team_users WHERE team_id=:second_team AND user_id=:colleague;
+DELETE FROM agent_teams WHERE team_id=:second_team AND agent_id=:bot;
 SELECT pg_temp.check_file_readers(:'file', ARRAY[:person], '{}', 'team departure');
+
+INSERT INTO team_users(team_id,user_id) VALUES(:team,:colleague);
+INSERT INTO agent_teams(team_id,agent_id) VALUES(:team,:bot);
+INSERT INTO share_grants(id,share_id,user_id) VALUES(gen_random_uuid(),:'policy',:colleague);
+SELECT pg_temp.check_file_readers(:'file', ARRAY[:person,:colleague], ARRAY[:bot], 'direct and inherited');
+DELETE FROM share_grants WHERE share_id=:'policy' AND team_id=:team;
+SELECT pg_temp.check_file_readers(:'file', ARRAY[:person,:colleague], '{}', 'direct grant retained');
+SELECT refresh_share_access(ARRAY[:'policy'::uuid]);
+SELECT pg_temp.check_file_readers(:'file', ARRAY[:person,:colleague], '{}', 'grant projection rebuilt');
+DELETE FROM share_grants WHERE share_id=:'policy' AND user_id=:colleague;
+SELECT pg_temp.check_file_readers(:'file', ARRAY[:person], '{}', 'last direct grant removed');
 
 INSERT INTO project_task_comments(task_id,content,author_user_id)
 VALUES(:task,'Note',:person)

@@ -29,6 +29,7 @@ use crate::{
     },
     core::{
         authorize,
+        events::Fact,
         http::{ApiError, AppState},
         params::crypto::Encryption,
         user::Actor,
@@ -237,7 +238,7 @@ async fn prune(pool: &PgPool) -> Result<(), ApiError> {
     Ok(())
 }
 
-async fn admit(
+pub(super) async fn admit(
     pool: &PgPool,
     key: &Encryption,
     calendar: i32,
@@ -279,7 +280,7 @@ async fn admit(
             },
         )
         .await?;
-        tx.commit().await?;
+        Fact::CalendarActionCancelled.commit(tx).await?;
         return Ok(());
     }
     if row.action_key != "event:start" && !row.action_key.starts_with("ical:") {
@@ -287,7 +288,7 @@ async fn admit(
         if action.as_ref().map(|action| action.revision) != row.action_revision || action.is_none()
         {
             status(&mut tx, trigger, "cancelled", "stale_context").await?;
-            tx.commit().await?;
+            Fact::CalendarActionCancelled.commit(tx).await?;
             return Ok(());
         }
         snapshot.instructions = decrypt(
@@ -303,13 +304,13 @@ async fn admit(
         ical::find_occurrence(&root, zone, &row.recurrence_key).map_err(invalid)?
     else {
         status(&mut tx, trigger, "cancelled", "stale_context").await?;
-        tx.commit().await?;
+        Fact::CalendarActionCancelled.commit(tx).await?;
         return Ok(());
     };
     let observed = ical::occurrence(&component, zone).map_err(invalid)?;
     if observed.status.eq_ignore_ascii_case("CANCELLED") {
         status(&mut tx, trigger, "cancelled", "stale_context").await?;
-        tx.commit().await?;
+        Fact::CalendarActionCancelled.commit(tx).await?;
         return Ok(());
     }
     let now = Utc::now();
@@ -318,7 +319,7 @@ async fn admit(
     if now > row.occurrence_at + grace {
         if row.occurrence_at >= observed.start || now > observed.start + grace {
             status(&mut tx, trigger, "skipped", "deadline_missed").await?;
-            tx.commit().await?;
+            Fact::CalendarActionSkipped.commit(tx).await?;
             return Ok(());
         }
         snapshot.payload["missed_notification_at"] = json!(row.occurrence_at);
@@ -349,7 +350,7 @@ async fn admit(
     let encrypted =
         key.encrypt(&serde_json::to_string(&snapshot).map_err(|_| ApiError::internal())?);
     let mut attempt = tx.begin().await?;
-    if let Some(definition) = event.process_definition_id {
+    let outcome = if let Some(definition) = event.process_definition_id {
         match process_admission::admit_calendar(
             &mut attempt,
             feed.agent_id,
@@ -365,57 +366,61 @@ async fn admit(
                      status='submitted',error_message=NULL,completed_at=$5,lease_token=NULL,lease_expires_at=NULL
                      WHERE id=$1")
                     .bind(trigger).bind(run).bind(scheduled).bind(encrypted).bind(now).execute(&mut *tx).await?;
+                Fact::CalendarActionSubmitted
             }
             Err(error) => {
                 attempt.rollback().await?;
-                let reason = match &error {
+                match error {
                     process_admission::Error::Storage(error) => {
                         tracing::warn!(%trigger, %error, "Calendar Process admission could not be committed");
                         status(&mut tx, trigger, "error", "process_admission_failed").await?;
-                        tx.commit().await?;
-                        return Ok(());
                     }
-                    process_admission::Error::Unsupported => {
-                        tracing::warn!(%trigger, definition, "Calendar Process is outside the Rust execution profile");
-                        "process_unavailable"
+                    process_admission::Error::Unsupported | process_admission::Error::Unavailable => {
+                        if matches!(error, process_admission::Error::Unsupported) {
+                            tracing::warn!(%trigger, definition, "Calendar Process is outside the Rust execution profile");
+                        }
+                        sqlx::query("UPDATE public.calendar_triggers SET status='error',
+                            error_message='process_unavailable',completed_at=$2,
+                            lease_token=NULL,lease_expires_at=NULL WHERE id=$1")
+                            .bind(trigger).bind(now).execute(&mut *tx).await?;
                     }
-                    process_admission::Error::Unavailable => "process_unavailable",
-                };
-                sqlx::query("UPDATE public.calendar_triggers SET status='error',error_message=$2,completed_at=$3,
-                      lease_token=NULL,lease_expires_at=NULL WHERE id=$1")
-                    .bind(trigger).bind(reason).bind(now).execute(&mut *tx).await?;
+                }
+                Fact::CalendarActionFailed
             }
         }
-        tx.commit().await?;
-        return Ok(());
-    }
-    match admit_calendar(
-        pool,
-        &mut attempt,
-        key,
-        CalendarDraft {
-            trigger,
-            agent: feed.agent_id,
-            label: &snapshot.label,
-            instructions: &snapshot.instructions,
-            context: &snapshot.payload,
-        },
-    )
-    .await
-    {
-        Ok(work) => {
-            attempt.commit().await?;
-            sqlx::query("UPDATE public.calendar_triggers SET work_id=$2,occurrence_at=$3,dispatch_encrypted=$4,
-               status='submitted',error_message=NULL,completed_at=$5,lease_token=NULL,lease_expires_at=NULL
-               WHERE id=$1").bind(trigger).bind(work).bind(scheduled).bind(encrypted).bind(now).execute(&mut *tx).await?;
+    } else {
+        match admit_calendar(
+            pool,
+            &mut attempt,
+            key,
+            CalendarDraft {
+                trigger,
+                agent: feed.agent_id,
+                label: &snapshot.label,
+                instructions: &snapshot.instructions,
+                context: &snapshot.payload,
+            },
+        )
+        .await
+        {
+            Ok(work) => {
+                attempt.commit().await?;
+                sqlx::query("UPDATE public.calendar_triggers SET work_id=$2,occurrence_at=$3,dispatch_encrypted=$4,
+                   status='submitted',error_message=NULL,completed_at=$5,lease_token=NULL,lease_expires_at=NULL
+                   WHERE id=$1").bind(trigger).bind(work).bind(scheduled).bind(encrypted).bind(now).execute(&mut *tx).await?;
+                Fact::CalendarActionSubmitted
+            }
+            Err(error) => {
+                attempt.rollback().await?;
+                tracing::warn!(%trigger,kind=?std::mem::discriminant(&error), "Calendar Work was not admitted");
+                status(&mut tx, trigger, "error", "work_admission_failed").await?;
+                Fact::CalendarActionFailed
+            }
         }
-        Err(error) => {
-            attempt.rollback().await?;
-            tracing::warn!(%trigger,kind=?std::mem::discriminant(&error), "Calendar Work was not admitted");
-            status(&mut tx, trigger, "error", "work_admission_failed").await?;
-        }
-    }
-    tx.commit().await?;
+    };
+    // A retryable error remains eligible on subsequent polls. Emit the
+    // transition once, and still report a later successful submission.
+    outcome.commit_if(tx, outcome != Fact::CalendarActionFailed || row.status != "error").await?;
     Ok(())
 }
 
@@ -578,7 +583,7 @@ pub(super) async fn relaunch(
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,clock_timestamp(),$11,'scheduled')")
         .bind(id).bind(calendar).bind(event.id).bind(&original.recurrence_key).bind(&original.action_key).bind(action_revision)
         .bind(number).bind(event.revision).bind(fingerprint).bind(&event.uid).bind(encrypted).execute(&mut *tx).await?;
-    tx.commit().await?;
+    Fact::CalendarActionRelaunched.commit(tx).await?;
     Ok((
         StatusCode::CREATED,
         Json(

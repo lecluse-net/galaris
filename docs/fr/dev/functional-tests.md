@@ -46,6 +46,177 @@ et conserver l’unique écriture.
 d’erreur volumineuse. `make tests-rust-console-admin` vérifie l’unicité
 du lancement et le délai d’expiration avec le compte intégré v2.
 
+`make tests ARGS=--events` exerce le pilote Fichiers et Projets sur deux serveurs
+Rust et un PostgreSQL jetables. Le parcours vérifie l’accès aux octets, les
+notifications ciblées, l’annulation d’une révocation sur erreur d’admission,
+la suspension et la reprise de Dream. Les mesures sous `artifacts/events/`
+comparent les commandes de partage pour 1 et 100 bénéficiaires avec une
+file initialement vide, en retard puis en reprise. Après arrêt du second serveur,
+le premier doit reprendre le suivi sans redémarrage. Chromium rouvre Dream,
+vérifie l’absence d’erreur serveur et relance une seule action en échec.
+
+`make tests ARGS=--events-admin` isole l’installation par-dessus un historique,
+la publication et la reprise ciblée dans Chromium, puis une restauration PostgreSQL
+sur une seconde base. La purge laisse intacts les identifiants de déduplication et
+les branches d’une occurrence en erreur. Le test vérifie les lots de 500, 1 puis 0.
+Il vérifie aussi la conservation des livraisons lors de la mise à niveau, le
+compteur d’expirations après restauration et reprise, et les statistiques par
+branche et par priorité avec des délais connus, dont un résultat hors fenêtre.
+Sur mobile, il ouvre les livraisons d’une seule branche, les deux actions
+d’une même occurrence et les livraisons du reçu source.
+Les scénarios de composant `dream-events.spec.mjs` couvrent un conflit de publication,
+la perte de droits, la consultation mobile, le chargement à la demande, une
+réponse tardive après ouverture d’un autre reçu et la reprise d’une erreur
+au-delà de la première page. Un refus à l’ouverture du reçu doit effacer les
+règles et l’historique chargés. Une nouvelle lecture autorisée les rétablit.
+Le parcours HTTP des reçus Dream retire le droit
+de configuration sans retirer le droit d’édition. Toute publication, suspension,
+réactivation ou relance doit alors renvoyer 403 et préserver l’état précédent.
+
+`make tests ARGS=--events-consumers` vérifie les parcours propriétaires conservés
+en parallèle des signaux. Deux équipes donnent accès au même fichier. Un humain
+et un agent ne perdent la lecture qu’après leur départ de la seconde équipe.
+Pour une attente Process, un signal émis à l’échéance cède la priorité au timer.
+Deux signaux antérieurs ne produisent qu’un reçu de réveil.
+La suite couvre aussi l’envoi Mail incertain, les brouillons
+et la réponse Chat, les callbacks Process, les décisions Goal, les droits sur les
+documents et compétences, les sessions et les extensions. Une réussite ne démontre
+pas l’émission d’un événement conditionnel.
+
+`make tests ARGS=--events-commands` lance les commandes HTTP sur le serveur
+installé. Le premier parcours modifie le délai et le contact Web Push pendant
+une pause de Dream. Il vérifie la reprise, une nouvelle désactivation et le
+retour à la valeur par défaut. Les écritures équivalentes ne créent aucun
+événement de transition. Pour les autres parcours, le client laisse Dream
+en pause, publie une révision par parcours et compare les types et les
+quantités de livraisons en attente.
+Les refus, conflits et rejeux ne doivent créer aucune livraison supplémentaire.
+La sauvegarde à l’identique d’un sujet, d’un souvenir, d’un jeu de données du Lab
+ou d’une définition de processus externe conserve la même révision ou le même
+enregistrement. La suite distingue les changements de métadonnées, de BPMN,
+de propriétaire et d’archivage des définitions natives. Elle vérifie deux
+écritures concurrentes d’un paramètre de connexion, la conservation d’un
+secret et la modification du caractère imposé d’un paramètre global.
+Le reçu de maintenance manuelle reste soumis aux droits de lecture.
+Le rejet d’une livraison annule le classement par sujet, le dépôt d’une
+pièce jointe ou la mise en sourdine d’un salon. Le classement en lot vérifie
+le retrait de l’ancien sujet et l’ajout au nouveau après un conflit de version.
+L’invitation utilise un serveur SMTP synthétique sur le réseau interne du test.
+Hors du premier parcours, le contrôle des livraisons s’arrête à leur admission.
+
+`make tests ARGS=--events-producers` exécute séparément les scénarios Rust
+sélectionnés sur PostgreSQL jetable. Le binaire de test compte les noms des
+événements après validation de la transaction et vérifie leur multiplicité.
+Il n’enregistre aucun contenu métier. Ce contrôle reste possible sans règle
+active. Pour l’Agenda, il distingue les admissions Work et Process, les
+échecs répétés, l’annulation et la relance. Pour les connexions, il couvre
+aussi les changements de portée, de délégation et d’héritage des droits.
+La bibliothèque vérifie les liens vers Données et Process, les références
+internes présentes plusieurs fois et les consentements des applications
+documentaires. Le scénario Chat compare deux membres et une identité distante.
+La livraison et l’effet chez le destinataire ont leurs propres contrôles.
+
+Les scénarios `postgres_file_index_` vérifient la relecture des URI, les listes
+tronquées, les doublons, les déplacements et l’annulation HTTP. Ils contrôlent
+ensemble l’état du catalogue et les livraisons Dream, y compris après perte de
+réservation, échec de projection et changement des paramètres de connexion.
+
+Le scénario HTTP `domains` rapproche le catalogue du serveur et les deux
+inventaires du projet par identifiant, source et niveau. Il exerce l’annulation
+d’une modification si la livraison échoue, le rejeu, la progression des tâches
+parentes, les connexions, les rôles, les catégories de compétences et les dossiers.
+La configuration Projet couvre le refus d’accès et la sauvegarde identique.
+Les objectifs couvrent un changement de référent et de cadence, la reprise,
+une demande de lancement répétée, la pause et la clôture. Les demandes
+restent en attente pendant le contrôle du rejeu.
+Le test `postgres_goal_recurrence_projects_and_recovers_exact_durable_passage`
+examine ensuite les livraisons des cycles réels, y compris les admissions concurrentes
+et les décisions Process. Le parcours de fiche agent répète deux changements d’équipe.
+Le parcours Compétences rejoue une modification de politique et injecte un refus
+d’admission avec réutilisation de la clé de paquet.
+Dans l’agenda, il distingue un déplacement à durée constante d’une prolongation.
+Un doublon sur le même UID et une écriture sur une ancienne révision restent silencieux.
+Le test Rust `event_launch_domain_signals_are_source_bound_and_payload_free`
+vérifie le routage de chaque signal métier. La vérification d’un producteur
+nécessite aussi son parcours de commande.
+
+Le parcours d’indexation rapproche les réservations, réussites et échecs
+de Dream des actualisations effectivement livrées. Une actualisation ne peut
+pas créer une nouvelle exécution à surveiller. Le parcours `cache` ouvre dix
+fois le catalogue avec une règle active et compte les relectures des règles
+dans PostgreSQL. Il tolère le renouvellement périodique des serveurs.
+La mesure des transactions de partage exclut toute lecture du registre.
+
+`make tests ARGS=--events-files` vérifie la reprise d’une projection dont le bail
+a expiré. L’échec de la tentative suivante programme un seul nouvel essai. Une
+fois le budget épuisé, le reçu reste en erreur sans bail. Le test contrôle
+également l’ordre des réservations, démarrages et résultats, leur lien vers le
+même reçu et le refus d’accès d’un tiers. Il isole les parcours HTTP, Samba et WebDAV inclus dans
+`--events`. Un serveur Samba jetable héberge un fichier synthétique. Le client
+crée la connexion par HTTP, liste le dossier et renomme le fichier. Il tente
+ensuite de renommer le dossier vers une destination occupée (409), puis vers
+une destination libre. Le test vérifie les octets sur Samba, l’identité dans
+le catalogue, un seul réveil immédiat et une livraison Dream par fait attendu.
+
+Le même scénario demande un parcours récursif et contrôle les liens Mémoire,
+les limites de profondeur et de nombre d’entrées, puis la reprise sur 501 fichiers.
+Une contrainte SQL rejette la dernière écriture d’une page pour vérifier son
+annulation intégrale. Le test suspend Samba pendant une lecture puis annule
+le parcours ou change la connexion avant de rendre la réponse au serveur.
+Le test PostgreSQL de l’ordonnanceur vérifie aussi la reprise après expiration
+de la réservation et l’épuisement des tentatives.
+
+Le client Nextcloud interroge un serveur HTTP WebDAV synthétique. Deux inventaires
+récursifs vérifient l’encodage des noms, la séparation des connexions et le maintien
+d’un fichier absent de la seconde liste, sans nouvelle observation ni suppression.
+
+Dans cette même suite, deux comptes Mail synthétiques reçoivent chacun une
+référence identique. Le parcours HTTP vérifie la portée de la règle `high`,
+le refus sans habilitation ou sur reçu bloqué, l’annulation de la création du
+travail si la file refuse le reçu et l’unicité lors de deux demandes concurrentes.
+Il retire `mail_process` après réservation et contrôle le motif `access_lost`.
+Les travaux restent en pause et aucune requête ne part vers un fournisseur.
+
+Le parcours suspend puis réactive une seule règle depuis deux serveurs. Il
+contrôle les refus d’accès, les conflits de révision et la conservation des
+demandes en attente. Il fige une instance, refuse ensuite le renouvellement
+de sa présence et vérifie que la modification refusée après expiration
+laisse les droits et la version du projet intacts. Un changement de filtre
+pendant une admission bloque l’ancien appel direct à la confirmation.
+
+Un verrou concurrent ne doit pas faire annoncer deux fois le même créneau.
+Une demande attend sans tentative pendant un travail et un appel simultanés.
+Après leur fin, le test provoque l’échec d’une autre action et vérifie que
+seule celle-ci est reprise, à partir de son échéance et sous deux secondes.
+
+Le parcours PDF partage deux pièces jointes et un fichier texte dont le nom
+se termine par `.pdf`. Il vérifie la simulation, les deux onglets du lecteur
+et l’absence de signal chez un tiers. Une erreur injectée à la confirmation
+des résumés annule leur écriture et conserve le classement. Le retrait d’un
+partage empêche la reprise du résumé et de la miniature suspendue pour ce PDF.
+Pour l’autre PDF, le test vérifie les extraits paginés et les octets WebP
+depuis le navigateur de fichiers, puis relit les reçus sur un second serveur.
+
+La série à 100 bénéficiaires vérifie que le retard diminue pendant les
+nouvelles admissions. Le scénario de suivi compare les signaux WebSocket
+réellement reçus et les reçus par destinataire. Il sépare les projets et les
+versions et vérifie les règles suspendues. Le refus d’un reçu secondaire laisse
+l’action principale aboutir. Son propre échec annule le signal et les reçus
+associés. La pause configurée se mesure entre les opérations qui émettent
+les signaux. Sur une file arrêtée de 6 000 demandes du même projet, le test
+vérifie l’ordre des trois priorités et mesure le délai de la première demande,
+placée en `low`.
+
+Dans Chromium, `back/tests/events-browser.mjs` ouvre un fichier partagé dans
+deux onglets Fichiers et depuis une tâche Projet. Le retrait ferme ces trois
+aperçus et laisse le second fichier ouvert sans télécharger à nouveau ses octets.
+Le test mesure séparément la fermeture après signal local, le retour en ligne
+et le rattrapage périodique après un retrait sur l’autre serveur. Il change
+ensuite de compte et recharge la page. Les tests de composants
+`file-browser.spec.mjs` et `project-attachments.spec.mjs` retardent les réponses
+pour vérifier le refus d’une ancienne autorisation et la continuité d’une
+lecture toujours autorisée.
+
 `app/document/tests/test_mindmap.py` couvre les conversions structurelles, l’import
 dans la bibliothèque, l’export d’une révision sous ACL et les commandes MCP atomiques.
 `front/browser-tests/mindmap.spec.mjs` exerce la création d’une branche au clavier,
@@ -76,9 +247,11 @@ baseline frontend. Ces garanties ne remplacent pas les E2E de l'application asse
 Le catalogue de services et le YAML autonome sont couverts par
 `app/services/tests/test_service_catalog.py` : icônes SVG/PNG/GIF, ancien YAML, absence de
 secrets distribués, compatibilité et actualisation atomique avec repli hors ligne.
-`app/services/tests/test_naming_migration.py` vérifie les identités, les connexions, les
-secrets et les droits. `back/tests/dbadmin/service-naming.sh` couvre la convergence
-native, les échecs et le rejeu. Le test de configuration de la messagerie vérifie que changer
+`back/tests/dbadmin/service-naming.sh` vérifie les identités, les connexions,
+les secrets et les droits. Il exige un refus si deux services distincts
+occupent les noms historique et courant. Avec une identité unique, il suit
+le passage de `tool_admin` à `service`, les politiques et les reçus lors du rejeu.
+Le test de configuration de la messagerie vérifie que changer
 le driver n'actualise pas le catalogue des Services.
 `front/browser-tests/service-catalog.spec.mjs` couvre la copie, la reprise après échec de
 sauvegarde, la conservation des paramètres et les permissions. À l'import YAML, il vérifie

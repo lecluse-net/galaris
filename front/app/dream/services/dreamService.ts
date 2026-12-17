@@ -1,4 +1,5 @@
-import { api } from '@/core/api'
+import { isAxiosError } from 'axios'
+import { api, isCancelledRequest } from '@/core/api'
 import type {
   DreamOverview,
   DreamReceiptDetail,
@@ -6,6 +7,10 @@ import type {
   DreamReceiptStatus,
   DreamRuntimeView,
 } from '../types'
+
+export function dreamRequestDenied(error: unknown) {
+  return isCancelledRequest(error) || isAxiosError(error) && [401, 403].includes(error.response?.status ?? 0)
+}
 
 export const dreamService = {
   async runtime(): Promise<DreamRuntimeView> {

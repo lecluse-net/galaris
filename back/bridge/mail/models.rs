@@ -23,6 +23,7 @@ const MAIL_INBOUND_RECEIPTS: Model = Model {
         C::required("waiting_contexts", "jsonb"),
         C::optional("authorized_at", "timestamptz"),
         C::optional("admitted_at", "timestamptz"),
+        C::optional("work_id", "uuid"),
         C::optional("read_at", "timestamptz"),
         C::optional("error", "varchar(255)"),
         C::required("created_at", "timestamptz").default("now()"),
@@ -36,10 +37,12 @@ const MAIL_INBOUND_RECEIPTS: Model = Model {
     foreign_keys: &[
         "FOREIGN KEY (agent_id) REFERENCES agents (id) ON DELETE SET NULL",
         "FOREIGN KEY (authorization_id) REFERENCES service_action_authorizations (id) ON DELETE RESTRICT",
+        "FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE SET NULL",
         "FOREIGN KEY (connection_id) REFERENCES connections (id) ON DELETE SET NULL",
     ],
     indexes: &[
         I::new("ix_mail_inbound_agent_created", &["agent_id", "created_at"]),
+        I::new("ix_mail_inbound_work", &["work_id"]),
         I::new("ix_mail_inbound_receipts_agent_id", &["agent_id"]),
         I::new(
             "ix_mail_inbound_receipts_authorization_id",

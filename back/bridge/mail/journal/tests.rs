@@ -466,7 +466,7 @@ async fn postgres_mail_journal_projects_scoped_receipts_review_and_work_without_
         title,options,metadata) VALUES($1,$2,'tool_action_authorization',$3,$4,'Synthetic decision',$5,$6)")
         .bind(interaction).bind(&label[..12]).bind(agent).bind(format!("user:{owner}"))
         .bind(json!([{"id":"deny","label":"No"},{"id":"allow","label":"Yes"}]))
-        .bind(json!({"idempotency_key":format!("authorization:{permit}")}))
+        .bind(json!({"idempotency_key":format!("authorization:{permit}"),"authorization_request_id":permit}))
         .execute(&pool).await.unwrap();
     let rejected = successful(decision(&owner_jwt, "reject")).await;
     assert_eq!(rejected["status"], "rejected");

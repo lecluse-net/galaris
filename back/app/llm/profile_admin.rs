@@ -245,7 +245,7 @@ async fn create(
     .fetch_one(&mut *tx)
     .await?;
     super::configured_models::normalize_dates(&mut p)?;
-    tx.commit().await?;
+    crate::core::events::Fact::LlmProviderProfileCreated.commit(tx).await?;
     Ok((StatusCode::CREATED, Json(p)))
 }
 
@@ -390,7 +390,7 @@ async fn update(
     if let Some(callback) = notify {
         (callback.0)(&mut tx).await?;
     }
-    tx.commit().await?;
+    crate::core::events::Fact::LlmProviderProfileUpdated.commit(tx).await?;
     Ok(Json(p))
 }
 
@@ -533,7 +533,7 @@ async fn remove(
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    tx.commit().await?;
+    crate::core::events::Fact::LlmProviderProfileRemoved.commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

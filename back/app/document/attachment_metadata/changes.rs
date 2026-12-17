@@ -208,7 +208,7 @@ async fn detach_manifest(
                 )
             })?;
     }
-    tx.commit().await?;
+    crate::core::events::Fact::DocumentAttachmentRemoved.commit(tx).await?;
     super::super::after_document_updates(&state.pool, &[document], actor.user.id).await;
     Ok(StatusCode::NO_CONTENT)
 }

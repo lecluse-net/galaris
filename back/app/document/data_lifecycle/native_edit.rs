@@ -140,7 +140,7 @@ async fn save(
     if let Some(text) = text {
         let changed = super::super::text_edit::publish(&mut tx, &actor, &editor, id, edit, text).await?;
         let output = editor.public(&mut tx, id).await?;
-        tx.commit().await?;
+        crate::core::events::Fact::DocumentContentRevised.commit_if(tx, changed).await?;
         if changed {
             super::super::after_document_updates(&state.pool, &[id], actor.user.id).await;
         }
@@ -202,8 +202,23 @@ async fn save(
     } else {
         false
     };
+    use crate::core::events::Fact;
+    let renamed = metadata.title.is_some();
+    let keywords = metadata.keywords.is_some();
     let edited = write_metadata(&mut tx, &actor, &row, metadata, !saved).await?;
-    finish(&state, tx, &editor, id, saved || edited, saved).await
+    let mut facts = Vec::new();
+    if saved || edited {
+        facts.push(Fact::DocumentUpdated);
+    }
+    if saved {
+        facts.push(Fact::DocumentContentRevised);
+    }
+    if edited {
+        facts.push(Fact::DocumentMetadataChanged);
+        if renamed { facts.push(Fact::DocumentRenamed); }
+        if keywords { facts.push(Fact::DocumentKeywordsChanged); }
+    }
+    finish(&state, tx, &editor, id, facts, saved).await
 }
 
 async fn restore(
@@ -250,7 +265,8 @@ async fn restore(
         }
         replace_with_author(&mut tx, &actor, &mut row, &source, editor.author_user()).await?
     };
-    finish(&state, tx, &editor, id, changed, changed).await
+    let facts = if changed { vec![crate::core::events::Fact::DocumentRevisionRestored] } else { vec![] };
+    finish(&state, tx, &editor, id, facts, changed).await
 }
 
 // Parse a sealed version outside the sharing lock, exactly as for autosave.
@@ -293,7 +309,7 @@ async fn restore_text(
     drop(source);
     let changed = super::super::text_edit::publish(&mut tx, actor, &editor, id, edit, prepared).await?;
     let output = editor.public(&mut tx, id).await?;
-    tx.commit().await?;
+    crate::core::events::Fact::DocumentRevisionRestored.commit_if(tx, changed).await?;
     if changed {
         super::super::after_document_updates(&state.pool, &[id], actor.user.id).await;
     }
@@ -315,7 +331,7 @@ async fn finish(
     mut tx: Transaction<'static, Postgres>,
     editor: &Editor,
     id: Uuid,
-    changed: bool,
+    facts: Vec<crate::core::events::Fact>,
     saved: bool,
 ) -> Result<Json<Value>, ApiError> {
     if saved {
@@ -330,11 +346,12 @@ async fn finish(
              CASE WHEN summary_resource_id<>'' THEN chr(10)||$2 ELSE '' END WHERE id=$1"
         ).bind(id).bind(summary).execute(&mut *tx).await?;
     }
+    let changed = !facts.is_empty();
     if changed {
         super::super::realtime::publish_update(&mut tx, id).await?;
     }
     let output = editor.public(&mut tx, id).await?;
-    tx.commit().await?;
+    crate::core::events::commit(tx, facts).await?;
     if changed {
         super::super::after_document_updates(&state.pool, &[id], editor.user).await;
     }

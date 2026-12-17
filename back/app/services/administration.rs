@@ -122,7 +122,7 @@ async fn create(
         definitions::create_locked(&mut tx, body, state.encryption.as_deref()).await?,
         &headers,
     )?;
-    tx.commit().await?;
+    crate::core::events::Fact::ServiceCreated.commit(tx).await?;
     Ok((StatusCode::CREATED, Json(definition)))
 }
 
@@ -141,11 +141,10 @@ async fn update(
     if !lock_service(&mut tx, id).await? {
         return Err(not_found(&headers));
     }
-    let definition = definition_result(
-        definitions::write_locked(&mut tx, id, body, state.encryption.as_deref()).await?,
-        &headers,
-    )?;
-    tx.commit().await?;
+    let outcome = definitions::write_locked(&mut tx, id, body, state.encryption.as_deref()).await?;
+    let changed = matches!(&outcome, definitions::Outcome::Updated { changed: true, .. });
+    let definition = definition_result(outcome, &headers)?;
+    crate::core::events::Fact::ServiceUpdated.commit_if(tx, changed).await?;
     Ok(Json(definition))
 }
 
@@ -274,8 +273,9 @@ async fn write_globals(
     let next =
         parameters::update_globals(&schema, &params, body.params, state.encryption.as_deref())
             .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error))?;
+    let changed = parameters::globals_changed(&schema, &params, &next, state.encryption.as_deref());
     let result = persist_globals(&mut tx, id, &schema, next).await?;
-    tx.commit().await?;
+    crate::core::events::Fact::ServiceGlobalParametersChanged.commit_if(tx, changed).await?;
     Ok(Json(result))
 }
 

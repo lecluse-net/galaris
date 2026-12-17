@@ -18,18 +18,32 @@ struct Task {
     editable: bool,
     orphan: bool,
     progress: i16,
+    status: String,
+    archived: bool,
+    owner_user_id: Option<i32>,
+    owner_agent_id: Option<i32>,
+    fields: Value,
     has_children: bool,
     description: String,
+    readers: Option<access_events::Capture>,
 }
 
 async fn task(db: &mut PgConnection, a: &Caller, id: i32) -> Result<Task> {
+    task_with_files(db, a, id, None).await
+}
+
+async fn task_with_files(db: &mut PgConnection, a: &Caller, id: i32, added: Option<Vec<Uuid>>) -> Result<Task> {
     sqlx::query_as(concat!(include_str!("acl.sql"),
       " SELECT t.project_id,t.parent_id,t.lock_version,v.owned,v.editable,t.progress,t.description,
+       s.code AS status,t.archived_at IS NOT NULL AS archived,t.owner_user_id,t.owner_agent_id,
+       jsonb_build_object('title',t.title,'priority',t.priority,'tracker',t.tracker_id,
+        'category',t.category_id,'start',t.start_date,'due',t.due_date) AS fields,
+       CASE WHEN $5::uuid[] IS NOT NULL THEN project_file_readers(NULL,t.id,$5) END AS readers,
        NOT EXISTS(SELECT FROM users WHERE id=t.owner_user_id AND is_active)
        AND NOT EXISTS(SELECT FROM agents WHERE id=t.owner_agent_id AND deleted_at IS NULL) AS orphan,
        EXISTS(SELECT FROM project_tasks c WHERE c.parent_id=t.id AND c.archived_at IS NULL AND c.deleted_at IS NULL) AS has_children
-       FROM visible v JOIN project_tasks t ON t.id=v.id WHERE v.id=$4"))
-    .bind(a.user).bind(a.agent).bind(a.admin).bind(id).fetch_optional(db).await?.ok_or_else(missing)
+       FROM visible v JOIN project_tasks t ON t.id=v.id JOIN project_task_status s ON s.id=t.status_id WHERE v.id=$4"))
+    .bind(a.user).bind(a.agent).bind(a.admin).bind(id).bind(added).fetch_optional(db).await?.ok_or_else(missing)
 }
 
 async fn destination(
@@ -143,14 +157,14 @@ async fn create(db: &mut PgConnection, a: &Caller, p: &Value) -> Result<i32> {
     .bind(a.user).bind(title).bind(user).bind(agent).bind(parent).bind(project).fetch_one(db).await.map_err(input_error)
 }
 
-async fn edit(db: &mut PgConnection, id: i32, p: &Value) -> Result<Option<String>> {
+async fn edit(db: &mut PgConnection, id: i32, p: &Value) -> Result<(Option<String>, Value)> {
     let description = p.get("description").map(html).transpose()?;
     if let Some(title) = p.get("title")
         && !title.is_string()
     {
         return Err(invalid());
     }
-    let updated=sqlx::query(
+    let updated=sqlx::query_scalar(
        "UPDATE project_tasks t SET title=coalesce(btrim($2->>'title'),title),description=coalesce($3,description),
         priority=coalesce(($2->>'priority')::project_task_priority,priority),
         tracker_id=coalesce(($2->>'tracker_id')::integer,tracker_id),
@@ -160,15 +174,15 @@ async fn edit(db: &mut PgConnection, id: i32, p: &Value) -> Result<Option<String
         WHERE id=$1 AND ($2->>'tracker_id' IS NULL OR tracker_id=($2->>'tracker_id')::integer OR EXISTS(
            SELECT FROM project_trackers WHERE id=($2->>'tracker_id')::integer AND archived_at IS NULL))
         AND ($2->>'category_id' IS NULL OR category_id=($2->>'category_id')::integer OR EXISTS(
-           SELECT FROM project_categories WHERE id=($2->>'category_id')::integer AND archived_at IS NULL))")
-    .bind(id).bind(p).bind(&description).execute(db).await.map_err(input_error)?;
-    if updated.rows_affected() != 1 {
-        return Err(invalid());
-    }
-    Ok(description)
+           SELECT FROM project_categories WHERE id=($2->>'category_id')::integer AND archived_at IS NULL))
+        RETURNING jsonb_build_object('title',t.title,'priority',t.priority,'tracker',t.tracker_id,
+        'category',t.category_id,'start',t.start_date,'due',t.due_date)")
+    .bind(id).bind(p).bind(&description).fetch_optional(db).await.map_err(input_error)?
+    .ok_or_else(invalid)?;
+    Ok((description, updated))
 }
 
-async fn transition(db: &mut PgConnection, id: i32, t: &Task, p: &Value) -> Result<()> {
+async fn transition(db: &mut PgConnection, id: i32, t: &Task, p: &Value) -> Result<(bool, i16)> {
     if t.has_children {
         return Err(conflict());
     }
@@ -200,7 +214,7 @@ async fn transition(db: &mut PgConnection, id: i32, t: &Task, p: &Value) -> Resu
     if result.rows_affected() != 1 {
         return Err(invalid());
     }
-    Ok(())
+    Ok((status != t.status, value))
 }
 
 async fn attach(
@@ -209,6 +223,7 @@ async fn attach(
     id: i32,
     comment: Option<Uuid>,
     uri: &str,
+    batch: &mut events::Batch,
 ) -> Result<()> {
     let (scheme, locator) = uri.split_once("://").ok_or_else(invalid)?;
     if uri.len() > 4096
@@ -234,6 +249,8 @@ async fn attach(
             sqlx::query("INSERT INTO project_task_attachments(id,task_id,comment_id,resource_uri,created_by)
                          VALUES($1,$2,$3,$4,$5)")
                 .bind(link).bind(id).bind(comment).bind(uri).bind(a.user).execute(&mut **db).await?;
+            batch.fact(Fact::ProjectTaskAttachmentAdded, link);
+            batch.record(events::ATTACHED, "project", link, Some(link), a.user);
             return Ok(());
         }
         "document" | "data" | "memory" => {
@@ -261,8 +278,10 @@ async fn attach(
             }
         }
     }
-    sqlx::query("INSERT INTO project_task_attachments(task_id,comment_id,resource_uri,created_by) VALUES($1,$2,$3,$4)")
-    .bind(id).bind(comment).bind(uri).bind(a.user).execute(&mut **db).await?;
+    let link: Uuid = sqlx::query_scalar("INSERT INTO project_task_attachments(task_id,comment_id,resource_uri,created_by) VALUES($1,$2,$3,$4) RETURNING id")
+    .bind(id).bind(comment).bind(uri).bind(a.user).fetch_one(&mut **db).await?;
+    batch.fact(Fact::ProjectTaskAttachmentAdded, link);
+    batch.record(events::ATTACHED, "project", link, Some(link), a.user);
     Ok(())
 }
 
@@ -272,7 +291,8 @@ pub(super) async fn mutate(
     action: &str,
     p: &Value,
     receipt: &str,
-    files: Vec<attachments::Upload>,
+    files: &mut [attachments::Upload],
+    batch: &mut events::Batch,
 ) -> Result<Value> {
     let event: Uuid = required(&p["event_id"])?;
     let replay:Option<(i32,bool)>=sqlx::query_as(
@@ -293,20 +313,25 @@ pub(super) async fn mutate(
     let mut changes = json!({"_receipt":receipt});
     let mut parents = vec![];
     let mut reciprocal = None;
+    let mut before = None;
     let id = if action == "create" {
         let id = create(db, a, p).await?;
         if !p["status"].is_null() || !p["progress"].is_null() {
             let initial = task(db, a, id).await?;
             transition(db, id, &initial, p).await?;
         }
-        if edit(db, id, p).await?.is_some_and(|s| !s.is_empty()) {
+        if edit(db, id, p).await?.0.is_some_and(|s| !s.is_empty()) {
             changes["description_changed"] = json!(true)
         }
         parents.extend(required::<Option<i32>>(&p["parent_id"])?);
         id
     } else {
         let id = required(&p["id"])?;
-        let t = task(db, a, id).await?;
+        let track = batch.tracks_access() && matches!(action, "attach" | "detach" | "comment" | "share" | "transfer" | "edit" | "archive" | "move");
+        let mut t = task_with_files(db, a, id, track.then(|| match action {
+            "attach" | "comment" => access_events::linked_files(p),
+            _ => Vec::new(),
+        })).await?;
         let exceptional = action == "transfer" && t.project_id.is_none() && a.admin && t.orphan;
         if !t.editable && action != "comment" && !exceptional {
             return Err(denied());
@@ -314,8 +339,10 @@ pub(super) async fn mutate(
         if t.lock_version != required::<i32>(&p["expected_lock_version"])? {
             return Err(conflict());
         }
+        before = t.readers.take();
         match action {
             "edit" => {
+                let mut changed_project = false;
                 if let Some(destination) = p.get("project_id") {
                     let project: i32 = required(destination)?;
                     if t.project_id.is_none() {
@@ -323,22 +350,47 @@ pub(super) async fn mutate(
                         return Err(conflict());
                     }
                     projects::require(db, a, project, true).await?;
+                    changed_project = t.project_id != Some(project);
                     sqlx::query("UPDATE project_tasks SET project_id=$2 WHERE id=$1")
                         .bind(id)
                         .bind(project)
                         .execute(&mut **db)
                         .await?;
                 }
-                if edit(db, id, p).await?.is_some_and(|s| s != t.description) {
-                    changes["description_changed"] = json!(true)
+                let (description, fields) = edit(db, id, p).await?;
+                let changed_description = description.is_some_and(|s| s != t.description);
+                if changed_description {
+                    changes["description_changed"] = json!(true);
+                    batch.fact(Fact::ProjectTaskDescriptionChanged, event);
+                }
+                if changed_project {
+                    batch.fact(Fact::ProjectTaskProjectChanged, event);
+                }
+                if changed_description || changed_project || fields != t.fields {
+                    batch.fact(Fact::ProjectTaskUpdated, event);
+                }
+                for (field, fact) in [
+                    ("title", Fact::ProjectTaskTitleChanged),
+                    ("due", Fact::ProjectTaskDueDateChanged),
+                    ("priority", Fact::ProjectTaskPriorityChanged),
+                    ("category", Fact::ProjectTaskCategoryChanged),
+                    ("tracker", Fact::ProjectTaskTrackerChanged),
+                ] {
+                    if fields[field] != t.fields[field] {
+                        batch.fact(fact, event);
+                    }
                 }
             }
             "transition" => {
-                transition(db, id, &t, p).await?;
+                let (status_changed, progress) = transition(db, id, &t, p).await?;
+                journal::progress_events(batch, event, status_changed, t.progress, progress);
                 parents.extend(t.parent_id);
             }
             "archive" => {
                 let archived: bool = required(&p["archived"])?;
+                if archived != t.archived {
+                    batch.fact(if archived { Fact::ProjectTaskArchived } else { Fact::ProjectTaskUnarchived }, event);
+                }
                 sqlx::query("UPDATE project_tasks SET archived_at=CASE WHEN $2 THEN clock_timestamp() END WHERE id=$1")
                 .bind(id).bind(archived).execute(&mut **db).await?;
                 parents.extend(t.parent_id);
@@ -357,6 +409,9 @@ pub(super) async fn mutate(
                     .execute(&mut **db)
                     .await?;
                 relations::check_generations(db).await?;
+                if t.parent_id != parent {
+                    batch.fact(Fact::ProjectTaskParentChanged, event);
+                }
                 parents.extend(t.parent_id);
                 parents.extend(parent);
             }
@@ -373,6 +428,9 @@ pub(super) async fn mutate(
                 .bind(agent)
                 .execute(&mut **db)
                 .await?;
+                if (t.owner_user_id, t.owner_agent_id) != (user, agent) {
+                    batch.fact(Fact::ProjectTaskOwnerChanged, event);
+                }
                 changes["administrative"] = json!(exceptional);
             }
             "share" => {
@@ -408,16 +466,20 @@ pub(super) async fn mutate(
                         return Err(invalid());
                     }
                     for uri in uris {
-                        attach(db, a, id, Some(comment), &uri).await?;
+                        attach(db, a, id, Some(comment), &uri, batch).await?;
                     }
                 }
-                attachments::publish(db, a, id, Some(comment), files).await?;
+                attachments::register(db, a, id, Some(comment), files, batch).await?;
             }
             "attach" if !files.is_empty() => {
-                attachments::publish(db, a, id, None, files).await?;
+                attachments::register(db, a, id, None, files, batch).await?;
             }
             "detach" | "rename_attachment" => {
-                attachments::change(db, a, id, action, p).await?;
+                if attachments::change(db, a, id, action, p, event, batch).await? {
+                    batch.fact(if action == "detach" { Fact::ProjectTaskAttachmentRemoved } else { Fact::ProjectTaskAttachmentRenamed }, event);
+                    let kind = if action == "detach" { events::DETACHED } else { events::FILE_RENAMED };
+                    batch.record(kind, "project", event, Some(required(&p["attachment_id"])?), a.user);
+                }
             }
             "attach" => {
                 attach(
@@ -426,6 +488,7 @@ pub(super) async fn mutate(
                     id,
                     None,
                     p["resource_uri"].as_str().ok_or_else(invalid)?,
+                    batch,
                 )
                 .await?
             }
@@ -471,15 +534,32 @@ pub(super) async fn mutate(
         }
         id
     };
-    journal::record(db, a, id, event, action, None, changes).await?;
+    let fact = match action {
+        "create" => Some(Fact::ProjectTaskCreated),
+        "comment" => Some(Fact::ProjectTaskCommentAdded),
+        "time" => Some(Fact::ProjectTaskTimeLogged),
+        "link" => Some(Fact::ProjectTaskRelationAdded),
+        "unlink" => Some(Fact::ProjectTaskRelationRemoved),
+        "topic" => Some(Fact::ProjectTaskTopicAdded),
+        "untopic" => Some(Fact::ProjectTaskTopicRemoved),
+        "work" => Some(Fact::ProjectTaskWorkLinked),
+        _ => None,
+    };
+    if let Some(fact) = fact {
+        batch.fact(fact, event);
+    }
+    let after = journal::record(db, a, id, event, action, None, changes, before.as_ref().map(|b| b.files())).await?;
+    if let (Some(before), Some(after)) = (before, after) {
+        before.compare(&after, event, batch);
+    }
     if let Some((other, inverse)) = reciprocal {
         journal::record(
             db, a, other, Uuid::new_v4(), action, Some(event),
-            json!({"relation_type": inverse}),
+            json!({"relation_type": inverse}), None,
         ).await?;
     }
     if !parents.is_empty() {
-        journal::rollup(db, a, &parents, event).await?;
+        journal::rollup(db, a, &parents, event, batch).await?;
     }
     websocket::notify(db, "project.invalidate", None, json!({})).await?;
     Ok(json!({"id":id}))
@@ -522,21 +602,34 @@ pub(super) async fn reorder(db: &mut PgConnection, p: &Value) -> Result<Value> {
     Ok(json!({"id": id}))
 }
 
-pub(super) async fn configure(db: &mut PgConnection, p: &Value) -> Result<Value> {
+pub(super) async fn configure(db: &mut PgConnection, p: &Value, batch: &mut events::Batch) -> Result<Value> {
     let table = catalog_table(p)?;
     let code = p["code"].as_str().ok_or_else(invalid)?.trim();
     let label = p["label"].as_str().ok_or_else(invalid)?.trim();
+    let archived = p["archived"].as_bool().unwrap_or(false);
+    let icon: Option<String> = required(&p["icon"])?;
+    if icon.as_ref().is_some_and(|s| s.len() > 262144) {
+        return Err(invalid());
+    }
+    // The project write lock serializes both browser and service upserts.
+    let edit_icon = table == "project_categories" && p.get("icon").is_some();
+    let icon_column = if edit_icon { "icon" } else { "NULL::text" };
+    let current: Option<(i32, i32, bool)> = sqlx::query_as(&format!(
+        "SELECT id, position, label IS DISTINCT FROM $2 OR (archived_at IS NOT NULL) <> $3
+                OR {icon_column} IS DISTINCT FROM $4::text FROM {table} WHERE code=$1"
+    ))
+    .bind(code)
+    .bind(label)
+    .bind(archived)
+    .bind(if edit_icon { icon.as_deref() } else { None })
+    .fetch_optional(&mut *db)
+    .await?;
     // Explicit positions remain supported for MCP. Browser edits keep the live order.
     let position: i32 = if let Some(value) = p.get("position") {
         required(value)?
     } else {
-        let current: Option<(i32, i32)> =
-            sqlx::query_as(&format!("SELECT id, position FROM {table} WHERE code=$1"))
-                .bind(code)
-                .fetch_optional(&mut *db)
-                .await?;
         match (current, p.get("id")) {
-            (Some((id, position)), Some(expected)) if expected.as_i64() == Some(i64::from(id)) => position,
+            (Some((id, position, _)), Some(expected)) if expected.as_i64() == Some(i64::from(id)) => position,
             (None, None) => sqlx::query_scalar::<_, i32>(&format!(
                 "SELECT COALESCE(MAX(position), 0) FROM {table}"
             ))
@@ -547,11 +640,6 @@ pub(super) async fn configure(db: &mut PgConnection, p: &Value) -> Result<Value>
             _ => return Err(conflict()),
         }
     };
-    let archived = p["archived"].as_bool().unwrap_or(false);
-    let icon: Option<String> = required(&p["icon"])?;
-    if icon.as_ref().is_some_and(|s| s.len() > 262144) {
-        return Err(invalid());
-    }
     let sql = if table == "project_task_status" {
         format!(
             "INSERT INTO {table}(code,label,position,archived_at,min_progress,max_progress)
@@ -572,12 +660,19 @@ pub(super) async fn configure(db: &mut PgConnection, p: &Value) -> Result<Value>
         .await
         .map_err(input_error)?
         .ok_or_else(invalid)?;
-    if table == "project_categories" && p.get("icon").is_some() {
+    if edit_icon {
         sqlx::query("UPDATE project_categories SET icon=$2 WHERE id=$1")
             .bind(id)
             .bind(icon)
             .execute(db)
             .await?;
+    }
+    match current {
+        None => batch.fact(Fact::ProjectConfigCreated, Uuid::new_v4()),
+        Some((_, old, changed)) if changed || position != old => {
+            batch.fact(Fact::ProjectConfigUpdated, Uuid::new_v4());
+        }
+        _ => {}
     }
     Ok(json!({"id":id}))
 }

@@ -5,6 +5,27 @@ use uuid::Uuid;
 
 const MAX_LOCATORS: usize = 500;
 
+/// An archived inbound Work still consumes the original dispatch. A missing
+/// live link in a human journal is never proof that dispatch can start over.
+pub(crate) async fn already_dispatched(
+    db: &mut PgConnection,
+    platform: &str,
+    source: InboundRoom<'_>,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM public.messenger_messages m
+         JOIN public.work w ON w.messenger_message_id=m.id
+         WHERE m.platform=$1 AND m.direction='inbound' AND m.connection_id=$2
+           AND m.room_id=$3 AND w.agent_id=$4)",
+    )
+    .bind(platform)
+    .bind(source.connection_id)
+    .bind(source.room)
+    .bind(source.agent_id)
+    .fetch_one(db)
+    .await
+}
+
 pub(crate) struct InboundRoom<'a> {
     pub(crate) connection_id: i32,
     pub(crate) room: &'a str,

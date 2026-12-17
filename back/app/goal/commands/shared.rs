@@ -265,7 +265,7 @@ pub(in crate::app::goal) async fn update_shared(
     body: Value,
     native: bool,
     process: Option<ScheduledProcess>,
-) -> Result<(), ApiError> {
+) -> Result<Vec<Fact>, ApiError> {
     let bad = || invalid("Invalid Goal update.");
     let input: Update = serde_json::from_value(body.clone()).map_err(|_| bad())?;
     let fields = body.as_object().ok_or_else(bad)?;
@@ -331,6 +331,7 @@ pub(in crate::app::goal) async fn update_shared(
         return Err(conflict("This Goal's category belongs to another user."));
     }
     let enabled = input.schedule_enabled.unwrap_or(row.schedule_enabled);
+    let schedule_changed = input.schedule.as_ref().is_some_and(|s| s != &row.schedule.0);
     let schedule = input.schedule.unwrap_or(row.schedule.0);
     if !windows::valid(enabled, &schedule) {
         return Err(conflict("Invalid Goal schedule."));
@@ -345,15 +346,23 @@ pub(in crate::app::goal) async fn update_shared(
     } else {
         row.parent_goal_id
     };
-    let recurrence = if sent("recurrence") {
-        input
+    let (recurrence, recurrence_changed) = if sent("recurrence") {
+        let value = input
             .recurrence
             .map(serde_json::to_value)
             .transpose()
-            .map_err(|_| bad())?
+            .map_err(|_| bad())?;
+        let changed = value != row.recurrence;
+        (value, changed)
     } else {
-        row.recurrence
+        (row.recurrence, false)
     };
+    let mut facts = vec![Fact::GoalUpdated];
+    if recurrence_changed || schedule_changed || enabled != row.schedule_enabled
+        || delay != row.cycle_delay_seconds || parent != row.parent_goal_id
+    {
+        facts.push(Fact::GoalCadenceChanged);
+    }
     if u8::from(delay.is_some()) + u8::from(parent.is_some()) + u8::from(recurrence.is_some()) != 1
         || (enabled && parent.is_some())
     {
@@ -412,6 +421,7 @@ pub(in crate::app::goal) async fn update_shared(
             || row.referrer_user_id.as_deref() != Some(refer.user_id.trim())
         {
             let (requester, platform) = refer.resolve(tx, agent, native).await?;
+            facts.push(Fact::GoalReferrerChanged);
             sqlx::query("UPDATE public.goals SET requester_user_id=$2,referrer_type='MESSENGER',referrer_agent_id=NULL,
                 referrer_connection_id=$3,referrer_user_id=$4,referrer_display_name=$5,referrer_platform=$6 WHERE id=$1")
                 .bind(id).bind(requester).bind(refer.connection_id).bind(refer.user_id.trim())
@@ -481,5 +491,5 @@ pub(in crate::app::goal) async fn update_shared(
         .bind(input.referrer_max_reminders).bind(delay).bind(operator).execute(&mut **tx).await?;
     calendar::sync_plan(tx, id, row.status == "ACTIVE").await?;
     crate::app::memory::stage_goal_projections(tx, &[id]).await?;
-    Ok(())
+    Ok(facts)
 }

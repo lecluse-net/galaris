@@ -141,6 +141,19 @@ pub(in crate::app::process) async fn verify(
     assert_eq!(preserved["xml"], imported);
     assert_eq!(preserved["revision"], 3);
     assert_eq!(preserved["description"], "Preserved");
+    let unchanged = update(
+        owner,
+        json!({"expected_revision":3,"xml":imported,"description":"Preserved","title":"Renamed"}),
+    )
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json::<Value>()
+    .await
+    .unwrap();
+    assert_eq!(unchanged["revision"], 3);
+    assert_eq!(unchanged["imports"], sources["imports"]);
 
     let owned = create(
         owner,

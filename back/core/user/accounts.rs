@@ -25,6 +25,7 @@ use crate::core::{
         self,
         privileges::{MANAGE_ASSIGNMENT, READ_ASSIGNMENT},
     },
+    events::{self, Fact},
     http::{ApiError, AppState, localized, query_flag},
     params::{self, ALLOW_USER_REGISTRATION},
 };
@@ -314,7 +315,7 @@ async fn register(
             .await?;
     }
     (project.project_access)(&mut tx, account.id, true).await?;
-    tx.commit().await?;
+    crate::core::events::Fact::UserCreated.commit(tx).await?;
     notify_access_changed(
         observer.map(|Extension(value)| value),
         &state.pool,
@@ -451,6 +452,7 @@ async fn create(
         body.invite,
     )
     .await?;
+    let mut facts = vec![Fact::UserCreated];
     for role in role_ids {
         let found = sqlx::query_scalar::<_, i32>("SELECT id FROM roles WHERE id=$1 FOR KEY SHARE")
             .bind(role)
@@ -468,11 +470,19 @@ async fn create(
         .bind(actor.user.id)
         .execute(&mut *tx)
         .await?;
+        facts.push(Fact::RoleAssigned);
+        if Some(role) == body.default_role_id {
+            facts.push(Fact::RoleDefaultChanged);
+        }
     }
     for &team in &team_ids {
-        crate::core::team::set_membership(&mut tx, actor.user.id, team, account.id, true).await?;
-        if managed.contains(&team) {
-            crate::core::team::assign_manager(&mut tx, actor.user.id, team, account.id).await?;
+        if crate::core::team::set_membership(&mut tx, actor.user.id, team, account.id, true).await?.is_some() {
+            facts.push(Fact::TeamUserJoined);
+        }
+        if managed.contains(&team)
+            && crate::core::team::assign_manager(&mut tx, actor.user.id, team, account.id).await?
+        {
+            facts.push(Fact::TeamUpdated);
         }
     }
     if active {
@@ -485,11 +495,12 @@ async fn create(
         .write_settings(&mut tx, account.id, body.settings, &headers)
         .await?;
     let invitation = if delivery.is_some() {
+        facts.push(Fact::InvitationCreated);
         Some(invitations::issue(&mut tx, account.id).await?)
     } else {
         None
     };
-    tx.commit().await?;
+    events::commit(tx, facts).await?;
     notify_access_changed(
         observer.map(|Extension(value)| value),
         &state.pool,
@@ -793,13 +804,13 @@ async fn change(
     if admin {
         require_write(&mut tx, &actor, &headers, UPDATE).await?;
     }
-    let (active, pending): (bool, bool) =
-        sqlx::query_as("SELECT is_active,invitation_pending FROM users WHERE id=$1 FOR UPDATE")
+    let previous: Profile =
+        sqlx::query_as(&format!("SELECT {PROFILE_COLUMNS} FROM users WHERE id=$1 FOR UPDATE"))
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?
             .ok_or_else(missing)?;
-    if pending && (body.is_active == Some(true) || hash.is_some()) {
+    if previous.invitation_pending && (body.is_active == Some(true) || hash.is_some()) {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "The account is awaiting invitation acceptance",
@@ -823,8 +834,16 @@ async fn change(
         .fetch_one(&mut *tx)
         .await
         .map_err(write_error)?;
-    if active != account.is_active {
+    let mut facts = vec![Fact::UserUpdated];
+    if previous.is_active != account.is_active {
         (project.project_access)(&mut tx, id, account.is_active).await?;
+        facts.push(if account.is_active { Fact::UserActivated } else { Fact::UserDeactivated });
+    }
+    if previous.language != account.language
+        || previous.document_open_mode != account.document_open_mode
+        || previous.document_library_mode != account.document_library_mode
+    {
+        facts.push(Fact::UserPreferencesChanged);
     }
     if admin {
         project
@@ -834,7 +853,7 @@ async fn change(
     if revoke {
         sessions::revoke_other_sessions(&mut tx, id, None).await?;
     }
-    tx.commit().await?;
+    events::commit(tx, facts).await?;
     if body.is_active.is_some() || body.language.is_some() {
         notify_access_changed(observer, &state.pool, Some(id)).await;
     }
@@ -886,7 +905,7 @@ async fn delete(
     if deleted.rows_affected() == 0 {
         return Err(missing());
     }
-    tx.commit().await?;
+    crate::core::events::Fact::UserDeleted.commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -165,7 +165,7 @@ async fn create_role(
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| write_error(error, "Role code already exists"))?;
-    tx.commit().await?;
+    crate::core::events::Fact::RoleCreated.commit(tx).await?;
     Ok((StatusCode::CREATED, Json(role)))
 }
 
@@ -203,7 +203,7 @@ async fn update_role(
     let role=sqlx::query_as("UPDATE roles SET code=coalesce($2,code),display_name=CASE WHEN $3 THEN $4 ELSE display_name END WHERE id=$1 RETURNING id,code,display_name")
         .bind(id).bind(body.code).bind(body.display_name.is_some()).bind(body.display_name.flatten())
         .fetch_one(&mut *tx).await.map_err(|error|write_error(error,"Role code already exists"))?;
-    tx.commit().await?;
+    crate::core::events::Fact::RoleUpdated.commit(tx).await?;
     Ok(Json(role))
 }
 
@@ -226,7 +226,7 @@ async fn delete_role(
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    tx.commit().await?;
+    crate::core::events::Fact::RoleDeleted.commit(tx).await?;
     notify_access_changed(
         observer.map(|Extension(observer)| observer),
         &state.pool,
@@ -303,13 +303,13 @@ async fn role_links(
     } else {
         "DELETE FROM role_privileges WHERE role_id=$1 AND privilege_id=ANY($2)"
     };
-    sqlx::query(statement)
+    let changes = sqlx::query(statement)
         .bind(id)
         .bind(ids)
         .execute(&mut *tx)
         .await?;
     let result = role_with_privileges(&mut *tx, id, &headers).await?;
-    tx.commit().await?;
+    crate::core::events::Fact::RolePrivilegesChanged.commit_if(tx, changes.rows_affected() > 0).await?;
     notify_access_changed(observer, &state.pool, None).await;
     Ok(Json(result))
 }

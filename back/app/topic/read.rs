@@ -7,7 +7,7 @@ use uuid::Uuid;
 #[derive(sqlx::FromRow, Serialize)]
 pub(super) struct Topic {
     pub(super) id: Uuid,
-    revision: i32,
+    pub(super) revision: i32,
     title: String,
     description: String,
     keywords: Json<Vec<String>>,

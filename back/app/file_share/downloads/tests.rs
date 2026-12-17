@@ -274,7 +274,8 @@ async fn postgres_managed_file_download_keeps_owner_scope_and_streams_existing_b
             agent_id,
             upload_id,
             admin,
-            &HeaderMap::new()
+            &HeaderMap::new(),
+            None,
         )
         .await
         .is_err()
@@ -305,6 +306,7 @@ async fn postgres_managed_file_download_keeps_owner_scope_and_streams_existing_b
         upload_id,
         admin,
         &HeaderMap::new(),
+        None,
     )
     .await
     .unwrap();

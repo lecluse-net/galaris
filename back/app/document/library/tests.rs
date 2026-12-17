@@ -478,6 +478,7 @@ async fn postgres_document_library_http_pages_metadata_and_rechecks_live_grants(
     };
     let linked = reply(attach_process(format!("galaris://process/{code}"), 3), StatusCode::OK).await;
     assert_eq!(linked["items"][0]["uri"], format!("galaris://processes/{code}"));
+    assert_eq!(reply(attach_process(format!("galaris://processes/{code}"), 3), StatusCode::OK).await, linked);
     let with_run = reply(attach_process(format!("galaris://processes/runs/{run}"), 4), StatusCode::OK).await;
     assert_eq!(with_run["items"][1]["kind"], "process_run");
     assert_eq!(with_run["items"][1]["title"], "Run");
@@ -603,6 +604,25 @@ async fn postgres_document_library_http_pages_metadata_and_rechecks_live_grants(
     let unlinked = reply(edit(&editor, json!([uri]), version + 1, true), StatusCode::OK).await;
     assert_eq!(unlinked["items"], legacy["items"]);
     assert_eq!(unlinked["lock_version"], version + 2);
+    // A reference to the same resource in a mixed selection changes once.
+    // Removing a Process run leaves the linked definition intact.
+    let resource = format!("document://{shared}");
+    let run_uri = format!("galaris://processes/runs/{run}");
+    let batch = json!([resource, resource, run_uri]);
+    let added = reply(edit(&editor, batch.clone(), version + 2, false), StatusCode::OK).await;
+    assert_eq!(added["items"].as_array().unwrap().len(), 3);
+    assert_eq!(reply(edit(&editor, batch.clone(), version + 2, false), StatusCode::OK).await, added);
+    let removed = reply(edit(&editor, batch.clone(), version + 3, true), StatusCode::OK).await;
+    assert_eq!(removed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(removed["items"][0]["uri"], linked["items"][0]["uri"]);
+    assert_eq!(reply(edit(&editor, batch, version + 3, true), StatusCode::OK).await, removed);
+    let disconnect = || client.put(&processes).bearer_auth(&editor)
+        .header("content-type","application/json")
+        .body(json!({"uri":format!("galaris://process/{code}"), "remove":true,
+                     "expected_lock_version":version+4}).to_string());
+    let empty = reply(disconnect(), StatusCode::OK).await;
+    assert_eq!(empty["items"], json!([]));
+    assert_eq!(reply(disconnect(), StatusCode::OK).await, empty);
     // Old manifests can repeat URIs within and across families. The picker
     // deduplicates them, but adding a new reference must respect all 50 slots.
     let stale = format!("data://{}", Uuid::new_v4());
@@ -648,7 +668,8 @@ async fn postgres_document_library_http_pages_metadata_and_rechecks_live_grants(
     let read = json!({"document_revision":1});
     let blocked = reply(application(read.clone()), StatusCode::FORBIDDEN).await;
     assert_eq!(blocked["detail"]["code"], "permission_required");
-    reply(consent(&editor, json!("read")), StatusCode::OK).await;
+    let granted = reply(consent(&editor, json!("read")), StatusCode::OK).await;
+    assert_eq!(reply(consent(&editor, json!("read")), StatusCode::OK).await, granted);
     assert_eq!(reply(application(read.clone()),StatusCode::OK).await, json!({"revision":1,"data":{}}));
     let replace = json!({"document_revision":1,"operation":"replace","expected_revision":1,"value":[]});
     reply(application(replace.clone()), StatusCode::FORBIDDEN).await;
@@ -657,7 +678,8 @@ async fn postgres_document_library_http_pages_metadata_and_rechecks_live_grants(
     reply(application(replace), StatusCode::CONFLICT).await;
     let append = json!({"document_revision":1,"operation":"append","expected_revision":2,"value":null});
     assert_eq!(reply(application(append),StatusCode::OK).await, json!({"revision":3,"data":[null]}));
-    reply(consent(&editor, Value::Null), StatusCode::OK).await;
+    let revoked = reply(consent(&editor, Value::Null), StatusCode::OK).await;
+    assert_eq!(reply(consent(&editor, Value::Null), StatusCode::OK).await, revoked);
     reply(application(read), StatusCode::FORBIDDEN).await;
     sqlx::query("UPDATE documents SET revision=2 WHERE id=$1")
         .bind(carrier).execute(&pool).await.unwrap();

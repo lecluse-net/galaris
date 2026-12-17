@@ -39,6 +39,7 @@ mod native_control;
 pub(crate) use native_control::{control_execution, execution_controls};
 mod native_cost;
 mod native_create;
+pub(crate) use native_create::admit_mail;
 pub(crate) use native_create::{admitted_scope, dispatch_process_wait};
 mod native_edit;
 mod native_plan;

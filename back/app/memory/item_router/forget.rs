@@ -98,7 +98,7 @@ pub(super) async fn handle(
     .execute(&mut *tx)
     .await?;
     realtime::personal_deleted(&mut tx, item).await?;
-    tx.commit().await?;
+    crate::core::events::Fact::MemoryItemForgotten.commit(tx).await?;
     let count = result.resources_deleted;
     #[cfg(target_os = "linux")]
     let count = match roots {

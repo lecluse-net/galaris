@@ -182,16 +182,17 @@ async fn save(
     let icon = validate_personal_icon(body.icon).await?;
     let mut tx = tree_write(&state, &actor, &headers).await?;
     require_document(&mut tx, &actor, &headers, id).await?;
-    sqlx::query(
+    let updated = sqlx::query(
         "INSERT INTO public.document_icons(id,user_id,document_id,icon)
          VALUES(gen_random_uuid(),$1,$2,$3)
-         ON CONFLICT(user_id,document_id) DO UPDATE SET icon=excluded.icon",
+         ON CONFLICT(user_id,document_id) DO UPDATE SET icon=excluded.icon
+         WHERE document_icons.icon IS DISTINCT FROM excluded.icon",
     )
     .bind(actor.user.id)
     .bind(id)
     .bind(&icon)
     .execute(&mut *tx)
     .await?;
-    tx.commit().await?;
+    super::Fact::DocumentIconChanged.commit_if(tx, updated.rows_affected() > 0).await?;
     Ok(Json(Icon { icon }))
 }

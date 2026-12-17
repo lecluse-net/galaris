@@ -80,6 +80,8 @@ async fn save_entry(
     let id = prepared.save(&mut tx, before.as_ref(), actor.user.id).await?;
     let entry = catalogue::list(&mut tx, scope, false, Some(id)).await?
         .pop().ok_or_else(ApiError::internal)?;
-    tx.commit().await?;
+    use crate::core::events::Fact;
+    let fact = if before.is_none() { Fact::HarnessCreated } else { Fact::HarnessUpdated };
+    fact.commit(tx).await?;
     Ok(Json(entry))
 }

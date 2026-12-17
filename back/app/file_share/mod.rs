@@ -58,7 +58,7 @@ pub(crate) mod documentation_navigation;
 pub(crate) mod documentation_read;
 mod documentation_uri;
 mod indexing;
-pub(crate) use indexing::serve_index_maintenance;
+pub(crate) use indexing::{index_binding_current, serve_index_maintenance};
 pub(crate) mod index_graph;
 pub(crate) mod index_search;
 #[cfg(target_os = "linux")]

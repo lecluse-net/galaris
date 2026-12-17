@@ -9,9 +9,11 @@ use axum::{
     routing::post,
 };
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Rgb, RgbImage, RgbaImage};
+use sha2::{Digest, Sha256};
 
 use crate::core::{
     authorize,
+    events::Fact,
     http::{ApiError, AppState, localized},
     user::Actor,
 };
@@ -149,17 +151,20 @@ async fn write(
     let mut tx = state.pool.begin().await?;
     actor.lock_grant(&mut tx, &headers, EDIT).await?;
     let global = authorize::lock_any(&mut tx, actor.user.id, actor.role_id, GLOBAL).await?;
-    let manager: Option<i32> = sqlx::query_scalar(
-        "SELECT user_id FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE",
+    let previous: Option<(i32, bool)> = sqlx::query_as(
+        "SELECT user_id, sha256(avatar) IS DISTINCT FROM $2::bytea
+         FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE",
     )
     .bind(id)
+    .bind(avatar.as_deref().map(|bytes| Sha256::digest(bytes).to_vec()))
     .fetch_optional(&mut *tx)
     .await?;
-    require_target(global, manager, actor.user.id, &headers)?;
+    require_target(global, previous.map(|v| v.0), actor.user.id, &headers)?;
+    let fact = if avatar.is_some() { Fact::AgentAvatarChanged } else { Fact::AgentAvatarRemoved };
     // Optimistic portrait publication must lose even to a same-bytes upload
     // or a clear that finds the avatar already empty.
     replace_avatar_in(&mut tx, id, actor.user.id, avatar).await?;
-    tx.commit().await?;
+    fact.commit_if(tx, previous.is_some_and(|v| v.1)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

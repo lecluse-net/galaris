@@ -124,7 +124,7 @@ async fn stop(
         .map_err(deep_operation_error)?
     {
         Stop::Accepted => {
-            db.commit().await?;
+            crate::core::events::Fact::ChatDeepStopRequested.commit(db).await?;
             Ok(StatusCode::NO_CONTENT)
         }
         Stop::NotFound => Err(not_found()),
@@ -164,7 +164,7 @@ async fn fork(
         .await?
         .ok_or_else(ApiError::internal)?;
     let room = native_history::room(&mut db, member, true).await?;
-    db.commit().await?;
+    crate::core::events::Fact::ChatDeepForked.commit(db).await?;
     Ok((StatusCode::CREATED, Json(room)))
 }
 

@@ -98,9 +98,29 @@ struct Receipt {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Admission {
     Started(Uuid),
+    ProcessAdmitted(Uuid),
     Failed,
     Deferred,
     Obsolete,
+}
+
+impl Admission {
+    pub(super) async fn finish(&self, tx: Transaction<'_, Postgres>) -> Result<(), sqlx::Error> {
+        use crate::core::events::{self, Fact};
+        let facts = match self {
+            Self::Started(_) | Self::ProcessAdmitted(_) => {
+                let mut facts = vec![Fact::GoalCycleStarted, Fact::GoalOccurrenceLinked];
+                // A Process admission does not yet prove execution by its engine.
+                if matches!(self, Self::Started(_)) {
+                    facts.push(Fact::GoalCycleWorkAdmitted);
+                }
+                facts
+            }
+            Self::Failed => vec![Fact::GoalFailed],
+            Self::Deferred | Self::Obsolete => return tx.rollback().await,
+        };
+        events::commit(tx, facts).await
+    }
 }
 
 #[derive(Debug)]
@@ -405,9 +425,10 @@ pub(super) async fn stage_cycle(
     crate::app::memory::stage_goal_projections(tx, &[goal_id]).await?;
     crate::core::websocket::notify(tx, "goal.update", None, serde_json::json!({"id":goal_id}))
         .await?;
-    Ok(Some(Admission::Started(
-        work.or(run).expect("one Goal execution"),
-    )))
+    Ok(Some(match work {
+        Some(work) => Admission::Started(work),
+        None => Admission::ProcessAdmitted(run.expect("one Goal execution")),
+    }))
 }
 
 async fn candidates(pool: &PgPool) -> Result<Vec<Receipt>, AdmissionError> {
@@ -430,11 +451,7 @@ async fn attempt(
 ) -> Result<Admission, AdmissionError> {
     let mut tx = pool.begin().await?;
     let result = reserve(pool, &mut tx, encryption, receipt).await?;
-    if matches!(result, Admission::Started(_) | Admission::Failed) {
-        tx.commit().await?;
-    } else {
-        tx.rollback().await?;
-    }
+    result.finish(tx).await?;
     Ok(result)
 }
 
@@ -505,6 +522,7 @@ async fn run_scheduler(pool: PgPool, encryption: Arc<Encryption>, shutdown: Canc
             if matches!(
                 result,
                 Ok(Ok(Admission::Started(_)
+                    | Admission::ProcessAdmitted(_)
                     | Admission::Failed
                     | Admission::Obsolete))
             ) {

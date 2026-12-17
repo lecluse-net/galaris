@@ -143,6 +143,29 @@ pub(super) fn forced_global(entry: Option<&GlobalParam>) -> bool {
     entry.is_some_and(|entry| entry.forced && stored(entry.value.as_deref()).is_some())
 }
 
+/// Re-encrypting the same password produces different storage bytes. Compare
+/// authenticated values here so callers receive only a change indicator.
+pub(super) fn same_value(
+    schema: &Value,
+    name: &str,
+    previous: Option<&str>,
+    next: Option<&str>,
+    encryption: Option<&Encryption>,
+) -> bool {
+    if previous == next {
+        return true;
+    }
+    let (Some(field), Some(previous), Some(next)) =
+        (definition(schema, name).filter(|field| is_password(field)), previous, next)
+    else {
+        return false;
+    };
+    matches!(
+        (reveal(field, previous, encryption), reveal(field, next, encryption)),
+        (Ok(previous), Ok(next)) if previous == next
+    )
+}
+
 pub(crate) fn effective<'a>(
     local: Option<&'a str>,
     global: Option<&'a GlobalParam>,
@@ -189,6 +212,27 @@ pub(crate) fn update_globals(
         result.insert(name, GlobalParam { value, forced });
     }
     Ok(result)
+}
+
+/// Global updates preserve unspecified entries and represent a clear as
+/// an empty assignment. A change of enforcement is a separate choice.
+pub(crate) fn globals_changed(
+    schema: &Value,
+    previous: &GlobalParams,
+    next: &GlobalParams,
+    encryption: Option<&Encryption>,
+) -> bool {
+    next.iter().any(|(name, current)| {
+        let prior = previous.get(name);
+        forced_global(prior) != forced_global(Some(current))
+            || !same_value(
+                schema,
+                name,
+                prior.and_then(|entry| stored(entry.value.as_deref())),
+                stored(current.value.as_deref()),
+                encryption,
+            )
+    })
 }
 
 pub(crate) fn public_globals(

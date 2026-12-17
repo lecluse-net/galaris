@@ -762,6 +762,7 @@ async fn rename(
 
 async fn remove(
     State(state): State<AppState>,
+    context: crate::app::dream::events::Context,
     actor: Actor,
     headers: HeaderMap,
     Query(query): Query<Remove>,
@@ -786,6 +787,7 @@ async fn remove(
             query.agent_id,
             &query.uri,
             query.recursive,
+            context,
         )
         .await;
     }

@@ -14,6 +14,7 @@ use uuid::Uuid;
 use super::{classification::denied, live_acl, source};
 use crate::core::{
     authorize,
+    events::{self, Fact},
     http::{ApiError, AppState},
     user::{Actor, lock_account_sharing},
     websocket,
@@ -246,10 +247,11 @@ async fn data_references(
         }
         document.metadata["dataset_attachments"] = json!(ids.iter().map(|id| format!("data://{id}")).collect::<Vec<_>>());
         document.save(&mut tx, actor.user.id).await?;
-    }
-    tx.commit().await?;
-    if mutation.is_some() {
+        let fact = if remove { Fact::DocumentDataUnlinked } else { Fact::DocumentDataLinked };
+        fact.commit(tx).await?;
         super::after_document_updates(&state.pool, &[id], actor.user.id).await;
+    } else {
+        tx.commit().await?;
     }
     let items = ids.iter().map(|id| {
         let title = visible.iter().find(|(target, _)| target==id).map(|(_, title)| title);

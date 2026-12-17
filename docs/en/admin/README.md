@@ -404,9 +404,50 @@ soon as a Voice conversation begins.
 
 The **Dream** page displays its current state, the requested mechanism and subject, phase,
 memories created, retries, errors, and cost in real time.
-Each witness can be opened to view the source Work and the prepared structured output. The
-page is read-only, requires `DREAM_ACCESS` and global Agent management scope, and refreshes
-its data only while open.
+Open a receipt to view its source Work and prepared output. This read-only monitoring
+view requires `DREAM_ACCESS` and `AGENT_MANAGE_ALL`. It refreshes while open.
+
+**Dream → Events** also requires `DREAM_CONFIG_ACCESS`. Editing rules and retrying an
+action require `DREAM_EDIT` as well. A new installation starts with an empty registry.
+Each registry version supports up to 128 rules, including suspended and observation
+rules. Use a unique key of 1 to 80 characters made up of ASCII letters, digits,
+periods, hyphens or underscores.
+
+1. Search for an event, source or rule. Expand **Unavailable** to see why an identifier
+   is excluded. Only types supported by the server offer an action to add a rule.
+2. Choose a stable rule key, source, priority and actions. Check each action’s execution
+   identity. Supply the Mail connection ID for `mail.inbound.admitted`. For a shared
+   PDF, select `file.access_gained`, the Project source and normal priority for both
+   classification and summarization. Add a separate low-priority thumbnail rule.
+3. Simulate the intended scenario. Simulation reads no files and performs no actions.
+   Publish in observation mode first. Trigger the expected change, refresh and check
+   the counters. Turn off observation and publish again to handle future events.
+4. Wait for server confirmation. On conflict, copy the draft values you need before
+   refreshing. Compare the rules and reapply your changes to the new revision. If the
+   response is uncertain, read the current registry before submitting again.
+5. To isolate a failure, suspend only the affected rule. Find the occurrence, version,
+   action, attempts and reason in the history. Resolve the cause and retry only the failed
+   action. Enabling a compatible rule allows pending deliveries to resume. Immediate
+   calls are never replayed.
+6. In **Deferred deliveries**, open **Delivery statistics**. Compare delays by
+   priority, then identify the rule and action accumulating waits, failures or
+   lease expirations. Expand **Storage including indexes** for table sizes.
+   Opening the dialog, changing pages or selecting **Refresh** takes a new reading.
+7. For a delivery originating from a Dream run, choose **Open Dream receipt**
+   when available. The receipt shows the outcome of the source run. The delivery
+   status refers to the action requested by the rule. **View receipt deliveries**
+   follows the link in the other direction. Close the details to return to the
+   same search and page.
+8. **Failed deliveries** lists all retained failures. From a rule, an occurrence
+   or a statistics row, open its related deliveries and select **Errors only**.
+   Check the original revision, filters and actions before retrying one branch.
+
+If the server denies access to rules, Dream hides the rules. Losing access to
+monitoring also clears loaded receipts. Once access is restored, choose
+**Retry** to reload monitoring and history.
+
+Read the [recovery and retention guide](../architecture/flows/dream.md#event-operations)
+before restoring or pruning data.
 
 The **Memory** page allows selecting an Agent identity and then searching its memories with its
 actual permissions. Its **Search** tab always uses hybrid deep recall, without a local selector.

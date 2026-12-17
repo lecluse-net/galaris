@@ -224,7 +224,7 @@ async fn create(
     }
     require_agent(&mut db, &actor, input.agent_id).await?;
     let contact = edits::create(&mut db, Some(actor.user.id), input).await?;
-    db.commit().await?;
+    crate::core::events::Fact::ContactCreated.commit(db).await?;
     Ok((StatusCode::CREATED, Json(contact)))
 }
 
@@ -243,7 +243,7 @@ async fn update(
         .ok_or_else(edits::missing)?;
     require_agent(&mut db, &actor, agent).await?;
     let contact = edits::update(&mut db, Some(actor.user.id), agent, id, input).await?;
-    db.commit().await?;
+    crate::core::events::Fact::ContactUpdated.commit(db).await?;
     Ok(Json(contact))
 }
 

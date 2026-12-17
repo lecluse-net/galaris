@@ -121,7 +121,7 @@ pub(super) async fn restore(
     .bind(dataset)
     .fetch_one(&mut *tx)
     .await?;
-    tx.commit().await?;
+    crate::core::events::Fact::LabDatasetRestored.commit(tx).await?;
     Ok(Json(restored).into_response())
 }
 

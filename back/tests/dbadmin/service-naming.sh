@@ -20,7 +20,7 @@ SELECT 'service_naming_fixture','Synthetic','Migration',u.id,t.id FROM public.us
 WHERE u.email='service-naming@example.invalid' AND t.label='Service naming fixture';
 INSERT INTO public.services(code,label,description,connection_schema,global_params)
 VALUES ('tool_admin','Synthetic legacy service','Synthetic fixture',
-    '{"params":[{"tools.management_scope":"team","note":"tools.fileindexing"}]}',
+    '{"params":{},"legacy":[{"tools.management_scope":"team","note":"tools.fileindexing"}]}',
     '{"tools.file_indexing_mode":{"value":"excluded"},"secret":"synthetic encrypted bytes"}');
 INSERT INTO public.services(code,label,description,connection_schema)
 VALUES ('fixture-conversation-disabled','Synthetic disabled conversation','Synthetic fixture','{}');
@@ -65,9 +65,12 @@ CREATE POLICY service_naming_fixture ON public.connections FOR SELECT TO service
 USING (service_id IS NOT NULL AND NOT active);
 SQL
 
+    # Optional catalogue inserts can consume sequence numbers on conflict.
+    # Preserve the sequence object and check that it always covers existing IDs.
     service_naming_identity() {
         database -c "SELECT concat_ws('|','public.' || service.relname, service.oid, seq.oid, ix.oid, fk.oid,
-            f.oid, a.oid, policy.oid, p.id, category.id, receipt.id, receipt.initialized_at, seq_value.last_value)
+            f.oid, a.oid, policy.oid, p.id, category.id, receipt.id, receipt.initialized_at,
+            seq_value.last_value >= (SELECT max(id) FROM public.services))
         FROM pg_class service, pg_class seq, pg_class ix, pg_constraint fk, pg_class f, pg_class a, pg_policy policy,
             public.privileges p, public.privilege_lists category, public.privilege_list_defaults receipt, pg_sequences seq_value
         WHERE service.oid='public.services'::regclass AND seq.oid='public.services_id_seq'::regclass
@@ -173,6 +176,16 @@ SQL
         DROP ROLE service_naming_preview_probe' >/dev/null
     database -c "UPDATE public.tools SET global_params=global_params-'services.file_indexing_mode' WHERE code='tool_admin'" >/dev/null
 
+    # A fresh installation already has the destination. A historical upgrade
+    # must refuse competing identities before trying the single-owner case.
+    if rejected=$(dbadmin synchronize --mode test 2>&1); then
+        echo 'DbAdmin unexpectedly merged two distinct Service identities.' >&2
+        return 1
+    fi
+    [[ "$rejected" == *'"verdict":"fatal"'* && "$rejected" == *'conflicting service identity'* ]]
+    test "$(database -c "SELECT count(*) FROM public.tools WHERE code IN ('tool_admin','service')")" = 2
+    database -c "UPDATE public.tools SET code='fixture-parked-service' WHERE code='service'" >/dev/null
+
     upgraded=$(dbadmin synchronize --mode test)
     [[ "$upgraded" == *'"verdict":"converged"'* &&
         "$upgraded" == *'"schema_changed":true'* &&
@@ -181,20 +194,21 @@ SQL
     identity_after=$(service_naming_identity)
     test "$identity_after" = "$identity_before"
     test "$(database <<'SQL'
-SELECT label='ServiceAdmin'
-    AND connection_schema='{"params":[{"services.management_scope":"team","note":"tools.fileindexing"}]}'::jsonb
+SELECT label='Services'
+    AND connection_schema->'legacy'='[{"services.management_scope":"team","note":"tools.fileindexing"}]'::jsonb
+    AND connection_schema#>>'{params,services.management_scope,default}'='usage'
     AND global_params='{"services.file_indexing_mode":{"value":"excluded"},"secret":"synthetic encrypted bytes"}'::jsonb
-FROM public.services WHERE code='service_admin';
+FROM public.services WHERE code='service';
 SQL
 )" = t
     test "$(database -c "SELECT string_agg(p.param_name || '=' || p.param_value,',' ORDER BY p.param_name)
         FROM public.connection_params p JOIN public.connections c ON c.id=p.connection_id
         JOIN public.agents a ON a.id=c.agent_id WHERE a.code='service_naming_fixture'")" = 'services.management_scope=team,token=synthetic ciphertext'
     test "$(database -c "SELECT function_name || ':' || state FROM public.service_function_state
-        WHERE service_id=(SELECT id FROM public.services WHERE code='service_admin')")" = services_list:disabled
+        WHERE service_id=(SELECT id FROM public.services WHERE code='service')")" = services_list:disabled
     test "$(database -c "SELECT string_agg(f.function_name,',' ORDER BY f.function_name)
         FROM public.connection_function_state f JOIN public.connections c ON c.id=f.connection_id
-        JOIN public.agents a ON a.id=c.agent_id WHERE a.code='service_naming_fixture'")" = agent_service_list,service_admin_update,tool_adminx_untouched
+        JOIN public.agents a ON a.id=c.agent_id WHERE a.code='service_naming_fixture'")" = agent_service_list,service_update,tool_adminx_untouched
     test "$(database -c "SELECT string_agg(status,',' ORDER BY status) FROM public.service_action_authorizations
         WHERE operation_key LIKE 'service-naming-%' AND encrypted_receipt='synthetic encrypted receipt'
           AND capability_name='tool_admin_update' AND fingerprint='request-fingerprint'")" = completed,invalidated,invalidated
@@ -210,7 +224,7 @@ SQL
     test "$(database -q -c "SET ROLE service_naming_acl_fixture;
         SELECT count(*) FROM public.connections WHERE id=$connection_id")" = 1
 
-    test "$(database -c "SELECT count(*) FROM public.services WHERE code IN ('service_admin','fixture-conversation-disabled')
+    test "$(database -c "SELECT count(*) FROM public.services WHERE code IN ('service','fixture-conversation-disabled')
         AND conversation_tools='{}'::jsonb")" = 2
     test "$(database -c "SELECT count(*) FROM pg_attribute WHERE attrelid='public.services'::regclass
         AND attname='conversation_enabled' AND NOT attisdropped")" = 0
@@ -232,13 +246,13 @@ SQL
         return 1
     fi
     [[ "$rejected" == *'"verdict":"fatal"'* && "$rejected" == *'Unrecognized definition'* ]]
-    test "$(database -c "SELECT conversation_enabled FROM public.services WHERE code='service_admin'")" = t
+    test "$(database -c "SELECT conversation_enabled FROM public.services WHERE code='service'")" = t
 
     database <<'SQL' >/dev/null
 ALTER TABLE public.services ALTER COLUMN conversation_enabled SET DEFAULT false;
-UPDATE public.services SET conversation_enabled=false WHERE code='service_admin';
+UPDATE public.services SET conversation_enabled=false WHERE code='service';
 UPDATE public.services SET conversation_tools='{"native":["already_configured",42]}'::jsonb
-WHERE code='service_admin';
+WHERE code='service';
 SQL
     if rejected=$(dbadmin synchronize --mode test 2>&1); then
         echo 'DbAdmin unexpectedly accepted malformed explicit conversation permissions.' >&2
@@ -247,11 +261,11 @@ SQL
     [[ "$rejected" == *'"verdict":"fatal"'* &&
         "$rejected" == *'Invalid explicit conversation tool policy'* ]]
     test "$(database -c "SELECT conversation_tools#>>'{native,1}'='42' AND NOT conversation_enabled
-        FROM public.services WHERE code='service_admin'")" = t
+        FROM public.services WHERE code='service'")" = t
 
     database <<'SQL' >/dev/null
 UPDATE public.services SET conversation_tools='{"native":["already_configured"],"external":["another_tool"]}'::jsonb
-WHERE code='service_admin';
+WHERE code='service';
 CREATE SCHEMA protocol_service_naming;
 CREATE VIEW protocol_service_naming.legacy_policy AS SELECT code,conversation_enabled FROM public.services;
 SQL
@@ -261,7 +275,7 @@ SQL
     fi
     [[ "$rejected" == *'"verdict":"fatal"'* && "$rejected" == *'2BP01'* ]]
     test "$(database -c "SELECT NOT conversation_enabled FROM protocol_service_naming.legacy_policy
-        WHERE code='service_admin'")" = t
+        WHERE code='service'")" = t
     database <<'SQL' >/dev/null
 DROP VIEW protocol_service_naming.legacy_policy;
 DROP SCHEMA protocol_service_naming;
@@ -280,7 +294,7 @@ SQL
 
     upgraded=$(dbadmin synchronize --mode test --dry-run)
     [[ "$upgraded" == *'"schema_changed":true'* && "$upgraded" != *'"verdict":"fatal"'* ]]
-    test "$(database -c "SELECT NOT conversation_enabled FROM public.services WHERE code='service_admin'")" = t
+    test "$(database -c "SELECT NOT conversation_enabled FROM public.services WHERE code='service'")" = t
 
     upgraded=$(dbadmin synchronize --mode test)
     [[ "$upgraded" == *'"verdict":"converged"'* &&
@@ -289,7 +303,7 @@ SQL
 SELECT conversation_tools='{"native":["already_configured"],"external":["another_tool"]}'::jsonb
     AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='public.services'::regclass
         AND attname='conversation_enabled' AND NOT attisdropped)
-FROM public.services WHERE code='service_admin';
+FROM public.services WHERE code='service';
 SQL
 )" = t
     test "$(service_naming_identity)" = "$identity_before"
@@ -303,7 +317,8 @@ REVOKE SELECT(code) ON public.services FROM service_naming_acl_fixture;
 DROP ROLE service_naming_acl_fixture;
 DELETE FROM public.service_action_authorizations WHERE operation_key LIKE 'service-naming-%';
 DELETE FROM public.connections WHERE agent_id=(SELECT id FROM public.agents WHERE code='service_naming_fixture');
-DELETE FROM public.services WHERE code IN ('service_admin','fixture-conversation-disabled');
+DELETE FROM public.services WHERE code IN ('service','fixture-conversation-disabled');
+UPDATE public.services SET code='service' WHERE code='fixture-parked-service';
 DELETE FROM public.agents WHERE code='service_naming_fixture';
 DELETE FROM public.users WHERE email='service-naming@example.invalid';
 DELETE FROM public.titles WHERE label='Service naming fixture';

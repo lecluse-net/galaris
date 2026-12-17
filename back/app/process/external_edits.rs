@@ -249,7 +249,7 @@ async fn create(
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| write_error(e, &headers))?;
-    tx.commit().await?;
+    crate::core::events::Fact::ProcessDefinitionCreated.commit(tx).await?;
     Ok((StatusCode::CREATED, Json(result)))
 }
 
@@ -295,7 +295,8 @@ async fn update(
         link.description = value;
     }
     validate(&link)?;
-    let result = if link == record.link {
+    let changed = link != record.link;
+    let result = if !changed {
         sqlx::query_as(&format!(
             "SELECT {FIELDS} FROM public.process_definitions d WHERE id=$1"
         ))
@@ -318,7 +319,9 @@ async fn update(
         .await
         .map_err(|e| write_error(e, &headers))?
     };
-    tx.commit().await?;
+    crate::core::events::Fact::ProcessDefinitionUpdated
+        .commit_if(tx, changed)
+        .await?;
     Ok(Json(result))
 }
 

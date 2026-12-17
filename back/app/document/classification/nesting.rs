@@ -42,7 +42,7 @@ async fn move_under(
             return Err(invalid_placement(&headers));
         }
     }
-    replace_placement(
+    let facts = replace_placement(
         &mut tx,
         user,
         id,
@@ -53,7 +53,7 @@ async fn move_under(
         input.parent_document_id,
     )
     .await?;
-    tx.commit().await?;
+    crate::core::events::commit(tx, facts).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

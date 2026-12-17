@@ -434,6 +434,17 @@ Les expéditeurs reconnus comme agents IA conservent le workflow de collaboratio
 humaine sans adresse de réponse exacte reste temporairement sur le chemin legacy afin d’éviter
 une perte silencieuse.
 
+Sur le serveur Rust, une recherche IMAP enregistre les en-têtes. L’autorisation
+et la lecture par `mail_get` restent indépendantes de la création d’un travail.
+Pour [admettre explicitement un reçu](dream.md), le propriétaire de
+l’agent appelle `POST /api/mail/inbound/{receipt_id}/admit`. Le journal enregistre
+le lien direct vers ce travail demandé par l’utilisateur. Un reçu déjà réservé
+par le transport ou lié à un ancien travail Messenger ne peut pas en créer un second.
+Le journal conserve la projection des liens Messenger préexistants.
+
+Le parcours d’écoute automatique décrit ci-dessous correspond à la référence Python
+archivée. Le pilote Rust n’installe pas de nouvelle écoute IMAP.
+
 Mail journalise les en-têtes avant d'avancer son curseur IMAP. La première écoute établit
 une référence sans rejouer l'historique ; un changement de génération ou un curseur supérieur
 au watermark courant rétablit cette référence. Le corps n'est lu qu'après autorisation de

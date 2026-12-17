@@ -128,7 +128,7 @@ async fn delete_topic(
     edit::delete(&mut db, id, actor.user.id, cleanup)
         .await
         .map_err(|error| edit_error(&headers, error))?;
-    db.commit().await?;
+    crate::core::events::Fact::TopicDeleted.commit(db).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -471,7 +471,7 @@ async fn create_topic(
     )
     .await
     .map_err(|error| edit_error(&headers, error))?;
-    db.commit().await?;
+    crate::core::events::Fact::TopicCreated.commit(db).await?;
     Ok((StatusCode::CREATED, Json(topic)))
 }
 
@@ -504,7 +504,9 @@ async fn update_topic(
     let topic = edit::update(&mut db, id, update.revision, draft, actor.user.id)
         .await
         .map_err(|error| edit_error(&headers, error))?;
-    db.commit().await?;
+    crate::core::events::Fact::TopicUpdated
+        .commit_if(db, topic.revision != update.revision)
+        .await?;
     Ok(Json(topic))
 }
 

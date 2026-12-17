@@ -22,6 +22,7 @@ mod tests;
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
+        .merge(super::events::api::routes())
         .route(
             "/api/dream/memory/{item_id}/actions/{action}",
             axum::routing::post(super::manual::run)

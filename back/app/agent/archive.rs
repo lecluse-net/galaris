@@ -53,7 +53,7 @@ async fn archive(
         authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
     (project.lock_skills)(&mut db).await?;
     archive_in(&mut db, project, actor.user.id, global, &headers, id).await?;
-    db.commit().await?;
+    crate::core::events::Fact::AgentArchived.commit(db).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

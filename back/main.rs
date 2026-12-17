@@ -181,7 +181,12 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     let desktop_retention = runtime.supervise("chat_desktop_expiry", false, move |shutdown| {
         app::chat::desktop_screen::serve_expiry(desktop_pool.clone(), shutdown)
     });
-    let maintenance = standalone_maintenance(&runtime, &pool);
+    let events = app::dream::events::Engine::load(&pool).await?;
+    core::events::install(events.clone())?;
+    // Every HTTP producer tracks rules, including a server without worker ownership.
+    let rule_updates = tokio::spawn(events.clone().maintain(pool.clone(), shutdown.clone()));
+    runtime.watch("event_rules", true, &rule_updates);
+    let maintenance = standalone_maintenance(&runtime, &pool, events.clone(), encryption.clone());
     let rest_pool = pool.clone();
     let rest_key = encryption.clone();
     let rest_activities = runtime.supervise("process_rest_recovery", false, move |shutdown| {
@@ -464,7 +469,15 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         rate_limit,
         RateLimit::enforce,
     ));
-    let (app, realtime) = websocket::attach(app, state, &settings.app_host, &app::realtime::POLICIES);
+    let (app, realtime) = websocket::attach_with_wakeups(
+        app,
+        state,
+        &settings.app_host,
+        &app::realtime::POLICIES,
+        vec![events.rules_wakeup()],
+    );
+    events.attach(realtime.clone());
+    let app = app.layer(axum::Extension(events));
     let chat_push_dispatch = if let Some(worker) = chat_push {
         app::chat::set_native_push_sockets(realtime.clone())?;
         let handle = tokio::spawn(health::rollout::worker(shutdown.clone(), worker.serve(realtime.clone(), shutdown.clone())));
@@ -504,6 +517,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     }
     runtime_monitor.await?;
     rate_refresh.await?;
+    rule_updates.await?;
     session_retention.await?;
     desktop_retention.await?;
     for task in maintenance {
@@ -629,6 +643,8 @@ fn account_routes() -> axum::Router<AppState> {
 fn standalone_maintenance(
     runtime: &health::Runtime,
     pool: &PgPool,
+    events: app::dream::events::Engine,
+    encryption: Option<Arc<Encryption>>,
 ) -> Vec<tokio::task::JoinHandle<()>> {
     fn supervise<F: Future<Output = ()> + Send + 'static>(
         runtime: &health::Runtime,
@@ -650,7 +666,12 @@ fn standalone_maintenance(
             app::conversation::process_notifications::serve,
         ),
         supervise(runtime, pool, "goal_weekly_retrospectives", app::goal::serve_weekly_retrospectives),
-        supervise(runtime, pool, "dream", app::dream::serve),
+        {
+            let pool = pool.clone();
+            runtime.supervise("dream", false, move |shutdown| {
+                app::dream::serve(pool.clone(), shutdown, events.clone(), encryption.clone())
+            })
+        },
         supervise(runtime, pool, "chat_storage_reconciliation", app::chat::storage_reconciliation::serve),
         supervise(
             runtime,

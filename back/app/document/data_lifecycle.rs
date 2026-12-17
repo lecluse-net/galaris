@@ -268,7 +268,7 @@ pub(crate) async fn create(
 ) -> Result<Dataset, ApiError> {
     let mut tx = transaction(state, actor, headers, true).await?;
     let output = create_in(&mut tx, actor, &title, &content, owner_agent_id, None).await?;
-    tx.commit().await?;
+    crate::core::events::Fact::DocumentCreated.commit(tx).await?;
     Ok(output)
 }
 
@@ -686,7 +686,7 @@ pub(crate) async fn delete(
     }
     retire_data(&mut tx, id, row.share_id, actor.user.id).await?;
     notice(&mut tx, &row, true).await?;
-    tx.commit().await?;
+    crate::core::events::Fact::DocumentDeleted.commit(tx).await?;
     Ok(())
 }
 

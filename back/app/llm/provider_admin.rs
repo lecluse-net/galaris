@@ -330,7 +330,7 @@ pub(super) async fn create(
     actor.lock_grant(&mut tx, headers, EDIT).await?;
     apply_configuration(&mut tx, state, &mut provider, data.configuration).await?;
     let result = insert(&mut tx, &provider, actor.user.id).await?;
-    tx.commit().await?;
+    crate::core::events::Fact::LlmProviderCreated.commit(tx).await?;
     Ok(result)
 }
 
@@ -464,7 +464,7 @@ pub(super) async fn update(
     let mut provider = lock(&mut tx, headers, id).await?;
     if provider.catalog_code.as_deref() == Some(CODEX) {
         let updated = personal::update(&mut tx, state, actor.user.id, provider, data).await?;
-        tx.commit().await?;
+        crate::core::events::Fact::LlmProviderUpdated.commit(tx).await?;
         return Ok(updated);
     }
     if let Some(code) = provider.signed_code() {
@@ -528,7 +528,7 @@ pub(super) async fn update(
     }
     apply_configuration(&mut tx, state, &mut provider, data.configuration).await?;
     let result = persist(&mut tx, &provider, actor.user.id).await?;
-    tx.commit().await?;
+    crate::core::events::Fact::LlmProviderUpdated.commit(tx).await?;
     Ok(result)
 }
 
@@ -892,7 +892,7 @@ pub(super) async fn delete(
     let provider = lock(&mut tx, headers, id).await?;
     if provider.catalog_code.as_deref() == Some(CODEX) {
         personal::retire(&mut tx, actor.user.id, id).await?;
-        tx.commit().await?;
+        crate::core::events::Fact::LlmProviderRemoved.commit(tx).await?;
         return Ok(());
     }
     let ids = sqlx::query_scalar("SELECT id FROM public.llms WHERE llm_provider_id = $1 AND deleted_at IS NULL ORDER BY id FOR UPDATE")
@@ -903,6 +903,6 @@ pub(super) async fn delete(
         .bind(actor.user.id)
         .execute(&mut *tx)
         .await?;
-    tx.commit().await?;
+    crate::core::events::Fact::LlmProviderRemoved.commit(tx).await?;
     Ok(())
 }

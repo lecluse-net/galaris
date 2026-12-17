@@ -37,15 +37,17 @@ async fn read(
     Path(code): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let (tx, id) = super::definition_history::snapshot(&state, &actor, &headers, &code).await?;
-    finish_read(tx, id, &actor, true).await
+    finish_response(tx, id, &actor, true, Vec::new()).await
 }
 
-/// Read under the caller's authorization and release the transaction before compiling.
-pub(super) async fn finish_read(
+/// Read under the caller's authorization, commit the command and its facts
+/// together, then compile the response outside the transaction.
+pub(super) async fn finish_response(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     id: i32,
     actor: &Actor,
     include_imports: bool,
+    facts: Vec<crate::core::events::Fact>,
 ) -> Result<Json<Value>, ApiError> {
     let global = authorize::check_any_in(&mut *tx, actor, &["AGENT_MANAGE_ALL"]).await?;
     let admin = authorize::check_any_in(&mut *tx, actor, &["PROCESS_ADMIN"]).await?;
@@ -84,7 +86,7 @@ pub(super) async fn finish_read(
     .bind(include_imports)
     .fetch_one(&mut *tx)
     .await?;
-    tx.commit().await?;
+    crate::core::events::commit(tx, facts).await?;
     tokio::task::spawn_blocking(move || Json(saved.response()))
         .await
         .map_err(|_| ApiError::internal())

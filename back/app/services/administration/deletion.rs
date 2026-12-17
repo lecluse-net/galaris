@@ -511,6 +511,6 @@ pub(super) async fn remove(
             .execute(&mut *tx)
             .await?;
     }
-    tx.commit().await?;
+    crate::core::events::Fact::ServiceDeleted.commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }

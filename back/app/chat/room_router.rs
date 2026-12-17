@@ -130,7 +130,7 @@ async fn create(
         .await?
         .ok_or_else(|| not_found(&headers))?;
     let room = native_history::room(&mut db, membership, true).await?;
-    db.commit().await?;
+    crate::core::events::Fact::ChatRoomCreated.commit(db).await?;
     Ok((StatusCode::CREATED, Json(room)))
 }
 

@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use super::catalogue::Scope;
 use crate::app::work;
+use crate::core::events::Fact;
 
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -46,7 +47,7 @@ pub(super) async fn select(
     actor: i32,
     agent: i32,
     choice: Choice,
-) -> Result<(), Error> {
+) -> Result<Vec<Fact>, Error> {
     // Lock the catalogue before the agent, as for disabling/removing an
     // endpoint. Delay endpoint errors until management access is confirmed.
     let endpoint = match &choice {
@@ -61,16 +62,16 @@ pub(super) async fn select(
         Choice::Embedded { .. } => None,
     };
     // FOR UPDATE also fences the FK check on new root Work inserts.
-    let owner = sqlx::query_scalar::<_, Option<i32>>(
-        "SELECT user_id FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
+    let previous = sqlx::query_as::<_, (Option<i32>, String)>(
+        "SELECT user_id,agent_driver FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
     )
     .bind(agent)
     .fetch_optional(&mut *db)
     .await?;
-    if !scope.global && owner != Some(Some(scope.user_id)) {
+    if !scope.global && previous.as_ref().and_then(|row| row.0) != Some(scope.user_id) {
         return Err(Error::Forbidden);
     }
-    owner.ok_or(Error::AgentMissing)?;
+    let (_, old_driver) = previous.ok_or(Error::AgentMissing)?;
     require_idle(db, agent).await?;
     let (driver, target) = match choice {
         Choice::Embedded { driver_code } => {
@@ -94,7 +95,17 @@ pub(super) async fn select(
     .fetch_optional(&mut *db)
     .await?;
     if let Some((id, _)) = target && current == Some(Some(id)) {
-        return Ok(());
+        return Ok(Vec::new());
+    }
+    let mut facts = Vec::new();
+    if driver != old_driver {
+        facts.push(Fact::AgentDriverChanged);
+    }
+    if current.flatten().is_some() {
+        facts.push(Fact::HarnessUnassigned);
+    }
+    if target.is_some() {
+        facts.push(Fact::HarnessAssigned);
     }
     if current.is_some() {
         sqlx::query("DELETE FROM public.agent_harnesses WHERE agent_id=$1")
@@ -119,7 +130,7 @@ pub(super) async fn select(
     )
     .bind(agent).bind(driver).bind(target.map(|(id, _)| id)).bind(actor)
     .execute(db).await?;
-    Ok(())
+    Ok(facts)
 }
 
 pub(super) async fn remove(

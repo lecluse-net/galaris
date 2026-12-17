@@ -167,6 +167,17 @@ fn local_batches_reject_bad_inputs_before_persistence_and_redact_legacy_secrets(
     )
     .unwrap();
     assert_eq!(updates["password"], before["password"]);
+    let password_matches = |value: &str| {
+        same_value(
+            &schema, "password", before["password"].as_deref(), Some(value), Some(&key),
+        )
+    };
+    assert!(password_matches(&key.encrypt("synthetic local")));
+    assert!(!password_matches(&key.encrypt("synthetic replacement")));
+    assert!(!password_matches("gAAAAA-damaged"));
+    assert!(!same_value(
+        &schema, "password", Some("gAAAAA-broken"), Some("gAAAAA-damaged"), Some(&key)
+    ));
     assert_eq!(updates[MANAGEMENT_SCOPE].as_deref(), Some("team"));
     assert_eq!(updates[WORK_DELEGATION_SCOPE].as_deref(), Some("personal"));
     updates.insert(

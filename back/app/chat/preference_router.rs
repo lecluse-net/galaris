@@ -21,6 +21,7 @@ use crate::{
     },
     core::{
         authorize,
+        events::{self, Fact},
         http::{ApiError, AppState, localized},
         user::{Actor, LocalizedAccount},
     },
@@ -103,7 +104,7 @@ async fn mute(
     let room = room.parse::<Uuid>().map_err(|_| invalid(&headers))?;
     let Json(input) = input.map_err(|_| invalid(&headers))?;
     let muted = boolean(input.muted, "muted")?;
-    change(
+    let facts = change(
         &mut db,
         &actor,
         &headers,
@@ -112,7 +113,7 @@ async fn mute(
         Change::Mute(muted),
     )
     .await?;
-    db.commit().await?;
+    events::commit(db, facts).await?;
     Ok(Json(Mutation { ok: true }))
 }
 
@@ -126,7 +127,7 @@ async fn archive(
     let mut db = authorized(&state, &actor, &headers).await?;
     let room = room.parse::<Uuid>().map_err(|_| invalid(&headers))?;
     let Json(input) = input.map_err(|_| invalid(&headers))?;
-    change(
+    let facts = change(
         &mut db,
         &actor,
         &headers,
@@ -135,7 +136,7 @@ async fn archive(
         Change::Archive(boolean(input.archived, "archived")?),
     )
     .await?;
-    projection(db, &actor, &headers, room).await
+    projection(db, &actor, &headers, room, facts).await
 }
 
 async fn presentation(
@@ -152,7 +153,7 @@ async fn presentation(
     if label.is_empty() || label.chars().count() > 500 || label.contains('\0') {
         return Err(invalid(&headers));
     }
-    change(
+    let facts = change(
         &mut db,
         &actor,
         &headers,
@@ -164,7 +165,7 @@ async fn presentation(
         },
     )
     .await?;
-    projection(db, &actor, &headers, room).await
+    projection(db, &actor, &headers, room, facts).await
 }
 
 async fn authorized(state: &AppState, actor: &Actor, headers: &HeaderMap) -> Result<Tx, ApiError> {
@@ -183,16 +184,15 @@ async fn change(
     room: Uuid,
     query: Option<&str>,
     change: Change<'_>,
-) -> Result<(), ApiError> {
+) -> Result<Vec<Fact>, ApiError> {
     let delegated = authorize_viewer_query(db, actor, headers, room, query).await?;
-    if !native_preferences::update(db, room, actor.user.id, change).await? {
-        return Err(if delegated {
+    native_preferences::update(db, room, actor.user.id, change).await?.ok_or_else(|| {
+        if delegated {
             ApiError::new(StatusCode::NOT_FOUND, "Resource not found.")
         } else {
             forbidden(headers)
-        });
-    }
-    Ok(())
+        }
+    })
 }
 
 async fn projection(
@@ -200,6 +200,7 @@ async fn projection(
     actor: &Actor,
     headers: &HeaderMap,
     room: Uuid,
+    facts: Vec<Fact>,
 ) -> Result<Json<Room>, ApiError> {
     let membership = native_history::chat_membership(&mut db, room, actor.user.id, None)
         .await?
@@ -208,7 +209,7 @@ async fn projection(
         lock_human_dialogue_for_role(&mut db, membership.agent_id, actor.user.id, actor.role_id)
             .await?;
     let result = native_history::chat_room(&mut db, membership, dialogue, actor).await?;
-    db.commit().await?;
+    events::commit(db, facts).await?;
     Ok(Json(result))
 }
 

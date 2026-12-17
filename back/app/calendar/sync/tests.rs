@@ -74,10 +74,11 @@ async fn postgres_calendar_sync_preserves_pending_revisions_and_rejects_stale_le
         ), c AS (
          INSERT INTO public.connections(agent_id,service_id,active) SELECT $2,s.id,true FROM s RETURNING id
         )
-        INSERT INTO public.calendar_feeds(connection_id,label,source_kind,writable,url_encrypted)
-        SELECT c.id,'Synthetic calendar','caldav',true,$3 FROM c RETURNING id")
+        INSERT INTO public.calendar_feeds(connection_id,label,source_kind,writable,url_encrypted,is_default)
+        SELECT c.id,'Synthetic calendar','caldav',true,$3,true FROM c RETURNING id")
         .bind(&code).bind(agent).bind(key.encrypt("https://calendar.example.invalid/collection/"))
         .fetch_one(&db).await.unwrap();
+    discovery_and_retry(&db, feed, &key).await;
     let job = claim(&db, feed).await.unwrap().unwrap();
     assert!(claim(&db, feed).await.unwrap().is_none());
     let mut progress = Progress::default();
@@ -251,6 +252,20 @@ async fn postgres_calendar_sync_preserves_pending_revisions_and_rejects_stale_le
         (stored.2, stored.3, stored.4, stored.5),
         (2, 1, true, "conflict".into())
     );
+    // A provider can converge to the local edit, then replay the same snapshot.
+    for _ in 0..2 {
+        let agreed = incoming(vec![remote("unchanged", "local pending edit")], false);
+        apply(&db, &job, &key, agreed, &mut progress).await.unwrap();
+    }
+    let resolved: bool = sqlx::query_scalar(
+        "SELECT NOT conflict AND revision=2 AND synced_revision=2 FROM public.calendar_events
+         WHERE calendar_id=$1 AND uid='unchanged'",
+    )
+    .bind(feed)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(resolved);
     sqlx::query("UPDATE public.calendar_feeds SET source_revision=source_revision+1,lease_token=NULL,lease_expires_at=NULL WHERE id=$1")
         .bind(feed).execute(&db).await.unwrap();
     transport::fixture::exercise(
@@ -296,4 +311,62 @@ async fn postgres_calendar_sync_preserves_pending_revisions_and_rejects_stale_le
     ] {
         assert!(terminal.get(transient).is_none());
     }
+}
+
+async fn discovery_and_retry(db: &PgPool, feed: i32, key: &Encryption) {
+    let failed = claim(db, feed).await.unwrap().unwrap();
+    let mut progress = Progress::default();
+    transport::fixture::exercise(
+        |_| transport::fixture::reply(503, "Synthetic outage"),
+        async {
+            let error = synchronize(db, &failed, key, &mut progress).await.unwrap_err();
+            assert!(matches!(error, SyncError::Provider));
+            record(db, &failed, error, &progress).await.unwrap();
+            record(db, &failed, SyncError::Provider, &progress).await.unwrap();
+        },
+    )
+    .await;
+    let due = async || {
+        sqlx::query("UPDATE calendar_feeds SET next_sync_at=NULL WHERE id=$1")
+            .bind(feed)
+            .execute(db)
+            .await
+            .unwrap();
+    };
+    due().await;
+    let retry = claim(db, feed).await.unwrap().unwrap();
+    transport::fixture::exercise(
+        |request| {
+            let body = match request.method().as_str() {
+                "PROPFIND" => ["collection", "sibling"].map(|name| format!(
+                    "<d:response><d:href>/{name}/</d:href><d:propstat><d:prop>
+                     <d:resourcetype><d:collection/><c:calendar/></d:resourcetype>
+                     <d:displayname>{name}</d:displayname>
+                     <d:current-user-privilege-set><d:privilege><d:write/></d:privilege></d:current-user-privilege-set>
+                     </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                )).concat(),
+                "REPORT" => "<d:sync-token>initial</d:sync-token>".to_owned(),
+                method => panic!("Unexpected calendar request {method}"),
+            };
+            transport::fixture::reply(207, format!(
+                r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">{body}</d:multistatus>"#
+            ))
+        },
+        async {
+            synchronize(db, &retry, key, &mut Progress::default()).await.unwrap();
+        },
+    )
+    .await;
+    let outcome: (String, String, i64) = sqlx::query_as(
+        "SELECT a.state,b.state,(SELECT count(*) FROM calendar_feeds WHERE connection_id=$3)
+         FROM calendar_sync_runs a,calendar_sync_runs b WHERE a.id=$1 AND b.id=$2",
+    )
+    .bind(failed.run)
+    .bind(retry.run)
+    .bind(retry.source.connection_id)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    assert_eq!(outcome, ("error".into(), "success".into(), 2));
+    due().await;
 }

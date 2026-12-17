@@ -262,7 +262,7 @@ pub(crate) async fn apply(
         }
         let receipt = if op == Change::Update {
             let data = serde_json::from_value(args).map_err(|_| INVALID)?;
-            event_commands::update_in(tx, &feed, event.id, data, key, None).await
+            event_commands::update_in(tx, &feed, event.id, data, key, None).await.map(|(receipt, _)| receipt)
         } else {
             let data = serde_json::from_value(args).map_err(|_| INVALID)?;
             event_commands::delete_in(tx, &feed, event.id, data, key, None).await
@@ -280,7 +280,7 @@ pub(crate) async fn apply(
         args["request_key"] = json!(operation);
     }
     let data = serde_json::from_value(args).map_err(|_| INVALID)?;
-    let result = event_commands::write_action_in(tx, &feed, event.id, action, data, key, None)
+    let (result, _) = event_commands::write_action_in(tx, &feed, event.id, action, data, key, None)
         .await
         .map_err(domain)?;
     Ok(json!(result))

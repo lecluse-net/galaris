@@ -129,14 +129,16 @@ fn members<'a>(document: &'a mut Carrier, key: &str) -> Result<&'a mut Vec<Value
         .ok_or_else(invalid)
 }
 
-fn apply(document: &mut Carrier, update: &Update) -> Result<bool, ApiError> {
+fn apply(document: &mut Carrier, update: &Update) -> Result<Vec<Fact>, ApiError> {
     let current = manifest(document)?;
-    if !update
-        .uris
-        .iter()
-        .any(|uri| current.contains(uri) == update.remove)
-    {
-        return Ok(false);
+    // A legacy URI may occupy several slots or appear more than once in
+    // the request. Confirm only one logical transition for each URI.
+    let mut seen = HashSet::new();
+    let delta = update.uris.iter()
+        .filter(|uri| seen.insert(*uri) && current.contains(uri) == update.remove)
+        .collect::<Vec<_>>();
+    if delta.is_empty() {
+        return Ok(Vec::new());
     }
     if document.lock_version != update.expected_lock_version {
         return Err(conflict());
@@ -149,10 +151,7 @@ fn apply(document: &mut Carrier, update: &Update) -> Result<bool, ApiError> {
             entries.retain(|uri| !update.uris.iter().any(|target| uri == target.as_str()));
         }
     } else {
-        for uri in &update.uris {
-            if current.contains(uri) {
-                continue;
-            }
+        for uri in &delta {
             let key = family(uri);
             let entries = members(document, key)?;
             if entries.len() >= 50 {
@@ -164,7 +163,14 @@ fn apply(document: &mut Carrier, update: &Update) -> Result<bool, ApiError> {
             entries.push(json!(uri));
         }
     }
-    Ok(true)
+    Ok(delta.into_iter().map(|uri| match (family(uri), update.remove) {
+        ("dataset_attachments", false) => Fact::DocumentDataLinked,
+        ("dataset_attachments", true) => Fact::DocumentDataUnlinked,
+        ("process_attachments", false) => Fact::DocumentProcessLinked,
+        ("process_attachments", true) => Fact::DocumentProcessUnlinked,
+        (_, false) => Fact::DocumentReferenceAdded,
+        (_, true) => Fact::DocumentReferenceRemoved,
+    }).collect())
 }
 
 async fn describe(
@@ -276,19 +282,19 @@ async fn references(
         update.is_some(),
     )
     .await?;
-    let changed = match update {
+    let facts = match update {
         Some(change) => apply(&mut live, &change)?,
-        None => false,
+        None => Vec::new(),
     };
     if manifest(&live)? != uris {
         return Err(conflict());
     }
-    if changed {
+    if !facts.is_empty() {
         live.save(&mut tx, actor.user.id).await?;
-    }
-    tx.commit().await?;
-    if changed {
+        events::commit(tx, facts).await?;
         super::super::after_document_updates(&state.pool, &[id], actor.user.id).await;
+    } else {
+        tx.commit().await?;
     }
     Ok(Json(
         json!({"items":items,"lock_version":live.lock_version}),

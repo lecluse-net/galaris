@@ -83,6 +83,7 @@ async fn admit(
 
 async fn upload(
     State(state): State<AppState>,
+    context: crate::app::dream::events::Context,
     actor: Actor,
     headers: HeaderMap,
     Extension(Root(root)): Extension<Root>,
@@ -165,7 +166,11 @@ async fn upload(
         .bind(format!("agent-file://{agent}/{id}"))
         .execute(&mut *tx)
         .await?;
-    StagedFile::commit_uploads(tx, [(staged, disk, id)], storage_error).await?;
+    let mut batch = crate::app::dream::events::Batch::new(context);
+    batch.record(crate::app::dream::events::FILE_CREATED, "file_share", id, Some(id), Some(actor.user.id));
+    batch.commit_with(tx, move |tx| {
+        StagedFile::commit_uploads(tx, [(staged, disk, id)], storage_error)
+    }).await?;
     Ok((
         StatusCode::CREATED,
         Json(descriptor(id, &name, &media, size, &digest, true, true)),

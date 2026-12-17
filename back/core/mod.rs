@@ -3,6 +3,7 @@ pub mod authorize;
 pub mod database;
 pub mod dbadmin;
 pub(crate) mod editorial;
+pub(crate) mod events;
 pub mod health;
 pub mod http;
 pub(crate) mod outbound_https;

@@ -46,6 +46,7 @@ pub(super) struct Upload {
     name: String,
     media: String,
     staged: StagedFile,
+    destination: Option<(DiskIdentity, Uuid)>,
 }
 
 impl Upload {
@@ -56,6 +57,7 @@ impl Upload {
 
 async fn upload(
     State(state): State<AppState>, actor: Actor, headers: HeaderMap,
+    context: events::Context,
     Path((task, action)): Path<(i32, String)>, mut form: Multipart,
 ) -> Result<Json<Value>> {
     if !matches!(action.as_str(), "attach" | "comment") { return Err(invalid()); }
@@ -99,16 +101,23 @@ async fn upload(
                 .ok_or_else(|| ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "Attachment limit exceeded"))?;
             staged.write(&chunk).await.map_err(|_| unavailable())?;
         }
-        files.push(Upload { name, media, staged });
+        files.push(Upload { name, media, staged, destination: None });
     }
     if files.is_empty() { return Err(invalid()); }
     let mut db = state.pool.begin().await?;
-    let response = run_with_files(&mut db, state.encryption.as_deref(), caller(&actor), &action, payload, files).await?;
-    db.commit().await?;
+    let mut batch = events::Batch::new(context);
+    let response = run_with_files(&mut db, state.encryption.as_deref(), caller(&actor), &action, payload, &mut files, &mut batch).await?;
+    batch.commit_with(db, move |tx| {
+        // A replay returns the original receipt without registering new bytes.
+        let uploads = files.into_iter().filter_map(|file| {
+            file.destination.map(|(disk, id)| (file.staged, disk, id))
+        });
+        StagedFile::commit_uploads(tx, uploads, |_| unavailable())
+    }).await?;
     Ok(Json(response))
 }
 
-pub(super) async fn publish(db: &mut Tx<'_>, a: &Caller, task: i32, comment: Option<Uuid>, files: Vec<Upload>) -> Result<()> {
+pub(super) async fn register(db: &mut Tx<'_>, a: &Caller, task: i32, comment: Option<Uuid>, files: &mut [Upload], batch: &mut events::Batch) -> Result<()> {
     if files.is_empty() { return Ok(()); }
     let root = storage::configured_file_root().ok_or_else(unavailable)?;
     let limit = storage::resource_limit(db).await.map_err(|_| unavailable())? as u64;
@@ -119,13 +128,16 @@ pub(super) async fn publish(db: &mut Tx<'_>, a: &Caller, task: i32, comment: Opt
         let disk = DiskIdentity::select(db, &root).await.map_err(|_| unavailable())?;
         sqlx::query("INSERT INTO files(id,name,original_name,media_type,size_bytes,sha256,backend,storage_key,created_by)
             VALUES($1,$2,$2,$3,$4,$5,'disk',$6,$7)")
-            .bind(id).bind(file.name).bind(file.media).bind(file.staged.size() as i64)
+            .bind(id).bind(&file.name).bind(&file.media).bind(file.staged.size() as i64)
             .bind(file.staged.sha256()).bind(file_key(id)).bind(a.user).execute(&mut **db).await?;
         sqlx::query("INSERT INTO file_aliases(id,file_id,uri) VALUES(gen_random_uuid(),$1,$2)")
             .bind(id).bind(&uri).execute(&mut **db).await?;
         sqlx::query("INSERT INTO project_task_attachments(id,task_id,comment_id,resource_uri,created_by) VALUES($1,$2,$3,$4,$5)")
             .bind(id).bind(task).bind(comment).bind(uri).bind(a.user).execute(&mut **db).await?;
-        file.staged.publish(disk, id).await.map_err(|_| unavailable())?;
+        file.destination = Some((disk, id));
+        batch.record(events::FILE_CREATED, "project", id, Some(id), a.user);
+        batch.fact(Fact::ProjectTaskAttachmentAdded, id);
+        batch.record(events::ATTACHED, "project", id, Some(id), a.user);
     }
     Ok(())
 }
@@ -181,7 +193,10 @@ async fn download(State(state): State<AppState>, actor: Actor, Path((task, file)
         (header::CACHE_CONTROL, "private, no-store"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")], bytes).into_response())
 }
 
-pub(super) async fn change(db: &mut Tx<'_>, a: &Caller, task: i32, action: &str, payload: &Value) -> Result<()> {
+pub(super) async fn change(
+    db: &mut Tx<'_>, a: &Caller, task: i32, action: &str, payload: &Value,
+    event: Uuid, batch: &mut events::Batch,
+) -> Result<bool> {
     let file: Uuid = required(&payload["attachment_id"])?;
     // Retire only the retention alias created for this validated attachment.
     if action == "detach" && sqlx::query("UPDATE project_task_attachments SET deleted_at=now(),deleted_by=$3
@@ -192,21 +207,30 @@ pub(super) async fn change(db: &mut Tx<'_>, a: &Caller, task: i32, action: &str,
         if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM file_aliases WHERE uri=$1)")
             .bind(&alias).fetch_one(&mut **db).await?
         {
-            let root = storage::configured_file_root().ok_or_else(unavailable)?;
-            storage::retire_file_reference(db, &root, &alias, a.user).await.map_err(|_| unavailable())?;
+            retire(db, &alias, a.user, event, batch).await?;
         }
-        return Ok(());
+        return Ok(true);
     }
     owned(db, task, file).await?;
     if action == "rename_attachment" {
         let name = payload["name"].as_str().and_then(display_name).ok_or_else(invalid)?;
-        sqlx::query("UPDATE files SET name=$2 WHERE id=$1 AND deleted_at IS NULL")
-            .bind(file).bind(name).execute(&mut **db).await?;
+        return Ok(sqlx::query("UPDATE files SET name=$2 WHERE id=$1 AND deleted_at IS NULL AND name IS DISTINCT FROM $2")
+            .bind(file).bind(name).execute(&mut **db).await?.rows_affected() == 1);
     } else {
-        let root = storage::configured_file_root().ok_or_else(unavailable)?;
         sqlx::query("UPDATE project_task_attachments SET deleted_at=now(),deleted_by=$2 WHERE id=$1")
             .bind(file).bind(a.user).execute(&mut **db).await?;
-        storage::retire_file_reference(db, &root, &format!("file://{file}"), a.user).await.map_err(|_| unavailable())?;
+        retire(db, &format!("file://{file}"), a.user, event, batch).await?;
+    }
+    Ok(true)
+}
+
+async fn retire(
+    db: &mut Tx<'_>, alias: &str, user: Option<i32>, event: Uuid, batch: &mut events::Batch,
+) -> Result<()> {
+    let root = storage::configured_file_root().ok_or_else(unavailable)?;
+    let retired = storage::retire_file_reference(db, &root, alias, user).await.map_err(|_| unavailable())?;
+    for file in retired {
+        batch.record(events::FILE_DELETED, "project", event, Some(file), user);
     }
     Ok(())
 }

@@ -6,6 +6,7 @@ use super::{
     *,
 };
 use crate::core::{
+    events::{self, Fact},
     http::file_response::source_code,
     params::stored_value_in,
     storage::{DiskError, DiskIdentity, StagedFile, configured_file_root, display_name, file_key},
@@ -138,7 +139,14 @@ impl Destination<'_> {
             .push(json!(&entry));
         register(&mut tx, self.document, &entry, &staged).await?;
         changes::save(&mut tx, self.document, metadata, self.actor.user.id).await?;
-        StagedFile::commit_uploads(tx, [(staged, disk, entry.id)], storage_error).await?;
+        let mut facts = vec![Fact::DocumentAttachmentAdded];
+        if self.pasted {
+            facts.push(Fact::DocumentImageImported);
+        }
+        let id = entry.id;
+        events::commit_with(tx, facts, move |tx| {
+            StagedFile::commit_uploads(tx, [(staged, disk, id)], storage_error)
+        }).await?;
         super::super::after_document_updates(
             &self.state.pool,
             &[self.document],

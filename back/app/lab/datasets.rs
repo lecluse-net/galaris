@@ -215,7 +215,7 @@ async fn remove(
     .bind(id)
     .execute(&mut *tx)
     .await?;
-    tx.commit().await?;
+    crate::core::events::Fact::LabDatasetDeleted.commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

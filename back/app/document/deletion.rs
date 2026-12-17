@@ -158,7 +158,7 @@ async fn remove(
         "owner_user_id":target.owner_user_id,"revision":target.revision,"lock_version":target.lock_version
     })).await?;
     websocket::notify(&mut tx, "document.invalidate", None, json!({})).await?;
-    tx.commit().await?;
+    crate::core::events::Fact::DocumentDeleted.commit(tx).await?;
     Ok(Json(json!({"document_id":id,"resources_deleted":0})))
 }
 

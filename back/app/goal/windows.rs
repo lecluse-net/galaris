@@ -5,7 +5,7 @@ use sqlx::{Postgres, Transaction};
 
 use super::commands::LockedGoal;
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Window {
     weekdays: Vec<u8>,

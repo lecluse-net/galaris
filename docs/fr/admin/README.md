@@ -415,10 +415,55 @@ conversation Voice commence.
 
 La page **Dream** montre en temps réel son état courant, le mécanisme et le sujet réclamés, la phase,
 les souvenirs créés, les reprises, les erreurs et le coût.
-Chaque témoin peut être ouvert pour consulter le travail source et la sortie structurée préparée. La
-page est en lecture seule, exige `DREAM_ACCESS` et un périmètre de gestion global des agents,
-et ne rafraîchit ses données que lorsqu'elle est
-ouverte.
+Ouvrir un témoin pour consulter le travail source et la sortie préparée. Ce suivi en lecture
+seule exige `DREAM_ACCESS` et `AGENT_MANAGE_ALL`. Il se rafraîchit pendant la consultation.
+
+**Dream → Événements** exige aussi `DREAM_CONFIG_ACCESS`. Pour modifier les règles
+ou relancer une action, il faut en plus `DREAM_EDIT`. Le registre est vide à l’installation.
+Une version du registre accepte jusqu’à 128 règles, y compris les règles suspendues
+et en observation. Chaque identifiant doit être unique et compter de 1 à 80 caractères.
+Utiliser des lettres ASCII, des chiffres, des points, des tirets ou des traits de soulignement.
+
+1. Rechercher un événement, une source ou une règle. Déplier **Indisponibles** pour
+   comprendre pourquoi un identifiant reste exclu. Seuls les types proposés par le
+   serveur permettent d’ajouter une règle.
+2. Choisir un identifiant de règle stable, la source, la priorité et les actions.
+   Vérifier pour qui chaque action s’exécutera. Pour `mail.inbound.admitted`,
+   renseigner l’identifiant de la connexion Mail. Pour un PDF partagé, sélectionner
+   `file.access_gained`, la source Projet et les actions de classement et de résumé
+   en priorité normale. Ajouter une autre règle pour la miniature en priorité basse.
+3. Simuler avec les caractéristiques du cas à vérifier. La simulation ne lit aucun
+   fichier et ne lance aucune action. Publier d’abord en observation. Provoquer le
+   changement attendu, actualiser la vue et vérifier les compteurs. Désactiver
+   l’observation et republier pour traiter les prochains événements.
+4. Attendre la confirmation des serveurs. En cas de conflit, conserver les valeurs
+   utiles du brouillon avant d’actualiser. Comparer les règles et reprendre la saisie
+   sur la nouvelle version. Une réponse incertaine exige une relecture avant tout nouvel envoi.
+5. Pour isoler une panne, suspendre la seule règle en cause. Relever dans l’historique
+   l’occurrence, la version, l’action, les tentatives et le motif. Corriger la cause et
+   relancer uniquement l’action en erreur. La réactivation d’une règle compatible
+   permet de traiter les entrées en attente. Un appel immédiat ne se rejoue jamais.
+6. Dans **Suivi des livraisons différées**, ouvrir **Statistiques de livraison**.
+   Comparer les délais par priorité, puis repérer la règle et l’action qui
+   accumulent des attentes, des échecs ou des expirations de bail. Déplier
+   **Stockage avec index** pour voir la taille des tables. Le relevé se recalcule
+   à l’ouverture, au changement de page ou sur demande avec **Actualiser**.
+7. Pour une livraison issue d’un traitement Dream, utiliser **Ouvrir le reçu Dream**
+   si le lien existe. Le reçu indique le résultat du traitement source. Le statut
+   de la livraison indique celui de l’action demandée par la règle. **Voir les
+   livraisons du reçu** permet de parcourir le lien dans l’autre sens. Fermer
+   les détails pour retrouver la recherche et la page en cours.
+8. **Livraisons en erreur** rassemble tous les échecs conservés. Depuis la règle,
+   une occurrence ou une ligne des statistiques, ouvrir les livraisons associées
+   et filtrer sur **Erreurs uniquement**. Vérifier la révision, le filtre et les
+   actions d’origine avant de relancer une branche.
+
+Si le serveur refuse l’accès aux règles, Dream ferme leur consultation.
+Un refus d’accès au suivi masque aussi les reçus déjà chargés. Une fois les
+droits rétablis, sélectionner **Réessayer** pour relire le suivi et l’historique.
+
+Consulter le [guide de reprise et de conservation](../architecture/flows/dream.md#event-operations)
+avant une restauration ou une purge.
 
 La page **Mémoire** permet de choisir l'identité d'un agent puis de rechercher ses souvenirs avec
 ses droits réels. Son onglet **Recherche** utilise toujours le rappel approfondi hybride, sans

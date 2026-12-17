@@ -62,6 +62,7 @@ pub(super) async fn apply(
     };
     commands::update_shared(tx, operator, global, id, patch, true, process)
         .await
+        .map(|_| ())
         .map_err(|error| {
             if error.status() == axum::http::StatusCode::UNPROCESSABLE_ENTITY {
                 INVALID

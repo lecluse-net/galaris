@@ -37,19 +37,20 @@ pub(super) async fn require(db: &mut PgConnection, a: &Caller, id: i32, write: b
     Ok(())
 }
 
-async fn select(db: &mut PgConnection, user: i32, id: i32) -> Result<()> {
-    sqlx::query(
+async fn select(db: &mut PgConnection, user: i32, id: i32) -> Result<bool> {
+    let selected = sqlx::query(
         "INSERT INTO user_project_preferences(user_id,current_project_id) VALUES($1,$2)
-        ON CONFLICT(user_id) DO UPDATE SET current_project_id=excluded.current_project_id",
+        ON CONFLICT(user_id) DO UPDATE SET current_project_id=excluded.current_project_id
+        WHERE user_project_preferences.current_project_id IS DISTINCT FROM excluded.current_project_id",
     )
     .bind(user)
     .bind(id)
     .execute(db)
     .await?;
-    Ok(())
+    Ok(selected.rows_affected() != 0)
 }
 
-pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value) -> Result<Value> {
+pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value, batch: &mut events::Batch) -> Result<Value> {
     let user = a.user.ok_or_else(denied)?;
     if action == "projects" {
         let rows: Vec<(Uuid, i32, i32, Value)> = sqlx::query_as(concat!(
@@ -89,7 +90,9 @@ pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value)
     if action == "select_project" {
         if let Some(id) = id {
             require(db, a, id, false).await?;
-            select(db, user, id).await?;
+            if select(db, user, id).await? {
+                batch.fact(Fact::ProjectSelected, Uuid::new_v4());
+            }
         } else {
             sqlx::query("DELETE FROM user_project_preferences WHERE user_id=$1")
                 .bind(user)
@@ -100,12 +103,16 @@ pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value)
     }
     let id = if let Some(id) = id {
         require(db, a, id, false).await?;
-        let (mut data, key, owner, version): (Value, Uuid, i32, i32) = sqlx::query_as(
+        let track = action == "share_project" && batch.tracks_access();
+        let (mut data, key, owner, version, before): (Value, Uuid, i32, i32, Option<access_events::Capture>) = sqlx::query_as(
             "SELECT jsonb_build_object('id',id,'label',label,'icon',icon,'description',description,
-             'lock_version',lock_version),share_id,owner_user_id,lock_version FROM projects
+             'lock_version',lock_version),share_id,owner_user_id,lock_version,
+             CASE WHEN $2 AND owner_user_id=$3 THEN project_file_readers(id,NULL,'{}') END FROM projects
              WHERE id=$1 AND deleted_at IS NULL",
         )
         .bind(id)
+        .bind(track)
+        .bind(user)
         .fetch_optional(&mut **db)
         .await?
         .ok_or_else(missing)?;
@@ -129,14 +136,32 @@ pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value)
             if !manage {
                 return Err(denied());
             }
+            let update: share::Update = required(p)?;
             policy
-                .replace(db, &state, &required(p)?)
+                .replace(db, &state, &update)
                 .await
                 .map_err(|e| match e {
                     share::UpdateError::Conflict => conflict(),
                     share::UpdateError::Database(error) => error.into(),
                     _ => invalid(),
                 })?;
+            let operation = Uuid::new_v5(&key, &version.to_be_bytes());
+            if state.level != update.level || state.can_write != update.can_write {
+                batch.fact(Fact::SharePolicyChanged, operation);
+            }
+            let mut previous: std::collections::BTreeMap<_,_> = state.grants.iter()
+                .filter(|g| g.kind == share::Kind::User).map(|g| (g.id, g.can_write)).collect();
+            for grant in update.grants.iter().filter(|g| g.kind == share::Kind::User) {
+                let kind = match previous.remove(&grant.id) {
+                    None => events::GRANTED,
+                    Some(write) if write != grant.can_write => events::GRANT_CHANGED,
+                    _ => continue,
+                };
+                batch.record(kind, "project", operation, Some(key), Some(grant.id));
+            }
+            for user in previous.keys() {
+                batch.record(events::REVOKED, "project", operation, Some(key), Some(*user));
+            }
         }
         if !manage {
             return Err(denied());
@@ -151,9 +176,22 @@ pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value)
             if result.rows_affected() == 0 {
                 return Err(conflict());
             }
+            batch.fact(Fact::ProjectDeleted, key);
         } else {
-            sqlx::query("UPDATE projects SET updated_at=now(),updated_by=$2,lock_version=lock_version+1 WHERE id=$1")
-                .bind(id).bind(user).execute(&mut **db).await?;
+            if action == "save_project" && (
+                p["label"].as_str().map(str::trim) != data["label"].as_str()
+                || p["icon"] != data["icon"]
+                || p["description"].as_str().unwrap_or_default() != data["description"].as_str().unwrap_or_default()
+            ) {
+                batch.fact(Fact::ProjectUpdated, Uuid::new_v5(&key, &version.to_be_bytes()));
+            }
+            let after: Option<access_events::Capture> = sqlx::query_scalar(
+                "UPDATE projects SET updated_at=now(),updated_by=$2,lock_version=lock_version+1 WHERE id=$1
+                 RETURNING CASE WHEN $3::uuid[] IS NOT NULL THEN project_file_readers(NULL,NULL,$3) END")
+                .bind(id).bind(user).bind(before.as_ref().map(|b| b.files())).fetch_one(&mut **db).await?;
+            if let (Some(before), Some(after)) = (before, after) {
+                before.compare(&after, Uuid::new_v5(&key, &version.to_be_bytes()), batch);
+            }
         }
         id
     } else if action == "save_project" {
@@ -169,6 +207,7 @@ pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value)
         .await
         .map_err(input_error)?;
         select(db, user, id).await?;
+        batch.fact(Fact::ProjectCreated, Uuid::new_v4());
         id
     } else {
         return Err(invalid());

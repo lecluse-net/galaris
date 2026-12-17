@@ -234,7 +234,7 @@ impl Reader {
                 .bind(key)
                 .execute(&mut *tx)
                 .await?;
-            tx.commit().await
+            crate::core::events::Fact::DocumentThumbnailReady.commit(tx).await
         }
         .await;
         // Also remove any unreferenced file after a failed pointer update.

@@ -16,6 +16,7 @@ pub(crate) fn routes() -> Router<AppState> {
 
 async fn call(
     State(state): State<AppState>,
+    context: events::Context,
     actor: Actor,
     headers: HeaderMap,
     Path(action): Path<String>,
@@ -35,7 +36,7 @@ async fn call(
         role: actor.role_id,
         ..Default::default()
     };
-    execute(&state, caller, &action, payload).await.map(Json)
+    execute(&state, caller, &action, payload, context).await.map(Json)
 }
 
 pub(crate) const EVENTS: websocket::EventPolicy = websocket::EventPolicy {

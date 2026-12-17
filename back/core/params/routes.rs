@@ -231,12 +231,13 @@ async fn update(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(not_found)?;
+    let mut facts = Vec::new();
     let result = if parameter.secret && update.value.is_none() && !update.clear_secret {
         item(&state, parameter, previous, previous_digest.as_deref())?
     } else {
         let requested = match update.prompt_action {
             Some(PromptAction::UseDefault) => None,
-            Some(PromptAction::KeepCustom) => previous,
+            Some(PromptAction::KeepCustom) => previous.clone(),
             None if update.clear_secret => None,
             None => update.value,
         };
@@ -253,12 +254,27 @@ async fn update(
             ),
             other => other,
         };
+        if stored != previous {
+            use crate::core::events::Fact;
+            facts.push(if stored.is_none() { Fact::SettingsReset } else { Fact::SettingsUpdated });
+            // Older rows can still use aliases or the implicit default. A
+            // canonical rewrite alone must not signal a runtime transition.
+            if matches!(name.as_str(), "DREAM_ENABLED" | "WEB_PUSH_DELAY_SECONDS" | "WEB_PUSH_VAPID_SUBJECT")
+                && super::normalized_runtime_value(&name, previous.as_deref()) != stored
+            {
+                facts.push(match (name.as_str(), stored.as_deref()) {
+                    ("DREAM_ENABLED", Some("true")) => Fact::DreamEnabled,
+                    ("DREAM_ENABLED", _) => Fact::DreamDisabled,
+                    _ => Fact::SettingsPushChanged,
+                });
+            }
+        }
         sqlx::query(
             "UPDATE public.params SET value = $2, default_digest = COALESCE($3, default_digest) WHERE name = $1",
         ).bind(&name).bind(&stored).bind(&current_digest).execute(&mut *tx).await?;
         item(&state, parameter, stored, current_digest.as_deref())?
     };
-    tx.commit().await?;
+    crate::core::events::commit(tx, facts).await?;
     Ok(Json(Updated {
         status: "success",
         item: result,

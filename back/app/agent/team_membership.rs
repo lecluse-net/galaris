@@ -12,6 +12,7 @@ use sqlx::{FromRow, PgConnection};
 
 use crate::core::{
     authorize,
+    events::Fact,
     http::{ApiError, AppState, localized},
     team::audit_agent_membership,
     user::{Actor, lock_account_sharing},
@@ -106,8 +107,10 @@ async fn change_membership(
     lock_account_sharing(&mut db).await?;
     actor.lock_grant(&mut db, &headers, &[ACCESS]).await?;
     super::creation::require_locked(&mut db, &actor, &headers, &[MEMBERS_EDIT]).await?;
-    set_membership(&mut db, projection.0, actor.user.id, team, agent, body.present).await?;
-    db.commit().await?;
+    let changed =
+        set_membership(&mut db, projection.0, actor.user.id, team, agent, body.present).await?;
+    let fact = if body.present { Fact::AgentTeamJoined } else { Fact::AgentTeamLeft };
+    fact.commit_if(db, changed).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -119,7 +122,7 @@ pub(super) async fn set_membership(
     team: i32,
     agent: i32,
     present: bool,
-) -> Result<(), ApiError> {
+) -> Result<bool, ApiError> {
     let team_found = sqlx::query_scalar::<_, i32>(
         "SELECT id FROM public.agent_groups WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
     )
@@ -156,7 +159,7 @@ pub(super) async fn set_membership(
     }
     let before = if changed { !present } else { present };
     audit_agent_membership(db, actor, team, agent, before, present).await?;
-    Ok(())
+    Ok(changed)
 }
 
 #[cfg(test)]

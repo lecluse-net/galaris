@@ -9,6 +9,9 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 use crate::core::params::{self, crypto::Encryption};
 
+mod event_rules;
+mod mail;
+
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_dream_receipts_http_filters_previews_and_live_grants()
@@ -68,11 +71,13 @@ async fn postgres_dream_receipts_http_filters_previews_and_live_grants()
     let state = AppState {
         pool: pool.clone(),
         secure_cookies: false,
-        encryption: Some(encryption),
+        encryption: Some(encryption.clone()),
         shutdown: CancellationToken::new(),
     };
-    let server =
-        tokio::spawn(async move { axum::serve(listener, routes().with_state(state)).await });
+    let events = crate::app::dream::events::Engine::load(&pool).await?;
+    let app = routes().merge(crate::bridge::mail::routes())
+        .with_state(state).layer(axum::Extension(events.clone()));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -110,6 +115,7 @@ async fn postgres_dream_receipts_http_filters_previews_and_live_grants()
         .execute(&pool)
         .await?;
     }
+    event_rules::journey(&pool, &client, &base, &token, role, user, &events, &encryption).await?;
     let publisher = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO public.dream_monitoring(id,publisher,runtime,published_at)
@@ -168,7 +174,7 @@ async fn postgres_dream_receipts_http_filters_previews_and_live_grants()
         .execute(&mut *other)
         .await?;
     let stop = CancellationToken::new();
-    let task = tokio::spawn(super::super::serve(pool.clone(), stop.clone()));
+    let task = tokio::spawn(super::super::serve(pool.clone(), stop.clone(), events, None));
     let _stop_on_failure = stop.clone().drop_guard();
     let native: Uuid = tokio::time::timeout(Duration::from_secs(6), async {
         loop {

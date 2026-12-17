@@ -14,6 +14,7 @@ use super::{
     lock_any, preserve_administrator, require_any,
 };
 use crate::core::{
+    events::{self, Fact},
     http::{ApiError, AppState, localized},
     user::{
         LocalizedAccount, PROFILE_COLUMNS, Profile, UserAccessObserver, lock_account_sharing,
@@ -194,7 +195,11 @@ async fn create(
     let result: Assignment=sqlx::query_as("INSERT INTO assignments(user_id,role_id,is_default,created_by) VALUES($1,$2,$3,$4) RETURNING id,user_id,role_id,is_default")
         .bind(body.user_id).bind(body.role_id).bind(body.is_default).bind(actor.user.id)
         .fetch_one(&mut *tx).await.map_err(|error|write_error(error,"Assignment already exists"))?;
-    tx.commit().await?;
+    let mut facts = vec![Fact::RoleAssigned];
+    if result.is_default {
+        facts.push(Fact::RoleDefaultChanged);
+    }
+    events::commit(tx, facts).await?;
     notify_access_changed(
         observer.map(|Extension(observer)| observer),
         &state.pool,
@@ -212,14 +217,18 @@ async fn remove(
 ) -> Result<StatusCode, ApiError> {
     let mut tx = admin_write(&state.pool, &actor, &headers, MANAGE_ASSIGNMENT).await?;
     preserve_administrator(&mut tx, None, Some(id), &headers).await?;
-    let user_id: i32 = sqlx::query_scalar(
-        "DELETE FROM assignments WHERE id=$1 AND deleted_at IS NULL RETURNING user_id",
+    let (user_id, was_default): (i32, bool) = sqlx::query_as(
+        "DELETE FROM assignments WHERE id=$1 AND deleted_at IS NULL RETURNING user_id,is_default",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Assignment not found"))?;
-    tx.commit().await?;
+    let mut facts = vec![Fact::RoleUnassigned];
+    if was_default {
+        facts.push(Fact::RoleDefaultChanged);
+    }
+    events::commit(tx, facts).await?;
     notify_access_changed(
         observer.map(|Extension(observer)| observer),
         &state.pool,
@@ -327,11 +336,14 @@ async fn set_default(
             .await?;
     }
     clear_default(&mut tx, owner, Some(id), actor.user.id).await?;
-    let assignment: Assignment = sqlx::query_as(
-        "UPDATE assignments SET is_default=true,
-        updated_by=CASE WHEN is_default THEN updated_by ELSE $3 END,
-        updated_at=CASE WHEN is_default THEN updated_at ELSE now() END
-        WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL RETURNING id,user_id,role_id,is_default",
+    let (role_id, was_default): (i32, bool) = sqlx::query_as(
+        "WITH previous AS (
+            SELECT id,is_default FROM assignments WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR UPDATE
+        )
+        UPDATE assignments a SET is_default=true,
+        updated_by=CASE WHEN previous.is_default THEN a.updated_by ELSE $3 END,
+        updated_at=CASE WHEN previous.is_default THEN a.updated_at ELSE now() END
+        FROM previous WHERE a.id=previous.id RETURNING a.role_id,previous.is_default",
     )
     .bind(id)
     .bind(owner)
@@ -339,6 +351,6 @@ async fn set_default(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(not_found)?;
-    tx.commit().await?;
-    Ok(Json(assignment))
+    Fact::RoleDefaultChanged.commit_if(tx, !was_default).await?;
+    Ok(Json(Assignment { id, user_id: owner, role_id, is_default: true }))
 }

@@ -11,6 +11,7 @@ use serde_json::json;
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
+use crate::core::events::Fact;
 use crate::core::{
     authorize,
     http::{ApiError, AppState, localized},
@@ -141,8 +142,8 @@ async fn move_document(
     if let Some(tag) = placement.tag_id {
         require_folder(&mut tx, user, tag, &headers).await?;
     }
-    replace_placement(&mut tx, user, id, placement, None).await?;
-    tx.commit().await?;
+    let facts = replace_placement(&mut tx, user, id, placement, None).await?;
+    crate::core::events::commit(tx, facts).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -270,9 +271,9 @@ async fn assign_folder(
     user: i32,
     id: Uuid,
     tag: Uuid,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     let position = next_position(db, user, Some(tag)).await?;
-    sqlx::query(
+    let inserted = sqlx::query(
         "INSERT INTO public.document_tag_assignments(id,tag_id,document_id,position)
          VALUES(gen_random_uuid(),$1,$2,$3) ON CONFLICT(tag_id,document_id) DO NOTHING",
     )
@@ -281,7 +282,7 @@ async fn assign_folder(
     .bind(position)
     .execute(db)
     .await?;
-    Ok(())
+    Ok(inserted.rows_affected() > 0)
 }
 
 async fn replace_placement(
@@ -290,7 +291,7 @@ async fn replace_placement(
     id: Uuid,
     placement: Placement,
     parent: Option<Uuid>,
-) -> Result<(), sqlx::Error> {
+) -> Result<Vec<Fact>, sqlx::Error> {
     let previous = PlacementSnapshot::load(db, user).await?;
     let previous_parent = clear_parent(db, user, id).await?;
     let mut changed_tags: Vec<Uuid> = sqlx::query_scalar(
@@ -311,6 +312,17 @@ async fn replace_placement(
         .fetch_one(&mut *db)
         .await?;
 
+    let mut facts = Vec::new();
+    if previous_parent != parent {
+        facts.push(Fact::DocumentParentChanged);
+    }
+    let removed = changed_tags.iter().any(|tag| Some(*tag) != placement.tag_id);
+    let added = placement.tag_id.is_some_and(|tag| !changed_tags.contains(&tag));
+    if removed { facts.push(Fact::DocumentTagRemoved); }
+    if added { facts.push(Fact::DocumentTagAdded); }
+    if added || removed || previously_classified != (placement.at_root || placement.tag_id.is_some()) {
+        facts.push(Fact::DocumentFolderChanged);
+    }
     if let Some(tag) = placement.tag_id {
         assign_folder(db, user, id, tag).await?;
         if !changed_tags.contains(&tag) {
@@ -337,7 +349,8 @@ async fn replace_placement(
             || previously_classified != (placement.at_root || placement.tag_id.is_some()),
         sharing_changed,
     )
-    .await
+    .await?;
+    Ok(facts)
 }
 
 async fn set_root(

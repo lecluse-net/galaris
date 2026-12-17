@@ -146,6 +146,6 @@ async fn remove(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| missing(&headers))?;
-    tx.commit().await?;
+    crate::core::events::Fact::LabCaseRemoved.commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }

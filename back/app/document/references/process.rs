@@ -71,10 +71,11 @@ async fn references(
         }
         document.metadata["process_attachments"] = json!(targets.iter().map(ProcessReference::uri).collect::<Vec<_>>());
         document.save(&mut tx, actor.user.id).await?;
-    }
-    tx.commit().await?;
-    if mutation.is_some() {
+        let fact = if *remove { Fact::DocumentProcessUnlinked } else { Fact::DocumentProcessLinked };
+        fact.commit(tx).await?;
         super::super::after_document_updates(&state.pool, &[id], actor.user.id).await;
+    } else {
+        tx.commit().await?;
     }
     let items = targets.iter().map(|reference| {
         let uri = reference.uri();

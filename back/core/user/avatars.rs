@@ -112,7 +112,7 @@ async fn upload(
         .execute(&mut *tx)
         .await?;
     let updated = profile(&mut *tx, actor.user.id).await?;
-    tx.commit().await?;
+    crate::core::events::Fact::UserAvatarChanged.commit(tx).await?;
     Ok(Json(updated))
 }
 
@@ -122,11 +122,12 @@ async fn remove(
 ) -> Result<Json<Profile>, ApiError> {
     let mut tx = state.pool.begin().await?;
     actor.lock_web_session(&mut tx, &headers).await?;
-    sqlx::query("UPDATE users SET avatar=NULL, avatar_mime_type=NULL, avatar_key=NULL WHERE id=$1")
+    let removed = sqlx::query("UPDATE users SET avatar=NULL, avatar_mime_type=NULL, avatar_key=NULL
+        WHERE id=$1 AND (avatar IS NOT NULL OR avatar_mime_type IS NOT NULL OR avatar_key IS NOT NULL)")
         .bind(actor.user.id)
         .execute(&mut *tx)
         .await?;
     let updated = profile(&mut *tx, actor.user.id).await?;
-    tx.commit().await?;
+    crate::core::events::Fact::UserAvatarRemoved.commit_if(tx, removed.rows_affected() > 0).await?;
     Ok(Json(updated))
 }

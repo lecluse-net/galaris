@@ -18,6 +18,7 @@ use crate::{
     app::services::native_capabilities,
     core::{
         authorize,
+        events::{self, Fact},
         http::{ApiError, AppState},
         user::Actor,
     },
@@ -388,7 +389,7 @@ async fn save(
         default: PolicyState::Enabled,
         native: false,
     });
-    let outcome = capabilities::write(
+    let (outcome, local_change) = capabilities::write_with_local_change(
         &mut tx,
         id,
         account.service_id,
@@ -402,7 +403,14 @@ async fn save(
     if matches!(level, Level::Connection) {
         response["local_override_count"] = json!(0);
     }
-    tx.commit().await?;
+    let mut facts = Vec::new();
+    if let Some((previous, current)) = local_change {
+        facts.push(Fact::ConnectionFunctionPolicyChanged);
+        if previous == PolicyState::Default || current == PolicyState::Default {
+            facts.push(Fact::ConnectionInheritanceChanged);
+        }
+    }
+    events::commit(tx, facts).await?;
     Ok(Json(response))
 }
 

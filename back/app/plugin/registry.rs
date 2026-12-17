@@ -215,6 +215,7 @@ async fn present(
 
 pub(super) async fn install(
     db: &mut PgConnection,
+    facts: &mut Vec<crate::core::events::Fact>,
     policy: &ProviderPolicy,
     user: i32,
     archive: &[u8],
@@ -307,6 +308,7 @@ pub(super) async fn install(
         .await?;
         event(db, id, user, "installed", forced, policy).await?;
     }
+    facts.push(crate::core::events::Fact::PluginInstalled);
     let updated = get(db, code, version).await?.ok_or(Error::NotFound)?;
     present(db, &updated, policy, watermark.as_ref(), coexist).await
 }
@@ -321,6 +323,7 @@ pub(super) enum Action {
 
 pub(super) async fn change(
     db: &mut PgConnection,
+    facts: &mut Vec<crate::core::events::Fact>,
     policy: &ProviderPolicy,
     user: i32,
     code: &str,
@@ -410,12 +413,14 @@ pub(super) async fn change(
             ).bind(code).bind(row.id).fetch_optional(&mut *db).await?;
             if let Some(id) = previous {
                 event(db, id, user, "deactivated", false, policy).await?;
+                facts.push(crate::core::events::Fact::PluginDeactivated);
             }
             sqlx::query("UPDATE public.plugin_releases SET active=true WHERE id=$1")
                 .bind(row.id)
                 .execute(&mut *db)
                 .await?;
             event(db, row.id, user, "activated", forced, policy).await?;
+            facts.push(crate::core::events::Fact::PluginActivated);
         }
         Action::Deactivate if row.active => {
             if coexist && executable {
@@ -426,12 +431,14 @@ pub(super) async fn change(
                 .execute(&mut *db)
                 .await?;
             event(db, row.id, user, "deactivated", false, policy).await?;
+            facts.push(crate::core::events::Fact::PluginDeactivated);
         }
         Action::Remove if row.active => return Err(Error::Conflict("deactivate_first")),
         Action::Remove if row.installed => {
             sqlx::query("UPDATE public.plugin_releases SET installed=false, archive=NULL, forced_host=NULL, presets='[]' WHERE id=$1")
                 .bind(row.id).execute(&mut *db).await?;
             event(db, row.id, user, "removed", false, policy).await?;
+            facts.push(crate::core::events::Fact::PluginRemoved);
         }
         _ => {}
     }

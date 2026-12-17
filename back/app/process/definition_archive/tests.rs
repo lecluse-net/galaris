@@ -43,6 +43,10 @@ pub(in crate::app::process) async fn verify(
     assert_eq!(reopened["revision"], 2);
     assert!(reopened.get("imports").is_none());
     assert_eq!(
+        archive(editor, "?archived=false").await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert_eq!(
         restore(owner, 1, 2).await.unwrap().status(),
         StatusCode::NOT_FOUND
     );

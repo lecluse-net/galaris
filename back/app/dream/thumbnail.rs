@@ -250,6 +250,7 @@ pub(super) async fn run(
     mut db: Tx,
     node: Item,
     snapshot: Value,
+    context: super::events::Context,
 ) -> Result<Json<Value>, ApiError> {
     match node.node_kind.as_str() {
         "document" if matches!(node.document_format.as_deref(), Some("text" | "html")) => {
@@ -278,7 +279,7 @@ pub(super) async fn run(
         .bind(receipt).bind(format!("{id}:{}",Uuid::new_v4()))
         .bind(json!({"item_id":id,"agent_id":request.agent,"user_id":request.actor.user.id,"action":"thumbnail"}))
         .bind(budget+30.0).execute(&mut *db).await?;
-    db.commit().await?;
+    manual::commit_request(db, context, receipt).await?;
     // Complete the receipt even if the HTTP caller disconnects during capture.
     tokio::spawn(async move{
         let result=tokio::time::timeout(Duration::from_secs_f64(budget),request.render(node,snapshot)).await.unwrap_or_else(|_|Err(failed()));

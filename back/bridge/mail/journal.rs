@@ -1,4 +1,4 @@
-//! Human access to existing Mail receipts. Never contacts IMAP or advances admission.
+//! Human access to existing Mail receipts. Reads never advance admission.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,7 +34,9 @@ const WORK: &[&str] = &["WORK_ACCESS", "WORK_EDIT"];
 const COLUMNS: &str =
     " r.id,r.connection_id,r.agent_id,r.agent_label,r.sender_address,r.subject,r.message_ref,
     COALESCE(r.summary->'to_addresses','[]'::jsonb) AS to_addresses,r.known_contact,r.status,
-    r.authorization_id,r.created_at,r.authorized_at,r.admitted_at,r.read_at,r.error ";
+    r.authorization_id,r.created_at,r.authorized_at,r.admitted_at,r.read_at,r.error,
+    (SELECT w.id FROM work w JOIN agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
+     WHERE w.id=r.work_id AND w.agent_id=r.agent_id AND w.deleted_at IS NULL) AS direct_work ";
 const SCOPE: &str = "FROM public.mail_inbound_receipts r WHERE ($1 OR EXISTS (
     SELECT FROM public.agents a WHERE a.id=r.agent_id AND a.user_id=$2 AND a.deleted_at IS NULL))";
 const FILTERS: &str = "AND ($3::int IS NULL OR r.agent_id=$3) AND ($4::text IS NULL OR (
@@ -91,6 +93,8 @@ impl Filters {
 #[derive(FromRow, Serialize)]
 struct Receipt {
     id: Uuid,
+    #[serde(skip)]
+    direct_work: Option<Uuid>,
     connection_id: Option<i32>,
     agent_id: Option<i32>,
     agent_label: String,
@@ -342,6 +346,10 @@ async fn items_for(
         let mut indexes = Vec::new();
         let mut rooms = Vec::new();
         for (index, row) in receipts.iter().enumerate() {
+            if row.direct_work.is_some() {
+                links[index] = row.direct_work;
+                continue;
+            }
             if let (Some(connection_id), Some(agent_id)) = (row.connection_id, row.agent_id) {
                 indexes.push(index);
                 rooms.push(InboundRoom {

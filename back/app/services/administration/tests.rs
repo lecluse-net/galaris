@@ -137,10 +137,12 @@ async fn postgres_services_and_connections_http_preserves_settings_and_authority
     sqlx::query("INSERT INTO public.role_privileges (role_id,privilege_id)
                  SELECT $1,id FROM public.privileges WHERE code IN ('AGENT_MANAGE_ALL','PERMISSION_DECIDE','PERMISSION_REVOKE')")
         .bind(role).execute(&pool).await.unwrap();
-    assert_eq!(
-        work_scope().send().await.unwrap().status(),
-        StatusCode::NO_CONTENT
-    );
+    for _ in 0..2 {
+        assert_eq!(
+            work_scope().send().await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+    }
     assert_eq!(
         work_delegation(Some("personal"))
             .send()
@@ -223,10 +225,13 @@ async fn postgres_services_and_connections_http_preserves_settings_and_authority
         work_delegation(Some("all")).send().await.unwrap().status(),
         StatusCode::NO_CONTENT
     );
-    assert_eq!(
-        work_delegation(None).send().await.unwrap().status(),
-        StatusCode::NO_CONTENT
-    );
+    // Both an explicit default and the reset inherit the same team scope.
+    for value in [Some("all"), None, None, Some("team"), None] {
+        assert_eq!(
+            work_delegation(value).send().await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+    }
     let reset: Value = call(
         Method::GET,
         format!("/api/connections/{work}/params"),
@@ -306,6 +311,51 @@ async fn postgres_services_and_connections_http_preserves_settings_and_authority
         .unwrap();
     assert_eq!(decision["effective_state"], "ask");
     assert_eq!(decision["policy_source"], "connection");
+    // Repeating a local choice and changing one override to another
+    // preserve inheritance. Returning to the Service changes it once.
+    for (state, global, inherit, expected) in [
+        ("ask", false, false, "ask"),
+        ("disabled", false, false, "disabled"),
+        ("default", true, false, "disabled"),
+        ("default", true, true, "default"),
+        ("default", true, true, "default"),
+        ("default", false, false, "default"),
+    ] {
+        let saved: Value = call(
+            Method::PUT,
+            format!("/api/connections/{work}/capabilities"),
+            &owner_token,
+        )
+        .json(&json!({"function_name":"work_run","state":state,
+                      "global_policy":global,"inherit_connection":inherit}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(saved["connection_state"], expected);
+    }
+    let chat: i32 = sqlx::query_scalar(
+        "INSERT INTO public.connections (service_id,agent_id,singleton_key,active)
+         SELECT id,$1,0,true FROM public.services WHERE code='chat' RETURNING id",
+    )
+    .bind(agent)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for (connection, enabled, expected) in [
+        (work, true, StatusCode::UNPROCESSABLE_ENTITY),
+        (chat, false, StatusCode::NO_CONTENT),
+        (chat, true, StatusCode::NO_CONTENT),
+        (chat, true, StatusCode::NO_CONTENT),
+        (chat, false, StatusCode::NO_CONTENT),
+        (chat, false, StatusCode::NO_CONTENT),
+    ] {
+        let response = call(
+            Method::PUT,
+            format!("/api/connections/{connection}/voice-auto-answer"),
+            &owner_token,
+        )
+        .json(&json!({"enabled":enabled}))
+        .send().await.unwrap();
+        assert_eq!(response.status(), expected);
+    }
     sqlx::query("DELETE FROM public.role_privileges r USING public.privileges p
                  WHERE r.role_id=$1 AND r.privilege_id=p.id AND p.code IN ('AGENT_MANAGE_ALL','PERMISSION_DECIDE','PERMISSION_REVOKE')")
         .bind(role).execute(&pool).await.unwrap();
@@ -597,7 +647,7 @@ async fn postgres_services_and_connections_http_preserves_settings_and_authority
             .status(),
         StatusCode::UNPROCESSABLE_ENTITY
     );
-    let waits = deletion::Waits::seed(&pool, id, connection, owner, agent).await;
+    let waits = deletion::Waits::seed(&pool, id, connection, owner, agent, chat).await;
     let first: Value = impact()
         .await
         .unwrap()

@@ -36,6 +36,7 @@ fn denied() -> ApiError {
 
 async fn dispatch(
     State(state): State<AppState>,
+    context: super::events::Context,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
@@ -64,7 +65,7 @@ async fn dispatch(
         },
         _ => return Err(denied()),
     };
-    super::execute(&state, caller, &request.action, request.payload)
+    super::execute(&state, caller, &request.action, request.payload, context)
         .await
         .map(Json)
 }

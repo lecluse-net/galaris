@@ -233,6 +233,7 @@ pub(super) async fn apply(
     let Outcome::Updated {
         definition,
         publish_roots: _, // File Share and existing observed roots are excluded by snapshot.
+        ..
     } = outcome
     else {
         return Err(DENIED);

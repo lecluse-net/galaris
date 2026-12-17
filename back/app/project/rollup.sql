@@ -18,5 +18,7 @@ WITH RECURSIVE branch AS (
 UPDATE project_tasks t SET status_id=s.id,progress=n.progress,
  completed_at=CASE WHEN n.progress=100 THEN coalesce(t.completed_at,clock_timestamp()) END,
  closed_at=CASE WHEN s.code='CLOSED' THEN coalesce(t.closed_at,clock_timestamp()) END
-FROM next n JOIN project_task_status s ON s.code=n.status
+FROM next n JOIN project_task_status s ON s.code=n.status,
+     (SELECT status_id, progress FROM project_tasks WHERE id=$1) previous
 WHERE t.id=$1 AND (t.status_id,t.progress) IS DISTINCT FROM (s.id,n.progress)
+RETURNING previous.status_id <> t.status_id, previous.progress, t.progress

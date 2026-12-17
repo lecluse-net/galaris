@@ -23,6 +23,7 @@ impl Waits {
         connection: i32,
         user: i32,
         agent: i32,
+        chat: i32,
     ) -> Self {
         let [
             parent,
@@ -65,14 +66,6 @@ impl Waits {
             .bind(run).bind(process).bind(agent).bind(run.to_string()).bind(parent).bind(child)
             .execute(&mut *tx).await.unwrap();
 
-        let chat: i32 = sqlx::query_scalar(
-            "INSERT INTO public.connections(service_id,agent_id,singleton_key,active)
-            SELECT id,$1,0,true FROM public.services WHERE code='chat' RETURNING id",
-        )
-        .bind(agent)
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
         for id in [room, voice_room] {
             sqlx::query("INSERT INTO public.messenger_rooms (id,connection_id,external_id,label,kind,conversation_type)
             VALUES($1,$2,$3,'Synthetic','direct','direct')").bind(id).bind(chat).bind(id.to_string())

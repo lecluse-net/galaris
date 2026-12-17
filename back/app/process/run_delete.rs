@@ -138,7 +138,7 @@ async fn remove(
         json!({"id":id,"launcher_agent_id":launcher}),
     )
     .await?;
-    tx.commit().await?;
+    crate::core::events::Fact::ProcessRunDeleted.commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

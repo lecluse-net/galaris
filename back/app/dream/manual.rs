@@ -1,10 +1,12 @@
 //! Authorize manual maintenance and commit receipts with their effects.
 use super::{
     actions::{Target, inspect},
+    events::{Batch, Context},
     findings::{detect, setting},
     structure,
 };
 use crate::core::{
+    events::Fact,
     http::{ApiError, AppState},
     user::{Actor, lock_account_sharing},
 };
@@ -15,11 +17,25 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use serde_json::{Value, json};
-use sqlx::Acquire;
+use sqlx::{Acquire, Postgres, Transaction};
 use uuid::Uuid;
+
+/// A manual request is accepted when its own receipt commits. Thumbnail
+/// rendering finishes later and does not create another request.
+pub(super) async fn commit_request(
+    tx: Transaction<'_, Postgres>,
+    context: Context,
+    receipt: Uuid,
+) -> Result<(), ApiError> {
+    let mut batch = Batch::new(context);
+    batch.run_fact(Fact::DreamManualRequested, receipt, receipt);
+    batch.commit(tx).await
+}
+
 pub(super) async fn run(
     State(state): State<AppState>,
     actor: Actor,
+    context: Context,
     headers: HeaderMap,
     Path((item, action)): Path<(String, String)>,
     query: Result<Query<Target>, QueryRejection>,
@@ -121,6 +137,7 @@ pub(super) async fn run(
             tx,
             node,
             snapshot,
+            context,
         )
         .await;
     }
@@ -155,13 +172,13 @@ pub(super) async fn run(
             effects.rollback().await?;
             sqlx::query("UPDATE public.dream_receipts SET status='error',last_error='MemoryMaintenanceError',updated_at=clock_timestamp() WHERE id=$1")
                 .bind(receipt).execute(&mut *tx).await?;
-            tx.commit().await?;
+            commit_request(tx, context, receipt).await?;
             return Err(error);
         }
     };
     sqlx::query("UPDATE public.dream_receipts SET status='success',result_count=$2,updated_at=clock_timestamp() WHERE id=$1")
         .bind(receipt).bind(count).execute(&mut *tx).await?;
-    tx.commit().await?;
+    commit_request(tx, context, receipt).await?;
     Ok(Json(json!({"receipt_id":receipt,"result_count":count})))
 }
 

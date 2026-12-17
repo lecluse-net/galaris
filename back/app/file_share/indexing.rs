@@ -31,6 +31,21 @@ struct Scope {
     scheme: String,
 }
 
+pub(crate) async fn index_binding_current(
+    db: &mut sqlx::PgConnection, agent: i32, connection: i32, stamp: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(concat!(
+        include_str!("live_bindings.sql"),
+        "SELECT EXISTS(SELECT FROM live_bindings b JOIN agents a ON a.id=b.agent_id
+           WHERE b.connection_id=$2 AND b.binding_stamp=$3 AND a.deleted_at IS NULL)"
+    ))
+    .bind(agent)
+    .bind(connection)
+    .bind(stamp)
+    .fetch_one(db)
+    .await
+}
+
 pub(crate) async fn serve_index_maintenance(
     state: AppState,
     shutdown: tokio_util::sync::CancellationToken,

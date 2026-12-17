@@ -153,7 +153,7 @@ async fn claim(pool: &PgPool, id: i32) -> Result<Option<Job>, SyncError> {
          VALUES($1,$2,$3,'connecting','running')
          ON CONFLICT(id) DO UPDATE SET stage='connecting',state='running',source_revision=EXCLUDED.source_revision")
         .bind(run).bind(id).bind(source.source_revision).execute(&mut *tx).await?;
-    tx.commit().await?;
+    crate::core::events::Fact::CalendarSyncStarted.commit(tx).await?;
     Ok(Some(Job { source, run, lease }))
 }
 
@@ -242,6 +242,7 @@ async fn discover(
     .bind(selected.label.chars().take(200).collect::<String>())
     .execute(&mut *tx)
     .await?;
+    let mut created = Vec::new();
     // The default owns discovery and serializes sibling creation.
     if job.source.is_default {
         let rows: Vec<Option<String>> = sqlx::query_scalar(
@@ -270,10 +271,11 @@ async fn discover(
                 .bind(&job.source.source_root_encrypted).bind(key.encrypt(calendar.href.as_str())).bind(&job.source.username_encrypted)
                 .bind(&job.source.password_encrypted).bind(&job.source.timezone).bind(job.source.sync_interval_hours)
                 .bind(calendar.writable).execute(&mut *tx).await?;
+            created.push(crate::core::events::Fact::CalendarCreated);
             progress.calendar_changed = true;
         }
     }
-    tx.commit().await?;
+    crate::core::events::commit(tx, created).await?;
     Ok(selected.href.clone())
 }
 
@@ -354,6 +356,8 @@ async fn apply(
 ) -> Result<(), SyncError> {
     let mut tx = pool.begin().await?;
     let feed = fence(&mut tx, job).await?;
+    use crate::core::events::Fact;
+    let mut facts = Vec::new();
     let seen: BTreeSet<_> = batch.present.keys().cloned().collect();
     for (uid, remote) in batch.present {
         let old = store::by_uid(&mut tx, feed.id, &uid).await?;
@@ -365,6 +369,7 @@ async fn apply(
             let same = event.content_hash == hash
                 || ical::content_hash(&store::document(&mut tx, event, key).await?) == hash;
             if same && !event.deleted {
+                if event.conflict { facts.push(Fact::CalendarSyncConflictResolved); }
                 sqlx::query("UPDATE public.calendar_events SET synced_revision=revision,conflict=false WHERE id=$1")
                     .bind(event.id).execute(&mut *tx).await?;
                 if pending {
@@ -386,6 +391,7 @@ async fn apply(
                         .await?;
                     continue;
                 }
+                if !event.conflict { facts.push(Fact::CalendarSyncConflictDetected); }
                 set_conflict(
                     &mut tx,
                     event.id,
@@ -418,6 +424,10 @@ async fn apply(
                 },
             )
             .await?;
+            if old.as_ref().is_some_and(|event| event.conflict) {
+                facts.push(Fact::CalendarSyncConflictResolved);
+            }
+            facts.push(if old.is_some() { Fact::CalendarEventUpdated } else { Fact::CalendarEventCreated });
             progress.calendar_changed = true;
             saved.id
         };
@@ -459,9 +469,11 @@ async fn apply(
     for event in missing {
         if event.revision > event.synced_revision {
             set_conflict(&mut tx, event.id, None, None).await?;
+            if !event.conflict { facts.push(Fact::CalendarSyncConflictDetected); }
         } else {
             store::delete(&mut tx, &feed, &event, key, None, false).await?;
             progress.deleted += 1;
+            facts.push(Fact::CalendarEventDeleted);
         }
         progress.calendar_changed = true;
     }
@@ -474,7 +486,7 @@ async fn apply(
     .bind(batch.etag)
     .execute(&mut *tx)
     .await?;
-    tx.commit().await?;
+    crate::core::events::commit(tx, facts).await?;
     progress.apply_total = Some(progress.applied);
     Ok(())
 }
@@ -669,7 +681,7 @@ async fn push(
                 .bind(upload.id).execute(&mut *tx).await?;
             progress.upload_succeeded += 1;
         }
-        tx.commit().await?;
+        crate::core::events::Fact::CalendarSyncConflictDetected.commit_if(tx, conflict).await?;
         progress.uploaded += 1;
         progress.calendar_changed = true;
     }
@@ -871,11 +883,12 @@ async fn synchronize(
         sync_requested=EXISTS(SELECT FROM public.calendar_sync_operations WHERE calendar_id=$1 AND state IN ('pending','error')),
         failure_count=0,next_sync_at=clock_timestamp()+make_interval(hours=>sync_interval_hours),lease_token=NULL,lease_expires_at=NULL
         WHERE id=$1").bind(feed.id).bind(progress.conflicts>0).execute(&mut *tx).await?;
-    sqlx::query("UPDATE public.calendar_sync_runs SET state=$2,stage='complete',finished_at=clock_timestamp(),
+    let succeeded = progress.conflicts == 0;
+    let finished = sqlx::query("UPDATE public.calendar_sync_runs SET state=$2,stage='complete',finished_at=clock_timestamp(),
         http_status=$3,progress=$4,operation_id=NULL WHERE id=$1 AND state='running'")
         .bind(job.run).bind(if progress.conflicts>0 {"conflict"} else {"success"}).bind(progress.last_http_status.map(i32::from))
         .bind(sqlx::types::Json(progress)).execute(&mut *tx).await?;
-    tx.commit().await?;
+    crate::core::events::Fact::CalendarSyncSucceeded.commit_if(tx, succeeded && finished.rows_affected() == 1).await?;
     Ok(())
 }
 
@@ -892,14 +905,14 @@ async fn record(
            finished_at=clock_timestamp(),progress=$4 WHERE id=$1 AND state='running' RETURNING stage")
         .bind(job.run).bind(if interrupted {"interrupted"} else {"error"}).bind(category).bind(sqlx::types::Json(progress))
         .fetch_optional(&mut *tx).await?;
-    if let Some(stage) = stage
+    if let Some(stage) = &stage
         && !interrupted
     {
         sqlx::query("UPDATE public.calendar_feeds SET last_error=$4,sync_requested=true,failure_count=failure_count+1,
            lease_token=NULL,lease_expires_at=NULL WHERE id=$1 AND lease_token=$2 AND source_revision=$3")
            .bind(job.source.id).bind(job.lease).bind(job.source.source_revision).bind(format!("{stage}: {category}")).execute(&mut *tx).await?;
     }
-    tx.commit().await?;
+    crate::core::events::Fact::CalendarSyncFailed.commit_if(tx, !interrupted && stage.is_some()).await?;
     match error {
         SyncError::Storage(cause) => {
             tracing::warn!(calendar=job.source.id,run=%job.run,%cause,"Calendar sync failed")
