@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::{
-    llm::store::specialist::avatar::WorkSource,
+    agent::execution::media::WorkSource,
     multimedia::analysis::{Plan, Read},
     work::inference::tool_effects,
 };

@@ -6,6 +6,7 @@ use uuid::Uuid;
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL after DbAdmin"]
 async fn postgres_voice_listener_requires_opt_in_and_deduplicates_an_incoming_room() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

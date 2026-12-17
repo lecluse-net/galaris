@@ -13,6 +13,7 @@ pub(in crate::app::chat) async fn assert_history(
     no_access_role: &str,
     outsider: &str,
     outsider_user_id: i32,
+    submitted_text: &str,
 ) {
     let room_endpoint = endpoint.strip_suffix("/messages").unwrap();
     let room_id: Uuid = room_endpoint.rsplit('/').next().unwrap().parse().unwrap();
@@ -69,7 +70,7 @@ pub(in crate::app::chat) async fn assert_history(
             .map(|message| message["text"].as_str().unwrap())
             .collect::<Vec<_>>(),
         [
-            "Bonjour synthétique.",
+            submitted_text.trim(),
             "Réponse synthétique",
             "Précise.",
             "Réponse synthétique"

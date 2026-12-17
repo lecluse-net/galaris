@@ -29,9 +29,30 @@ un seul effet et interdit la relance HTTP. Le test du routeur MCP interdit
 exécuteur v2 ont été contrôlés séparément. La qualification des éditeurs et
 du terminal interactif reste ouverte.
 
-**Suite.** Vérifier les reprises Work et les effets MCP. Les chiffres ci-dessous
-restent ceux du dernier relevé comparatif. Son générateur a été retiré avec le
-serveur Python.
+**Relance depuis le Chat.** Le [scénario HTTP](back/app/conversation/work_command/tests/http/resume.rs)
+enchaîne un échec Claude sans effet, une relance, une pause et une reprise
+depuis le Chat. Le planificateur redémarré consomme un seul ticket, conserve
+la tentative en échec et enregistre le résultat visible. Une attente de
+clarification reste bloquée avec son motif. Le [contrôle des reçus](back/app/conversation/inference/postgres_tests.rs)
+vérifie aussi le changement de révision et la révocation des droits. Ces
+reproductions synthétiques ne permettent pas d’attribuer l’incident initial.
+
+**Création de document.** Dans le [scénario Claude Agent](back/app/work/native_router/tests/claude/documents.rs),
+`file_create` refuse une URI de dossier, puis le modèle corrige son appel vers
+`document://` avec le même brouillon. Une seule création est persistée, avec
+et sans demande d’accord. Seul l’appel valide peut solliciter l’opérateur.
+
+**Routes du serveur unique.** Les tests HTTP des Travaux, de la génération
+de compétences, des dépôts de code et des notifications Web Push utilisent
+les routes de l’application. La [reprise de file](back/app/work/native_router/tests/legacy_handoff.rs)
+démarre sur des données historiques synthétiques et vérifie aussi le refus
+d’un ticket copié ou d’un état incompatible. Un rejeu de génération conserve
+les droits historiques, une nouvelle demande autorise seulement `file_create`.
+Voir les [contrôles retirés](project/decisions/0343-retire-python-server.md#verification-and-retired-checks).
+
+**Suite.** Vérifier le traitement d’un reçu perdu après écriture, les anciens
+checkpoints et les changements de harnais. Les chiffres ci-dessous restent
+ceux du dernier relevé comparatif. Son générateur a été retiré avec le serveur Python.
 
 ## Inventaire historique du 13 décembre 2026
 
@@ -42,7 +63,7 @@ serveur Python.
 
 | Situation des modules déclarés | Nombre | Travail restant |
 |---|---:|---|
-| Au moins un contrat absent | 1 | Livrer les deux parcours Console de la section 1 et qualifier le terminal. |
+| Au moins un contrat absent | 1 | Les deux parcours Console sont couverts depuis le relevé. Qualifier le terminal. |
 | Contrats partiels sans absence recensée | 32 | Vérifier les parcours, corriger les écarts et compléter les preuves |
 | Aucun périmètre recensé | 16 | Établir la comparaison décrite en section 3 |
 | Tous les contrats recensés branchés, réception ouverte | 4 | Qualifier Browser, Documentation, Goal et Skill |
@@ -63,11 +84,11 @@ tête de ce document.
 | Agentique, Work, conversations, LLM, MCP, services et harness | 7 | Reprise après interruption, accords et refus respectés, exécution unique malgré les retours tardifs. |
 | Chat, Messenger, Mail, voix, audio, image et multimédia | 10 | Réception durable, traitement différé, lecture et envoi autorisés sur le compte d’origine. |
 | Calendrier, contacts, données, documents, fichiers, mémoire, partage et sujets | 11 | Édition, recherche, révisions et droits cohérents en HTTP et MCP. |
-| Console, code, connexions, Lab, plugins, processus et n8n | 11 | Compléter les deux contrats Console absents et vérifier installation, annulation et reprise des intégrations. |
+| Console, code, connexions, Lab, plugins, processus et n8n | 11 | Qualifier le terminal et vérifier installation, annulation et reprise des intégrations. |
 | Incidents, autorisations, DbAdmin, paramètres, supervision et comptes | 7 | Vérifier restauration, convergence répétée, récupération de compte et erreurs durables sur données synthétiques. |
 | **Total** | **46** | **44 partiels et 2 absents.** |
 
-**Ordre de reprise proposé.** Corriger Telegram, puis traiter les reprises Work, les effets MCP et les deux contrats Console. Qualifier ensuite les intégrations, les données existantes et la restauration. Les 16 modules sans inventaire et les 33 composants hors liste peuvent révéler d’autres écarts. Les 215 contrats branchés nécessitent encore les preuves décrites en section 6.
+**Ordre de reprise proposé.** Compléter la qualification des reprises Work et des effets MCP, puis des intégrations, des données existantes et de la restauration. Les 16 modules sans inventaire et les 33 composants hors liste peuvent révéler d’autres écarts. Les 215 contrats branchés nécessitent encore les preuves décrites en section 6.
 
 **Dernière vérification.** Six tests ciblés réussis sur le code de ce lot avec PostgreSQL isolé et adaptateurs simulés. Ils couvrent la lecture des pièces jointes, le refus après retrait, les annuaires, les réponses privées et de groupe, les départs avant envoi et la fermeture pendant une recherche. Les fournisseurs réels et les huit suites du relevé restent à qualifier.
 
@@ -92,7 +113,7 @@ Pour chaque ligne, vérifier le parcours de référence depuis son consommateur,
 - [ ] **Mise à niveau et restauration.** Sur une installation synthétique issue de Python, faire converger Rust deux fois. Comparer les données, fichiers, droits révoqués, secrets historiques, actions et jeux de référence. Restaurer et rouvrir les ressources via le proxy. Vérifier les diagnostics après un échec.
 - [ ] **Anciens travaux interrompus.** Reprendre une tentative avec son état sauvegardé, ses brouillons et ses reçus. Rendre explicite toute incompatibilité après changement de harnais.
 - [ ] **Erreurs MCP.** Distinguer un refus avant écriture d’un effet dont le reçu a été perdu. Autoriser la correction du premier et empêcher le doublon dans le second. Rejouer avec Claude Agent et le harnais interne.
-- [ ] **Relance depuis Chat.** Suivre `work_resume` jusqu’à la tentative persistée ou au motif de blocage. Couvrir pause, échec relançable, attente, double appel et redémarrage. La cause du signalement reste à établir. Voir le [chantier différé](project/plans/migration-progressive-rust.md#reprise-des-travaux-et-erreurs-doutils--chantier-différé).
+- [x] **Relance depuis Chat.** Pause, échec relançable sans effet, attente, double appel et redémarrage couverts par [le scénario HTTP](back/app/conversation/work_command/tests/http/resume.rs). Les tentatives historiques avec effets et changements de harnais restent suivies séparément dans le [plan](project/plans/migration-progressive-rust.md#reprise-des-travaux-et-erreurs-doutils).
 - [ ] **Processus externes.** Vérifier lancement, révocation, annulation et retour tardif ou répété. Conserver un seul effet et un résultat terminal immuable.
 - [ ] **Médias et canaux.** Rejouer réception, traitement différé et livraison après interruption. Contrôler les droits au moment de l’effet, la conservation de la ressource et l’absence de doublon.
 - [ ] **Éditeurs distants.** Qualifier la mise à jour sur une installation existante, la reconnexion, les droits et la reprise après interruption.

@@ -69,13 +69,15 @@ fn action(tools: &[Value], work: bool, process: bool) -> &'static str {
 }
 
 async fn work(tx: &mut Tx<'_>, id: Uuid) -> Result<Value, InferenceError> {
-    let row:Value=sqlx::query_scalar("SELECT jsonb_build_object('label',w.label,'revision',w.revision,
+    let mut row:Value=sqlx::query_scalar("SELECT jsonb_build_object('label',w.label,'revision',w.revision,
         'objective',w.objective,'status',w.status,'language',w.data->>'language','driver',a.agent_driver,
         'execution_result',w.execution_result,'agent',jsonb_build_object('first_name',a.first_name,
         'last_name',a.last_name,'code',a.code,'job_title',a.job_title,'personality',a.personality,
         'job_description',a.job_description))
         FROM work w JOIN agents a ON a.id=w.agent_id WHERE w.id=$1 AND w.deleted_at IS NULL
         AND a.deleted_at IS NULL FOR SHARE OF w,a").bind(id).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(INVALID)?;
+    crate::app::work::result_content::hydrate(tx, id, &mut row["execution_result"])
+        .await.map_err(storage)?;
     work_projection(&row, id)
 }
 

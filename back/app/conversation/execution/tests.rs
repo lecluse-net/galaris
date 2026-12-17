@@ -654,8 +654,8 @@ async fn postgres_agent_text_round_and_deep_reply_cannot_replay_or_survive_lease
         project_terminal(&pool, &store, id, None).await.unwrap(),
         Projection::NoLongerOwned
     );
-    let result: (String, String, String) = sqlx::query_as(
-        "SELECT d.state, m.reply_to, e.payload->>'content'
+    let result: (String, String, bool) = sqlx::query_as(
+        "SELECT d.state, m.reply_to, e.payload ? 'reply_hash' AND NOT e.payload ? 'content'
          FROM deep_submissions d JOIN messenger_messages m ON m.id = d.response_message_id
          JOIN deep_events e ON e.submission_id = d.id AND e.kind = 'text' WHERE d.id = $1",
     )
@@ -663,13 +663,10 @@ async fn postgres_agent_text_round_and_deep_reply_cannot_replay_or_survive_lease
     .fetch_one(&pool)
     .await
     .unwrap();
+    assert_eq!(result, ("completed".into(), anchor.to_string(), true));
     assert_eq!(
-        result,
-        (
-            "completed".into(),
-            anchor.to_string(),
-            "Réponse synthétique".into()
-        )
+        streaming::events(&pool, deep_room.id, deep.submission_id, 0, 10).await,
+        [(1, json!({"content":"Réponse synthétique"}))]
     );
     assert!(recovered_at(&pool, recovered_deep).await.is_some());
     assert!(recovered_at(&pool, unrelated_deep).await.is_none());
@@ -779,6 +776,7 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
     enum Scenario {
         Failed,
         Expired,
+        StorageFailure,
         LateSuccess,
         PaidRetry(bool),
     }
@@ -786,6 +784,7 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
     for scenario in [
         Failed,
         Expired,
+        StorageFailure,
         LateSuccess,
         PaidRetry(true),
         PaidRetry(false),
@@ -808,7 +807,11 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
         transaction.commit().await.unwrap();
 
         let mut failure = AIResult::new(&request);
-        failure.fail(InferenceError::Provider("Synthetic provider failure"));
+        failure.fail(if scenario == StorageFailure {
+            InferenceError::Storage
+        } else {
+            InferenceError::Provider("Synthetic provider failure")
+        });
         if matches!(scenario, PaidRetry(_)) {
             room.infer_with_cost(&pool, &store, first, &request, 0.02, false)
                 .await;
@@ -831,6 +834,18 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
 
         recover_terminal(&pool, &store, None).await.unwrap();
         recover_terminal(&pool, &store, None).await.unwrap();
+        if scenario == StorageFailure {
+            let terminal: (String, i32, bool) = sqlx::query_as(
+                "SELECT status, attempt_count, lease_token IS NULL
+                 FROM conversation_rounds WHERE id=$1",
+            )
+            .bind(round.round_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(terminal, ("ERROR_RESOLVED".into(), 1, true));
+            continue;
+        }
         let (second, lease, status): (Uuid, Uuid, String) = sqlx::query_as(
             "SELECT a.id, r.lease_token, r.status
              FROM conversation_rounds r JOIN conversation_round_attempts a
@@ -843,10 +858,11 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
         .unwrap();
         assert_ne!(lease, round.lease_token);
         assert_eq!(status, "RUNNING");
-        assert_eq!(
-            store.read(first).await.unwrap().request,
-            store.read(second).await.unwrap().request
-        );
+        for id in [first, second] {
+            let frozen: InferenceRequest =
+                serde_json::from_value(store.read(id).await.unwrap().request).unwrap();
+            assert_eq!(json!(frozen), json!(request));
+        }
         if let PaidRetry(success) = scenario {
             room.infer_with_cost(&pool, &store, second, &request, 0.03, success)
                 .await;
@@ -866,6 +882,38 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
                 let ids = outcome["metadata"]["llm_call_ids"].as_array().unwrap();
                 assert_eq!(ids.len(), 2);
                 assert_ne!(ids[0], ids[1]);
+                assert_eq!(outcome["native_result"]["inference"], json!(second));
+                for field in [
+                    "prompt",
+                    "system_prompt",
+                    "result",
+                    "messages",
+                    "structured_output",
+                ] {
+                    assert!(outcome.get(field).is_none());
+                }
+                let mut db = pool.acquire().await.unwrap();
+                let mut restored = outcome.clone();
+                assert!(
+                    projection::hydrate(&mut db, Uuid::new_v4(), &mut restored)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(restored, outcome);
+                projection::hydrate(&mut db, round.round_id, &mut restored)
+                    .await
+                    .unwrap();
+                assert!(restored.get("native_result").is_none());
+                assert_eq!(restored["prompt"], request.prompt);
+                assert_eq!(
+                    restored["result"],
+                    if success { "Réponse synthétique" } else { "" }
+                );
+                assert_eq!(restored["usage"], outcome["usage"]);
+                assert_eq!(
+                    restored["metadata"]["llm_call_ids"],
+                    outcome["metadata"]["llm_call_ids"]
+                );
             }
             continue;
         }

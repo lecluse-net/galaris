@@ -270,8 +270,8 @@ async fn exercise_named_decision_http(pool: PgPool) {
     assert!((rejected.cost - 0.027).abs() < 1e-8);
     assert!(rejected.response_text.is_empty());
 
-    let aggregate: Value = sqlx::query_scalar(
-        "SELECT a.result FROM llm_inference_attempts a
+    let (run, attempt, reference): (Uuid, Uuid, Value) = sqlx::query_as(
+        "SELECT a.inference_id,a.id,a.result FROM llm_inference_attempts a
          JOIN llm_calls c ON c.inference_attempt_id=a.id
          WHERE c.requester_user_id=$1 AND c.upstream_request_id='rejected-decision-receipt'",
     )
@@ -279,6 +279,11 @@ async fn exercise_named_decision_http(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
+    assert!(reference["run_file"].is_string());
+    assert!(reference.get("structured_output").is_none());
+    let aggregate = crate::app::llm::store::hydrate_result(run, attempt, reference)
+        .await
+        .unwrap();
     assert_eq!(aggregate["usage"]["input_tokens"], 23);
     assert_eq!(aggregate["usage"]["output_tokens"], 7);
     assert_eq!(aggregate["usage"]["requests"], 2);

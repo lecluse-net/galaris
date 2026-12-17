@@ -118,9 +118,9 @@ pub(super) async fn running(
         .bind(to)
         .bind(deep_room)
         .bind(limit)
-        .fetch_all(db)
+        .fetch_all(&mut *db)
         .await?;
-    Ok(rows.into_iter().map(RawCall::public).collect())
+    RawCall::page(db, rows).await
 }
 
 pub(crate) async fn archived_notice(
@@ -187,6 +187,51 @@ pub(crate) async fn voice_turn_call_counts(
 }
 
 impl RawCall {
+    /// Resolve only the page selected by the live supervision predicates.
+    async fn page(db: &mut PgConnection, rows: Vec<Self>) -> Result<Vec<CallRead>, sqlx::Error> {
+        let ids = rows
+            .iter()
+            // Claude may have a detached parent. A standalone portrait or
+            // dictation instead uses the authorized call's own file reference.
+            .filter(|row| {
+                row.call.inference_attempt_id.is_some()
+                    || row.call.agent_run_id.is_some()
+                    || matches!(
+                        row.call.purpose.as_deref(),
+                        Some("image.generation" | "audio.transcription")
+                    )
+            })
+            .map(|row| row.call.id)
+            .collect::<Vec<_>>();
+        if ids.is_empty() {
+            return Ok(rows.into_iter().map(Self::public).collect());
+        }
+        let mut details = super::store::hydrate_traces(db, &ids).await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                let trace = details.remove(&row.call.id);
+                row.detail(trace)
+            })
+            .collect())
+    }
+
+    fn detail(mut self, trace: Option<Value>) -> CallRead {
+        if let Some(mut trace) = trace {
+            self.call.prompt = trace["prompt"].as_str().unwrap_or_default().to_owned();
+            self.call.system_prompt = trace["system_prompt"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            self.call.request_messages = trace["request_messages"].take();
+            self.call.response_text = trace["response_text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+        }
+        self.public()
+    }
+
     fn public(self) -> CallRead {
         let Self {
             mut call,

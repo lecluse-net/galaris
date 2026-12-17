@@ -4,8 +4,47 @@ use super::{
     scheduled_admission::{PROFILE, visible_definition},
 };
 use crate::app::llm::process::Decision;
-use serde_json::Value;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
+use uuid::Uuid;
+
+// Model attempts keep a digest of their frozen prompt, which includes
+// the typed inputs. Other attempt types and historical rows retain their
+// original payloads. A typed process variable cannot be a bare digest.
+fn input_marker(prompt: &str) -> Value {
+    json!({"process_model_prompt_sha256":hex::encode(Sha256::digest(prompt.as_bytes()))})
+}
+
+/// Both HTTP and MCP call this after the run and occurrence access checks.
+/// The immutable node output is also the successful model activity receipt.
+pub(super) async fn restore_occurrence(
+    db: &mut PgConnection,
+    run: Uuid,
+    node: Uuid,
+    occurrence: &mut Value,
+) -> Result<(), sqlx::Error> {
+    let invalid = || sqlx::Error::Protocol("Invalid Process model input".into());
+    let mut attempts = occurrence["attempts"].take();
+    for row in attempts.as_array_mut().ok_or_else(invalid)? {
+        if !row["prompt"].is_null() || !row["input"]["process_model_prompt_sha256"].is_string() {
+            continue;
+        }
+        let attempt = serde_json::from_value(row["id"].clone()).map_err(|_| invalid())?;
+        let (prompt, inputs) =
+            crate::app::llm::process::occurrence_input(db, run, node, attempt).await?;
+        if row["input"] != input_marker(&prompt) {
+            return Err(invalid());
+        }
+        row["prompt"] = Value::String(prompt);
+        row["input"] = inputs;
+        if row["status"] == "success" && row["receipt"]["llm_inference_id"].is_string() {
+            row["receipt"]["output"] = occurrence["output"].clone();
+        }
+    }
+    occurrence["attempts"] = attempts;
+    Ok(())
+}
 
 /// Called once under the run and frontier locks. The accepted patch, the
 /// variable journal and the successor all commit in the same transaction.
@@ -86,13 +125,12 @@ pub(super) async fn advance(
             return defer(tx, run).await;
         }
         sqlx::query(
-            "INSERT INTO public.process_node_attempts(id,node_run_id,number,status,prompt,input)
-            VALUES($1,$2,1,'llm_waiting',$3,$4)",
+            "INSERT INTO public.process_node_attempts(id,node_run_id,number,status,input)
+            VALUES($1,$2,1,'llm_waiting',$3)",
         )
         .bind(d.attempt)
         .bind(node)
-        .bind(prompt)
-        .bind(&spec.inputs)
+        .bind(input_marker(prompt))
         .execute(&mut **tx)
         .await?;
         sqlx::query(
@@ -103,7 +141,15 @@ pub(super) async fn advance(
         .bind(d.identity())
         .execute(&mut **tx)
         .await?;
-        if !authorize_decision(tx, &d, prompt).await? || !d.enqueue(tx, pool, prompt).await? {
+        if !authorize_decision(tx, &d, prompt).await?
+            || !d.enqueue(tx, pool, prompt, &spec.inputs).await?
+        {
+            // No private input was committed. Do not retain a dangling
+            // reference or permit the failed attempt to enter the queue.
+            sqlx::query("UPDATE public.process_node_attempts SET input='{}' WHERE id=$1")
+                .bind(d.attempt)
+                .execute(&mut **tx)
+                .await?;
             return Ok(Outcome::Failed);
         }
         sqlx::query("UPDATE public.process_runs SET updated_at=clock_timestamp() WHERE id=$1")
@@ -151,25 +197,32 @@ pub(crate) async fn authorize_decision(
     d: &Decision,
     prompt: &str,
 ) -> Result<bool, sqlx::Error> {
-    let active:Option<(i32,Value,Value,String)>=sqlx::query_as(
-        "SELECT r.process_id,r.launch_snapshot,r.data,n.node_key
+    // Send only the bounded digest to PostgreSQL. Historical attempts
+    // return their original text for the same exact comparison in Rust.
+    let active: Option<(i32, Value, Value, String, Option<String>)> = sqlx::query_as(
+        "SELECT r.process_id,r.launch_snapshot,r.data,n.node_key,a.prompt
          FROM public.process_runs r JOIN public.process_node_runs n ON n.run_id=r.id
          JOIN public.process_node_attempts a ON a.node_run_id=n.id
          JOIN public.agents g ON g.id=r.launcher_agent_id
          JOIN public.users u ON u.id=g.user_id
          WHERE r.id=$1 AND n.id=$2 AND a.id=$3 AND g.id=$4 AND u.id=$5 AND u.is_active
            AND r.deleted_at IS NULL AND g.deleted_at IS NULL AND r.engine_code='galaris'
-           AND r.status='running' AND n.status='ready' AND a.status='llm_waiting' AND a.prompt=$6
+           AND r.status='running' AND n.status='ready' AND a.status='llm_waiting'
+           AND (a.prompt IS NOT NULL OR a.input=$6)
            AND n.context->>'llm_inference_id'=$7 AND (r.launch_snapshot->>'calendar_dispatch_runtime'='rust'
                   OR (r.launch_snapshot->>'http_dispatch_runtime'='rust' AND r.requester_user_id=$5))
            AND r.engine_metadata#>>'{native,execution_profile}'=$8
            AND (r.engine_metadata#>'{native,cancel_requested}') IS DISTINCT FROM 'true'::jsonb
          FOR SHARE OF r,n,a,g,u"
-    ).bind(d.run).bind(d.node).bind(d.attempt).bind(d.agent).bind(d.requester).bind(prompt)
-     .bind(d.identity().to_string()).bind(PROFILE).fetch_optional(&mut *db).await?;
-    let Some((definition, snapshot, data, node)) = active else {
+    ).bind(d.run).bind(d.node).bind(d.attempt).bind(d.agent).bind(d.requester).bind(input_marker(prompt))
+     .bind(d.identity().to_string()).bind(PROFILE)
+     .fetch_optional(&mut *db).await?;
+    let Some((definition, snapshot, data, node, legacy)) = active else {
         return Ok(false);
     };
+    if legacy.as_deref().is_some_and(|text| text != prompt) {
+        return Ok(false);
+    }
     let Some(plan) = Plan::from_frozen(&snapshot["definition"]["graph"]).filter(Plan::is_scheduled)
     else {
         return Ok(false);

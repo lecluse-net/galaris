@@ -16,6 +16,7 @@ use crate::{
 
 use super::{
     approval_wait::cancel_waiting, deep_text_admission::pending_text::steerable_submission,
+    execution::deep_stream,
 };
 
 mod fork;
@@ -51,6 +52,8 @@ struct SubmissionRow {
     has_activity: bool,
     #[serde(skip)]
     failure_payload: Option<Value>,
+    #[serde(skip)]
+    preview: Option<Value>,
     #[serde(skip)]
     agent_id: i32,
     #[serde(skip)]
@@ -101,7 +104,7 @@ impl Failure {
     }
 }
 
-#[derive(FromRow, Serialize)]
+#[derive(Serialize)]
 pub(crate) struct DeepEvent {
     sequence: i32,
     kind: String,
@@ -139,6 +142,9 @@ pub(crate) async fn room(
                     false) AS native_claude,
                 EXISTS (SELECT FROM public.deep_events e
                         WHERE e.submission_id = d.id AND e.kind = 'activity') AS has_activity,
+                (SELECT e.payload FROM public.deep_events e WHERE e.submission_id=d.id
+                   AND e.sequence=d.last_sequence AND e.kind='text'
+                   AND e.payload ? 'preview_stream' AND NOT e.payload ? 'count') AS preview,
                 (SELECT e.payload FROM public.deep_events e
                  WHERE d.state = 'failed' AND e.submission_id = d.id AND e.kind = 'failure'
                  ORDER BY e.sequence DESC LIMIT 1) AS failure_payload
@@ -152,6 +158,18 @@ pub(crate) async fn room(
     .await
     .map_err(storage)?;
     rows.reverse();
+    for row in &mut rows {
+        // The events endpoint reports unavailable preview bytes. Other
+        // submissions and the canonical Messenger reply remain accessible.
+        if let Some(payload) = row.preview.take()
+            && let Ok(count) = deep_stream::span_length(row.id, &payload).await
+        {
+            row.sequence = row
+                .sequence
+                .checked_add(count - 1)
+                .ok_or(InferenceError::Storage)?;
+        }
+    }
     let candidates: Vec<Uuid> = rows
         .iter()
         .filter(|row| row.state == "completed" && row.response_message_id.is_some())
@@ -230,11 +248,18 @@ pub(crate) async fn events(
     if !exists {
         return Ok(None);
     }
-    let mut events = sqlx::query_as::<_, DeepEvent>(
-        "SELECT e.sequence, e.kind, e.payload
+    let rows = sqlx::query_as::<_, (i32, String, Value, Option<String>)>(
+        "SELECT e.sequence, e.kind, e.payload,
+           CASE WHEN e.kind='text' AND e.payload ? 'reply_hash' AND d.state='completed' THEN
+               (SELECT m.text FROM public.messenger_messages m
+                WHERE m.id=d.response_message_id AND m.messenger_room_id=s.room_id
+                  AND m.deleted_at IS NULL AND m.direction='outbound' AND m.status='accepted')
+           END
          FROM public.deep_events e JOIN public.deep_submissions d ON d.id = e.submission_id
          JOIN public.deep_sessions s ON s.id = d.session_id
-         WHERE d.id = $1 AND s.room_id = $2 AND e.sequence > $3::bigint
+         WHERE d.id = $1 AND s.room_id = $2
+           AND (e.sequence > $3::bigint OR (e.sequence=d.last_sequence AND e.kind='text'
+                AND e.payload ? 'preview_stream' AND NOT e.payload ? 'count'))
          ORDER BY e.sequence LIMIT $4",
     )
     .bind(submission_id)
@@ -243,12 +268,66 @@ pub(crate) async fn events(
     .bind(limit)
     .fetch_all(&mut **db)
     .await?;
-    for event in &mut events {
-        if event.kind == "failure" {
-            event.payload = json!(Failure::from_event(Some(std::mem::take(
-                &mut event.payload
-            ))));
+    let mut events = Vec::with_capacity(rows.len());
+    for (sequence, kind, mut payload, reply) in rows {
+        if events.len() >= limit as usize {
+            break;
         }
+        if kind == "text" && payload.get("preview_stream").is_some() {
+            let count = deep_stream::span_length(submission_id, &payload).await?;
+            let first = if payload.get("count").is_some() {
+                i64::from(sequence) - i64::from(count) + 1
+            } else {
+                i64::from(sequence)
+            };
+            if first <= 0 || first + i64::from(count) - 1 > i64::from(i32::MAX) {
+                return Err(sqlx::Error::Protocol("Invalid Deep sequence".into()));
+            }
+            let offset = after.saturating_sub(first - 1).clamp(0, i64::from(count));
+            let end = offset
+                .saturating_add(limit - events.len() as i64)
+                .min(i64::from(count));
+            let page =
+                deep_stream::page(submission_id, &payload, offset as u64, end as u64).await?;
+            for (index, content) in page.into_iter().enumerate() {
+                events.push(DeepEvent {
+                    sequence: (first + offset + index as i64) as i32,
+                    kind: "text".into(),
+                    payload: json!({"content":content}),
+                });
+            }
+            continue;
+        }
+        if kind == "text"
+            && (payload.get("run_file").is_some() || payload.get("reply_hash").is_some())
+        {
+            let parts =
+                super::execution::deep_stream::read_text(submission_id, &payload, reply.as_deref())
+                    .await?;
+            let start = sequence - parts.len() as i32;
+            if start < 0 {
+                return Err(sqlx::Error::Protocol("Invalid Deep sequence".into()));
+            }
+            for (index, content) in parts.into_iter().enumerate() {
+                let sequence = start + index as i32 + 1;
+                if i64::from(sequence) > after && events.len() < limit as usize {
+                    events.push(DeepEvent {
+                        sequence,
+                        kind: "text".into(),
+                        payload: json!({"content":content}),
+                    });
+                }
+            }
+            continue;
+        }
+        if kind == "failure" {
+            payload = json!(Failure::from_event(Some(payload)));
+        }
+        events.push(DeepEvent {
+            sequence,
+            kind,
+            payload,
+        });
     }
     Ok(Some(events))
 }
@@ -259,6 +338,8 @@ struct StopTarget {
     current: bool,
     native_text: bool,
     has_reply: bool,
+    run: Option<Uuid>,
+    managed: bool,
 }
 
 /// The caller holds the room lock from journal admission to inference reservation.
@@ -305,6 +386,15 @@ pub(crate) async fn stop(
 ) -> Result<Stop, InferenceError> {
     let target = sqlx::query_as::<_, StopTarget>(
         "SELECT d.state,
+                coalesce(s.driver_code='openai_messages',false) AS managed,
+                (SELECT i.id FROM public.llm_inferences i
+                 WHERE i.id=CASE WHEN pg_input_is_valid(d.inference_admission->>'claim','uuid')
+                                 THEN (d.inference_admission->>'claim')::uuid END
+                   AND i.request ? 'run_file' AND i.authority->>'source_kind'='conversation'
+                   AND i.authority#>>'{origin_claim,driver}'=s.driver_code
+                   AND i.authority#>'{origin_claim,submission_id}'=to_jsonb(d.id)
+                   AND i.authority#>'{origin_claim,session_id}'=to_jsonb(s.id)
+                   AND i.requester_user_id=s.requester_user_id) AS run,
                 coalesce(d.lease_until > clock_timestamp(), false) AND d.lease_token IS NOT NULL AS current,
                 coalesce(
                     s.target#>'{metadata,rust_native_text}' = 'true'::jsonb
@@ -352,7 +442,12 @@ pub(crate) async fn stop(
             return Ok(Stop::Unsupported);
         };
         return match cancel_waiting(db, encryption, room_id, submission_id).await {
-            Ok(true) => Ok(Stop::Accepted),
+            Ok(true) => {
+                if let Some(run) = target.run {
+                    crate::app::llm::store::profile_controls::round_changed(db, run).await?;
+                }
+                Ok(Stop::Accepted)
+            }
             Ok(false) | Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => {
                 Ok(Stop::Unsupported)
             }
@@ -365,20 +460,35 @@ pub(crate) async fn stop(
         "running" => ("interrupted", true),
         _ => return Ok(Stop::Unsupported),
     };
+    if target.state == "running" {
+        deep_stream::seal(db, submission_id).await?;
+    }
     sqlx::query(
         "UPDATE public.deep_submissions
          SET state = $2, stop_requested = $3,
              lease_until = CASE WHEN $2 = 'running' THEN lease_until END,
              lease_token = CASE WHEN $2 = 'running' THEN lease_token END,
-             inference_admission = CASE WHEN state='queued' THEN NULL ELSE inference_admission END
+             inference_admission = CASE WHEN state='queued' AND NOT $4 THEN NULL ELSE inference_admission END
          WHERE id = $1",
     )
     .bind(submission_id)
     .bind(state)
     .bind(stopped)
+    .bind(target.run.is_some())
     .execute(&mut **db)
     .await
     .map_err(storage)?;
+    // A current sender observes stop_requested and settles the same run.
+    // A queued or expired sender has no worker left to publish that decision.
+    if let Some(run) = target.run {
+        if target.managed && state != "running" {
+            crate::app::agent::execution::managed::cancel(db, run)
+                .await
+                .map_err(super::execution::store_error)?;
+        } else {
+            crate::app::llm::store::profile_controls::round_changed(db, run).await?;
+        }
+    }
     Ok(Stop::Accepted)
 }
 

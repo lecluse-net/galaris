@@ -83,6 +83,27 @@ fn driver_declarations_set_the_route_and_effort_matrix() {
 }
 
 #[test]
+fn work_execution_projects_only_a_choice_permitted_by_its_dispatcher() {
+    let selection = inferred(work_dispatch(internal(), WorkConstraints::default()).unwrap());
+    let mut frozen = json!({
+        "purpose":"agent.dispatch", "output":selection.output().unwrap(),
+        "work_dispatch_choices":selection.choices(),
+    });
+    let plan = json!({"route":"PLAN","effort":"high","organization":"direct"});
+    assert_eq!(
+        work_model_route(&frozen, &plan),
+        Some(json!({"route":"plan","effort":"high","source":"model"}))
+    );
+    for rejected in [DispatchChoice::END_STANDARD, DispatchChoice { route: Route::Plan, effort: Effort::Standard }] {
+        assert!(work_model_route(&frozen, &json!(rejected)).is_none());
+    }
+    frozen["work_dispatch_choices"] = json!([DispatchChoice::EXEC_STANDARD]);
+    assert!(work_model_route(&frozen, &plan).is_none());
+    frozen["purpose"] = json!("agent.exec");
+    assert!(work_model_route(&frozen, &json!(DispatchChoice::EXEC_STANDARD)).is_none());
+}
+
+#[test]
 fn work_forcing_and_assigned_child_effort_are_resolved_without_a_model() {
     let (plan, reason, _) = deterministic(
         work_dispatch(

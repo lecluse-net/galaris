@@ -136,7 +136,10 @@ pub(super) async fn documents(
         && authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"])
             .await?;
     let agent = panel_agent(&mut db, room, &actor, &headers, query.agent_id, global).await?;
-    let result = document::room_documents(&mut db, &actor, room, agent, anchor, page, size).await?;
+    let extra = crate::app::conversation::activity::unindexed_documents(
+        &mut db, room, anchor, agent, state.encryption.as_deref(),
+    ).await?;
+    let result = document::room_documents(&mut db, &actor, room, agent, anchor, page, size, extra).await?;
     db.commit().await?;
     Ok(([(axum::http::header::CACHE_CONTROL, "private, no-store")], Json(result)))
 }

@@ -442,6 +442,7 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
         &reader,
         &outsider,
         stranger,
+        draft["text"].as_str().unwrap(),
     )
     .await;
     super::super::room_list_router::tests::assert_listing(

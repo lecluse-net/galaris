@@ -33,11 +33,12 @@ use super::{image_input, work_command::worker as work_preparation};
 mod claude;
 pub(super) mod claude_history;
 mod claude_queue;
-mod deep_stream;
+pub(super) mod deep_stream;
 pub(crate) mod directory;
 pub(super) mod external_deep;
 pub(crate) use external_deep::{managed_deep_snapshot, serve_external_deep};
 mod incident;
+pub(super) mod projection;
 mod recovery;
 pub(crate) mod external_text;
 pub(crate) use external_text::serve_external_text;
@@ -367,17 +368,54 @@ async fn persist_enqueue_with_fallback(
         profile_fallback,
         ..Default::default()
     };
-    store
-        .create_in_with_deadline(
-            transaction,
-            claim.inference_id(),
-            &payload,
-            &authority,
-            false,
-            deadline_at,
+    if authority.has_conversation_inputs() && authority.requester_user_id.is_some() {
+        // The owning attempt keeps the spending counter across Chat retries.
+        // Freeze its original ceiling for the execution and approval replay.
+        let tool_limit: Option<Value> = sqlx::query_scalar(
+            "SELECT inference_admission->'tool_call_limit' FROM public.conversation_round_attempts
+             WHERE id=$1 AND worker_id=$2",
         )
+        .bind(claim.inference_id())
+        .bind(NATIVE_TEXT_WORKER)
+        .fetch_one(&mut **transaction)
         .await
-        .map_err(store_error)
+        .map_err(|_| InferenceError::Storage)?;
+        if let Some(limit) = tool_limit {
+            payload["native_tool_limit"] = limit;
+        }
+    }
+    submit_profile(
+        transaction, store, claim.inference_id(), &payload, &authority, deadline_at,
+    )
+    .await
+}
+
+/// Only reached after locking the native sender or validating an external
+/// contact's connection and consent. The policy decision never upgrades the
+/// source to a local Chat requester. Deep keeps its own submission lease.
+pub(super) async fn submit_profile(
+    transaction: &mut Transaction<'_, Postgres>,
+    store: &InferenceStore,
+    run: Uuid,
+    payload: &Value,
+    authority: &InferenceAuthority,
+    deadline_at: Option<DateTime<Utc>>,
+) -> Result<Uuid, InferenceError> {
+    let prompt = payload["prompt"].as_str().ok_or(InferenceError::Forbidden)?;
+    let (profile, command) = crate::app::agent::execution::Profile::bind(
+        store,
+        transaction,
+        run,
+        payload,
+        authority,
+        deadline_at,
+        super::routing::human_dispatch(prompt)?,
+    )
+    .map_err(store_error)?;
+    crate::app::agent::execution::submit(profile, command)
+        .await
+        .map(|_| run)
+        .map_err(|error| store_error(error.store_error()))
 }
 
 /// Revalidate the exact authorizing origin before claiming a provider permit.
@@ -440,6 +478,19 @@ pub(crate) async fn authorize_bound_call(
     if authority.conversation_image.is_some() && !claim.lock_room(transaction).await? {
         return Err(InferenceError::Forbidden);
     }
+    let directory_candidate = authority.conversation_image.is_none()
+        && matches!(request.output, Output::Text)
+        && match &claim {
+            OriginClaim::Round(round) => {
+                authority.has_conversation_inputs() && round.request_limit.is_some_and(|n| n > 1)
+            }
+            OriginClaim::Deep(deep) => {
+                deep.driver == DeepDriver::Internal && deep.request_limit.is_some_and(|n| n > 1)
+            }
+        };
+    if directory_candidate {
+        super::inference::lock_directory_room(transaction, request.origin).await?;
+    }
     let current = if external_text::bound(authority) {
         external_text::authorize(transaction, encryption, &claim, authority, request, None).await?
     } else {
@@ -469,10 +520,7 @@ pub(crate) async fn authorize_bound_call(
     }
     Ok(match claim {
         OriginClaim::Round(claim) => CallScope {
-            directory: if authority.has_conversation_inputs()
-                && authority.conversation_image.is_none()
-                && matches!(request.output, Output::Text)
-                && claim.request_limit.is_some_and(|n| n > 1)
+            directory: if directory_candidate
                 && let Some(requester) = current.requester_user_id
                 && super::inference::allows_directory(transaction, &claim, requester).await?
             {
@@ -490,10 +538,7 @@ pub(crate) async fn authorize_bound_call(
             lease_until: current.lease_until,
         },
         OriginClaim::Deep(claim) => CallScope {
-            directory: if claim.driver == DeepDriver::Internal
-                && authority.conversation_image.is_none()
-                && matches!(request.output, Output::Text)
-                && claim.request_limit.is_some_and(|n| n > 1)
+            directory: if directory_candidate
                 && let Some(requester) = current.requester_user_id
                 && super::inference::allows_deep_directory(transaction, &claim, requester).await?
             {
@@ -650,8 +695,9 @@ pub(crate) async fn project_terminal(
             .ok_or(InferenceError::Storage)?,
     )
     .map_err(|_| InferenceError::Storage)?;
-    let completed_at: DateTime<Utc> = sqlx::query_scalar(
-        "SELECT completed_at FROM public.llm_inference_attempts WHERE id = $1 AND inference_id = $2",
+    let (completed_at, digest): (DateTime<Utc>, Option<String>) = sqlx::query_as(
+        "SELECT completed_at, result->>'run_file' FROM public.llm_inference_attempts
+         WHERE id = $1 AND inference_id = $2",
     )
     .bind(attempt_id)
     .bind(inference_id)
@@ -661,7 +707,7 @@ pub(crate) async fn project_terminal(
     let outcome = match &claim {
         OriginClaim::Round(round) if external_text::bound(&authority) => {
             external_text::project(&mut transaction, encryption, round, &authority, &request,
-                state, &result, completed_at).await?
+                state, &result, completed_at, digest.as_deref()).await?
         }
         OriginClaim::Round(round) => {
             project_round(
@@ -674,6 +720,7 @@ pub(crate) async fn project_terminal(
                 &result,
                 encryption,
                 completed_at,
+                digest.as_deref(),
             )
             .await?
         }
@@ -898,6 +945,7 @@ async fn project_round(
     result: &AIResult,
     encryption: Option<&Encryption>,
     completed_at: DateTime<Utc>,
+    digest: Option<&str>,
 ) -> Result<Projection, InferenceError> {
     let Some(room_id): Option<Uuid> =
         sqlx::query_scalar("SELECT room_id FROM public.conversation_rounds WHERE id = $1")
@@ -929,7 +977,7 @@ async fn project_round(
     if !active_room_locked {
         return Ok(Projection::NoLongerOwned);
     }
-    let Some(active) = sqlx::query_as::<_, RoundProjection>(
+    let Some(mut active) = sqlx::query_as::<_, RoundProjection>(
         "SELECT r.room_id, r.delivery_state, r.effect_started, r.contact_memory_item_id AS contact_id,
                 r.language, (SELECT m.text FROM public.conversation_round_messages l JOIN public.messenger_messages m ON m.id=l.message_id
                     WHERE l.round_id=r.id AND l.role='input' ORDER BY l.sequence DESC LIMIT 1) AS objective,
@@ -952,7 +1000,7 @@ async fn project_round(
     let current =
         check_bound_authority(transaction, claim, authority, None, Some(completed_at)).await?;
     claim.require_fresh_text(transaction).await?;
-    let rejected = if let Some(receipts) = &active.directory {
+    let verified = if let Some(receipts) = &active.directory {
         match directory::verify(
             transaction,
             claim,
@@ -962,13 +1010,14 @@ async fn project_round(
         )
         .await
         {
-            Ok(()) => false,
+            Ok(reads) => Some(reads),
             Err(InferenceError::Storage) => return Err(InferenceError::Storage),
-            Err(_) => true,
+            Err(_) => None,
         }
     } else {
-        false
+        Some(Vec::new())
     };
+    let rejected = verified.is_none();
     let image_denied = if let Some(image) = &authority.conversation_image {
         !image_input::can_read(transaction, &current, round.agent_id, image).await?
     } else {
@@ -1004,6 +1053,7 @@ async fn project_round(
             )
             .await?;
         }
+        let execution = projection::compact(round, result, digest, execution).await?;
         finish_round(
             transaction,
             round,
@@ -1028,6 +1078,11 @@ async fn project_round(
     let failed =
         state == InferenceState::Failed || (state == InferenceState::Completed && !result.success);
     if failed {
+        if let Some(previous) = active.execution_result.as_mut() {
+            projection::hydrate(transaction, round.round_id, previous)
+                .await
+                .map_err(|_| InferenceError::Storage)?;
+        }
         merge_failure(
             active.execution_result.as_ref(),
             &mut execution,
@@ -1049,6 +1104,10 @@ async fn project_round(
         execution["messages"] = json!([]);
         execution["result"] = json!("");
         execution["structured_output"] = Value::Null;
+    }
+    let mut execution = projection::compact(round, result, digest, execution).await?;
+    if digest.is_some() && !failed && state == InferenceState::Completed {
+        projection::index_documents(&mut execution, result, verified.as_deref().unwrap_or_default());
     }
     let successor: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM public.conversation_rounds WHERE room_id = $1 AND id <> $2
@@ -1464,7 +1523,7 @@ async fn project_deep(
                 encryption,
             )
             .await
-            .map(|()| false)
+            .map(|_| false)
         } else if resumed {
             match encryption {
                 Some(encryption) => {
@@ -1542,7 +1601,7 @@ async fn project_deep(
                     )
                     .await?,
                 );
-                deep_stream::record_text_fallback(transaction, deep.submission_id, &result.result)
+                deep_stream::record_text_fallback(transaction, deep.submission_id, deep.lease_token, &result.result)
                     .await?;
             }
             "completed"
@@ -1597,8 +1656,31 @@ pub(super) async fn deep_event(
     kind: &str,
     payload: Value,
 ) -> Result<(), InferenceError> {
+    deep_events(transaction, submission, kind, payload, 1).await
+}
+
+/// A batch stores its last public sequence. Reading from the middle of
+/// that batch must still return every later delta in its original order.
+async fn deep_events(
+    transaction: &mut Transaction<'_, Postgres>,
+    submission: Uuid,
+    kind: &str,
+    payload: Value,
+    count: i32,
+) -> Result<(), InferenceError> {
+    if (kind != "text" || payload.get("preview_stream").is_some())
+        && !deep_stream::seal(transaction, submission).await?
+    {
+        // A missing preview leaves its end unknown. Do not invent a
+        // position or prevent the owner from recording a terminal failure.
+        return if kind == "failure" {
+            Ok(())
+        } else {
+            Err(InferenceError::Storage)
+        };
+    }
     sqlx::query(
-        "WITH sequence AS (UPDATE public.deep_submissions SET last_sequence = last_sequence + 1
+        "WITH sequence AS (UPDATE public.deep_submissions SET last_sequence = last_sequence + $4
                            WHERE id = $1 RETURNING id, last_sequence)
          INSERT INTO public.deep_events (id, submission_id, sequence, kind, payload)
          SELECT gen_random_uuid(), id, last_sequence, $2, $3 FROM sequence",
@@ -1606,6 +1688,7 @@ pub(super) async fn deep_event(
     .bind(submission)
     .bind(kind)
     .bind(payload)
+    .bind(count)
     .execute(&mut **transaction)
     .await
     .map_err(|_| InferenceError::Storage)?;

@@ -104,8 +104,7 @@ async fn enqueue(
     stored[llm::PROFILE_BINDING] = json!(binding);
     stored[llm::document_summary::PRIVATE_REQUEST_FIELD] = json!(true);
     stored["correlation_ref"] = json!(format!("dream:{}", s.receipt));
-    store
-        .create_in(tx, s.id(), &stored, &s.authority(), false)
+    crate::app::agent::execution::submit_owned_in(store, tx, s.id(), &stored, &s.authority(), false)
         .await?;
     Ok(())
 }
@@ -122,12 +121,6 @@ async fn project(
             AND i.status IN ('completed','failed','interrupted','stopped')
           ORDER BY d.created_at LIMIT 1 FOR UPDATE OF d SKIP LOCKED")
         .fetch_optional(&mut **tx).await? else{return Ok(())};
-    let Some((saved, auth, status, result)) = store.terminal_in(tx, id).await? else {
-        return Ok(());
-    };
-    let mut source = source(&auth).map_err(admission)?;
-    let valid = receipt == source.receipt && status == InferenceState::Completed && result.success;
-    let mut applied = false;
     let cost: f64 = sqlx::query_scalar(
         "SELECT coalesce(sum(c.cost),0)::float8 FROM llm_calls c
         JOIN llm_inference_attempts a ON a.id=c.inference_attempt_id WHERE a.inference_id=$1",
@@ -135,6 +128,22 @@ async fn project(
     .bind(id)
     .fetch_one(&mut **tx)
     .await?;
+    // The operation has settled. A lost or corrupt private transcript can
+    // neither authorize a topic assignment nor hold the live queue forever.
+    let (saved, auth, status, result) = match store.terminal_in(tx, id).await {
+        Ok(Some(terminal)) => terminal,
+        Err(error @ StoreError::Database(_)) => return Err(error),
+        Ok(None) | Err(_) => {
+            tracing::warn!(%receipt, %id, "Live topic inference receipt unavailable");
+            return settle(tx, receipt, id, cost, false, None).await;
+        }
+    };
+    let Ok(mut source) = source(&auth) else {
+        tracing::warn!(%receipt, %id, "Invalid live topic inference authority");
+        return settle(tx, receipt, id, cost, false, None).await;
+    };
+    let valid = receipt == source.receipt && status == InferenceState::Completed && result.success;
+    let mut applied = false;
     if valid
         && let Ok(binding) = resolve_topic_in(tx, key, source.agent, source.requester).await
         && saved[llm::PROFILE_BINDING] == json!(binding)
@@ -176,6 +185,17 @@ async fn project(
             apply(tx, &source).await?;
         }
     }
+    settle(tx, receipt, id, cost, valid, source.topic.filter(|_| applied)).await
+}
+
+async fn settle(
+    tx: &mut Tx<'_>,
+    receipt: Uuid,
+    id: Uuid,
+    cost: f64,
+    valid: bool,
+    topic: Option<Uuid>,
+) -> Result<(), StoreError> {
     sqlx::query(
         "UPDATE dream_receipts SET status=$2,cost=cost+$3,result_count=$4,prepared_payload=$5,
          lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp()
@@ -184,9 +204,9 @@ async fn project(
     .bind(receipt)
     .bind(if valid { "success" } else { "error" })
     .bind(cost)
-    .bind(i32::from(applied))
-    .bind(if applied {
-        json!({"classification_trigger":"message_admission","topic_id":source.topic})
+    .bind(i32::from(topic.is_some()))
+    .bind(if let Some(topic) = topic {
+        json!({"classification_trigger":"message_admission","topic_id":topic})
     } else {
         json!({})
     })

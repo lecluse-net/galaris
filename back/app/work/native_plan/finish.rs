@@ -271,8 +271,13 @@ async fn persist_result(
     stage: &SynthesisStage,
     active: ActiveSynthesis,
     state: InferenceState,
-    projection: Projection,
+    mut projection: Projection,
 ) -> Result<(), PlanPublishError> {
+    if state == InferenceState::Completed {
+        crate::app::work::result_content::compact(
+            tx, stage.publication.work_id, stage.inference_id, &mut projection.execution_result,
+        ).await?;
+    }
     let fence = ParentFence {
         revision: stage
             .parent_revision

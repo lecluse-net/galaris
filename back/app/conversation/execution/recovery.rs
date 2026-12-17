@@ -112,6 +112,14 @@ async fn decide_retry(
     {
         return Err(InferenceError::Forbidden);
     }
+    // A provider or tool may already have completed when persistence fails.
+    // Re-enqueuing the same prompt cannot repair missing evidence.
+    let storage_failure = ["problem_code", "error_code"].iter().any(|key| {
+        result
+            .metadata
+            .get(*key)
+            .is_some_and(|code| code == "storage")
+    });
     if prior.active {
         sqlx::query(
             "UPDATE public.conversation_round_attempts SET status = 'ERROR', finished_at = clock_timestamp(), error = $2
@@ -132,6 +140,8 @@ async fn decide_retry(
         expired.metadata.clear();
         expired.fail(InferenceError::Deadline);
         let mut outcome = serde_json::to_value(expired).map_err(|_| InferenceError::Storage)?;
+        // A missed lease can inherit a compact subtotal only. Never pull a
+        // private transcript back into this closed, non-deliverable outcome.
         merge_failure(prior.execution_result.as_ref(), &mut outcome, prior.number);
         if prior.number > 1 {
             super::account_retry(&mut transaction, round_id, prior.id, &mut outcome).await?;
@@ -145,6 +155,7 @@ async fn decide_retry(
             .map_err(|_| InferenceError::Storage)?;
     }
     if matches!(state, InferenceState::Failed | InferenceState::Interrupted)
+        && !storage_failure
         && prior.inference_admission.get("native_effect").is_none()
         && prior.previous_failures + i64::from(prior.active) < MAX_ROUND_FAILURES
     {

@@ -74,6 +74,23 @@ async fn postgres_telegram_delivery_rechecks_authority_and_never_resends_unknown
     .await?;
     sqlx::query("UPDATE public.params SET value='[\"internal\",\"telegram\"]' WHERE name='MESSENGER_ENABLED_CHANNELS'")
         .execute(&mut *db).await?;
+    let (broken, unreadable, _) = fixture(&mut db, &pool, &key).await?;
+    // Both receipts agree on the digest but the referenced result is absent.
+    sqlx::query(
+        "UPDATE public.llm_inference_attempts t SET result=jsonb_set(result,'{run_file}',to_jsonb(repeat('0',64)))
+         FROM public.conversation_round_attempts a WHERE a.round_id=$1 AND t.inference_id=a.id",
+    )
+    .bind(unreadable)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(
+        "UPDATE public.conversation_rounds
+         SET execution_result=jsonb_set(execution_result,'{native_result,digest}',to_jsonb(repeat('0',64)))
+         WHERE id=$1",
+    )
+    .bind(unreadable)
+    .execute(&mut *db)
+    .await?;
     let (active, success, anchor) = fixture(&mut db, &pool, &key).await?;
     let (revoked, denied, _) = fixture(&mut db, &pool, &key).await?;
     let (lost, expired, _) = fixture(&mut db, &pool, &key).await?;
@@ -98,9 +115,11 @@ async fn postgres_telegram_delivery_rechecks_authority_and_never_resends_unknown
 
     let outcome = POLLING_PEER
         .scope(origin, async {
+            let isolated = one(&state, Some(unreadable)).await?
+                && !one(&state, Some(unreadable)).await?;
             let (a, b) = tokio::join!(one(&state, Some(success)), one(&state, Some(success)));
             let claimed = a? ^ b?;
-            let mut stable = !one(&state, Some(success)).await?;
+            let mut stable = isolated && !one(&state, Some(success)).await?;
             for round in [denied, expired, uncertain, old] {
                 stable &= one(&state, Some(round)).await? && !one(&state, Some(round)).await?;
             }
@@ -117,12 +136,16 @@ async fn postgres_telegram_delivery_rechecks_authority_and_never_resends_unknown
         .bind(channels)
         .execute(&pool)
         .await?;
-    let accounts = [active, lost, ambiguous, scope].map(|s| s.connection_id);
+    let accounts = [broken, active, lost, ambiguous, scope].map(|s| s.connection_id);
     sqlx::query("UPDATE public.connections SET active=false WHERE id=ANY($1)")
         .bind(accounts.as_slice())
         .execute(&pool)
         .await?;
     assert_eq!(outcome?, (true, true));
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT last_error IS NOT NULL AND lease_owner IS NULL AND lease_expires_at IS NULL
+         FROM public.conversation_rounds WHERE id=$1",
+    ).bind(unreadable).fetch_one(&pool).await?);
     {
         let calls = sends.lock().unwrap();
         assert_eq!(calls.len(), 2);
@@ -132,6 +155,7 @@ async fn postgres_telegram_delivery_rechecks_authority_and_never_resends_unknown
         assert_eq!(calls[1]["text"], "Uncertain synthetic receipt");
     }
     for (id, delivery, effect) in [
+        (unreadable, "SKIPPED", false),
         (success, "DELIVERED", true),
         (denied, "SKIPPED", false),
         (expired, "UNKNOWN", true),

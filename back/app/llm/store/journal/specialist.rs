@@ -204,7 +204,7 @@ pub(crate) async fn settle_analysis(
     settle(tx, call, outcome).await
 }
 
-pub(in crate::app::llm) async fn settle_transcript(
+pub(crate) async fn settle_transcript(
     tx: &mut Transaction<'_, Postgres>,
     call: Uuid,
     agent: i32,

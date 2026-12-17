@@ -2,6 +2,7 @@
 //! lease, eligible source, owner and model must still agree at physical send.
 use super::{Draft, InferenceError, Tx, Uuid, Value, capture, enqueue, json, summary, worker};
 use crate::{
+    app::agent::execution::{matches_owned_input, submit_owned_in},
     app::llm::{
         store::{Claim, InferenceAuthority, InferenceState, InferenceStore},
         worker as inference,
@@ -139,7 +140,7 @@ pub(crate) async fn authorize(
         return Err(DENIED);
     }
     let input = origin.input(tx, None).await?;
-    if claim.authority != input.authority || claim.request != input.request {
+    if claim.authority != input.authority || !matches_owned_input(&claim.request, &input.request) {
         return Err(DENIED);
     }
     Ok((origin.agent, origin.work))
@@ -196,8 +197,7 @@ pub(super) async fn summarize(
     if input.authority.requester_user_id != Some(requester) {
         return Err(DENIED);
     }
-    store
-        .create_in(&mut tx, id, &input.request, &input.authority, false)
+    submit_owned_in(&store, &mut tx, id, &input.request, &input.authority, false)
         .await
         .map_err(|_| STORAGE)?;
     tx.commit().await.map_err(|_| STORAGE)?;
@@ -219,7 +219,7 @@ pub(super) async fn summarize(
         return Err(InferenceError::Unavailable("Conversation summary failed."));
     }
     let live = origin.input(&mut tx, Some(payload)).await?;
-    if live.authority != owner || live.request != stored {
+    if live.authority != owner || !matches_owned_input(&stored, &live.request) {
         return Err(DENIED);
     }
     let parsed = facts(

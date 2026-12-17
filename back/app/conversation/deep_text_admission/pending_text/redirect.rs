@@ -7,7 +7,10 @@ use sha2::{Digest, Sha256};
 
 use super::super::command_argument;
 use super::{DeepClaim, DeepDriver, InferenceError, Tx, Uuid, storage};
-use crate::core::authorize;
+use crate::{
+    app::llm::store::{hydrate_input, hydrate_result},
+    core::authorize,
+};
 
 pub(in crate::app::conversation) const REDIRECT_SOURCE_FIELD: &str = "native_redirect_source";
 pub(in crate::app::conversation) const REDIRECT_RESULT_FIELD: &str = "native_deep_redirect";
@@ -61,19 +64,38 @@ const REDIRECTABLE: &str =
         'transport','embedded','ready',true,'revision','',
         'metadata',jsonb_build_object('rust_native_text',true))
     AND active.state='running' AND NOT active.stop_requested AND active.response_message_id IS NULL
-    AND active.encrypted_checkpoint IS NULL AND nullif(btrim(i.request->>'prompt'),'') IS NOT NULL";
+    AND active.encrypted_checkpoint IS NULL
+    AND (i.request ? 'run_file' OR nullif(btrim(i.request->>'prompt'),'') IS NOT NULL)";
 
 const STAGE_SCOPE: &str = "room.id=$1 AND s.requester_user_id=$2
     AND active.lease_until>clock_timestamp() AND i.status IN ('queued','running')";
+
+async fn frozen_digest(run: Uuid, request: Value, text: &str) -> Result<Option<String>, InferenceError> {
+    let request = hydrate_input(run, request).await.map_err(|_| InferenceError::Storage)?;
+    Ok(request["prompt"].as_str().filter(|value| !value.trim().is_empty())
+        .map(|prompt| text_digest(text, prompt)))
+}
+
+async fn confirmed_target(
+    run: Uuid,
+    attempt: Uuid,
+    result: Value,
+    expected: Uuid,
+) -> Result<bool, InferenceError> {
+    let result = hydrate_result(run, attempt, result)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    Ok(result["metadata"][REDIRECT_RESULT_FIELD] == expected.to_string())
+}
 
 pub(super) async fn source(
     db: &mut Tx<'_>,
     room_id: Uuid,
     requester: i32,
 ) -> Result<Option<Source>, InferenceError> {
-    let active = sqlx::query_as::<_, (Uuid, Uuid, Uuid, Uuid, String, String)>(&format!(
+    let active = sqlx::query_as::<_, (Uuid, Uuid, Uuid, Uuid, String, Value)>(&format!(
         "SELECT s.id AS session_id,active.id AS submission_id,active.lease_token,active.message_id,
-                input.text,i.request->>'prompt'
+                input.text,i.request
          {SOURCE_FROM}
          WHERE {STAGE_SCOPE} AND {REDIRECTABLE} FOR SHARE OF input,sender,member",
     ))
@@ -82,17 +104,18 @@ pub(super) async fn source(
     .fetch_optional(&mut **db)
     .await
     .map_err(storage)?;
-    Ok(active.map(
-        |(session_id, submission_id, lease_token, message_id, text, prompt)| Source {
-            session_id,
-            submission_id,
-            lease_token,
-            message_id,
-            text_digest: text_digest(&text, &prompt),
-            role_id: None,
-            acknowledged: false,
-        },
-    ))
+    let Some((session_id, submission_id, lease_token, message_id, text, request)) = active else {
+        return Ok(None);
+    };
+    Ok(frozen_digest(lease_token, request, &text).await?.map(|text_digest| Source {
+        session_id,
+        submission_id,
+        lease_token,
+        message_id,
+        text_digest,
+        role_id: None,
+        acknowledged: false,
+    }))
 }
 
 pub(in crate::app::conversation) async fn steerable_submission(
@@ -124,9 +147,12 @@ async fn queued_replacement(
     } else {
         ""
     };
-    let linked = sqlx::query_as::<_, (Uuid, i32, Value, String, String)>(&format!(
+    let linked = sqlx::query_as::<_, (Uuid, i32, Value, String, Value, Option<Uuid>, Option<Value>)>(&format!(
         "SELECT queued.id,s.requester_user_id,queued.inference_admission#>'{{rust_text_queue,redirect}}',
-                input.text,i.request->>'prompt' {SOURCE_FROM}
+                input.text,i.request,terminal.id,terminal.result {SOURCE_FROM}
+         LEFT JOIN public.llm_inference_attempts terminal ON terminal.inference_id=i.id
+              AND terminal.number=i.generation AND terminal.completed_at=$6::timestamptz
+              AND terminal.status='interrupted' AND i.status='interrupted'
          JOIN public.deep_submissions queued ON queued.session_id=s.id AND queued.redirects_submission_id=active.id
               AND queued.state='queued' AND NOT queued.stop_requested
               AND queued.lease_token IS NULL AND queued.lease_until IS NULL AND queued.response_message_id IS NULL
@@ -141,11 +167,7 @@ async fn queued_replacement(
          WHERE s.id=$1 AND active.id=$2 AND active.lease_token=$3 AND s.agent_id=$4
            AND {REDIRECTABLE} AND active.lease_until>coalesce($6,clock_timestamp())
            AND ($5::uuid IS NULL OR queued.id=$5)
-           AND ($6::timestamptz IS NULL AND i.status='running'
-                OR EXISTS (SELECT FROM public.llm_inference_attempts terminal
-                           WHERE terminal.inference_id=i.id AND terminal.number=i.generation
-                             AND terminal.completed_at=$6 AND terminal.status='interrupted' AND i.status='interrupted'
-                             AND terminal.result#>>'{{metadata,{REDIRECT_RESULT_FIELD}}}'=queued.id::text))
+           AND ($6::timestamptz IS NULL AND i.status='running' OR terminal.id IS NOT NULL)
            AND queued.inference_admission#>>'{{rust_text_queue,message_id}}'=queued.message_id::text
            AND queued.inference_admission#>>'{{rust_text_queue,requester}}'=s.requester_user_id::text
            AND queued.inference_admission#>>'{{rust_text_queue,agent_id}}'=s.agent_id::text
@@ -156,18 +178,26 @@ async fn queued_replacement(
          ORDER BY newer.journal_position LIMIT 1 {lock}",
     )).bind(claim.session_id).bind(claim.submission_id).bind(claim.lease_token).bind(claim.agent_id)
      .bind(replacement).bind(completed_at).fetch_optional(&mut **db).await.map_err(storage)?;
-    let Some((id, requester, proof, text, prompt)) = linked else {
+    let Some((id, requester, proof, text, request, attempt, result)) = linked else {
         return Ok(None);
     };
     let Ok(source) = serde_json::from_value::<Source>(proof) else {
         return Ok(None);
     };
-    if source.text_digest != text_digest(&text, &prompt)
-        || !authorize::lock_any(db, requester, source.role_id, &["CHAT_SEND"])
+    if !authorize::lock_any(db, requester, source.role_id, &["CHAT_SEND"])
             .await
             .map_err(storage)?
+        || frozen_digest(claim.lease_token, request, &text).await?.as_ref() != Some(&source.text_digest)
     {
         return Ok(None);
+    }
+    if completed_at.is_some() {
+        let Some((attempt, result)) = attempt.zip(result) else {
+            return Ok(None);
+        };
+        if !confirmed_target(claim.lease_token, attempt, result, id).await? {
+            return Ok(None);
+        }
     }
     Ok(Some(id))
 }
@@ -212,8 +242,8 @@ pub(super) async fn confirmed_prompt(
     if source.session_id != session_id || !source.acknowledged {
         return Ok(None);
     }
-    let original = sqlx::query_as::<_, (String, String)>(&format!(
-        "SELECT input.text,i.request->>'prompt' FROM public.deep_submissions previous
+    let original = sqlx::query_as::<_, (String, Value, Uuid, Value)>(
+        "SELECT input.text,i.request,terminal.id,terminal.result FROM public.deep_submissions previous
          JOIN public.deep_sessions s ON s.id=previous.session_id AND s.closed_at IS NULL
          JOIN public.messenger_rooms room ON room.id=s.room_id AND room.deleted_at IS NULL
               AND room.kind='direct' AND room.conversation_type='text'
@@ -236,29 +266,31 @@ pub(super) async fn confirmed_prompt(
               AND i.status='interrupted'
               AND i.authority->>'source_kind'='conversation'
               AND i.authority->>'scheduled_worker'='native-claude-deep'
-              AND i.request->>'purpose'='conversation.deep' AND i.request#>>'{{origin,kind}}'='deep'
-              AND i.request#>>'{{origin,session_id}}'=s.id::text
-              AND i.request#>>'{{origin,submission_id}}'=previous.id::text
-              AND i.authority#>>'{{origin_claim,lease_token}}'=i.id::text
+              AND i.request->>'purpose'='conversation.deep' AND i.request#>>'{origin,kind}'='deep'
+              AND i.request#>>'{origin,session_id}'=s.id::text
+              AND i.request#>>'{origin,submission_id}'=previous.id::text
+              AND i.authority#>>'{origin_claim,lease_token}'=i.id::text
          JOIN public.llm_inference_attempts terminal ON terminal.inference_id=i.id
               AND terminal.number=i.generation AND terminal.status='interrupted'
-              AND terminal.result#>>'{{metadata,{REDIRECT_RESULT_FIELD}}}'=replacement.id::text
+              AND terminal.result IS NOT NULL
          WHERE s.id=$1 AND previous.id=$2 AND previous.message_id=$3
            AND previous.state='interrupted' AND NOT previous.stop_requested
            AND previous.lease_token IS NULL AND previous.response_message_id IS NULL
-           AND nullif(btrim(i.request->>'prompt'),'') IS NOT NULL
          FOR SHARE OF previous,input,sender,member",
-    )).bind(session_id).bind(source.submission_id).bind(source.message_id).bind(source.lease_token)
+    ).bind(session_id).bind(source.submission_id).bind(source.message_id).bind(source.lease_token)
      .bind(replacement).fetch_optional(&mut **db).await.map_err(storage)?;
-    Ok(original.and_then(|(text, prompt)| {
-        if text_digest(&text, &prompt) != source.text_digest {
-            return None;
-        }
-        let visible = command_argument(&text, "@deep")
-            .or_else(|| command_argument(&text, "@steer"))
-            .unwrap_or(&text);
-        (!visible.trim().is_empty()).then(|| visible.to_owned())
-    }))
+    let Some((text, request, attempt, result)) = original else {
+        return Ok(None);
+    };
+    if !confirmed_target(source.lease_token, attempt, result, replacement).await?
+        || frozen_digest(source.lease_token, request, &text).await?.as_ref() != Some(&source.text_digest)
+    {
+        return Ok(None);
+    }
+    let visible = command_argument(&text, "@deep")
+        .or_else(|| command_argument(&text, "@steer"))
+        .unwrap_or(&text);
+    Ok((!visible.trim().is_empty()).then(|| visible.to_owned()))
 }
 
 pub(in crate::app::conversation) async fn verify_redirect_source(

@@ -286,8 +286,8 @@ async fn postgres_chat_deep_fork_copies_only_its_cutoff_and_continues_from_canon
     let status = followup.status();
     let body = followup.text().await.unwrap();
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    let (request, digest): (Value, String) = sqlx::query_as(
-        "SELECT i.request, d.inference_admission->>'canonical_history_digest' FROM public.llm_inferences i
+    let (run, request, digest): (Uuid, Value, String) = sqlx::query_as(
+        "SELECT i.id, i.request, d.inference_admission->>'canonical_history_digest' FROM public.llm_inferences i
          JOIN public.deep_submissions d ON d.lease_token = i.id
          JOIN public.messenger_messages m ON m.id = d.message_id
          WHERE m.messenger_room_id = $1 AND m.remote_message_id = $2",
@@ -298,6 +298,8 @@ async fn postgres_chat_deep_fork_copies_only_its_cutoff_and_continues_from_canon
     .await
     .unwrap();
     assert_eq!(digest.len(), 64);
+    assert!(request.get("history").is_none());
+    let request = crate::app::llm::store::hydrate_input(run, request).await.unwrap();
     assert_eq!(request["prompt"], "Branch question");
     assert_eq!(
         request["history"],

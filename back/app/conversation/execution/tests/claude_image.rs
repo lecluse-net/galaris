@@ -17,7 +17,10 @@ use super::{
 use crate::{
     app::{
         chat::{deep_router, message_router},
-        llm::rig::provider_transport,
+        llm::{
+            rig::provider_transport,
+            store::{hydrate_result, hydrate_trace},
+        },
         messenger::native_resources::image_fixture::{PNG, publish_image},
     },
     core::storage::configured_image_root,
@@ -238,23 +241,43 @@ async fn exercise_image(with_checkout: bool, revoke_checkout: bool) {
     if with_checkout {
         assert!(seen[0]["system"].to_string().contains(FIRST_NOTE));
     }
-    let journal: (Value, Value, Value) = sqlx::query_as(
-        "SELECT i.authority,e.payload,a.result FROM public.llm_calls c
+    let (run, call, authority, stored): (Uuid, Uuid, Value, String) = sqlx::query_as(
+        "SELECT i.id, c.id, i.authority,
+                jsonb_build_array(i.request,a.result,to_jsonb(c),
+                    (SELECT jsonb_agg(e.payload) FROM public.llm_call_events e WHERE e.call_id=c.id))::text
+         FROM public.llm_calls c
          JOIN public.llm_inferences i ON i.request#>>'{origin,submission_id}'=c.deep_submission_id::text
               AND i.request#>>'{origin,session_id}'=c.deep_session_id::text
               AND i.authority->>'scheduled_worker'='native-claude-deep'
          JOIN public.llm_inference_attempts a ON a.inference_id=i.id AND a.number=i.generation
-         JOIN public.llm_call_events e ON e.call_id=c.id AND e.sequence=1
          WHERE c.deep_submission_id=$1 AND c.agent_run_id=$1 AND c.purpose='conversation.deep'",
     )
     .bind(submission)
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(journal.0["conversation_image"]["uri"], uri);
-    for data in [journal.0, journal.1, journal.2] {
+    assert_eq!(authority["conversation_image"]["uri"], uri);
+    for private in [request, REPLY, PNG] {
+        assert!(!stored.contains(private), "inline image turn content in SQL");
+    }
+
+    // Both the provider transcript and the logical turn can be reopened
+    // without materializing another copy of the canonical Chat image.
+    let store = InferenceStore::new(pool.clone());
+    let snapshot = store.read(run).await.unwrap();
+    let terminal = snapshot.attempts.last().unwrap().result.as_ref().unwrap();
+    assert_eq!(terminal["result"], REPLY);
+    assert_eq!(terminal["metadata"]["llm_call_ids"], json!([call]));
+    let trace = hydrate_trace(&mut *pool.acquire().await.unwrap(), call)
+        .await
+        .unwrap()
+        .expect("settled Claude image call");
+    assert!(trace["prompt"].as_str().unwrap().contains(request));
+    assert_eq!(trace["response_text"], REPLY);
+    for data in [&authority, &snapshot.request, terminal, &trace] {
         assert!(!data.to_string().contains(PNG));
     }
+    assert_eq!(wire.lock().unwrap().len(), 1);
 
     // Decision 0333: an ordinary replacement stops the unanswered turn.
     // The superseded credential cannot cross the gateway after that commit.
@@ -273,7 +296,6 @@ async fn exercise_image(with_checkout: bool, revoke_checkout: bool) {
     ).bind(superseded).fetch_one(&pool).await.unwrap();
     assert_eq!(stopped, (true,None,0));
 
-    let store = InferenceStore::new(pool.clone());
     recover_terminal(&pool, &store, Some(&encryption)).await.unwrap();
     wait_for(&pool, queued, "completed").await;
     assert_eq!(image_admission(&pool, queued).await, ("completed".into(), 1));
@@ -399,12 +421,19 @@ async fn wait_for(pool: &PgPool, submission: Uuid, expected: &str) {
                 return;
             }
             if !matches!(state.as_str(), "queued" | "running") {
-                let error: Option<String> = sqlx::query_scalar(
-                    "SELECT t.result#>>'{metadata,error}' FROM public.llm_inference_attempts t
+                let receipt: Option<(Uuid, Uuid, Option<Value>)> = sqlx::query_as(
+                    "SELECT t.inference_id,t.id,t.result FROM public.llm_inference_attempts t
                      JOIN public.llm_inferences i ON i.id=t.inference_id
-                     WHERE i.request#>>'{origin,submission_id}'=$1::text ORDER BY t.started_at DESC LIMIT 1",
-                ).bind(submission.to_string()).fetch_one(pool).await.unwrap();
-                panic!("expected {expected}, got {state}: {error:?}");
+                     WHERE i.request#>>'{origin,submission_id}'=$1::text ORDER BY t.started_at DESC NULLS LAST LIMIT 1",
+                ).bind(submission.to_string()).fetch_optional(pool).await.unwrap();
+                let error = match receipt {
+                    Some((run, attempt, Some(value))) => match hydrate_result(run, attempt, value).await {
+                        Ok(result) => result["metadata"]["error"].to_string(),
+                        Err(error) => error.to_string(),
+                    },
+                    _ => "no terminal receipt".into(),
+                };
+                panic!("expected {expected}, got {state} ({error})");
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }

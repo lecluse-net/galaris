@@ -1,30 +1,38 @@
 //! Publish a bounded public preview of a native Claude Deep turn.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use tokio::{
-    sync::mpsc,
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc},
     time::{Instant, timeout, timeout_at},
 };
 use uuid::Uuid;
 
 use crate::app::{
     harness::contracts::{AIMessage, MessageType, StreamMode},
+    llm::store::{files, stream},
     services::team_directory::DirectoryRead,
 };
 
 use super::{
     DeepClaim, Encryption, InferenceAuthority, InferenceError, OriginClaim, check_bound_authority,
-    deep_event,
+    deep_event, deep_events,
 };
 use crate::app::conversation::{deep_text_admission::pending_text, deep_tools};
 
-const BATCH_SIZE: usize = 16;
+const LEGACY_BATCH_SIZE: usize = 16;
+const BATCH_SIZE: usize = 256;
+const QUEUE_LIMIT: usize = 16_384;
+const QUEUE_BYTES: usize = 256 * 1024;
 const BATCH_INTERVAL: Duration = Duration::from_millis(120);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const TEXT_LIMIT: usize = 4000;
+// Keep optional previews below the run budget even for one-byte deltas.
+const MAX_DELTAS: usize = 65_536;
+const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
 
 enum PublicEvent {
     Text(String),
@@ -44,18 +52,31 @@ impl PublicEvent {
     }
 }
 
-pub(super) struct Preview(Option<mpsc::Sender<PublicEvent>>);
-pub(super) struct Publisher(mpsc::Receiver<PublicEvent>);
+struct Queued {
+    event: PublicEvent,
+    _permit: OwnedSemaphorePermit,
+}
+pub(super) struct Preview(Option<mpsc::Sender<Queued>>, Arc<Semaphore>);
+pub(super) struct Publisher(mpsc::Receiver<Queued>);
 
 pub(super) fn channel() -> (Preview, Publisher) {
-    let (sender, receiver) = mpsc::channel(BATCH_SIZE);
-    (Preview(Some(sender)), Publisher(receiver))
+    let (sender, receiver) = mpsc::channel(QUEUE_LIMIT);
+    (
+        Preview(Some(sender), Arc::new(Semaphore::new(QUEUE_BYTES))),
+        Publisher(receiver),
+    )
 }
 
 impl Preview {
     pub(super) fn observe(&mut self, message: &AIMessage) {
         match (message.message_type, message.stream_mode) {
-            (MessageType::Text, StreamMode::Delta) => {
+            (MessageType::Text, StreamMode::Delta)
+                if message.success
+                    && message.tool_name.is_none()
+                    && message.tool_arguments.is_none()
+                    && message.tool_result.is_none()
+                    && message.tool_call_external_id.is_none() =>
+            {
                 let mut rest = message.content.as_str();
                 while !rest.is_empty() {
                     let end = rest
@@ -92,10 +113,18 @@ impl Preview {
     }
 
     fn push(&mut self, event: PublicEvent) -> bool {
-        if self
-            .0
-            .as_ref()
-            .is_some_and(|sender| sender.try_send(event).is_ok())
+        let weight = match &event {
+            PublicEvent::Text(text) => text.len(),
+            PublicEvent::Activity { .. } => 1,
+        };
+        if let Some(sender) = self.0.as_ref()
+            && let Ok(permit) = self.1.clone().try_acquire_many_owned(weight as u32)
+            && sender
+                .try_send(Queued {
+                    event,
+                    _permit: permit,
+                })
+                .is_ok()
         {
             return true;
         }
@@ -115,6 +144,7 @@ impl Publisher {
     ) {
         let source = OriginClaim::Deep(deep.clone());
         let mut batch = Vec::with_capacity(BATCH_SIZE);
+        let mut output = Output::default();
         while let Some(first) = self.0.recv().await {
             batch.push(first);
             let deadline = Instant::now() + BATCH_INTERVAL;
@@ -126,7 +156,15 @@ impl Publisher {
             }
             match timeout(
                 WRITE_TIMEOUT,
-                write(pool, encryption, deep, &source, authority, &batch),
+                write(
+                    pool,
+                    encryption,
+                    deep,
+                    &source,
+                    authority,
+                    &batch,
+                    &mut output,
+                ),
             )
             .await
             {
@@ -141,19 +179,187 @@ impl Publisher {
     }
 }
 
+#[derive(Default)]
+struct Output {
+    active: Option<(Uuid, stream::Writer)>,
+    deltas: usize,
+    bytes: usize,
+    segments: usize,
+}
+
+// A public text span has its own namespace. A reference cannot read the
+// inference stream, nor can another submission open this span by its nonce.
+fn preview_id(submission: Uuid, nonce: Uuid) -> Uuid {
+    Uuid::new_v5(&submission, nonce.as_bytes())
+}
+
+impl Output {
+    async fn append(
+        &mut self,
+        db: &mut Transaction<'_, Postgres>,
+        deep: &DeepClaim,
+        parts: &[&str],
+        deadline: std::time::Instant,
+    ) -> Result<(), InferenceError> {
+        self.deltas += parts.len();
+        self.bytes += parts.iter().map(|text| text.len()).sum::<usize>();
+        if self.deltas > MAX_DELTAS || self.bytes > MAX_TEXT_BYTES {
+            return Err(InferenceError::Forbidden);
+        }
+        let run = deep.lease_token;
+        let submission = deep.submission_id;
+        let first = self.active.is_none();
+        if first {
+            self.segments += 1;
+            if self.segments > 64 {
+                return Err(InferenceError::Forbidden);
+            }
+            let nonce = Uuid::new_v4();
+            let writer = stream::Writer::open(run, preview_id(submission, nonce), submission)
+                .await
+                .map_err(|_| InferenceError::Storage)?;
+            self.active = Some((nonce, writer));
+        }
+        let (nonce, writer) = self.active.as_mut().ok_or(InferenceError::Storage)?;
+        writer.set_deadline(deadline);
+        writer
+            .append_deltas(parts)
+            .await
+            .map_err(|_| InferenceError::Storage)?;
+        if first {
+            // The first synced batch publishes one SQL anchor. A rollback
+            // leaves only an unreachable nonce. Later batches need no DML.
+            deep_event(
+                db,
+                submission,
+                "text",
+                json!({
+                    "preview_run":run, "preview_stream":nonce,
+                }),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+}
+
+fn invalid() -> sqlx::Error {
+    sqlx::Error::Protocol("Invalid Deep preview".into())
+}
+
+fn identity(submission: Uuid, payload: &Value) -> Result<(Uuid, Uuid), sqlx::Error> {
+    let run = serde_json::from_value(payload["preview_run"].clone()).map_err(|_| invalid())?;
+    let nonce = serde_json::from_value(payload["preview_stream"].clone()).map_err(|_| invalid())?;
+    Ok((run, preview_id(submission, nonce)))
+}
+
+pub(in crate::app::conversation) async fn span_length(
+    submission: Uuid,
+    payload: &Value,
+) -> Result<i32, sqlx::Error> {
+    let (run, span) = identity(submission, payload)?;
+    let count = if let Some(value) = payload.get("count") {
+        value.as_u64().ok_or_else(invalid)?
+    } else {
+        stream::highwater(run, span).await.map_err(|_| invalid())?
+    };
+    if !(1..=MAX_DELTAS as u64).contains(&count) {
+        return Err(invalid());
+    }
+    Ok(count as i32)
+}
+
+/// Readers pass an exclusive index relative to the span, never a provider
+/// cursor. The disk index seeks directly to this page on a cold reconnect.
+pub(in crate::app::conversation) async fn page(
+    submission: Uuid,
+    payload: &Value,
+    mut after: u64,
+    end: u64,
+) -> Result<Vec<String>, sqlx::Error> {
+    let (run, span) = identity(submission, payload)?;
+    let mut parts = Vec::new();
+    while after < end {
+        let frames = stream::read(run, span, after)
+            .await
+            .map_err(|_| invalid())?;
+        if frames.is_empty() {
+            return Err(invalid());
+        }
+        for frame in frames {
+            if frame.call != submission
+                || frame.sequence != after + 1
+                || frame.message.stream_mode != StreamMode::Delta
+                || frame.message.content.is_empty()
+                || frame.message.content.chars().count() > TEXT_LIMIT
+            {
+                return Err(invalid());
+            }
+            parts.push(frame.message.content);
+            after += 1;
+            if after == end {
+                break;
+            }
+        }
+    }
+    Ok(parts)
+}
+
+/// Under the room lock, turn the live first position into a closed last
+/// position before allocating the next activity, failure or text span.
+/// A lost optional preview cannot cancel a valid reply or prevent a stop.
+/// Return false if there is no safe cursor for a subsequent public event.
+pub(in crate::app::conversation) async fn seal(
+    db: &mut Transaction<'_, Postgres>,
+    submission: Uuid,
+) -> Result<bool, InferenceError> {
+    let Some((id, first, payload)) = sqlx::query_as::<_, (Uuid, i32, Value)>(
+        "SELECT e.id,e.sequence,e.payload FROM public.deep_submissions d
+         JOIN public.deep_events e ON e.submission_id=d.id AND e.sequence=d.last_sequence
+         WHERE d.id=$1 AND e.kind='text' AND e.payload ? 'preview_stream'
+           AND NOT e.payload ? 'count' FOR UPDATE OF d",
+    )
+    .bind(submission)
+    .fetch_optional(&mut **db)
+    .await
+    .map_err(|_| InferenceError::Storage)?
+    else {
+        return Ok(true);
+    };
+    let Ok(count) = span_length(submission, &payload).await else {
+        tracing::warn!(submission_id=%submission, "Deep preview cursor is unavailable");
+        return Ok(false);
+    };
+    let end = first
+        .checked_add(count - 1)
+        .ok_or(InferenceError::Storage)?;
+    sqlx::query(
+        "WITH closed AS (
+           UPDATE public.deep_events SET sequence=$2,payload=payload || jsonb_build_object('count',$3::int)
+           WHERE id=$1 RETURNING submission_id
+         ) UPDATE public.deep_submissions SET last_sequence=$2 WHERE id=(SELECT submission_id FROM closed)",
+    ).bind(id).bind(end).bind(count).execute(&mut **db).await.map_err(|_| InferenceError::Storage)?;
+    Ok(true)
+}
+
 async fn write(
     pool: &PgPool,
     encryption: &Encryption,
     deep: &DeepClaim,
     source: &OriginClaim,
     authority: &InferenceAuthority,
-    batch: &[PublicEvent],
+    batch: &[Queued],
+    output: &mut Output,
 ) -> Result<(), InferenceError> {
     let mut db = pool.begin().await.map_err(|_| InferenceError::Storage)?;
     if !source.lock_room(&mut db).await? {
         return Err(InferenceError::Forbidden);
     }
-    check_bound_authority(&mut db, source, authority, Some(encryption), None).await?;
+    let grant = check_bound_authority(&mut db, source, authority, Some(encryption), None).await?;
+    let remaining = (grant.lease_until - chrono::Utc::now())
+        .to_std()
+        .map_err(|_| InferenceError::Forbidden)?;
+    let deadline = std::time::Instant::now() + remaining.min(Duration::from_secs(25));
     // A committed redirect or a parked submission can no longer publish this preview.
     if pending_text::redirect_requested(&mut db, deep)
         .await?
@@ -163,16 +369,51 @@ async fn write(
     }
     // Text produced from an effect or approval can contain data whose scope is
     // rechecked at terminal projection. Only a fixed activity receipt is public here.
-    let plain_text: bool = sqlx::query_scalar(
-        "SELECT encrypted_checkpoint IS NULL FROM public.deep_submissions WHERE id=$1",
+    let (plain_text, compact, open): (bool, bool, Option<String>) = sqlx::query_as(
+        "SELECT d.encrypted_checkpoint IS NULL,
+                EXISTS (SELECT FROM public.llm_inferences WHERE id=$2 AND request ? 'run_file'),
+                e.payload->>'preview_stream'
+         FROM public.deep_submissions d LEFT JOIN public.deep_events e
+           ON e.submission_id=d.id AND e.sequence=d.last_sequence AND NOT e.payload ? 'count'
+         WHERE d.id=$1 AND d.state='running' AND d.lease_token=$2 AND NOT d.stop_requested",
     )
     .bind(deep.submission_id)
-    .fetch_one(&mut *db)
+    .bind(deep.lease_token)
+    .fetch_optional(&mut *db)
     .await
-    .map_err(|_| InferenceError::Storage)?;
-    for event in batch {
-        if plain_text || matches!(event, PublicEvent::Activity { .. }) {
-            let (kind, payload) = event.payload();
+    .map_err(|_| InferenceError::Storage)?
+    .ok_or(InferenceError::Forbidden)?;
+    if let Some((id, _)) = output.active.as_ref()
+        && open != Some(id.to_string())
+    {
+        return Err(InferenceError::Forbidden);
+    }
+    for group in batch.chunk_by(|a, b| {
+        matches!(
+            (&a.event, &b.event),
+            (PublicEvent::Text(_), PublicEvent::Text(_))
+        )
+    }) {
+        let event = &group[0].event;
+        if matches!(event, PublicEvent::Text(_)) {
+            if !plain_text {
+                continue;
+            }
+            if compact {
+                let parts: Vec<_> = group
+                    .iter()
+                    .filter_map(|event| match &event.event {
+                        PublicEvent::Text(text) => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                output.append(&mut db, deep, &parts, deadline).await?;
+                continue;
+            }
+        }
+        output.active = None;
+        for item in group {
+            let (kind, payload) = item.event.payload();
             deep_event(&mut db, deep.submission_id, kind, payload).await?;
         }
     }
@@ -184,16 +425,28 @@ async fn write(
 pub(super) async fn record_text_fallback(
     db: &mut Transaction<'_, Postgres>,
     submission: Uuid,
+    run: Uuid,
     final_text: &str,
 ) -> Result<(), InferenceError> {
-    let streamed: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT FROM public.deep_events WHERE submission_id=$1 AND kind='text')",
+    let (streamed, compact): (bool, bool) = sqlx::query_as(
+        "SELECT EXISTS (SELECT FROM public.deep_events WHERE submission_id=$1 AND kind='text'),
+                EXISTS (SELECT FROM public.llm_inferences WHERE id=$2 AND request ? 'run_file')",
     )
     .bind(submission)
+    .bind(run)
     .fetch_one(&mut **db)
     .await
     .map_err(|_| InferenceError::Storage)?;
-    if !streamed {
+    if streamed && compact {
+        seal(db, submission).await?;
+    } else if !streamed && compact && !final_text.is_empty() {
+        let count = i32::try_from(final_text.chars().count().div_ceil(TEXT_LIMIT))
+            .map_err(|_| InferenceError::Storage)?;
+        let reference = json!({
+            "reply_hash":hex::encode(Sha256::digest(final_text.as_bytes())), "count":count,
+        });
+        deep_events(db, submission, "text", reference, count).await?;
+    } else if !streamed {
         let mut chars = final_text.chars();
         loop {
             let part: String = chars.by_ref().take(TEXT_LIMIT).collect();
@@ -204,6 +457,48 @@ pub(super) async fn record_text_fallback(
         }
     }
     Ok(())
+}
+
+/// Resolve only a committed public preview, never a provider transcript.
+/// A terminal-only driver already has a canonical Messenger reply.
+pub(in crate::app::conversation) async fn read_text(
+    submission: Uuid,
+    reference: &Value,
+    reply: Option<&str>,
+) -> Result<Vec<String>, sqlx::Error> {
+    let invalid = || sqlx::Error::Protocol("Invalid Deep preview".into());
+    let count = reference["count"].as_u64().ok_or_else(invalid)?;
+    if count == 0 {
+        return Err(invalid());
+    }
+    if let Some(hash) = reference["reply_hash"].as_str() {
+        let text = reply.ok_or_else(invalid)?;
+        if hex::encode(Sha256::digest(text.as_bytes())) != hash
+            || text.chars().count().div_ceil(TEXT_LIMIT) as u64 != count
+        {
+            return Err(invalid());
+        }
+        let mut chars = text.chars();
+        return Ok((0..count)
+            .map(|_| chars.by_ref().take(TEXT_LIMIT).collect())
+            .collect());
+    }
+    let run = serde_json::from_value(reference["preview_run"].clone()).map_err(|_| invalid())?;
+    let mut blob = files::read_blob(run, reference)
+        .await
+        .map_err(|_| invalid())?;
+    if blob["public_deep_preview"] != json!(submission) || count > LEGACY_BATCH_SIZE as u64 {
+        return Err(invalid());
+    }
+    let parts: Vec<String> = serde_json::from_value(blob["parts"].take()).map_err(|_| invalid())?;
+    if parts.len() as u64 != count
+        || parts
+            .iter()
+            .any(|text| text.is_empty() || text.chars().count() > TEXT_LIMIT)
+    {
+        return Err(invalid());
+    }
+    Ok(parts)
 }
 
 #[cfg(test)]

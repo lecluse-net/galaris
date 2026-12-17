@@ -1,6 +1,7 @@
 //! Physical LLM calls for browser or delegated portraits.
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -12,6 +13,7 @@ use super::{
 };
 use crate::app::harness::contracts::{Usage, UsageQuality};
 use crate::app::llm::model_admission::{TokenPricing, specialist::avatar::AvatarModel};
+use crate::app::llm::store::files;
 
 #[derive(Clone, Copy)]
 pub(crate) struct WorkSource {
@@ -33,7 +35,8 @@ pub(crate) async fn begin_in(
     tx: &mut Transaction<'_, Postgres>,
     model: &AvatarModel,
     agent: i32,
-    trace: &Value,
+    mut trace: Value,
+    prompt: &str,
     work: Option<WorkSource>,
 ) -> Result<Call, SpecialistError> {
     let agent = model.delegated_agent().unwrap_or(agent);
@@ -66,17 +69,26 @@ pub(crate) async fn begin_in(
         .reserve(tx)
         .await
         .map_err(SpecialistError::Admission)?;
+    // The prompt also constitutes the single history entry. Commit one
+    // reference, then reconstruct both fields only for authorized readers.
+    let text = Value::String(prompt.to_owned());
+    trace["media_trace"] = json!("portrait");
+    trace["prompt_ref"] = json!({"run_file":hex::encode(Sha256::digest(text.to_string()))});
     let id = insert_physical_call(
         tx,
         work.map(|s| super::super::CallOwner::WorkTool(s.attempt_id))
             .unwrap_or(super::super::CallOwner::Standalone),
         &authority,
-        trace,
+        &trace,
         &admission,
         started,
         false,
     )
     .await?;
+    files::lock_admission(tx, id).await?;
+    if files::write_blob(id, &text).await? != trace["prompt_ref"] {
+        return Err(StoreError::storage().into());
+    }
     sqlx::query("UPDATE public.llm_calls SET agent_run_id=CASE WHEN work_id IS NULL THEN NULL ELSE agent_run_id END,effective_model=$2 WHERE id=$1")
         .bind(id)
         .bind(&binding.model)
@@ -107,7 +119,7 @@ pub(crate) enum Outcome<'a> {
 impl Call {
     pub(crate) async fn renew(&self, pool: &PgPool) -> Result<(), StoreError> {
         InferenceStore::new(pool.clone())
-            .renew_detached_call(&DetachedCall(self.id))
+            .renew_detached_call(&DetachedCall::new(self.id))
             .await
     }
 

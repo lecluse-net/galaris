@@ -14,6 +14,7 @@ struct Terminal {
     label: String,
     objective: String,
     answer: String,
+    result_ref: Option<Value>,
     tools_used: Value,
     message_platform: Option<String>,
     message_group_id: Option<String>,
@@ -107,9 +108,10 @@ pub(super) async fn eligible(tx: &mut Tx<'_>, work: Uuid) -> Result<Option<Value
     }
     let minimum = setting(MINIMUM).and_then(|s| s.parse().ok()).unwrap_or(120);
     let default_language = setting(LANGUAGE).unwrap_or_default();
-    let row=sqlx::query_as::<_,Terminal>(
+    let mut row=sqlx::query_as::<_,Terminal>(
         "SELECT w.agent_id,COALESCE(w.label,'') AS label,COALESCE(w.objective,'') AS objective,
                 COALESCE(w.execution_result->>'result','') AS answer,
+                w.execution_result->'native_result' AS result_ref,
                 COALESCE(w.execution_result->'tools_used','[]'::jsonb) AS tools_used,
                 w.message_platform,w.message_group_id,w.contact_memory_item_id,COALESCE(w.data,'{}'::jsonb) AS data
          FROM public.work w JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
@@ -120,6 +122,12 @@ pub(super) async fn eligible(tx: &mut Tx<'_>, work: Uuid) -> Result<Option<Value
            AND COALESCE(jsonb_typeof(w.execution_result->'result'),'string')='string'
          FOR SHARE OF w,a"
     ).bind(work).fetch_optional(&mut **tx).await?;
+    if let Some(terminal) = &mut row
+        && let Some(reference) = &terminal.result_ref
+    {
+        (terminal.answer, terminal.tools_used) =
+            crate::app::work::result_content::answer_and_tools(tx, work, reference).await?;
+    }
     Ok(row.and_then(|row| row.payload(work, minimum, &default_language)))
 }
 
@@ -136,6 +144,7 @@ mod tests {
             label: "Label".into(),
             objective: "é".repeat(12),
             answer: "中".repeat(8),
+            result_ref: None,
             tools_used: json!([]),
             message_platform: None,
             message_group_id: None,
@@ -166,6 +175,8 @@ mod tests {
     #[ignore = "requires disposable PostgreSQL after DbAdmin"]
     async fn postgres_memory_work_capture_rechecks_success_and_parent_before_extraction()
     -> Result<(), Box<dyn std::error::Error>> {
+        use crate::app::llm::store::files;
+
         let settings = Settings::from_env()?;
         assert_eq!(settings.app_env, "test");
         assert_eq!(settings.database.name, "rust_test");
@@ -190,12 +201,55 @@ mod tests {
         assert_eq!(payload["agent_id"], agent);
         assert_eq!(payload["answer"], "Confirmed password=[redacted]");
         assert_eq!(payload["language"], "zh");
+
+        // Long tool lists are only in the committed receipt. A memory write
+        // at the very end must still exclude automatic capture.
+        let runs = [Uuid::new_v4(), Uuid::new_v4()];
+        for (run, last) in runs.into_iter().zip(["memory_remember", "memory_search"]) {
+            let attempt = Uuid::new_v4();
+            let mut tools = vec!["file_read"; 512];
+            tools.push(last);
+            assert!(json!(tools).to_string().len() > 4096);
+            files::lock_admission(&mut tx, run).await?;
+            let mut input = files::write_input(run, &json!({"purpose":"agent.exec"})).await?;
+            input["purpose"] = json!("agent.exec");
+            let result = files::write_result(run, attempt, &json!({
+                "prompt":"Synthetic question","result":"Complete answer","tools_used":tools,
+                "metadata":{"inference_id":run,"attempt_id":attempt}
+            })).await?;
+            sqlx::query(
+                "INSERT INTO llm_inferences(id,request,authority,status,generation,event_sequence,created_at)
+                 VALUES($1,$2,$3,'completed',1,1,now())",
+            ).bind(run).bind(input).bind(json!({"source_kind":"work","source_id":root,
+                "origin_claim":{"claim":{"work_id":root}}})).execute(&mut *tx).await?;
+            sqlx::query(
+                "INSERT INTO llm_inference_attempts(id,inference_id,number,status,completed_at,final_sequence,result)
+                 VALUES($1,$2,1,'completed',now(),1,$3)",
+            ).bind(attempt).bind(run).bind(&result).execute(&mut *tx).await?;
+            sqlx::query("UPDATE public.work SET execution_result=$2 WHERE id=$1")
+                .bind(root)
+                .bind(json!({"success":true,"result":"Preview","native_result":{
+                    "inference":run,"attempt":attempt,"digest":result["run_file"]}}))
+                .execute(&mut *tx)
+                .await?;
+            let capture = eligible(&mut tx, root).await?;
+            if last == "memory_remember" {
+                assert!(capture.is_none());
+            } else {
+                let capture = capture.unwrap();
+                assert_eq!(capture["answer"], "Complete answer");
+                assert_eq!(capture["tools_used"], json!(tools));
+            }
+        }
         sqlx::query("UPDATE public.work SET deleted_at=now() WHERE id=$1")
             .bind(root)
             .execute(&mut *tx)
             .await?;
         assert!(eligible(&mut tx, root).await?.is_none());
         tx.rollback().await?;
+        for run in runs {
+            files::cleanup_test_run(run);
+        }
         Ok(())
     }
 }

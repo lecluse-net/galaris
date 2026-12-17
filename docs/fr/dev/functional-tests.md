@@ -8,6 +8,21 @@ la relecture d’une photo, un message vocal sans légende et le texte suivant.
 Une erreur d’écriture du curseur doit annuler aussi les fichiers du message.
 Une légende ne doit déclencher aucune réponse, même après accord du contact.
 
+Le filtre `make tests ARGS=postgres_chat_http_plain_work_run` suit une
+demande depuis le Chat jusqu’à la notification de fin. Rig assure le dialogue
+et le choix de la route. Le CLI Claude exécute le Travail. Les scénarios
+vérifient les consignes modifiées en attente, les remplacements et le résultat
+unique d’une délégation. Une révocation avant la réponse du collègue ou
+pendant la synthèse doit empêcher la livraison. Le filtre
+`postgres_chat_http_plain_work_peer_message` contrôle également les deux
+comptes de messagerie.
+
+Le filtre `make tests ARGS=postgres_chat_http_work_resume` part du Chat avec
+Rig et suit le même Travail jusqu’au résultat de Claude Agent. Le scénario
+répète les demandes après un échec et une pause, redémarre le worker et
+vérifie l’unicité de la nouvelle tentative. Il couvre aussi une clarification
+qui reste en attente avec un motif visible.
+
 Le filtre `make tests ARGS=postgres_work_official_claude_corrects_document`
 fait proposer à Claude Agent une URI de dossier invalide, puis `document://`
 avec le même brouillon. Avec ou sans accord, on attend un refus explicite,
@@ -918,6 +933,47 @@ pour l'analyse documentaire. `app/document/tests/test_file_import.py` vérifie l
 avec images propres au document, original immuable et droits conservés, ainsi que l'absence
 du paragraphe éditable dans les illustrations importées. L'obligation historique d'une
 capture pour le tableur synthétique sans illustration est retirée.
+
+## Vérifier la façade agentique sans modèle distant
+
+`make tests ARGS=--agent-browser` ouvre l’application de production dans
+Chromium sur un réseau Docker isolé. Le serveur Rust, PostgreSQL, les
+permissions et Socket.IO sont réels. Seul le fournisseur de modèle est simulé.
+
+1. Dans l’onglet Conversation d’une tâche, demander la création d’une autre
+   tâche du projet. Retrouver la demande d’accord dans Chat et recharger
+   la page avant de choisir l’autorisation ponctuelle.
+2. Rouvrir la conversation. Le test retrouve la demande et la réponse par
+   leurs identifiants. Il vérifie qu’une seule tâche a été créée après
+   l’accord et que le modèle a reçu l’identifiant de cette tâche.
+3. Envoyer une demande `@work`. Le dispatcher choisit une exécution directe.
+   Le message final affiché doit correspondre à la notification Socket.IO
+   et à la livraison enregistrée par Work.
+
+Le test rattache les cinq appels physiques à quatre reçus d’admission.
+Les deux appels autour de l’accord appartiennent à la même tentative.
+Il vérifie les références des résultats de Conversation et de Work, puis
+recalcule les empreintes des huit fichiers d’entrée et de résultat.
+Le rechargement du navigateur teste la reprise côté client.
+Le scénario de perte du worker ci-dessous complète ce contrôle côté serveur.
+
+Le fournisseur local répond au protocole du harnais. Les tests gardent le vrai
+pilote, les contrôles d’accès et, pour les parcours avec état, un PostgreSQL jetable.
+
+| Commande | Garantie vérifiée |
+|---|---|
+| `make tests ARGS=app::llm::rig::scripted` | Le scénario échoue si une génération est inattendue, en trop ou manquante. |
+| `make tests ARGS=app::agent::execution::` | Le client peut se reconnecter sans nouvelle facturation. Une commande périmée est refusée après deux attentes successives. Le test de streaming compte les requêtes SQL pour 10 et 10 000 fragments. |
+| `make tests ARGS=postgres_chat_approval_survives_worker_loss_without_repeating_the_effect` | Après une interruption, Chat transmet au modèle le résultat du même appel d’outil et le projet contient une seule tâche. |
+| `make tests ARGS=official_cli_` | Le binaire Claude fourni dialogue avec un serveur Messages local, y compris lors de la reprise d’une décision et de l’interruption d’un flux. |
+
+Dans Chat, ouvrir le panneau Documents après une réponse livrée et vérifier
+les références issues des outils, leur ordre et les droits actuels. Le test
+`postgres_chat_text_directory_rechecks_the_tool_before_delivery` compare le
+même round avec et sans index compact. Dans le Lab, la recherche de sources
+croise les anciens appels en base et les journaux sur disque. Le scénario
+`postgres_lab_call_candidates_filter_history_and_refresh_manager_scope`
+contrôle le contenu trouvé et la révocation des droits.
 
 ## Collecter les échecs avant une livraison
 

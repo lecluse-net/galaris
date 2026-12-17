@@ -9,7 +9,7 @@ use crate::{
         harness::contracts::InferenceError,
         lab::{
             from_source::{self, Capture},
-            mcp::source_import::dispatch,
+            mcp::source_import::{dispatch, trace},
         },
     },
     core::{
@@ -150,14 +150,12 @@ async fn import(
         | "work_executor"
         | "conversation_executor"
         | "voice_executor" => {
-            let call = sqlx::query_scalar(
-                "SELECT id FROM public.llm_calls WHERE work_id=$1 AND deleted_at IS NULL
-                 AND status IN ('completed','success') AND system_prompt ILIKE ANY($2::text[])
-                 ORDER BY created_at DESC, id DESC LIMIT 1 FOR SHARE",
+            let call = trace::work_call(
+                &mut tx,
+                work,
+                &mechanism,
+                from_source::call::markers(&mechanism),
             )
-            .bind(work)
-            .bind(from_source::call::markers(&mechanism))
-            .fetch_optional(&mut *tx)
             .await?
             .ok_or_else(invalid)?;
             from_source::call::load_for_work(&mut tx, &mechanism, &headers, call, owner, work)

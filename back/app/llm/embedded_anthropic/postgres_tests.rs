@@ -25,7 +25,12 @@ use crate::{
     app::{
         harness::claude::{ClaudeConfig, ClaudeDriver, ClaudeGrant},
         harness::contracts::{
-            DriverEvent, InferenceDriver, InferenceRequest, ModelParameters, Output,
+            AIResult, DriverEvent, InferenceDriver, InferenceError, InferenceRequest,
+            ModelParameters, Output,
+        },
+        llm::{
+            embedded_receipts::EmbeddedReceiptScope,
+            store::{InferenceAuthority, InferenceStore, files, hydrate_trace},
         },
         work::inference::{WorkClaim, WorkDriver},
     },
@@ -39,6 +44,60 @@ mod deep_pause;
 const WIRE_MODEL: &str = "claude-sonnet-4-6";
 const EFFECTIVE_MODEL: &str = "synthetic-native-model";
 const PROVIDER_KEY: &str = "synthetic-native-provider-key";
+
+async fn assert_private_trace(
+    pool: &sqlx::PgPool,
+    call: Uuid,
+    run: Uuid,
+    attempt: Uuid,
+) -> String {
+    let rows: Vec<(Value, Value)> = sqlx::query_as(
+        "SELECT to_jsonb(c), e.payload FROM llm_calls c
+         JOIN llm_call_events e ON e.call_id=c.id
+         WHERE c.id=$1 ORDER BY e.sequence",
+    )
+    .bind(call)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows.len(),
+        2,
+        "only request and terminal receipts belong in SQL"
+    );
+    assert_eq!(rows[0].1["kind"], "request");
+    assert_eq!(rows[1].1["kind"], "result");
+    for (physical, event) in rows {
+        assert!(physical["inference_attempt_id"].is_null());
+        assert_eq!(
+            event["producer"],
+            json!({
+                "level":"llm_call","call_id":call,
+                "parent":{"call_id":run,"attempt_id":attempt}
+            })
+        );
+        for value in [physical, event] {
+            let stored = value.to_string();
+            for content in ["Synthetic question", "Synthetic reply", PROVIDER_KEY] {
+                assert!(!stored.contains(content), "inline Claude payload in SQL");
+            }
+        }
+    }
+    let mut db = pool.acquire().await.unwrap();
+    let trace = hydrate_trace(&mut db, call)
+        .await
+        .unwrap()
+        .expect("private Claude trace");
+    assert!(
+        trace["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("Synthetic question")
+    );
+    assert_eq!(trace["response_text"], "Synthetic reply");
+    assert!(!trace.to_string().contains(PROVIDER_KEY));
+    trace["response_text"].as_str().unwrap().to_owned()
+}
 
 fn proposal_reply() -> String {
     use crate::app::services::team_directory::WIRE_NAME;
@@ -212,7 +271,45 @@ async fn postgres_embedded_claude_loopback_checks_authority_and_settles_physical
         missed_lease.mint(&mut transaction, &encryption).await,
         Err(crate::app::harness::contracts::InferenceError::Forbidden)
     ));
-    let inference_attempt = Uuid::new_v4();
+    let store = InferenceStore::new(pool.clone());
+    let inference_id = Uuid::new_v4();
+    let request = InferenceRequest {
+        run_id,
+        llm_id: model_id,
+        origin: claim.origin(),
+        prompt: "Synthetic question".into(),
+        system_prompt: String::new(),
+        history: Vec::new(),
+        parameters: ModelParameters::default(),
+        output: Output::Text,
+        purpose: "agent.exec".into(),
+        deadline_seconds: None,
+    };
+    let mut input = json!(request);
+    input["agent_id"] = json!(agent_id);
+    input["execution"] = json!({"level":"agent_run","format":"plain"});
+    let authority = InferenceAuthority {
+        requester_user_id: Some(requester),
+        source_kind: Some("work".into()),
+        source_id: Some(work_id.to_string()),
+        origin_claim: Some(json!({
+            "inference_id":inference_id,"claim":claim,"lease_token":lease
+        })),
+        manual_driver: true,
+        ..Default::default()
+    };
+    store
+        .create_execution_in(&mut transaction, inference_id, &input, &authority, false, None)
+        .await
+        .unwrap();
+    transaction.commit().await.unwrap();
+    let parent = store.claim(inference_id).await.unwrap().unwrap();
+    let inference_attempt = parent.lease.attempt_id;
+    let mut transaction = pool.begin().await.unwrap();
+    let admitted_at = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
     let origin = EmbeddedOrigin::from_work_lease(&claim, Some(WIRE_MODEL.into()), lease)
         .for_inference_attempt(inference_attempt);
     assert!(matches!(
@@ -222,6 +319,11 @@ async fn postgres_embedded_claude_loopback_checks_authority_and_settles_physical
         Err(crate::app::harness::contracts::InferenceError::Forbidden)
     ));
     let credential = origin.mint(&mut transaction, &encryption).await.unwrap();
+    let stale = EmbeddedOrigin::from_work_lease(&claim, Some(WIRE_MODEL.into()), lease)
+        .for_inference_attempt(Uuid::new_v4())
+        .mint(&mut transaction, &encryption)
+        .await
+        .unwrap();
     transaction.commit().await.unwrap();
 
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -248,14 +350,23 @@ async fn postgres_embedded_claude_loopback_checks_authority_and_settles_physical
     let client = transport.inner().unwrap();
     let body = json!({"model":WIRE_MODEL,"max_tokens":64,"stream":true,
         "messages":[{"role":"user","content":"Synthetic question"}]});
-    let send = |suffix: &str, body: &Value| {
+    let post = |suffix: &str, body: &Value, grant: &str| {
         client
             .post(format!("{base}/{suffix}"))
             .timeout(Duration::from_secs(8))
-            .header("x-api-key", &credential)
+            .header("x-api-key", grant)
             .header("content-type", "application/json")
             .body(body.to_string())
     };
+    // A missing attempt cannot silently downgrade an admitted Work to an
+    // inline SQL trace, even with a valid domain lease and a signed grant.
+    for endpoint in ["messages", "messages/count_tokens"] {
+        assert_eq!(
+            post(endpoint, &body, &stale).send().await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    let send = |suffix: &str, body: &Value| post(suffix, body, &credential);
     let mut wrong = body.clone();
     wrong["model"] = json!("caller-selected-model");
     assert_eq!(
@@ -377,23 +488,8 @@ async fn postgres_embedded_claude_loopback_checks_authority_and_settles_physical
          WHERE id=$1 AND work_id=$2 AND work_attempt_id=$3 AND agent_run_id=$4 AND requester_user_id=$5",
     ).bind(call_id).bind(work_id).bind(attempt_id).bind(run_id).bind(requester)
         .fetch_one(&pool).await.unwrap();
-    let producers: Vec<Value> = sqlx::query_scalar(
-        "SELECT payload->'producer' FROM llm_call_events WHERE call_id=$1 ORDER BY sequence",
-    )
-    .bind(call_id)
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    assert!(producers.len() >= 2);
-    for producer in producers {
-        assert_eq!(
-            producer,
-            json!({
-                "level":"llm_call","call_id":call_id,
-                "parent":{"call_id":run_id,"attempt_id":inference_attempt}
-            })
-        );
-    }
+    let mut answer = assert_private_trace(&pool, call_id, run_id, inference_attempt).await;
+    let mut call_ids = vec![call_id];
     assert_eq!(stored.0, "completed");
     assert_eq!((stored.1, stored.2), (100, 30));
     assert!((stored.3 - 0.00029).abs() < 1e-10);
@@ -427,21 +523,10 @@ async fn postgres_embedded_claude_loopback_checks_authority_and_settles_physical
             )
             .unwrap(),
         );
-        let request = InferenceRequest {
-            run_id,
-            llm_id: model_id,
-            origin: origin.scope(),
-            prompt: "Synthetic question".into(),
-            system_prompt: String::new(),
-            history: Vec::new(),
-            parameters: ModelParameters::default(),
-            output: Output::Text,
-            purpose: "agent.exec".into(),
-            deadline_seconds: None,
-        };
+        store.heartbeat(&parent.lease).await.unwrap();
         let events = tokio::time::timeout(
             Duration::from_secs(30),
-            driver.stream(request).collect::<Vec<_>>(),
+            driver.stream(request.clone()).collect::<Vec<_>>(),
         )
         .await;
         std::fs::remove_dir_all(&workspace).unwrap();
@@ -451,19 +536,105 @@ async fn postgres_embedded_claude_loopback_checks_authority_and_settles_physical
                 assert!(completed.replace(result).is_none());
             }
         }
-        assert_eq!(completed.unwrap().text, "Synthetic reply");
-        let zero_rate: (f64, Value) = sqlx::query_as(
-            "SELECT cost, usage FROM llm_calls WHERE agent_run_id=$1 AND id<>$2 AND status='completed'",
+        answer = completed.unwrap().text;
+        assert_eq!(answer, "Synthetic reply");
+        let zero_rate: (f64, Value, Uuid) = sqlx::query_as(
+            "SELECT cost, usage, id FROM llm_calls WHERE agent_run_id=$1 AND id<>$2 AND status='completed'",
         ).bind(run_id).bind(call_id).fetch_one(&pool).await.unwrap();
         assert_eq!(zero_rate.0, 0.0);
         assert_eq!(zero_rate.1["_galaris_cost"]["source"], "pricing");
         assert_eq!(zero_rate.1["token_quality"], "exact");
         assert_eq!(zero_rate.1["cost_quality"], "estimated");
+        assert_eq!(
+            assert_private_trace(&pool, zero_rate.2, run_id, inference_attempt).await,
+            answer
+        );
+        call_ids.push(zero_rate.2);
     }
     assert_eq!(
         send("messages", &body).send().await.unwrap().status(),
         StatusCode::TOO_MANY_REQUESTS
     );
+
+    sqlx::query(
+        "INSERT INTO llm_user_budgets (user_id, monthly_limit) VALUES ($1, 0)
+         ON CONFLICT (user_id) DO UPDATE SET monthly_limit = EXCLUDED.monthly_limit",
+    )
+    .bind(requester)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let initial_counts = count_requests.load(Ordering::SeqCst);
+    let count = send("messages/count_tokens", &body).send().await.unwrap();
+    assert_eq!(count.status(), StatusCode::OK);
+    let counted: Value = serde_json::from_str(&count.text().await.unwrap()).unwrap();
+    assert_eq!(counted, json!({"input_tokens":113}));
+    assert_eq!(count_requests.load(Ordering::SeqCst), initial_counts + 1);
+    let generation_calls: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM llm_calls WHERE agent_run_id = $1")
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(generation_calls, i64::from(request_limit));
+    sqlx::query("UPDATE work SET cancel_requested=TRUE WHERE id=$1")
+        .bind(work_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        send("messages/count_tokens", &body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(count_requests.load(Ordering::SeqCst), initial_counts + 1);
+    sqlx::query("UPDATE work SET cancel_requested=FALSE WHERE id=$1")
+        .bind(work_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM llm_user_budgets WHERE user_id=$1")
+        .bind(requester)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // A different invocation with the same run and admission window cannot
+    // appropriate these physical receipts. Re-reading costs sends no request.
+    for attempt in [None, Some(Uuid::new_v4())] {
+        let foreign = EmbeddedReceiptScope::new(&request, agent_id, admitted_at, attempt);
+        let mut unrelated = AIResult::new(&request);
+        assert!(matches!(
+            foreign.account(&pool, &mut unrelated).await,
+            Err(InferenceError::Protocol(_))
+        ));
+        assert!(!unrelated.metadata.contains_key("llm_call_ids"));
+    }
+    let mut outcome = AIResult::new(&request);
+    let scope = EmbeddedReceiptScope::new(&request, agent_id, admitted_at, Some(inference_attempt));
+    scope.account(&pool, &mut outcome).await.unwrap();
+    assert_eq!(outcome.metadata["llm_call_ids"], json!(call_ids));
+    assert!((outcome.cost - stored.3).abs() < 1e-10);
+    outcome.result = answer;
+    store.finish(&parent.lease, &outcome, false).await.unwrap();
+    let snapshot = store.read(inference_id).await.unwrap();
+    let result = snapshot.attempts[0].result.as_ref().unwrap();
+    assert_eq!(result["metadata"]["llm_call_ids"], json!(call_ids));
+    assert_eq!(result["result"], outcome.result);
+
+    // The Work lease remains active, but the bound attempt is now terminal.
+    assert_eq!(
+        send("messages/count_tokens", &body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(count_requests.load(Ordering::SeqCst), initial_counts + 1);
 
     deep_pause::qualify(
         &pool,
@@ -492,45 +663,10 @@ async fn postgres_embedded_claude_loopback_checks_authority_and_settles_physical
         .await;
     }
 
-    sqlx::query(
-        "INSERT INTO llm_user_budgets (user_id, monthly_limit) VALUES ($1, 0)
-         ON CONFLICT (user_id) DO UPDATE SET monthly_limit = EXCLUDED.monthly_limit",
-    )
-    .bind(requester)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let initial_counts = count_requests.load(Ordering::SeqCst);
-    let count = send("messages/count_tokens", &body).send().await.unwrap();
-    assert_eq!(count.status(), StatusCode::OK);
-    let counted: Value = serde_json::from_str(&count.text().await.unwrap()).unwrap();
-    assert_eq!(counted, json!({"input_tokens":113}));
-    assert_eq!(count_requests.load(Ordering::SeqCst), initial_counts + 1);
     assert_eq!(
         generation_requests.load(Ordering::SeqCst),
         request_limit as usize + usize::from(official_cli.is_some())
     );
-    let generation_calls: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM llm_calls WHERE agent_run_id = $1")
-            .bind(run_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(generation_calls, i64::from(request_limit));
-    sqlx::query("UPDATE work SET cancel_requested=TRUE WHERE id=$1")
-        .bind(work_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        send("messages/count_tokens", &body)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(count_requests.load(Ordering::SeqCst), initial_counts + 1);
     shutdown.cancel();
     tokio::time::timeout(Duration::from_secs(8), server)
         .await
@@ -544,6 +680,17 @@ async fn postgres_embedded_claude_loopback_checks_authority_and_settles_physical
         .execute(&mut *cleanup)
         .await
         .unwrap();
+    for query in [
+        "DELETE FROM llm_execution_states WHERE inference_id=$1",
+        "DELETE FROM llm_inference_attempts WHERE inference_id=$1",
+        "DELETE FROM llm_inferences WHERE id=$1",
+    ] {
+        sqlx::query(query)
+            .bind(inference_id)
+            .execute(&mut *cleanup)
+            .await
+            .unwrap();
+    }
     sqlx::query("DELETE FROM work WHERE id=$1")
         .bind(work_id)
         .execute(&mut *cleanup)
@@ -570,4 +717,5 @@ async fn postgres_embedded_claude_loopback_checks_authority_and_settles_physical
         .await
         .unwrap();
     cleanup.commit().await.unwrap();
+    files::cleanup_test_run(inference_id);
 }

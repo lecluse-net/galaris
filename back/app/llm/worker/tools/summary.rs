@@ -3,6 +3,7 @@
 //! still belong to their original source when committing the memory receipt.
 use super::*;
 use crate::app::{
+    agent::execution::{matches_owned_input, submit_owned_in},
     harness::{
         contracts::ModelParameters,
         structured_output::{StructuredMode, StructuredOutputSpec},
@@ -185,6 +186,9 @@ impl Proof {
             AND c.status='completed' AND c.finish_reason='tool_calls' AND c.deleted_at IS NULL FOR SHARE OF i,a,c")
             .bind(self.parent).bind(self.call.turn_id).bind(self.claim.run_id).bind(self.claim.attempt_id)
             .bind(self.claim.work_id).bind(self.claim.agent_id).fetch_optional(&mut **tx).await.map_err(|_|STORAGE)?.ok_or(DENIED)?;
+        let request = crate::app::llm::store::hydrate_input(self.parent, request)
+            .await
+            .map_err(|_| STORAGE)?;
         work::execution::check_in_flight_in(
             tx,
             self.parent,
@@ -193,7 +197,9 @@ impl Proof {
         )
         .await?;
         let input = self.input(tx).await?;
-        if authority.requester_user_id != Some(input.requester) || input.request != *stored {
+        if authority.requester_user_id != Some(input.requester)
+            || !matches_owned_input(stored, &input.request)
+        {
             return Err(DENIED);
         }
         Ok(input)
@@ -277,16 +283,16 @@ pub(super) async fn prepare(
         origin_claim: Some(json!(proof)),
         ..Default::default()
     };
-    store
-        .create_in(
-            tx,
-            proof.call.operation_id,
-            &input.request,
-            &authority,
-            false,
-        )
-        .await
-        .map_err(|_| STORAGE)?;
+    submit_owned_in(
+        store,
+        tx,
+        proof.call.operation_id,
+        &input.request,
+        &authority,
+        false,
+    )
+    .await
+    .map_err(|_| STORAGE)?;
     let turn = Turn {
         history: turn.history.clone(),
         allowance: turn.allowance,

@@ -196,7 +196,7 @@ pub(crate) async fn admit_for_requester_role(
         if displayed_repository.is_some() || turn.image_uri.is_some() {
             return Err(TextRejection::Unsupported);
         }
-        return execution::external_deep::admit(db, target, turn, role, encryption).await;
+        return execution::external_deep::admit(db, store, target, turn, role, encryption).await;
     }
     let text_admission::Turn {
         message_id,

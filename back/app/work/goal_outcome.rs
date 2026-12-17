@@ -28,6 +28,7 @@ pub(crate) struct TerminalOutcome {
 
 #[derive(FromRow)]
 struct SettledWork {
+    result_ref: Option<serde_json::Value>,
     attempt_id: Uuid,
     agent_id: i32,
     requester_user_id: Option<i32>,
@@ -47,7 +48,7 @@ pub(crate) async fn load_terminal(
     cycle_id: Uuid,
     work_id: Uuid,
 ) -> Result<Option<TerminalOutcome>, sqlx::Error> {
-    let row: Option<SettledWork> = sqlx::query_as(
+    let mut row: Option<SettledWork> = sqlx::query_as(
         r#"SELECT a.id AS attempt_id,w.agent_id,w.requester_user_id,w.revision,w.cost,
               CASE WHEN w.status='ERROR' AND a.status='SUCCESS' THEN
                   CASE WHEN pg_input_is_valid(handoff.data->>'finished_at','timestamp with time zone')
@@ -56,6 +57,7 @@ pub(crate) async fn load_terminal(
               CASE WHEN w.status='SUCCESS' THEN 'success'
                    WHEN a.status='CANCELLED' OR handoff.data->>'status'='cancelled' THEN 'cancelled'
                    ELSE 'error' END AS status,
+              w.execution_result->'native_result' AS result_ref,
               CASE WHEN jsonb_typeof(w.execution_result->'result')='string'
                    THEN w.execution_result->>'result' ELSE coalesce(w.feedback,w.last_error) END AS context
          FROM public.work w
@@ -88,8 +90,13 @@ pub(crate) async fn load_terminal(
     .bind(cycle_id)
     .bind(goal_receipt(goal_id, cycle_id))
     .bind(WORKER)
-    .fetch_optional(db)
+    .fetch_optional(&mut *db)
     .await?;
+    if let Some(terminal) = &mut row
+        && let Some(reference) = &terminal.result_ref
+    {
+        terminal.context = Some(super::result_content::answer(db, work_id, reference).await?);
+    }
     Ok(row.and_then(|row| {
         let status = match row.status.as_str() {
             "success" => TerminalStatus::Success,

@@ -1,6 +1,6 @@
 //! Candidate selection reads the journal and completed work in the live manager scope.
 //! LLM-backed mechanisms require separate input and output validation.
-mod calls;
+pub(super) mod calls;
 
 use super::{
     privileges::read_privileges,

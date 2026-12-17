@@ -95,6 +95,36 @@ async fn postgres_llm_trace_retention_waits_for_process_delivery_and_active_cons
        .bind(before-TimeDelta::days(1)).execute(&mut *tx).await?;
     assert_eq!(prune(&mut tx, before).await?, 100);
     assert_eq!(prune(&mut tx, before).await?, 1);
+    // A compact failed retry has no text columns to clear. It must still
+    // receive clearance, otherwise this run's stream can never expire.
+    sqlx::query(
+        "UPDATE llm_inferences SET request=jsonb_build_object('run_file',repeat('a',64))
+         WHERE id=(SELECT inference_id FROM llm_inference_attempts WHERE id=$1)",
+    )
+    .bind(attempt)
+    .execute(&mut *tx)
+    .await?;
+    let failed = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO llm_calls(id,inference_attempt_id,provider_name,requested_model,effective_model,
+         status,stream,request_messages,prompt,system_prompt,response_text,reasoning,tool_calls,usage,
+         input_tokens,output_tokens,total_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens,
+         created_at,started_at,completed_at,duration,updated_at)
+         VALUES($1,$2,'fixture','test','test','failed',true,'[]','','','','','[]','{}',
+                2,3,5,0,0,0,$3,$3,$3,0,$3)",
+    )
+    .bind(failed)
+    .bind(attempt)
+    .bind(before - TimeDelta::days(1))
+    .execute(&mut *tx)
+    .await?;
+    assert_eq!(prune(&mut tx, before).await?, 1);
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT usage->>'trace_retention'='expired' AND total_tokens=5 FROM llm_calls WHERE id=$1"
+    )
+    .bind(failed)
+    .fetch_one(&mut *tx)
+    .await?);
     tx.rollback().await?;
     Ok(())
 }

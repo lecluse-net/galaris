@@ -120,6 +120,7 @@ pub(crate) struct Binding {
 }
 
 pub(crate) struct Model {
+    specialty: Specialty,
     pricing: super::TokenPricing,
     pub binding: Binding,
     pub provider_name: String,
@@ -254,6 +255,7 @@ async fn select_profile_in(
         return Err(MISSING);
     }
     Ok(Model {
+        specialty,
         pricing: super::TokenPricing {
             input: model.input_rate,
             cached_input: model.cached_input_rate,
@@ -282,6 +284,10 @@ pub(in crate::app::llm) async fn reserve_in(
 }
 
 impl Model {
+    pub(crate) fn specialty(&self) -> Specialty {
+        self.specialty
+    }
+
     pub(crate) fn attachment_cost(&self, data: &serde_json::Value) -> Option<f64> {
         let usage = super::super::audio_transport::usage(data);
         if usage.input_tokens == 0 && usage.output_tokens == 0 {

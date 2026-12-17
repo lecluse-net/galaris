@@ -9,12 +9,21 @@ use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::app::harness::{
-    contracts::{AIMessage, AIResult},
+    contracts::{AIMessage, AIResult, InferenceError},
     events::{AgentAttempt, Producer},
 };
 
 mod historical;
+pub(crate) mod managed;
+pub(crate) mod approvals;
+pub(crate) mod profile_controls;
+pub(crate) mod files;
+mod execution;
+pub(crate) mod stream;
+pub(crate) use execution::{compact_request, hydrate_input, hydrate_result, record_control};
+pub(super) use execution::proxy_media;
 mod journal;
+pub(crate) use journal::{check_gateway_attempt, hydrate_trace, hydrate_traces, physical_result, trace_references};
 mod projected_prompt;
 pub(crate) use journal::specialist;
 pub(crate) use journal::voice::cancel_voice_calls_in;
@@ -59,6 +68,14 @@ impl fmt::Display for StoreError {
 }
 
 impl Error for StoreError {}
+
+impl StoreError {
+    pub(crate) fn storage() -> Self {
+        Self::Admission(super::model_admission::AdmissionError::Inference(
+            crate::app::harness::contracts::InferenceError::Storage,
+        ))
+    }
+}
 
 impl From<sqlx::Error> for StoreError {
     fn from(error: sqlx::Error) -> Self {
@@ -390,6 +407,10 @@ const RECEIPT: &str = "SELECT id, inference_id, attempt_id, action::text, expect
     applied_at, replay_id FROM llm_inference_commands WHERE id = $1";
 
 impl InferenceStore {
+    pub(crate) async fn begin_admission(&self) -> Result<Transaction<'static, Postgres>, StoreError> {
+        Ok(self.pool.begin().await?)
+    }
+
     pub(crate) fn new(pool: PgPool) -> Self {
         Self { pool, direct_only: false }
     }
@@ -402,6 +423,11 @@ impl InferenceStore {
 
     fn owns(&self, operation: &Operation) -> bool {
         operation.request["schema_version"].as_str() == Some(REQUEST_VERSION)
+            // External profiles have a source-owned lease and no local
+            // model. Their owner alone may decide whether to restart.
+            && !(operation.manually_driven()
+                && operation.request.get("run_file").is_some()
+                && operation.request.get("llm_id") == Some(&Value::Null))
             && (!self.direct_only || (operation.authority["authenticated_direct"] == true
                 && operation.authority["work_gateway"].is_null()
                 && operation.authority["origin_claim"].is_null()
@@ -409,6 +435,9 @@ impl InferenceStore {
                 && operation.authority["manual_driver"] != true))
     }
 
+    // Historical rows are still readable. Only migration fixtures may
+    // create new inferences containing the entire request in PostgreSQL.
+    #[cfg(test)]
     pub(crate) async fn create(
         &self,
         id: Uuid,
@@ -424,6 +453,7 @@ impl InferenceStore {
         Ok(id)
     }
 
+    #[cfg(test)]
     pub(crate) async fn create_in(
         &self,
         transaction: &mut Transaction<'_, Postgres>,
@@ -436,7 +466,7 @@ impl InferenceStore {
             .await
     }
 
-    /// A source-owned continuation retains its predecessor's absolute deadline.
+    #[cfg(test)]
     pub(crate) async fn create_in_with_deadline(
         &self,
         transaction: &mut Transaction<'_, Postgres>,
@@ -448,6 +478,9 @@ impl InferenceStore {
     ) -> Result<Uuid, StoreError> {
         validate_authority(authority)?;
         let mut request = request.clone();
+        if request.get("run_file").is_some() || request.get("execution").is_some() {
+            return Err(StoreError::InvalidRequest("Reserved execution fields"));
+        }
         validate_request(&mut request)?;
         let deadline = deadline_seconds(&request)?;
         let authority_json = serde_json::to_value(authority)
@@ -497,6 +530,7 @@ impl InferenceStore {
         Ok(sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM llm_inferences WHERE id=$1
              AND NOT authority ? 'work_gateway'
+             AND (request#>>'{execution,origin}') IS DISTINCT FROM 'internal'
              AND (authority->>'source_kind') IS DISTINCT FROM 'memory_summary'
              AND (authority->>'source_kind') IS DISTINCT FROM 'memory_work_capture'
              AND (authority->>'source_kind') IS DISTINCT FROM 'document_analysis'
@@ -519,13 +553,23 @@ impl InferenceStore {
 
     pub(crate) async fn claim(&self, id: Uuid) -> Result<Option<Claim>, StoreError> {
         let mut transaction = self.pool.begin().await?;
-        let (operation, attempt) = lock_operation(&mut transaction, id).await?;
+        let (mut operation, attempt) = lock_control(&mut transaction, id).await?;
         if operation.status != InferenceState::Queued
             || operation.authority.get("parked_tool").is_some()
             || attempt.status != InferenceState::Queued
             || !self.owns(&operation)
         {
             return Ok(None);
+        }
+        if operation.request.get("run_file").is_some() {
+            match hydrate_input(id,operation.request.clone()).await {
+                Ok(request) => operation.request=request,
+                Err(_) => {
+                    execution::fail_storage(&mut transaction,&operation,&attempt).await?;
+                    transaction.commit().await?;
+                    return Err(StoreError::storage());
+                }
+            }
         }
         let now = database_now(&mut transaction).await?;
         if operation.deadline_expired(now) {
@@ -558,6 +602,9 @@ impl InferenceStore {
         .bind(LEASE_SECONDS)
         .execute(&mut *transaction)
         .await?;
+        if operation.request.get("run_file").is_some() {
+            record_control(&mut transaction,id).await?;
+        }
         notify_changed(&mut transaction, id).await?;
         transaction.commit().await?;
         Ok(Some(Claim {
@@ -574,7 +621,7 @@ impl InferenceStore {
 
     pub(crate) async fn heartbeat(&self, lease: &Lease) -> Result<ExecutionControl, StoreError> {
         let mut transaction = self.pool.begin().await?;
-        let (operation, _) = verify_lease(&mut transaction, lease).await?;
+        let (operation, _) = verify_control_lease(&mut transaction, lease).await?;
         let control = match operation.status {
             InferenceState::Pausing => ExecutionControl::Pause,
             InferenceState::Stopping => ExecutionControl::Stop,
@@ -635,8 +682,26 @@ impl InferenceStore {
         expected_revision: Option<i32>,
         actor: Option<(i32, Option<i32>)>,
     ) -> Result<CommandReceipt, StoreError> {
-        let owner = actor.map(|(id, _)| id);
         let mut transaction = self.pool.begin().await?;
+        let receipt = self.command_in(&mut transaction,id,action,command_id,expected_revision,actor).await?;
+        transaction.commit().await?;
+        if matches!(action, InferenceAction::Stop | InferenceAction::Pause) {
+            stream::fence(id, receipt.attempt_id);
+            stream::fence(id, Self::responses_stream_id(receipt.attempt_id));
+        }
+        Ok(receipt)
+    }
+
+    pub(crate) async fn command_in(
+        &self,
+        mut transaction: &mut Transaction<'_, Postgres>,
+        id: Uuid,
+        action: InferenceAction,
+        command_id: Uuid,
+        expected_revision: Option<i32>,
+        actor: Option<(i32, Option<i32>)>,
+    ) -> Result<CommandReceipt, StoreError> {
+        let owner = actor.map(|(id, _)| id);
         let (mut operation, attempt) = lock_operation(&mut transaction, id).await?;
         if owner.is_some() && matches!(action, InferenceAction::Start | InferenceAction::Resume | InferenceAction::Replay)
             && owner != operation.requester_user_id
@@ -645,7 +710,7 @@ impl InferenceStore {
         }
         if let Some(receipt) = sqlx::query_as::<_, CommandReceipt>(RECEIPT)
             .bind(command_id)
-            .fetch_optional(&mut *transaction)
+            .fetch_optional(&mut **transaction)
             .await?
         {
             if receipt.inference_id != id
@@ -698,17 +763,37 @@ impl InferenceStore {
             InferenceAction::Replay => {
                 let new_id = Uuid::new_v4();
                 let mut request = operation.request.clone();
+                let mut deadline = None;
                 if !legacy {
                     request["run_id"] = json!(new_id);
+                }
+                let mut binding = operation.authority.clone();
+                if operation.request.get("run_file").is_some() {
+                    if request["execution"]["origin"] == "api" && authority.authenticated_direct {
+                        // The existing HTTP protocol explicitly permits replay
+                        // of a prepared or queued public request.
+                    } else {
+                        if request["execution"]["level"]!="llm_call" ||
+                            !request["execution"]["origin"].is_null() ||
+                            !matches!(operation.status,InferenceState::Completed|InferenceState::Failed|InferenceState::Stopped) {
+                            return Err(StoreError::Conflict("Only finished standalone calls can replay"));
+                        }
+                        deadline = direct_deadline(&request["direct_limits"], now).map_err(|error| {
+                            StoreError::Admission(super::model_admission::AdmissionError::Inference(error))
+                        })?;
+                    }
+                    files::lock_admission(transaction,new_id).await?;
+                    binding = execution::replay_authority(&operation,new_id).await?;
+                    request=execution::stage_input(new_id,request).await?;
                 }
                 insert_operation(
                     &mut transaction,
                     new_id,
                     &request,
-                    &operation.authority,
+                    &binding,
                     operation.requester_user_id,
                     deadline_seconds(&request)?,
-                    None,
+                    deadline,
                     Some(id),
                     InferenceState::Queued,
                 )
@@ -719,7 +804,7 @@ impl InferenceStore {
                 set_status(&mut transaction, id, InferenceState::Queued).await?;
                 sqlx::query("UPDATE llm_inference_attempts SET status='queued' WHERE id=$1")
                     .bind(attempt.id)
-                    .execute(&mut *transaction)
+                    .execute(&mut **transaction)
                     .await?;
             }
             InferenceAction::Start => {
@@ -745,7 +830,7 @@ impl InferenceStore {
                 sqlx::query("UPDATE llm_inferences SET generation=$2, status='queued' WHERE id=$1")
                     .bind(id)
                     .bind(generation)
-                    .execute(&mut *transaction)
+                    .execute(&mut **transaction)
                     .await?;
             }
             InferenceAction::Resume => {
@@ -800,11 +885,17 @@ impl InferenceStore {
                 }
             }
         }
-        if action != InferenceAction::Replay {
+        if action != InferenceAction::Replay
+            && !(operation.request.get("run_file").is_some()
+                && matches!(action,InferenceAction::Pause|InferenceAction::Stop)
+                && matches!(attempt.status,InferenceState::Queued|InferenceState::Prepared)) {
             sqlx::query("UPDATE llm_inferences SET revision=revision+1 WHERE id=$1")
                 .bind(id)
-                .execute(&mut *transaction)
+                .execute(&mut **transaction)
                 .await?;
+        }
+        if operation.request.get("run_file").is_some() {
+            record_control(transaction,id).await?;
         }
         let receipt = sqlx::query_as::<_, CommandReceipt>(
             "INSERT INTO llm_inference_commands(id, inference_id, attempt_id, action, expected_revision,
@@ -813,13 +904,12 @@ impl InferenceStore {
              RETURNING id, inference_id, attempt_id, action::text, expected_revision, applied_at, replay_id",
         )
         .bind(command_id).bind(id).bind(attempt.id).bind(action).bind(expected_revision)
-        .bind(applied.then_some(now)).bind(replay_id).fetch_optional(&mut *transaction).await?
+        .bind(applied.then_some(now)).bind(replay_id).fetch_optional(&mut **transaction).await?
         .ok_or(StoreError::Conflict("A command identity cannot be reused for another action"))?;
         if legacy {
             crate::core::websocket::notify(&mut transaction, "llm_inference.control", None, json!({"id":id})).await?;
         }
         notify_changed(&mut transaction, id).await?;
-        transaction.commit().await?;
         Ok(receipt)
     }
 
@@ -827,15 +917,19 @@ impl InferenceStore {
         &self,
         id: Uuid,
     ) -> Result<(InferenceState, Option<Value>), StoreError> {
-        sqlx::query_as(
-            "SELECT i.status::text,a.result FROM llm_inferences i
+        let (status,attempt,result):(InferenceState,Uuid,Option<Value>)=sqlx::query_as(
+            "SELECT i.status::text,a.id,a.result FROM llm_inferences i
              JOIN llm_inference_attempts a ON a.inference_id=i.id AND a.number=i.generation
              WHERE i.id=$1",
         )
         .bind(id)
         .fetch_optional(&self.pool)
         .await?
-        .ok_or(StoreError::NotFound)
+        .ok_or(StoreError::NotFound)?;
+        Ok((status,match result {
+            Some(result)=>Some(hydrate_result(id,attempt,result).await?),
+            None=>None,
+        }))
     }
 
     pub(crate) async fn read(&self, id: Uuid) -> Result<InferenceSnapshot, StoreError> {
@@ -854,11 +948,16 @@ impl InferenceStore {
         id: Uuid,
     ) -> Result<InferenceSnapshot, StoreError> {
         let operation = load_operation(transaction, id).await?;
-        let attempts = sqlx::query_as::<_, AttemptSnapshot>(
+        let mut attempts = sqlx::query_as::<_, AttemptSnapshot>(
             "SELECT a.id, a.number, a.status::text, a.started_at, a.completed_at, a.result,
                     ARRAY(SELECT c.id FROM llm_calls c WHERE c.inference_attempt_id=a.id ORDER BY c.started_at,c.id) call_ids
              FROM llm_inference_attempts a WHERE a.inference_id=$1 ORDER BY a.number",
         ).bind(id).fetch_all(&mut **transaction).await?;
+        for attempt in &mut attempts {
+            if let Some(result)=attempt.result.take() {
+                attempt.result=Some(hydrate_result(id,attempt.id,result).await?);
+            }
+        }
         let cost = if operation.manually_driven() {
             attempts
                 .iter()
@@ -910,8 +1009,8 @@ impl InferenceStore {
         id: Uuid,
         cutoff: Option<DateTime<Utc>>,
     ) -> Result<Option<(Value, InferenceAuthority, InferenceState, AIResult)>, StoreError> {
-        let terminal: Option<(Value, Value, Option<i32>, InferenceState, Value)> = sqlx::query_as(
-            "SELECT i.request,i.authority,i.requester_user_id,i.status::text,a.result
+        let terminal: Option<(Value, Value, Option<i32>, InferenceState, Uuid, Value)> = sqlx::query_as(
+            "SELECT i.request,i.authority,i.requester_user_id,i.status::text,a.id,a.result
              FROM llm_inferences i JOIN llm_inference_attempts a ON a.inference_id=i.id
              AND a.number=i.generation WHERE i.id=$1 AND i.request->>'schema_version'=$2
              AND i.status IN ('completed','failed','interrupted','stopped') AND a.result IS NOT NULL
@@ -922,14 +1021,12 @@ impl InferenceStore {
         .bind(cutoff)
         .fetch_optional(&mut **transaction)
         .await?;
-        terminal
-            .map(|(request, authority, requester, status, result)| {
-                let authority = decode_authority(authority, requester)?;
-                let result = serde_json::from_value(result)
-                    .map_err(|_| StoreError::InvalidRequest("Invalid stored inference result"))?;
-                Ok((request, authority, status, result))
-            })
-            .transpose()
+        let Some((request,authority,requester,status,attempt,result))=terminal else {return Ok(None)};
+        let authority = decode_authority(authority, requester)?;
+        let request=hydrate_input(id,request).await?;
+        let result=serde_json::from_value(hydrate_result(id,attempt,result).await?)
+            .map_err(|_| StoreError::InvalidRequest("Invalid stored inference result"))?;
+        Ok(Some((request,authority,status,result)))
     }
 
     /// The source owner may stop its exact queued manual operation before claim.
@@ -1055,9 +1152,52 @@ impl InferenceStore {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *transaction)
             .await?;
-        let (state, final_sequence, result): (InferenceState, Option<i32>, Option<Value>) = sqlx::query_as(
-            "SELECT status::text, final_sequence, result FROM llm_inference_attempts WHERE inference_id=$1 AND id=$2",
-        ).bind(id).bind(attempt_id).fetch_optional(&mut *transaction).await?.ok_or(StoreError::NotFound)?;
+        // Use the same validated origin binding as settlement, including for
+        // live pages that precede the result. Never load a legacy input here.
+        #[derive(FromRow)]
+        struct EventHead {
+            state: InferenceState,
+            final_sequence: Option<i32>,
+            result: Option<Value>,
+            #[sqlx(flatten)]
+            operation: Operation,
+        }
+        let EventHead {
+            state,
+            final_sequence,
+            result,
+            operation,
+        } = sqlx::query_as(
+            "SELECT a.status::text AS state,a.final_sequence,a.result,
+                    i.id,i.replay_of_id,i.requester_user_id,i.status::text,i.revision,
+                    i.generation,i.deadline_at,
+                    CASE WHEN i.request ? 'run_file' THEN i.request ELSE '{}'::jsonb END AS request,
+                    CASE WHEN i.request ? 'run_file' THEN i.authority ELSE '{}'::jsonb END AS authority
+             FROM llm_inference_attempts a JOIN llm_inferences i ON i.id=a.inference_id
+             WHERE a.inference_id=$1 AND a.id=$2",
+        )
+        .bind(id)
+        .bind(attempt_id)
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+        if operation.request.get("run_file").is_some() {
+            transaction.commit().await?;
+            let mut page = execution::read_events(
+                &operation, attempt_id, after, limit, state, final_sequence, result,
+            )
+            .await?;
+            // A stop can commit during the file read, even on another worker.
+            // Only a live, non-empty page needs to recheck the committed cut.
+            if final_sequence.is_none() && !page.events.is_empty()
+                && let Some(end) = execution::held_boundary(
+                    &mut *self.pool.acquire().await?, id, attempt_id,
+                ).await?
+            {
+                page.events.retain(|event| i64::from(event.sequence) <= end);
+            }
+            return Ok(page);
+        }
         let rows: Vec<(i32, Uuid, Value, Option<String>)> = sqlx::query_as(
             "SELECT e.inference_sequence,e.call_id,e.payload->'message',
                     e.payload#>>'{producer,parent,call_id}' FROM llm_call_events e
@@ -1139,6 +1279,7 @@ impl InferenceStore {
             "SELECT id,authority->>'scheduled_worker' FROM llm_inferences
              WHERE status='queued' AND request->>'schema_version'=$1
              AND authority->'manual_driver'='true'::jsonb AND authority->>'scheduled_worker'=ANY($2)
+             AND NOT (request ? 'run_file' AND request->'llm_id'='null'::jsonb)
              ORDER BY created_at,id LIMIT 20",
         )
         .bind(REQUEST_VERSION)
@@ -1152,18 +1293,38 @@ impl InferenceStore {
             "SELECT i.id FROM llm_inferences i JOIN llm_inference_attempts a ON a.inference_id=i.id
              AND a.number=i.generation WHERE a.status='running' AND a.lease_expires_at<=clock_timestamp()
              AND i.request->>'schema_version'=$1
+             AND NOT (i.request ? 'run_file' AND i.request->'llm_id'='null'::jsonb
+                      AND i.authority->'manual_driver'='true'::jsonb)
              AND (NOT $2 OR (i.authority->'authenticated_direct'='true'::jsonb AND NOT (i.authority ? 'work_gateway')))
              ORDER BY a.lease_expires_at,a.id LIMIT 100",
         ).bind(REQUEST_VERSION).bind(self.direct_only).fetch_all(&self.pool).await?;
         let mut recovered = 0;
         for id in ids {
             let mut transaction = self.pool.begin().await?;
-            let (operation, attempt) = lock_operation(&mut transaction, id).await?;
+            let (mut operation, attempt) = lock_control(&mut transaction, id).await?;
             let now = database_now(&mut transaction).await?;
             if !self.owns(&operation) || attempt.status != InferenceState::Running
                 || attempt.lease_expires_at.is_none_or(|expires| expires > now)
             {
                 continue;
+            }
+            if operation.request.get("run_file").is_some() {
+                stream::fence(id,attempt.id);
+                match hydrate_input(id,operation.request.clone()).await {
+                    Ok(request)=>operation.request=request,
+                    Err(_)=>{
+                        execution::fail_storage(&mut transaction,&operation,&attempt).await?;
+                        transaction.commit().await?;
+                        recovered+=1;
+                        continue;
+                    }
+                }
+                if operation.status==InferenceState::Running && !operation.deadline_expired(now)
+                    && approvals::recover_checkpoint(&mut transaction,id,attempt.id).await? {
+                    transaction.commit().await?;
+                    recovered+=1;
+                    continue;
+                }
             }
             let status = match operation.status {
                 InferenceState::Pausing => InferenceState::Paused,
@@ -1188,14 +1349,30 @@ impl InferenceStore {
 }
 
 fn validate_request(request: &mut Value) -> Result<(), StoreError> {
+    validate_request_model(request, None)
+}
+
+fn validate_request_model(
+    request: &mut Value,
+    execution: Option<&InferenceAuthority>,
+) -> Result<(), StoreError> {
+    let managed = execution.is_some_and(managed::is_managed);
+    if managed && (request["execution"]["level"] != "agent_run" || !request["agent_id"].is_i64()) {
+        return Err(StoreError::InvalidRequest("Invalid managed agent execution"));
+    }
     let object = request.as_object_mut().ok_or(StoreError::InvalidRequest(
         "Expected an inference request object",
     ))?;
-    if object.get("prompt").and_then(Value::as_str).is_none()
-        || object
+    let valid_model = if managed {
+        object.get("llm_id") == Some(&Value::Null)
+    } else {
+        object
             .get("llm_id")
             .and_then(Value::as_i64)
-            .is_none_or(|id| id < 1 || id > i64::from(i32::MAX))
+            .is_some_and(|id| (1..=i64::from(i32::MAX)).contains(&id))
+    };
+    if object.get("prompt").and_then(Value::as_str).is_none()
+        || !valid_model
         || object.get("agent_id").is_some_and(|agent| {
             !agent.is_null()
                 && agent
@@ -1323,6 +1500,33 @@ fn validate_authority(authority: &InferenceAuthority) -> Result<(), StoreError> 
     Ok(())
 }
 
+/// A replay is a fresh admission with its own relative duration, still
+/// bounded by the original caller's absolute deadline. Without an absolute
+/// bound insert_operation derives the deadline from the database clock.
+pub(crate) fn direct_deadline(
+    limits: &Value,
+    now: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, InferenceError> {
+    let Some(value) = limits.get("deadline_at") else {
+        return Ok(None);
+    };
+    let invalid = InferenceError::InvalidRequest("Invalid direct inference deadline");
+    let absolute: DateTime<Utc> = serde_json::from_value(value.clone()).map_err(|_| invalid)?;
+    if absolute <= now {
+        return Err(InferenceError::Deadline);
+    }
+    let Some(duration) = limits.get("duration_ms") else {
+        return Ok(Some(absolute));
+    };
+    let relative = duration
+        .as_i64()
+        .filter(|ms| *ms > 0)
+        .and_then(chrono::Duration::try_milliseconds)
+        .and_then(|duration| now.checked_add_signed(duration))
+        .ok_or(invalid)?;
+    Ok(Some(absolute.min(relative)))
+}
+
 fn deadline_seconds(request: &Value) -> Result<Option<f64>, StoreError> {
     let value = &request["deadline_seconds"];
     if value.is_null() {
@@ -1367,6 +1571,9 @@ async fn insert_operation(
         != 0;
     if inserted {
         insert_attempt(connection, id, 1, state).await?;
+        if request.get("run_file").is_some() {
+            record_control(connection,id).await?;
+        }
         notify_changed(connection, id).await?;
     }
     Ok(inserted)
@@ -1391,11 +1598,13 @@ async fn insert_attempt(
 }
 
 async fn load_operation(connection: &mut PgConnection, id: Uuid) -> Result<Operation, StoreError> {
-    sqlx::query_as::<_, Operation>(OPERATION)
+    let mut op=sqlx::query_as::<_, Operation>(OPERATION)
         .bind(id)
         .fetch_optional(connection)
         .await?
-        .ok_or(StoreError::NotFound)
+        .ok_or(StoreError::NotFound)?;
+    op.request=hydrate_input(id,op.request).await?;
+    Ok(op)
 }
 
 /// The caller holds the analysis row lock shared with batch admission.
@@ -1411,7 +1620,7 @@ pub(super) async fn stop_document_batch(
     if pending != batch(completed) && completed.checked_sub(1).map(batch) != Some(pending) {
         return Err(StoreError::Conflict("Unexpected document batch"));
     }
-    let (operation, attempt) = lock_operation(db, pending).await?;
+    let (operation, attempt) = lock_control(db, pending).await?;
     if operation.request["purpose"] != "document.analysis" || operation.request["agent_id"] != owner {
         return Err(StoreError::Conflict("Unrelated inference"));
     }
@@ -1433,7 +1642,7 @@ pub(crate) async fn stop_process_decision(
     if Uuid::new_v5(&attempt,b"simple-llm")!=pending {
         return Err(StoreError::Conflict("Unexpected Process decision"));
     }
-    let (operation,physical)=lock_operation(db,pending).await?;
+    let (operation,physical)=lock_control(db,pending).await?;
     let authority=operation.authority()?;
     let claim=authority.origin_claim.as_ref().ok_or(StoreError::Conflict("Missing Process owner"))?;
     if super::process::call_owner(&authority)!=Some(run)
@@ -1447,7 +1656,7 @@ pub(crate) async fn stop_process_decision(
     stop_owned_operation(db,operation,physical).await
 }
 
-async fn stop_owned_operation(db:&mut PgConnection,operation:Operation,attempt:Attempt)->Result<bool,StoreError>{
+async fn stop_owned_operation(db:&mut PgConnection,mut operation:Operation,attempt:Attempt)->Result<bool,StoreError>{
     use InferenceState::*;
     let pending=operation.id;
     if operation.status == Stopping {
@@ -1463,16 +1672,26 @@ async fn stop_owned_operation(db:&mut PgConnection,operation:Operation,attempt:A
             true
         }
         (Queued,Queued) | (Prepared,Prepared) => {
+            operation.request = match hydrate_input(pending, operation.request.clone()).await {
+                Ok(input) => input,
+                Err(_) => {
+                    execution::fail_storage(db, &operation, &attempt).await?;
+                    return Ok(false);
+                }
+            };
             finish_attempt(db,&operation,&attempt,partial_result(&operation.request,""),Stopped).await?;
             false
         }
         _ => return Err(StoreError::Conflict("Inconsistent inference attempt")),
     };
-    sqlx::query("UPDATE llm_inferences SET revision=revision+1 WHERE id=$1")
-        .bind(pending).execute(&mut *db).await?;
+    if running || operation.request.get("run_file").is_none() {
+        sqlx::query("UPDATE llm_inferences SET revision=revision+1 WHERE id=$1")
+            .bind(pending).execute(&mut *db).await?;
+    }
     sqlx::query("INSERT INTO llm_inference_commands (id,inference_id,attempt_id,action,created_at,applied_at)
                  VALUES ($1,$2,$3,'stop',clock_timestamp(),CASE WHEN $4 THEN NULL ELSE clock_timestamp() END)")
         .bind(Uuid::new_v4()).bind(pending).bind(attempt.id).bind(running).execute(&mut *db).await?;
+    record_control(db, pending).await?;
     if legacy && running {
         crate::core::websocket::notify(db, "llm_inference.control", None, json!({"id":pending})).await?;
     }
@@ -1488,7 +1707,7 @@ pub(super) async fn stop_physical_call(
     expected: Uuid,
     owner: Option<i32>,
     pilot: bool,
-) -> Result<(), StoreError> {
+) -> Result<Option<Uuid>, StoreError> {
     let id: Uuid =
         sqlx::query_scalar("SELECT inference_id FROM llm_inference_attempts WHERE id=$1")
             .bind(expected)
@@ -1527,7 +1746,7 @@ pub(super) async fn stop_physical_call(
     .await?
     .ok_or(StoreError::NotFound)?;
     if attempt != expected || !running || !matches!(status.as_str(), "running" | "pausing") {
-        return Ok(());
+        return Ok(None);
     }
     let legacy = pilot && matches!(
         schema.as_deref(),
@@ -1560,10 +1779,21 @@ pub(super) async fn stop_physical_call(
         // the durable command when the listener is temporarily unavailable.
         crate::core::websocket::notify(db, "llm_inference.control", None, json!({"id":id})).await?;
     }
-    notify_changed(db, id).await
+    record_control(db,id).await?;
+    notify_changed(db, id).await?;
+    Ok(Some(id))
 }
 
 async fn lock_operation(
+    connection: &mut PgConnection,
+    id: Uuid,
+) -> Result<(Operation, Attempt), StoreError> {
+    let (mut operation,attempt)=lock_control(connection,id).await?;
+    operation.request=hydrate_input(id,operation.request).await?;
+    Ok((operation,attempt))
+}
+
+async fn lock_control(
     connection: &mut PgConnection,
     id: Uuid,
 ) -> Result<(Operation, Attempt), StoreError> {
@@ -1587,7 +1817,16 @@ async fn verify_lease(
     connection: &mut PgConnection,
     lease: &Lease,
 ) -> Result<(Operation, Attempt), StoreError> {
-    let (operation, attempt) = lock_operation(connection, lease.inference_id).await?;
+    let (mut operation,attempt)=verify_control_lease(connection,lease).await?;
+    operation.request=hydrate_input(operation.id,operation.request).await?;
+    Ok((operation,attempt))
+}
+
+async fn verify_control_lease(
+    connection: &mut PgConnection,
+    lease: &Lease,
+) -> Result<(Operation, Attempt), StoreError> {
+    let (operation, attempt) = lock_control(connection, lease.inference_id).await?;
     let now = database_now(connection).await?;
     if attempt.id != lease.attempt_id
         || attempt.status != InferenceState::Running
@@ -1652,8 +1891,12 @@ async fn finish_attempt(
         result["metadata"]
             .as_object_mut()
             .map(|metadata| metadata.remove("sdk_messages"));
-        if !manual_driver {
-            journal::restore_partial(connection, attempt.id, &mut result).await?;
+        if !manual_driver && let Err(error) =
+            journal::restore_partial(connection, attempt.id, &mut result).await {
+            if operation.request.get("run_file").is_some() && !matches!(error,StoreError::Database(_)) {
+                return execution::fail_storage(connection,operation,attempt).await;
+            }
+            return Err(error);
         }
     }
     journal::close_abandoned(connection, operation.id, attempt.id, &result).await?;
@@ -1663,14 +1906,35 @@ async fn finish_attempt(
     result["metadata"]["inference_id"] = json!(operation.id);
     result["metadata"]["attempt_id"] = json!(attempt.id);
     result["metadata"]["inference_status"] = json!(status);
-    let sequence = next_event_sequence(connection, operation.id).await?;
+    let private=operation.request.get("run_file").is_some();
+    let sequence=if private {
+        let Ok(boundary) = execution::boundary(connection,operation.id,attempt.id).await else {
+            return execution::fail_storage(connection,operation,attempt).await;
+        };
+        let final_sequence=i32::try_from(boundary+1)
+            .map_err(|_|StoreError::storage())?;
+        sqlx::query("UPDATE llm_inferences SET event_sequence=GREATEST(event_sequence,$2) WHERE id=$1")
+            .bind(operation.id).bind(final_sequence).execute(&mut *connection).await?;
+        final_sequence
+    }else{
+        next_event_sequence(connection, operation.id).await?
+    };
     if let Some(parent) = operation.agent_attempt(attempt.id) {
         result["metadata"]["producer"] = json!(Producer::AgentCall(parent));
         if !manual_driver || result["metadata"]["sequence"].is_null() {
             result["metadata"]["sequence"] = json!(sequence);
         }
     }
+    let result=match execution::freeze_result(operation,attempt,result).await{
+        Ok(reference)=>reference,
+        Err(_) =>return execution::fail_storage(connection,operation,attempt).await,
+    };
     let now = database_now(connection).await?;
+    if private && attempt.status==InferenceState::Running && status!=InferenceState::Interrupted
+        && attempt.lease_expires_at.is_some_and(|until|until<=now)
+        && operation.status==InferenceState::Running {
+        return Err(StoreError::LostLease);
+    }
     sqlx::query(
         "UPDATE llm_inference_attempts SET status=$2,completed_at=$3,lease_expires_at=NULL,
          final_sequence=$4,result=$5 WHERE id=$1",
@@ -1689,6 +1953,9 @@ async fn finish_attempt(
         .await?;
     sqlx::query("UPDATE llm_inference_commands SET applied_at=$2 WHERE attempt_id=$1 AND applied_at IS NULL")
         .bind(attempt.id).bind(now).execute(&mut *connection).await?;
+    if private {
+        record_control(connection,operation.id).await?;
+    }
     notify_changed(connection, operation.id).await?;
     Ok(())
 }
@@ -1730,6 +1997,7 @@ async fn finish_owned_attempt(
         InferenceState::Running if expired => {
             payload["metadata"]["error"] = json!("Inference deadline exceeded");
             payload["metadata"]["deadline_exceeded"] = json!(true);
+            payload["metadata"]["error_code"] = json!("deadline");
             InferenceState::Failed
         }
         InferenceState::Running if interrupted => InferenceState::Interrupted,
@@ -1738,5 +2006,9 @@ async fn finish_owned_attempt(
         _ => return Err(StoreError::LostLease),
     };
     finish_attempt(connection, operation, attempt, payload, status).await?;
+    if operation.request.get("run_file").is_some() {
+        return Ok(sqlx::query_scalar("SELECT status::text FROM llm_inference_attempts WHERE id=$1")
+            .bind(attempt.id).fetch_one(connection).await?);
+    }
     Ok(status)
 }

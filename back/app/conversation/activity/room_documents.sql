@@ -11,7 +11,8 @@
     FROM rounds windowed JOIN public.conversation_rounds r ON r.id=windowed.id
     CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(r.execution_result->'messages')='array'
         THEN r.execution_result->'messages' ELSE '[]' END) AS entries(trace)
-    WHERE trace->'success' IS DISTINCT FROM 'false'::jsonb
+    WHERE r.status='SUCCEEDED' AND r.delivery_state='DELIVERED'
+      AND trace->'success' IS DISTINCT FROM 'false'::jsonb
       AND (starts_with(trim(trace->>'tool_name'),'document_')
            OR trim(trace->>'tool_name') IN ('file_create','file_read','file_info','file_write',
                                             'file_append','file_edit','file_copy','file_move'))
@@ -36,6 +37,16 @@
         (p.payload->>'uri'),(p.payload->>'path'),(p.payload->>'source'),(p.payload->>'destination'),
         ('document://'||(p.payload->>'document_id'))
     ) v(uri)
+    UNION ALL
+    SELECT 'document://'||doc.id,coalesce(r.finished_at,r.created_at),NULL
+    FROM rounds windowed JOIN public.conversation_rounds r ON r.id=windowed.id
+    CROSS JOIN LATERAL jsonb_array_elements_text(
+        r.execution_result#>'{native_result,document_ids}'
+    ) AS doc(id)
+    WHERE r.status='SUCCEEDED' AND r.delivery_state='DELIVERED'
+    UNION ALL
+    SELECT 'document://'||id::text,activity,NULL
+    FROM unnest($12::uuid[],$13::timestamptz[]) AS docs(id,activity)
     UNION ALL
     SELECT CASE WHEN resource->>'resource_type'='memory_document' AND strpos(resource->>'reference','://')=0
            THEN 'document://'||(resource->>'reference') ELSE resource->>'reference' END,

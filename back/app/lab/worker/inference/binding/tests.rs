@@ -103,8 +103,7 @@ async fn exercise(pool: &PgPool) {
         let id = request.run_id;
         let mut tx = pool.begin().await.unwrap();
         let (stored, authority) = prepare(&mut tx, &run, &mut request).await.unwrap();
-        store
-            .create_in(&mut tx, id, &stored, &authority, false)
+        submit_owned_in(&store, &mut tx, id, &stored, &authority, false)
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -160,6 +159,7 @@ async fn exercise(pool: &PgPool) {
         .await
         .unwrap();
         let outcome = store.read(id).await.unwrap();
+        assert!(matches_owned_input(&outcome.request, &stored));
         let attempt = &outcome.attempts[0];
         assert_eq!(calls.load(Ordering::SeqCst), 1, "{:?}", attempt.result);
         if stale {

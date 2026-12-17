@@ -128,6 +128,10 @@ async fn submit(
     };
     InferenceFacade::validate(&request).map_err(|error| map_admission_error(error, &headers))?;
     let mut stored = serde_json::to_value(request).map_err(|_| ApiError::internal())?;
+    if memory.is_none() {
+        crate::app::agent::execution::bind_identity(&state.pool, actor, &mut stored)
+            .await.map_err(|error| map_admission_error(error, headers))?;
+    }
     stored["correlation_ref"] = json!(binding.selector);
     if let Some((agent, _)) = memory {
         stored["agent_id"] = json!(agent);
@@ -143,8 +147,7 @@ async fn submit(
         source_id: memory.map(|_| id.to_string()),
         ..Default::default()
     };
-    store
-        .create(id, &stored, &authority, false)
+    crate::app::agent::execution::submit_owned(&store, id, &stored, &authority, false)
         .await
         .map_err(|error| map_store_error(error, &headers))?;
     let mut stop = StopOnDisconnect {

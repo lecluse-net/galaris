@@ -19,8 +19,10 @@ use crate::app::llm::chat_proxy::{
 };
 
 mod codex_retry;
+mod content;
 mod decision;
 mod embedding;
+mod gateway;
 mod incident;
 mod late_cost;
 mod output_retry;
@@ -32,7 +34,11 @@ pub(crate) mod specialist;
 mod tools;
 pub(crate) mod voice;
 mod work_recovery;
+pub(crate) use content::{
+    freeze_content, hydrate_trace, hydrate_traces, physical_result, read_content, trace_references,
+};
 pub(crate) use decision::{DecisionTrace, DecisionUnavailableReason};
+pub(crate) use gateway::check_gateway_attempt;
 pub(crate) use output_retry::{OutputRetryDecision, OutputRetryTicket};
 pub(crate) use profile_fallback::ProfileFallbackReason;
 
@@ -67,11 +73,18 @@ pub(crate) struct CallAccounting {
 }
 
 /// A physical call admitted directly by a trusted runtime bridge.
-pub(crate) struct DetachedCall(Uuid);
+pub(crate) struct DetachedCall {
+    id: Uuid,
+    gateway: Option<gateway::Trace>,
+}
 
 impl DetachedCall {
+    fn new(id: Uuid) -> Self {
+        Self { id, gateway: None }
+    }
+
     pub(crate) fn id(&self) -> Uuid {
-        self.0
+        self.id
     }
 }
 
@@ -160,7 +173,11 @@ impl InferenceStore {
         .await?;
         // The only event so far must be transport admission. Any assistant
         // output or a second call prevents automatic resubmission.
-        if first != 1 || !eligible {
+        if first != 1
+            || !eligible
+            || (operation.request.get("run_file").is_some()
+                && super::stream::highwater(operation.id, lease.attempt_id).await? > 0)
+        {
             return Err(StoreError::Conflict("The call cannot fall back to Chat"));
         }
         let mut rejected = result.clone();
@@ -208,6 +225,9 @@ impl InferenceStore {
         if admission.codex.is_some()
             || !request.is_object()
             || [
+                "run_file",
+                "gateway_attempt",
+                "alternate_ref",
                 "api_key",
                 "authorization",
                 "credential",
@@ -221,6 +241,11 @@ impl InferenceStore {
                 "Invalid physical inference request",
             ));
         }
+        let projection = gateway::project(
+            transaction, inference_attempt, authority, request, admission,
+        )
+        .await?;
+        let stored = projection.as_ref().map_or(request, |(_, header)| header);
         let started_at = lock_physical_admission(
             transaction,
             admission.provider_id,
@@ -232,18 +257,20 @@ impl InferenceStore {
         )
         .await
         .map_err(StoreError::Admission)?;
-        Ok(DetachedCall(
-            insert_physical_call(
-                transaction,
-                CallOwner::Gateway(inference_attempt),
-                authority,
-                request,
-                admission,
-                started_at,
-                true,
-            )
-            .await?,
-        ))
+        let id = insert_physical_call(
+            transaction,
+            CallOwner::Gateway(inference_attempt),
+            authority,
+            stored,
+            admission,
+            started_at,
+            true,
+        )
+        .await?;
+        Ok(DetachedCall {
+            id,
+            gateway: projection.map(|(trace, _)| trace),
+        })
     }
 
     pub(crate) async fn append_message(
@@ -253,7 +280,10 @@ impl InferenceStore {
         message: &AIMessage,
     ) -> Result<(), StoreError> {
         let mut transaction = self.pool.begin().await?;
-        verify_lease(&mut transaction, lease).await?;
+        let (operation, _) = verify_lease(&mut transaction, lease).await?;
+        if operation.request.get("run_file").is_some() {
+            return Err(StoreError::Conflict("This execution uses a private stream"));
+        }
         record_message(&mut transaction, Some(lease), call_id, message).await?;
         transaction.commit().await?;
         Ok(())
@@ -264,6 +294,12 @@ impl InferenceStore {
         call: &DetachedCall,
         message: &AIMessage,
     ) -> Result<(), StoreError> {
+        if let Some(trace) = &call.gateway {
+            // These are provider blocks, including private tool arguments.
+            // Only the owning driver can publish a verified user message.
+            trace.observe(message);
+            return Ok(());
+        }
         let mut transaction = self.pool.begin().await?;
         verify_detached_permit(&mut transaction, call.id()).await?;
         record_message(&mut transaction, None, call.id(), message).await?;
@@ -310,15 +346,8 @@ impl InferenceStore {
                 operation.status,
                 InferenceState::Stopping | InferenceState::Pausing
             );
-        finish_call_in(
-            transaction,
-            Some(lease),
-            call_id,
-            result,
-            accounting,
-            cancelled,
-        )
-        .await?;
+        let result =
+            finish_owned_call(transaction, lease, call_id, result, accounting, cancelled).await?;
         if is_external_responses(&operation.request, &operation.authority()?)
             && result.success
             && !cancelled
@@ -338,7 +367,7 @@ impl InferenceStore {
             .execute(&mut **transaction)
             .await?;
         }
-        finish_owned_attempt(transaction, &operation, &attempt, result, interrupted).await
+        finish_owned_attempt(transaction, &operation, &attempt, &result, interrupted).await
     }
 
     pub(crate) async fn settle_detached_call(
@@ -348,10 +377,12 @@ impl InferenceStore {
         accounting: CallAccounting,
         cancelled: bool,
     ) -> Result<(), StoreError> {
-        let mut transaction=self.detached_settlement(call,None,result,&accounting).await?;
-        finish_call_in(
+        let mut transaction = self
+            .detached_settlement(call, None, result, &accounting)
+            .await?;
+        let recorded = finish_accounted_call(
             &mut transaction,
-            None,
+            ReceiptOwner::Detached(call.gateway.as_ref()),
             call.id(),
             result,
             accounting,
@@ -359,6 +390,9 @@ impl InferenceStore {
         )
         .await?;
         transaction.commit().await?;
+        if matches!(recorded, std::borrow::Cow::Owned(_)) {
+            return Err(StoreError::storage());
+        }
         Ok(())
     }
 
@@ -593,9 +627,31 @@ async fn insert_physical_call(
         CallOwner::WorkTool(attempt) => (None, Some(attempt)),
     };
     let call_id = Uuid::new_v4();
-    let prompt = request["prompt"].as_str().unwrap_or("");
-    let system_prompt = request["system_prompt"].as_str().unwrap_or("");
-    let request_messages = request.get("history").cloned().unwrap_or_else(|| json!([]));
+    let compact;
+    let stored = if let Some(lease) = lease
+        && request.get("run_file").is_some()
+    {
+        let mut projection = super::compact_request(request);
+        // Decision fallback may change the actual prompts, independently of
+        // the immutable logical input.
+        if request["decision_leg"] == "text" {
+            projection["alternate_ref"] = super::files::write_blob(
+                lease.inference_id,
+                &json!({
+                    "prompt": request["prompt"], "system_prompt": request["system_prompt"],
+                    "history": request["history"],
+                }),
+            )
+            .await?;
+        }
+        compact = projection;
+        &compact
+    } else {
+        request
+    };
+    let prompt = stored["prompt"].as_str().unwrap_or("");
+    let system_prompt = stored["system_prompt"].as_str().unwrap_or("");
+    let request_messages = stored.get("history").cloned().unwrap_or_else(|| json!([]));
     let correlation_ref = trace_field(request, "correlation_ref", 300)?;
     let requested_model = if is_external_responses(request, authority) {
         trace_field(&request["api_request"], "requested_model", 300)?.unwrap_or(admission.model)
@@ -657,7 +713,7 @@ async fn insert_physical_call(
         })
     });
     let payload = json!({
-        "kind": "request", "request": request, "runtime": "rust", "provider_id": admission.provider_id,
+        "kind": "request", "request": stored, "runtime": "rust", "provider_id": admission.provider_id,
         "producer": Producer::LlmCall { call_id, parent },
     });
     append_event(
@@ -717,9 +773,87 @@ async fn record_message(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum ReceiptOwner<'a> {
+    Worker(&'a Lease),
+    Detached(Option<&'a gateway::Trace>),
+}
+
+async fn finish_owned_call<'a>(
+    connection: &mut PgConnection,
+    lease: &Lease,
+    call_id: Uuid,
+    result: &'a AIResult,
+    accounting: CallAccounting,
+    cancelled: bool,
+) -> Result<std::borrow::Cow<'a, AIResult>, StoreError> {
+    finish_accounted_call(
+        connection, ReceiptOwner::Worker(lease), call_id, result, accounting, cancelled,
+    )
+    .await
+}
+
+/// A storage failure before publishing a candidate must not discard the
+/// observed charge. Return a failure to the driver after recording its cost.
+async fn finish_accounted_call<'a>(
+    connection: &mut PgConnection,
+    owner: ReceiptOwner<'_>,
+    call_id: Uuid,
+    result: &'a AIResult,
+    accounting: CallAccounting,
+    cancelled: bool,
+) -> Result<std::borrow::Cow<'a, AIResult>, StoreError> {
+    use crate::app::harness::contracts::InferenceError;
+    use crate::app::llm::model_admission::AdmissionError;
+    use std::borrow::Cow;
+
+    match record_receipt(
+        connection,
+        owner,
+        call_id,
+        result,
+        accounting.clone(),
+        cancelled,
+    )
+    .await
+    {
+        Ok(()) => Ok(Cow::Borrowed(result)),
+        Err(StoreError::Admission(AdmissionError::Inference(InferenceError::Storage))) => {
+            let mut failed = AIResult::from_prompts(String::new(), String::new());
+            failed.fail(InferenceError::Storage);
+            failed.cost = result.cost;
+            failed.usage = result.usage;
+            failed.execution_time = result.execution_time;
+            record_receipt(
+                connection,
+                owner,
+                call_id,
+                &failed,
+                accounting,
+                cancelled,
+            )
+            .await?;
+            Ok(Cow::Owned(failed))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 async fn finish_call_in(
     connection: &mut PgConnection,
     lease: Option<&Lease>,
+    call_id: Uuid,
+    result: &AIResult,
+    accounting: CallAccounting,
+    cancelled: bool,
+) -> Result<(), StoreError> {
+    let owner = lease.map_or(ReceiptOwner::Detached(None), ReceiptOwner::Worker);
+    record_receipt(connection, owner, call_id, result, accounting, cancelled).await
+}
+
+async fn record_receipt(
+    connection: &mut PgConnection,
+    owner: ReceiptOwner<'_>,
     call_id: Uuid,
     result: &AIResult,
     accounting: CallAccounting,
@@ -734,8 +868,29 @@ async fn finish_call_in(
             "Invalid physical inference cost",
         ));
     }
+    let (lease, gateway) = match owner {
+        ReceiptOwner::Worker(lease) => (Some(lease), None),
+        ReceiptOwner::Detached(trace) => (None, trace),
+    };
     let last = lock_open_call(connection, lease.map(|lease| lease.attempt_id), call_id).await?;
+    let run = if let Some(lease) = lease {
+        sqlx::query_scalar::<_, bool>("SELECT request ? 'run_file' FROM llm_inferences WHERE id=$1")
+            .bind(lease.inference_id)
+            .fetch_one(&mut *connection)
+            .await?
+            .then_some(lease.inference_id)
+    } else {
+        gateway.map(|trace| trace.run)
+    };
+    let compact = run.is_some();
     let mut payload = result_payload(result)?;
+    payload["cost"] = json!(accounting.cost);
+    payload["usage"]["cost"] = json!(accounting.cost);
+    payload["usage"]["requests"] = json!(1);
+    payload["metadata"]["llm_call_id"] = json!(call_id);
+    if let Some(run) = run {
+        payload = content::compact_result(run, payload).await?;
+    }
     let usage = &result.usage;
     let input = tokens(usage.input_tokens)?;
     let output = tokens(usage.output_tokens)?;
@@ -745,17 +900,37 @@ async fn finish_call_in(
     if let Some(evidence) = accounting.cost_evidence {
         stored_usage["_galaris_cost"] = evidence;
     }
-    let reasoning = result
-        .messages
-        .iter()
-        .filter(|message| message.tool_name.as_deref() == Some("thinking"))
-        .map(|message| message.content.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
+    let reasoning = if compact {
+        String::new()
+    } else {
+        result
+            .messages
+            .iter()
+            .filter(|message| message.tool_name.as_deref() == Some("thinking"))
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     let finish_reason = accounting
         .finish_reason
         .map(|reason| reason.chars().take(100).collect::<String>());
-    let error = result.metadata.get("error").and_then(Value::as_str);
+    let error = if compact {
+        (!result.success).then(|| {
+            payload["metadata"]["error_code"]
+                .as_str()
+                .unwrap_or("provider")
+        })
+    } else {
+        payload["metadata"]["error"].as_str()
+    };
+    let first_output = match gateway {
+        Some(trace) => trace.first_output.get().copied(),
+        None => result
+            .metadata
+            .get("first_output_at")
+            .and_then(Value::as_str)
+            .and_then(|at| at.parse::<chrono::DateTime<chrono::Utc>>().ok()),
+    };
     let status = if result.success {
         "completed"
     } else if cancelled {
@@ -767,19 +942,16 @@ async fn finish_call_in(
         "UPDATE llm_calls SET status=$2,response_text=$3,reasoning=$4,usage=$5,input_tokens=$6,
          output_tokens=$7,total_tokens=$8,cache_read_tokens=$9,cache_write_tokens=$10,reasoning_tokens=$11,
          cost=$12,inference_cost=$13,cost_estimated=$14,is_subscription=$15,finish_reason=$16,error=$17,
+         first_token_at=COALESCE(first_token_at,$18),first_output_at=COALESCE(first_output_at,$18),
          completed_at=clock_timestamp(),duration=GREATEST(0,EXTRACT(EPOCH FROM clock_timestamp()-started_at)),
          updated_at=clock_timestamp() WHERE id=$1",
     )
-    .bind(call_id).bind(status).bind(&result.result)
+    .bind(call_id).bind(status).bind(if compact { "" } else { result.result.as_str() })
     .bind(reasoning).bind(stored_usage).bind(input).bind(output).bind(total)
     .bind(tokens(usage.cache_read_tokens)?).bind(tokens(usage.cache_write_tokens)?)
     .bind(tokens(usage.reasoning_tokens)?).bind(accounting.cost).bind(accounting.inference_cost)
-    .bind(accounting.cost_estimated).bind(accounting.is_subscription).bind(finish_reason).bind(error)
+    .bind(accounting.cost_estimated).bind(accounting.is_subscription).bind(finish_reason).bind(error).bind(first_output)
     .execute(&mut *connection).await?;
-    payload["cost"] = json!(accounting.cost);
-    payload["usage"]["cost"] = json!(accounting.cost);
-    payload["usage"]["requests"] = json!(1);
-    payload["metadata"]["llm_call_id"] = json!(call_id);
     append_event(
         connection,
         lease.map(|lease| lease.inference_id),
@@ -898,6 +1070,7 @@ pub(super) async fn close_abandoned(
             &prompt,
             &system_prompt,
             error,
+            attempt_result["metadata"]["problem_code"] == "storage",
         )
         .await?;
     }
@@ -938,6 +1111,7 @@ pub(super) async fn recover_detached(pool: &PgPool, pilot: bool) -> Result<usize
             &prompt,
             &system_prompt,
             "The provider call lease expired",
+            false,
         )
         .await?;
         transaction.commit().await?;
@@ -990,6 +1164,7 @@ pub(super) async fn recover_legacy_direct(pool: &PgPool) -> Result<usize, StoreE
             &prompt,
             &system_prompt,
             "The previous runtime left this direct provider call inactive",
+            false,
         )
         .await?;
         recovered += 1;
@@ -1005,13 +1180,9 @@ async fn close_physical_call(
     prompt: &str,
     system_prompt: &str,
     error: &str,
+    storage_unavailable: bool,
 ) -> Result<(), StoreError> {
-    sqlx::query(
-        "UPDATE llm_calls SET status='cancelled',error=$2,completed_at=clock_timestamp(),
-         duration=GREATEST(0,EXTRACT(EPOCH FROM clock_timestamp()-started_at)),updated_at=clock_timestamp()
-         WHERE id=$1",
-    ).bind(id).bind(error).execute(&mut *connection).await?;
-    release_permit(connection, id).await?;
+    let mut public_error = error;
     if let Some((last, kind)) = last_event(connection, id).await?
         && kind != "result"
     {
@@ -1022,12 +1193,52 @@ async fn close_physical_call(
         let (cost, usage, _) = summarize_usage(connection, None, &[id]).await?;
         result["cost"] = json!(cost);
         result["usage"] = usage;
-        let messages: Vec<Value> = sqlx::query_scalar(
-            "SELECT payload->'message' FROM llm_call_events WHERE call_id=$1 AND payload->>'kind'='message'
-             ORDER BY sequence",
-        ).bind(id).fetch_all(&mut *connection).await?;
-        set_partial_messages(&mut result, messages);
         result["metadata"]["llm_call_id"] = json!(id);
+        let attempt = if let Some(run) = inference_id {
+            sqlx::query_scalar::<_, Uuid>(
+                "SELECT a.id FROM llm_calls c
+                 JOIN llm_inference_attempts a ON a.id=c.inference_attempt_id
+                 JOIN llm_inferences i ON i.id=a.inference_id
+                 JOIN llm_call_events r ON r.call_id=c.id AND r.inference_id=i.id AND r.sequence=1
+                 WHERE c.id=$1 AND i.id=$2 AND i.request ? 'run_file'",
+            )
+            .bind(id)
+            .bind(run)
+            .fetch_optional(&mut *connection)
+            .await?
+        } else {
+            None
+        };
+        if let (Some(run), Some(attempt)) = (inference_id, attempt) {
+            let partial = if storage_unavailable {
+                Err(StoreError::storage())
+            } else {
+                match super::execution::boundary(connection,run,attempt).await {
+                    Ok(end)=>content::partial_through(run,attempt,end,|call|call==id).await,
+                    Err(error)=>Err(error),
+                }
+            };
+            let missing = partial.is_err();
+            if let Ok(messages) = partial {
+                set_partial_messages(&mut result, messages);
+            }
+            result = content::receipt(result);
+            // Closing an expired owner cannot depend on the private volume
+            // accepting further writes. Keep its observed charges either way.
+            public_error = if missing || content::freeze_content(run, &mut result).await.is_err() {
+                result["result"] = json!("");
+                "storage"
+            } else {
+                "outcome_unknown"
+            };
+            result["metadata"]["error_code"] = json!(public_error);
+        } else {
+            let messages: Vec<Value> = sqlx::query_scalar(
+                "SELECT payload->'message' FROM llm_call_events WHERE call_id=$1 AND payload->>'kind'='message'
+                 ORDER BY sequence",
+            ).bind(id).fetch_all(&mut *connection).await?;
+            set_partial_messages(&mut result, messages);
+        }
         append_event(
             connection,
             inference_id,
@@ -1037,6 +1248,12 @@ async fn close_physical_call(
         )
         .await?;
     }
+    sqlx::query(
+        "UPDATE llm_calls SET status='cancelled',error=$2,completed_at=clock_timestamp(),
+         duration=GREATEST(0,EXTRACT(EPOCH FROM clock_timestamp()-started_at)),updated_at=clock_timestamp()
+         WHERE id=$1",
+    ).bind(id).bind(public_error).execute(&mut *connection).await?;
+    release_permit(connection, id).await?;
     notify_llm_call(connection, id).await?;
     Ok(())
 }
@@ -1046,6 +1263,30 @@ pub(super) async fn restore_partial(
     attempt_id: Uuid,
     result: &mut Value,
 ) -> Result<(), StoreError> {
+    if let Some((run, calls)) = sqlx::query_as::<_, (Uuid, Vec<Uuid>)>(
+        "SELECT i.id, ARRAY(
+             SELECT c.id FROM llm_calls c
+             WHERE c.inference_attempt_id=a.id
+               AND c.finish_reason IS DISTINCT FROM 'manual_call_recovery'
+               AND c.id=COALESCE((
+                   SELECT f.id FROM llm_calls f
+                   JOIN llm_call_events r ON r.call_id=f.id AND r.sequence=1
+                   WHERE f.inference_attempt_id=a.id
+                     AND r.payload#>>'{request,profile_fallback_from_call}' IS NOT NULL
+                   ORDER BY r.inference_sequence DESC LIMIT 1
+               ),c.id))
+         FROM llm_inference_attempts a JOIN llm_inferences i ON i.id=a.inference_id
+         WHERE a.id=$1 AND i.request ? 'run_file'",
+    )
+    .bind(attempt_id)
+    .fetch_optional(&mut *connection)
+    .await?
+    {
+        let end=super::execution::boundary(connection,run,attempt_id).await?;
+        let messages = content::partial_through(run, attempt_id, end, |id| calls.contains(&id)).await?;
+        set_partial_messages(result, messages);
+        return Ok(());
+    }
     let messages: Vec<Value> = sqlx::query_scalar(
         "WITH selected_alternate AS (
              SELECT c.id FROM llm_calls c

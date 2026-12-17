@@ -130,12 +130,13 @@ async fn reconcile(
             },
             id,
             cycle.relational,
+            cycle.retry_open,
         )
         .await?;
         return Ok(match result {
             judgement::Poll::Waiting => Transition::Unchanged,
             judgement::Poll::Observed => Transition::Checkpointed,
-            judgement::Poll::Decided => Transition::Decided,
+            judgement::Poll::Decided { .. } => Transition::Decided,
         });
     }
 

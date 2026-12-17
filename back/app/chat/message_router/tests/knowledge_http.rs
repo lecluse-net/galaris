@@ -148,8 +148,12 @@ async fn postgres_chat_rig_receives_eager_product_guide_only_while_both_grants_h
             message_text(messages.last().unwrap()),
             body["text"].as_str().unwrap()
         );
-        let (journal, recorded_event, frozen, status): (String, String, String, String) = sqlx::query_as(
-            "SELECT c.system_prompt, ev.payload#>>'{request,system_prompt}', i.request->>'system_prompt',r.status
+        let (call, compact, status): (Uuid, bool, String) = sqlx::query_as(
+            "SELECT c.id, coalesce(c.system_prompt,'')=''
+                 AND coalesce(ev.payload#>>'{request,system_prompt}','')=''
+                 AND coalesce(i.request->>'system_prompt','')=''
+                 AND NOT (r.execution_result ?| ARRAY['prompt','system_prompt','messages','result']),
+                 r.status
              FROM public.llm_calls c
              JOIN public.llm_call_events ev ON ev.call_id=c.id AND ev.sequence=1
              JOIN public.llm_inferences i ON i.id=ev.inference_id
@@ -157,9 +161,15 @@ async fn postgres_chat_rig_receives_eager_product_guide_only_while_both_grants_h
              WHERE r.id=$1",
         ).bind(round).fetch_one(&pool).await.unwrap();
         assert_eq!(status, "SUCCEEDED");
-        assert_eq!(journal, system);
-        assert_eq!(recorded_event, system);
-        assert!(!frozen.contains(guide));
+        assert!(compact, "Chat must not duplicate the run transcript in SQL");
+        let trace =
+            crate::app::llm::store::hydrate_trace(&mut *pool.acquire().await.unwrap(), call)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(trace["system_prompt"], system);
+        let frozen = store.read(attempt).await.unwrap().request;
+        assert!(!frozen["system_prompt"].as_str().unwrap().contains(guide));
     }
     assert_eq!(prompts.lock().unwrap().len(), 6);
     shutdown.cancel();

@@ -67,8 +67,8 @@ pub(crate) async fn cycle(
     id: Uuid,
     owner: i32,
 ) -> Result<(Option<Uuid>, Value), sqlx::Error> {
-    sqlx::query_as(
-        "SELECT c.memory_item_id, jsonb_build_object(
+    let (item, work, reference, mut body): (Option<Uuid>, Option<Uuid>, Option<Value>, Value) = sqlx::query_as(
+        "SELECT c.memory_item_id,w.id,w.execution_result->'native_result',jsonb_build_object(
             'id',c.id,'sequence',c.sequence,'status',c.status,'verdict',c.verdict,
             'reason',c.reason,'progress_changed',c.progress_changed,'progress_summary',c.progress_summary,
             'evidence',c.evidence,'continuation_context',c.continuation_context,
@@ -84,8 +84,15 @@ pub(crate) async fn cycle(
     .bind(goal)
     .bind(id)
     .bind(owner)
-    .fetch_one(db)
-    .await
+    .fetch_one(&mut *db)
+    .await?;
+    if let (Some(work), Some(reference)) = (work, reference) {
+        let (answer, tools) =
+            crate::app::work::result_content::answer_and_tools(db, work, &reference).await?;
+        body["result"] = Value::String(answer);
+        body["tools"] = tools;
+    }
+    Ok((item, body))
 }
 pub(crate) async fn attach_cycle(
     db: &mut PgConnection,

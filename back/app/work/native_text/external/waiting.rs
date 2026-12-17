@@ -3,12 +3,13 @@
 use super::*;
 
 pub(super) async fn held(tx: &mut Tx<'_>, work: Uuid) -> Result<Option<Attempt>, sqlx::Error> {
-    sqlx::query_as("SELECT a.id,(a.data#>>'{agent_run,request_run_id}')::uuid AS call_id,a.lease_token AS lease,true AS sent,false AS resume,false AS active,false AS live,a.data->'native_external' AS held
+    let attempt = sqlx::query_as("SELECT a.id,(a.data#>>'{agent_run,request_run_id}')::uuid AS call_id,a.lease_token AS lease,true AS sent,false AS resume,false AS active,false AS live,a.data->'native_external' AS held
  FROM public.work w JOIN public.work_attempts a ON a.work_id=w.id AND a.attempt_number=w.attempt_count
  WHERE w.id=$1 AND w.status='DISPATCH' AND w.paused AND NOT w.cancel_requested AND w.deleted_at IS NULL AND w.lease_token IS NULL
  AND w.lease_owner=$2 AND a.worker_id=$2 AND a.status='WAITING_APPROVAL' AND a.finished_at IS NOT NULL AND a.data ? 'native_external'
  AND a.data#>>'{agent_checkpoint,status}'='waiting_for_authorization' AND w.data->'authorization_requests'=a.data->'native_runtime_wait'
- FOR NO KEY UPDATE OF w,a SKIP LOCKED").bind(work).bind(WORKER).fetch_optional(&mut **tx).await
+ FOR NO KEY UPDATE OF w,a SKIP LOCKED").bind(work).bind(WORKER).fetch_optional(&mut **tx).await?;
+    restore(tx, work, attempt).await
 }
 
 pub(super) async fn park(
@@ -49,6 +50,11 @@ pub(super) async fn park(
  .bind(work).bind(&ids).bind(current.lease).execute(&mut **tx).await?;
     if changed.rows_affected() != 1 {
         return Err(LaunchError::Conflict);
+    }
+    if current.held.managed() {
+        managed::park(tx, current.call_id)
+            .await
+            .map_err(execution::store_error)?;
     }
     crate::core::websocket::notify(tx, "task.update", None, json!({"id":work})).await?;
     Ok(true)
@@ -98,7 +104,14 @@ pub(in crate::app::work::native_text) async fn wake(
         let Some(token) = old.held.target.principal else {
             continue;
         };
-        if !runtime_grants::review_grant(&mut tx, key, agent, token, grant).await? {
+        if old.held.prompt.is_empty()
+            || !runtime_grants::review_grant(&mut tx, key, agent, token, grant).await?
+        {
+            if old.held.managed() {
+                managed::finish(&mut tx, old.call_id, None)
+                    .await
+                    .map_err(execution::store_error)?;
+            }
             crate::app::services::revoke_contexts_in(&mut tx, agent, &[format!("work:{work}")])
                 .await?;
             sqlx::query("UPDATE public.work SET status='ERROR',paused=false,lease_owner=NULL,next_attempt_at=NULL,execution_result=NULL,data=data-ARRAY['pause_reasons','authorization_requests','_agent_run_identity'],last_error='Remote authority expired.',revision=revision+1 WHERE id=$1").bind(work).execute(&mut *tx).await?;

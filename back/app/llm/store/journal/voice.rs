@@ -102,7 +102,7 @@ pub(crate) async fn cancel_voice_calls_in(
                 "An audio inference changed during cancellation",
             ));
         }
-        close_physical_call(db, inference, id, &prompt, &system, STOPPED).await?;
+        close_physical_call(db, inference, id, &prompt, &system, STOPPED, false).await?;
     }
     Ok(())
 }

@@ -116,7 +116,7 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
     let router = routes()
         .merge(message_router::routes())
         .merge(history_router::routes())
-        .with_state(state);
+        .with_state(state.clone());
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
@@ -209,6 +209,7 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
         .await
         .expect("provider stream must be released");
     stopped(&pool, running).await;
+    check_control_boundary(&pool, attempt, "stopping", "cancelled").await;
     let (status, cancelled) = stop(client, &endpoint, &owner_token, running, 1).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
@@ -298,6 +299,18 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
         .collect::<Vec<_>>();
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0]["text"], "Only the new reply is delivered");
+    let mut db = pool.acquire().await.unwrap();
+    let exported = crate::app::llm::inspection::round_calls(&mut db, Some(owner), agent, delivered)
+        .await
+        .unwrap();
+    assert_eq!(exported.len(), 1);
+    assert_eq!(exported[0]["response_text"], replies[0]["text"]);
+    assert!(exported[0]["prompt"].as_str().unwrap().contains("A new synthetic turn"));
+    let foreign = crate::app::llm::inspection::round_calls(&mut db, Some(other), agent, delivered)
+        .await
+        .unwrap();
+    assert!(foreign.is_empty());
+    drop(db);
 
     let (paused, paused_attempt) = send(
         &pool,
@@ -345,6 +358,7 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
         .unwrap();
     let (_, page) = get(client, &activity, &owner_token).await;
     assert_eq!(page["items"][0]["status"], "PAUSED");
+    check_control_boundary(&pool, paused_attempt, "pausing", "paused").await;
     assert_eq!(
         page["items"][0]["available_actions"],
         json!(["resume", "stop"])
@@ -467,12 +481,14 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
     assert_eq!(frozen.1["conversation_input_ids"], json!(ids));
     assert!(frozen.1.get("conversation_input_id").is_none());
     assert_eq!(frozen.1["profile_fallback"]["llm_id"], backup_model);
-    let prompt = frozen.0["prompt"].as_str().unwrap();
+    assert!(frozen.0.get("prompt").is_none());
+    let input = crate::app::llm::store::hydrate_input(successor_attempt, frozen.0).await.unwrap();
+    let prompt = input["prompt"].as_str().unwrap();
     assert!(
         prompt.find("First unanswered synthetic message").unwrap()
             < prompt.find("Follow-up synthetic message").unwrap()
     );
-    let merged_request: InferenceRequest = serde_json::from_value(frozen.0).unwrap();
+    let merged_request: InferenceRequest = serde_json::from_value(input).unwrap();
     let mut authority: InferenceAuthority = serde_json::from_value(frozen.1).unwrap();
     assert!(
         execution::native_round_subscriber(&pool, successor_attempt, &merged_request, &authority)
@@ -754,6 +770,24 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
         }
     }
 
+    let (controlled, run) = send(
+        &pool,
+        client,
+        &endpoint,
+        &owner_token,
+        room,
+        "Control the same queued execution across a manual pause",
+    )
+    .await;
+    Box::pin(check_execution_controls(&state, run, &owner_token, &reader_token)).await;
+    let (status, attempts): (String, i32) =
+        sqlx::query_as("SELECT status,attempt_count FROM public.conversation_rounds WHERE id=$1")
+            .bind(controlled)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((status.as_str(), attempts), ("CANCELLED", 2));
+
     // Python-owned attempts retain their authority and are never cancelled here.
     let legacy = Uuid::new_v4();
     let lease = Uuid::new_v4();
@@ -803,6 +837,63 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
     );
     server.abort();
     upstream_work.abort();
+}
+
+async fn check_control_boundary(pool: &PgPool, run: Uuid, requested: &str, settled: &str) {
+    let unchanged: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM llm_execution_states a
+          JOIN llm_execution_states b ON b.attempt_id=a.attempt_id AND b.revision>a.revision
+          WHERE a.inference_id=$1 AND a.state=$2 AND b.state=$3 AND a.boundary=b.boundary)",
+    )
+    .bind(run)
+    .bind(requested)
+    .bind(settled)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(unchanged, "An accepted Chat control must fence later output");
+}
+
+async fn check_execution_controls(state: &AppState, run: Uuid, owner: &str, reader: &str) {
+    use crate::app::agent::execution::{Context, command, wire};
+    use crate::app::llm::store::approvals::tests::snapshot;
+    use crate::core::user::Actor;
+
+    let headers = axum::http::HeaderMap::new();
+    let owner = Actor::authenticate(state, &headers, owner).await.unwrap();
+    let reader = Actor::authenticate(state, &headers, reader).await.unwrap();
+    let ctx = Context {
+        pool: &state.pool,
+        actor: &owner,
+        key: state.encryption.as_deref(),
+    };
+    let control = |action: &str, revision: &Value| {
+        wire::Command::try_from(json!({
+            "version":1,"type":"command","request_id":Uuid::new_v4(),
+            "execution_id":run,"expected_revision":revision,"action":action
+        }))
+        .unwrap()
+    };
+    let queued = snapshot(&ctx, run).await;
+    let pause = control("pause", &queued["revision"]);
+    let receipt = command(&ctx, pause.clone()).await.unwrap();
+    assert_eq!(command(&ctx, pause.clone()).await.unwrap(), receipt);
+    // The same human under a read-only role cannot replay a write receipt.
+    let denied = command(&Context { actor: &reader, ..ctx }, pause)
+        .await
+        .unwrap_err();
+    assert_eq!(denied["problem"]["code"], "forbidden");
+    let held = snapshot(&ctx, run).await;
+    assert_eq!(held["status"]["state"], "paused");
+    command(&ctx, control("resume", &held["revision"])).await.unwrap();
+    let resumed = snapshot(&ctx, run).await;
+    assert_eq!(resumed["status"]["state"], "queued");
+    let stale = command(&ctx, control("stop", &held["revision"]))
+        .await
+        .unwrap_err();
+    assert_eq!(stale["problem"]["code"], "stale_revision");
+    command(&ctx, control("stop", &resumed["revision"])).await.unwrap();
+    assert_eq!(snapshot(&ctx, run).await["status"]["state"], "cancelled");
 }
 
 

@@ -27,11 +27,13 @@ use crate::{
                 tests::{call, user},
             },
         },
-        llm::worker,
+        llm::{embedded_anthropic, fixture_catalog::with_catalog_slot, worker},
         work::native_text,
     },
     core::{http::AppState, params::crypto::Encryption},
 };
+
+pub(in crate::app::goal) mod executor;
 
 pub(in crate::app::goal) const OBSERVED: &str =
     "Synthetic recorded Work result, preserved without rewriting.";
@@ -41,12 +43,19 @@ pub(in crate::app::goal) async fn model(
     Json(request): Json<Value>,
 ) -> ([(axum::http::HeaderName, &'static str); 1], String) {
     calls.fetch_add(1, Ordering::SeqCst);
-    let (delta, reason) = if let Some(tool) = request["tools"][0]["function"]["name"].as_str() {
+    // A Work executor may offer ordinary tools as well. Only a dispatcher
+    // asks this provider for a routing decision.
+    let (delta, reason) = if request["tools"].as_array().is_some_and(|tools| {
+        tools.iter().any(|tool| {
+            tool["function"]["name"] == "final_result"
+                && tool["function"]["parameters"]["properties"].get("route").is_some()
+        })
+    }) {
         let args =
             json!({"route":"EXEC","effort":"standard","organization":"direct","language":"en"});
         (
             json!({"role":"assistant","tool_calls":[{"index":0,"id":"goal_end_tool","type":"function",
-         "function":{"name":tool,"arguments":args.to_string()}}]}),
+         "function":{"name":"final_result","arguments":args.to_string()}}]}),
             "tool_calls",
         )
     } else {
@@ -64,7 +73,7 @@ pub(in crate::app::goal) async fn model(
 }
 
 #[tokio::test]
-#[ignore = "requires the synchronized disposable Rust integration database"]
+#[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_goal_terminal_reconciles_exact_work_once_and_never_fakes_a_declared_judge()
 -> Result<(), Box<dyn std::error::Error>> {
     let pool = PgPoolOptions::new()
@@ -77,6 +86,13 @@ async fn postgres_goal_terminal_reconciles_exact_work_once_and_never_fakes_a_dec
             .await?,
         "rust_test"
     );
+    with_catalog_slot(&pool, "anthropic-api", async {
+        exercise_terminal(pool.clone()).await.unwrap();
+    }).await;
+    Ok(())
+}
+
+async fn exercise_terminal(pool: PgPool) -> Result<(), Box<dyn std::error::Error>> {
     let (owner, editor) = user(&pool, &["GOAL_EDIT"]).await;
     let (requester, _) = user(&pool, &[]).await;
 
@@ -85,10 +101,15 @@ async fn postgres_goal_terminal_reconciles_exact_work_once_and_never_fakes_a_dec
     let calls = Arc::new(AtomicUsize::new(0));
     let fixture_router = Router::new()
         .route("/v1/chat/completions", post(model))
-        .with_state(calls.clone());
+        .with_state(calls.clone())
+        .merge(executor::provider(calls.clone()));
     let upstream_task =
         tokio::spawn(async move { axum::serve(upstream_socket, fixture_router).await.unwrap() });
-    let (agent, profile, judge) = agent_fixture(&pool, owner, requester, upstream_uri).await?;
+    let master = std::env::var("ENCRYPTION_MASTER_KEY")
+        .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
+    let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
+    let execution = executor::install(&pool, &upstream_uri, &encryption).await?;
+    let (agent, profile, judge) = agent_fixture(&pool, owner, requester, upstream_uri, execution).await?;
     sqlx::query("INSERT INTO services (code,label,description,connection_schema,can_disable)
                 VALUES ('chat','Chat','Synthetic native Chat','{}',false) ON CONFLICT (code) DO NOTHING")
         .execute(&pool).await?;
@@ -100,18 +121,18 @@ async fn postgres_goal_terminal_reconciles_exact_work_once_and_never_fakes_a_dec
     .fetch_one(&pool)
     .await?;
 
-    let master = std::env::var("ENCRYPTION_MASTER_KEY")
-        .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
-    let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
-    let app = routes().with_state(AppState {
+    let app = routes().merge(embedded_anthropic::routes()).with_state(AppState {
         pool: pool.clone(),
         secure_cookies: false,
         encryption: Some(encryption.clone()),
         shutdown: CancellationToken::new(),
     });
-    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:8000").await?;
     let uri = format!("http://{}/api/goals", socket.local_addr()?);
-    let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let server = tokio::spawn(async move {
+        axum::serve(socket, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+            .await.unwrap()
+    });
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = Client::builder().no_proxy().build()?;
@@ -212,14 +233,16 @@ async fn postgres_goal_terminal_reconciles_exact_work_once_and_never_fakes_a_dec
         }
     })
     .await?;
-    assert_eq!(status, "SUCCESS");
+    if status != "SUCCESS" {
+        let error: Option<String> = sqlx::query_scalar("SELECT last_error FROM work WHERE id=$1")
+            .bind(work).fetch_one(&pool).await?;
+        panic!("Goal Work ended in {status} with {error:?}");
+    }
     work_shutdown.cancel();
     work_worker.await?;
     inference.await?;
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-    // Work's current native dispatch covers text-only profiles. Exercise a
-    // legitimate configuration change between Work completion and Goal's
-    // reconciliation, not a fictional launch with a Decision profile.
+    // Switch the profile between Work completion and Goal reconciliation.
     sqlx::query("UPDATE llm_profiles SET decision_llm_id=$2 WHERE id=$1")
         .bind(profile)
         .bind(judge)
@@ -313,6 +336,14 @@ async fn postgres_goal_terminal_reconciles_exact_work_once_and_never_fakes_a_dec
     assert_eq!(outcome["pause_reason"], "MANUAL");
     assert!(outcome["current_work_id"].is_null());
     assert_eq!(outcome["last_verdict"], "CONTINUE");
+    // The global pause hides eligibility without discarding the deadline.
+    assert_eq!(outcome.get("next_cycle_at"), Some(&Value::Null));
+    sqlx::query("UPDATE params SET value=$1 WHERE name='goal.runtime.settings'")
+        .bind(runtime)
+        .execute(&pool)
+        .await?;
+    let (_, outcome) = call(&client, Method::GET, &detail, Some(&editor), None).await;
+    assert_eq!(outcome["pause_reason"], "MANUAL");
     assert_eq!(
         outcome["next_cycle_at"]
             .as_str()
@@ -325,10 +356,6 @@ async fn postgres_goal_terminal_reconciles_exact_work_once_and_never_fakes_a_dec
     ).bind(child).bind(cycle).fetch_one(&pool).await?;
     assert_eq!(triggers, 1);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-    sqlx::query("UPDATE params SET value=$1 WHERE name='goal.runtime.settings'")
-        .bind(runtime)
-        .execute(&pool)
-        .await?;
     server.abort();
     upstream_task.abort();
     Ok(())
@@ -341,6 +368,7 @@ async fn agent_fixture(
     owner: i32,
     requester: i32,
     upstream_uri: String,
+    execution: impl Into<Option<i32>>,
 ) -> Result<(i32, i32, i32), sqlx::Error> {
     let fixture = Uuid::new_v4().simple();
     let provider: i32 = sqlx::query_scalar(
@@ -368,8 +396,8 @@ async fn agent_fixture(
     ).bind(unavailable).bind(format!("terminal-judge-{fixture}")).fetch_one(pool).await?;
     let profile: i32 = sqlx::query_scalar(
         "INSERT INTO llm_profiles(code,label,created_at,updated_at,text_low_llm_id,text_standard_llm_id)
-         VALUES($1,'Synthetic Goal terminal',now(),now(),$2,$2) RETURNING id",
-    ).bind(format!("terminal-profile-{fixture}")).bind(work_model).fetch_one(pool).await?;
+         VALUES($1,'Synthetic Goal terminal',now(),now(),$2,$3) RETURNING id",
+    ).bind(format!("terminal-profile-{fixture}")).bind(work_model).bind(execution.into().unwrap_or(work_model)).fetch_one(pool).await?;
     let title: i32 =
         sqlx::query_scalar("INSERT INTO titles(label,gender) VALUES('Synthetic','N') RETURNING id")
             .fetch_one(pool)

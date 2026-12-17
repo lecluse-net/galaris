@@ -3,11 +3,11 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    app::llm::{
-        model_admission::specialist::{self, Binding, Specialty},
-        store::{
-            InferenceAuthority,
-            specialist::{MediaLineage, MediaOutcome, reserve_media_in, settle_media_in},
+    app::{
+        agent::execution::media::{Generation, MediaOutcome, SpecialistError},
+        llm::{
+            model_admission::specialist::{self, Binding, Specialty},
+            store::InferenceAuthority,
         },
     },
     core::params::crypto::Encryption,
@@ -66,13 +66,9 @@ pub(super) fn specialty(op: Operation) -> Result<Specialty, RunError> {
     }
 }
 
-fn lineage(lease: &Lease, input: &Request) -> Result<MediaLineage, RunError> {
-    Ok(MediaLineage {
-        generation: lease.id,
-        agent: lease.agent_id,
-        work: lease.work_id,
-        specialty: specialty(input.operation)?,
-    })
+fn lineage(lease: &Lease, input: &Request) -> Result<Generation, RunError> {
+    Generation::new(lease.id, lease.agent_id, lease.work_id, specialty(input.operation)?)
+        .ok_or(RunError::InvalidCheckpoint)
 }
 
 fn frozen(lease: &Lease, input: &Request) -> Result<Binding, RunError> {
@@ -184,15 +180,11 @@ impl<R: Runtime> Effects for NativeEffects<'_, R> {
         } else {
             Vec::new()
         };
-        let call = reserve_media_in(tx, &scope, &lineage(lease, input)?, &model)
+        let call = lineage(lease, input)?.admit(tx, &scope, &model)
             .await
             .map_err(|error| match error {
-                crate::app::llm::store::specialist::SpecialistError::Admission(error) => {
-                    RunError::Admission(error)
-                }
-                crate::app::llm::store::specialist::SpecialistError::Journal(error) => {
-                    RunError::Journal(error)
-                }
+                SpecialistError::Admission(error) => RunError::Admission(error),
+                SpecialistError::Journal(error) => RunError::Journal(error),
             })?;
         Ok((call, self.transport(model, lease, frames)?))
     }
@@ -214,7 +206,7 @@ impl<R: Runtime> Effects for NativeEffects<'_, R> {
             .map_err(|_| RunError::InvalidCheckpoint)?;
         let mut tx = self.pool.begin().await?;
         store::lock(&mut tx, lease).await?;
-        settle_media_in(&mut tx, &lineage(lease, &request)?, call, outcome)
+        lineage(lease, &request)?.settle(&mut tx, call, outcome)
             .await
             .map_err(RunError::Journal)?;
         tx.commit().await?;

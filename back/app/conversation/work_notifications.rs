@@ -167,6 +167,7 @@ struct Terminal {
     attempt_status: String,
     role_id: Value,
     result: Option<String>,
+    result_ref: Option<Value>,
     feedback: Option<String>,
     notification_state: String,
     notification_message_id: Option<Uuid>,
@@ -321,7 +322,7 @@ async fn terminal(
     source: &Source,
     agent_id: i32,
 ) -> Result<Option<Terminal>, InferenceError> {
-    let result: Option<Terminal> = sqlx::query_as(
+    let mut result: Option<Terminal> = sqlx::query_as(
         "SELECT t.id AS work_id,a.id AS attempt_id,a.phase,t.status='SUCCESS' AS success,
                 (a.data->'native_exec_forced' IS DISTINCT FROM 'true'::jsonb
                   AND (a.phase<>'PLAN' OR t.forced_route IS DISTINCT FROM 'PLAN')) AS bare,
@@ -329,6 +330,7 @@ async fn terminal(
                 m.id AS input_id,r.language,t.label,t.attempt_count,
                 a.status AS attempt_status,a.data->'native_chat_work_role_id' AS role_id,
                 t.execution_result->>'result' AS result,t.feedback,
+                t.execution_result->'native_result' AS result_ref,
                 l.notification_state,l.notification_message_id,l.notification_work_attempt_count
          FROM public.conversation_work_links l
          JOIN public.conversation_rounds r ON r.id=l.round_id
@@ -423,7 +425,7 @@ async fn terminal(
     .fetch_optional(&mut **db)
     .await
     .map_err(storage)?;
-    if let Some(terminal) = &result {
+    if let Some(terminal) = &mut result {
         if terminal.external {
             if !has_external_dispatch_proof(db, terminal).await? {
                 return Ok(None);
@@ -433,6 +435,11 @@ async fn terminal(
         }
         if terminal.phase == "PLAN" && !has_plan_terminal_proof(db, terminal).await? {
             return Ok(None);
+        }
+        if let Some(reference) = &terminal.result_ref {
+            terminal.result = Some(crate::app::work::result_content::answer(
+                db, terminal.work_id, reference,
+            ).await.map_err(storage)?);
         }
     }
     Ok(result)
@@ -571,7 +578,12 @@ async fn has_bare_dispatch_proof(
                   AND a.data#>'{native_text,claim,attempt_id}'=to_jsonb(a.id)
                   AND a.data#>'{native_text,claim,agent_id}'=to_jsonb(t.agent_id)
                   AND ($3 OR (t.effort='standard' AND a.data#>>'{agent_run,executor_profile_effort}'='standard'
-                        AND a.data#>'{native_text,claim}'=frozen.executor->'executor_claim'
+                        AND (a.data#>'{native_text,claim}'=frozen.executor->'executor_claim'
+                          -- Older dispatchers bound the driver at handoff.
+                          OR (a.data#>>'{native_text,claim,driver}'='claude_embedded'
+                            AND frozen.executor#>>'{executor_claim,driver}'='internal'
+                            AND a.data#>'{native_text,claim}'=jsonb_set(frozen.executor->'executor_claim',
+                                '{driver}',to_jsonb('claude_embedded'::text))))
                         AND a.data#>'{native_text,inference_id}'=frozen.executor->'executor_id')
                        OR (t.effort='high' AND a.data#>>'{agent_run,executor_profile_effort}' IN ('high','standard')))
                   AND (a.status='CANCELLED'

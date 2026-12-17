@@ -5,6 +5,7 @@ use super::*;
 use sqlx::Acquire;
 
 use crate::app::{
+    agent::execution::{self as facade, wire},
     conversation::approval_wait::{
         Resolution, TeamListCall, holds_request, open_resume, reserve_and_park,
         reserve_scoped_and_park_with_tape, resolve_waiting,
@@ -48,13 +49,13 @@ async fn postgres_agent_claude_deep_approval_parks_and_resolves_exactly_once() {
         .unwrap();
     let grant = sqlx::query(
         "INSERT INTO public.role_privileges (role_id, privilege_id)
-         SELECT $1, id FROM public.privileges WHERE code = 'PERMISSION_DECIDE'",
+         SELECT $1, id FROM public.privileges WHERE code IN ('PERMISSION_DECIDE','CHAT_ACCESS','CHAT_SEND')",
     )
     .bind(role)
     .execute(&mut *db)
     .await
     .unwrap();
-    assert_eq!(grant.rows_affected(), 1);
+    assert_eq!(grant.rows_affected(), 3);
     sqlx::query(
         "INSERT INTO public.assignments (user_id, role_id, is_default) VALUES ($1, $2, true)",
     )
@@ -242,6 +243,10 @@ async fn postgres_agent_claude_deep_approval_parks_and_resolves_exactly_once() {
             .iter()
             .any(|entry| entry.request_id == request_id)
     );
+    // The provider settles on another connection after the owner has
+    // committed the approval. Its immutable turn must observe the pause.
+    db.commit().await.unwrap();
+    let mut db = pool.begin().await.unwrap();
     let mut expired = db.begin().await.unwrap();
     sqlx::query("UPDATE service_action_authorizations SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1")
         .bind(request_id)
@@ -477,7 +482,7 @@ async fn postgres_agent_claude_deep_approval_parks_and_resolves_exactly_once() {
     parked.fail(InferenceError::Unavailable(
         "Claude Deep is waiting for tool approval.",
     ));
-    store.finish(&original.lease, &parked, false).await.unwrap();
+    store.finish(&original.lease, &parked, true).await.unwrap();
 
     // Both physical calls consume the submission's original budget. Roll
     // back the extra fixture so the same test can then qualify reservation.
@@ -510,7 +515,30 @@ async fn postgres_agent_claude_deep_approval_parks_and_resolves_exactly_once() {
         failure,
         ("failed".into(), json!({"code":"quota","http_status":null}))
     );
+    assert_eq!(
+        profile_state(&mut exhausted, deep.lease_token).await,
+        "failed"
+    );
     exhausted.rollback().await.unwrap();
+
+    let mut cancelled = db.begin().await.unwrap();
+    use crate::app::conversation::deep_control;
+    assert!(
+        deep_control::stop(
+            &mut cancelled,
+            room.id,
+            deep.submission_id,
+            Some(&encryption)
+        )
+        .await
+        .unwrap()
+            == deep_control::Stop::Accepted
+    );
+    assert_eq!(
+        profile_state(&mut cancelled, deep.lease_token).await,
+        "cancelled"
+    );
+    cancelled.rollback().await.unwrap();
 
     let resumed = reserve_ready(&mut db, &store, &encryption, &candidate)
         .await
@@ -665,6 +693,73 @@ async fn postgres_agent_claude_deep_approval_parks_and_resolves_exactly_once() {
             .unwrap();
     assert_eq!(operations, 2);
     db.rollback().await.unwrap();
+
+    // Close the original unresolved approval for real. Reading through the
+    // facade must yield the new owner state and the same provider receipt.
+    let token = format!("ut_{}", Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO user_tokens(user_id,token_encrypted,token_hash,enabled)
+         VALUES ($1,'synthetic',encode(sha256(convert_to($2,'UTF8')),'hex'),true)",
+    )
+    .bind(room.requester)
+    .bind(&token)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let state = AppState {
+        pool: pool.clone(),
+        secure_cookies: false,
+        encryption: None,
+        shutdown: CancellationToken::new(),
+    };
+    let actor =
+        crate::core::user::Actor::authenticate(&state, &axum::http::HeaderMap::new(), &token)
+            .await
+            .unwrap();
+    let ctx = facade::Context {
+        pool: &pool,
+        actor: &actor,
+        key: Some(&encryption),
+    };
+    let snapshot = || {
+        wire::Get::try_from(json!({
+            "version":1,"type":"get","execution_id":deep.lease_token,"request_id":Uuid::new_v4()
+        }))
+        .unwrap()
+    };
+    let before = facade::get(&ctx, snapshot()).await.unwrap();
+    assert_eq!(before["status"]["state"], "paused");
+    assert_eq!(before["status"]["actions"], json!(["stop"]));
+    assert_eq!(before["latest"]["result"]["outcome"], "paused");
+    let mut db = pool.begin().await.unwrap();
+    sqlx::query("UPDATE service_action_authorizations SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1")
+        .bind(request_id)
+        .execute(&mut *db)
+        .await
+        .unwrap();
+    assert_eq!(
+        reserve_ready(&mut db, &store, &encryption, &expiration)
+            .await
+            .unwrap(),
+        None
+    );
+    db.commit().await.unwrap();
+    let after = facade::get(&ctx, snapshot()).await.unwrap();
+    assert_eq!(after["status"]["state"], "failed");
+    assert_eq!(after["status"]["actions"], json!([]));
+    assert_eq!(after["revision"], before["revision"].as_i64().unwrap() + 1);
+    assert_eq!(after["latest"], before["latest"]);
+}
+
+async fn profile_state(db: &mut Transaction<'_, Postgres>, run: Uuid) -> String {
+    sqlx::query_scalar(
+        "SELECT s.state FROM llm_inferences i JOIN llm_execution_states s
+         ON s.inference_id=i.id AND s.revision=i.revision WHERE i.id=$1",
+    )
+    .bind(run)
+    .fetch_one(&mut **db)
+    .await
+    .unwrap()
 }
 
 async fn expire_lease(db: &mut Transaction<'_, Postgres>, submission: Uuid) {

@@ -32,6 +32,17 @@ pub(crate) struct Envelope {
     pub event: AgentEvent,
 }
 
+/// A denied or malformed reply cannot publish its prompts, drafts, tool
+/// frames, session handles or diagnostics. Keep the metered work visible.
+pub(crate) fn redacted_failure(result: &AIResult, reason: InferenceError) -> AIResult {
+    let mut failed = AIResult::from_prompts(String::new(), String::new());
+    failed.cost = result.cost;
+    failed.usage = result.usage;
+    failed.execution_time = result.execution_time;
+    failed.fail(reason);
+    failed
+}
+
 impl AgentAttempt {
     fn stamp(self, result: &mut AIResult, sequence: u64) {
         result.metadata.insert(
@@ -42,7 +53,8 @@ impl AgentAttempt {
     }
 
     /// A buffered transport has no public deltas. Dropping the future
-    /// interrupts the local read, never authorizes a second send.
+    /// interrupts the local read, never authorizes a second send. Only a
+    /// local interruption returns None. A failed conclusion still has usage.
     pub(crate) async fn supervised<E, F>(
         self,
         events: AgentStream,
@@ -64,7 +76,7 @@ impl AgentAttempt {
             let mut observed = self.envelopes(None, events);
             while let Some(envelope) = observed.next().await {
                 if let AgentEvent::Result { result } = envelope.event {
-                    return result.success.then_some(*result);
+                    return Some(*result);
                 }
             }
             None
@@ -123,6 +135,13 @@ impl AgentAttempt {
                     }
                 };
                 drop(events);
+                if request.is_none() && !result.success {
+                    let reason = match result.metadata.get("error_code").and_then(|v| v.as_str()) {
+                        Some("protocol") => InferenceError::Protocol("Invalid managed response."),
+                        _ => InferenceError::Provider("Managed execution failed."),
+                    };
+                    *result = redacted_failure(&result, reason);
+                }
                 self.stamp(&mut result, sequence);
                 yield Envelope { producer, sequence, event: AgentEvent::Result { result } };
                 break;
@@ -137,6 +156,54 @@ mod tests {
     use super::*;
     use futures_util::stream;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn managed_failure_keeps_one_charge_and_discards_the_entire_private_response() {
+        let attempt = AgentAttempt {
+            call_id: Uuid::new_v4(),
+            attempt_id: Uuid::new_v4(),
+        };
+        let mut result = AIResult::from_prompts("private prompt".into(), "private system".into());
+        result.result = "private answer".into();
+        result.structured_output = Some(json!({"private":true}));
+        result
+            .messages
+            .push(AIMessage::text("private draft".into(), "private"));
+        result.tools_used.push("private tool".into());
+        result
+            .metadata
+            .insert("native_session".into(), json!("private session"));
+        result
+            .metadata
+            .insert("runtime_wait".into(), json!(["private"]));
+        result.usage.requests = 1;
+        result.usage.input_tokens = 13;
+        result.usage.output_tokens = 7;
+        result.cost = 0.125;
+        let candidate = || AgentEvent::Result {
+            result: Box::new(result.clone()),
+        };
+        let broken = stream::iter([candidate(), candidate()]).boxed();
+        let failure = attempt
+            .supervised(
+                broken,
+                &tokio_util::sync::CancellationToken::new(),
+                || async { Ok::<_, ()>(true) },
+            )
+            .await
+            .unwrap()
+            .expect("a malformed conclusion is not a disconnect");
+        assert!(!failure.success);
+        assert_eq!(failure.usage, result.usage);
+        assert_eq!(failure.cost, result.cost);
+        assert_eq!(failure.metadata["error_code"], "protocol");
+        assert_eq!(failure.metadata["sequence"], 1);
+        assert_eq!(
+            failure.metadata["producer"],
+            json!(Producer::AgentCall(attempt))
+        );
+        assert!(!json!(failure).to_string().contains("private"));
+    }
 
     #[tokio::test]
     async fn attempt_owns_sequence_and_stops_at_one_terminal_even_if_adapter_breaks_protocol() {

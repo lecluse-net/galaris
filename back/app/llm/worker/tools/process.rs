@@ -2,6 +2,7 @@
 //! Process variables. The child has no tools and cannot itself start a run.
 use super::*;
 use crate::app::{
+    agent::execution::{matches_owned_input, submit_owned_in},
     conversation::inference::RoundClaim,
     harness::{
         contracts::ModelParameters,
@@ -25,6 +26,13 @@ struct Proof {
 }
 
 impl Proof {
+    // Tool arguments can contain the entire proposed dossier. Keep them
+    // with the private model input, not in the SQL authorization record.
+    fn marker(&self, proof: &Value) -> Value {
+        let digest = hex::encode(Sha256::digest(proof.to_string().as_bytes()));
+        json!({"parent":self.parent,"proof_sha256":digest})
+    }
+
     fn context(&self) -> Context {
         Context::Conversation {
             claim: self.claim.clone(),
@@ -60,11 +68,14 @@ impl Proof {
         key: &Encryption,
         count: bool,
     ) -> Result<(Inputs, CallScope), InferenceError> {
+        let proof = json!(self);
+        let compact = stored.get("run_file").is_some();
+        let marker = if compact { self.marker(&proof) } else { proof.clone() };
         if self.call.operation_id != id
             || authority.source_kind.as_deref() != Some(SOURCE)
             || authority.source_id != Some(self.claim.round_id.to_string())
             || authority.requester_user_id != Some(self.user)
-            || authority.origin_claim.as_ref() != Some(&json!(self))
+            || authority.origin_claim.as_ref() != Some(&marker)
         {
             return Err(DENIED);
         }
@@ -77,6 +88,9 @@ impl Proof {
    AND c.status='completed' AND c.finish_reason='tool_calls' AND c.deleted_at IS NULL FOR SHARE OF i,a,c")
    .bind(self.parent).bind(self.call.turn_id).bind(self.claim.round_id).bind(self.claim.agent_id)
    .fetch_optional(&mut **tx).await.map_err(|_|STORAGE)?.ok_or(DENIED)?;
+        let request = crate::app::llm::store::hydrate_input(self.parent, request)
+            .await
+            .map_err(|_| STORAGE)?;
         let scope = conversation::execution::authorize_bound_call(
             tx,
             self.parent,
@@ -90,8 +104,11 @@ impl Proof {
         {
             return Err(DENIED);
         }
-        let (inputs, expected) = self.load(tx).await?;
-        if &expected != stored {
+        let (inputs, mut expected) = self.load(tx).await?;
+        if compact {
+            expected["process_input_proof"] = proof;
+        }
+        if !matches_owned_input(stored, &expected) {
             return Err(DENIED);
         }
         Ok((
@@ -112,8 +129,12 @@ pub(in crate::app::llm::worker) async fn authorize(
     key: Option<&Encryption>,
     count: bool,
 ) -> Result<CallScope, InferenceError> {
-    let proof: Proof = serde_json::from_value(claim.authority.origin_claim.clone().ok_or(DENIED)?)
-        .map_err(|_| DENIED)?;
+    let frozen = if claim.request.get("run_file").is_some() {
+        claim.request.get("process_input_proof")
+    } else {
+        claim.authority.origin_claim.as_ref()
+    };
+    let proof: Proof = serde_json::from_value(frozen.ok_or(DENIED)?.clone()).map_err(|_| DENIED)?;
     Ok(Box::pin(proof.check(
         tx,
         claim.lease.inference_id,
@@ -157,16 +178,16 @@ pub(super) async fn prepare(
         call,
         binding,
     };
-    let (_, request) = proof.load(tx).await?;
+    let (_, mut request) = proof.load(tx).await?;
+    request["process_input_proof"] = json!(proof);
     let authority = InferenceAuthority {
         requester_user_id: Some(*requester),
         source_kind: Some(SOURCE.into()),
         source_id: Some(claim.round_id.to_string()),
-        origin_claim: Some(json!(proof)),
+        origin_claim: Some(proof.marker(&request["process_input_proof"])),
         ..Default::default()
     };
-    store
-        .create_in(tx, proof.call.operation_id, &request, &authority, false)
+    submit_owned_in(store, tx, proof.call.operation_id, &request, &authority, false)
         .await
         .map_err(|_| STORAGE)?;
     let turn = Turn {

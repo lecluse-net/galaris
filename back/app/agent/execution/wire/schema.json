@@ -1,0 +1,2958 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "urn:galaris:agent-execution:v1",
+  "title": "Galaris execution protocol v1 (proposal)",
+  "oneOf": [
+    {
+      "$ref": "#/definitions/Request"
+    },
+    {
+      "$ref": "#/definitions/Response"
+    }
+  ],
+  "definitions": {
+    "Id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "not": {
+        "const": "00000000-0000-0000-0000-000000000000"
+      }
+    },
+    "Level": {
+      "enum": [
+        "agent_run",
+        "agent_call",
+        "llm_call"
+      ]
+    },
+    "Action": {
+      "enum": [
+        "start",
+        "pause",
+        "resume",
+        "stop",
+        "replay"
+      ]
+    },
+    "State": {
+      "enum": [
+        "prepared",
+        "queued",
+        "running",
+        "pausing",
+        "paused",
+        "waiting",
+        "stopping",
+        "interrupted",
+        "completed",
+        "cancelled",
+        "failed"
+      ]
+    },
+    "Resource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "uri"
+      ],
+      "properties": {
+        "uri": {
+          "type": "string",
+          "minLength": 1,
+          "format": "uri"
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "media_type": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "Parts": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "text",
+              "format"
+            ],
+            "properties": {
+              "kind": {
+                "const": "text"
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1
+              },
+              "format": {
+                "enum": [
+                  "plain",
+                  "html",
+                  "markdown"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "resource"
+            ],
+            "properties": {
+              "kind": {
+                "const": "resource"
+              },
+              "resource": {
+                "$ref": "#/definitions/Resource"
+              }
+            }
+          }
+        ]
+      },
+      "minItems": 1
+    },
+    "Prompt": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "parts"
+          ],
+          "properties": {
+            "kind": {
+              "const": "system"
+            },
+            "parts": {
+              "$ref": "#/definitions/Parts"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "role",
+            "parts",
+            "author_ref"
+          ],
+          "properties": {
+            "kind": {
+              "const": "history"
+            },
+            "role": {
+              "enum": [
+                "user",
+                "assistant"
+              ]
+            },
+            "author_ref": {
+              "type": "string",
+              "minLength": 1
+            },
+            "parts": {
+              "$ref": "#/definitions/Parts"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "source",
+            "parts"
+          ],
+          "properties": {
+            "kind": {
+              "const": "context"
+            },
+            "source": {
+              "$ref": "#/definitions/Resource"
+            },
+            "parts": {
+              "$ref": "#/definitions/Parts"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "parts"
+          ],
+          "properties": {
+            "kind": {
+              "const": "current"
+            },
+            "parts": {
+              "$ref": "#/definitions/Parts"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "proposal"
+          ],
+          "properties": {
+            "kind": {
+              "const": "tool_call"
+            },
+            "proposal": {
+              "$ref": "#/definitions/Proposal"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "proposal_id",
+            "parts",
+            "is_error"
+          ],
+          "properties": {
+            "kind": {
+              "const": "tool_result"
+            },
+            "proposal_id": {
+              "$ref": "#/definitions/Id"
+            },
+            "parts": {
+              "$ref": "#/definitions/Parts"
+            },
+            "is_error": {
+              "type": "boolean"
+            }
+          }
+        }
+      ]
+    },
+    "Proposal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "proposal_id",
+        "name",
+        "arguments"
+      ],
+      "properties": {
+        "proposal_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "arguments": {
+          "type": "object"
+        }
+      }
+    },
+    "Tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "description",
+        "arguments_schema"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "arguments_schema": {
+          "type": "object"
+        },
+        "result_schema": {
+          "type": "object"
+        }
+      }
+    },
+    "Skill": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "revision",
+            "instructions"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "minLength": 1
+            },
+            "revision": {
+              "type": "string",
+              "minLength": 1
+            },
+            "instructions": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "revision",
+            "source"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "minLength": 1
+            },
+            "revision": {
+              "type": "string",
+              "minLength": 1
+            },
+            "source": {
+              "$ref": "#/definitions/Resource"
+            }
+          }
+        }
+      ]
+    },
+    "Model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "temperature": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "top_p": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "max_output_tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "reasoning_effort": {
+          "enum": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        }
+      }
+    },
+    "Content": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "llm",
+        "prompts",
+        "tools",
+        "skills"
+      ],
+      "properties": {
+        "llm": {
+          "$ref": "#/definitions/Model"
+        },
+        "prompts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Prompt"
+          },
+          "minItems": 1,
+          "contains": {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "current"
+              }
+            }
+          }
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Tool"
+          },
+          "minItems": 0
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Skill"
+          },
+          "minItems": 0
+        }
+      }
+    },
+    "Output": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "format"
+          ],
+          "properties": {
+            "kind": {
+              "const": "text"
+            },
+            "format": {
+              "enum": [
+                "plain",
+                "html",
+                "markdown"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name",
+            "schema",
+            "mode"
+          ],
+          "properties": {
+            "kind": {
+              "const": "json"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "schema": {
+              "type": "object"
+            },
+            "mode": {
+              "enum": [
+                "native",
+                "tool",
+                "prompted"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "contract",
+            "mode"
+          ],
+          "properties": {
+            "kind": {
+              "const": "registered"
+            },
+            "contract": {
+              "type": "string",
+              "minLength": 1
+            },
+            "mode": {
+              "enum": [
+                "tool",
+                "prompted"
+              ]
+            },
+            "context": {
+              "type": "object"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "questions"
+          ],
+          "properties": {
+            "kind": {
+              "const": "decision"
+            },
+            "questions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "key",
+                  "instructions",
+                  "criteria"
+                ],
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "instructions": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "criteria": {
+                    "type": "object",
+                    "minProperties": 1,
+                    "additionalProperties": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              },
+              "minItems": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "media_type"
+          ],
+          "properties": {
+            "kind": {
+              "const": "media"
+            },
+            "media_type": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    },
+    "Amount": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)([.][0-9]+)?$"
+    },
+    "Limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "model_calls",
+        "tool_calls"
+      ],
+      "properties": {
+        "model_calls": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "tool_calls": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "parallel_tools": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "context_tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "output_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "idle_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "deadline_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "cost_usd": {
+          "$ref": "#/definitions/Amount"
+        }
+      }
+    },
+    "Submit": {
+      "oneOf": [
+        {
+          "$ref": "#/definitions/AgentRunSubmit"
+        },
+        {
+          "$ref": "#/definitions/DirectSubmit"
+        }
+      ]
+    },
+    "Get": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "request_id",
+        "execution_id"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "type": {
+          "const": "get"
+        },
+        "request_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "execution_id": {
+          "$ref": "#/definitions/Id"
+        }
+      }
+    },
+    "Observe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "request_id",
+        "execution_id"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "type": {
+          "const": "observe"
+        },
+        "request_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "execution_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "after": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "Command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "request_id",
+        "execution_id",
+        "expected_revision",
+        "action"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "type": {
+          "const": "command"
+        },
+        "request_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "execution_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "action": {
+          "$ref": "#/definitions/Action"
+        },
+        "attempt_id": {
+          "$ref": "#/definitions/Id"
+        }
+      }
+    },
+    "Answer": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "decision"
+          ],
+          "properties": {
+            "kind": {
+              "const": "approval"
+            },
+            "decision": {
+              "enum": [
+                "approve",
+                "deny"
+              ]
+            },
+            "remember": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "answers"
+          ],
+          "properties": {
+            "kind": {
+              "const": "clarification"
+            },
+            "answers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "question_id",
+                  "value"
+                ],
+                "properties": {
+                  "question_id": {
+                    "$ref": "#/definitions/Id"
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "minItems": 1
+            }
+          }
+        }
+      ]
+    },
+    "Respond": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "request_id",
+        "execution_id",
+        "expected_revision",
+        "wait_id",
+        "answer"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "type": {
+          "const": "respond"
+        },
+        "request_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "execution_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "wait_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "answer": {
+          "$ref": "#/definitions/Answer"
+        }
+      }
+    },
+    "Request": {
+      "oneOf": [
+        {
+          "$ref": "#/definitions/Submit"
+        },
+        {
+          "$ref": "#/definitions/Get"
+        },
+        {
+          "$ref": "#/definitions/Observe"
+        },
+        {
+          "$ref": "#/definitions/Command"
+        },
+        {
+          "$ref": "#/definitions/Respond"
+        }
+      ]
+    },
+    "Wait": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "wait_id",
+            "operation_id",
+            "summary",
+            "allow_remember"
+          ],
+          "properties": {
+            "kind": {
+              "const": "approval"
+            },
+            "wait_id": {
+              "$ref": "#/definitions/Id"
+            },
+            "operation_id": {
+              "$ref": "#/definitions/Id"
+            },
+            "summary": {
+              "type": "string",
+              "minLength": 1
+            },
+            "allow_remember": {
+              "type": "boolean"
+            },
+            "expires_at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "wait_id",
+            "questions"
+          ],
+          "properties": {
+            "kind": {
+              "const": "clarification"
+            },
+            "wait_id": {
+              "$ref": "#/definitions/Id"
+            },
+            "questions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "question_id",
+                  "text"
+                ],
+                "properties": {
+                  "question_id": {
+                    "$ref": "#/definitions/Id"
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "choices": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "minItems": 0,
+                    "uniqueItems": true
+                  }
+                }
+              },
+              "minItems": 1
+            },
+            "expires_at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "wait_id"
+          ],
+          "properties": {
+            "kind": {
+              "const": "capacity"
+            },
+            "wait_id": {
+              "$ref": "#/definitions/Id"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "wait_id",
+            "operation_id"
+          ],
+          "properties": {
+            "kind": {
+              "const": "reconciliation"
+            },
+            "wait_id": {
+              "$ref": "#/definitions/Id"
+            },
+            "operation_id": {
+              "$ref": "#/definitions/Id"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "wait_id"
+          ],
+          "properties": {
+            "kind": {
+              "const": "dependency"
+            },
+            "wait_id": {
+              "$ref": "#/definitions/Id"
+            }
+          }
+        }
+      ]
+    },
+    "Problem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message",
+        "recovery"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "invalid_request",
+            "unsupported_version",
+            "unsupported",
+            "forbidden",
+            "not_found",
+            "conflict",
+            "stale_revision",
+            "wait_closed",
+            "cursor_expired",
+            "unavailable",
+            "quota",
+            "budget_exhausted",
+            "deadline",
+            "provider",
+            "protocol",
+            "invalid_output",
+            "storage",
+            "effect_unknown",
+            "outcome_unknown",
+            "subscription_denied",
+            "model_not_found",
+            "request_limit",
+            "output_retries_exhausted"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recovery": {
+          "enum": [
+            "none",
+            "refresh",
+            "same_request",
+            "reconcile"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "retry_after_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "Quality": {
+      "enum": [
+        "exact",
+        "estimated",
+        "partial",
+        "unknown"
+      ]
+    },
+    "Usage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "token_quality",
+        "cost_quality",
+        "model_calls",
+        "tool_calls"
+      ],
+      "properties": {
+        "token_quality": {
+          "$ref": "#/definitions/Quality"
+        },
+        "cost_quality": {
+          "$ref": "#/definitions/Quality"
+        },
+        "input_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "output_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "reasoning_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cache_read_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cache_write_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cost_usd": {
+          "$ref": "#/definitions/Amount"
+        },
+        "model_calls": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "tool_calls": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "cost_quality": {
+                "const": "unknown"
+              }
+            },
+            "required": [
+              "cost_quality"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "cost_usd"
+              ]
+            }
+          },
+          "else": {
+            "required": [
+              "cost_usd"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "token_quality": {
+                "const": "unknown"
+              }
+            },
+            "required": [
+              "token_quality"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "input_tokens"
+                  ]
+                },
+                {
+                  "required": [
+                    "output_tokens"
+                  ]
+                },
+                {
+                  "required": [
+                    "reasoning_tokens"
+                  ]
+                },
+                {
+                  "required": [
+                    "cache_read_tokens"
+                  ]
+                },
+                {
+                  "required": [
+                    "cache_write_tokens"
+                  ]
+                }
+              ]
+            }
+          },
+          "else": {}
+        },
+        {
+          "if": {
+            "properties": {
+              "token_quality": {
+                "const": "exact"
+              }
+            },
+            "required": [
+              "token_quality"
+            ]
+          },
+          "then": {
+            "required": [
+              "input_tokens",
+              "output_tokens"
+            ]
+          },
+          "else": {}
+        }
+      ]
+    },
+    "Effect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation_id",
+        "proposal_id",
+        "name",
+        "status"
+      ],
+      "properties": {
+        "operation_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "proposal_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "rejected",
+            "confirmed",
+            "unknown",
+            "pending_approval",
+            "not_dispatched"
+          ]
+        },
+        "receipt_ref": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "confirmed"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "required": [
+              "receipt_ref"
+            ]
+          },
+          "else": {}
+        }
+      ]
+    },
+    "AIMessage": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "block_id",
+            "mode",
+            "complete",
+            "text",
+            "format"
+          ],
+          "properties": {
+            "kind": {
+              "const": "text"
+            },
+            "block_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "mode": {
+              "enum": [
+                "delta",
+                "snapshot"
+              ]
+            },
+            "complete": {
+              "type": "boolean"
+            },
+            "text": {
+              "type": "string"
+            },
+            "format": {
+              "enum": [
+                "plain",
+                "html",
+                "markdown"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "resource"
+          ],
+          "properties": {
+            "kind": {
+              "const": "media"
+            },
+            "resource": {
+              "$ref": "#/definitions/Resource"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "text"
+          ],
+          "properties": {
+            "kind": {
+              "const": "progress"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "proposal"
+          ],
+          "properties": {
+            "kind": {
+              "const": "proposal"
+            },
+            "proposal": {
+              "$ref": "#/definitions/Proposal"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "effect"
+          ],
+          "properties": {
+            "kind": {
+              "const": "effect"
+            },
+            "effect": {
+              "$ref": "#/definitions/Effect"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "wait"
+          ],
+          "properties": {
+            "kind": {
+              "const": "wait"
+            },
+            "wait": {
+              "$ref": "#/definitions/Wait"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "decision"
+          ],
+          "properties": {
+            "kind": {
+              "const": "dispatch"
+            },
+            "decision": {
+              "$ref": "#/definitions/Dispatch"
+            }
+          }
+        }
+      ]
+    },
+    "AIResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "outcome",
+        "completeness",
+        "proposals",
+        "effects",
+        "waits",
+        "usage",
+        "duration_ms"
+      ],
+      "properties": {
+        "outcome": {
+          "enum": [
+            "completed",
+            "waiting",
+            "paused",
+            "interrupted",
+            "cancelled",
+            "failed"
+          ]
+        },
+        "completeness": {
+          "enum": [
+            "complete",
+            "partial",
+            "none"
+          ],
+          "description": "Availability of reference content only. Proposals, effects and waits are reported independently."
+        },
+        "parts": {
+          "$ref": "#/definitions/Parts"
+        },
+        "structured_output": {},
+        "proposals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Proposal"
+          },
+          "minItems": 0
+        },
+        "effects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Effect"
+          },
+          "minItems": 0
+        },
+        "waits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Wait"
+          },
+          "minItems": 0
+        },
+        "usage": {
+          "$ref": "#/definitions/Usage"
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "problem": {
+          "$ref": "#/definitions/Problem"
+        },
+        "finish_reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "dispatch": {
+          "$ref": "#/definitions/Dispatch"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "failed"
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "required": [
+              "problem"
+            ]
+          },
+          "else": {}
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "waiting"
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "properties": {
+              "waits": {
+                "minItems": 1
+              }
+            }
+          },
+          "else": {}
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "failed"
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "properties": {
+              "completeness": {
+                "enum": [
+                  "none",
+                  "partial"
+                ]
+              }
+            }
+          },
+          "else": {}
+        },
+        {
+          "if": {
+            "required": [
+              "completeness"
+            ],
+            "properties": {
+              "completeness": {
+                "const": "none"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "parts"
+                  ]
+                },
+                {
+                  "required": [
+                    "structured_output"
+                  ]
+                }
+              ]
+            }
+          },
+          "else": {
+            "anyOf": [
+              {
+                "required": [
+                  "parts"
+                ]
+              },
+              {
+                "required": [
+                  "structured_output"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "outcome"
+            ],
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "completed",
+                  "failed",
+                  "cancelled"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "waits": {
+                "maxItems": 0
+              },
+              "effects": {
+                "items": {
+                  "properties": {
+                    "status": {
+                      "not": {
+                        "const": "pending_approval"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "outcome"
+            ],
+            "properties": {
+              "outcome": {
+                "const": "completed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "effects": {
+                "items": {
+                  "properties": {
+                    "status": {
+                      "not": {
+                        "const": "unknown"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "dispatch"
+            ],
+            "properties": {
+              "dispatch": {
+                "required": [
+                  "route"
+                ],
+                "properties": {
+                  "route": {
+                    "const": "end"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "completeness": {
+                "const": "none"
+              },
+              "effects": {
+                "maxItems": 0
+              },
+              "proposals": {
+                "maxItems": 0
+              },
+              "waits": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    "AgentAttempt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "call_id",
+        "attempt_id"
+      ],
+      "properties": {
+        "call_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "attempt_id": {
+          "$ref": "#/definitions/Id"
+        }
+      }
+    },
+    "Producer": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "level",
+            "call_id",
+            "attempt_id",
+            "origin"
+          ],
+          "properties": {
+            "level": {
+              "const": "agent_run"
+            },
+            "call_id": {
+              "$ref": "#/definitions/Id"
+            },
+            "attempt_id": {
+              "$ref": "#/definitions/Id"
+            },
+            "origin": {
+              "$ref": "#/definitions/Origin"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "level",
+            "call_id",
+            "attempt_id"
+          ],
+          "properties": {
+            "level": {
+              "const": "agent_call"
+            },
+            "call_id": {
+              "$ref": "#/definitions/Id"
+            },
+            "attempt_id": {
+              "$ref": "#/definitions/Id"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "level",
+            "call_id"
+          ],
+          "properties": {
+            "level": {
+              "const": "llm_call"
+            },
+            "call_id": {
+              "$ref": "#/definitions/Id"
+            },
+            "parent": {
+              "$ref": "#/definitions/AgentAttempt"
+            }
+          }
+        }
+      ]
+    },
+    "Admission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "request_id",
+        "execution_id",
+        "revision",
+        "state",
+        "level"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "type": {
+          "const": "admission"
+        },
+        "request_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "execution_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "state": {
+          "enum": [
+            "prepared",
+            "queued"
+          ]
+        },
+        "level": {
+          "$ref": "#/definitions/Level"
+        }
+      }
+    },
+    "Receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "request_id",
+        "execution_id",
+        "revision",
+        "action",
+        "status"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "type": {
+          "const": "receipt"
+        },
+        "request_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "execution_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "action": {
+          "enum": [
+            "start",
+            "pause",
+            "resume",
+            "stop",
+            "replay",
+            "respond"
+          ]
+        },
+        "status": {
+          "enum": [
+            "accepted",
+            "unchanged"
+          ]
+        },
+        "successor_id": {
+          "$ref": "#/definitions/Id"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "replay"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "required": [
+              "successor_id"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "successor_id"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "Error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "request_id",
+        "problem"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "type": {
+          "const": "error"
+        },
+        "request_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "problem": {
+          "$ref": "#/definitions/Problem"
+        },
+        "execution_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "current_revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "Status": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "actions",
+        "waits"
+      ],
+      "properties": {
+        "state": {
+          "$ref": "#/definitions/State"
+        },
+        "attempt_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Action"
+          },
+          "minItems": 0,
+          "uniqueItems": true
+        },
+        "waits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Wait"
+          },
+          "minItems": 0
+        },
+        "stop_confirmation": {
+          "enum": [
+            "requested",
+            "confirmed",
+            "unknown"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "waiting"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "properties": {
+              "waits": {
+                "minItems": 1
+              }
+            }
+          },
+          "else": {}
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "running"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "required": [
+              "attempt_id"
+            ]
+          },
+          "else": {}
+        },
+        {
+          "if": {
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "enum": [
+                  "completed",
+                  "failed",
+                  "cancelled"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "waits": {
+                "maxItems": 0
+              },
+              "actions": {
+                "items": {
+                  "const": "replay"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "enum": [
+                  "running",
+                  "queued",
+                  "prepared"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "waits": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Conclusion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "producer",
+        "sequence",
+        "result"
+      ],
+      "properties": {
+        "producer": {
+          "$ref": "#/definitions/Producer"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "result": {
+          "$ref": "#/definitions/AIResult"
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/definitions/ConclusionRules"
+        }
+      ]
+    },
+    "Snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "request_id",
+        "execution_id",
+        "revision",
+        "level",
+        "cursor",
+        "status",
+        "usage",
+        "blocks"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "type": {
+          "const": "snapshot"
+        },
+        "request_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "execution_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "level": {
+          "$ref": "#/definitions/Level"
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "$ref": "#/definitions/Status"
+        },
+        "latest": {
+          "$ref": "#/definitions/Conclusion"
+        },
+        "usage": {
+          "$ref": "#/definitions/Usage"
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "block_id",
+              "text",
+              "complete",
+              "producer",
+              "format"
+            ],
+            "properties": {
+              "block_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "text": {
+                "type": "string"
+              },
+              "complete": {
+                "type": "boolean"
+              },
+              "producer": {
+                "$ref": "#/definitions/Producer"
+              },
+              "format": {
+                "enum": [
+                  "plain",
+                  "html",
+                  "markdown"
+                ]
+              }
+            }
+          },
+          "minItems": 0
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "level"
+            ],
+            "properties": {
+              "level": {
+                "const": "agent_run"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "latest": {
+                "properties": {
+                  "producer": {
+                    "required": [
+                      "level"
+                    ],
+                    "properties": {
+                      "level": {
+                        "const": "agent_run"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "level"
+            ],
+            "properties": {
+              "level": {
+                "const": "agent_call"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "latest": {
+                "properties": {
+                  "producer": {
+                    "required": [
+                      "level"
+                    ],
+                    "properties": {
+                      "level": {
+                        "const": "agent_call"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "level"
+            ],
+            "properties": {
+              "level": {
+                "const": "llm_call"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "latest": {
+                "properties": {
+                  "producer": {
+                    "required": [
+                      "level"
+                    ],
+                    "properties": {
+                      "level": {
+                        "const": "llm_call"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "status": {
+                "properties": {
+                  "actions": {
+                    "items": {
+                      "not": {
+                        "const": "replay"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "request_id",
+        "execution_id",
+        "revision",
+        "cursor",
+        "event"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "type": {
+          "const": "event"
+        },
+        "request_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "execution_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1
+        },
+        "event": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "producer",
+                "sequence",
+                "message"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "message"
+                },
+                "producer": {
+                  "$ref": "#/definitions/Producer"
+                },
+                "sequence": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "message": {
+                  "$ref": "#/definitions/AIMessage"
+                }
+              },
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "producer": {
+                        "properties": {
+                          "level": {
+                            "const": "llm_call"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "message": {
+                        "properties": {
+                          "kind": {
+                            "enum": [
+                              "text",
+                              "media",
+                              "proposal",
+                              "progress"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "required": [
+                      "message"
+                    ],
+                    "properties": {
+                      "message": {
+                        "required": [
+                          "kind"
+                        ],
+                        "properties": {
+                          "kind": {
+                            "const": "dispatch"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "producer": {
+                        "required": [
+                          "level"
+                        ],
+                        "properties": {
+                          "level": {
+                            "const": "agent_run"
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "required": [
+                      "producer"
+                    ],
+                    "properties": {
+                      "producer": {
+                        "required": [
+                          "origin"
+                        ],
+                        "properties": {
+                          "origin": {
+                            "const": "conversation"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "message": {
+                        "properties": {
+                          "decision": {
+                            "properties": {
+                              "route": {
+                                "enum": [
+                                  "exec",
+                                  "end"
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "required": [
+                      "producer"
+                    ],
+                    "properties": {
+                      "producer": {
+                        "required": [
+                          "origin"
+                        ],
+                        "properties": {
+                          "origin": {
+                            "const": "work"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "message": {
+                        "properties": {
+                          "decision": {
+                            "properties": {
+                              "route": {
+                                "enum": [
+                                  "exec",
+                                  "plan"
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "producer",
+                "sequence",
+                "result"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "result"
+                },
+                "producer": {
+                  "$ref": "#/definitions/Producer"
+                },
+                "sequence": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "result": {
+                  "$ref": "#/definitions/AIResult"
+                }
+              },
+              "allOf": [
+                {
+                  "$ref": "#/definitions/ConclusionRules"
+                }
+              ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "status"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "state"
+                },
+                "status": {
+                  "$ref": "#/definitions/Status"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "Response": {
+      "oneOf": [
+        {
+          "$ref": "#/definitions/Admission"
+        },
+        {
+          "$ref": "#/definitions/Receipt"
+        },
+        {
+          "$ref": "#/definitions/Error"
+        },
+        {
+          "$ref": "#/definitions/Snapshot"
+        },
+        {
+          "$ref": "#/definitions/Event"
+        }
+      ]
+    },
+    "DirectSubmit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "request_id",
+        "level",
+        "start",
+        "purpose",
+        "content",
+        "output",
+        "limits"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "type": {
+          "const": "submit"
+        },
+        "request_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "level": {
+          "enum": [
+            "agent_call",
+            "llm_call"
+          ]
+        },
+        "start": {
+          "enum": [
+            "immediate",
+            "prepared"
+          ]
+        },
+        "purpose": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "\\S"
+        },
+        "content": {
+          "$ref": "#/definitions/Content"
+        },
+        "output": {
+          "$ref": "#/definitions/Output"
+        },
+        "limits": {
+          "$ref": "#/definitions/Limits"
+        },
+        "fallback": {
+          "$ref": "#/definitions/Model"
+        },
+        "target_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "context_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "required_capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0,
+          "uniqueItems": true
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "level": {
+                "const": "llm_call"
+              }
+            },
+            "required": [
+              "level"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "target_ref"
+              ]
+            },
+            "properties": {
+              "limits": {
+                "properties": {
+                  "tool_calls": {
+                    "const": 0
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "required": [
+              "target_ref"
+            ]
+          }
+        }
+      ]
+    },
+    "Origin": {
+      "enum": [
+        "work",
+        "conversation"
+      ]
+    },
+    "AgentRunSubmit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "request_id",
+        "level",
+        "agent_id",
+        "origin",
+        "start",
+        "purpose",
+        "content",
+        "output",
+        "limits"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "type": {
+          "const": "submit"
+        },
+        "request_id": {
+          "$ref": "#/definitions/Id"
+        },
+        "level": {
+          "const": "agent_run"
+        },
+        "agent_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "origin": {
+          "$ref": "#/definitions/Origin"
+        },
+        "start": {
+          "enum": [
+            "immediate",
+            "prepared"
+          ]
+        },
+        "purpose": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "\\S"
+        },
+        "content": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "prompts"
+          ],
+          "properties": {
+            "prompts": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/Prompt"
+              },
+              "minItems": 1,
+              "contains": {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "current"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "output": {
+          "$ref": "#/definitions/Output"
+        },
+        "limits": {
+          "$ref": "#/definitions/Limits"
+        },
+        "context_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "required_capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0,
+          "uniqueItems": true
+        }
+      }
+    },
+    "Dispatch": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "route",
+            "effort",
+            "source"
+          ],
+          "properties": {
+            "route": {
+              "enum": [
+                "exec",
+                "plan"
+              ]
+            },
+            "effort": {
+              "enum": [
+                "standard",
+                "high"
+              ]
+            },
+            "source": {
+              "enum": [
+                "policy",
+                "model"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "route",
+            "source"
+          ],
+          "properties": {
+            "route": {
+              "const": "end"
+            },
+            "source": {
+              "enum": [
+                "policy",
+                "model"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "ConclusionRules": {
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "producer": {
+                "properties": {
+                  "level": {
+                    "const": "llm_call"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "required": [
+                  "model_id"
+                ],
+                "properties": {
+                  "effects": {
+                    "maxItems": 0
+                  },
+                  "waits": {
+                    "maxItems": 0
+                  },
+                  "outcome": {
+                    "enum": [
+                      "completed",
+                      "interrupted",
+                      "cancelled",
+                      "failed"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "producer"
+            ],
+            "properties": {
+              "producer": {
+                "required": [
+                  "level"
+                ],
+                "properties": {
+                  "level": {
+                    "const": "agent_run"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "if": {
+                  "required": [
+                    "outcome"
+                  ],
+                  "properties": {
+                    "outcome": {
+                      "const": "completed"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "dispatch"
+                  ]
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "result": {
+                "not": {
+                  "required": [
+                    "dispatch"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "producer"
+            ],
+            "properties": {
+              "producer": {
+                "required": [
+                  "origin"
+                ],
+                "properties": {
+                  "origin": {
+                    "const": "conversation"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "properties": {
+                  "dispatch": {
+                    "properties": {
+                      "route": {
+                        "enum": [
+                          "exec",
+                          "end"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "producer"
+            ],
+            "properties": {
+              "producer": {
+                "required": [
+                  "origin"
+                ],
+                "properties": {
+                  "origin": {
+                    "const": "work"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "properties": {
+                  "dispatch": {
+                    "properties": {
+                      "route": {
+                        "enum": [
+                          "exec",
+                          "plan"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

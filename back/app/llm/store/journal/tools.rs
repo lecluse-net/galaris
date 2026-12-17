@@ -99,6 +99,7 @@ impl InferenceStore {
         .bind(request)
         .execute(&mut **tx)
         .await?;
+        super::super::record_control(tx, lease.inference_id).await?;
         notify_changed(tx, lease.inference_id).await?;
         Ok(())
     }
@@ -121,6 +122,7 @@ impl InferenceStore {
         .execute(&mut **tx)
         .await?;
         if changed.rows_affected() == 1 {
+            super::super::record_control(tx, inference).await?;
             notify_changed(tx, inference).await?;
         }
         Ok(())
@@ -147,7 +149,14 @@ impl InferenceStore {
         public
             .messages
             .retain(|message| message.tool_arguments.is_none() && message.tool_result.is_none());
-        finish_call_in(tx, Some(lease), call, &public, accounting, false).await
+        finish_call_in(tx, Some(lease), call, &public, accounting, false).await?;
+        // Freeze the wait and its paid turn together, before this proposal
+        // transaction can expose the approval to a reviewer.
+        let batch = &operation.authority["approval_batch"];
+        if batch["settled"] == false && batch["turn"] == json!(call) {
+            super::super::record_control(tx, lease.inference_id).await?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn start_tool_turn_in(
@@ -166,6 +175,17 @@ impl InferenceStore {
             return Err(StoreError::Conflict("Invalid tool continuation"));
         }
         validate_admission(admission)?;
+        // Consume a restored approval checkpoint in the same transaction as
+        // admission of the next physical call. A rollback keeps it resumable.
+        if operation.authority.get("approval_batch").is_some() {
+            let consumed = sqlx::query("UPDATE llm_inferences SET authority=authority-'approval_batch'
+                WHERE id=$1 AND authority#>'{approval_batch,turn}'=to_jsonb($2::uuid)
+                  AND authority#>'{approval_batch,settled}'='true'::jsonb")
+                .bind(lease.inference_id).bind(predecessor).execute(&mut **tx).await?;
+            if consumed.rows_affected() != 1 {
+                return Err(StoreError::LostLease);
+            }
+        }
         if retry::physical_calls(tx, lease).await?.total == 0 {
             let previous:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM public.llm_calls c
                 JOIN public.work_attempts a ON a.work_id=c.work_id AND a.id=$3

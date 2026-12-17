@@ -133,6 +133,39 @@ async fn postgres_llm_event_retention_preserves_replay_receipts_and_live_attempt
     assert_eq!(prune(&mut db, now).await?, 5000);
     assert_eq!(prune(&mut db, now).await?, 1);
     assert_eq!(prune(&mut db, now).await?, 0);
+
+    // The compact request and result are replay evidence after the public
+    // stream expires. The same completed call was eligible immediately above.
+    sqlx::query("UPDATE llm_inferences SET request=$2 WHERE id=$1")
+        .bind(inference)
+        .bind(json!({"run_file":"a".repeat(64)}))
+        .execute(&mut *db)
+        .await?;
+    for (number, kind) in [(1, "request"), (2, "result")] {
+        sqlx::query(
+            "INSERT INTO llm_call_events(id,call_id,sequence,created_at,payload,inference_id,inference_sequence)
+             VALUES(gen_random_uuid(),$1,$2,$3,$4,$5,$2)",
+        )
+        .bind(calls[0])
+        .bind(number)
+        .bind(old)
+        .bind(if number == 1 {
+            json!({"kind":kind,"request":{"run_file":"a".repeat(64)}})
+        } else {
+            json!({"kind":kind})
+        })
+        .bind(inference)
+        .execute(&mut *db)
+        .await?;
+    }
+    assert_eq!(prune(&mut db, now).await?, 0);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM llm_call_events WHERE call_id=$1")
+            .bind(calls[0])
+            .fetch_one(&mut *db)
+            .await?,
+        2
+    );
     sqlx::query("DELETE FROM llm_calls WHERE id=ANY($1)")
         .bind(&calls)
         .execute(&mut *db)

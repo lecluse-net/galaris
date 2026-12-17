@@ -185,6 +185,15 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
         encryption: Some(encryption.clone()),
         shutdown: shutdown.clone(),
     };
+    let operator =
+        crate::core::user::Actor::authenticate(&state, &axum::http::HeaderMap::new(), &auth)
+            .await
+            .unwrap();
+    let execution = crate::app::agent::execution::Context {
+        pool: &pool,
+        actor: &operator,
+        key: Some(&encryption),
+    };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/work", listener.local_addr().unwrap());
     let harnesses = format!("http://{}/api/harnesses", listener.local_addr().unwrap());
@@ -366,10 +375,43 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
         assert_eq!(records.len(), 2);
         assert_eq!(records[1].status, expected);
         assert_eq!(physical_calls(&pool, work).await, 0);
+        let run =
+            serde_json::from_value(records[1].data["agent_run"]["request_run_id"].clone()).unwrap();
+        let snapshot = Box::pin(approval_checks::snapshot(&execution, run)).await;
+        assert_eq!(
+            snapshot["status"]["state"],
+            if revoked { "failed" } else { "completed" }
+        );
+        let (input, receipt, projection): (Value, Value, Value) = sqlx::query_as(
+            "SELECT i.request,a.result,w.execution_result FROM public.llm_inferences i
+             JOIN public.llm_inference_attempts a ON a.inference_id=i.id AND a.number=i.generation
+             JOIN public.work w ON w.id=$2 WHERE i.id=$1 AND i.authority->'source_id'=to_jsonb(w.id)"
+        ).bind(run).bind(work).fetch_one(&pool).await.unwrap();
+        assert!(input["run_file"].is_string() && receipt["run_file"].is_string());
+        for value in [
+            &input,
+            &receipt,
+            &projection,
+            &records[1].data["native_external"],
+        ] {
+            for key in ["prompt", "system", "system_prompt", "messages"] {
+                assert!(value.get(key).is_none());
+            }
+        }
         assert!(!format!("{records:?}{full}").contains("synthetic-external-secret"));
         if revoked {
             assert!(!format!("{records:?}{full}").contains(ANSWER_BODY));
+            assert!(!snapshot.to_string().contains(ANSWER_BODY));
+            let failed = &full["execution_result"];
+            assert_eq!(failed["metadata"]["error_code"], "forbidden");
+            assert_eq!(failed["usage"]["input_tokens"], 7);
+            assert_eq!(failed["usage"]["output_tokens"], 9);
+            assert_eq!(failed["messages"], json!([]));
+            assert_eq!(failed["prompt"], "");
+            assert_eq!(failed["system_prompt"], "");
         } else {
+            assert_eq!(snapshot["latest"]["result"]["parts"][0]["text"], ANSWER);
+            assert_eq!(projection["native_result"]["inference"], json!(run));
             assert_eq!(full["execution_result"]["result"], ANSWER);
             assert_eq!(full["execution_result"]["usage"]["input_tokens"], 7);
             let result = &full["execution_result"];
@@ -641,14 +683,23 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
     // request must still revalidate the profile under its own row locks.
     let mut heartbeat = pool.begin().await.unwrap();
     sqlx::query("SELECT id FROM public.work WHERE id=$1 FOR NO KEY UPDATE")
-        .bind(waiting).fetch_one(&mut *heartbeat).await.unwrap();
+        .bind(waiting)
+        .fetch_one(&mut *heartbeat)
+        .await
+        .unwrap();
     let mut tx = pool.begin().await.unwrap();
     let start = std::time::Instant::now();
-    let ((binding, checked), released)=tokio::join!(
+    let ((binding, checked), released) = tokio::join!(
         async {
             let result = runtime_grants::runtime_gateway(
-                &mut tx, &encryption, &grant, agent, principal, false,
-            ).await;
+                &mut tx,
+                &encryption,
+                &grant,
+                agent,
+                principal,
+                false,
+            )
+            .await;
             (result, start.elapsed())
         },
         async {
@@ -668,10 +719,14 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
                       AND g.active AND (g.expires_at IS NULL OR g.expires_at>clock_timestamp()))
                FROM public.work w WHERE w.id=$1"
         ).bind(waiting).fetch_optional(&mut *tx).await.unwrap();
-        let revalidated = runtime_grants::runtime_gateway(
-            &mut tx, &encryption, &grant, agent, principal, false,
-        ).await.unwrap().is_some();
-        panic!("a short lease renewal must not deny a live grant. Check took {checked:?}, release took {released:?}, (status,cancel,paused,lease,attempt,grant)={current:?}, authorized on fresh read={revalidated}");
+        let revalidated =
+            runtime_grants::runtime_gateway(&mut tx, &encryption, &grant, agent, principal, false)
+                .await
+                .unwrap()
+                .is_some();
+        panic!(
+            "a short lease renewal must not deny a live grant. Check took {checked:?}, release took {released:?}, (status,cancel,paused,lease,attempt,grant)={current:?}, authorized on fresh read={revalidated}"
+        );
     };
     assert_eq!(binding.model, "synthetic-external");
     sqlx::query("UPDATE llm_profiles SET text_standard_llm_id=NULL WHERE id=$1")
@@ -901,6 +956,10 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
     .await
     .unwrap();
     assert_eq!(attempts(&pool, waiting).await[3].status, "SUCCESS");
+    let run =
+        serde_json::from_value(records[1].data["agent_run"]["request_run_id"].clone()).unwrap();
+    let final_view = Box::pin(approval_checks::snapshot(&execution, run)).await;
+    assert_eq!(final_view["status"]["state"], "completed");
     assert_eq!(
         check("context").send().await.unwrap().status(),
         StatusCode::FORBIDDEN
@@ -1065,11 +1124,14 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
             assert_eq!(record["work_plan_revision"], 1);
             assert_eq!(record["operational_state"], "WAITING");
             assert_eq!(record["amendment_application"], "after_children");
-            assert_eq!(record["waits"], json!([{
-                "kind":"DELEGATED_WORK","status":"PENDING","coordination_work_id":child,
-                "target_agent_id":peer,"response_work_id":null,
-                "question":"Answer the synthetic explicit work."
-            }]));
+            assert_eq!(
+                record["waits"],
+                json!([{
+                    "kind":"DELEGATED_WORK","status":"PENDING","coordination_work_id":child,
+                    "target_agent_id":peer,"response_work_id":null,
+                    "question":"Answer the synthetic explicit work."
+                }])
+            );
         }
         assert_eq!(record["resource_uri"], format!("galaris://work/{target}"));
     }
@@ -1253,7 +1315,7 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
     // the peer has left the team, even when the child already finished.
     let mut tx = pool.begin().await.unwrap();
     assert!(
-        runtime_grants::runtime_gateway(&mut tx, &encryption, &next, agent, principal,false)
+        runtime_grants::runtime_gateway(&mut tx, &encryption, &next, agent, principal, false)
             .await
             .unwrap()
             .is_some()
@@ -1265,7 +1327,7 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
         .await
         .unwrap();
     assert!(
-        runtime_grants::runtime_gateway(&mut tx, &encryption, &next, agent, principal,false)
+        runtime_grants::runtime_gateway(&mut tx, &encryption, &next, agent, principal, false)
             .await
             .unwrap()
             .is_none()
@@ -1426,6 +1488,17 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
         StatusCode::OK,
     )
     .await;
+    let failed_run =
+        serde_json::from_value(previous[1].data["agent_run"]["request_run_id"].clone()).unwrap();
+    let failure = Box::pin(approval_checks::snapshot(&execution, failed_run)).await;
+    assert_eq!(failure["status"]["state"], "failed");
+    assert_eq!(failure["latest"]["result"]["problem"]["code"], "protocol");
+    assert!(failure["latest"]["result"].get("parts").is_none());
+    assert_eq!(current["execution_result"]["failure"]["retry"], "reconcile");
+    assert_eq!(
+        current["execution_result"]["metadata"]["error_code"],
+        "protocol"
+    );
     let retry = || {
         client
             .post(format!("{base}/{failed}/retry"))
@@ -1442,6 +1515,7 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
         assert!(matches!(
             native_text::retry_external(
                 &mut tx,
+                &crate::app::llm::store::InferenceStore::new(pool.clone()),
                 crate::app::work::native_read::Scope {
                     user: owner,
                     global: false
@@ -1483,10 +1557,34 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
     assert_eq!(records.len(), 3);
     assert_eq!(records[1].status, "ERROR");
     assert_eq!(records[2].status, "SUCCESS");
-    assert_eq!(
-        records[2].data["native_external"],
-        records[1].data["native_external"]
-    );
+    // The endpoint, role and original prompts survive retry. The new
+    // inference deliberately has a different Work attempt and lease.
+    let mut inputs = Vec::new();
+    for row in &records[1..] {
+        let marker = &row.data["native_external"];
+        assert_eq!(marker["attempt_id"], json!(row.id));
+        assert_eq!(marker["lease_token"], json!(row.lease_token));
+        let run: Uuid =
+            serde_json::from_value(row.data["agent_run"]["request_run_id"].clone()).unwrap();
+        let input: Value =
+            sqlx::query_scalar("SELECT request FROM public.llm_inferences WHERE id=$1")
+                .bind(run)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let frozen = crate::app::llm::store::hydrate_input(run, input)
+            .await
+            .unwrap();
+        assert_eq!(&frozen["managed_work"], marker);
+        inputs.push(json!([
+            marker["context"],
+            marker["target"],
+            frozen["prompt"],
+            frozen["system_prompt"],
+            frozen["contributions"]
+        ]));
+    }
+    assert_eq!(inputs[0], inputs[1]);
     assert_ne!(
         records[2].data["agent_run"]["request_run_id"],
         records[1].data["agent_run"]["request_run_id"]
@@ -1535,6 +1633,22 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
     let resumed = attempts(&pool, work).await;
     assert_eq!(resumed[1].id, interrupted[1].id);
     assert_ne!(resumed[1].lease_token, interrupted[1].lease_token);
+    let run =
+        serde_json::from_value(resumed[1].data["agent_run"]["request_run_id"].clone()).unwrap();
+    let active = Box::pin(approval_checks::snapshot(&execution, run)).await;
+    assert_eq!(active["status"]["state"], "running");
+    assert_eq!(active["status"]["actions"], json!(["stop"]));
+    let stale = crate::app::agent::execution::wire::Command::try_from(json!({
+        "version":1,"type":"command","request_id":Uuid::new_v4(),"execution_id":run,
+        "expected_revision":active["revision"].as_i64().unwrap() - 1,"action":"stop"
+    }))
+    .unwrap();
+    assert_eq!(
+        Box::pin(crate::app::agent::execution::command(&execution, stale))
+            .await
+            .unwrap_err()["problem"]["code"],
+        "stale_revision"
+    );
     assert!(secret_rx.try_recv().is_err());
     response(
         client
@@ -1559,6 +1673,8 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
         .unwrap();
     let records = attempts(&pool, work).await;
     assert_eq!(records[1].data["agent_checkpoint"]["status"], "cancelled");
+    let stopped = Box::pin(approval_checks::snapshot(&execution, run)).await;
+    assert_eq!(stopped["status"]["state"], "cancelled");
     assert_eq!(
         records[1].data["agent_checkpoint"]["runtime_run_id"],
         cancelled

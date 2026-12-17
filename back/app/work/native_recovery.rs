@@ -229,7 +229,21 @@ pub(super) async fn hold_active(
         .fetch_one(db)
         .await;
     }
-    let eligible=format!("{ACTIVE}
+    let Some(attempt) = hold_target(db, id, true).await? else {
+        return Ok(false);
+    };
+    sqlx::query("UPDATE public.work_attempts SET data=data||jsonb_build_object('native_pause_by',$2::integer) WHERE id=$1")
+        .bind(attempt).bind(user).execute(db).await?;
+    Ok(true)
+}
+
+/// Use the same eligibility for advertised controls and the locked command.
+pub(super) async fn hold_target(
+    db: &mut PgConnection,
+    id: Uuid,
+    lock: bool,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let mut eligible=format!("{ACTIVE}
         AND w.parent_id IS NULL AND w.goal_id IS NULL AND w.source_work_id IS NULL
         AND w.requester_user_id IS NOT NULL AND w.requester_agent_id IS NULL
         AND NOT w.ai AND NOT w.auto_approve AND w.plan IS NULL AND w.messenger_connection_id IS NULL
@@ -247,24 +261,24 @@ pub(super) async fn hold_active(
            AND (a.attempt_number=2 OR a.data#>'{{agent_run,retry_dispatch}}'=w.dispatch_result#>'{{decision_inference,inference_id}}')))
         AND NOT (a.data ? 'native_chat_work_link')
         AND NOT EXISTS(SELECT FROM public.work child WHERE child.parent_id=w.id OR child.source_work_id=w.id)
-        AND NOT EXISTS(SELECT FROM public.conversation_work_links l WHERE l.work_id=w.id)
-        FOR UPDATE OF a");
+        AND NOT EXISTS(SELECT FROM public.conversation_work_links l WHERE l.work_id=w.id)");
+    if lock {
+        eligible.push_str(" FOR UPDATE OF a");
+    }
     let Some(active) = sqlx::query_as::<_, Active>(&eligible)
         .bind([id])
         .bind(super::native_text::WORKER)
         .fetch_optional(&mut *db)
         .await?
     else {
-        return Ok(false);
+        return Ok(None);
     };
     if active.generation.is_none()
         || active
             .control()
             .is_some_and(|control| control.state == Status::Requested)
     {
-        return Ok(false);
+        return Ok(None);
     }
-    sqlx::query("UPDATE public.work_attempts SET data=data||jsonb_build_object('native_pause_by',$2::integer) WHERE id=$1")
-        .bind(active.attempt).bind(user).execute(db).await?;
-    Ok(true)
+    Ok(Some(active.attempt))
 }

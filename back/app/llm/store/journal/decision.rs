@@ -75,6 +75,11 @@ impl InferenceStore {
         // inference only after locking the original phase/attempt.
         let preview = load_operation(transaction, lease.inference_id).await?;
         let (original_authority, preview_binding, original_scope) = decision_scope(&preview)?;
+        if preview.request.get("run_file").is_some() && preview_binding.is_direct_profile() {
+            let owner = original_authority.requester_user_id.ok_or(StoreError::LostLease)?;
+            crate::app::agent::execution::recheck_grant(transaction, owner, &preview.request)
+                .await.map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
+        }
         if preview_binding.lab_run().is_some() {
             authorize_lab(transaction, lease.inference_id, &original_scope.request, &original_authority)
                 .await?;
@@ -362,9 +367,9 @@ impl InferenceStore {
                 operation.status,
                 InferenceState::Stopping | InferenceState::Pausing
             );
-        finish_call_in(
+        let result = super::finish_owned_call(
             &mut transaction,
-            Some(lease),
+            lease,
             call_id,
             result,
             accounting,
@@ -372,7 +377,7 @@ impl InferenceStore {
         )
         .await?;
         let status =
-            finish_owned_attempt(&mut transaction, &operation, &attempt, result, interrupted)
+            finish_owned_attempt(&mut transaction, &operation, &attempt, &result, interrupted)
                 .await?;
         transaction.commit().await?;
         Ok(status)

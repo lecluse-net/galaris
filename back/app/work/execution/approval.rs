@@ -1,5 +1,6 @@
 //! An approval references exactly one encrypted tool proposal and the still
 //! active Work operation. No model or client payload supplies this identity.
+use super::checkpoint::{self, Kind};
 use crate::{
     app::{
         harness::{checkpoint::effects::EffectCall, contracts::InferenceError},
@@ -34,7 +35,7 @@ pub(crate) async fn waiting_tool(
     for_update: bool,
 ) -> Result<Option<WaitingTool>, InferenceError> {
     let mut query = String::from(
-        "SELECT a.data#>>'{native_wait,record}',a.id,a.lease_token,w.status='DISPATCH',w.agent_id,w.requester_user_id
+        "SELECT a.data->'native_wait',a.id,a.lease_token,w.status='DISPATCH',w.agent_id,w.requester_user_id
          FROM public.work w JOIN public.work_attempts a ON a.work_id=w.id
          WHERE w.id=$1 AND NOT w.cancel_requested AND w.deleted_at IS NULL
            AND ((w.status='EXEC' AND NOT w.paused AND w.lease_expires_at>clock_timestamp()
@@ -51,8 +52,8 @@ pub(crate) async fn waiting_tool(
     if for_update {
         query.push_str(" FOR NO KEY UPDATE OF w,a");
     }
-    let Some((encrypted, attempt_id, lease_token, parked, agent, requester)) =
-        sqlx::query_as::<_, (String, Uuid, Uuid, bool, i32, i32)>(&query)
+    let Some((waiting, attempt_id, lease_token, parked, agent, requester)) =
+        sqlx::query_as::<_, (Value, Uuid, Uuid, bool, i32, i32)>(&query)
             .bind(work_id)
             .bind(request_id)
             .fetch_optional(&mut **tx)
@@ -61,8 +62,9 @@ pub(crate) async fn waiting_tool(
     else {
         return Ok(None);
     };
+    let waiting = checkpoint::read(tx, work_id, attempt_id, Kind::Wait, &waiting).await?;
     let record = encryption
-        .decrypt(&encrypted)
+        .decrypt(waiting["record"].as_str().ok_or(InferenceError::Forbidden)?)
         .map_err(|_| InferenceError::Storage)?;
     let held: WaitingTool = serde_json::from_str(&record).map_err(|_| InferenceError::Storage)?;
     if held.claim.work_id != work_id
@@ -143,6 +145,7 @@ pub(crate) async fn verified_tools(
     proof: &Value,
     key: &Encryption,
 ) -> Result<Vec<ToolReceipt>, InferenceError> {
+    let proof = checkpoint::read(tx, claim.work_id, claim.attempt_id, Kind::Tools, proof).await?;
     let sealed = proof["record"].as_str().ok_or(InferenceError::Forbidden)?;
     let text = key.decrypt(sealed).map_err(|_| InferenceError::Forbidden)?;
     let (work, attempt, run, receipts): (Uuid, Uuid, Uuid, Vec<ToolReceipt>) =

@@ -196,6 +196,74 @@ keeps its effect journal. Automatic recovery remains observation of the existing
 including older checkpoints marked `interrupted`; it never submits a replacement run.
 See [0214](../../../../project/decisions/0214-explicit-task-retry-fresh-inference.md).
 
+## Resuming observation of a v1 execution
+
+The Rust facade `app.agent.execution` exposes five
+internal operations. The owning domain calls `submit` and keeps the returned
+`execution_id`. Direct calls use the requested model. For an agent profile,
+Work or Conversation checks origin and permissions within its admission
+transaction. The Dispatcher can propose a plan to Work. Work retains control
+of the entire task tree.
+
+After a disconnect, call `get`, replace the local view with the returned snapshot
+and pass its cursor to `observe` as `after`. A client that retained its view can
+resume directly from the last cursor. On `cursor_expired`, reload the snapshot.
+These reads never start a generation. To act, send `command` or `respond` with
+the observed revision. If a receipt is lost, repeat the exact request with the
+same `request_id`. A new intent requires a new key.
+
+Check `status.actions` before sending a command. Use `start` to launch a prepared
+request. A `pause` preserves pending approvals. An approval received while paused
+leaves the execution on hold until `resume`. After `stop`, check the terminal
+state and tool receipts before retrying. The outcome of an external action
+may still be unknown after a local stop.
+
+For Work executed by Claude or a managed OpenAI Messages endpoint,
+reconnect to the existing run. A second send could repeat an action.
+Check the owner's receipt before starting another run. Work remains
+responsible for approvals and waiting for plan children.
+
+For a Deep turn or an image received in Chat, the shared observer only
+publishes the answer after the domain checks have passed. Chat retains
+its own live Deep preview and steering controls. An attachment keeps the
+original Service URI. External contact consent grants no Chat read access.
+
+PostgreSQL keeps one text reference per continuous Deep stream. Each batch
+passes an access check before it enters the run journal. An intervening
+activity such as a tool call ends the span. If the preview stops, the stop
+control remains available. Chat still shows the final answer once the domain
+authorizes publication.
+
+To inspect a Process, Goal or Lab decision, reopen the original node, cycle
+or experiment. Its owner checks access and links the result to the correct
+call. The direct inference API cannot access these private runs. Document,
+memory and contact jobs follow the same rule.
+
+To resume watching an HTTP inference, read its current state and attempt
+number. If the stream cursor has expired, the server returns HTTP 409 when
+opening the stream or emits a `cursor_expired` error on an open stream.
+Resume from the current state. A `replay` command creates a new run and may
+incur another charge. A pause or stop limits the visible text of that
+attempt to the fragments already accepted.
+
+For an image, transcription or media generation, check the original
+operation's receipt. The facade checks permission to call the model.
+The relevant service handles delivery. A real-time voice session has no
+replayable text stream.
+
+For migrated executions, PostgreSQL holds decisions, references and accounting.
+The server stores content in the private `/data/runs` directory. It makes each
+text batch durable before publishing it, then serves recent events from a shared
+memory window. The reference committed at settlement identifies the result.
+Older SQL journals keep their original reader. Back up and restore the database
+and run files together. After a storage error, check the volume and receipts
+before deciding whether to resume.
+
+[Decision 0340](../../../../project/decisions/0340-agent-execution-journal.md)
+describes the supported paths, storage limits and retention policy. Work lists
+and search use a 4,000-character preview. Open the authorized detail view to
+read the full answer.
+
 ## Elementary inference
 
 All managed external Harness local actions can receive human **Always allow this action type** consent,

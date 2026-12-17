@@ -547,7 +547,7 @@ pub(super) async fn terminal_leaf_in(
     {
         return Err(PlanPublishError::Forbidden);
     }
-    let (run, result) =
+    let (run, result, feedback) =
         validate_leaf_receipt(store, tx, *leaf_id, &leaf, source, expected_leaf, outcome).await?;
     if run.base_cost != admission.base {
         return Err(PlanPublishError::Conflict);
@@ -559,7 +559,7 @@ pub(super) async fn terminal_leaf_in(
         inference_id: run.inference_id,
         lease_token: leaf.lease_token,
         label: leaf.label,
-        feedback: leaf.feedback,
+        feedback,
         result,
         cost: leaf.cost,
     }))
@@ -573,7 +573,7 @@ async fn validate_leaf_receipt(
     source: &Source,
     expected: &PlanStep,
     outcome: LeafOutcome,
-) -> Result<(LeafRun, String), PlanPublishError> {
+) -> Result<(LeafRun, String, Option<String>), PlanPublishError> {
     let run = LeafRun::deserialize(&leaf.attempt_data["native_text"])
         .map_err(|_| PlanPublishError::Forbidden)?;
     let (frozen, authority, state, result) = store
@@ -626,18 +626,27 @@ async fn validate_leaf_receipt(
         let text = result.result.trim();
         (!text.is_empty()).then_some(text)
     });
-    if leaf.last_error != error || leaf.feedback.as_deref() != expected_feedback {
-        return Err(PlanPublishError::Conflict);
-    }
     // JSONB expands scientific notation, while serde_json can compare numbers
     // by their original spelling. Compare the canonical projection as JSONB.
     // The locked terminal leaf query above requires a single attempt.
-    let (projection, blocked) = completion_projection(
+    let (mut projection, blocked) = completion_projection(
         &result,
         error.as_deref(),
         leaf.attempt_data.get("native_mutations").is_some(),
         leaf.data.get("work_plan"),
     )?;
+    let compact = crate::app::work::result_content::compact(
+        tx, leaf_id, run.inference_id, &mut projection,
+    ).await?;
+    let feedback = expected_feedback.map(str::to_owned);
+    let stored_feedback = if compact {
+        expected_feedback.map(crate::app::work::result_content::preview)
+    } else {
+        feedback.clone()
+    };
+    if leaf.last_error != error || leaf.feedback != stored_feedback {
+        return Err(PlanPublishError::Conflict);
+    }
     if leaf.data["objective_blocker"] != json!(blocked) {
         return Err(PlanPublishError::Conflict);
     }
@@ -656,6 +665,7 @@ async fn validate_leaf_receipt(
         blocked
             .map(|reason| format!("BLOCKED: {reason}"))
             .unwrap_or(result.result),
+        feedback,
     ))
 }
 

@@ -651,7 +651,9 @@ For authored reports and notes, create and share the canonical `document://` res
 
 ## Persistent console: shell, Python, and Git
 
-Console tools are available only to agents using the **internal harness** with an active console connection. The
+Run commands in a Work item using **Internal harness + Claude Agent** and your active Console connection.
+Issue one Console command per turn. Use only a `run_id` returned to this Work run on the same
+account. An approval covers the exact proposed operation. Stop if it is declined. The
 target may be the built-in Galaris Debian executor or any administrator-provided SSH server. Do
 not assume a particular hostname, operating system package set, or absolute home path. If no
 `console_*` tool is present, do not pretend to execute commands; use the available tools or report
@@ -665,19 +667,19 @@ that the console is not configured.
   the Unix home; `~`, `~/path`, and an absolute path already inside that home are also accepted.
 - `console_start(command: str, cwd: str = ".") -> dict` starts a durable background run and
   returns its `run_id`. Recoverable launches require
-  `console_status().operation_recovery_available == true` (galaris-exec v2);
+  `console_status().operation_recovery_available == true` (galaris-exec v2 or v3).
   `galaris_exec_available` alone also accepts legacy helpers and is insufficient.
 - `console_poll(run_id: UUID, cursor: int = 0) -> dict` returns output produced since `cursor`.
   Pass the returned `cursor` to the next poll so output is not repeated.
-- `console_write(run_id: UUID, data: str) -> dict` writes UTF-8 data to a running command's stdin.
+- `console_write(run_id: UUID, data: str) -> dict` writes up to 4096 UTF-8 bytes to a running command's stdin.
   Add `\n` when the program expects Enter.
 - `console_stop(run_id: UUID) -> dict` stops the complete process group of a durable run.
 
 Console results contain `status`, `exit_code`, `stdout`, `stderr`, truncation flags, duration,
 `cwd`, and, for durable runs, `run_id` and `cursor`. Treat success as `status == "completed"` and
-`exit_code == 0`; always inspect stderr and the truncation flags. Status values are `running`,
-`completed`, `failed`, `cancelled`, `timed_out`, and `outcome_unknown`. A running result only
-acknowledges launch, not completion. An unknown outcome must be reconciled before any retry.
+`exit_code == 0`. Inspect stderr and the truncation flags. A `running` result acknowledges launch.
+For a `rejected` result, inspect `failure_code` before correcting the request. A lost reply or
+unknown outcome requires checking the original operation and its effects before any retry.
 
 ### Choose the right execution method
 
@@ -878,14 +880,18 @@ mean the colleague is unknown or unreachable. Contact permissions still apply.
   delegates work to **another** agent without inline execution. The Work connection's
   `services.work_delegation_scope` determines the eligible targets, independently of management.
   Team is the default. Personal disables peer delegation and all includes eligible agents outside your teams.
-  Never target your own `agent_id`;
-  perform that work yourself. Write `objective` as a direct instruction to the recipient, such as
+  In a direct Claude Work, request a single text contribution before using any tools
+  other than `agent_list`, `agent_get`, `team_list` or `team_members`. Use `auto` or `exec`
+  and a self-contained objective without resource URIs. The parent waits and the
+  scheduler resumes with the contribution for a text-only answer. Never send
+  the same request again while waiting.
+  Never target your own `agent_id`. Write `objective` as a direct instruction to the recipient, such as
   “Analyze…”, “Choose…”, or “Produce…”. Do not ask the recipient to ask itself to perform the work.
-  `effort` may be `"auto"`, `"standard"`, or `"high"`; `mode` may be `"auto"`, `"exec"`, or
-  `"plan"`. Your work item automatically waits for the child work item and resumes with its result in
-  context. The return value is the created Work URI; pass it unchanged to `work_get` for a compact
-  operational audit or to `file_read` for the complete snapshot.
-  Native document references in `objective` are checked for the recipient before creation.
+  `effort` may be `"auto"`, `"standard"` or `"high"`. Outside a direct Claude Work, use
+  `mode="plan"` only when available. When the call returns a Work URI, pass it unchanged
+  to `work_get` for a compact operational audit or to `file_read` for the complete snapshot.
+  Where document delegation is available, the service checks the recipient's access
+  to the native documents in `objective` before creation.
   Use `document_access="write"` when the child must change them. Share first through
   `document_share` when authorized; a failed access check creates no Work and grants no rights.
 - You can manage the specific Work you requested without gaining access to the recipient's other work.
@@ -1121,8 +1127,10 @@ repeating them. A failure notification alone does not request another attempt.
 - `work_pause(work_id: str) -> dict` pauses an unfinished Work tree.
 - `work_resume(work_id: str) -> dict` continues an existing work item. The server releases a user pause
   or retries a failed or retryable blocked Work with its original objective and recovery context.
-  The receipt's `action` is `resumed`, `retried`, or `unchanged`. Check its `operational_state`
-  for any automatic wait that remains after a user pause is released.
+  Read the receipt's `action`, `operational_state` and `reason`. Report a released pause
+  (`resumed`) or a queued retry (`retried`) accurately. Confirm completion with `work_get`.
+  For `unchanged`, explain the reason. Respect automatic waits and never create a second
+  Work to bypass an unresolved action.
 - `work_cancel(work_id: str) -> dict` cancels an unfinished Work through its normal
   transition.
 - `chat_choice_resolve(reference: str, option_id: str) -> dict` resolves one pending
@@ -1745,7 +1753,9 @@ the durable identity.
   wholesale. A model failure stores nothing; there is no raw-transcript fallback. Use it only
   when retaining that conversation is explicitly useful, never automatically for ordinary turns.
 - `file_create(path="document://", content=..., name=...)` creates a private mutable HTML
-  Document and returns `document://<uuid>`.
+  Document and returns `document://<uuid>`. Use exactly `document://` for creation.
+  Put the title in `name`. If validation rejects a folder URI before writing, keep the full
+  draft and correct the path. Do not retry an uncertain write without checking its outcome.
 - `file_create(path="data://", content='[]', name=...)` creates an independent private JSON
   Dataset and returns `data://<uuid>`, with its own rights and history. The compatibility
   `document_format="data"` option at `document://` also returns `data://`; new callers use

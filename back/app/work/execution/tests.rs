@@ -63,6 +63,17 @@ async fn postgres_agent_work_inference_stays_with_its_lease()
     request.prompt = original;
     let snapshot = store.read_in(&mut tx, inference).await?;
     assert_eq!(snapshot.status, InferenceState::Queued);
+    assert_eq!(snapshot.request["prompt"], request.prompt);
+    let stored: Value = sqlx::query_scalar("SELECT request FROM public.llm_inferences WHERE id=$1")
+        .bind(inference)
+        .fetch_one(&mut *tx)
+        .await?;
+    assert!(stored["run_file"].is_string());
+    assert_eq!(stored["execution"]["dispatch"], json!({
+        "route":"exec", "effort":"standard", "source":"policy"
+    }));
+    assert!(stored.get("prompt").is_none());
+    assert!(stored.get("system_prompt").is_none());
     let proof: Value =
         sqlx::query_scalar("SELECT authority FROM public.llm_inferences WHERE id=$1")
             .bind(inference)

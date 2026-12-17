@@ -191,7 +191,8 @@ async fn process(
     let Some(work) = work else {
         return Ok(());
     };
-    let run = work.run()?;
+    let mut run = work.run()?;
+    run.restore_dispatch(&mut tx, id).await?;
     let dispatch = run.dispatch.as_ref().ok_or(InferenceError::Forbidden)?;
     let Some((request, authority, status, result)) = store
         .terminal_in(&mut tx, run.inference_id)

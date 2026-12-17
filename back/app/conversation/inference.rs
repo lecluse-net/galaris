@@ -195,6 +195,39 @@ pub(crate) async fn authorize_round(
     check_round(transaction, claim, None).await
 }
 
+/// Lock the room before taking shared locks on the round or session. A
+/// later lock upgrade can deadlock another tool check, while SKIP LOCKED
+/// alone mistakes an ordinary Chat reader for a revoked grant.
+pub(crate) async fn lock_directory_room(
+    tx: &mut Transaction<'_, Postgres>,
+    origin: InferenceOrigin,
+) -> Result<(), InferenceError> {
+    let (query, id) = match origin {
+        InferenceOrigin::Conversation { round_id } => (
+            "SELECT room.id FROM public.messenger_rooms room
+             JOIN public.conversation_rounds r ON r.room_id=room.id
+             WHERE r.id=$1 AND room.kind='direct' AND room.deleted_at IS NULL
+             FOR UPDATE OF room",
+            round_id,
+        ),
+        InferenceOrigin::Deep { session_id, .. } => (
+            "SELECT room.id FROM public.messenger_rooms room
+             JOIN public.deep_sessions s ON s.room_id=room.id
+             WHERE s.id=$1 AND room.kind='direct' AND room.deleted_at IS NULL
+             FOR UPDATE OF room",
+            session_id,
+        ),
+        _ => return Err(InferenceError::Forbidden),
+    };
+    // Missing or non-direct rooms still go through normal origin checks.
+    sqlx::query(query)
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    Ok(())
+}
+
 /// Directory scope is restricted to the agent owner in a native one-to-one
 /// room. Ordinary text in other rooms remains available without these tools.
 /// The caller has already checked the exact round lease and its senders.
@@ -818,9 +851,13 @@ pub(super) fn matches_binding(
     {
         return false;
     }
-    if admission
-        .remove("native_directory")
-        .is_some_and(|proof| !proof.is_string())
+    if let Some(proof) = admission.remove("native_directory")
+        && !proof.is_string()
+        && !(lease_token.is_none()
+            && proof.as_object().is_some_and(|fields| fields.len() == 1)
+            && proof["run_file"].as_str().is_some_and(|digest| {
+                digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit())
+            }))
     {
         return false;
     }

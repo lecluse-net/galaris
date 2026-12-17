@@ -2,11 +2,117 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::core::authorize;
+use crate::app::llm::store::profile_controls::work_changed;
 
 use super::{
     native_read::Scope,
     native_text::{LaunchError, WORKER},
 };
+
+/// Intersect the inference state with the currently owned Work phase.
+/// Only an active generation or a scheduler-owned wait can be held.
+pub(crate) async fn execution_controls(
+    tx: &mut Transaction<'_, Postgres>,
+    inference: Uuid,
+) -> Result<(bool, bool), sqlx::Error> {
+    let Some((id, running, hold, stop)) = sqlx::query_as::<_, (Uuid, bool, bool, bool)>(
+        "SELECT w.id, w.status='EXEC',
+              CASE WHEN w.status='EXEC' THEN
+                   coalesce(i.authority#>'{approval_batch,settled}'='false'::jsonb,false)
+                   AND NOT w.paused
+              ELSE p.status IN ('WAITING_APPROVAL','WAITING_CHILDREN','CANCELLED','ERROR')
+                   AND w.paused END,
+              w.status='EXEC' OR p.status IN ('WAITING_APPROVAL','CANCELLED','ERROR')
+                OR (p.status='SUCCESS' AND p.data ? 'native_input')
+         FROM public.llm_inferences i
+         JOIN public.work w ON w.id=(i.request#>>'{origin,work_id}')::uuid
+         JOIN public.work_attempts p ON p.work_id=w.id AND w.attempt_count=p.attempt_number
+             AND ((p.id=(i.request#>>'{origin,attempt_id}')::uuid
+                   AND p.data#>'{native_text,inference_id}'=to_jsonb(i.id))
+               OR (w.status='EXEC' AND i.authority#>>'{origin_claim,claim,driver}'='openai_messages'
+                   AND p.data#>'{agent_run,request_run_id}'=to_jsonb(i.id)
+                   AND p.data#>'{native_external,attempt_id}'=i.request#>'{origin,attempt_id}'
+                   AND p.data#>'{native_external,lease_token}'=i.authority#>'{origin_claim,lease_token}'))
+         WHERE i.id=$1 AND i.request->>'purpose'='agent.exec'
+           AND NOT w.cancel_requested AND w.deleted_at IS NULL
+           AND p.worker_id=$2 AND p.phase='DISPATCH' AND w.lease_owner=$2
+           AND ((w.status='EXEC' AND p.status='CLAIMED' AND p.lease_token=w.lease_token
+                AND p.finished_at IS NULL)
+             OR (w.status='DISPATCH' AND w.lease_token IS NULL AND p.finished_at IS NOT NULL))",
+    )
+    .bind(inference)
+    .bind(WORKER)
+    .fetch_optional(&mut **tx)
+    .await?
+    else {
+        return Ok((false, false));
+    };
+    let hold = hold
+        || (running
+            && super::native_recovery::hold_target(tx, id, false)
+                .await?
+                .is_some());
+    Ok((hold, stop))
+}
+
+/// Keep execution controls on the same transitions as the native Work API.
+/// The caller checks the inference revision under the owner lock. Recheck
+/// the current attempt here so an older inference can never control a retry.
+pub(crate) async fn control_execution(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &crate::core::user::Actor,
+    inference: Uuid,
+    action: &str,
+) -> Result<(), LaunchError> {
+    let user = actor.user.id;
+    if !authorize::lock_any(tx, user, actor.role_id, &["WORK_EDIT"]).await? {
+        return Err(LaunchError::Forbidden);
+    }
+    let global = authorize::lock_any(tx, user, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
+    let scope = Scope { user, global };
+    let (id, revision, paused): (Uuid, i32, bool) = sqlx::query_as(
+        "SELECT w.id, w.revision, w.paused
+         FROM public.llm_inferences i
+         JOIN public.work w ON w.id=(i.request#>>'{origin,work_id}')::uuid
+         JOIN public.work_attempts p ON p.work_id=w.id AND w.attempt_count=p.attempt_number
+             AND ((p.id=(i.request#>>'{origin,attempt_id}')::uuid
+                   AND p.data#>'{native_text,inference_id}'=to_jsonb(i.id))
+               OR ($5 AND w.status='EXEC' AND p.lease_token=w.lease_token
+                   AND p.status='CLAIMED' AND p.finished_at IS NULL
+                   AND i.authority#>>'{origin_claim,claim,driver}'='openai_messages'
+                   AND p.data#>'{agent_run,request_run_id}'=to_jsonb(i.id)
+                   AND p.data#>'{native_external,attempt_id}'=i.request#>'{origin,attempt_id}'
+                   AND p.data#>'{native_external,lease_token}'=i.authority#>'{origin_claim,lease_token}'))
+         JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
+         WHERE i.id=$1 AND i.request ? 'run_file' AND i.request->>'purpose'='agent.exec'
+           AND i.authority->>'source_kind'='work' AND i.authority->'source_id'=to_jsonb(w.id)
+           AND i.authority#>'{origin_claim,claim,attempt_id}'=i.request#>'{origin,attempt_id}'
+           AND i.requester_user_id=$2 AND (a.user_id=$2 OR $3) AND w.deleted_at IS NULL
+           AND NOT w.cancel_requested AND w.status IN ('EXEC','DISPATCH')
+           AND p.worker_id=$4 AND p.phase='DISPATCH'
+         FOR NO KEY UPDATE OF w FOR SHARE OF a",
+    )
+    .bind(inference)
+    .bind(user)
+    .bind(global)
+    .bind(WORKER)
+    .bind(action == "stop")
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(LaunchError::Conflict)?;
+    match action {
+        "pause" => hold_waiting(tx, scope, id).await,
+        "resume" if paused => {
+            prepare_human_resume(tx, scope, id).await?;
+            if release_dispatch(tx, id, user).await? != Some(inference) {
+                return Err(LaunchError::Conflict);
+            }
+            Ok(())
+        }
+        "stop" => cancel_in(tx, id, user, global, revision, "Cancelled by user.", false).await,
+        _ => Err(LaunchError::Conflict),
+    }
+}
 
 /// Human resume releases all manual holds. Canonicalize only manual
 /// reasons under the HTTP actor's existing edit and ownership locks.
@@ -96,6 +202,7 @@ pub(super) async fn hold_waiting(
         sqlx::query("UPDATE public.work SET paused=true,updated_at=clock_timestamp(),updated_by=$2,
            revision=revision+1,data=COALESCE(data,'{}') || '{\"pause_reasons\":[\"user\"]}'::jsonb WHERE id=$1")
            .bind(id).bind(scope.user).execute(&mut **tx).await?;
+        work_changed(tx, id).await?;
         crate::core::websocket::notify(tx, "task.update", None, serde_json::json!({"id":id})).await?;
     }
     Ok(())
@@ -154,6 +261,7 @@ async fn waiting_hold(
         .bind(hold)
         .execute(&mut **tx)
         .await?;
+        work_changed(tx, id).await?;
         crate::core::websocket::notify(tx, "task.update", None, serde_json::json!({"id":id})).await?;
     }
     Ok(Some(inference))
@@ -169,8 +277,8 @@ pub(super) async fn release_dispatch(
     if let Some(inference) = waiting_hold(tx, id, user, false).await? {
         return Ok(Some(inference));
     }
-    let inference = sqlx::query_scalar::<_, Uuid>(
-        "SELECT (a.data#>>'{native_text,inference_id}')::uuid
+    let inference = sqlx::query_as::<_, (Uuid, bool)>(
+        "SELECT (a.data#>>'{native_text,inference_id}')::uuid, w.paused
          FROM public.work w JOIN public.work_attempts a ON a.work_id=w.id AND a.attempt_number=w.attempt_count
          WHERE w.id=$1 AND w.status='DISPATCH' AND w.lease_owner=$2 AND w.lease_token IS NULL
            AND NOT w.cancel_requested AND w.deleted_at IS NULL
@@ -186,12 +294,15 @@ pub(super) async fn release_dispatch(
     .bind(WORKER)
     .fetch_optional(&mut **tx)
     .await?;
-    if inference.is_some() {
+    if let Some((_, paused)) = inference {
         sqlx::query("UPDATE public.work SET paused=false,data=data-'pause_reasons',next_attempt_at=clock_timestamp(),
              updated_by=$2,updated_at=clock_timestamp(),revision=revision+CASE WHEN paused THEN 1 ELSE 0 END WHERE id=$1")
             .bind(id).bind(user).execute(&mut **tx).await?;
+        if paused {
+            work_changed(tx, id).await?;
+        }
     }
-    Ok(inference)
+    Ok(inference.map(|(id, _)| id))
 }
 
 /// Correlated to the already scoped Work (alias `t`). The accepted Chat
@@ -226,7 +337,12 @@ pub(super) const QUEUED_CHAT_LINK: &str = r#"
          AND ack.messenger_user_id=input.sender_messenger_user_id
          AND ack.remote_message_id='standalone-round:' || r.id::text
          AND ack.metadata->'conversation_round_id'=to_jsonb(r.id)
-         AND ack.text=r.execution_result->>'result'
+         AND CASE WHEN i.request ? 'run_file' THEN
+               r.execution_result#>'{native_result,inference}'=to_jsonb(i.id)
+               AND r.execution_result#>'{native_result,attempt}'=to_jsonb(settled.id)
+               AND r.execution_result#>'{native_result,digest}'=settled.result->'run_file'
+               AND r.execution_result#>>'{native_result,answer_hash}'=encode(sha256(convert_to(ack.text,'UTF8')),'hex')
+             ELSE ack.text=r.execution_result->>'result' END
     WHERE l.work_id=t.id AND l.action_key=t.data->>'conversation_action_key'
       AND l.notification_lease_token IS NULL AND l.notification_lease_expires_at IS NULL
       AND l.notification_work_attempt_count=0
@@ -500,6 +616,8 @@ pub(super) async fn cancel_in(
         }
     }
 
+    cancel_external(transaction, work_id).await?;
+    work_changed(transaction, work_id).await?;
     Ok(())
 }
 
@@ -586,7 +704,8 @@ pub(super) async fn force_terminate(
              feedback=CASE WHEN status IN ('SUCCESS','ERROR') THEN feedback ELSE $2 END,
              lease_owner=CASE WHEN $3 THEN lease_owner END,
              lease_token=NULL,lease_expires_at=NULL,cancel_requested=false,next_attempt_at=NULL,
-             execution_result=CASE WHEN status='DISPATCH' AND data ? 'authorization_requests' AND (data ? 'native_retry' OR execution_result->>'disposition'='waiting_for_authorization') THEN NULL ELSE execution_result END,
+             execution_result=CASE WHEN status='DISPATCH' AND (execution_result ? 'native_parked'
+                 OR (data ? 'authorization_requests' AND (data ? 'native_retry' OR execution_result->>'disposition'='waiting_for_authorization'))) THEN NULL ELSE execution_result END,
              paused=false,data=CASE WHEN jsonb_typeof(data)='object' THEN data-ARRAY['pause_reasons','native_retry','authorization_requests','native_clarification','organization_clarification','clarification_deadline','clarification_interaction_id','clarification_questions'] ELSE data END,
              updated_by=$4,updated_at=clock_timestamp(),revision=revision+1
          WHERE id=$1 AND (status NOT IN ('SUCCESS','ERROR') OR lease_token IS NOT NULL
@@ -601,6 +720,9 @@ pub(super) async fn force_terminate(
     .execute(&mut **tx)
     .await?
     .rows_affected() != 0;
+    if changed {
+        cancel_external(tx, work_id).await?;
+    }
     if let Some(link) = queued_link {
         // An admitted Chat Work that never ran has no attempt to notify.
         sqlx::query(
@@ -615,6 +737,28 @@ pub(super) async fn force_terminate(
         .await?;
     }
     Ok(changed)
+}
+
+async fn cancel_external(
+    tx: &mut Transaction<'_, Postgres>,
+    work_id: Uuid,
+) -> Result<(), LaunchError> {
+    if let Some(run) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT i.id FROM public.work w JOIN public.work_attempts p
+           ON p.work_id=w.id AND p.attempt_number=w.attempt_count
+         JOIN public.llm_inferences i ON i.id=CASE
+             WHEN pg_input_is_valid(p.data#>>'{agent_run,request_run_id}','uuid')
+             THEN (p.data#>>'{agent_run,request_run_id}')::uuid END
+         WHERE w.id=$1 AND w.status='ERROR' AND p.worker_id=$2 AND p.data ? 'native_external'
+           AND i.authority->>'source_kind'='work' AND i.authority->'source_id'=to_jsonb(w.id)
+           AND i.authority#>>'{origin_claim,claim,driver}'='openai_messages'
+           AND p.data#>'{native_external,attempt_id}'=i.request#>'{origin,attempt_id}'
+           AND p.data#>'{native_external,lease_token}'=i.authority#>'{origin_claim,lease_token}'"
+    ).bind(work_id).bind(WORKER).fetch_optional(&mut **tx).await? {
+        crate::app::agent::execution::managed::cancel(tx, run)
+            .await.map_err(super::execution::store_error)?;
+    }
+    Ok(())
 }
 
 async fn cancel_question(

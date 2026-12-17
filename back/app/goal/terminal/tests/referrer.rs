@@ -97,6 +97,7 @@ async fn exercise_referrer(
         owner,
         reviewer,
         format!("http://{}/v1", listener.local_addr()?),
+        None,
     )
     .await?;
     if delegated {

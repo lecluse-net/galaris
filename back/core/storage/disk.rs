@@ -222,7 +222,7 @@ pub(super) fn root(path: &Path, id: Uuid) -> Result<File, DiskError> {
     Ok(root)
 }
 
-pub(super) fn open_root(path: &Path) -> Result<File, DiskError> {
+pub(crate) fn open_root(path: &Path) -> Result<File, DiskError> {
     if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
         return Err(DiskError::Unavailable);
     }
@@ -414,7 +414,7 @@ fn publish(root: &File, id: Uuid, bytes: &[u8], digest: [u8; 32]) -> Result<(), 
     Ok(())
 }
 
-fn link_anonymous(source: &File, directory: &File, name: &std::ffi::CStr) -> io::Result<()> {
+pub(crate) fn link_anonymous(source: &File, directory: &File, name: &std::ffi::CStr) -> io::Result<()> {
     let fd_path = CString::new(format!("/proc/self/fd/{}", source.as_raw_fd()))
         .expect("descriptor path is ASCII");
     // Follow this owned kernel descriptor to publish without replacement.
@@ -440,7 +440,7 @@ pub(super) fn open_file(root: &File, name: &[u8]) -> Result<File, DiskError> {
     Ok(file)
 }
 
-pub(super) fn open_path(
+pub(crate) fn open_path(
     directory: i32,
     path: &[u8],
     flags: i32,

@@ -46,6 +46,7 @@ fn respond_fixture(state: Arc<ProviderState>, body: Value, model: String) -> Res
         "limited",
         "truncated",
         "duplicate",
+        "stopped",
         "cancelled",
         "proposal",
         "unoffered",
@@ -104,7 +105,7 @@ fn respond_fixture(state: Arc<ProviderState>, body: Value, model: String) -> Res
             "part":{"type":"output_text","text":"","annotations":[]}})));
         yield Ok(frame("response.output_text.delta", 3, json!({"output_index":0,"content_index":0,"item_id":item_id,
             "delta":text})));
-        if matches!(case, "complete" | "cancelled") {
+        if matches!(case, "complete" | "stopped" | "cancelled") {
             state.release.acquire().await.unwrap().forget();
         }
         if case == "truncated" { return; }
@@ -240,6 +241,7 @@ async fn check_sse(
         ("limited", Some("response.incomplete"), "completed"),
         ("truncated", Some("error"), "failed"),
         ("duplicate", Some("error"), "failed"),
+        ("stopped", Some("error"), "cancelled"),
         ("cancelled", None, "cancelled"),
     ] {
         let mut response = request(case).await.unwrap();
@@ -278,25 +280,51 @@ async fn check_sse(
                 assert_eq!(data["delta"], "Texte natif");
             }
         }
-        let saved: Value = sqlx::query_scalar(
-            "SELECT payload->'frame' FROM public.llm_call_events WHERE call_id=$1
-             AND payload->>'kind'='responses_frame' AND payload#>>'{frame,type}'='response.output_text.delta'",
-        ).bind(call).fetch_one(pool).await.unwrap();
-        assert_eq!(saved["delta"], "Texte natif");
+        let run = Uuid::parse_str(&inference).unwrap();
+        let (attempt, compact): (Uuid, bool) = sqlx::query_as(
+            "SELECT inference_attempt_id, NOT EXISTS (
+               SELECT FROM public.llm_call_events WHERE call_id=$1 AND payload->>'kind'='responses_frame'
+             ) FROM public.llm_calls WHERE id=$1",
+        )
+        .bind(call)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert!(compact);
+        let store = crate::app::llm::store::InferenceStore::new(pool.clone());
+        let saved = store.read_native_responses_frames(run, attempt, 0, 4).await.unwrap();
+        assert_eq!(saved.frames.len(), 4);
+        assert_eq!(saved.frames[3].1, call);
+        assert_eq!(saved.frames[3].2["delta"], "Texte natif");
         if case == "complete" {
-            assert_eq!(
-                sqlx::query_scalar::<_, String>("SELECT status FROM public.llm_calls WHERE id=$1")
-                    .bind(call)
-                    .fetch_one(pool)
-                    .await
-                    .unwrap(),
-                "running"
+            assert!(
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT status='running' AND upstream_request_id IS NULL AND first_output_at IS NULL
+                     FROM public.llm_calls WHERE id=$1",
+                )
+                .bind(call)
+                .fetch_one(pool)
+                .await
+                .unwrap()
             );
             state.release.add_permits(1);
+        } else if case == "stopped" {
+            let stop = client
+                .post(format!("{root}/inferences/{inference}/commands"))
+                .bearer_auth(owner)
+                .json(&json!({"action":"stop"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(stop.status(), StatusCode::OK);
+            assert!(store.read_native_responses_frames(run, attempt, 0, 4).await.unwrap().frames.is_empty());
         }
         if let Some(expected) = expected {
             let mut terminals = vec![];
             while let Some((kind, data)) = event(&mut response, &mut buffer).await {
+                if case == "stopped" {
+                    assert_eq!(kind, "error", "no provider frames after stop");
+                }
                 if matches!(
                     kind.as_str(),
                     "response.completed" | "response.incomplete" | "error"
@@ -313,15 +341,21 @@ async fn check_sse(
         drop(response);
         tokio::time::timeout(Duration::from_secs(6), async {
             loop {
-                let row:(String,Option<String>,String,i32,i32,bool) = sqlx::query_as(
-                    "SELECT status,upstream_request_id,response_text,input_tokens,output_tokens,stream FROM public.llm_calls WHERE id=$1",
+                let row:(String,Option<String>,String,i32,i32,bool,bool) = sqlx::query_as(
+                    "SELECT status,upstream_request_id,response_text,input_tokens,output_tokens,stream,
+                       first_output_at IS NOT NULL FROM public.llm_calls WHERE id=$1",
                 ).bind(call).fetch_one(pool).await.unwrap();
                 if row.0 != "running" {
                     assert_eq!(row.0,journal_status,"{case}");
                     assert!(row.5);
+                    assert_eq!(row.1,Some(format!("resp_native_{case}")));
+                    assert!(row.6, "first output lost on {case}");
                     if journal_status == "completed" {
-                        assert_eq!(row.1,Some(format!("resp_native_{case}")));
-                        assert_eq!(row.2,"Texte natif");
+                        assert!(row.2.is_empty());
+                        let mut tx = pool.begin().await.unwrap();
+                        let receipt = crate::app::llm::store::physical_result(&mut tx, run, call)
+                            .await.unwrap().unwrap();
+                        assert_eq!(receipt["result"], "Texte natif");
                         assert_eq!((row.3,row.4),(13,6));
                     }
                     break;
@@ -352,7 +386,7 @@ async fn check_sse(
             .unwrap()
             .contains("never-forward-provider-message")
     );
-    assert_eq!(state.count.load(Ordering::SeqCst), 6);
+    assert_eq!(state.count.load(Ordering::SeqCst), 7);
     for case in [
         "proposal",
         "unoffered",

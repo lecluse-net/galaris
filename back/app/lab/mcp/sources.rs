@@ -26,8 +26,6 @@ fn projection(key: &str) -> Result<&'static str, InferenceError> {
              UNION ALL SELECT id,'conversation_round',created_at,effective_objective FROM public.conversation_rounds
              WHERE topic_id IS NOT NULL AND contact_memory_item_id IS NOT NULL"),
         "topic_classification"=>Ok("SELECT id,'messenger_message' AS kind,created_at,text AS label FROM public.messenger_messages WHERE deleted_at IS NULL AND length(trim(text))>0"),
-        "planner"|"outcome_reflection"|"goal_tracking"=>Ok("SELECT id,'llm_call' AS kind,created_at,prompt AS label FROM public.llm_calls
-             WHERE deleted_at IS NULL AND status IN ('completed','success') AND system_prompt ILIKE ANY($4::text[])"),
         _=>Err(INVALID)
     }
 }
@@ -38,6 +36,7 @@ pub(in crate::app::lab) fn markers(key: &str) -> &'static [&'static str] {
             "%You produce cautious, reusable lessons from a bounded Work outcome evidence object%",
         ],
         "goal_tracking" => &[
+            "%Judge the original Goal against the recorded evidence. Select STOP only when every original criterion is verified by observations%",
             "%You decide whether a long-running Goal needs another work cycle%",
             "%You are the post-work evaluator for a long-running Goal%",
             "%You maintain the durable Markdown tracking for a long-running Goal%",
@@ -147,20 +146,28 @@ pub(super) async fn read(
                 .get("mechanism")
                 .and_then(Value::as_str)
                 .ok_or(INVALID)?;
-            let sql=format!("SELECT id AS source_id,kind AS source_kind,created_at,left(label,300) AS label FROM ({}) s
-                WHERE ($1::text IS NULL OR label ILIKE $1) ORDER BY created_at,id LIMIT $2 OFFSET $3",projection(key)?);
-            let mut query = sqlx::query_as::<_, Source>(&sql)
-                .bind(search)
-                .bind(page.limit + 1)
-                .bind(page.offset);
-            if !markers(key).is_empty() {
-                query = query.bind(markers(key))
-            }
-            for row in query
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(|_| InferenceError::Storage)?
-            {
+            let rows = if markers(key).is_empty() {
+                let sql=format!("SELECT id AS source_id,kind AS source_kind,created_at,left(label,300) AS label FROM ({}) s
+                    WHERE ($1::text IS NULL OR label ILIKE $1) ORDER BY created_at,id LIMIT $2 OFFSET $3",projection(key)?);
+                sqlx::query_as::<_, Source>(&sql)
+                    .bind(search)
+                    .bind(page.limit + 1)
+                    .bind(page.offset)
+                    .fetch_all(&mut **tx)
+                    .await
+                    .map_err(|_| InferenceError::Storage)?
+            } else {
+                crate::app::lab::sources::calls::sources(
+                    tx, key, search.as_deref(), page.limit + 1, page.offset,
+                )
+                .await?
+                .into_iter()
+                .map(|(source_id, created_at, label)| Source {
+                    source_id, created_at, source_kind: "llm_call".into(), label: Some(label),
+                })
+                .collect()
+            };
+            for row in rows {
                 let time = if row.created_at.timestamp_subsec_micros() == 0 {
                     "%F %T%:z"
                 } else {

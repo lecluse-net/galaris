@@ -166,7 +166,7 @@ impl Grant {
             tx,
             self.recipient.requester,
             claim.agent_id,
-            crate::app::llm::store::specialist::avatar::WorkSource {
+            crate::app::agent::execution::media::WorkSource {
                 work_id: claim.work_id,
                 attempt_id: claim.attempt_id,
                 run_id: claim.run_id,

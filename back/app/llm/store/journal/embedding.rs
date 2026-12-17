@@ -74,7 +74,7 @@ impl InferenceStore {
             .bind(&model.model)
             .execute(&mut **transaction)
             .await?;
-        Ok(DetachedCall(id))
+        Ok(DetachedCall::new(id))
     }
 
     pub(in crate::app::llm) async fn settle_embedding_call(

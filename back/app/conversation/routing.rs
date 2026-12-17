@@ -77,7 +77,10 @@ pub(crate) async fn decide(
     Ok(select(true, available))
 }
 
-pub(super) fn human_trace(objective: &str, language: &str) -> Result<Value, InferenceError> {
+fn human_decision(
+    objective: &str,
+    language: &str,
+) -> Result<(dispatch::DispatchDecision, Option<Route>), InferenceError> {
     let DispatchSelection::Deterministic {
         decision,
         reason: DispatchReason::HumanSender,
@@ -96,6 +99,18 @@ pub(super) fn human_trace(objective: &str, language: &str) -> Result<Value, Infe
     if decision.choice.route != Route::Exec || decision.choice.effort != Effort::Standard {
         return Err(InferenceError::Forbidden);
     }
+    Ok((decision, work_route_directive))
+}
+
+/// This projection is only valid for a verified human input. A Work
+/// directive in the message governs the future Work, never the Chat reply.
+pub(super) fn human_dispatch(objective: &str) -> Result<Value, InferenceError> {
+    let (decision, _) = human_decision(objective, "")?;
+    Ok(json!({"route":"exec", "effort":decision.choice.effort, "source":"policy"}))
+}
+
+pub(super) fn human_trace(objective: &str, language: &str) -> Result<Value, InferenceError> {
+    let (decision, work_route_directive) = human_decision(objective, language)?;
     let mut trace = json!(decision);
     trace["reasoning"] =
         json!("Human conversation. Direct execution without dispatcher inference.");

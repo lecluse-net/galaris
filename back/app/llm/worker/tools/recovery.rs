@@ -40,7 +40,7 @@ impl Turn {
         };
         let proof = if interrupted {
             Some(sqlx::query_scalar::<_,Value>(
-                "SELECT a.data->'native_tools' FROM public.work_attempts a
+                "SELECT p.data->'native_tools' FROM public.work_attempts a
                  JOIN public.work_attempts p ON p.work_id=a.work_id AND p.id=$4 AND p.attempt_number=a.attempt_number-1
                  JOIN public.llm_inferences i ON p.data#>'{native_text,inference_id}'=to_jsonb(i.id)
                  WHERE a.id=$1 AND a.work_id=$2 AND a.lease_token=$3 AND a.status='CLAIMED' AND a.finished_at IS NULL
@@ -50,7 +50,12 @@ impl Turn {
                       OR (p.status='CANCELLED' AND p.data ? 'native_pause_by'
                           AND i.status IN ('completed','failed','stopped','interrupted')))
                    AND i.request->'run_id'=to_jsonb($5::uuid) AND i.authority#>'{origin_claim,claim,attempt_id}'=to_jsonb(p.id)
-                   AND p.data->'native_tools'=a.data->'native_tools' FOR SHARE OF p,i")
+                   AND (p.data->'native_tools'=a.data->'native_tools'
+                     OR a.data->'native_tools'=jsonb_build_object(
+                       'effects',p.data#>'{native_tools,effects}',
+                       'record','restore:v1:'||encode(sha256(convert_to((p.data->'native_tools')::text,'UTF8')),'hex'),
+                       'recovery','restore:v1:'||p.id::text))
+                   FOR SHARE OF p,i")
                 .bind(claim.attempt_id).bind(claim.work_id).bind(lease_token).bind(predecessor).bind(request.run_id)
                 .fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?)
         } else {
@@ -69,10 +74,16 @@ impl Turn {
             .map_err(|_| InferenceError::Storage)?
             .ok_or(InferenceError::Forbidden)?
         };
-        let Some(mut proof) = proof else {
+        let Some(proof) = proof else {
             return Ok(None);
         };
         let key = encryption.ok_or(InferenceError::Forbidden)?;
+        let source = if interrupted {
+            predecessor
+        } else {
+            claim.attempt_id
+        };
+        let mut proof = checkpoint::read(tx, claim.work_id, source, Kind::Tools, &proof).await?;
         let decode = |field: &str| {
             key.decrypt(proof[field].as_str().ok_or(InferenceError::Forbidden)?)
                 .map_err(|_| InferenceError::Forbidden)
@@ -82,16 +93,7 @@ impl Turn {
             serde_json::from_str(&record).map_err(|_| InferenceError::Forbidden)?;
         let mut data: Value =
             serde_json::from_str(&decode("recovery")?).map_err(|_| InferenceError::Forbidden)?;
-        if (work, attempt, run)
-            != (
-                claim.work_id,
-                if interrupted {
-                    predecessor
-                } else {
-                    claim.attempt_id
-                },
-                request.run_id,
-            )
+        if (work, attempt, run) != (claim.work_id, source, request.run_id)
             || reads.is_empty()
             || data["version"] != 1
             || data["receipt_digest"] != hex::encode(Sha256::digest(record.as_bytes()))
@@ -166,6 +168,10 @@ impl Turn {
             proof["recovery"] = json!(
                 key.encrypt(&serde_json::to_string(&data).map_err(|_| InferenceError::Storage)?)
             );
+            let Context::Work { claim, .. } = &turn.context else {
+                return Err(InferenceError::Forbidden);
+            };
+            let proof = checkpoint::stage(tx, claim, token, Kind::Tools, proof).await?;
             let changed = sqlx::query(
                 "UPDATE public.work_attempts SET data=jsonb_set(data,'{native_tools}',$3::jsonb)
                  WHERE id=$1 AND lease_token=$2 AND status='CLAIMED' AND finished_at IS NULL",

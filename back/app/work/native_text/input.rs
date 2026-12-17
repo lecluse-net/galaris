@@ -18,8 +18,8 @@ pub(crate) async fn resume(
     let input =
         json!({"question_id":id,"question":question["question"],"response":question["response"]})
             .to_string();
-    let (previous,cost,claim,frozen,paused,decision):(Uuid,f64,Value,Value,bool,Option<Uuid>)=sqlx::query_as(
- "SELECT p.id,w.cost,p.data#>'{native_text,claim}',i.request,w.paused,CASE WHEN w.goal_id IS NOT NULL THEN (w.dispatch_result#>>'{decision_inference,inference_id}')::uuid END FROM public.work w
+    let (previous,cost,claim,inference,frozen,paused,decision):(Uuid,f64,Value,Uuid,Value,bool,Option<Uuid>)=sqlx::query_as(
+ "SELECT p.id,w.cost,p.data#>'{native_text,claim}',i.id,i.request,w.paused,CASE WHEN w.goal_id IS NOT NULL THEN (w.dispatch_result#>>'{decision_inference,inference_id}')::uuid END FROM public.work w
  JOIN public.work_attempts p ON p.work_id=w.id AND p.attempt_number=w.attempt_count AND p.status='SUCCESS' AND p.data ? 'native_input'
  JOIN public.llm_inferences i ON to_jsonb(i.id)=p.data#>'{native_text,inference_id}' AND i.status='paused'
  AND i.authority#>'{origin_claim,claim}'=p.data#>'{native_text,claim}' AND i.authority#>'{origin_claim,lease_token}'=to_jsonb(p.lease_token)
@@ -47,6 +47,8 @@ pub(crate) async fn resume(
     }
     check_capacity(tx, work, agent, user, target.parallel_work_items).await?;
     let old: WorkClaim = serde_json::from_value(claim).map_err(|_| LaunchError::Forbidden)?;
+    let frozen = crate::app::llm::store::hydrate_input(inference, frozen)
+        .await.map_err(|_| InferenceError::Storage)?;
     let mut stored: InferenceRequest =
         serde_json::from_value(frozen).map_err(|_| LaunchError::Forbidden)?;
     let language = ["en", "fr", "zh"]

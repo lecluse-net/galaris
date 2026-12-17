@@ -13,16 +13,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     app::{
+        agent::execution::media::{ImageCall as Call, ImageOutcome as Outcome, SpecialistError, admit_image},
         harness::contracts::InferenceError,
-        llm::{
-            model_admission::{
-                AdmissionError,
-                specialist::avatar::{AvatarModel, select_default_in, select_delegated_in},
-            },
-            store::specialist::{
-                SpecialistError,
-                avatar::{Call, Outcome, begin_in},
-            },
+        llm::model_admission::{
+            AdmissionError,
+            specialist::avatar::{AvatarModel, select_default_in, select_delegated_in},
         },
     },
     core::params::crypto::Encryption,
@@ -103,7 +98,7 @@ enum Source {
     Agent(i32),
 }
 
-pub(crate) use crate::app::llm::store::specialist::avatar::WorkSource;
+pub(crate) use crate::app::agent::execution::media::WorkSource;
 struct Job {
     preferred: Option<Pixels>,
     work: Option<WorkSource>,
@@ -214,14 +209,17 @@ async fn reserve(
     attempt: native::Attempt,
     retry: bool,
 ) -> Result<Prepared, Error> {
-    let trace = json!({
-        "prompt":job.prompt,
-        "history":[{"role":"user","content":job.prompt}],
-        "preferred_size":job.preferred.map(|v|json!({"width":v.width,"height":v.height})),
-        "selected_size":attempt.selected.as_ref().map(|size| json!({"width":size.pixels.width,"height":size.pixels.height})),
-        "retry_same_model_without_resolution":retry,
-    });
-    let call = begin_in(tx, &model, job.target, &trace, job.work).await?;
+    let call = admit_image(
+        tx,
+        &model,
+        job.target,
+        job.work,
+        &job.prompt,
+        job.preferred.map(|v| (v.width, v.height)),
+        attempt.selected.as_ref().map(|size| (size.pixels.width, size.pixels.height)),
+        retry,
+    )
+    .await?;
     Ok(Prepared {
         job,
         model,

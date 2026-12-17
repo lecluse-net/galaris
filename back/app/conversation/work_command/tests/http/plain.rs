@@ -404,10 +404,18 @@ async fn direct_work(
              JOIN public.llm_calls c ON c.inference_attempt_id=a.id
              JOIN public.work_attempts t ON t.id=c.work_attempt_id
              WHERE i.id=$1 AND c.work_id=$2 AND c.purpose='agent.dispatch' AND c.llm_id=$3
-               AND i.request#>>'{output,spec,contract}'='galaris.dispatcher.active/v5'
+               AND i.request ? 'run_file'
                AND t.phase='CREATE' AND t.attempt_number=1 AND a.result IS NOT NULL AND a.final_sequence IS NOT NULL)",
         ).bind(dispatched).bind(outcome.work).bind(low).fetch_one(&pool).await.unwrap();
         assert!(traced);
+        let frozen = crate::app::llm::store::InferenceStore::new(pool.clone())
+            .read(dispatched)
+            .await
+            .unwrap();
+        assert_eq!(
+            frozen.request["output"]["spec"]["contract"],
+            "galaris.dispatcher.active/v5"
+        );
         let leaves: Vec<Leaf> = sqlx::query_as(
             "SELECT t.id,t.status::text,t.cost,t.execution_result->>'result' AS result,
                     t.messenger_connection_id IS NULL AND t.messenger_message_id IS NULL

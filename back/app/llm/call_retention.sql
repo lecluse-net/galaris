@@ -14,16 +14,17 @@
     SELECT id FROM live
 ), classified AS NOT MATERIALIZED (
     SELECT c.id, c.xmin AS version, c.completed_at, CASE
-      WHEN c.inference_attempt_id IS NOT NULL AND NOT EXISTS (
+      WHEN parent.attempt IS NOT NULL AND NOT EXISTS (
           SELECT FROM public.llm_inference_attempts a
           JOIN public.llm_inferences i ON i.id = a.inference_id
-          WHERE a.id = c.inference_attempt_id
+          WHERE a.id = parent.attempt
             AND a.status IN ('completed','failed','stopped','paused','interrupted')
             AND a.completed_at IS NOT NULL AND a.final_sequence IS NOT NULL AND a.result IS NOT NULL
             AND CASE WHEN policy.cutoff IS NULL THEN i.status IN ('completed','failed','stopped')
                      ELSE a.completed_at < policy.cutoff END
       ) THEN 'inference'
-      WHEN c.status NOT IN ('completed','error','cancelled') THEN 'active'
+      WHEN c.status NOT IN ('completed','error','cancelled')
+        AND NOT (c.status='failed' AND trace.file_backed) THEN 'active'
       WHEN c.completed_at IS NULL OR (policy.cutoff IS NOT NULL AND
           (c.completed_at >= policy.cutoff OR c.updated_at IS NULL OR c.updated_at >= policy.cutoff)) THEN 'recent'
       WHEN c.conversation_round_id IS NOT NULL AND NOT EXISTS (
@@ -48,8 +49,32 @@
       ELSE 'eligible' END AS reason
     FROM supervisable_calls s JOIN public.llm_calls c ON c.id = s.id
     CROSS JOIN policy
+    -- The gateway owns its provider permit independently. Clearance still
+    -- depends on settlement of the exact attempt that authorized the call.
+    CROSS JOIN LATERAL (
+        SELECT coalesce(c.inference_attempt_id, (
+            SELECT CASE WHEN pg_input_is_valid(e.payload#>>'{request,gateway_attempt}', 'uuid')
+                        THEN (e.payload#>>'{request,gateway_attempt}')::uuid END
+            FROM public.llm_call_events e
+            WHERE c.agent_run_id IS NOT NULL AND e.call_id=c.id AND e.sequence=1
+              AND e.inference_id IS NULL AND e.payload->'request' ? 'run_file'
+              AND e.payload#>>'{producer,parent,call_id}'=c.agent_run_id::text
+              AND e.payload#>'{producer,parent,attempt_id}'=e.payload#>'{request,gateway_attempt}'
+        )) AS attempt
+    ) parent
+    CROSS JOIN LATERAL (
+        SELECT EXISTS (
+            SELECT FROM public.llm_inference_attempts a
+            JOIN public.llm_inferences i ON i.id=a.inference_id
+            WHERE a.id=parent.attempt AND i.request ? 'run_file'
+        ) OR (c.inference_attempt_id IS NULL
+          AND c.purpose IN ('image.generation','audio.transcription')
+          AND EXISTS (SELECT FROM public.llm_call_events e
+            WHERE e.call_id=c.id AND e.sequence=1 AND e.inference_id IS NULL
+              AND e.payload->'request' ? 'media_trace')) AS file_backed
+    ) trace
     WHERE policy.cutoff IS NULL OR c.system_prompt <> '' OR c.raw_response <> '' OR c.response_text <> ''
        OR c.reasoning <> '' OR c.request_messages <> '[]'::jsonb
        OR (c.usage->>'trace_retention' IS DISTINCT FROM 'expired'
-           AND (c.prompt <> '' OR c.tool_calls <> '[]'::jsonb))
+           AND (c.prompt <> '' OR c.tool_calls <> '[]'::jsonb OR trace.file_backed))
 )

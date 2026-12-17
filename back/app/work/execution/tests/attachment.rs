@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::mcp::native::{Context, ToolReceipt};
+use crate::app::work::execution::checkpoint::{self, Kind};
 
 pub(crate) async fn exercise_attachment(
     pool: &PgPool,
@@ -64,13 +65,21 @@ pub(crate) async fn exercise_attachment(
     })
     .await?;
     let mut tx = pool.begin().await?;
-    let record: String =
-        sqlx::query_scalar("SELECT data#>>'{native_tools,record}' FROM work_attempts WHERE id=$1")
+    let proof: Value =
+        sqlx::query_scalar("SELECT data->'native_tools' FROM work_attempts WHERE id=$1")
             .bind(claim.attempt_id)
             .fetch_one(&mut *tx)
             .await?;
+    let proof = checkpoint::read(
+        &mut tx,
+        claim.work_id,
+        claim.attempt_id,
+        Kind::Tools,
+        &proof,
+    )
+    .await?;
     let (_, _, _, reads): (Uuid, Uuid, Uuid, Vec<ToolReceipt>) =
-        serde_json::from_str(&key.decrypt(&record)?)?;
+        serde_json::from_str(&key.decrypt(proof["record"].as_str().unwrap())?)?;
     assert_eq!(reads.len(), 2);
     let ctx = Context::Work { claim, lease_token };
     for read in &reads {

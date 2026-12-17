@@ -105,6 +105,8 @@ async fn postgres_work_forced_plan_needs_the_deterministic_dispatch_receipt() ->
             .bind(valid.inference_id)
             .fetch_one(&mut *tx)
             .await?;
+    assert!(request.get("prompt").is_none());
+    let request = crate::app::llm::store::hydrate_input(valid.inference_id, request).await?;
     let request = InferenceRequest::deserialize(&request)?;
     let authority = InferenceAuthority::deserialize(&authority)?;
     assert!(
@@ -244,6 +246,14 @@ async fn postgres_work_planner_reserves_high_and_bounds_physical_output_correcti
         let [first_call, second_call] = corrected.attempts[0].call_ids.as_slice() else {
             panic!("a corrected plan must have two physical receipts")
         };
+        let mut db = pool.acquire().await?;
+        for call in [first_call, second_call] {
+            let trace = crate::app::llm::store::hydrate_trace(&mut db, *call).await?
+                .expect("an authorized inspection can recover the planner's original context");
+            assert_eq!(trace["system_prompt"], corrected.request["system_prompt"]);
+            assert_eq!(trace["request_messages"], corrected.request["history"]);
+        }
+        drop(db);
         let rejected: (String, Value) = sqlx::query_as(
             "SELECT c.status,e.payload FROM public.llm_calls c JOIN public.llm_call_events e ON e.call_id=c.id
              WHERE c.id=$1 AND e.payload->>'kind'='result'",

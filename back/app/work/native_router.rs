@@ -570,6 +570,7 @@ async fn retry(
     .map_err(|error| map_error(error, &headers))?
         && !native_text::retry_external(
             &mut tx,
+            &crate::app::llm::store::InferenceStore::new(state.pool.clone()),
             scope,
             actor.role_id,
             work_id,

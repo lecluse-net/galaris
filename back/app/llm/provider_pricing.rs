@@ -267,8 +267,7 @@ mod tests {
             ..Default::default()
         };
         let store = InferenceStore::new(state.pool.clone());
-        store
-            .create(run_id, &json!(request), &authority, false)
+        crate::app::agent::execution::submit_owned(&store, run_id, &json!(request), &authority, false)
             .await
             .unwrap();
         execute(run_id, &store, &state.pool, None, &state.shutdown)

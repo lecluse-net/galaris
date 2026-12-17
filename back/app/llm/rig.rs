@@ -50,6 +50,8 @@ pub(crate) use native_tools::ToolTurn;
 mod physical_call;
 mod responses_transport;
 mod retry_history;
+#[cfg(test)]
+pub(crate) mod scripted;
 mod structured_tools;
 mod tool_name;
 
@@ -459,9 +461,55 @@ impl RigDriver {
         &self,
         request: &InferenceRequest,
     ) -> Result<(), InferenceError> {
-        let request = InferenceFacade::request_for_driver(request)?;
-        let relaxed = needs_relaxed_tool(&request.output);
-        let completion = self.completion_request(request, None, None)?;
+        self.check_encoding(request, false)
+    }
+
+    /// Direct v1 callers supply explicit options. Reject an encoding that
+    /// would drop a control or replace it with a provider default.
+    pub(crate) fn validate_direct_request(
+        &self,
+        request: &InferenceRequest,
+    ) -> Result<(), InferenceError> {
+        self.check_encoding(request, true)
+    }
+
+    fn check_encoding(
+        &self,
+        request: &InferenceRequest,
+        strict: bool,
+    ) -> Result<(), InferenceError> {
+        let prepared = InferenceFacade::request_for_driver(request)?;
+        let relaxed = needs_relaxed_tool(&prepared.output);
+        let mut completion = self.completion_request(prepared, None, None)?;
+        if strict {
+            let parameters = &request.parameters;
+            let effort = parameters.additional.get("reasoning_effort");
+            let reasoning = completion
+                .options
+                .reasoning
+                .and_then(|reasoning| match reasoning {
+                    Reasoning::Off => Some("none"),
+                    Reasoning::Effort(effort) => Some(effort.as_str()),
+                    _ => None,
+                })
+                .or_else(|| {
+                    let raw = completion.additional_params.as_ref()?;
+                    raw["reasoning_effort"]
+                        .as_str()
+                        .or_else(|| raw.pointer("/reasoning/effort")?.as_str())
+                });
+            if parameters.temperature.is_some() && parameters.temperature != completion.temperature
+                || parameters.top_p.is_some() && parameters.top_p != completion.options.top_p
+                || parameters.max_output_tokens.is_some()
+                    && parameters.max_output_tokens != completion.max_tokens
+                || effort.is_some_and(|requested| requested.as_str() != reasoning)
+            {
+                return Err(InferenceError::InvalidRequest(
+                    "Unsupported explicit model control",
+                ));
+            }
+            completion.options.on_unsupported = Some(OnUnsupported::Error);
+        }
         let chat = self
             .chat_wire
             .as_ref()

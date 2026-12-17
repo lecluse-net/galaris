@@ -1,9 +1,10 @@
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
+use tower_service::Service;
 
 use super::*;
-use crate::app::llm::rig::provider_transport;
+use crate::app::llm::{rig::provider_transport, store::{files, stream}};
 
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
@@ -60,6 +61,7 @@ async fn postgres_inference_http_management_visibility_does_not_transfer_executi
         secure_cookies: false,
         shutdown: CancellationToken::new(),
     };
+    let mut history = history_routes().with_state(state.clone());
     let server = tokio::spawn(async move {
         axum::serve(listener, routes().with_state(state))
             .await
@@ -86,6 +88,16 @@ async fn postgres_inference_http_management_visibility_does_not_transfer_executi
     assert_eq!(response.status(), StatusCode::ACCEPTED);
     let prepared: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
     let id: Uuid = serde_json::from_value(prepared["id"].clone()).unwrap();
+    let projection: Value = sqlx::query_scalar("SELECT request FROM llm_inferences WHERE id=$1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(projection["run_file"].is_string());
+    assert!(!projection.to_string().contains("Synthetic prompt"));
+    assert_eq!(prepared["request"]["prompt"], "Synthetic prompt");
+    assert!(prepared["request"].get("run_file").is_none());
+    assert!(prepared["request"].get("execution").is_none());
     let read = format!("{url}/{id}");
     let command = format!("{read}/commands");
     let snapshot = client
@@ -97,6 +109,7 @@ async fn postgres_inference_http_management_visibility_does_not_transfer_executi
     assert_eq!(snapshot.status(), StatusCode::OK);
     let snapshot: Value = serde_json::from_slice(&snapshot.bytes().await.unwrap()).unwrap();
     assert_eq!(snapshot["status"], "prepared");
+    assert_eq!(snapshot["request"], prepared["request"]);
 
     let send = |token: &str, action: &str| {
         client
@@ -183,6 +196,23 @@ async fn postgres_inference_http_management_visibility_does_not_transfer_executi
         .execute(&pool)
         .await
         .unwrap();
+    // Keep an open response unpolled while the journal is completed and
+    // pruned. This avoids a timing race with the loopback HTTP client.
+    let pending = history
+        .call(
+            axum::http::Request::builder()
+                .uri(format!("/api/llm/openai/inferences/{id}/events"))
+                .header("authorization", format!("Bearer {owner}"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pending.status(), StatusCode::OK);
+    let attempt = store.read(id).await.unwrap().attempts[0].id;
+    let mut writer = stream::Writer::open(id, attempt, Uuid::new_v4()).await.unwrap();
+    writer.append_deltas(&["Temporary output"]).await.unwrap();
+    drop(writer);
     assert_eq!(
         send(&owner, "pause").await.unwrap().status(),
         StatusCode::OK
@@ -200,6 +230,19 @@ async fn postgres_inference_http_management_visibility_does_not_transfer_executi
         .unwrap();
     assert_eq!(published.status(), StatusCode::OK);
     assert!(published.text().await.unwrap().contains("event: result"));
+    stream::purge(&files::directory(id).unwrap(), id, attempt).unwrap();
+    let body = axum::body::to_bytes(pending.into_body(), 4096).await.unwrap();
+    assert_eq!(&body[..], b"event: error\ndata: {\"code\":\"cursor_expired\"}\n\n");
+    let expired = client.get(&events).bearer_auth(&owner).send().await.unwrap();
+    assert_eq!(expired.status(), StatusCode::CONFLICT);
+    let end = client
+        .get(format!("{events}?after_sequence=1"))
+        .bearer_auth(&owner)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(end.status(), StatusCode::OK);
+    assert!(end.text().await.unwrap().contains("event: result"));
     for action in ["resume", "replay"] {
         assert_eq!(
             send(&manager, action).await.unwrap().status(),
@@ -239,14 +282,59 @@ async fn postgres_inference_http_management_visibility_does_not_transfer_executi
         send(&owner, "resume").await.unwrap().status(),
         StatusCode::OK
     );
-    assert_eq!(
-        send(&owner, "replay").await.unwrap().status(),
-        StatusCode::OK
-    );
+    let replay = send(&owner, "replay").await.unwrap();
+    assert_eq!(replay.status(), StatusCode::OK);
+    let receipt: Value = serde_json::from_slice(&replay.bytes().await.unwrap()).unwrap();
+    let replay_id = receipt["replay_id"].as_str().unwrap();
+    let replay = client
+        .get(format!("{url}/{replay_id}"))
+        .bearer_auth(&owner)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(replay.status(), StatusCode::OK);
+    let replay: Value = serde_json::from_slice(&replay.bytes().await.unwrap()).unwrap();
+    assert_eq!(replay["request"], prepared["request"]);
+    assert_ne!(replay["id"], prepared["id"]);
+
+    let claim = store.claim(id).await.unwrap().unwrap();
+    let attempt = claim.lease.attempt_id;
+    let call = Uuid::new_v4();
+    let mut writer = stream::Writer::open(id, attempt, call).await.unwrap();
+    writer.append_deltas(&["Visible"]).await.unwrap();
+    assert_eq!(send(&owner, "stop").await.unwrap().status(), StatusCode::OK);
+    assert!(writer.append_deltas(&["Revoked"]).await.is_err());
+    drop(writer);
+    // Simulate a batch already in flight on another worker. A local
+    // cancellation alone cannot prevent that batch from reaching disk.
+    let mut late = stream::Writer::open(id, attempt, Uuid::new_v4()).await.unwrap();
+    late.append_deltas(&["Late"]).await.unwrap();
+    let page = store.read_events(id, attempt, 0, 20).await.unwrap();
+    assert_eq!(page.events.len(), 1);
+    assert_eq!(page.events[0].sequence, 1);
+    assert!(store.read_events(id, attempt, 1, 20).await.unwrap().events.is_empty());
+    drop(late);
+
+    sqlx::query("UPDATE public.user_tokens SET enabled=false WHERE user_id=$1")
+        .bind(owner_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let run = replay_id.parse().unwrap();
+    Box::pin(crate::app::llm::worker::execute(
+        run, &store, &pool, None, &CancellationToken::new(),
+    ))
+    .await
+    .unwrap();
+    let denied = store.read(run).await.unwrap();
+    assert_eq!(denied.status, super::super::store::InferenceState::Failed);
+    let attempt = denied.attempts.last().unwrap();
+    assert!(attempt.call_ids.is_empty());
+    assert_eq!(attempt.result.as_ref().unwrap()["metadata"]["error_code"], "forbidden");
     server.abort();
 }
 
-pub(in crate::app::llm) async fn token(pool: &PgPool, name: &str, manager: bool) -> (i32, String) {
+pub(crate) async fn token(pool: &PgPool, name: &str, manager: bool) -> (i32, String) {
     let marker = Uuid::new_v4();
     let user: i32 = sqlx::query_scalar(
         "INSERT INTO public.users(email,hashed_password,is_active)

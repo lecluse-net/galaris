@@ -8,6 +8,20 @@ a voice message without a caption and the following text. A failed offset write
 must roll back the message's files too. A caption must never trigger a text
 reply, even after contact approval.
 
+Run `make tests ARGS=postgres_chat_http_plain_work_run` to follow a Chat
+request through its completion notice. Rig handles Chat and routing. The
+Claude CLI executes the Work. The scenarios cover amendments while waiting,
+replacement and a single contribution. Revoking access before the peer
+replies or during synthesis must block delivery. The
+`postgres_chat_http_plain_work_peer_message` filter checks both messaging
+accounts as well.
+
+Run `make tests ARGS=postgres_chat_http_work_resume` to follow a Work from
+a Rig Chat round to its Claude Agent result. The test repeats the request
+after a failure and after a pause, restarts the worker and checks that only
+one new attempt runs. A pending clarification must remain on hold with a
+visible explanation.
+
 Run `make tests ARGS=postgres_work_official_claude_corrects_document` to
 submit a folder URI, then `document://` with the same draft. With or without
 approval, expect one explicit rejection, one document and one revision.
@@ -795,6 +809,45 @@ Full-page images remain available for document analysis. `app/document/tests/tes
 checks publication with document-owned images, immutable original bytes and preserved access,
 including absence of the editable paragraph from imported illustrations. The historical
 requirement for a screenshot of the synthetic spreadsheet without illustrations is retired.
+
+## Check the agent facade without a remote model
+
+`make tests ARGS=--agent-browser` opens the production bundle in Chromium
+on an isolated Docker network. It exercises the Rust server, PostgreSQL,
+permissions and Socket.IO. Only the model provider is simulated.
+
+1. In a task’s Conversation tab, request another task in the same project.
+   Find the permission request in Chat and reload before granting access once.
+2. Reopen the conversation. The test matches the permission request and
+   reply by message ID. It verifies that exactly one task was created after
+   approval and that the model received that task’s ID.
+3. Submit an `@work` request. The dispatcher chooses direct execution.
+   The displayed completion message must match the Socket.IO notification
+   and the delivery recorded by Work.
+
+The test links five physical calls to four admission receipts. The two
+calls on either side of the approval belong to the same attempt. It checks
+the Conversation and Work result references and recomputes the digests of
+all eight input and result files. Reloading the browser exercises client
+recovery. The worker loss scenario below covers recovery on the server.
+
+The local provider speaks the harness protocol. Tests use the actual driver,
+authorization checks and, for stateful journeys, disposable PostgreSQL.
+
+| Command | Guarantee |
+|---|---|
+| `make tests ARGS=app::llm::rig::scripted` | An unexpected, extra or missing generation fails the scenario. |
+| `make tests ARGS=app::agent::execution::` | A client can reconnect without a second charge. A stale command fails after two consecutive waits. The streaming test counts SQL statements for 10 and 10,000 fragments. |
+| `make tests ARGS=postgres_chat_approval_survives_worker_loss_without_repeating_the_effect` | After interruption, Chat returns the result of the same tool call to the model and the project contains exactly one task. |
+| `make tests ARGS=official_cli_` | The bundled Claude executable uses a local Messages server, including decision recovery and stream interruption. |
+
+In Chat, open the Documents panel after delivery and check the tool references,
+their order and current access. The test
+`postgres_chat_text_directory_rechecks_the_tool_before_delivery` compares the
+same round with and without its compact index. In the Lab, source searches
+cover historical inline calls and file-backed journals. The scenario
+`postgres_lab_call_candidates_filter_history_and_refresh_manager_scope`
+checks the matching content and loss of access.
 
 ## Collect failures before a release
 

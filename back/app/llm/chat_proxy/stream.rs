@@ -16,7 +16,7 @@ use axum::{
 };
 use chrono::Utc;
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio_util::sync::{CancellationToken, DropGuard};
 use uuid::Uuid;
 
@@ -25,7 +25,7 @@ use crate::{
         harness::contracts::{AIMessage, AIResult, MessageType, StreamMode, Usage},
         llm::store::{
             EventData, InferenceAction, InferenceAuthority, InferenceEvent, InferenceStore,
-            StoreError,
+            StoreError, stream,
         },
     },
     core::http::{ApiError, AppState},
@@ -59,7 +59,11 @@ async fn launch(
         if gone.is_cancelled() || shutdown.is_cancelled() {
             return;
         }
-        if let Err(error) = store.create(id, &request, &authority, false).await {
+        if let Err(error) = crate::app::agent::execution::submit_owned(
+            &store, id, &request, &authority, false,
+        )
+        .await
+        {
             #[cfg(test)]
             eprintln!("Chat request creation failed for {id}: {error}");
             let _ = ready.send(Err(error));
@@ -109,6 +113,7 @@ struct Reader {
     attempt: Uuid,
     cursor: i32,
     batch: VecDeque<InferenceEvent>,
+    controls: watch::Receiver<()>,
     terminal: bool,
     shutdown: CancellationToken,
     parts: HashMap<String, String>,
@@ -122,6 +127,9 @@ enum Reply {
 impl Reader {
     async fn next(&mut self, stream: bool) -> Result<Reply, ()> {
         loop {
+            if self.controls.has_changed().unwrap_or(false) {
+                self.batch.clear();
+            }
             if let Some(event) = self.batch.pop_front() {
                 self.cursor = event.sequence;
                 match event.data {
@@ -146,13 +154,15 @@ impl Reader {
             if self.terminal {
                 return Err(());
             }
+            self.controls = stream::controls(self.id, self.attempt);
             let page = tokio::select! {
                 biased;
                 _ = self.shutdown.cancelled() => return Err(()),
                 page = self.store.read_events(self.id, self.attempt, self.cursor, PAGE_SIZE) => page,
             }.map_err(|_| ())?;
-            let at_end = page.events.len() < PAGE_SIZE as usize;
-            self.terminal = page.state.is_terminal() && at_end;
+            // A disk page can stop at its byte limit before the event
+            // limit. A short page does not mean the final event was read.
+            self.terminal = page.state.is_terminal() && page.events.is_empty();
             self.batch = page.events.into();
             if self.batch.is_empty() && !self.terminal {
                 tokio::select! {
@@ -213,6 +223,7 @@ async fn open_reader(
             attempt,
             cursor: 0,
             batch: VecDeque::new(),
+            controls: stream::controls(id, attempt),
             terminal: false,
             shutdown: state.shutdown,
             parts: HashMap::new(),
@@ -272,6 +283,7 @@ struct NativeReader {
     shutdown: CancellationToken,
     cursor: i32,
     batch: VecDeque<(i32, Uuid, Value)>,
+    controls: watch::Receiver<()>,
     terminal: Option<Value>,
     ended: bool,
 }
@@ -279,6 +291,11 @@ struct NativeReader {
 impl NativeReader {
     async fn next(&mut self) -> Result<NativeReply, ()> {
         loop {
+            // A stop can invalidate the unconsumed portion of a live page.
+            // Restart from the last delivered frame, without polling per token.
+            if !self.ended && self.controls.has_changed().unwrap_or(false) {
+                self.batch.clear();
+            }
             if let Some((cursor, call, value)) = self.batch.pop_front() {
                 self.cursor = cursor;
                 return Ok(NativeReply::Frame { call, value });
@@ -289,6 +306,7 @@ impl NativeReader {
                     serde_json::from_value(result).map_err(|_| ())?,
                 )));
             }
+            self.controls = stream::controls(self.id, self.attempt);
             let page = tokio::select! {
                 biased;
                 _ = self.shutdown.cancelled() => return Err(()),
@@ -330,6 +348,7 @@ async fn respond_responses_sse(
         shutdown: state.shutdown,
         cursor: 0,
         batch: VecDeque::new(),
+        controls: stream::controls(id, attempt),
         terminal: None,
         ended: false,
     };

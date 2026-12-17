@@ -693,6 +693,10 @@ async fn submit(
         .validate_request(&request)
         .map_err(admission_error)?;
     let mut stored = serde_json::to_value(&request).map_err(|_| ApiError::internal())?;
+    if let Some(actor) = actor.as_ref() {
+        crate::app::agent::execution::bind_identity(&state.pool, actor, &mut stored)
+            .await.map_err(admission_error)?;
+    }
     if let Some(selector) = profile_selector {
         stored["correlation_ref"] = json!(selector);
         if let Some(effort) = request.parameters.additional.get("reasoning_effort") {

@@ -385,9 +385,8 @@ async fn create(
         .map_err(|error| map_admission_error(error, &headers))?;
 
     let mut stored = stored_request(&request, api, agent_id)?;
-    if agent_id.is_some() {
-        stored["direct_agent_role"] = json!(actor.role_id);
-    }
+    crate::app::agent::execution::bind_identity(pool, &actor, &mut stored)
+        .await.map_err(|error| map_admission_error(error, &headers))?;
     let store = InferenceStore::new(state.pool);
     let authority = InferenceAuthority {
         requester_user_id: Some(actor.user.id),
@@ -397,8 +396,7 @@ async fn create(
         subscription_fallback_prepared,
         ..Default::default()
     };
-    let id = store
-        .create(id, &stored, &authority, query.prepared)
+    let id = crate::app::agent::execution::submit_owned(&store, id, &stored, &authority, query.prepared)
         .await
         .map_err(|error| map_store_error(error, &headers))?;
     let snapshot = store
@@ -576,16 +574,35 @@ async fn events(
         )
     })?;
     let attempt_id = attempt.id;
+    // Detect an expired cursor while the HTTP status can still be changed.
+    let mut controls = super::store::stream::controls(id, attempt_id);
+    let first = store
+        .read_events(id, attempt_id, query.after_sequence, EVENT_PAGE_SIZE)
+        .await
+        .map_err(|error| map_store_error(error, &headers))?;
     let shutdown = state.shutdown.clone();
     let stream = async_stream::try_stream! {
         let mut cursor = query.after_sequence;
+        let mut first = Some(first);
         loop {
-            let batch = tokio::select! {
-                biased;
-                _ = shutdown.cancelled() => return,
-                batch = store.read_events(id, attempt_id, cursor, EVENT_PAGE_SIZE) => batch,
-            }
-                .map_err(|_| io::Error::other("Could not read the inference event journal"))?;
+            let batch = if let Some(page) = first.take() {
+                page
+            } else {
+                controls = super::store::stream::controls(id, attempt_id);
+                let page = tokio::select! {
+                    biased;
+                    _ = shutdown.cancelled() => return,
+                    batch = store.read_events(id, attempt_id, cursor, EVENT_PAGE_SIZE) => batch,
+                };
+                match page {
+                    Ok(page) => page,
+                    Err(StoreError::Conflict("cursor_expired")) => {
+                        yield Event::default().event("error").data(r#"{"code":"cursor_expired"}"#);
+                        return;
+                    }
+                    Err(_) => Err(io::Error::other("Could not read the inference event journal"))?,
+                }
+            };
             let terminal = batch.state.is_terminal();
             let empty = batch.events.is_empty();
             // A stream can outlive the session or the role that opened it.
@@ -595,6 +612,9 @@ async fn events(
                 return;
             }
             for event in &batch.events {
+                if !terminal && controls.has_changed().unwrap_or(false) {
+                    break;
+                }
                 let event = PublicEvent::from(event);
                 let terminal = event.result.is_some();
                 cursor = event.sequence;
@@ -731,6 +751,10 @@ async fn visible_inference(
         .map_err(|error| map_store_error(error, headers))?;
     if snapshot.request["schema_version"] == NATIVE_REQUEST
         && (!snapshot.request["api_request"].is_object()
+            // A domain's retry policy can use api_request too. Only an HTTP
+            // admission may publish a new run through this compatibility API.
+            || snapshot.request.get("run_file").is_some()
+                && snapshot.request["execution"]["origin"] != "api"
             || snapshot.request["private_contact_capture"] == true
             || super::document_summary::is_private_request(&snapshot.request))
     {
@@ -870,7 +894,7 @@ pub(super) fn map_store_error(error: StoreError, headers: &HeaderMap) -> ApiErro
 }
 
 #[cfg(test)]
-pub(super) mod ownership_tests;
+pub(crate) mod ownership_tests;
 
 #[cfg(test)]
 mod tests {

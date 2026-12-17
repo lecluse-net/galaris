@@ -209,6 +209,9 @@ impl Permit {
                     r.status,r.output,r.error FROM public.llm_document_analyses r
              JOIN public.agents a ON a.id=r.agent_id AND a.deleted_at IS NULL
              WHERE r.id=$1 AND jsonb_typeof(r.input->'uri')='string'
+               AND (NOT coalesce(r.checkpoint ? 'evidence_digest',false)
+                    OR (NOT coalesce(r.output ? 'answer',false)
+                        AND (r.status<>'success' OR jsonb_typeof(r.output->'answer_digest')='string')))
                AND coalesce(octet_length(r.output::text),0)+coalesce(octet_length(r.error::text),0)<=1000000
              FOR SHARE OF r,a").bind(id).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
         let revision = revision.unwrap_or(Value::Null);
@@ -226,6 +229,18 @@ impl Permit {
             )
         {
             return Err(DENIED);
+        }
+        let mut output = output;
+        if let Some(data) = output.as_mut()
+            && data.get("answer_digest").is_some()
+        {
+            if status != "success"
+                || data["source_sha256"] != checksum
+                || data.get("answer").is_some()
+            {
+                return Err(DENIED);
+            }
+            analyze::evidence::restore_answer(tx, id, owner, data).await?;
         }
         let error = if let Some(error) = error.filter(|v| !v.is_null()) {
             if !error["code"].is_string() || !error["message"].is_string() {

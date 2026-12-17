@@ -972,6 +972,10 @@ pub(super) async fn commands(
          JOIN llm_calls c ON c.inference_attempt_id=a.id JOIN llms m ON m.id=c.llm_id
          WHERE m.code=$1",
     ).bind(&code).fetch_one(pool).await?;
+    sqlx::query("DELETE FROM llm_execution_states WHERE inference_id=$1")
+        .bind(inference)
+        .execute(pool)
+        .await?;
     for statement in [
         "DELETE FROM llm_calls WHERE inference_attempt_id IN (SELECT id FROM llm_inference_attempts WHERE inference_id=$1)",
         "DELETE FROM llm_inference_attempts WHERE inference_id=$1",

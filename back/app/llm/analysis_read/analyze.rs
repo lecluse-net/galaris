@@ -7,6 +7,7 @@ const KIND: &str = "document_analysis";
 const PURPOSE: &str = "document.analysis";
 const BATCH: usize = 79000;
 const MAX_EVIDENCE: usize = 500000;
+pub(super) mod evidence;
 mod preparation;
 
 pub(crate) fn schema() -> Value {
@@ -105,7 +106,7 @@ pub(crate) async fn enqueue(
     .bind(args)
     .bind(before)
     .bind(
-        json!({"completed_batches":0,"observations":[],"source_sha256":before["source_sha256"],
+        json!({"completed_batches":0,"evidence_digest":"","evidence_chars":0,"source_sha256":before["source_sha256"],
             "batch_count":before["batch_count"]}),
     )
     .execute(&mut **tx)
@@ -144,11 +145,29 @@ impl Run {
         serde_json::from_value(self.checkpoint["completed_batches"].clone()).map_err(|_| DENIED)
     }
     fn batch(&self) -> Result<Uuid, InferenceError> {
-        Ok(Uuid::new_v5(
-            &self.id,
-            format!("document-batch:{}", self.number()?).as_bytes(),
-        ))
+        Ok(evidence::batch_id(self.id, self.number()?))
     }
+
+    fn pending_digest(&self, prompt: &str) -> String {
+        let mut hash = Sha256::new();
+        if self.checkpoint["evidence_digest"].is_string() {
+            // Revalidate the live question and ordered evidence even when
+            // the caller can reuse an already materialized prompt.
+            hash.update(
+                json!([
+                    self.id,
+                    self.input["question"],
+                    self.checkpoint["batch_count"],
+                    self.checkpoint["completed_batches"],
+                    self.checkpoint["evidence_digest"]
+                ])
+                .to_string(),
+            );
+        }
+        hash.update(prompt.as_bytes());
+        hex::encode(hash.finalize())
+    }
+
     async fn request(
         &self,
         tx: &mut Tx<'_>,
@@ -161,7 +180,7 @@ impl Run {
         }
         let count: usize =
             serde_json::from_value(self.checkpoint["batch_count"].clone()).map_err(|_| DENIED)?;
-        if count == 0
+        if !(1..512).contains(&count)
             || count >= self.input["max_calls"].as_u64().unwrap_or(256) as usize
             || (!live["batch_count"].is_null() && live["batch_count"] != count)
         {
@@ -169,16 +188,21 @@ impl Run {
         }
         let n = self.number()?;
         let question = self.input["question"].as_str().ok_or(DENIED)?;
-        let observations: Vec<String> =
-            serde_json::from_value(self.checkpoint["observations"].clone()).map_err(|_| DENIED)?;
-        if observations.len() != n || n > count {
+        let compact = self.checkpoint["evidence_digest"].is_string();
+        if n > count
+            || (!compact
+                && self.checkpoint["observations"]
+                    .as_array()
+                    .is_none_or(|v| v.len() != n))
+        {
             return Err(DENIED);
         }
-        let prompt = if n < count
-            && !live["published_pdf"].is_null()
+        // A consolidation is frozen at admission just like converted PDF text.
+        // Rechecking its exact digest avoids rereading all evidence per send.
+        let prompt = if ((n < count && !live["published_pdf"].is_null()) || (n == count && compact))
             && let Some(prompt) = prior
         {
-            if self.checkpoint["pending_digest"] != hex::encode(Sha256::digest(prompt.as_bytes())) {
+            if self.checkpoint["pending_digest"] != self.pending_digest(prompt) {
                 return Err(DENIED);
             }
             prompt.to_owned()
@@ -196,6 +220,7 @@ impl Run {
                 n + 1
             )
         } else {
+            let observations = self.observations(tx, count).await?;
             let prompt = format!(
                 "Question: {question}\nConsolidate observations. Retain citations and genuine uncertainty. Never infer unseen visual content.\n{}",
                 observations.join("\n\n")
@@ -358,17 +383,15 @@ impl Run {
         }
         if self.checkpoint["pending_inference"].is_null() {
             let request = self.request(tx, pages, None).await?;
-            if pages.is_some() {
-                self.checkpoint["pending_digest"] =
-                    json!(hex::encode(Sha256::digest(request.prompt.as_bytes())));
+            if pages.is_some() || (n == count && self.checkpoint["evidence_digest"].is_string()) {
+                self.checkpoint["pending_digest"] = json!(self.pending_digest(&request.prompt));
             }
             let mut stored = json!(request);
             stored["api_request"] =
                 json!({"request_limit":1,"allow_profile_fallback":false,"output_retries":0});
             stored["agent_id"] = json!(self.agent_id);
             stored[crate::app::llm::document_summary::PRIVATE_REQUEST_FIELD] = json!(true);
-            store
-                .create_in(tx, id, &stored, &self.proof()?, false)
+            crate::app::agent::execution::submit_owned_in(store, tx, id, &stored, &self.proof()?, false)
                 .await
                 .map_err(batch_error)?;
             self.checkpoint["pending_inference"] = json!(id);
@@ -401,28 +424,42 @@ impl Run {
                 } else {
                     json!([])
                 };
-                let output = json!({"complete":true,"coverage":coverage,"answer":result.result,
+                let mut output = json!({"complete":true,"coverage":coverage,"answer":result.result,
                     "model_key":request.llm_id,"semantic_accuracy_verified":false,"warnings":warnings,
                     "source_uri":self.input["uri"],"source_sha256":self.authority["source_sha256"]});
-                if output.to_string().len() > 990000 {
+                if output.to_string().len() > 990_000 {
                     return Err(INVALID);
+                }
+                if saved["run_file"].is_string() {
+                    output.as_object_mut().ok_or(DENIED)?.remove("answer");
+                    output["answer_digest"] = evidence::receipt("", id, &result)?;
                 }
                 return Ok(("success", output));
             }
-            let observations = self.checkpoint["observations"]
-                .as_array_mut()
-                .ok_or(DENIED)?;
-            if observations
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|s| s.chars().count())
-                .sum::<usize>()
-                + result.result.chars().count()
-                > MAX_EVIDENCE
-            {
-                return Err(INVALID);
+            if let Some(previous) = self.checkpoint["evidence_digest"].as_str() {
+                let length = self.checkpoint["evidence_chars"]
+                    .as_u64()
+                    .and_then(|n| n.checked_add(result.result.chars().count() as u64))
+                    .filter(|&n| n <= MAX_EVIDENCE as u64)
+                    .ok_or(INVALID)?;
+                self.checkpoint["evidence_digest"] = evidence::receipt(previous, id, &result)?;
+                self.checkpoint["evidence_chars"] = json!(length);
+            } else {
+                let observations = self.checkpoint["observations"]
+                    .as_array_mut()
+                    .ok_or(DENIED)?;
+                if observations
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.chars().count())
+                    .sum::<usize>()
+                    + result.result.chars().count()
+                    > MAX_EVIDENCE
+                {
+                    return Err(INVALID);
+                }
+                observations.push(json!(result.result));
             }
-            observations.push(json!(result.result));
             self.checkpoint["completed_batches"] = json!(n + 1);
             self.checkpoint["pending_inference"] = Value::Null;
             self.checkpoint["pending_digest"] = Value::Null;

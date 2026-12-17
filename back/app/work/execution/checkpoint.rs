@@ -1,6 +1,9 @@
-//! Seal Work effects under the current attempt and lease.
-use super::{InferenceError, Postgres, Transaction, Uuid, WaitingTool, WorkClaim, json};
-use crate::core::params::crypto::Encryption;
+//! A Work checkpoint is a single immutable unit. Keep the searchable effect
+//! identities in SQL and bind both sealed transcripts to those identities.
+//! Existing workers and retry predicates expect string fields. A colon cannot
+//! occur in the URL-safe base64 used for historical Fernet tokens.
+use super::{InferenceError, Postgres, Transaction, Uuid, Value, WaitingTool, WorkClaim, json};
+use crate::{app::llm::store::files, core::params::crypto::Encryption};
 use crate::app::mcp::native::ToolReceipt;
 
 pub(crate) const MAX_TRANSCRIPT_BYTES: usize = 4_000_000;
@@ -29,6 +32,7 @@ pub(crate) async fn save_tools(
     if let Some(record) = recovery(&text)? {
         proof["recovery"] = json!(record);
     }
+    let proof = stage(tx, claim, lease, Kind::Tools, proof).await?;
     let written = sqlx::query(
         "UPDATE public.work_attempts a SET data=(data-'native_wait')||jsonb_build_object('native_tools',$3::jsonb)
          WHERE a.id=$1 AND a.lease_token=$2 AND a.status='CLAIMED' AND a.finished_at IS NULL
@@ -44,9 +48,175 @@ pub(crate) async fn save_tools(
     Ok(())
 }
 
+const PREFIX: &str = "run_file:v1:";
 type Tx<'a> = Transaction<'a, Postgres>;
 
-/// Park the sealed approval under this inference's lease.
+#[derive(Clone, Copy)]
+pub(crate) enum Kind {
+    Wait,
+    Tools,
+}
+
+impl Kind {
+    fn field(self) -> &'static str {
+        match self {
+            Self::Wait => "native_wait",
+            Self::Tools => "native_tools",
+        }
+    }
+}
+
+struct Owner {
+    inference: Uuid,
+    run: Uuid,
+    private: bool,
+    binding: Value,
+}
+
+/// Authorize the exact SQL reference on read or the active lease on write.
+/// A Work admitted without native_text identifies its inference through the
+/// physical call that produced the last operation, never through a file name.
+async fn owner(
+    tx: &mut Tx<'_>,
+    work: Uuid,
+    attempt: Uuid,
+    kind: Kind,
+    proof: &Value,
+    lease: Option<Uuid>,
+) -> Result<Owner, InferenceError> {
+    let turn = proof["effects"]
+        .as_array()
+        .and_then(|rows| rows.last())
+        .and_then(|last| last["turn_id"].as_str());
+    let (inference, run, private) = sqlx::query_as::<_, (Uuid, Uuid, bool)>(
+        "SELECT i.id,(i.request->>'run_id')::uuid,i.request ? 'run_file'
+         FROM public.work_attempts a JOIN public.llm_inferences i ON i.id=COALESCE(
+             (a.data#>>'{native_text,inference_id}')::uuid,
+             (SELECT t.inference_id FROM public.llm_calls c
+              JOIN public.llm_inference_attempts t ON t.id=c.inference_attempt_id
+              WHERE c.id=$3::text::uuid AND c.work_attempt_id=a.id AND c.work_id=a.work_id))
+         WHERE a.id=$1 AND a.work_id=$2 AND i.request->>'purpose'='agent.exec'
+           AND i.request#>>'{origin,kind}'='work'
+           AND i.request#>'{origin,work_id}'=to_jsonb(a.work_id)
+           AND i.request#>'{origin,attempt_id}'=to_jsonb(a.id)
+           AND i.request->'run_id'=a.data#>'{agent_run,request_run_id}'
+           AND i.authority->>'source_kind'='work' AND i.authority->'source_id'=to_jsonb(a.work_id)
+           AND i.authority#>'{origin_claim,inference_id}'=to_jsonb(i.id)
+           AND i.authority#>'{origin_claim,lease_token}'=to_jsonb(a.lease_token)
+           AND i.authority#>'{origin_claim,claim,attempt_id}'=to_jsonb(a.id)
+           AND i.authority#>'{origin_claim,claim,work_id}'=to_jsonb(a.work_id)
+           AND i.authority#>'{origin_claim,claim,run_id}'=i.request->'run_id'
+           AND CASE WHEN $4::uuid IS NULL THEN a.data->($5::text)=$6::jsonb
+                    ELSE a.lease_token=$4 AND a.status='CLAIMED' AND a.finished_at IS NULL END",
+    )
+    .bind(attempt)
+    .bind(work)
+    .bind(turn)
+    .bind(lease)
+    .bind(kind.field())
+    .bind(lease.is_none().then_some(proof))
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| InferenceError::Storage)?
+    .ok_or(InferenceError::Forbidden)?;
+    let binding = json!({"work": work, "attempt": attempt, "run": run,
+                         "inference": inference, "kind": kind.field()});
+    Ok(Owner {
+        inference,
+        run,
+        private,
+        binding,
+    })
+}
+
+fn compact(mut proof: Value, digest: &str) -> Result<Value, InferenceError> {
+    for field in ["record", "recovery"] {
+        if field == "recovery" && proof.get(field).is_none() {
+            continue;
+        }
+        let token = proof[field].as_str().ok_or(InferenceError::Forbidden)?;
+        if token.is_empty() || token.contains(':') {
+            return Err(InferenceError::Forbidden);
+        }
+        proof[field] = json!(format!("{PREFIX}{field}:{digest}"));
+    }
+    Ok(proof)
+}
+
+pub(crate) async fn read(
+    tx: &mut Tx<'_>,
+    work: Uuid,
+    attempt: Uuid,
+    kind: Kind,
+    proof: &Value,
+) -> Result<Value, InferenceError> {
+    let record = proof["record"].as_str().ok_or(InferenceError::Forbidden)?;
+    if !record.contains(':') {
+        // The caller still authenticates and validates the sealed legacy
+        // record, including its original Work, attempt, run and receipts.
+        if proof["recovery"].as_str().is_some_and(|s| s.contains(':')) {
+            return Err(InferenceError::Forbidden);
+        }
+        return Ok(proof.clone());
+    }
+    let digest = record
+        .strip_prefix(PREFIX)
+        .and_then(|s| s.strip_prefix("record:"))
+        .ok_or(InferenceError::Forbidden)?;
+    let owner = owner(tx, work, attempt, kind, proof, None).await?;
+    if !owner.private {
+        return Err(InferenceError::Forbidden);
+    }
+    let mut blob = files::read_blob(owner.inference, &json!({"run_file":digest}))
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    if blob["binding"] != owner.binding || compact(blob["proof"].clone(), digest)? != *proof {
+        return Err(InferenceError::Forbidden);
+    }
+    Ok(blob["proof"].take())
+}
+
+pub(crate) async fn stage(
+    tx: &mut Tx<'_>,
+    claim: &WorkClaim,
+    lease: Uuid,
+    kind: Kind,
+    mut proof: Value,
+) -> Result<Value, InferenceError> {
+    let owner = owner(
+        tx,
+        claim.work_id,
+        claim.attempt_id,
+        kind,
+        &proof,
+        Some(lease),
+    )
+    .await?;
+    if owner.run != claim.run_id {
+        return Err(InferenceError::Forbidden);
+    }
+    if !owner.private {
+        if matches!(kind, Kind::Wait)
+            && let Some(fields) = proof.as_object_mut()
+        {
+            fields.remove("target");
+        }
+        return Ok(proof);
+    }
+    let blob = json!({"binding":owner.binding,"proof":proof});
+    let reference = files::write_blob(owner.inference, &blob)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    compact(
+        proof,
+        reference["run_file"]
+            .as_str()
+            .ok_or(InferenceError::Storage)?,
+    )
+}
+
+/// Initial parking and approval transfer both publish under the new
+/// inference's lease, in the same transaction as the Work transition.
 pub(crate) async fn save_wait(
     tx: &mut Tx<'_>,
     held: &WaitingTool,
@@ -56,7 +226,12 @@ pub(crate) async fn save_wait(
     if text.len() > 4_000_000 {
         return Err(InferenceError::BudgetExhausted);
     }
-    let waiting = json!({"request_id":held.request_id,"record":key.encrypt(&text)});
+    // Include the bounded review metadata in the immutable proof so a
+    // substituted operation or target cannot pass checkpoint verification.
+    let target = crate::app::mcp::native::conversation_approval::work_target(&held.call);
+    let waiting = json!({"request_id":held.request_id,"record":key.encrypt(&text),"target":target,
+        "operation_id":held.call.operation_id,"turn_id":held.call.turn_id});
+    let waiting = stage(tx, &held.claim, held.lease_token, Kind::Wait, waiting).await?;
     let changed = sqlx::query(
         "UPDATE public.work_attempts SET data=data||jsonb_build_object('native_wait',$2::jsonb)
          WHERE id=$1 AND NOT(data ? 'native_wait' OR data ? 'call_recovery') AND lease_token=$3

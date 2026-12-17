@@ -21,6 +21,8 @@ mod models;
 #[cfg(target_os = "linux")]
 pub(crate) use disk::{bind_writable_legacy_root, remove_thumbnail, unlink_legacy_uuid};
 #[cfg(target_os = "linux")]
+pub(crate) use disk::{link_anonymous, open_path, open_root};
+#[cfg(target_os = "linux")]
 pub(crate) use disk::{DiskError, DiskIdentity, StagedFile, file_key, resource_limit, read_immutable_file, read_memory_resource};
 #[cfg(target_os = "linux")]
 pub(crate) use image::{ImageReadError, read_immutable_image};

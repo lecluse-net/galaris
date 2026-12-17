@@ -6,6 +6,8 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::app::{
+    agent::execution::{self, Profile},
+    dispatch::{DispatchChoice, DispatchSelection, DriverPolicy, WorkConstraints, work_dispatch},
     harness::{
         contracts::{AIResult, InferenceError, InferenceRequest},
         inference::InferenceFacade,
@@ -53,6 +55,7 @@ pub(crate) async fn submit_dispatch_in(
     request: &InferenceRequest,
     claim: &WorkClaim,
     expected_lease_token: Uuid,
+    executor: &InferenceRequest,
     decision: Option<&DecisionProfileBinding>,
 ) -> Result<Uuid, InferenceError> {
     reserve_step(
@@ -63,7 +66,7 @@ pub(crate) async fn submit_dispatch_in(
         claim,
         expected_lease_token,
         WorkStep::Dispatch,
-        decision,
+        Some((executor, decision)),
     )
     .await
 }
@@ -196,9 +199,10 @@ async fn reserve_step(
     claim: &WorkClaim,
     expected_lease_token: Uuid,
     step: WorkStep,
-    decision: Option<&DecisionProfileBinding>,
+    dispatch: Option<(&InferenceRequest, Option<&DecisionProfileBinding>)>,
 ) -> Result<Uuid, InferenceError> {
     InferenceFacade::validate(request)?;
+    let decision = dispatch.and_then(|(_, binding)| binding);
     if inference_id.is_nil()
         || expected_lease_token.is_nil()
         || !claim.permits_step(request, step)
@@ -240,6 +244,13 @@ async fn reserve_step(
     };
     let mut frozen = serde_json::to_value(request).map_err(|_| InferenceError::Storage)?;
     frozen["agent_id"] = json!(claim.agent_id);
+    if let Some((executor, _)) = dispatch {
+        let mut context = json!(executor);
+        if executor.prompt == request.prompt {
+            context.as_object_mut().ok_or(InferenceError::Storage)?.remove("prompt");
+        }
+        frozen["work_executor"] = context;
+    }
     if let Some(binding) = decision {
         frozen["decision_profile_binding"] =
             serde_json::to_value(binding).map_err(|_| InferenceError::Storage)?;
@@ -276,10 +287,82 @@ async fn reserve_step(
         }
         WorkStep::PlanningRecovery => frozen["api_request"] = recovery_retry_limits(),
     }
-    store
-        .create_in(transaction, inference_id, &frozen, &authority, false)
+    // A queued or settled SDK turn admitted by an older server already
+    // has an inline reservation. Verify its exact identity without migrating
+    // the row or reserving a second generation.
+    if authority.manual_driver
+        && let Some(matches) = sqlx::query_scalar::<_, bool>(
+            "SELECT request=$2::jsonb||jsonb_build_object('schema_version',$3::text)
+                 AND authority=$4 AND requester_user_id IS NOT DISTINCT FROM $5
+                 AND replay_of_id IS NULL
+             FROM public.llm_inferences WHERE id=$1 AND NOT request ? 'run_file' FOR SHARE",
+        )
+        .bind(inference_id)
+        .bind(&frozen)
+        .bind(crate::app::llm::store::REQUEST_VERSION)
+        .bind(json!(authority))
+        .bind(authority.requester_user_id)
+        .fetch_optional(&mut **transaction)
         .await
-        .map_err(store_error)
+        .map_err(|_| InferenceError::Storage)?
+    {
+        return matches.then_some(inference_id).ok_or(InferenceError::Forbidden);
+    }
+    let dispatch = profile_dispatch(transaction, claim, step, &mut frozen).await?;
+    let (profile, command) = Profile::bind(store, transaction, inference_id, &frozen, &authority, None, dispatch)
+        .map_err(store_error)?;
+    execution::submit(profile, command)
+        .await
+        .map(|_| inference_id)
+        .map_err(|error| store_error(error.store_error()))
+}
+
+/// Read the routing witness under the Work and attempt locks taken by
+/// authorize_step_in. The model slot may be standard even for high effort.
+async fn profile_dispatch(
+    tx: &mut Transaction<'_, Postgres>,
+    claim: &WorkClaim,
+    step: WorkStep,
+    frozen: &mut Value,
+) -> Result<Value, InferenceError> {
+    let (effort, route, inferred, choices): (String, Option<String>, bool, Option<Value>) =
+        sqlx::query_as(
+            "SELECT w.effort,w.dispatch_result#>>'{decision,route}',
+                    w.dispatch_result#>>'{decision_inference,inference_id}' IS NOT NULL,
+                    a.data#>'{native_text,dispatch,choices}'
+             FROM public.work w JOIN public.work_attempts a ON a.work_id=w.id
+             WHERE w.id=$1 AND a.id=$2",
+        )
+        .bind(claim.work_id)
+        .bind(claim.attempt_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    if step == WorkStep::Dispatch {
+        let choices: Vec<DispatchChoice> =
+            serde_json::from_value(choices.ok_or(InferenceError::Forbidden)?)
+                .map_err(|_| InferenceError::Forbidden)?;
+        if choices.is_empty() || choices.len() > 3 || choices.iter().any(|c| c.work_code().is_none()) {
+            return Err(InferenceError::Forbidden);
+        }
+        frozen["work_dispatch_choices"] = json!(choices);
+        return Ok(Value::Null);
+    }
+    let assigned = if step.is_execute() { "EXEC" } else { "PLAN" };
+    if route.as_deref().is_some_and(|route| route != assigned) {
+        return Err(InferenceError::Forbidden);
+    }
+    let policy = DriverPolicy::for_driver(Some(claim.driver.code()))
+        .map_err(|_| InferenceError::Forbidden)?;
+    let selection = work_dispatch(policy, WorkConstraints {
+        forced_route: Some(assigned),
+        forced_effort: Some(&effort),
+        ..Default::default()
+    }).map_err(|_| InferenceError::Forbidden)?;
+    let DispatchSelection::Deterministic { decision, .. } = selection else {
+        return Err(InferenceError::Forbidden);
+    };
+    decision.choice.work_projection(inferred).ok_or(InferenceError::Forbidden)
 }
 
 /// Run inside the physical admission transaction, before recording the provider
@@ -527,7 +610,7 @@ async fn lock_work(
         .ok_or(InferenceError::Forbidden)
 }
 
-fn store_error(error: StoreError) -> InferenceError {
+pub(super) fn store_error(error: StoreError) -> InferenceError {
     match error {
         StoreError::NotFound | StoreError::LostLease => InferenceError::Forbidden,
         StoreError::Conflict(message) | StoreError::InvalidRequest(message) => {

@@ -67,6 +67,16 @@ async fn source(tx: &mut Tx<'_>, args: &Value) -> Result<(Uuid, Value, Value), I
     ))
 }
 
+#[cfg(test)]
+pub(in crate::app::lab) async fn capture_fixture(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    args: &Value,
+) -> Result<Value, InferenceError> {
+    let before = snapshot(tx, args, None).await?;
+    capture(tx, agent, args, &before).await
+}
+
 pub(super) async fn snapshot(
     tx: &mut Tx<'_>,
     args: &Value,

@@ -93,14 +93,15 @@ async fn read(
     id: Uuid,
     owner: Option<i32>,
 ) -> Result<(Source, Value), ApiError> {
-    let source = sqlx::query_as::<_, Source>(include_str!("memory/source.sql"))
+    let mut source = sqlx::query_as::<_, Source>(include_str!("memory/source.sql"))
         .bind(id)
         .bind(owner)
         .fetch_optional(&mut **tx)
         .await?
         .ok_or_else(|| crate::app::lab::datasets::cases::missing(headers))?;
     let at = timestamp(source.created_at);
-    let mut input = if let Some(record) = &source.work {
+    let mut input = if let Some(record) = &mut source.work {
+        crate::app::work::result_content::hydrate(tx, id, &mut record["execution_result"]).await?;
         work::context(record, &at)
     } else {
         conversation::context(tx, id, source.agent_id).await?

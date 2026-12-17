@@ -44,6 +44,11 @@ pub(super) async fn export_medium(
         .await
         .map_err(|_| Error::Storage)?
         .ok_or(Error::Forbidden)?;
+    if !voice {
+        super::execution::projection::hydrate(db, round, &mut body["round"]["execution_result"])
+            .await
+            .map_err(|_| Error::Storage)?;
+    }
     let calls = if voice {
         use futures_util::{TryStreamExt, pin_mut};
         let session = serde_json::from_value(body["round"]["voice_session_id"].clone())

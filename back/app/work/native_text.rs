@@ -111,8 +111,52 @@ struct NativeDispatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     decision_questions: Option<DecisionQuestions>,
     executor: InferenceRequest,
+    #[serde(default)]
+    private_executor: bool,
     executor_claim: WorkClaim,
     executor_id: Uuid,
+}
+
+impl NativeRun {
+    /// The CREATE attempt keeps only the handoff identities and policy.
+    /// Restore the exact reserved executor before using or comparing its input.
+    async fn restore_dispatch(
+        &mut self,
+        tx: &mut Tx<'_>,
+        work: Uuid,
+    ) -> Result<(), InferenceError> {
+        let Some(dispatch) = self.dispatch.as_mut().filter(|d| d.private_executor) else {
+            return Ok(());
+        };
+        let request: Value = sqlx::query_scalar(
+            "SELECT request FROM public.llm_inferences
+             WHERE id=$1 AND authority->>'source_kind'='work'
+               AND authority->'source_id'=to_jsonb($2::uuid)
+               AND authority#>'{origin_claim,claim}'=$3
+               AND request->>'purpose'='agent.dispatch' AND request ? 'run_file'",
+        )
+        .bind(self.inference_id)
+        .bind(work)
+        .bind(json!(self.claim))
+        .fetch_optional(&mut **tx).await.map_err(|_| InferenceError::Storage)?
+        .ok_or(InferenceError::Forbidden)?;
+        let mut frozen = crate::app::llm::store::hydrate_input(self.inference_id, request)
+            .await.map_err(|_| InferenceError::Storage)?;
+        let mut context = frozen["work_executor"].take();
+        if !context.is_object() || frozen["work_dispatch_choices"] != json!(dispatch.choices) {
+            return Err(InferenceError::Forbidden);
+        }
+        if context.get("prompt").is_none() {
+            context["prompt"] = frozen["prompt"].take();
+        }
+        let executor: InferenceRequest = serde_json::from_value(context)
+            .map_err(|_| InferenceError::Forbidden)?;
+        if dispatch.executor_claim.work_id != work || !dispatch.executor_claim.permits(&executor) {
+            return Err(InferenceError::Forbidden);
+        }
+        dispatch.executor = executor;
+        Ok(())
+    }
 }
 
 #[derive(FromRow)]
@@ -398,6 +442,7 @@ pub(super) async fn launch_draft_in(
         };
         return external::launch(
             tx,
+            &InferenceStore::new(pool.clone()),
             work_id,
             external::Context {
                 agent_api,
@@ -560,30 +605,7 @@ pub(super) async fn launch_draft_in(
         &deterministic_dispatch(&decision, target.driver.code(), policy, &contact_infos),
     )
     .await?;
-    match target.driver {
-        WorkDriver::Internal => {
-            execution::submit_in(
-                &store,
-                &mut tx,
-                run.inference_id,
-                &request,
-                &run.claim,
-                lease,
-            )
-            .await?
-        }
-        WorkDriver::ClaudeEmbedded => {
-            execution::reserve_operation(
-                &store,
-                &mut tx,
-                run.inference_id,
-                &request,
-                &run.claim,
-                lease,
-            )
-            .await?
-        }
-    };
+    execution::reserve_operation(&store, &mut tx, run.inference_id, &request, &run.claim, lease).await?;
     Ok(run.inference_id)
 }
 
@@ -729,7 +751,13 @@ async fn reserve_dispatch_in(
             language: start.language,
             decision_questions,
             executor,
-            executor_claim: executor_run.claim,
+            private_executor: true,
+            // The dispatcher itself uses Rig. Freeze the agentic successor
+            // independently so publication can compare the entire claim.
+            executor_claim: WorkClaim {
+                driver: WorkDriver::for_execution(true),
+                ..executor_run.claim
+            },
             executor_id: executor_run.inference_id,
         }),
     };
@@ -742,6 +770,7 @@ async fn reserve_dispatch_in(
         &request,
         &run.claim,
         lease,
+        &run.dispatch.as_ref().ok_or(LaunchError::Forbidden)?.executor,
         model.decision.as_ref(),
     )
     .await?;
@@ -1024,7 +1053,7 @@ pub(super) async fn reserve_planned_leaf_in(
         },
     )
     .await?;
-    execution::submit_in(store, tx, run.inference_id, &request, &run.claim, lease).await?;
+    execution::reserve_operation(store, tx, run.inference_id, &request, &run.claim, lease).await?;
     Ok(run.inference_id)
 }
 
@@ -1297,6 +1326,12 @@ async fn persist_dispatch_attempt(
     }
     let mut metadata =
         json!({"agent_run": identity, "base_cost": run.base_cost, "native_text": run});
+    if run.dispatch.as_ref().is_some_and(|dispatch| dispatch.private_executor) {
+        let executor = &mut metadata["native_text"]["dispatch"]["executor"];
+        executor["prompt"] = json!("");
+        executor["system_prompt"] = json!("");
+        executor["history"] = json!([]);
+    }
     if let Some(link) = chat_link {
         link.mark_attempt(&mut metadata);
     }

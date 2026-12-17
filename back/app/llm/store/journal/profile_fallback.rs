@@ -197,7 +197,22 @@ impl InferenceStore {
         }
         let mut rejected = result.clone();
         let last = lock_open_call(&mut transaction, Some(lease.attempt_id), call_id).await?;
-        if last == 1 {
+        let partial = if operation.request.get("run_file").is_some() {
+            // The public text stream deliberately omits tool frames. Their
+            // absence there is not proof that the provider proposed no tool.
+            if result.messages.iter().any(|message| {
+                message.tool_arguments.is_some()
+                    || message.tool_result.is_some()
+                    || message.tool_call_external_id.is_some()
+            }) {
+                return Ok(false);
+            }
+            super::content::partial_messages(operation.id, lease.attempt_id, |id| id == call_id)
+                .await?
+        } else {
+            Vec::new()
+        };
+        if last == 1 && partial.is_empty() {
             if !result.messages.is_empty() || !result.result.is_empty() {
                 return Ok(false);
             }
@@ -209,11 +224,17 @@ impl InferenceStore {
             {
                 return Ok(false);
             }
-            let Some(partial) = partial_text_receipt(&mut transaction, call_id, result).await?
-            else {
-                return Ok(false);
-            };
-            rejected = partial;
+            if partial.is_empty() {
+                let Some(receipt) = partial_text_receipt(&mut transaction, call_id, result).await?
+                else {
+                    return Ok(false);
+                };
+                rejected = receipt;
+            } else {
+                let mut receipt = result_payload(result)?;
+                set_partial_messages(&mut receipt, partial);
+                rejected = serde_json::from_value(receipt).map_err(|_| StoreError::storage())?;
+            }
         }
         let Some(profile) = lock_profile(&mut transaction, route.secondary.profile_id).await?
         else {

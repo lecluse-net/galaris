@@ -9,6 +9,61 @@ use crate::app::llm::rig::provider_transport;
 mod standalone_cancel;
 mod standalone_start;
 
+pub(in crate::app::lab) async fn compact_planner_call(
+    db: &mut sqlx::PgConnection,
+    source: Uuid,
+    system: &str,
+    prompt: &str,
+) -> Result<Uuid, Box<dyn std::error::Error>> {
+    compact_call(
+        db, source, "agent.planning", system, prompt,
+        json!({"result":"","structured_output":{"clarification_questions":["Which month?"]}}),
+    )
+    .await
+}
+
+/// Keep the same physical call and grants while replacing its inline trace
+/// with the request and response references of a settled call.
+pub(in crate::app::lab) async fn compact_call(
+    db: &mut sqlx::PgConnection,
+    source: Uuid,
+    purpose: &str,
+    system: &str,
+    prompt: &str,
+    answer: Value,
+) -> Result<Uuid, Box<dyn std::error::Error>> {
+    use crate::app::llm::store::{compact_request, files};
+    let run = Uuid::new_v4();
+    let mut request = json!({
+        "purpose":purpose,"prompt":prompt,"system_prompt":system,
+        "history":[{"role":"user","content":"Private context"}]
+    });
+    request["run_file"] = files::write_input(run, &request).await?["run_file"].take();
+    let input = compact_request(&request);
+    let answer = files::write_blob(run, &answer).await?;
+    sqlx::query(
+        "WITH operation AS (
+            INSERT INTO llm_inferences(id,request,status,generation,event_sequence,created_at)
+            VALUES ($1,$2,'completed',1,2,now()) RETURNING id
+         ), attempt AS (
+            INSERT INTO llm_inference_attempts(id,inference_id,number,status,completed_at,final_sequence,result)
+            SELECT gen_random_uuid(),id,1,'completed',now(),1,'{}' FROM operation RETURNING id
+         )
+         UPDATE llm_calls SET inference_attempt_id=attempt.id,purpose=$4,
+              prompt='',system_prompt='',response_text='',tool_calls='[]',reasoning=''
+         FROM attempt WHERE llm_calls.id=$3",
+    ).bind(run).bind(&input).bind(source).bind(purpose).execute(&mut *db).await?;
+    sqlx::query(
+        "INSERT INTO llm_call_events(id,call_id,sequence,inference_id,inference_sequence,payload,created_at)
+         VALUES(gen_random_uuid(),$1,1,$2,1,$3,now()),(gen_random_uuid(),$1,2,$2,2,$4,now())",
+    ).bind(source).bind(run)
+    .bind(json!({"kind":"request","request":input}))
+    .bind(json!({"kind":"result","result":{"success":true,"content_ref":answer,
+          "metadata":{"llm_call_id":source}}}))
+    .execute(db).await?;
+    Ok(run)
+}
+
 pub(crate) async fn reader(pool: &PgPool, privilege: &str) -> (String, i32) {
     let key = Uuid::new_v4().simple().to_string();
     let token = format!("ut_fixture-{key}");
@@ -467,6 +522,7 @@ async fn postgres_lab_work_follows_agent_ownership_without_copying_work() {
 }
 
 pub(crate) async fn serve(pool: &PgPool) -> (String, CancellationToken, tokio::task::JoinHandle<()>) {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     serve_app(pool, routes(true)).await
 }
 

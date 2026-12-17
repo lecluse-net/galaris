@@ -119,6 +119,28 @@ pub(super) const NATIVE_INPUT_LINKS: &str = "JOIN LATERAL (
          HAVING count(*)>0 AND count(m.id)=count(*)
     ) inputs ON to_jsonb(inputs.ids)=coalesce(i.authority->'conversation_input_ids',jsonb_build_array(i.authority->'conversation_input_id'))";
 
+/// The caller has locked the room and authenticated the sender. A deferred
+/// approval can be held in place even when a regular pause is unavailable.
+pub(crate) async fn execution_controls(
+    db: &mut Tx<'_>,
+    inference: Uuid,
+) -> Result<(bool, bool), sqlx::Error> {
+    let controls = sqlx::query_as::<_, (bool, bool)>(&format!(
+        "SELECT coalesce(i.authority#>'{{approval_batch,settled}}'='false'::jsonb
+                    AND r.control_action IS NULL AND r.status IN ('CLAIMED','RUNNING'),false)
+                  OR coalesce(({STOPPABLE}) AND NOT (a.inference_admission ? 'native_effect')
+                    AND NOT (i.authority ? 'conversation_image') AND r.control_action IS NULL,false),
+                coalesce(({STOPPABLE}) AND NOT (a.inference_admission ? 'native_effect'),false)
+         FROM public.llm_inferences i
+         JOIN public.conversation_round_attempts a ON a.id=i.id
+         JOIN public.conversation_rounds r ON r.id=a.round_id AND a.attempt_number=r.attempt_count
+         WHERE i.id=$1 AND i.request->>'purpose'='conversation.text'
+           AND ((r.status IN ('CLAIMED','RUNNING') AND a.status='CLAIMED' AND a.lease_token=r.lease_token)
+                OR (r.status IN ('FROZEN','PAUSED') AND r.lease_token IS NULL))"
+    )).bind(inference).fetch_optional(&mut **db).await?;
+    Ok(controls.unwrap_or_default())
+}
+
 async fn lock_round(
     db: &mut Tx<'_>,
     room: Uuid,
@@ -221,10 +243,16 @@ pub(crate) async fn request(
     } else {
         "conversation.text"
     };
-    store
+    // A queued inference can settle synchronously below. Its execution
+    // projection must see whether this transaction requested Pause or Stop.
+    set_control(db, round_id, action).await?;
+    let settled = store
         .stop_queued_round_in(db, attempt.id, &source, &attempt.origin_claim, purpose)
         .await
         .map_err(|_| InferenceError::Storage)?;
+    if !settled && round.control_action.as_deref() != Some(action.code()) {
+        crate::app::llm::store::profile_controls::round_changed(db, attempt.id).await?;
+    }
     if let Some((request, authority, _, result)) = store
         .terminal_in(db, attempt.id)
         .await
@@ -234,7 +262,6 @@ pub(crate) async fn request(
             return Ok(Control::Unavailable);
         }
         if attempt.work_preparation {
-            set_control(db, round_id, action).await?;
             work_preparation::project_terminal_in(
                 db, store, attempt.id, &request, &authority, false, None,
             )
@@ -260,7 +287,6 @@ pub(crate) async fn request(
     if round.lease_token.is_none() {
         return Ok(Control::Unavailable);
     }
-    set_control(db, round_id, action).await?;
     Ok(Control::Accepted(receipt(
         round_id,
         &round.status,

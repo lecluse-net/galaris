@@ -63,7 +63,7 @@ async fn create(
     let Value::Object(mut body) = raw else {
         return Err(invalid("Expected a JSON Compact request"));
     };
-    let (authority, _) = principal.authority();
+    let (authority, actor) = principal.authority();
     let requester = authority
         .requester_user_id
         .ok_or_else(|| runtime_required(&headers))?;
@@ -112,6 +112,10 @@ async fn create(
         deadline_seconds: Some(f64::from(worker::call_timeout_minutes(&state.pool).await?) * 60.0),
     };
     let mut stored = serde_json::to_value(&request).map_err(|_| ApiError::internal())?;
+    if let Some(actor) = actor.as_ref() {
+        crate::app::agent::execution::bind_identity(&state.pool, actor, &mut stored)
+            .await.map_err(admission_error)?;
+    }
     if matches!(surface, ChatSurface::Profile) {
         stored["correlation_ref"] = json!(selector);
     }

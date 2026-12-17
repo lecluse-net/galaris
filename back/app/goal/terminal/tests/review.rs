@@ -76,6 +76,7 @@ async fn postgres_goal_weekly_cycle_reaches_its_private_tracking_document()
         owner,
         owner,
         format!("http://{}/v1", listener.local_addr()?),
+        None,
     )
     .await?;
     let router = Router::new()

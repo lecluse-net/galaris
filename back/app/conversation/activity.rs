@@ -14,6 +14,7 @@ use super::{
     work_command::PREPARATION_WORKER,
 };
 use crate::app::harness::contracts::{AIMessage, AIResult, StreamMode};
+use crate::app::llm::store::stream;
 
 mod persisted;
 
@@ -394,6 +395,8 @@ struct CurrentRound {
     attempt_count: i32,
     inference_id: Uuid,
     attempt_id: Uuid,
+    latest_call: Option<Uuid>,
+    file_backed: bool,
     event_sequence: i32,
     live_lease: bool,
     image_input: bool,
@@ -405,8 +408,13 @@ async fn runtime(db: &mut Tx<'_>, room: Uuid) -> Result<Option<Runtime>, sqlx::E
     // browser reads messages first, so that request may predate its commit.
     let row = sqlx::query_as::<_, CurrentRound>(&format!(
         "SELECT r.id, r.topic_id, r.status, r.attempt_count, i.id AS inference_id,
-                ia.id AS attempt_id, i.event_sequence,
-                COALESCE(r.lease_token=a.lease_token AND r.lease_expires_at>statement_timestamp(),false) AS live_lease,
+                ia.id AS attempt_id, i.event_sequence, i.request ? 'run_file' AS file_backed,
+                (SELECT c.id FROM public.llm_calls c WHERE c.inference_attempt_id=ia.id
+                    AND c.conversation_round_id=r.id AND c.purpose='conversation.text'
+                    ORDER BY c.started_at DESC, c.id DESC LIMIT 1) AS latest_call,
+                COALESCE(r.lease_token=a.lease_token AND r.lease_expires_at>statement_timestamp()
+                   AND (NOT (i.request ? 'run_file') OR (ia.status='running' AND i.status='running'
+                       AND ia.lease_expires_at>statement_timestamp())), false) AS live_lease,
                 i.authority ? 'conversation_image' AS image_input, response.reply
          FROM public.conversation_rounds r
          JOIN public.conversation_round_attempts a ON a.round_id=r.id AND a.attempt_number=r.attempt_count
@@ -451,6 +459,7 @@ async fn runtime(db: &mut Tx<'_>, room: Uuid) -> Result<Option<Runtime>, sqlx::E
     };
     let finished = !matches!(row.status.as_str(), "FROZEN" | "CLAIMED" | "RUNNING");
     let success = !finished || matches!(row.status.as_str(), "SUCCEEDED" | "PAUSED");
+    let mut sequence = row.event_sequence;
     let draft = match row.reply {
         Some(text) if finished => text,
         // Image-derived text becomes visible after the source owner has checked
@@ -458,7 +467,16 @@ async fn runtime(db: &mut Tx<'_>, room: Uuid) -> Result<Option<Runtime>, sqlx::E
         _ if row.image_input || finished || row.status == "FROZEN" || !row.live_lease => {
             String::new()
         }
-        _ => partial(db, row.id, row.inference_id, row.attempt_id).await?,
+        _ => match row.latest_call {
+            None => String::new(),
+            Some(call) if row.file_backed => {
+                let (cursor, text) =
+                    stream_snapshot(row.inference_id, row.attempt_id, call).await?;
+                sequence = sequence.max(cursor);
+                text
+            }
+            Some(call) => partial(db, call, row.inference_id).await?,
+        },
     };
     let text = public_text(db, draft, RUNTIME_LIMIT).await?;
     let messages = if text.is_empty() && !finished {
@@ -475,7 +493,7 @@ async fn runtime(db: &mut Tx<'_>, room: Uuid) -> Result<Option<Runtime>, sqlx::E
     Ok(Some(Runtime {
         round_id: row.id,
         kind: if finished { "finished" } else { "snapshot" },
-        sequence: row.event_sequence,
+        sequence,
         attempt: row.attempt_count,
         topic_id: row.topic_id,
         message: None,
@@ -499,36 +517,70 @@ async fn runtime(db: &mut Tx<'_>, room: Uuid) -> Result<Option<Runtime>, sqlx::E
 #[derive(FromRow)]
 struct Fragment {
     stream_id: Option<String>,
-    stream_mode: Option<String>,
+    snapshot: bool,
     text: String,
 }
 
-async fn partial(
-    db: &mut Tx<'_>,
-    round: Uuid,
+/// Read a bounded prefix of the same public frames used by live subscribers.
+/// A new physical call supersedes any provisional text from an earlier one.
+async fn stream_snapshot(
     inference: Uuid,
     attempt: Uuid,
-) -> Result<String, sqlx::Error> {
+    call: Uuid,
+) -> Result<(i32, String), sqlx::Error> {
+    let unavailable = |_| sqlx::Error::Protocol("Conversation stream is unavailable".into());
+    let through = stream::highwater(inference, attempt)
+        .await
+        .map_err(unavailable)?;
+    let mut after = 0;
+    let mut fragments = Vec::new();
+    let mut bytes = 0;
+    while after < through.min(FRAGMENT_LIMIT as u64) && bytes < 1024 * 1024 {
+        let page = stream::read(inference, attempt, after)
+            .await
+            .map_err(unavailable)?;
+        if page.is_empty() {
+            break;
+        }
+        for frame in page {
+            if frame.sequence > through.min(FRAGMENT_LIMIT as u64) {
+                break;
+            }
+            after = frame.sequence;
+            bytes += frame.message.content.len();
+            if frame.call == call {
+                fragments.push(Fragment {
+                    stream_id: frame.message.stream_id,
+                    snapshot: frame.message.stream_mode == StreamMode::Snapshot,
+                    text: frame.message.content,
+                });
+            }
+        }
+    }
+    Ok((through.try_into().unwrap_or(i32::MAX), assemble(fragments)))
+}
+
+async fn partial(db: &mut Tx<'_>, call: Uuid, inference: Uuid) -> Result<String, sqlx::Error> {
     let fragments = sqlx::query_as::<_, Fragment>(
         "SELECT left(e.payload#>>'{message,stream_id}', 256) AS stream_id,
-                e.payload#>>'{message,stream_mode}' AS stream_mode,
-                left(e.payload#>>'{message,content}', $5+8000) AS text
+                COALESCE(e.payload#>>'{message,stream_mode}'='snapshot',false) AS snapshot,
+                left(e.payload#>>'{message,content}', $4+8000) AS text
          FROM public.llm_call_events e
-         WHERE e.call_id=(SELECT c.id FROM public.llm_calls c WHERE c.inference_attempt_id=$1
-                AND c.conversation_round_id=$2 AND c.purpose='conversation.text'
-                ORDER BY c.started_at DESC, c.id DESC LIMIT 1)
-           AND e.inference_id=$3 AND e.inference_sequence IS NOT NULL
+         WHERE e.call_id=$1 AND e.inference_id=$2 AND e.inference_sequence IS NOT NULL
            AND e.payload->>'kind'='message' AND e.payload#>>'{message,type}'='text'
            AND jsonb_typeof(e.payload#>'{message,content}')='string'
-         ORDER BY e.inference_sequence LIMIT $4",
+         ORDER BY e.inference_sequence LIMIT $3",
     )
-    .bind(attempt)
-    .bind(round)
+    .bind(call)
     .bind(inference)
     .bind(FRAGMENT_LIMIT)
     .bind(RUNTIME_LIMIT)
     .fetch_all(&mut **db)
     .await?;
+    Ok(assemble(fragments))
+}
+
+fn assemble(fragments: Vec<Fragment>) -> String {
     let mut blocks = Vec::<String>::new();
     let mut positions = HashMap::<Option<String>, usize>::new();
     for fragment in fragments {
@@ -543,17 +595,17 @@ async fn partial(
             continue;
         };
         let block = &mut blocks[position];
-        if fragment.stream_mode.as_deref() == Some("snapshot") {
+        if fragment.snapshot {
             block.clear();
         }
         let remaining = (2 * RUNTIME_LIMIT as usize).saturating_sub(block.chars().count());
         block.extend(fragment.text.chars().take(remaining));
     }
-    Ok(blocks
+    blocks
         .iter()
         .flat_map(|text| text.chars())
         .take(2 * RUNTIME_LIMIT as usize)
-        .collect())
+        .collect()
 }
 
 fn number(value: Option<&Value>) -> f64 {
@@ -616,4 +668,101 @@ pub(crate) fn room_documents_sql() -> String {
         "/* room tree */",
         &crate::app::work::room_tree_sql().replace("$2", "$8"),
     )
+}
+
+/// Older file-backed rounds and large sets have no inline document index.
+/// Resolve their evidence inside the authorized room snapshot. The Document
+/// query still checks each candidate's live ACL before pagination.
+pub(crate) async fn unindexed_documents(
+    db: &mut Tx<'_>,
+    room: Uuid,
+    anchor: Uuid,
+    agent: i32,
+    key: Option<&crate::core::params::crypto::Encryption>,
+) -> Result<HashMap<Uuid, DateTime<Utc>>, sqlx::Error> {
+    use super::{
+        execution::{directory, projection},
+        inference::RoundClaim,
+    };
+
+    #[derive(FromRow)]
+    struct Evidence {
+        round: Uuid,
+        attempt: Uuid,
+        lease: Uuid,
+        requester: i32,
+        proof: Option<Value>,
+        outcome: Value,
+        activity: DateTime<Utc>,
+    }
+
+    // Only the compact reference and sealed receipt are needed for native
+    // calls. A truncated tool preview cannot exclude a later Document tool.
+    let query = format!(
+        "WITH visible AS ({ROOM_ROUNDS})
+         SELECT r.id AS round,a.id AS attempt,a.lease_token AS lease,
+                r.requester_user_id AS requester,a.inference_admission->'native_directory' AS proof,
+                r.execution_result AS outcome,coalesce(r.finished_at,r.created_at) AS activity
+         FROM visible v JOIN public.conversation_rounds r ON r.id=v.id
+         JOIN public.conversation_round_attempts a ON a.round_id=r.id AND a.attempt_number=r.attempt_count
+         WHERE r.status='SUCCEEDED' AND r.delivery_state='DELIVERED' AND a.status='SUCCESS'
+           AND r.requester_user_id IS NOT NULL AND r.execution_result->'success'='true'::jsonb
+           AND r.execution_result#>'{{native_result,inference}}'=to_jsonb(a.id)
+           AND r.execution_result#>'{{native_result,document_ids}}' IS NULL
+           AND r.execution_result#>'{{native_result,external_reply}}' IS NULL
+           AND (r.execution_result#>'{{native_result,tool_preview}}'='true'::jsonb OR EXISTS (
+                SELECT FROM jsonb_array_elements_text(r.execution_result->'tools_used') AS t(name)
+                WHERE starts_with(name,'document_') OR starts_with(name,'file_')
+           ))
+           AND ($3::uuid IS NULL OR r.id>$3)
+         ORDER BY r.id LIMIT 32"
+    );
+    let invalid = || sqlx::Error::Protocol("Invalid conversation document references".into());
+    let mut ids = HashMap::<Uuid, DateTime<Utc>>::new();
+    let mut cursor: Option<Uuid> = None;
+    loop {
+        let rows = sqlx::query_as::<_, Evidence>(&query)
+            .bind(room)
+            .bind(anchor)
+            .bind(cursor)
+            .fetch_all(&mut **db)
+            .await?;
+        let last = rows.len() < 32;
+        for mut row in rows {
+            cursor = Some(row.round);
+            let reads = if let Some(proof) = row.proof {
+                let record = directory::sealed_record(row.attempt, &proof)
+                    .await
+                    .map_err(|_| invalid())?;
+                let text = key.ok_or_else(invalid)?.decrypt(&record).map_err(|_| invalid())?;
+                let directory::Directory(claim, user, reads, _): directory::Directory<RoundClaim> =
+                    serde_json::from_str(&text).map_err(|_| invalid())?;
+                if claim.round_id != row.round
+                    || claim.attempt_id != row.attempt
+                    || claim.lease_token != row.lease
+                    || claim.agent_id != agent
+                    || user != row.requester
+                {
+                    return Err(invalid());
+                }
+                reads
+            } else {
+                Vec::new()
+            };
+            let documents = if reads.is_empty() {
+                projection::hydrate(db, row.round, &mut row.outcome).await?;
+                let result = serde_json::from_value(row.outcome).map_err(|_| invalid())?;
+                projection::transcript_documents(&result)
+            } else {
+                projection::receipt_documents(&reads)
+            };
+            for id in documents {
+                let latest = ids.entry(id).or_insert(row.activity);
+                *latest = (*latest).max(row.activity);
+            }
+        }
+        if last {
+            return Ok(ids);
+        }
+    }
 }

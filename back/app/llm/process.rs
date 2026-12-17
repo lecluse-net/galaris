@@ -7,6 +7,7 @@ use super::{
     },
     store::{InferenceAuthority, InferenceState, InferenceStore, StoreError},
 };
+use crate::app::agent::execution::submit_owned_in;
 use crate::app::harness::{
     contracts::{InferenceError, InferenceOrigin, InferenceRequest, ModelParameters, Output},
     decision::DecisionQuestions,
@@ -213,7 +214,7 @@ impl Decision {
             .map_err(|_| sqlx::Error::Protocol("Cannot verify Process budget".into()))
     }
     pub(crate) fn identity(&self) -> Uuid {
-        Uuid::new_v5(&self.attempt, b"simple-llm")
+        inference_id(self.attempt)
     }
 
     pub(crate) async fn enqueue(
@@ -221,6 +222,7 @@ impl Decision {
         tx: &mut Transaction<'_, Postgres>,
         pool: &PgPool,
         prompt: &str,
+        inputs: &Value,
     ) -> Result<bool, sqlx::Error> {
         let spec = StructuredOutputSpec::specification(
             self.schema(),
@@ -274,6 +276,9 @@ impl Decision {
         }
         stored["correlation_ref"] = json!(format!("process-attempt:{}", self.attempt));
         stored["agent_id"] = json!(self.agent);
+        // The authorized occurrence detail also needs the typed input at
+        // admission. Current Process variables may already have changed.
+        stored["process_inputs"] = inputs.clone();
         let limit = if let Some(model) = &self.backup {
             stored["fallback_decision_llm_id"] = json!(model.llm_id);
             2
@@ -288,11 +293,15 @@ impl Decision {
             origin_claim: Some(json!(self)),
             ..Default::default()
         };
-        InferenceStore::new(pool.clone())
-            .create_in(tx, self.identity(), &stored, &authority, false)
-            .await
-            .map_err(storage)?;
-        Ok(true)
+        let store = InferenceStore::new(pool.clone());
+        match submit_owned_in(&store, tx, self.identity(), &stored, &authority, false).await {
+            Ok(_) => Ok(true),
+            Err(error @ StoreError::Database(_)) => Err(storage(error)),
+            Err(error) => {
+                tracing::warn!(attempt=%self.attempt, %error, "Cannot admit Process inference");
+                Ok(false)
+            }
+        }
     }
 
     pub(crate) async fn observe(
@@ -302,10 +311,17 @@ impl Decision {
     ) -> Result<ResultState, sqlx::Error> {
         let terminal = InferenceStore::new(pool.clone())
             .terminal_in(tx, self.identity())
-            .await
-            .map_err(storage)?;
-        let Some((request, authority, status, result)) = terminal else {
-            return Ok(ResultState::Pending);
+            .await;
+        let (request, authority, status, result) = match terminal {
+            Ok(Some(terminal)) => terminal,
+            Ok(None) => return Ok(ResultState::Pending),
+            Err(error @ StoreError::Database(_)) => return Err(storage(error)),
+            Err(error) => {
+                // The paid call is terminal. A missing or corrupt receipt
+                // cannot choose a branch or keep the BPMN marking waiting.
+                tracing::warn!(attempt=%self.attempt, %error, "Cannot restore Process inference");
+                return Ok(ResultState::Failed);
+            }
         };
         if status != InferenceState::Completed
             || !result.success
@@ -356,6 +372,46 @@ impl Decision {
             })
             .map_or(ResultState::Failed, ResultState::Complete))
     }
+}
+
+fn inference_id(attempt: Uuid) -> Uuid {
+    Uuid::new_v5(&attempt, b"simple-llm")
+}
+
+/// Called only after Process has authorized this exact occurrence. Never
+/// expose the system instructions, provider details or execution reference.
+pub(crate) async fn occurrence_input(
+    db: &mut PgConnection,
+    run: Uuid,
+    node: Uuid,
+    attempt: Uuid,
+) -> Result<(String, Value), sqlx::Error> {
+    let id = inference_id(attempt);
+    let stored = sqlx::query_scalar::<_, Value>(
+        "SELECT request FROM public.llm_inferences
+         WHERE id=$1 AND request->>'purpose'=$2 AND request ? 'run_file'
+           AND request->'run_id'=to_jsonb(id)
+           AND authority->>'source_kind'='process'
+           AND authority->'source_id'=to_jsonb($3::uuid)
+           AND authority#>'{origin_claim,run}'=to_jsonb($3::uuid)
+           AND authority#>'{origin_claim,node}'=to_jsonb($4::uuid)
+           AND authority#>'{origin_claim,attempt}'=to_jsonb($5::uuid)",
+    )
+    .bind(id)
+    .bind(PURPOSE)
+    .bind(run)
+    .bind(node)
+    .bind(attempt)
+    .fetch_one(db)
+    .await?;
+    let mut request = super::store::hydrate_input(id, stored).await.map_err(storage)?;
+    let Value::String(prompt) = request["prompt"].take() else {
+        return Err(storage(StoreError::storage()));
+    };
+    if !request["process_inputs"].is_object() {
+        return Err(storage(StoreError::storage()));
+    }
+    Ok((prompt, request["process_inputs"].take()))
 }
 
 fn questions(prompt: &str) -> Option<DecisionQuestions> {

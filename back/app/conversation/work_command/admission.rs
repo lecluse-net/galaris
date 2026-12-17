@@ -278,10 +278,9 @@ pub(crate) async fn admit(
         ),
         ..Default::default()
     };
-    store
-        .create_in(db, id, &payload, &authority, false)
+    crate::app::conversation::execution::submit_profile(db, store, id, &payload, &authority, None)
         .await
-        .map_err(|_| storage())?;
+        .map_err(TextRejection::Inference)?;
     Ok(())
 }
 

@@ -3,13 +3,16 @@
 //! a later worker can close an expired attempt, but cannot repeat the POST.
 use super::*;
 mod children;
+mod profile;
 mod recovery;
 pub(super) mod waiting;
 pub(super) use crate::app::harnesses::external::DRIVER;
 use crate::app::services::runtime_grants;
 use crate::app::{
-    harness::contracts::AIResult,
+    agent::execution::managed,
+    harness::{contracts::AIResult, events::redacted_failure},
     harnesses::external::{Endpoint, Target, resolve},
+    work::result_content,
 };
 pub(in crate::app::work) use recovery::retry_external;
 use std::sync::Arc;
@@ -32,7 +35,15 @@ struct Reservation {
     contributions: Vec<Uuid>,
     context: Context,
     target: Target,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attempt_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lease_token: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    original_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     prompt: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     system: String,
 }
 
@@ -52,6 +63,7 @@ pub(super) async fn previous(tx: &mut Tx<'_>, work: Uuid) -> Result<Option<Uuid>
 
 pub(super) async fn launch(
     tx: &mut Tx<'_>,
+    store: &InferenceStore,
     work: Uuid,
     context: Context,
     constraints: WorkConstraints<'_>,
@@ -129,6 +141,9 @@ pub(super) async fn launch(
     let actor = context.actor;
     let reservation = Reservation {
         contributions: Vec::new(),
+        attempt_id: None,
+        lease_token: None,
+        original_prompt: None,
         context,
         target,
         prompt,
@@ -136,8 +151,9 @@ pub(super) async fn launch(
     };
     let attempt = Uuid::new_v4();
     let lease = Uuid::new_v4();
+    let run = Uuid::new_v4();
     let identity = json!({"schema_version":"galaris.agent-run-identity/v1","work_id":work,
-        "attempt_id":attempt,"request_run_id":Uuid::new_v4(),"driver_code":DRIVER,"effort":"standard",
+        "attempt_id":attempt,"request_run_id":run,"driver_code":DRIVER,"effort":"standard",
         "execution_target":{"metadata":{"streams_ai_messages":false}}});
     let updated = sqlx::query(
         "UPDATE public.work SET status='EXEC',attempt_count=2,effort='standard',
@@ -160,7 +176,8 @@ pub(super) async fn launch(
         return Err(LaunchError::Conflict);
     }
     let mut dispatch = json!({"driver_code":DRIVER, "executor_attempt":attempt});
-    let mut metadata = json!({"agent_run":identity,"native_external":reservation});
+    let marker = profile::admit(store, tx, work, attempt, lease, run, &reservation).await?;
+    let mut metadata = json!({"agent_run":identity,"native_external":marker});
     if let Some(id) = reservation.context.chat_link {
         let link = ChatLink {
             id,
@@ -200,7 +217,7 @@ struct Attempt {
 }
 
 async fn lock(tx: &mut Tx<'_>, work: Uuid) -> Result<Option<Attempt>, sqlx::Error> {
-    sqlx::query_as(
+    let attempt = sqlx::query_as(
         "SELECT a.id,(a.data->'agent_run'->>'request_run_id')::uuid AS call_id,w.lease_token AS lease,a.data ? 'external_sent' AS sent,a.data ? 'native_resume_pending' AS resume,
         (w.status='EXEC' AND NOT w.cancel_requested AND NOT w.paused AND w.deleted_at IS NULL) AS active,
         COALESCE(w.lease_expires_at>clock_timestamp(),false) AS live,a.data->'native_external' AS held
@@ -212,7 +229,22 @@ async fn lock(tx: &mut Tx<'_>, work: Uuid) -> Result<Option<Attempt>, sqlx::Erro
     .bind(work)
     .bind(WORKER)
     .fetch_optional(&mut **tx)
-    .await
+    .await?;
+    restore(tx, work, attempt).await
+}
+
+async fn restore(
+    tx: &mut Tx<'_>,
+    work: Uuid,
+    mut attempt: Option<Attempt>,
+) -> Result<Option<Attempt>, sqlx::Error> {
+    if let Some(current) = &mut attempt
+        && !current.held.restore(tx, work, current.call_id).await?
+    {
+        // A missing file must still let the owner settle or cancel the run.
+        current.held.prompt.clear();
+    }
+    Ok(attempt)
 }
 
 async fn authorized(
@@ -234,6 +266,9 @@ async fn target_for(
     key: Option<&Encryption>,
 ) -> Result<Option<Endpoint>, sqlx::Error> {
     let held = &attempt.held.0;
+    if held.prompt.is_empty() {
+        return Ok(None);
+    }
     let c = &held.context;
     if c.agent_api {
         if c.chat_link.is_some()
@@ -428,6 +463,16 @@ pub(super) async fn run(
         finish(&mut tx, work, &attempt, None).await?;
         return Ok(tx.commit().await?);
     };
+    if attempt.held.managed()
+        && !managed::start(&mut tx, attempt.call_id)
+            .await
+            .map_err(execution::store_error)?
+    {
+        let mut failure = AIResult::from_prompts(String::new(), String::new());
+        failure.fail(InferenceError::Storage);
+        finish(&mut tx, work, &attempt, Some(failure)).await?;
+        return Ok(tx.commit().await?);
+    }
     sqlx::query(
         "UPDATE public.work_attempts SET data=data||'{\"external_sent\":true}' WHERE id=$1",
     )
@@ -524,15 +569,17 @@ pub(super) async fn run(
         // Only a new observer holding a fresh lease may publish a result.
         return Ok(());
     }
-    let allowed = runtime_grants::resolve(
-        &mut tx,
-        key.ok_or(LaunchError::Forbidden)?,
-        &secret,
-        current.held.context.agent,
-        token,
-    )
-    .await?
-    .is_some();
+    let allowed = current.active
+        && !current.held.prompt.is_empty()
+        && runtime_grants::resolve(
+            &mut tx,
+            key.ok_or(LaunchError::Forbidden)?,
+            &secret,
+            current.held.context.agent,
+            token,
+        )
+        .await?
+        .is_some();
     // A worker shutdown is not a request to cancel the remote operation.
     // Yield the lease and keep the sealed actor identity for the next observer.
     if allowed
@@ -547,11 +594,17 @@ pub(super) async fn run(
         return Ok(tx.commit().await?);
     }
     let mut answer = answer;
-    if allowed && let Some(request) = answer.as_ref().and_then(|r| r.metadata.get("runtime_wait")) {
+    if allowed
+        && let Some(result) = answer.as_ref().filter(|r| r.success)
+        && let Some(request) = result.metadata.get("runtime_wait")
+    {
         if waiting::park(&mut tx, work, &current, request).await? {
             return Ok(tx.commit().await?);
         }
-        answer = None;
+        answer = Some(redacted_failure(
+            result,
+            InferenceError::Protocol("Invalid authorization wait."),
+        ));
     }
     if allowed
         && current.held.target.gateway
@@ -566,16 +619,22 @@ pub(super) async fn run(
     {
         answer = None;
     }
-    if allowed && let Some(result) = answer.as_ref() {
+    if allowed && let Some(result) = answer.as_ref().filter(|r| r.success) {
         if children::park(&mut tx, work, &current, result).await? {
             return Ok(tx.commit().await?);
         }
         if result.metadata.get("runtime_children") == Some(&Value::Bool(true)) {
-            answer = None;
+            answer = Some(redacted_failure(
+                result,
+                InferenceError::Protocol("Invalid child wait."),
+            ));
         }
     }
-    let failed = answer.is_none();
-    finish(&mut tx, work, &current, answer.filter(|_| allowed)).await?;
+    let failed = answer.as_ref().is_none_or(|result| !result.success);
+    if !allowed {
+        answer = answer.map(|result| redacted_failure(&result, InferenceError::Forbidden));
+    }
+    finish(&mut tx, work, &current, answer).await?;
     tx.commit().await?;
     if failed && sent.load(std::sync::atomic::Ordering::Acquire) {
         if transport.stop(&secret).await {
@@ -602,18 +661,24 @@ async fn finish(
         )
         .await?;
     }
-    let (status, cost, projection, feedback, error) = match answer {
-        Some(result) => (
+    if attempt.held.managed() {
+        managed::finish(tx, attempt.call_id, answer.as_ref())
+            .await
+            .map_err(execution::store_error)?;
+    }
+    let (mut status, cost, mut projection, mut feedback, mut error) = match answer {
+        Some(result) if result.success => (
             "SUCCESS",
             result.cost,
             execution_result(&result, None)?,
             result.result,
             None,
         ),
-        None => {
+        other => {
             let error = "External Work execution failed or lost its authorization.";
-            let mut failed: AIResult = serde_json::from_value(json!({"prompt":"","success":false}))
-                .map_err(|_| LaunchError::InvalidInput)?;
+            let mut failed =
+                other.unwrap_or_else(|| AIResult::from_prompts(String::new(), String::new()));
+            failed.success = false;
             failed.metadata.insert("error".into(), json!(error));
             let mut projection = execution_result(&failed, Some(error))?;
             if attempt.sent {
@@ -622,9 +687,34 @@ async fn finish(
                 projection["failure"]["retry"] = json!("reconcile");
                 projection["metadata"]["runtime_status"] = json!("outcome_unknown");
             }
-            ("ERROR", 0.0, projection, error.to_owned(), Some(error))
+            (
+                "ERROR",
+                failed.cost,
+                projection,
+                error.to_owned(),
+                Some(error),
+            )
         }
     };
+    if attempt.held.managed() {
+        if !result_content::compact(tx, work, attempt.call_id, &mut projection).await?
+            && status == "SUCCESS"
+        {
+            // A failed volume cannot turn an uncommitted provider result
+            // into a successful Work or invite another paid send.
+            let message = "External Work result storage failed.";
+            let mut failed = AIResult::from_prompts(String::new(), String::new());
+            failed.fail(InferenceError::Storage);
+            failed.cost = cost;
+            projection = execution_result(&failed, Some(message))?;
+            projection["failure"]["effects"] = json!("possible");
+            projection["failure"]["retry"] = json!("reconcile");
+            status = "ERROR";
+            feedback = message.to_owned();
+            error = Some(message);
+        }
+        feedback = result_content::preview(&feedback);
+    }
     let updated = sqlx::query(
         "UPDATE public.work SET
         status=CASE WHEN status='EXEC' THEN $3::workstatus ELSE status END,

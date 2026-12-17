@@ -30,7 +30,7 @@ struct Draft {
     platform: String,
     owner: String,
     admission: Value,
-    answer: Option<String>,
+    outcome: Value,
 }
 
 #[derive(Deserialize)]
@@ -46,7 +46,12 @@ impl Draft {
         let protocol = super::Channel::from_platform(&self.platform).ok()?.protocol;
         let binding: Binding = serde_json::from_value(self.admission[protocol].clone()).ok()?;
         let source = *binding.inputs.last()?;
-        let answer = self.answer.as_deref().filter(|s| !s.trim().is_empty())?;
+        if self.outcome["success"] != true {
+            return None;
+        }
+        let answer = self.outcome["result"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())?;
         Some((
             Scope {
                 connection_id: binding.connection,
@@ -92,12 +97,10 @@ async fn one(state: &AppState, only: Option<Uuid>) -> Result<bool, sqlx::Error> 
         return Ok(false);
     };
     let mut tx = state.pool.begin().await?;
-    let Some(draft) = sqlx::query_as::<_,Draft>(
+    let Some(mut draft) = sqlx::query_as::<_,Draft>(
         "SELECT r.id,r.room_id,r.delivery_state='SENDING' AS expired,
                 a.inference_admission AS admission,channel.platform,channel.owner,
-                CASE WHEN r.execution_result->'success'='true'::jsonb
-                     AND jsonb_typeof(r.execution_result->'result')='string'
-                     THEN r.execution_result->>'result' END AS answer
+                coalesce(r.execution_result,'{}'::jsonb) AS outcome
          FROM public.conversation_rounds r
          JOIN public.conversation_round_attempts a ON a.round_id=r.id AND a.attempt_number=r.attempt_count
          JOIN unnest($2::text[], $3::text[], $4::text[]) channel(worker,platform,owner)
@@ -117,7 +120,7 @@ async fn one(state: &AppState, only: Option<Uuid>) -> Result<bool, sqlx::Error> 
         .bind(CHANNELS.map(|c|c.owner).as_slice()).fetch_optional(&mut *tx).await?
         else { return Ok(false); };
     if draft.expired {
-        finish(&mut tx, &draft, None).await?;
+        finish(&mut tx, &draft, Delivery::Unconfirmed).await?;
         tx.commit().await?;
         return Ok(true);
     }
@@ -136,8 +139,21 @@ async fn one(state: &AppState, only: Option<Uuid>) -> Result<bool, sqlx::Error> 
         }
         _ => None,
     };
+    if verified.is_some()
+        && let Err(error) = super::projection::hydrate(&mut tx, draft.id, &mut draft.outcome).await
+    {
+        // A missing or mismatched file cannot authorize an outbound effect.
+        // Retire that delivery so other rooms and channels can still advance.
+        if !matches!(error, sqlx::Error::Protocol(_)) {
+            return Err(error);
+        }
+        finish(&mut tx, &draft, Delivery::Unavailable).await?;
+        tx.commit().await?;
+        tracing::warn!(round=%draft.id, "External conversation result unavailable");
+        return Ok(true);
+    }
     let Some(((scope, source, answer), expected)) = draft.target().zip(verified) else {
-        finish(&mut tx, &draft, Some(&[])).await?;
+        finish(&mut tx, &draft, Delivery::Skipped).await?;
         tx.commit().await?;
         return Ok(true);
     };
@@ -206,7 +222,12 @@ async fn one(state: &AppState, only: Option<Uuid>) -> Result<bool, sqlx::Error> 
           AND lease_token=$2 AND lease_owner=$3 AND lease_expires_at>clock_timestamp() FOR NO KEY UPDATE")
         .bind(draft.id).bind(lease).bind(owner).fetch_optional(&mut *tx).await?;
     if owned.is_some() {
-        finish(&mut tx, &draft, receipts.as_deref()).await?;
+        let delivery = match receipts.as_deref() {
+            None => Delivery::Unconfirmed,
+            Some([]) => Delivery::Skipped,
+            Some(ids) => Delivery::Confirmed(ids),
+        };
+        finish(&mut tx, &draft, delivery).await?;
         tx.commit().await?;
     }
     Ok(true)
@@ -252,20 +273,33 @@ async fn supersede(tx: &mut Tx<'_>, draft: &Draft) -> Result<bool, sqlx::Error> 
     Ok(true)
 }
 
-async fn finish(
-    tx: &mut Tx<'_>,
-    draft: &Draft,
-    receipts: Option<&[Uuid]>,
-) -> Result<(), sqlx::Error> {
-    let status = match receipts {
-        None => "UNKNOWN",
-        Some([]) => "SKIPPED",
-        Some(ids) => {
+enum Delivery<'a> {
+    Unconfirmed,
+    Skipped,
+    Unavailable,
+    Confirmed(&'a [Uuid]),
+}
+
+async fn finish(tx: &mut Tx<'_>, draft: &Draft, delivery: Delivery<'_>) -> Result<(), sqlx::Error> {
+    let (status, error) = match delivery {
+        Delivery::Unconfirmed => (
+            "UNKNOWN",
+            Some(match draft.platform.as_str() {
+                "matrix" => "Matrix delivery unconfirmed",
+                "telegram" => "Telegram delivery unconfirmed",
+                "whatsapp" => "WhatsApp delivery unconfirmed",
+                "nextcloud_talk" => "Talk delivery unconfirmed",
+                _ => "OneBot delivery unconfirmed",
+            }),
+        ),
+        Delivery::Skipped => ("SKIPPED", None),
+        Delivery::Unavailable => ("SKIPPED", Some("External conversation result unavailable")),
+        Delivery::Confirmed(ids) => {
             sqlx::query("INSERT INTO public.conversation_round_messages
                 (round_id,message_id,role,response_sequence,sequence)
                 SELECT $1,id,'output',1,pos::int FROM unnest($2::uuid[]) WITH ORDINALITY AS receipt(id,pos)")
                 .bind(draft.id).bind(ids).execute(&mut **tx).await?;
-            "DELIVERED"
+            ("DELIVERED", None)
         }
     };
     sqlx::query(
@@ -278,17 +312,11 @@ async fn finish(
     sqlx::query(
         "UPDATE public.conversation_rounds SET delivery_state=$2,lease_token=NULL,
         lease_owner=NULL,lease_expires_at=NULL,
-        last_error=CASE WHEN $2='UNKNOWN' THEN $3 END WHERE id=$1",
+        last_error=$3 WHERE id=$1",
     )
     .bind(draft.id)
     .bind(status)
-    .bind(match draft.platform.as_str() {
-        "matrix" => "Matrix delivery unconfirmed",
-        "telegram" => "Telegram delivery unconfirmed",
-        "whatsapp" => "WhatsApp delivery unconfirmed",
-        "nextcloud_talk" => "Talk delivery unconfirmed",
-        _ => "OneBot delivery unconfirmed",
-    })
+    .bind(error)
     .execute(&mut **tx)
     .await?;
     activity::notify(tx, draft.room_id, draft.id).await

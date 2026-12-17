@@ -37,7 +37,7 @@ pub(crate) async fn render(
     mut tx: Transaction<'static, Postgres>,
     requester: i32,
     agent: i32,
-    work: crate::app::llm::store::specialist::avatar::WorkSource,
+    work: crate::app::agent::execution::media::WorkSource,
     text: String,
     options: Options,
 ) -> Result<Vec<u8>, InferenceError> {

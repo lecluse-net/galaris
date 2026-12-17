@@ -134,7 +134,7 @@ pub(super) async fn create_in(
             return Err(LaunchError::Unsupported);
         }
     } else {
-        let target = catalog::resolve_execution(
+        let target = catalog::resolve_target(
             tx,
             agent_id,
             user_id,
@@ -143,6 +143,7 @@ pub(super) async fn create_in(
                 .as_deref()
                 .filter(|_| !forced_plan),
             encryption,
+            super::native_text::launch_driver(route, effort),
         )
         .await?;
         if automatic || forced_plan {

@@ -342,11 +342,11 @@ pub(super) async fn by_id(
     query.push(PROJECTION);
     scope.visible(&mut query);
     query.push(" AND w.id=").push_bind(id).push(") visible");
-    Ok(query
-        .build_query_scalar()
-        .fetch_optional(db)
-        .await?
-        .map(public))
+    let Some(mut work) = query.build_query_scalar::<Value>().fetch_optional(&mut *db).await? else {
+        return Ok(None);
+    };
+    super::result_content::hydrate_work(db, id, &mut work).await?;
+    Ok(Some(public(work)))
 }
 
 pub(super) async fn children(
@@ -400,6 +400,12 @@ pub(super) fn outcome(work: &Value) -> &str {
 }
 
 pub(super) fn public(mut work: Value) -> Value {
+    for key in ["execution_result", "dispatch_result"] {
+        if let Some(fields) = work.get_mut(key).and_then(Value::as_object_mut) {
+            fields.remove("native_result");
+            fields.remove("native_failure");
+        }
+    }
     work["outcome"] = outcome(&work).into();
     // The browser correlates its live events with the run ID. It never needs the
     // runtime's lease, complete execution target, or raw checkpoint.

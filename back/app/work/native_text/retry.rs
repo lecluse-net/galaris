@@ -28,6 +28,7 @@ struct Candidate {
     interrupted_tools: bool,
     claude: bool,
     paused_request: Option<Value>,
+    previous_inference: Option<Uuid>,
     paused_claim: Option<Value>,
     chat: bool,
     compatible: bool,
@@ -45,13 +46,14 @@ async fn lock(
     id: Uuid,
     scope: Option<Scope>,
 ) -> Result<Option<Candidate>, LaunchError> {
-    Ok(sqlx::query_as(
+    let mut candidate = sqlx::query_as::<_, Candidate>(
         r#"SELECT t.revision,t.status::text,t.agent_id,a.user_id AS owner,t.requester_user_id AS requester,
                   t.objective,t.objective_media_type,
                   CASE WHEN previous.dispatched THEN t.effort ELSE t.forced_effort END AS effort,
                   previous.dispatched IS TRUE AS dispatched,t.reasoning_effort_override,
                   t.cost,t.data,t.attempt_count AS count,previous.id AS previous,
                   previous.waiting,previous.children,previous.paused_request, previous.paused_claim,
+                  previous.inference AS previous_inference,
                   previous.interrupted_tools IS TRUE AS interrupted_tools,
                   previous.claude IS TRUE AS claude,
                   previous.chat IS TRUE AS chat,
@@ -80,7 +82,7 @@ async fn lock(
                    ),false) AS compatible
            FROM public.work t JOIN public.agents a ON a.id=t.agent_id AND a.deleted_at IS NULL
            LEFT JOIN LATERAL (
-                SELECT p.id, NOT (p.data ? 'native_exec_forced') AS dispatched,
+                SELECT p.id, i.id AS inference, NOT (p.data ? 'native_exec_forced') AS dispatched,
                     p.data ? 'native_chat_work_link' AS chat,
                     i.authority->'manual_driver'='true'::jsonb AS claude,
                     (p.data->'native_text_only'='true'::jsonb
@@ -179,7 +181,15 @@ async fn lock(
     .bind(scope.map(|scope| scope.user))
     .bind(WORKER)
     .fetch_optional(&mut **tx)
-    .await?)
+    .await?;
+    if let Some(work) = &mut candidate
+        && let Some(request) = work.paused_request.take()
+    {
+        let id = work.previous_inference.ok_or(LaunchError::Forbidden)?;
+        work.paused_request = Some(crate::app::llm::store::hydrate_input(id, request)
+            .await.map_err(|_| InferenceError::Storage)?);
+    }
+    Ok(candidate)
 }
 
 impl Candidate {
@@ -493,10 +503,14 @@ async fn reserve(
             if encryption.is_none() || work.owner!=requester || work.chat {
                 return Err(LaunchError::Forbidden)
             }
-            // Only the worker can reopen and validate the sealed journal. Keep the
-            // original receipt attached until it is rebound under the new lease.
+            // Only the worker can reopen and validate the sealed journal. Bind
+            // the handoff to the entire previous proof without copying legacy
+            // inline transcripts into the replacement attempt.
             let written=sqlx::query("UPDATE public.work_attempts a SET data=a.data||jsonb_build_object(
-                    'native_restore_from',p.id,'native_tools',p.data->'native_tools')
+                    'native_restore_from',p.id,'native_tools',jsonb_build_object(
+                       'effects',p.data#>'{native_tools,effects}',
+                       'record','restore:v1:'||encode(sha256(convert_to((p.data->'native_tools')::text,'UTF8')),'hex'),
+                       'recovery','restore:v1:'||p.id::text))
                 FROM public.work_attempts p WHERE a.id=$1 AND a.lease_token=$2 AND a.work_id=p.work_id
                  AND p.id=$3 AND a.data->'native_retry_of'=to_jsonb(p.id) AND (p.status='ERROR' OR (p.status='CANCELLED' AND p.data ? 'native_pause_by'))
                  AND p.attempt_number=a.attempt_number-1 AND p.finished_at IS NOT NULL
@@ -528,8 +542,8 @@ async fn reserve(
             sqlx::query("UPDATE public.work SET execution_result=NULL WHERE id=$1 AND lease_token=$2")
                 .bind(id).bind(lease).execute(&mut *admission).await?;
         }
-        if let Some(waiting) = work.waiting {
-            approval::transfer(
+        let transferred = if let Some(waiting) = work.waiting {
+            Some(approval::transfer(
                 &mut admission,
                 &run,
                 previous,
@@ -538,9 +552,11 @@ async fn reserve(
                 requester,
                 encryption,
             )
-            .await?;
-        }
-        execution::submit_in(
+            .await?)
+        } else {
+            None
+        };
+        execution::reserve_operation(
             store,
             &mut admission,
             run.inference_id,
@@ -549,6 +565,13 @@ async fn reserve(
             lease,
         )
         .await?;
+        if let Some(held) = transferred {
+            execution::checkpoint::save_wait(
+                &mut admission,
+                &held,
+                encryption.ok_or(LaunchError::Unsupported)?,
+            ).await?;
+        }
         Ok::<(), LaunchError>(())
     }
     .await;

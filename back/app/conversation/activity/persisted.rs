@@ -112,7 +112,8 @@ pub(super) async fn detail(
         return Ok(None);
     };
     let row = trace.round;
-    let execution = trace.execution_result.unwrap_or_default();
+    let mut execution = trace.execution_result.unwrap_or_default();
+    super::super::execution::projection::hydrate(db, id, &mut execution).await?;
     let result = text(
         execution["result"].as_str().unwrap_or_default(),
         DETAIL_LIMIT as usize,

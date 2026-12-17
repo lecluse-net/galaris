@@ -68,6 +68,8 @@ async fn graph(
         )
     };
     for item in &mut items {
+        crate::app::work::result_content::hydrate_work(db, item.id, &mut item.payload)
+            .await?;
         item.payload["parent_uri"] = link(item.parent_id);
         item.payload["source_work_uri"] = link(item.source_work_id);
     }

@@ -157,8 +157,7 @@ impl DocumentSummaryModel {
             if caller.is_cancelled() || shutdown.is_cancelled() {
                 return Err(InferenceError::Cancelled);
             }
-            store
-                .create(id, &stored, &authority, false)
+            crate::app::agent::execution::submit_owned(&store, id, &stored, &authority, false)
                 .await
                 .map_err(store_error)?;
             tokio::select! {

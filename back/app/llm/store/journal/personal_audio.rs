@@ -7,6 +7,8 @@ use super::{
     StoreError, finish_call_in, insert_physical_call, validate_admission, validate_authority,
 };
 use crate::app::llm::model_admission::personal_audio::{AdmittedAudio, AudioKind, PRIORITY};
+use crate::app::llm::store::files;
+use crate::app::harness::contracts::InferenceError;
 
 impl InferenceStore {
     pub(in crate::app::llm) async fn start_personal_audio_call_in<Driver: Sync>(
@@ -42,12 +44,16 @@ impl InferenceStore {
             codex: None,
         };
         validate_admission(&admission)?;
+        let mut trace = trace.clone();
+        if matches!(model.kind, AudioKind::Transcription) && model.agent_id.is_none() {
+            trace["media_trace"] = Value::String("dictation".into());
+        }
         let id = insert_physical_call(
             tx,
             work.map(|source| super::CallOwner::WorkTool(source.attempt_id))
                 .unwrap_or(super::CallOwner::Standalone),
             authority,
-            trace,
+            &trace,
             &admission,
             model.started_at,
             false,
@@ -57,21 +63,21 @@ impl InferenceStore {
             .bind(id)
             .execute(&mut **tx)
             .await?;
-        Ok(DetachedCall(id))
+        Ok(DetachedCall::new(id))
     }
 
     pub(in crate::app::llm) async fn settle_personal_audio_call(
         &self,
         call: &DetachedCall,
         kind: AudioKind,
-        result: &AIResult,
-        accounting: CallAccounting,
+        mut result: AIResult,
+        mut accounting: CallAccounting,
         effective_model: Option<&str>,
         upstream_request_id: Option<&str>,
         cancelled: bool,
     ) -> Result<(), StoreError> {
         let mut tx = self
-            .detached_settlement(call, Some(kind.purpose()), result, &accounting)
+            .detached_settlement(call, Some(kind.purpose()), &result, &accounting)
             .await?;
         let matched = sqlx::query(
             "UPDATE public.llm_calls SET effective_model=COALESCE($2,effective_model),
@@ -86,8 +92,26 @@ impl InferenceStore {
         if matched.rows_affected() != 1 {
             return Err(StoreError::Conflict("Invalid personal audio call permit"));
         }
-        finish_call_in(&mut tx, None, call.id(), result, accounting, cancelled).await?;
+        // Chat dictation already discarded the transcript. A direct, personal
+        // transcript is visible in the inspector until the trace expires.
+        let mut failure = None;
+        if matches!(kind, AudioKind::Transcription) && !result.result.is_empty() {
+            files::lock_admission(&mut tx, call.id()).await?;
+            let text = Value::String(std::mem::take(&mut result.result));
+            match files::write_blob(call.id(), &text).await {
+                Ok(reference) => {
+                    result.metadata.insert("transcription_ref".into(), reference);
+                }
+                Err(error) => {
+                    // Settle metering and release the permit even on a full disk.
+                    result.fail(InferenceError::Storage);
+                    accounting.finish_reason = Some("storage".into());
+                    failure = Some(error);
+                }
+            }
+        }
+        finish_call_in(&mut tx, None, call.id(), &result, accounting, cancelled).await?;
         tx.commit().await?;
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
 }

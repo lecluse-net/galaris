@@ -348,7 +348,50 @@ async fn exercise(pool: PgPool, mode: DispatchMode) -> Result<(), Box<dyn std::e
     assert_eq!(outcome.0, "SUCCESS", "{outcome:?}");
     let original_summary = fixture_summary();
     assert!(original_summary.chars().count() > 20_000);
-    assert_eq!(outcome.1.unwrap()["result"], original_summary);
+    let mut projection = outcome.1.unwrap();
+    assert!(projection["result"].as_str().unwrap().chars().count() <= 4_000);
+    assert!(projection.get("prompt").is_none() && projection.get("messages").is_none());
+    let mut db = pool.acquire().await?;
+    assert!(crate::app::work::result_content::answer(
+        &mut db, Uuid::new_v4(), &projection["native_result"],
+    ).await.is_err());
+    let source = serde_json::from_value(projection["native_result"]["inference"].clone())?;
+    crate::app::work::result_content::hydrate(&mut db, id, &mut projection).await?;
+    assert_eq!(projection["result"], original_summary);
+    assert!(projection.get("native_result").is_none());
+    // The Goal report must also reconstruct tools absent from the SQL preview.
+    let mut report = pool.begin().await?;
+    sqlx::query("UPDATE work SET execution_result=execution_result-'tools_used' WHERE id=$1")
+        .bind(id)
+        .execute(&mut *report)
+        .await?;
+    let (_, body) = crate::app::goal::memory_source::cycle(&mut report, goal, cycle, agent).await?;
+    assert_eq!(body["result"], original_summary);
+    assert_eq!(body["tools"], projection["tools_used"]);
+    report.rollback().await?;
+    // A long resumption can contribute many more physical calls than the
+    // final attempt. Preserve the Work owner's complete ordered receipt.
+    let many = json!((0..256).map(|_| Uuid::new_v4()).collect::<Vec<_>>());
+    projection["metadata"]["llm_call_ids"] = many.clone();
+    assert!(crate::app::work::result_content::compact(&mut db, id, source, &mut projection).await?);
+    assert!(projection["metadata"].to_string().len() < 4096);
+    crate::app::work::result_content::hydrate(&mut db, id, &mut projection).await?;
+    assert_eq!(projection["metadata"]["llm_call_ids"], many);
+    // Work may reject publication after the provider succeeded. No reader
+    // may replace that denial with the successful provider transcript.
+    let denied = json!({
+        "schema_version": "galaris.execution-result/v2", "success": false,
+        "metadata": {"error_code":"forbidden"}, "result": "", "messages": [],
+        "failure": {"code":"runtime","effects":"none","retry":"never","message":"Denied"},
+        "tools_used": vec!["synthetic_read"; 512],
+    });
+    let mut failure = denied.clone();
+    assert!(crate::app::work::result_content::compact(&mut db, id, source, &mut failure).await?);
+    assert!(failure.get("native_result").is_none() && failure.get("tools_used").is_none());
+    assert!(crate::app::work::result_content::answer(&mut db, id, &failure["native_failure"]).await.is_err());
+    crate::app::work::result_content::hydrate(&mut db, id, &mut failure).await?;
+    assert_eq!(failure, denied);
+    drop(db);
     let expected_calls = match mode {
         DispatchMode::Text => (0, 1, 1),
         DispatchMode::Decision => (1, 0, 1),
@@ -375,11 +418,14 @@ async fn exercise(pool: PgPool, mode: DispatchMode) -> Result<(), Box<dyn std::e
         && leg.2 == dispatch[0].2
         && leg.3 == dispatch[0].3));
     assert_ne!(dispatch[0].2, exec.2);
-    let (result,prompt):(Value,String)=sqlx::query_as(
-        "SELECT w.dispatch_result,i.request->>'prompt' FROM public.work w
+    let (result,inference,request):(Value,Uuid,Value)=sqlx::query_as(
+        "SELECT w.dispatch_result,i.id,i.request FROM public.work w
          JOIN public.llm_inferences i ON w.dispatch_result#>'{decision_inference,inference_id}'=to_jsonb(i.id)
          WHERE w.id=$1")
         .bind(id).fetch_one(&pool).await?;
+    assert!(request.get("prompt").is_none());
+    let frozen = crate::app::llm::store::hydrate_input(inference, request).await?;
+    let prompt = frozen["prompt"].as_str().unwrap();
     assert!(prompt.contains("@plan"));
     let trace = &result["decision_inference"];
     assert_eq!(trace["attempt_id"], json!(dispatch[0].2));

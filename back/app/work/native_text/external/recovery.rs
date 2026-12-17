@@ -85,6 +85,7 @@ pub(super) async fn reclaim(
 /// must be closed and cancellation confirmed by the original runtime first.
 pub(in crate::app::work) async fn retry_external(
     tx: &mut Tx<'_>,
+    store: &InferenceStore,
     scope: crate::app::work::native_read::Scope,
     role: Option<i32>,
     work: Uuid,
@@ -94,6 +95,7 @@ pub(in crate::app::work) async fn retry_external(
     #[derive(sqlx::FromRow)]
     struct Previous {
         id: Uuid,
+        run: Uuid,
         number: i32,
         revision: i32,
         objective: String,
@@ -101,7 +103,7 @@ pub(in crate::app::work) async fn retry_external(
         eligible: bool,
         reservation: sqlx::types::Json<Reservation>,
     }
-    let Some(old)=sqlx::query_as::<_,Previous>("SELECT a.id,a.attempt_number AS number,w.revision,coalesce(w.objective,'') AS objective,w.objective_media_type AS media,
+    let Some(old)=sqlx::query_as::<_,Previous>("SELECT a.id,(a.data#>>'{agent_run,request_run_id}')::uuid AS run,a.attempt_number AS number,w.revision,coalesce(w.objective,'') AS objective,w.objective_media_type AS media,
  a.data->'native_external' AS reservation,coalesce(w.status='ERROR' AND a.status='ERROR' AND a.finished_at IS NOT NULL AND a.data->'external_stopped'='true'::jsonb
  AND NOT w.ai AND w.parent_id IS NULL AND w.goal_id IS NULL AND NOT w.paused AND NOT w.cancel_requested
  AND w.lease_token IS NULL AND w.lease_owner IS NULL AND w.effort='standard'
@@ -118,7 +120,8 @@ pub(in crate::app::work) async fn retry_external(
         return Err(LaunchError::Conflict);
     }
     let mut held = old.reservation.0;
-    if held.context.agent_api
+    if !held.restore(tx, work, old.run).await?
+        || held.context.agent_api
         || held.context.chat_link.is_some()
         || held.target.principal.is_none()
         || plain_objective(&old.objective, &old.media).as_deref() != Some(held.prompt.as_str())
@@ -131,13 +134,15 @@ pub(in crate::app::work) async fn retry_external(
     let attempt = Uuid::new_v4();
     let lease = Uuid::new_v4();
     let number = old.number.checked_add(1).ok_or(LaunchError::Conflict)?;
-    let identity = json!({"schema_version":"galaris.agent-run-identity/v1","work_id":work,"attempt_id":attempt,"request_run_id":Uuid::new_v4(),"driver_code":DRIVER,"effort":"standard","execution_target":{"metadata":{"streams_ai_messages":false}}});
+    let run = Uuid::new_v4();
+    let identity = json!({"schema_version":"galaris.agent-run-identity/v1","work_id":work,"attempt_id":attempt,"request_run_id":run,"driver_code":DRIVER,"effort":"standard","execution_target":{"metadata":{"streams_ai_messages":false}}});
+    let marker = profile::admit(store, tx, work, attempt, lease, run, &held).await?;
     sqlx::query("UPDATE public.work SET status='EXEC',attempt_count=$2,lease_owner=$3,lease_token=$4,lease_expires_at=clock_timestamp()+make_interval(secs=>$5::integer),
  execution_result=NULL,feedback=NULL,last_error=NULL,next_attempt_at=NULL,consecutive_failures=0,updated_by=$6,updated_at=clock_timestamp(),revision=revision+1,
  data=coalesce(data,'{}')||jsonb_build_object('_agent_run_identity',$7::jsonb) WHERE id=$1")
  .bind(work).bind(number).bind(WORKER).bind(lease).bind(LEASE_SECONDS).bind(scope.user).bind(&identity).execute(&mut **tx).await?;
     sqlx::query("INSERT INTO public.work_attempts(id,work_id,attempt_number,phase,status,worker_id,lease_token,data) VALUES($1,$2,$3,'DISPATCH','CLAIMED',$4,$5,$6)")
- .bind(attempt).bind(work).bind(number).bind(WORKER).bind(lease).bind(json!({"agent_run":identity,"native_external":held,"retry_of":old.id})).execute(&mut **tx).await?;
+ .bind(attempt).bind(work).bind(number).bind(WORKER).bind(lease).bind(json!({"agent_run":identity,"native_external":marker,"retry_of":old.id})).execute(&mut **tx).await?;
     let current = lock(tx, work).await?.ok_or(LaunchError::Conflict)?;
     if authorized(tx, work, &current, key).await?.is_none() {
         return Err(LaunchError::Forbidden);

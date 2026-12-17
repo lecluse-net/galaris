@@ -80,6 +80,49 @@ async fn postgres_lab_from_source_scopes_calls_and_invalidates_changed_prompt_co
     assert_eq!(case["source_capture"]["prompts"]["system_prompt"], system);
     assert!(!case.to_string().contains("synthetic-private"));
 
+    // The same scope must hold when only the frozen request and result
+    // references remain in SQL. Roll back this variant before legacy replay.
+    {
+        use crate::app::llm::store::files;
+        let mut tx = pool.begin().await?;
+        let owner: i32 = sqlx::query_scalar("SELECT user_id FROM agents WHERE id=$1")
+            .bind(agent)
+            .fetch_one(&mut *tx)
+            .await?;
+        let run = crate::app::lab::routes::tests::compact_planner_call(
+            &mut tx, source, system, "Current report",
+        )
+        .await?;
+        let markers = super::markers("planner");
+        let selected = super::trace::work_call(&mut tx, work, "planner", markers).await?;
+        assert_eq!(selected, Some(source));
+        let headers = axum::http::HeaderMap::new();
+        assert!(
+            super::load(&mut tx, "planner", &headers, source, Some(-1))
+                .await
+                .is_err()
+        );
+        let capture = super::load_for_work(&mut tx, "planner", &headers, source, Some(owner), work)
+            .await
+            .unwrap();
+        assert_eq!(
+            capture.capture["output"]["clarification_questions"][0],
+            "Which month?"
+        );
+        sqlx::query("UPDATE llm_calls SET usage=$2 WHERE id=$1")
+            .bind(source)
+            .bind(json!({"trace_retention":"expired"}))
+            .execute(&mut *tx)
+            .await?;
+        assert!(
+            super::load(&mut tx, "planner", &headers, source, Some(owner))
+                .await
+                .is_err()
+        );
+        tx.rollback().await?;
+        files::cleanup_test_run(run);
+    }
+
     sqlx::query(
         "UPDATE lab_evaluation_datasets SET configuration=$2,revision=revision+1 WHERE id=$1",
     )

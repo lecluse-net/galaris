@@ -225,6 +225,7 @@ struct Observer {
 #[derive(FromRow)]
 struct Snapshot {
     terminal: bool,
+    result_ref: Option<Value>,
     result: String,
     events: Option<Value>,
 }
@@ -248,11 +249,15 @@ impl Observer {
                 "Agent access was revoked",
             ));
         }
-        let row=sqlx::query_as("SELECT status IN ('SUCCESS','ERROR') AS terminal,
+        let mut row: Snapshot=sqlx::query_as("SELECT status IN ('SUCCESS','ERROR') AS terminal,
+            execution_result->'native_result' AS result_ref,
             COALESCE(execution_result->>'result',feedback,'') AS result,execution_result->'messages' AS events
             FROM public.work WHERE id=$1 AND agent_id=$2 AND requester_user_id=$3 AND message_platform='openai' AND deleted_at IS NULL")
             .bind(self.id).bind(self.agent).bind(self.actor.user.id).fetch_optional(&mut *tx).await?
             .ok_or_else(||ApiError::new(StatusCode::NOT_FOUND,"Work not found"))?;
+        if let Some(reference) = &row.result_ref {
+            row.result = crate::app::work::result_content::answer(&mut tx, self.id, reference).await?;
+        }
         tx.commit().await?;
         Ok(row)
     }

@@ -370,6 +370,10 @@ async fn create(
         .validate_request(&request)
         .map_err(admission_error)?;
     let mut stored = serde_json::to_value(&request).map_err(|_| ApiError::internal())?;
+    if let Some(actor) = actor.as_ref() {
+        crate::app::agent::execution::bind_identity(&state.pool, actor, &mut stored)
+            .await.map_err(admission_error)?;
+    }
     if matches!(surface, ChatSurface::Profile) {
         stored["correlation_ref"] = json!(selector);
     }

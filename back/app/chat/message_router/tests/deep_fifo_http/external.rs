@@ -1,4 +1,43 @@
 use super::*;
+use crate::app::agent::execution::{self as facade, wire};
+
+fn snapshot(run: Uuid) -> wire::Get {
+    wire::Get::try_from(json!({
+        "version":1,"type":"get","request_id":Uuid::new_v4(),"execution_id":run
+    }))
+    .unwrap()
+}
+
+async fn break_input_reference(pool: &PgPool, run: Uuid) {
+    let updated = sqlx::query(
+        "UPDATE public.llm_inferences SET request=jsonb_set(request,'{run_file}',to_jsonb(repeat('0',64)))
+         WHERE id=$1 AND request ? 'run_file'",
+    )
+    .bind(run)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(updated.rows_affected(), 1);
+}
+
+async fn storage_failure(pool: &PgPool, run: Uuid, sent: bool) {
+    let row: (String, String, String, bool) = sqlx::query_as(
+        "SELECT i.status,t.status,t.result#>>'{metadata,problem_code}', d.inference_admission ? 'sent'
+         FROM public.llm_inferences i JOIN public.llm_inference_attempts t
+           ON t.inference_id=i.id AND t.number=i.generation
+         JOIN public.deep_submissions d ON d.id=(i.request->>'run_id')::uuid
+         WHERE i.id=$1 AND d.state='failed' AND d.response_message_id IS NULL
+           AND d.lease_token IS NULL AND d.lease_until IS NULL",
+    )
+    .bind(run)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        row,
+        ("failed".into(), "failed".into(), "storage".into(), sent)
+    );
+}
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
@@ -29,6 +68,21 @@ async fn postgres_chat_external_deep_rechecks_history_and_rejects_late_answers()
         deep,
         server,
     } = setup(pool.clone(), &url).await;
+    let app_state = AppState {
+        pool: pool.clone(),
+        secure_cookies: false,
+        encryption: Some(encryption.clone()),
+        shutdown: shutdown.clone(),
+    };
+    let actor =
+        crate::core::user::Actor::authenticate(&app_state, &axum::http::HeaderMap::new(), &bearer)
+            .await
+            .unwrap();
+    let ctx = facade::Context {
+        pool: &pool,
+        actor: &actor,
+        key: Some(&encryption),
+    };
     let id = Uuid::new_v4();
     let provider_id:i32=sqlx::query_scalar("INSERT INTO llm_providers(name,provider_type,base_url,api_key) VALUES($1,'openai_compatible',$2,'synthetic-api-key') RETURNING id")
         .bind(format!("Synthetic Deep {id}")).bind(url.replace("/v1","/model/v1")).fetch_one(&pool).await.unwrap();
@@ -52,6 +106,10 @@ async fn postgres_chat_external_deep_rechecks_history_and_rejects_late_answers()
         .bind(Uuid::new_v4()).bind(agent).bind(id).execute(&pool).await.unwrap();
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
+    // Fail before send, while no external worker can pick up the reservation.
+    let (_, missing) = accepted(client, &messages, &bearer, "@deep Missing input").await;
+    let missing_run = submission(&pool, &missing).await.lease_token.unwrap();
+    break_input_reference(&pool, missing_run).await;
     let workers = (0..2)
         .map(|_| {
             tokio::spawn(execution::serve_external_deep(
@@ -61,6 +119,15 @@ async fn postgres_chat_external_deep_rechecks_history_and_rejects_late_answers()
             ))
         })
         .collect::<Vec<_>>();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while submission(&pool, &missing).await.state == "running" {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    storage_failure(&pool, missing_run, false).await;
+    assert!(prompts.lock().unwrap().is_empty());
     // Two replacements arrive before the first POST returns. The new
     // submission waits for the running predecessor, the older queued one is
     // cancelled, and neither contributes to the completed history.
@@ -83,6 +150,7 @@ async fn postgres_chat_external_deep_rechecks_history_and_rejects_late_answers()
         ("Check quote", "interrupted"),
         ("Broken stream", "failed"),
         ("Unclosed stream", "failed"),
+        ("Lost input after send", "failed"),
         ("New assignment", "completed"),
         ("Revoked", "interrupted"),
     ]
@@ -137,7 +205,26 @@ async fn postgres_chat_external_deep_rechecks_history_and_rejects_late_answers()
         .unwrap();
         let replay = send(client, &messages, Some(&bearer), &body).await;
         assert_eq!(replay.1["id"], input);
+        let run: Uuid = sqlx::query_scalar(
+            "SELECT i.id FROM public.deep_submissions d JOIN public.llm_inferences i
+             ON i.id::text=d.inference_admission->>'claim'
+             WHERE d.id=$1 AND i.request ? 'run_file' AND NOT i.request ? 'prompt'
+               AND i.request->'llm_id'='null'::jsonb AND i.status='running'",
+        )
+        .bind(row.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let active = facade::get(&ctx, snapshot(run)).await.unwrap();
+        assert_eq!(active["status"]["state"], "running");
         if outcome == "cancelled" {
+            let stop = wire::Command::try_from(json!({
+                "version":1,"type":"command","request_id":Uuid::new_v4(),"execution_id":run,
+                "expected_revision":active["revision"],"action":"stop"
+            }))
+            .unwrap();
+            let receipt = facade::command(&ctx, stop.clone()).await.unwrap();
+            assert_eq!(facade::command(&ctx, stop).await.unwrap(), receipt);
             let stopped = client
                 .post(format!("{deep}/{}/stop", row.id))
                 .bearer_auth(&bearer)
@@ -293,6 +380,11 @@ async fn postgres_chat_external_deep_rechecks_history_and_rejects_late_answers()
             );
             tx.rollback().await.unwrap();
         }
+        if text == "Lost input after send" {
+            // The upstream will supply a successful answer. Losing the file
+            // before settlement must prevent any publication or retry.
+            break_input_reference(&pool, run).await;
+        }
         if outcome != "cancelled" {
             release.notify_one();
         }
@@ -308,6 +400,45 @@ async fn postgres_chat_external_deep_rechecks_history_and_rejects_late_answers()
         .await
         .unwrap();
         assert_eq!(terminal.state, outcome);
+        if text == "Lost input after send" {
+            storage_failure(&pool, run, true).await;
+        }
+        if matches!(text, "Broken stream" | "Unclosed stream") {
+            let mut tx = pool.begin().await.unwrap();
+            let (_, _, _, failed) = InferenceStore::new(pool.clone())
+                .terminal_in(&mut tx, run)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!failed.success);
+            assert!(failed.result.is_empty() && failed.messages.is_empty());
+            assert!(failed.metadata.contains_key("error_code"));
+            tx.rollback().await.unwrap();
+        }
+        if matches!(outcome, "completed" | "cancelled") {
+            let settled = facade::get(&ctx, snapshot(run)).await.unwrap();
+            assert_eq!(settled["status"]["state"], outcome);
+            if outcome == "completed" {
+                assert_eq!(
+                    settled["latest"]["result"]["parts"][0]["text"],
+                    "Synthetic Deep answer"
+                );
+            } else {
+                assert!(!settled.to_string().contains("Synthetic Deep answer"));
+            }
+        }
+        if text == "Revoked" {
+            sqlx::query(
+                "UPDATE public.deep_submissions
+                 SET inference_admission=inference_admission || jsonb_build_object('call_id',gen_random_uuid())
+                 WHERE id=$1",
+            )
+            .bind(row.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert!(facade::get(&ctx, snapshot(run)).await.is_err());
+        }
         if let Some((_, _, stale)) = grant {
             assert_eq!(stale.send().await.unwrap().status(), StatusCode::FORBIDDEN);
             assert!(
@@ -345,14 +476,14 @@ async fn postgres_chat_external_deep_rechecks_history_and_rejects_late_answers()
     assert_eq!(submission(&pool, &first).await.state, "cancelled");
     let observed = prompts.lock().unwrap();
     let calls = &observed[1..];
-    assert_eq!(calls.len(), 9);
+    assert_eq!(calls.len(), 10);
     assert!(calls[0]["native"].is_null());
-    for call in &calls[1..7] {
+    for call in &calls[1..8] {
         assert_eq!(call["session"], calls[0]["session"]);
         assert_eq!(call["native"], "synthetic-session");
     }
-    assert_ne!(calls[7]["session"], calls[0]["session"]);
-    assert!(calls[7]["native"].is_null());
+    assert_ne!(calls[8]["session"], calls[0]["session"]);
+    assert!(calls[8]["native"].is_null());
     for call in observed.iter() {
         let system = call["messages"][0]["content"].as_str().unwrap();
         assert!(
@@ -360,8 +491,8 @@ async fn postgres_chat_external_deep_rechecks_history_and_rejects_late_answers()
         );
         assert!(!system.contains("Private"));
     }
-    assert!(calls[..7].iter().all(|body| body["stream"] == true));
-    assert!(calls[7..].iter().all(|body| body["stream"] == false));
+    assert!(calls[..8].iter().all(|body| body["stream"] == true));
+    assert!(calls[8..].iter().all(|body| body["stream"] == false));
     assert_eq!(calls[0]["messages"].as_array().unwrap().len(), 2);
     assert_eq!(calls[0]["messages"][1]["content"], "First question");
     assert_eq!(calls[1]["messages"][1]["content"], "First question");
@@ -399,8 +530,8 @@ async fn postgres_chat_external_deep_rechecks_history_and_rejects_late_answers()
         assert_eq!(prompt, question);
     }
     assert!(!calls[3].to_string().contains("Stop"));
-    assert_eq!(calls[7]["messages"].as_array().unwrap().len(), 2);
-    assert_eq!(calls[7]["messages"][1]["content"], "New assignment");
+    assert_eq!(calls[8]["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(calls[8]["messages"][1]["content"], "New assignment");
     provider.abort();
     server.abort();
 }

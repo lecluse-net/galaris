@@ -8,6 +8,7 @@ use super::*;
 
 mod plain;
 mod queue;
+mod resume;
 mod stop;
 mod work_panel;
 
@@ -218,8 +219,8 @@ async fn postgres_chat_http_explicit_work_accepts_literal_and_hidden_controls_on
             .expect("native HTTP Work preparation reached the provider")
             .unwrap()
             .forget();
-        let (metadata, seal, parameters): (Value, Value, Value) = sqlx::query_as(
-            "SELECT m.metadata, i.authority->'origin_claim', i.request->'parameters'
+        let (metadata, seal, run, compact): (Value, Value, Uuid, Value) = sqlx::query_as(
+            "SELECT m.metadata, i.authority->'origin_claim', i.id, i.request
              FROM public.messenger_messages m
              JOIN public.llm_inferences i ON i.authority->'conversation_input_id'=to_jsonb(m.id)
                AND i.request->>'purpose'='conversation.work_objective'
@@ -229,13 +230,16 @@ async fn postgres_chat_http_explicit_work_accepts_literal_and_hidden_controls_on
         .fetch_one(&pool)
         .await
         .unwrap();
+        assert!(compact["run_file"].is_string());
+        assert!(compact.get("prompt").is_none());
+        let request = crate::app::llm::store::hydrate_input(run, compact).await.unwrap();
         assert_eq!(metadata["work_reasoning_effort"], json!(reasoning));
         if hidden {
             assert_eq!(metadata["work_requested"], true);
         }
         assert_eq!(seal["reasoning_effort_override"], json!(reasoning));
         assert_eq!(seal["round"]["reasoning_effort"], json!(reasoning));
-        assert_eq!(parameters["reasoning_effort"], json!(reasoning));
+        assert_eq!(request["parameters"]["reasoning_effort"], json!(reasoning));
         let (status, repeated) = send(client, &endpoint, &sender, &payload).await;
         assert_eq!(
             (status, &repeated["id"]),

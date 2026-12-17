@@ -36,7 +36,7 @@ pub(crate) async fn exercise(
     let document = Uuid::new_v4();
     let attachment = Uuid::new_v4();
     let link = format!("document://{document}/attachments/{attachment}");
-    let private_alias = managed::create(
+    let file_uri = managed::create(
         &mut tx,
         &root,
         managed::Create {
@@ -216,10 +216,15 @@ pub(crate) async fn exercise(
             .is_ok()
     );
     tx.commit().await?;
-    for (n, source) in [&private_alias, &link, &link, &link]
-        .into_iter()
-        .enumerate()
-    {
+    // A live Document grant also authorizes file:// without independent ownership.
+    // The second semantic call revokes that grant before returning its vectors.
+    for (source, mode, query, allowed) in [
+        (&file_uri, "text", "QUARTZ", true),
+        (&link, "semantic", "termination clause", true),
+        (&link, "semantic", "termination clause", false),
+        (&file_uri, "semantic", "termination clause", false),
+        (&link, "semantic", "termination clause", false),
+    ] {
         let result = response(
             legacy(
                 &client,
@@ -227,13 +232,14 @@ pub(crate) async fn exercise(
                 &token,
                 "tools/call",
                 json!({"name":"file_search","arguments":{
-                    "uri":source,"mode":"semantic","query":"termination clause","max_results":1
+                    "uri":source,"mode":mode,"query":query,"max_results":1
                 }}),
             ),
             StatusCode::OK,
         )
         .await;
-        if n == 1 {
+        if allowed {
+            assert_eq!(result["result"]["isError"], false, "{result}");
             assert!(result.to_string().contains("47 days"), "{result}");
         } else {
             assert_eq!(result["result"]["isError"], true, "{result}");

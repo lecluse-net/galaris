@@ -178,41 +178,20 @@ impl Plan {
         shutdown: CancellationToken,
         bytes: Vec<u8>,
     ) -> Result<(String, Option<f64>)> {
-        let agent = self.agent;
-        let specialty = Specialty::Transcription;
-        let source_work = self.source_work;
-        let call = journal::reserve_analysis(
+        let call = media::Analysis::admit(
             &mut tx,
             self.grant.2,
-            agent,
-            specialty,
+            self.agent,
+            Specialty::Transcription,
             &model,
             proof,
-            source_work,
+            self.source_work,
         )
-        .await
-        .map_err(|_| DENIED)?;
+        .await?;
         let lang = self.language.clone();
-        tokio::spawn(async move {
-            tx.commit().await.map_err(|_| STORAGE)?;
-            let result = tokio::select! {
-                _=shutdown.cancelled()=>Err(InferenceError::Cancelled),
-                answer=model.transcribe(bytes,lang)=>answer,
-            };
-            let outcome = match &result {
-                Ok((_, cost)) => journal::MediaOutcome::Completed(*cost),
-                Err(InferenceError::Cancelled) => journal::MediaOutcome::Cancelled(None),
-                _ => journal::MediaOutcome::Unknown,
-            };
-            let mut tx = pool.begin().await.map_err(|_| STORAGE)?;
-            journal::settle_analysis(&mut tx, call, agent, specialty, outcome, source_work)
-                .await
-                .map_err(|_| STORAGE)?;
-            tx.commit().await.map_err(|_| STORAGE)?;
-            result
-        })
-        .await
-        .map_err(|_| STORAGE)?
+        call.dispatch(tx, pool, shutdown, move || async move {
+            model.transcribe(bytes, lang).await
+        }).await
     }
 
     pub(super) async fn publish_transcript(&self, tx: &mut Tx<'_>, reply: &str) -> Result<Value> {

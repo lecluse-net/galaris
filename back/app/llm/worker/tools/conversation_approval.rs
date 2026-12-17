@@ -28,7 +28,7 @@ impl PendingBatch {
         let mut clock = tokio::time::interval(WORKER_INTERVAL);
         clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut decisions = tokio::time::interval(std::time::Duration::from_secs(1));
-        loop {
+        let (mut tx, checkpoint) = loop {
             tokio::select! {
                 biased;
                 _=shutdown.cancelled()=>return Err(InferenceError::Cancelled),
@@ -36,17 +36,47 @@ impl PendingBatch {
                     let control=store.heartbeat(&parent.lease).await.map_err(|_|InferenceError::Storage)?;
                     if control!=ExecutionControl::Running{return Err(control_failure(control))}
                     check_origin(pool,Some(key),parent,request).await?;
+                    continue;
                 }
                 _=decisions.tick()=>{
                     let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM service_action_authorizations
-                        WHERE id=ANY($1) AND status='pending' AND expires_at>clock_timestamp())")
-                        .bind(&pending).fetch_one(pool).await.map_err(|_|InferenceError::Storage)?;
-                    if !waiting {break}
+                        WHERE id=ANY($1) AND status='pending' AND expires_at>clock_timestamp())
+                        OR EXISTS(SELECT FROM llm_inferences
+                                  WHERE id=$2 AND authority#>'{approval_batch,paused}'='true'::jsonb)")
+                        .bind(&pending).bind(parent.lease.inference_id).fetch_one(pool).await.map_err(|_|InferenceError::Storage)?;
+                    if waiting {continue}
                 }
             }
+            let mut tx = pool.begin().await.map_err(|_| InferenceError::Storage)?;
+            self.check(&mut tx, parent, request, key).await?;
+            let checkpoint = approval_checkpoint::locked(&mut tx, parent).await?;
+            if checkpoint
+                .as_ref()
+                .is_some_and(|marker| marker["paused"] == true)
+            {
+                tx.rollback().await.map_err(|_| InferenceError::Storage)?;
+                continue;
+            }
+            break (tx, checkpoint);
+        };
+        if parent.request.get("run_file").is_some()
+            && !matches!(self.turn.context, Context::Deep { .. })
+            && checkpoint.is_none()
+        {
+            return Err(InferenceError::Forbidden);
         }
-        let mut tx = pool.begin().await.map_err(|_| InferenceError::Storage)?;
-        self.check(&mut tx, parent, request, key).await?;
+        if let Some(marker) = &checkpoint
+            && (marker["settled"] != false
+                || marker["attempt"] != json!(parent.lease.attempt_id)
+                || marker["waits"] != json!(pending)
+                || self
+                    .batch
+                    .queued
+                    .iter()
+                    .any(|(call, _)| marker["turn"] != json!(call.turn_id)))
+        {
+            return Err(InferenceError::Forbidden);
+        }
         sqlx::query("UPDATE service_action_authorizations SET status='expired',notification_due_at=NULL,
             finished_at=clock_timestamp() WHERE id=ANY($1) AND status IN ('pending','approved') AND expires_at<=clock_timestamp()")
             .bind(&pending).execute(&mut *tx).await.map_err(|_|InferenceError::Storage)?;
@@ -76,14 +106,48 @@ impl PendingBatch {
             else {
                 return Err(InferenceError::Forbidden);
             };
+            if checkpoint.is_some() {
+                // The nested process now owns continuation and recovery.
+                sqlx::query(
+                    "UPDATE llm_inferences SET authority=authority-'approval_batch',
+                    revision=revision+1 WHERE id=$1",
+                )
+                .bind(parent.lease.inference_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| InferenceError::Storage)?;
+                crate::app::llm::store::record_control(&mut tx, parent.lease.inference_id)
+                    .await
+                    .map_err(|_| InferenceError::Storage)?;
+            }
+            approval_checkpoint::locked(&mut tx, parent).await?;
             tx.commit().await.map_err(|_| InferenceError::Storage)?;
             return Box::pin(child.run(store, pool, Some(key), parent, shutdown)).await;
         }
+        let first = batch.first;
         let Progress::Continue(next) =
             Box::pin(turn.dispatch(&mut tx, parent.lease.inference_id, key, chain, batch)).await?
         else {
             return Err(InferenceError::Forbidden);
         };
+        if let Some(marker) = checkpoint {
+            let id = serde_json::from_value(marker["turn"].clone())
+                .map_err(|_| InferenceError::Forbidden)?;
+            turn.save_batch(
+                &mut tx,
+                parent.lease.inference_id,
+                parent.lease.attempt_id,
+                id,
+                key,
+                &next,
+                &Batch {
+                    first,
+                    queued: Default::default(),
+                },
+            )
+            .await?;
+        }
+        approval_checkpoint::locked(&mut tx, parent).await?;
         tx.commit().await.map_err(|_| InferenceError::Storage)?;
         Ok(Box::new(next))
     }

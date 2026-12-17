@@ -228,6 +228,9 @@ An explicit retry of a forced, owner-requested Claude execution can reuse its
 frozen request only if the previous attempt failed without tool activity.
 It retains the original logical run and request ceiling. A pending operation,
 a tool turn without a receipt or an incompatible checkpoint blocks this path.
+Chat checks the observed revision before changing the Work. Subsequent
+verification authenticates the saved reply and checks access to the same Work.
+A scheduler transition cannot invalidate an accepted control receipt.
 
 Work approval waits release the transaction while the SDK waits for the decision.
 An authorized direct Work may request one text contribution after directory

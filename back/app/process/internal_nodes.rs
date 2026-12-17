@@ -111,6 +111,7 @@ async fn inspect(
             .fetch_optional(&mut *tx)
             .await?
             .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Node occurrence not found"))?;
+    super::decisions::restore_occurrence(&mut tx, run, node, &mut occurrence).await?;
     tx.commit().await?;
     for (field, date) in [("started_at", started), ("finished_at", finished)] {
         occurrence[field] = json!(date.map(|time| {

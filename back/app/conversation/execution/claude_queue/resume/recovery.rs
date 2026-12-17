@@ -1,6 +1,6 @@
 use crate::app::{
     conversation::approval_wait::open_resume,
-    llm::store::{InferenceAuthority, REQUEST_VERSION},
+    llm::store::{InferenceAuthority, REQUEST_VERSION, hydrate_input},
 };
 use serde_json::Value;
 use sqlx::{Acquire, FromRow};
@@ -92,8 +92,11 @@ async fn recover_in(
     else {
         return Ok(false);
     };
+    let frozen = hydrate_input(id, queued.request)
+        .await
+        .map_err(super::store_error)?;
     let request: InferenceRequest =
-        serde_json::from_value(queued.request).map_err(|_| InferenceError::Storage)?;
+        serde_json::from_value(frozen).map_err(|_| InferenceError::Storage)?;
     let authority: InferenceAuthority =
         serde_json::from_value(queued.authority).map_err(|_| InferenceError::Storage)?;
     let source = decode_claim(id, &request, &authority)?;

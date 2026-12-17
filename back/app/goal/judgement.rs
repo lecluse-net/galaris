@@ -9,6 +9,7 @@ use uuid::Uuid;
 use super::{calendar, commands, cycles, windows};
 use crate::{
     app::{
+        agent::execution::submit_owned_in,
         document::{GoalTrackingSnapshot, load_goal_tracking_for_judgement},
         harness::{
             contracts::{InferenceError, InferenceOrigin, InferenceRequest, Output},
@@ -16,9 +17,9 @@ use crate::{
             inference::InferenceFacade,
         },
         llm::{
-            model_admission::decision::resolve_goal_tracking_decision_in,
+            model_admission::{AdmissionError, decision::resolve_goal_tracking_decision_in},
             profile_selection::goal_decision_model_id,
-            store::{InferenceAuthority, InferenceState, InferenceStore},
+            store::{InferenceAuthority, InferenceState, InferenceStore, StoreError},
         },
         work::{
             goal_outcome::{TerminalOutcome, load_terminal},
@@ -94,11 +95,7 @@ impl Proof {
         )
     }
 
-    fn from_request(
-        id: Uuid,
-        request: &InferenceRequest,
-        authority: &InferenceAuthority,
-    ) -> Result<Self, InferenceError> {
+    fn from_authority(id: Uuid, authority: &InferenceAuthority) -> Result<Self, InferenceError> {
         let proof: Self = serde_json::from_value(
             authority
                 .origin_claim
@@ -108,15 +105,29 @@ impl Proof {
         .map_err(|_| InferenceError::Forbidden)?;
         if proof.schema_version != SCHEMA
             || proof.sequence <= 0
+            || id != proof.identity()
             || authority.authenticated_direct
             || authority.manual_driver
+            || authority.messenger_origin
+            || authority.work_gateway.is_some()
             || authority.profile_fallback.is_some()
             || authority.requester_user_id != Some(proof.requester)
             || authority.source_kind.as_deref() != Some(SOURCE_KIND)
             || authority.source_id.as_deref() != Some(proof.cycle.to_string().as_str())
-            || request.purpose != PURPOSE
+        {
+            return Err(InferenceError::Forbidden);
+        }
+        Ok(proof)
+    }
+
+    fn from_request(
+        id: Uuid,
+        request: &InferenceRequest,
+        authority: &InferenceAuthority,
+    ) -> Result<Self, InferenceError> {
+        let proof = Self::from_authority(id, authority)?;
+        if request.purpose != PURPOSE
             || request.run_id != id
-            || id != proof.identity()
             || request.llm_id != proof.model
             || !matches!(request.origin, InferenceOrigin::Standalone)
             || !matches!(&request.output, Output::Decision {questions} if questions == &*QUESTIONS)
@@ -360,8 +371,7 @@ pub(super) async fn reserve(
         ..Default::default()
     };
     let store = InferenceStore::new(runtime.pool.clone());
-    store
-        .create_in(tx, id, &request, &authority, false)
+    submit_owned_in(&store, tx, id, &request, &authority, false)
         .await
         .map_err(storage)?;
     sqlx::query(
@@ -420,7 +430,31 @@ async fn response_request(
 pub(super) enum Poll {
     Waiting,
     Observed,
-    Decided,
+    Decided { stop: bool, failure: bool },
+}
+
+// Loss of a committed file can never establish a verdict. The small SQL
+// proof identifies which cycle owns the charge, even if the request itself
+// is missing. Do not recover a different operation or an inline legacy row.
+async fn unavailable_proof(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+) -> Result<Proof, sqlx::Error> {
+    let authority = sqlx::query_scalar::<_, sqlx::types::Json<InferenceAuthority>>(
+        "SELECT authority FROM public.llm_inferences
+         WHERE id=$1 AND status IN ('completed','failed','interrupted','stopped')
+           AND request ? 'run_file' AND request->'run_id'=to_jsonb(id)
+           AND request->>'purpose'=$2 AND request#>>'{origin,kind}'='standalone'
+           AND request#>>'{output,kind}'='decision'
+           AND request->'agent_id'=authority#>'{origin_claim,agent}'
+           AND request->'llm_id'=authority#>'{origin_claim,model}'
+           AND authority->'requester_user_id'=to_jsonb(requester_user_id)",
+    )
+    .bind(id)
+    .bind(PURPOSE)
+    .fetch_one(&mut **tx)
+    .await?;
+    Proof::from_authority(id, &authority).map_err(storage)
 }
 
 pub(super) async fn poll(
@@ -429,15 +463,24 @@ pub(super) async fn poll(
     source: Source<'_>,
     id: Uuid,
     relational: bool,
+    lease_expired: bool,
 ) -> Result<Poll, sqlx::Error> {
     let store = InferenceStore::new(pool.clone());
-    let Some((request, authority, state, result)) =
-        store.terminal_in(tx, id).await.map_err(storage)?
-    else {
-        return Ok(Poll::Waiting);
+    let (proof, receipt) = match store.terminal_in(tx, id).await {
+        Ok(None) => return Ok(Poll::Waiting),
+        Ok(Some((request, authority, state, result))) => {
+            let request: InferenceRequest = serde_json::from_value(request).map_err(storage)?;
+            let proof = Proof::from_request(id, &request, &authority).map_err(storage)?;
+            (proof, Some((state, result)))
+        }
+        Err(StoreError::Admission(AdmissionError::Inference(InferenceError::Storage))) => {
+            if !lease_expired {
+                return Ok(Poll::Waiting);
+            }
+            (unavailable_proof(tx, id).await?, None)
+        }
+        Err(error) => return Err(storage(error)),
     };
-    let request: InferenceRequest = serde_json::from_value(request).map_err(storage)?;
-    let proof = Proof::from_request(id, &request, &authority).map_err(storage)?;
     if (proof.goal, proof.cycle, proof.work) != (source.goal, source.cycle, source.work) {
         return Err(sqlx::Error::Protocol(
             "Mismatched Goal Decision receipt".into(),
@@ -454,21 +497,27 @@ pub(super) async fn poll(
     if paused && current {
         return Ok(Poll::Waiting);
     }
-    let accounting = store.read_in(tx, id).await.map_err(storage)?;
-    let calls = accounting
-        .attempts
-        .iter()
-        .map(|attempt| attempt.call_ids.len())
-        .sum::<usize>();
-    let cost = accounting.cost;
+    // Account from the physical journal without loading private content twice.
+    let (calls, cost): (i64, f64) = sqlx::query_as(
+        "SELECT count(*), coalesce(sum(c.cost),0)::double precision
+         FROM public.llm_inference_attempts a
+         JOIN public.llm_calls c ON c.inference_attempt_id=a.id WHERE a.inference_id=$1",
+    )
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await?;
     if !cost.is_finite() || cost < 0.0 {
         return Err(sqlx::Error::Protocol(
             "Invalid Goal Decision journal cost".into(),
         ));
     }
-    let precise = if current && calls == 1 && state == InferenceState::Completed && result.success {
+    let precise = if current && calls == 1
+        && let Some((InferenceState::Completed, result)) = &receipt
+        && result.success
+    {
         result
             .structured_output
+            .clone()
             .and_then(|value| serde_json::from_value::<DecisionResult>(value).ok())
             .filter(|decision| {
                 decision.source == DecisionSource::Specialized
@@ -486,12 +535,13 @@ pub(super) async fn poll(
     };
     let failure = current
         && calls == 1
-        && matches!(state, InferenceState::Failed | InferenceState::Interrupted)
-        && result
-            .metadata
-            .get("goal_decision_provider_failed")
-            .and_then(Value::as_bool)
-            == Some(true);
+        && receipt.as_ref().is_none_or(|(state, result)| {
+            matches!(state, InferenceState::Failed | InferenceState::Interrupted)
+                && (result.metadata.get("goal_decision_provider_failed").and_then(Value::as_bool)
+                    == Some(true)
+                    || result.metadata.get("problem_code").and_then(Value::as_str)
+                        == Some("storage"))
+        });
     if precise.is_none() && !failure {
         // A terminal no-call or stale operation is never a verdict. Mark this
         // identity observed once, preserving any already incurred journal usage.
@@ -531,8 +581,11 @@ pub(super) async fn poll(
     } else {
         "Decision model selected CONTINUE."
     };
-    let diagnostic =
-        failure.then_some("The admitted native Decision call ended without an accepted result.");
+    let diagnostic = failure.then_some(if receipt.is_none() {
+        "Goal Decision receipt unavailable after lease expiry. No verdict was recovered."
+    } else {
+        "The admitted native Decision call ended without an accepted result."
+    });
     let written = sqlx::query(
         "UPDATE public.goal_cycles SET status='DECIDED',
         verdict=CASE WHEN $3 THEN 'STOP'::goalverdict ELSE 'CONTINUE'::goalverdict END,
@@ -572,7 +625,7 @@ pub(super) async fn poll(
     calendar::sync_plan(tx, source.goal, !stop).await?;
     cycles::enqueue_children(tx, source.goal, source.cycle).await?;
     crate::app::memory::stage_goal_projections(tx, &[source.goal]).await?;
-    Ok(Poll::Decided)
+    Ok(Poll::Decided { stop, failure })
 }
 
 #[cfg(test)]

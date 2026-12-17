@@ -825,6 +825,22 @@ pub(crate) async fn answer(
     let Some(request) = find_visible(db, &scope, request_id).await? else {
         return Ok(None);
     };
+    let accepted = decide(db, encryption, &request, actor, approved, remember).await?;
+    if accepted == Some(true) {
+        crate::app::llm::store::approvals::decision_in(db, request.id, &request.context_key)
+            .await.map_err(|_| InferenceError::Storage)?;
+    }
+    Ok(accepted)
+}
+
+async fn decide(
+    db: &mut Tx<'_>,
+    encryption: &Encryption,
+    request: &StoredApproval,
+    actor: &Actor,
+    approved: bool,
+    remember: bool,
+) -> Result<Option<bool>, InferenceError> {
     if request.external {
         if remember && !request.runtime_action && !request.native_call() {
             return Ok(Some(false));
@@ -926,6 +942,20 @@ pub(crate) async fn cancel(
     if !request.managed_by(&scope) || !matches!(request.status.as_str(), "pending" | "approved") {
         return Ok(None);
     }
+    let cancelled = cancel_visible(db, encryption, &request, actor).await?;
+    if cancelled == Some(true) {
+        crate::app::llm::store::approvals::decision_in(db, request.id, &request.context_key)
+            .await.map_err(|_| InferenceError::Storage)?;
+    }
+    Ok(cancelled)
+}
+
+async fn cancel_visible(
+    db: &mut Tx<'_>,
+    encryption: &Encryption,
+    request: &StoredApproval,
+    actor: &Actor,
+) -> Result<Option<bool>, InferenceError> {
     if request.external {
         let Some(review) = request.review(db, encryption).await? else {
             return Ok(None);

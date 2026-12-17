@@ -334,7 +334,8 @@ async fn check_sequence_resume(
             .bind(second)
             .fetch_one(pool)
             .await?;
-    let request = InferenceRequest::deserialize(&stored.0)?;
+    let request = crate::app::llm::store::hydrate_input(second, stored.0).await?;
+    let request = InferenceRequest::deserialize(&request)?;
     let authority = InferenceAuthority::deserialize(&stored.1)?;
     let mut tx = pool.begin().await?;
     assert_eq!(

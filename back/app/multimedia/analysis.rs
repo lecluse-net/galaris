@@ -6,12 +6,10 @@ use super::{
 };
 use crate::{
     app::{
+        agent::execution::media,
         file_share::{analysis::Analysis, managed},
         harness::contracts::InferenceError,
-        llm::{
-            model_admission::specialist::{self, Specialty},
-            store::specialist as journal,
-        },
+        llm::model_admission::specialist::{self, Specialty},
         services::native_capabilities as caps,
     },
     core::{params::crypto::Encryption, storage},
@@ -131,7 +129,7 @@ impl Source {
 }
 
 pub(crate) struct Plan {
-    source_work: Option<journal::avatar::WorkSource>,
+    source_work: Option<media::WorkSource>,
     speech: Option<speech::Speech>,
     agent: i32,
     grant: (i32, i32, i32),
@@ -371,42 +369,29 @@ impl Plan {
         if !request.valid() {
             return Err(INVALID);
         }
-        let agent = self.agent;
-        let specialty = self.op.specialty();
-        let source_work = self.source_work;
-        let id = journal::reserve_analysis(
+        let call = media::Analysis::admit(
             &mut tx,
             self.grant.2,
-            agent,
-            specialty,
+            self.agent,
+            self.op.specialty(),
             &model,
             cache.key(),
-            source_work,
+            self.source_work,
         )
-        .await
-        .map_err(|_| DENIED)?;
+        .await?;
         let media = if self.op == Read::Audio {
             "audio/mpeg".to_owned()
         } else {
             self.source.media.clone()
         };
         let bytes = std::mem::take(&mut self.bytes);
-        tokio::spawn(async move{
-            tx.commit().await.map_err(|_|STORAGE)?;
-            let answer=tokio::select!{
-                _=shutdown.cancelled()=>Err(InferenceError::Cancelled),
-                output=driver.analyze(&transport,&request,&media,&bytes)=>output.map_err(|_|InferenceError::Unavailable("Media analysis failed.")),
-            };
-            let outcome=match &answer{
-                Ok(result)=>journal::MediaOutcome::Completed(result.cost),
-                Err(InferenceError::Cancelled)=>journal::MediaOutcome::Cancelled(None),
-                _=>journal::MediaOutcome::Unknown
-            };
-            let mut tx=pool.begin().await.map_err(|_|STORAGE)?;
-            journal::settle_analysis(&mut tx,id,agent,specialty,outcome,source_work).await.map_err(|_|STORAGE)?;
-            tx.commit().await.map_err(|_|STORAGE)?;
-            answer
-        }).await.map_err(|_|STORAGE)?
+        let (text, cost) = call.dispatch(tx, pool, shutdown, move || async move {
+            driver.analyze(&transport, &request, &media, &bytes)
+                .await
+                .map(|answer| (answer.text, answer.cost))
+                .map_err(|_| InferenceError::Unavailable("Media analysis failed."))
+        }).await?;
+        Ok(analysis_transport::Analysis { text, cost })
     }
 
     pub(crate) async fn finish(

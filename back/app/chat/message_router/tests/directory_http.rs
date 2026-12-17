@@ -1,6 +1,7 @@
 use super::*;
 mod display;
 mod repository;
+mod approval;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, timeout};
 
@@ -58,8 +59,8 @@ async fn model_turn(State(fixture): State<Arc<Provider>>, Json(request): Json<Va
         json!({"repository":uri,"file":"src/main.rs","view":"files"}).to_string()
     } else if let Some(id) = contact {
         json!({"contact_id":id}).to_string()
-    } else if let Some(uri) = document {
-        json!({"document":uri}).to_string()
+    } else if let Some(id) = document {
+        json!({"document":format!("document://{id}")}).to_string()
     } else if let Some(uri) = work {
         json!({"work_id":uri.split_ascii_whitespace().next().unwrap()}).to_string()
     } else if tool == "work_list" {
@@ -112,6 +113,16 @@ async fn model_turn(State(fixture): State<Arc<Provider>>, Json(request): Json<Va
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
 async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
+    directory_journey(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
+async fn postgres_chat_approval_survives_worker_loss_without_repeating_the_effect() {
+    directory_journey(true).await;
+}
+
+async fn directory_journey(approval_only: bool) {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let pool = PgPoolOptions::new()
         .max_connections(6)
@@ -148,10 +159,20 @@ async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
         shutdown: shutdown.clone(),
     };
     let router = routes()
+        .merge(crate::app::chat::history_router::panel_routes())
         .merge(crate::app::llm::call_router::routes())
         .merge(crate::app::llm::run_usage::routes())
         .with_state(state.clone());
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let client = provider_transport().unwrap();
+    let client = client.inner().unwrap();
+    if approval_only {
+        Box::pin(approval::journey(&state, &signing, &base, client)).await;
+        shutdown.cancel();
+        server.abort();
+        let _ = server.await;
+        return;
+    }
     let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}/v1", upstream.local_addr().unwrap());
     let (seen, mut requests) = mpsc::unbounded_channel();
@@ -163,13 +184,18 @@ async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
         .route("/v1/chat/completions", post(model_turn))
         .with_state(provider.clone());
     let model = tokio::spawn(async move { axum::serve(upstream, router).await.unwrap() });
-    let client = provider_transport().unwrap();
-    let client = client.inner().unwrap();
+    // The test runner mounts the disposable file store in the unit container.
+    // Bind it here so screenshot consent works even when this test runs alone.
+    let mut setup = pool.begin().await.unwrap();
+    for reconciler in crate::core::storage::MODULE.reconcilers {
+        (reconciler.apply)(&mut setup).await.unwrap();
+    }
+    setup.commit().await.unwrap();
     #[derive(PartialEq)]
     enum Scenario {
         Read,
         Revoked,
-        Ask,
+        Disabled,
         BadArguments,
         DeepRead,
         DeepRevoked,
@@ -195,7 +221,7 @@ async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
     for scenario in [
         Read,
         Revoked,
-        Ask,
+        Disabled,
         BadArguments,
         DeepRead,
         DeepRevoked,
@@ -229,7 +255,7 @@ async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
             CancelRevoked => Some("work_cancel"),
             _ => None,
         };
-        let action_count = if scenario == Ask {
+        let action_count = if scenario == Disabled {
             0
         } else if control.is_some() {
             2
@@ -264,7 +290,9 @@ async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
         } else {
             "team_list"
         };
-        let ask = scenario == Ask;
+        // Ask now opens a real native approval (exercised by approval::journey).
+        // Disabled remains hidden even if the provider proposes it by name.
+        let hidden = scenario == Disabled;
         let room = Uuid::new_v4();
         let (user, email) = new_user(&pool, &format!("chat-dir-{}", room.simple())).await;
         sqlx::query("INSERT INTO assignments (user_id,role_id,is_default) VALUES ($1,$2,true)")
@@ -370,9 +398,9 @@ async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
         if repository {
             repository::grant(&pool,user,agent,connection,item).await;
         }
-        if ask {
+        if hidden {
             sqlx::query("INSERT INTO public.connection_function_state (connection_id,function_name,enabled,state)
-              VALUES ($1,'team_list',true,'ask')")
+              VALUES ($1,'team_list',false,'disabled')")
               .bind(connection).execute(&pool).await.unwrap();
         }
         let bearer = token(user, &email, role, &signing);
@@ -403,7 +431,8 @@ async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
         } else if display {
             sqlx::query("INSERT INTO connection_params(connection_id,param_name,param_value) VALUES($1,'services.management_scope','personal')")
                 .bind(connection).execute(&pool).await.unwrap();
-            json!({"client_message_id":Uuid::new_v4(),"text":format!("Display document document://{item}"),"expected_deep":false})
+            // Only the tool exchange contains the document URI.
+            json!({"client_message_id":Uuid::new_v4(),"text":format!("Display document {item}"),"expected_deep":false})
         } else if work {
             let text = if let Some(op) = control {
                 format!("Inspect work galaris://work/{item} then {op}")
@@ -491,7 +520,7 @@ async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
         } else {
             assert_eq!(
                 tools.iter().any(|t| t["function"]["name"] == "team_list"),
-                !ask
+                !hidden
             );
             // Direct Chat and internal Deep share authorized directory reads.
             assert!(tools.iter().any(|t| t["function"]["name"] == "agent_get"));
@@ -505,7 +534,7 @@ async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
         }
         // The same server always proposes team_list, even when it is hidden.
         // Chat must neither execute it nor create a pending authorization.
-        if !ask {
+        if !hidden {
             let continuation = timeout(Duration::from_secs(8), requests.recv())
                 .await
                 .unwrap()
@@ -665,7 +694,7 @@ async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
             .flat_map(|call| call["tool_calls"].as_array().unwrap())
             .collect();
         assert_eq!(tools.len(), action_count);
-        if !ask {
+        if !hidden {
             if let Some(op) = control {
                 assert!(
                     tools
@@ -734,13 +763,17 @@ async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
         .await
         .unwrap();
         assert_eq!(calls, (action_count + 1) as i64);
+        if matches!(scenario, Display | DisplayRevoked) {
+            Box::pin(display::check_panel(&pool, client, &base, &bearer, room, round, item, revoked))
+                .await;
+        }
         let result: Value =
             sqlx::query_scalar("SELECT execution_result FROM conversation_rounds WHERE id=$1")
                 .bind(round)
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        if ask {
+        if hidden {
             assert!(requests.try_recv().is_err());
             assert!(replies.is_empty());
             assert_eq!(result["success"], false);

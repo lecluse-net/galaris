@@ -182,6 +182,7 @@ async fn select_in(
     };
     Ok(AvatarModel {
         model: Model {
+            specialty: super::Specialty::ImageGenerate,
             pricing,
             binding,
             provider_name: model.provider_name,

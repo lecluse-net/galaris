@@ -207,6 +207,11 @@ depend on the missing result are skipped.
 **Retry** resumes blocked work and preserves successfully completed steps.
 In conversation, ask the agent to continue the same Work. `work_resume` chooses between
 releasing a user pause and starting another attempt based on the saved state.
+The `resumed` receipt confirms that the user pause was lifted. The `retried`
+receipt confirms that a new attempt was queued. Open the Work to check the
+execution result. Repeating the request does not queue a duplicate. An
+`unchanged` receipt explains what prevented a restart, such as a pending
+clarification or an action whose result remains uncertain.
 An unavailable optional addition, such as a conditional document note, does not fail the main
 reply. The agent explains its omission in the report; it is excluded from applicable milestones
 in progress without being declared completed. Write permissions are still required.

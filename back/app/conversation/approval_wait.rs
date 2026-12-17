@@ -762,7 +762,8 @@ pub(super) async fn fail_waiting_approval(
         "failure",
         json!({"code":code,"http_status":null}),
     )
-    .await
+    .await?;
+    crate::app::llm::store::profile_controls::deep_approval_failed(db, original, requester).await
 }
 
 /// Confirm the exact pending Deep lineage for Services' already scoped human

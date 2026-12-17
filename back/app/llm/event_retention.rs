@@ -52,7 +52,21 @@ async fn prune(db: &mut PgConnection, now: DateTime<Utc>) -> Result<u64, sqlx::E
            SELECT c.id,c.started_at,c.first_output_at,c.purpose
            FROM public.llm_calls c
            WHERE EXISTS (SELECT FROM public.llm_call_events WHERE created_at<$1)
-             AND c.status IN ('completed','error','cancelled') AND c.completed_at<$1
+             -- For file-backed executions the only events are durable,
+             -- bounded admission and result references used by replay.
+             AND NOT EXISTS (
+                 SELECT FROM public.llm_call_events r WHERE r.call_id=c.id AND r.sequence=1
+                   AND (((r.inference_id IS NOT NULL OR r.payload->'request' ? 'gateway_attempt')
+                         AND r.payload->'request' ? 'run_file')
+                     OR (r.inference_id IS NULL AND r.payload->'request' ? 'media_trace'
+                         AND c.deleted_at IS NULL AND c.usage->>'trace_retention' IS DISTINCT FROM 'expired'))
+             )
+             AND (c.status IN ('completed','error','cancelled')
+                  OR (c.status='failed' AND c.usage->>'trace_retention'='expired'
+                      AND c.purpose IN ('image.generation','audio.transcription')
+                      AND EXISTS (SELECT FROM public.llm_call_events r
+                          WHERE r.call_id=c.id AND r.sequence=1 AND r.payload->'request' ? 'media_trace')))
+             AND c.completed_at<$1
              AND (c.inference_attempt_id IS NULL OR EXISTS (
                  SELECT FROM public.llm_inference_attempts a WHERE a.id=c.inference_attempt_id
                    AND a.status IN ('completed','failed','stopped','paused','interrupted')

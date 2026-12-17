@@ -207,6 +207,77 @@ La récupération automatique observe toujours l'acteur existant, y compris avec
 checkpoints `interrupted` ; elle ne soumet jamais un run de remplacement.
 Voir [0214](../../../../project/decisions/0214-explicit-task-retry-fresh-inference.md).
 
+## Reprendre l’observation d’une exécution v1
+
+La façade Rust `app.agent.execution` expose cinq opérations
+internes. Le domaine demande une exécution avec `submit` et garde son
+`execution_id`. Un appel direct utilise le modèle demandé. Pour un profil
+d’agent, Work ou Conversation vérifie l’origine et les droits dans la transaction
+d’admission. Le Dispatcher peut proposer un plan à Work. Les commandes de l’arbre
+restent sous le contrôle de Work.
+
+Après une coupure, appeler `get`, remplacer la vue par l’instantané reçu puis
+passer son curseur à `observe` dans le champ `after`. Un client qui a conservé sa
+vue peut reprendre directement depuis son dernier curseur. Si le serveur répond
+`cursor_expired`, relire l’instantané. Ces lectures ne déclenchent aucune génération.
+Pour agir, envoyer `command` ou `respond` avec la révision lue. En cas de perte du
+reçu, répéter exactement la demande avec le même `request_id`. Une nouvelle
+intention exige une nouvelle clé.
+
+Consulter `status.actions` avant d’envoyer une commande. `start` lance une demande
+préparée. `pause` conserve les demandes d’accord en attente. Un accord reçu pendant
+la pause ne relance pas le traitement, qui attend `resume`. Après `stop`, vérifier
+l’état terminal et les reçus des outils avant toute nouvelle tentative. Un arrêt
+local peut laisser le sort d’une action externe inconnu.
+
+Pour un Work exécuté par Claude ou par un endpoint OpenAI Messages géré,
+une reconnexion retrouve le run en cours. Un nouvel envoi pourrait répéter une
+action. Consulter le reçu du domaine avant de demander une nouvelle exécution.
+Work garde la main sur les accords et l’attente des enfants du plan.
+
+Pour un tour Deep ou une image reçue dans Chat, la façade commune ne publie la
+réponse qu’après les contrôles du domaine. L’aperçu en direct et le pilotage
+de Deep restent dans Chat. Une pièce jointe conserve l’URI du Service d’origine.
+Le consentement d’un contact externe ne donne aucun droit de lecture dans Chat.
+
+Pour un flux Deep continu, PostgreSQL conserve une seule référence de texte.
+Chaque lot passe par un contrôle d’accès avant son ajout au journal du run.
+Une activité intermédiaire, par exemple un appel d’outil, clôt le segment.
+Si l’aperçu s’interrompt, le bouton d’arrêt reste utilisable. La réponse
+définitive reste consultable dans Chat une fois sa publication autorisée.
+
+Pour retrouver une décision de Process, Goal ou Lab, rouvrir le nœud, le
+cycle ou l’expérience d’origine. Ce domaine vérifie l’accès et rattache le
+résultat au bon appel. L’API des inférences directes ne donne aucun accès à
+ces runs privés. Les traitements de documents, de mémoire et de contacts
+suivent la même règle.
+
+Pour reprendre le suivi d’une inférence HTTP, relire son état et son numéro
+de tentative. Si le curseur du flux a expiré, le serveur répond HTTP 409
+à l’ouverture ou émet une erreur `cursor_expired` sur un flux déjà ouvert.
+Repartir de l’état courant. Une commande `replay` crée un nouveau run et
+peut entraîner une nouvelle facturation. Une pause ou un arrêt borne la
+lecture de la tentative aux fragments déjà validés.
+
+Pour une image, une transcription ou une génération multimédia, consulter
+le reçu de l’opération d’origine. La façade vérifie l’autorisation d’appel
+au modèle. La livraison reste à la charge du service concerné. Une session
+vocale en temps réel ne fournit pas de flux de texte à rejouer.
+
+Pour les exécutions migrées, PostgreSQL conserve les décisions, les références
+et la comptabilité. Le serveur range les contenus dans le répertoire privé
+`/data/runs`. Il rend chaque lot de texte durable avant sa diffusion, puis sert
+les lecteurs récents depuis une fenêtre mémoire partagée. La référence validée
+dans la transaction de clôture identifie le résultat. Les anciens journaux SQL
+gardent leur propre lecteur. Sauvegarder et restaurer la base et les fichiers
+de run ensemble. Après une erreur de stockage, vérifier le volume et les reçus
+avant toute décision de reprise.
+
+La [décision 0340](../../../../project/decisions/0340-agent-execution-journal.md)
+précise les parcours pris en charge, les limites de stockage et la durée de
+conservation. Les listes et la recherche Work utilisent un aperçu de 4 000
+caractères. Ouvrir le détail autorisé pour lire la réponse complète.
+
 ## Inférence élémentaire
 
 Les actions locales de tous les harnais externes gérés peuvent recevoir un accord humain **Toujours autoriser

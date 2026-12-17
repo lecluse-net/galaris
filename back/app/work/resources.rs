@@ -26,7 +26,7 @@ pub(crate) async fn fetch(tx: &mut Tx<'_>, agent: i32, id: Uuid) -> Result<Value
         "SELECT to_jsonb(snapshot) FROM (SELECT {} {VISIBLE} AND w.id=$3 FOR SHARE OF w) snapshot",
         native_read::PROJECTION
     );
-    let work: Value = sqlx::query_scalar(&sql)
+    let mut work: Value = sqlx::query_scalar(&sql)
         .bind(agent)
         .bind(scope)
         .bind(id)
@@ -34,6 +34,7 @@ pub(crate) async fn fetch(tx: &mut Tx<'_>, agent: i32, id: Uuid) -> Result<Value
         .await
         .map_err(storage)?
         .ok_or(InferenceError::Forbidden)?;
+    super::result_content::hydrate_work(tx, id, &mut work).await.map_err(storage)?;
     snapshot(work)
 }
 

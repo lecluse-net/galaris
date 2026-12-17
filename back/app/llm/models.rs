@@ -6,6 +6,8 @@ pub(super) const MODELS: &[&Model] = &[
     &LLM_CREDIT_GRANTS,
     &LLM_CREDIT_REQUESTS,
     &LLM_DOCUMENT_ANALYSES,
+    &LLM_EXECUTION_RECEIPTS,
+    &LLM_EXECUTION_STATES,
     &LLM_INFERENCE_ATTEMPTS,
     &LLM_INFERENCE_COMMANDS,
     &LLM_INFERENCES,
@@ -17,6 +19,47 @@ pub(super) const MODELS: &[&Model] = &[
     &LLMS,
     &USER_LLM_PREFERENCES,
 ];
+
+// Scope the caller's idempotence key by principal and owning domain. Keep a
+// digest and a small receipt even after the playback window has expired.
+const LLM_EXECUTION_RECEIPTS: Model = Model {
+    table: "llm_execution_receipts",
+    columns: &[
+        C::required("id", "uuid"),
+        C::required("inference_id", "uuid"),
+        C::required("fingerprint", "varchar(64)"),
+        C::required("receipt", "jsonb"),
+    ],
+    constraints: &["PRIMARY KEY (id)", "CHECK (octet_length(receipt::text) <= 1024)"],
+    foreign_keys: &["FOREIGN KEY (inference_id) REFERENCES llm_inferences (id)"],
+    indexes: &[I::new("ix_llm_execution_receipts_inference", &["inference_id"])],
+};
+
+// A row per control revision, never per message. The high water mark binds
+// the transition to the prefix made durable by the previous writer.
+const LLM_EXECUTION_STATES: Model = Model {
+    table: "llm_execution_states",
+    columns: &[
+        C::required("id", "uuid"),
+        C::required("inference_id", "uuid"),
+        C::required("attempt_id", "uuid"),
+        C::required("revision", "integer"),
+        C::required("state", "varchar(16)"),
+        C::required("boundary", "bigint"),
+        C::optional("evidence", "jsonb"),
+    ],
+    constraints: &[
+        "PRIMARY KEY (id)",
+        "UNIQUE (inference_id, revision)",
+        "CHECK (boundary >= 0 AND revision > 0)",
+        "CHECK (octet_length(evidence::text) <= 256)",
+    ],
+    foreign_keys: &[
+        "FOREIGN KEY (inference_id) REFERENCES llm_inferences (id)",
+        "FOREIGN KEY (attempt_id) REFERENCES llm_inference_attempts (id)",
+    ],
+    indexes: &[I::new("ix_llm_execution_states_attempt", &["attempt_id"])],
+};
 
 const LLM_CALL_EVENTS: Model = Model {
     table: "llm_call_events",

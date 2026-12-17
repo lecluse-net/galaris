@@ -232,6 +232,10 @@ qui dépendent du résultat manquant sont écartées. **Réessayer** relance le 
 préserve les étapes déjà réussies.
 Dans la conversation, demandez à l’agent de poursuivre le même travail. `work_resume` choisit
 la reprise d’une pause utilisateur ou une nouvelle tentative selon l’état enregistré.
+Le reçu `resumed` signale la levée de la pause et `retried` la mise en file d’une
+nouvelle tentative. Consultez le Travail pour voir le résultat de l’exécution.
+Un second appel ne crée pas de doublon. Le reçu `unchanged` en indique le motif,
+par exemple une clarification attendue ou une action dont le résultat reste incertain.
 Un complément facultatif indisponible, par exemple une note documentaire conditionnelle,
 ne fait pas échouer la réponse principale. L'agent explique son omission dans le bilan ;
 ce complément est exclu des jalons applicables dans la progression, sans être déclaré réalisé.

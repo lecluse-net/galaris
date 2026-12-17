@@ -459,14 +459,17 @@ pub(super) async fn claim(
     room: Uuid,
     encryption: Option<&Encryption>,
 ) -> Result<chat_admission::QueuedClaim, InferenceError> {
-    use crate::app::conversation::execution::directory::Directory;
+    use crate::app::conversation::execution::directory::{Directory, sealed_record};
     let encryption = encryption.ok_or(InferenceError::Forbidden)?;
-    let (attempt,lease,record):(Uuid,Uuid,String)=sqlx::query_as(
-        "SELECT a.id,a.lease_token,a.inference_admission->>'native_directory'
+    let (attempt, lease, record, mut outcome, acknowledgement): (Uuid, Uuid, Value, Value, String) = sqlx::query_as(
+        "SELECT a.id,a.lease_token,a.inference_admission->'native_directory',r.execution_result,m.text
         FROM public.conversation_round_attempts a
         JOIN public.conversation_rounds r ON r.id=a.round_id AND r.attempt_count=a.attempt_number
         JOIN public.llm_inferences i ON i.id=a.id AND i.status='completed'
         JOIN public.llm_inference_attempts t ON t.inference_id=i.id AND t.number=i.generation AND t.status='completed'
+        JOIN public.conversation_round_messages l ON l.round_id=r.id AND l.role='output' AND l.sequence=1
+        JOIN public.messenger_messages m ON m.id=l.message_id AND m.messenger_room_id=r.room_id
+        JOIN public.messenger_users u ON u.id=m.sender_messenger_user_id AND u.agent_id=$3 AND u.is_ai AND u.deleted_at IS NULL
         WHERE r.id=$1 AND r.requester_user_id=$2 AND r.status='SUCCEEDED' AND r.delivery_state='DELIVERED'
         AND r.control_action IS NULL AND r.effect_started AND a.status='SUCCESS'
         AND a.inference_admission->'native_effect'='true'::jsonb AND a.inference_admission->>'native_directory' IS NOT NULL
@@ -476,15 +479,22 @@ pub(super) async fn claim(
         AND i.authority#>'{origin_claim,attempt_id}'=to_jsonb(a.id)
         AND i.authority#>'{origin_claim,lease_token}'=to_jsonb(a.lease_token)
         AND t.completed_at<=a.finished_at AND r.execution_result->'success'='true'::jsonb
-        AND EXISTS(SELECT FROM public.conversation_round_messages l
-            JOIN public.messenger_messages m ON m.id=l.message_id AND m.messenger_room_id=r.room_id
-            JOIN public.messenger_users u ON u.id=m.sender_messenger_user_id AND u.agent_id=$3 AND u.is_ai AND u.deleted_at IS NULL
-            WHERE l.role='output' AND l.round_id=r.id AND l.sequence=1 AND m.direction='outbound'
-            AND m.status='accepted' AND m.deleted_at IS NULL AND m.remote_message_id='standalone-round:'||r.id::text
-            AND m.metadata->'conversation_round_id'=to_jsonb(r.id) AND m.text=r.execution_result->>'result'
-            FOR SHARE OF l,m,u)
-        FOR SHARE OF a,r,i,t"
+        AND m.direction='outbound' AND m.status='accepted' AND m.deleted_at IS NULL
+        AND m.remote_message_id='standalone-round:'||r.id::text
+        AND m.metadata->'conversation_round_id'=to_jsonb(r.id)
+        AND (NOT (i.request ? 'run_file') OR
+            (r.execution_result#>'{native_result,inference}'=to_jsonb(i.id)
+                AND r.execution_result#>'{native_result,attempt}'=to_jsonb(t.id)
+                AND r.execution_result#>'{native_result,digest}'=t.result->'run_file'))
+        FOR SHARE OF a,r,i,t,l,m,u"
     ).bind(key.round_id).bind(requester).bind(agent).fetch_optional(&mut **db).await.map_err(storage)?.ok_or(InferenceError::Forbidden)?;
+    crate::app::conversation::execution::projection::hydrate(db, key.round_id, &mut outcome)
+        .await
+        .map_err(storage)?;
+    if outcome["result"] != acknowledgement {
+        return Err(InferenceError::Forbidden);
+    }
+    let record = sealed_record(attempt, &record).await?;
     let text = encryption
         .decrypt(&record)
         .map_err(|_| InferenceError::Forbidden)?;

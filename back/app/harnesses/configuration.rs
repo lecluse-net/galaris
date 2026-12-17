@@ -192,18 +192,49 @@ async fn effective_capabilities(
         return Ok(BTreeSet::new());
     };
     let policy = load_for_execution(tx, provider.code).await?;
+    Ok(enabled_capabilities(provider, &policy, host))
+}
+
+fn enabled_capabilities(
+    provider: &Provider,
+    policy: &ExecutionPolicy,
+    host: ExecutionHost,
+) -> BTreeSet<&'static str> {
     let mut enabled = provider.implemented(host);
     enabled.retain(|name| !policy.disabled_capabilities.contains(*name));
     if !enabled.contains("execute") {
         enabled.clear();
     }
-    Ok(enabled)
+    enabled
 }
 
 pub(crate) async fn load_for_execution(
     tx: &mut Transaction<'_, Postgres>,
     provider_code: &str,
 ) -> Result<ExecutionPolicy, ReadError> {
+    revisioned_policy_for_execution(tx, provider_code)
+        .await
+        .map(|(_, policy)| policy)
+}
+
+/// Bind a direct execution to one consistent revision of the installed driver,
+/// its enabled capabilities and its limits, using the catalogue's policy.
+pub(crate) async fn direct_internal_target(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<(String, ExecutionPolicy, BTreeSet<&'static str>), ReadError> {
+    let provider = PROVIDERS
+        .iter()
+        .find(|p| p.driver == INTERNAL)
+        .ok_or(ReadError::InvalidStoredPolicy)?;
+    let (revision, policy) = revisioned_policy_for_execution(tx, provider.code).await?;
+    let enabled = enabled_capabilities(provider, &policy, ExecutionHost::Native);
+    Ok((format!("driver:{INTERNAL}:{revision}"), policy, enabled))
+}
+
+async fn revisioned_policy_for_execution(
+    tx: &mut Transaction<'_, Postgres>,
+    provider_code: &str,
+) -> Result<(i32, ExecutionPolicy), ReadError> {
     let own = [provider_code];
     let codes = if EMBEDDED.contains(&provider_code) {
         EMBEDDED
@@ -213,9 +244,7 @@ pub(crate) async fn load_for_execution(
     let rows = stored_policies(tx, codes, "FOR SHARE")
         .await
         .map_err(ReadError::Database)?;
-    effective_policy(provider_code, &rows)
-        .map(|(_, policy)| policy)
-        .map_err(|_| ReadError::InvalidStoredPolicy)
+    effective_policy(provider_code, &rows).map_err(|_| ReadError::InvalidStoredPolicy)
 }
 
 #[derive(Deserialize)]

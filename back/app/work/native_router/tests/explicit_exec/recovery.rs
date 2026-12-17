@@ -1,4 +1,70 @@
 use super::*;
+use crate::app::agent::execution::{self, Context, wire};
+
+pub(super) async fn read_only_controls(editor: &Context<'_>, viewer: &Context<'_>, run: Uuid) {
+    let editable = approval_checks::snapshot(editor, run).await;
+    let visible = approval_checks::snapshot(viewer, run).await;
+    assert!(
+        editable["status"]["actions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("stop"))
+    );
+    assert_eq!(visible["status"]["actions"], json!([]));
+    let stop = wire::Command::try_from(json!({
+        "version":1,"type":"command","request_id":Uuid::new_v4(),"execution_id":run,
+        "expected_revision":visible["revision"],"action":"stop"
+    }))
+    .unwrap();
+    assert_eq!(
+        execution::command(viewer, stop).await.unwrap_err()["problem"]["code"],
+        "forbidden"
+    );
+}
+
+pub(super) async fn await_publication(viewer: &Context<'_>, run: Uuid) -> Value {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let completed: bool =
+                sqlx::query_scalar("SELECT status='completed' FROM llm_inferences WHERE id=$1")
+                    .bind(run)
+                    .fetch_one(viewer.pool)
+                    .await
+                    .unwrap();
+            if completed {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the provider result precedes Work publication");
+    let pending = approval_checks::snapshot(viewer, run).await;
+    assert_eq!(pending["status"]["state"], "running");
+    assert!(pending.get("latest").is_none());
+    assert!(!pending.to_string().contains(ANSWER_BODY));
+    pending["cursor"].clone()
+}
+
+pub(super) async fn refused_publication(viewer: &Context<'_>, run: Uuid, after: Value) {
+    let read = wire::Get::try_from(json!({
+        "version":1,"type":"get","request_id":Uuid::new_v4(),"execution_id":run
+    }))
+    .unwrap();
+    assert_eq!(
+        execution::get(viewer, read).await.unwrap_err()["problem"]["code"],
+        "forbidden"
+    );
+    let reconnect = wire::Observe::try_from(json!({
+        "version":1,"type":"observe","request_id":Uuid::new_v4(),"execution_id":run,"after":after
+    }))
+    .unwrap();
+    let error = execution::observe(viewer, reconnect)
+        .await
+        .err()
+        .expect("publication was refused");
+    assert_eq!(error["problem"]["code"], "forbidden");
+}
 
 pub(super) async fn exercise(
     pool: &PgPool,
@@ -107,16 +173,26 @@ pub(super) async fn exercise(
     assert_eq!(outcome["status"], "SUCCESS", "{outcome}");
     assert_eq!(outcome["execution_result"]["result"], ANSWER);
     assert_eq!(attempts(pool, work).await.len(), 2);
-    let linked:bool=sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM public.llm_calls first
+    let replacement: Uuid = sqlx::query_scalar(
+        "SELECT second.id FROM public.llm_calls first
          JOIN public.llm_calls second ON second.inference_attempt_id=first.inference_attempt_id
            AND second.work_attempt_id=first.work_attempt_id AND second.agent_run_id=first.agent_run_id
          JOIN public.llm_call_events event ON event.call_id=second.id AND event.sequence=1
            AND event.payload#>'{request,manual_recovery_of}'=to_jsonb(first.id)
          WHERE first.work_id=$1 AND first.status='cancelled' AND first.finish_reason='manual_call_recovery'
-           AND second.status='completed' AND second.system_prompt LIKE '%interrupted the previous generation%')"
+           AND second.status='completed' AND second.system_prompt=''"
     ).bind(work).fetch_one(pool).await.unwrap();
-    assert!(linked);
+    let trace =
+        crate::app::llm::store::hydrate_trace(&mut *pool.acquire().await.unwrap(), replacement)
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(
+        trace["system_prompt"]
+            .as_str()
+            .unwrap()
+            .contains("interrupted the previous generation")
+    );
     assert_eq!(
         command(owner, run, id, 0).send().await.unwrap().status(),
         StatusCode::CONFLICT

@@ -2283,10 +2283,11 @@ sur le même overlay. Le test de la façade OpenAI externe couvre maintenant
 les contrôles de génération Mistral, mais pas les entrées vision/outils du
 proxy partagé.
 
-### Reprise des travaux et erreurs d’outils — chantier différé
+### Reprise des travaux et erreurs d’outils
 
-Deux cas de production à reproduire sur données synthétiques lors de la
-refonte Rust. La campagne et les correctifs sont reportés.
+Les deux signalements ci-dessous ont fait l’objet de reproductions sur données
+synthétiques. Le bilan du 17 décembre 2026 figure à la suite des hypothèses
+initiales.
 
 - **Refus de validation MCP pris pour un effet incertain — cause confirmée.**
   Claude Agent a appelé `file_create` avec une URI de dossier au lieu de
@@ -2305,14 +2306,30 @@ refonte Rust. La campagne et les correctifs sont reportés.
   que le travail a redémarré. Si la reprise n’est pas possible, le motif doit
   être visible depuis le Chat.
 
-La campagne devra rejouer ces parcours de bout en bout sur PostgreSQL jetable,
-avec Claude Agent et le harnais interne. Vérifier le refus sans effet suivi
-d’une création valide unique, puis la perte réelle d’un reçu sans doublon,
-avec et sans changement de harnais. Depuis le Chat, couvrir un travail en
-pause, un échec relançable et une attente non relançable. Vérifier qu’un double
-appel ou un redémarrage après acceptation ne perd ni ne duplique la tentative
-et que l’ancienne tentative reste intacte. La preuve attendue est l’exécution
-et son résultat persisté, ou une non-reprise motivée, pas le seul reçu MCP.
+**Résultats du 17 décembre 2026.** Les contrôles utilisent PostgreSQL jetable,
+le CLI Claude épinglé, le serveur Rust en profil `local` et des fournisseurs
+simulés.
+
+- [Création de document](../../back/app/work/native_router/tests/claude/documents.rs).
+  En mode direct et sur approbation, le premier refus est journalisé comme
+  `rejected`. Le modèle reçoit la racine attendue et réutilise le contenu.
+  Une seule création est enregistrée, seul l’appel valide peut demander l’accord.
+- [Relance depuis le Chat](../../back/app/conversation/work_command/tests/http/resume.rs).
+  L’échec sans effet d’une exécution directe peut être relancé. L’arrêt du
+  planificateur pendant les demandes répétées, puis son redémarrage, laissent
+  une seule nouvelle tentative réussie et conservent l’échec initial à l’identique.
+  Une pause manuelle se lève et une attente de clarification garde son motif.
+  Un changement de révision par le planificateur n’invalide plus le reçu déjà
+  accepté. Une nouvelle commande exige toujours une lecture à jour et les
+  droits courants. La cause exacte du signalement initial reste inconnue.
+- [Commande SSH](../../back/app/work/native_router/tests/claude/console.rs).
+  Après perte de bail pendant une écriture, l’effet distant subsiste une seule
+  fois et le serveur refuse la relance automatique.
+
+**À poursuivre.** Rejouer la perte réelle d’un reçu de création de document
+après écriture et les changements de harnais. Vérifier la préservation des
+anciens brouillons, checkpoints et reçus avec le chemin de compatibilité Rust,
+ainsi que la motivation d’une reprise impossible.
 
 ## Parité du domaine Documents
 

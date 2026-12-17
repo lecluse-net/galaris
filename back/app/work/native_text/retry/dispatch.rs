@@ -31,8 +31,9 @@ pub(super) async fn recheck(
            AND a.data#>ARRAY['agent_inference_receipts',a.data#>>'{native_text,inference_id}'] IS NOT NULL
            FOR SHARE OF a")
        .bind(work_id).bind(WORKER).fetch_optional(&mut **tx).await?.ok_or(LaunchError::Forbidden)?;
-    let run: NativeRun =
+    let mut run: NativeRun =
         serde_json::from_value(dispatch.run).map_err(|_| LaunchError::Forbidden)?;
+    run.restore_dispatch(tx, work_id).await?;
     let decision = run.dispatch.as_ref().ok_or(LaunchError::Forbidden)?;
     let (request, authority, status, result) = store
         .terminal_in(tx, run.inference_id)
@@ -53,11 +54,12 @@ pub(super) async fn recheck(
     {
         return Err(LaunchError::Forbidden);
     }
-    let (Some(projection), None) =
+    let (Some(mut projection), None) =
         runtime::dispatch_projection(&run, decision, &result, None, false)
     else {
         return Err(LaunchError::Forbidden);
     };
+    crate::app::work::result_content::compact(tx, work_id, run.inference_id, &mut projection).await?;
     let matching: bool =
         sqlx::query_scalar("SELECT dispatch_result=$2 FROM public.work WHERE id=$1")
             .bind(work_id)

@@ -32,7 +32,10 @@ use super::{
     worker::account_physical,
 };
 use crate::{
-    app::harness::contracts::{AIResult, InferenceError, Usage},
+    app::{
+        agent::execution::media,
+        harness::contracts::{AIResult, InferenceError, Usage},
+    },
     core::{
         http::{ApiError, AppState, localized},
         params::crypto::Encryption,
@@ -258,7 +261,7 @@ async fn admit<D>(
 
 pub(super) enum Origin<'a> {
     Direct(&'a Actor),
-    Work(super::store::specialist::avatar::WorkSource),
+    Work(media::WorkSource),
 }
 
 pub(super) async fn run<D, T, F>(
@@ -295,9 +298,7 @@ where
     let kind = model.kind;
     let stop = CancellationToken::new();
     let _stop_if_disconnected = stop.clone().drop_guard();
-    // The task owns both COMMIT and terminal settlement even if its HTTP caller disappears.
-    let response = tokio::spawn(async move {
-        tx.commit().await?;
+    let response = media::after_commit(tx, move || async move {
         model.ticket.admitted();
         let started = Instant::now();
         let reply = tokio::select! {
@@ -339,7 +340,7 @@ where
             .settle_personal_audio_call(
                 &call,
                 kind,
-                &result,
+                result,
                 accounting,
                 receipt.map(Receipt::model),
                 receipt.and_then(Receipt::request_id),
@@ -349,7 +350,6 @@ where
         Ok::<_, StoreError>(reply)
     })
     .await
-    .map_err(|_| ApiError::internal())?
     .map_err(|error| map_store_error(error, headers))?
     .map_err(|error| {
         audio_error(

@@ -327,7 +327,8 @@ pub(crate) async fn execute(
     if let Err(error) = validation {
         return end_without_call(store, pool, encryption, &claim, &request, error, false).await;
     }
-    let work_objective = work_preparation::is_preparation_purpose(&request.purpose);
+    let work_objective = matches!(request.origin, InferenceOrigin::Conversation { .. })
+        && work_preparation::is_preparation_purpose(&request.purpose);
     if work_objective
         && let Err(error) = work_preparation::check_in_flight(
             pool,
@@ -362,7 +363,7 @@ pub(crate) async fn execute(
     let mut use_perplexity_chat = false;
     if claim.authority.subscription_fallback_prepared {
         apply_fallback(&claim, &mut request)?;
-        next_call = Some(NextCall::Subscription);
+        next_call.get_or_insert(NextCall::Subscription);
     }
     loop {
         if matches!(next_call, Some(NextCall::Codex(..))) {
@@ -569,7 +570,9 @@ async fn prepare_conversation_image(
         {
             return Err(InferenceError::Forbidden);
         }
-        let media=super::chat_proxy::image::open(sealed,claim.authority.requester_user_id,request.llm_id,encryption)?;
+        let cipher = super::store::proxy_media(claim.lease.inference_id, sealed).await
+            .map_err(|_| InferenceError::Storage)?;
+        let media=super::chat_proxy::image::open(&cipher,claim.authority.requester_user_id,request.llm_id,encryption)?;
         let api=&claim.request["api_request"];
         let valid = media.has_pdf() == (api["inline_pdf"] == true)
             && media.has_image() == (api["inline_image"] == true)
@@ -924,6 +927,23 @@ async fn admit_call(
                 )));
             }
             let denied = || StoreError::Admission(AdmissionError::Inference(InferenceError::Forbidden));
+            if claim.request.get("run_file").is_some() && claim.request["execution"]["origin"] != "internal" {
+                let owner=claim.authority.requester_user_id.ok_or_else(denied)?;
+                crate::app::agent::execution::recheck_grant(&mut transaction,owner,&claim.request)
+                    .await.map_err(|e|StoreError::Admission(AdmissionError::Inference(e)))?;
+            }
+            if claim.request.get("run_file").is_some() && claim.request["execution"]["origin"].is_null() {
+                model.driver.validate_direct_request(request)
+                    .map_err(|e|StoreError::Admission(AdmissionError::Inference(e)))?;
+                if let Some(limit)=claim.request["direct_limits"]["model_calls"].as_u64() {
+                    let calls:i64=sqlx::query_scalar("SELECT count(*) FROM llm_calls c
+                        JOIN llm_inference_attempts a ON c.inference_attempt_id=a.id WHERE a.inference_id=$1")
+                        .bind(claim.lease.inference_id).fetch_one(&mut *transaction).await?;
+                    if calls as u64 >= limit {
+                        return Err(StoreError::Admission(AdmissionError::Inference(InferenceError::RequestLimit(limit))));
+                    }
+                }
+            }
             let agent_id: Option<i32> = serde_json::from_value(claim.request["agent_id"].clone())
                 .map_err(|_| denied())?;
             if claim.authority.authenticated_direct
@@ -1243,6 +1263,7 @@ async fn drive(
     let proxy = external_protocol(claim, request);
     let mut native_frames = transport.take_native_responses_frames();
     let native_stream = native_frames.is_some();
+    let mut wire = store.responses_writer(claim, call_id);
     let mut events = if scope.tools.is_some() {
         InferenceFacade::physical_tool_stream(transport,native_request,cancellation.clone())
     } else if (proxy.is_some() || scope.client_functions.is_some()) && scope.output_validator.is_none() {
@@ -1277,6 +1298,27 @@ async fn drive(
         || claim.authority.source_kind.as_deref()==Some(memory_capture::SOURCE)
         || claim.authority.source_kind.as_deref()==Some(tools::summary::SOURCE);
     let mut chat = chat_journal::ChatJournal::new(store, claim, call_id);
+    let mut journal = if claim.request.get("run_file").is_some() {
+        match super::store::stream::Writer::open(
+            claim.lease.inference_id,claim.lease.attempt_id,call_id
+        ).await {
+            Ok(writer)=>Some(writer),
+            Err(error)=>{
+                if matches!(error,StoreError::LostLease) {return Err(error);}
+                let mut failed=AIResult::new(request);
+                failed.fail(InferenceError::Storage);
+                store.settle_call(&claim.lease,call_id,&failed,CallAccounting::default(),false).await?;
+                return Ok(PhysicalOutcome::Settled);
+            }
+        }
+    } else {None};
+    let mut flush_at=Instant::now();
+    let mut published_at=None;
+    let mut output_size=0u64;
+    let bytes=claim.request["direct_limits"]["output_bytes"].as_u64();
+    let idle=claim.request["direct_limits"]["idle_ms"].as_u64().map(Duration::from_millis);
+    let mut idle_at=Instant::now()+idle.unwrap_or_default();
+    awaiting_grant |= journal.is_some();
     loop {
         tokio::select! {
             biased;
@@ -1285,6 +1327,7 @@ async fn drive(
                 cancellation.cancel();
             }
             _ = clock.tick(), if !cancellation.is_cancelled() => {
+                let checked_at = std::time::Instant::now();
                 awaiting_grant = false;
                 let control = store.heartbeat(&claim.lease).await?;
                 if control != ExecutionControl::Running {
@@ -1302,11 +1345,36 @@ async fn drive(
                     failure = Some(error);
                     cancellation.cancel();
                 }
+                if let Some(writer)=journal.as_mut() {
+                    writer.set_deadline(checked_at+Duration::from_secs(25));
+                }
+                wire.renew(checked_at + Duration::from_secs(25));
+            }
+            _ = tokio::time::sleep_until(idle_at), if idle.is_some() && !cancellation.is_cancelled()=>{
+                failure=Some(InferenceError::Deadline);
+                cancellation.cancel();
+            }
+            _ = tokio::time::sleep_until(flush_at), if !cancellation.is_cancelled() && journal.as_ref().is_some_and(|writer|writer.pending())=>{
+                if let Some(writer)=journal.as_mut() && writer.flush().await.is_err(){
+                    failure=Some(InferenceError::Storage);
+                    cancellation.cancel();
+                }
             }
             _ = tokio::time::sleep_until(chat.deadline), if chat.pending() => chat.flush().await?,
+            _ = tokio::time::sleep_until(wire.flush_at), if !cancellation.is_cancelled() && wire.pending() => {
+                if wire.flush().await.is_err() {
+                    failure=Some(InferenceError::Storage);
+                    cancellation.cancel();
+                }
+            }
             frame = async { native_frames.as_mut().expect("branch is guarded").recv().await }, if native_frames.is_some() => {
                 match frame {
-                    Some(frame) => store.append_native_responses_frame(&claim.lease, call_id, frame).await?,
+                    Some(frame) => {
+                        if !cancellation.is_cancelled() && wire.push(frame).await.is_err() {
+                            failure=Some(InferenceError::Storage);
+                            cancellation.cancel();
+                        }
+                    }
                     None => native_frames = None,
                 }
             }
@@ -1324,12 +1392,51 @@ async fn drive(
                             if text { first_text.get_or_insert(elapsed); }
                         }
                     }
-                    if message.tool_arguments.is_none() && message.tool_result.is_none() {
+                    if message.tool_arguments.is_some() || message.tool_result.is_some() {
+                        continue;
+                    }
+                    if let Some(writer) = journal.as_mut() {
+                        if cancellation.is_cancelled()
+                            || message.message_type != crate::app::harness::contracts::MessageType::Text
+                        {
+                            continue;
+                        }
+                        published_at.get_or_insert_with(Utc::now);
+                        if !writer.pending() {
+                            flush_at = Instant::now() + Duration::from_millis(40);
+                        }
+                        if writer.push(&message).await.is_err() {
+                            failure = Some(InferenceError::Storage);
+                            cancellation.cancel();
+                        }
+                    } else {
                         store.append_message(&claim.lease, call_id, &message).await?;
                     }
                 }
                 Some(PhysicalAgentEvent::Message { message }) if (scope.tools.is_some() || scope.client_functions.is_some())
                     && (message.tool_arguments.is_some() || message.tool_result.is_some()) => {}
+                Some(PhysicalAgentEvent::Message { message }) if journal.is_some() => {
+                    if cancellation.is_cancelled(){continue;}
+                    if let Some(idle)=idle {idle_at=Instant::now()+idle;}
+                    if message.message_type!=crate::app::harness::contracts::MessageType::Text
+                        || !matches!(request.output,Output::Text) {continue;}
+                    output_size=match message.stream_mode {
+                        crate::app::harness::contracts::StreamMode::Delta=>output_size.saturating_add(message.content.len() as u64),
+                        crate::app::harness::contracts::StreamMode::Snapshot=>message.content.len() as u64,
+                    };
+                    if bytes.is_some_and(|limit|output_size>limit){
+                        failure=Some(InferenceError::BudgetExhausted);
+                        cancellation.cancel();
+                        continue;
+                    }
+                    published_at.get_or_insert_with(Utc::now);
+                    let writer=journal.as_mut().expect("journal branch");
+                    if !writer.pending() {flush_at=Instant::now()+Duration::from_millis(40);}
+                    if writer.push(&message).await.is_err(){
+                        failure=Some(InferenceError::Storage);
+                        cancellation.cancel();
+                    }
+                }
                 Some(PhysicalAgentEvent::Message { message }) if proxy == Some(ExternalProtocol::Chat) => {
                     chat.push(message).await?;
                 }
@@ -1338,10 +1445,31 @@ async fn drive(
                 }
                 Some(PhysicalAgentEvent::Result { mut result, retry }) => {
                     chat.flush().await?;
+                    if let Some(mut writer)=journal.take(){
+                        if !cancellation.is_cancelled() && writer.flush().await.is_err(){
+                            failure=Some(InferenceError::Storage);
+                            cancellation.cancel();
+                        }
+                        if let Some(at)=published_at {
+                            result.metadata.insert("first_output_at".into(),serde_json::json!(at));
+                        }
+                        if bytes.is_some_and(|limit|result.result.len() as u64>limit ||
+                            result.structured_output.as_ref().is_some_and(|v|v.to_string().len() as u64>limit)) {
+                            failure=Some(InferenceError::BudgetExhausted);
+                            cancellation.cancel();
+                        }
+                    }
                     if let Some(frames) = native_frames.as_mut() {
                         while let Ok(frame) = frames.try_recv() {
-                            store.append_native_responses_frame(&claim.lease, call_id, frame).await?;
+                            if !cancellation.is_cancelled() && wire.push(frame).await.is_err() {
+                                failure=Some(InferenceError::Storage);
+                                cancellation.cancel();
+                            }
                         }
+                    }
+                    if !cancellation.is_cancelled() && wire.flush().await.is_err() {
+                        failure=Some(InferenceError::Storage);
+                        cancellation.cancel();
                     }
                     if let Some(error) = failure {
                         result.fail(error);
@@ -1455,7 +1583,7 @@ async fn drive(
                     if let Some(turn) = &scope.tools {
                         let mut tx = pool.begin().await?;
                         if result.success {
-                            if let Err(error) = turn.verify(&mut tx,encryption).await {
+                            if let Err(error) = turn.verify_reply(&mut tx, encryption).await {
                                 result.fail(error);
                             } else if result.metadata.get("finish_reason").and_then(Value::as_str)==Some("tool_calls") {
                                 if cancellation.is_cancelled() || shutdown.is_cancelled() {
@@ -1562,19 +1690,29 @@ async fn drive(
                         result.usage.tool_calls=turn.tool_calls();
                         store.settle_call_in(&mut tx,&claim.lease,call_id,&result,accounting,interrupted).await?;
                         tx.commit().await?;
-                    } else if let Some(gateway)=&claim.authority.work_gateway {
+                    } else if claim.authority.work_gateway.is_some() || native_stream {
                         // Hold output until the exact grant still owns this
                         // execution. Account for the physical call even on revocation.
                         let mut tx=pool.begin().await?;
-                        authorize_gateway_result(&mut tx, gateway, encryption, &mut result).await?;
-                        if result.success && native_stream && !interrupted{
-                            store.publish_verified_frames_in(&mut tx,&claim.lease,call_id,transport.take_validated_frames()).await?;
+                        if let Some(gateway) = &claim.authority.work_gateway {
+                            authorize_gateway_result(&mut tx, gateway, encryption, &mut result).await?;
                         }
-                        store.settle_call_in(&mut tx,&claim.lease,call_id,&result,accounting,interrupted).await?;
-                        tx.commit().await?;
-                    } else if native_stream && result.success && !interrupted {
-                        let mut tx=pool.begin().await?;
-                        store.publish_verified_frames_in(&mut tx,&claim.lease,call_id,transport.take_validated_frames()).await?;
+                        if native_stream {
+                            let verified = (result.success && !interrupted)
+                                .then(|| transport.take_validated_frames());
+                            match wire.settle_in(&mut tx, verified).await {
+                                Ok(()) => {}
+                                Err(StoreError::Admission(AdmissionError::Inference(InferenceError::Storage))) => {
+                                    // The provider already answered. Close and bill this call
+                                    // without publishing uncommitted validated output.
+                                    result.fail(InferenceError::Storage);
+                                    result.messages.clear();
+                                    result.metadata.remove(NATIVE_RESPONSES_DOCUMENT);
+                                    result.metadata.remove(NATIVE_RESPONSES_TERMINAL);
+                                }
+                                Err(error) => return Err(error),
+                            }
+                        }
                         store.settle_call_in(&mut tx,&claim.lease,call_id,&result,accounting,interrupted).await?;
                         tx.commit().await?;
                     } else {
@@ -1726,6 +1864,13 @@ async fn check_origin(
         InferenceOrigin::Standalone if claim.authority.source_kind.as_deref()==Some(tools::summary::SOURCE)=>{
             let mut tx=pool.begin().await.map_err(|_|InferenceError::Storage)?;
             Box::pin(tools::summary::authorize(&mut tx,claim,false)).await?;
+            tx.commit().await.map_err(|_|InferenceError::Storage)
+        }
+        InferenceOrigin::Standalone if claim.request.get("run_file").is_some()
+            && claim.request["execution"]["origin"] != "internal"=>{
+            let owner=claim.authority.requester_user_id.ok_or(InferenceError::Forbidden)?;
+            let mut tx=pool.begin().await.map_err(|_|InferenceError::Storage)?;
+            crate::app::agent::execution::recheck_grant(&mut tx,owner,&claim.request).await?;
             tx.commit().await.map_err(|_|InferenceError::Storage)
         }
         InferenceOrigin::Standalone => Ok(()),

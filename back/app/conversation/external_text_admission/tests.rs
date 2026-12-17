@@ -336,9 +336,9 @@ pub(in crate::app::conversation) async fn complete_round(
     use crate::app::{
         conversation::execution::{self, external_text},
         harness::contracts::{AIResult, InferenceError, InferenceRequest},
-        llm::store::{InferenceAuthority, InferenceState, InferenceStore},
+        llm::store::{InferenceAuthority, InferenceState, InferenceStore, files, record_control},
     };
-    use serde_json::Value;
+    use serde_json::{Value,json};
     sqlx::query(
         "WITH provider AS (
             INSERT INTO public.llm_providers(name,base_url)
@@ -389,6 +389,12 @@ pub(in crate::app::conversation) async fn complete_round(
             .await?;
     assert!(!request.to_string().contains("synthetic_token"));
     assert!(!request.to_string().contains("matrix-synthetic-credential"));
+    assert_eq!(request["execution"]["origin"], "conversation");
+    assert_eq!(request["execution"]["dispatch"]["route"], "exec");
+    assert!(request.get("prompt").is_none() && request["run_file"].is_string());
+    let request = crate::app::llm::store::hydrate_input(id, request).await?;
+    assert!(!request.to_string().contains("synthetic_token"));
+    assert!(!request.to_string().contains("matrix-synthetic-credential"));
     let request: InferenceRequest = serde_json::from_value(request)?;
     let authority: InferenceAuthority = serde_json::from_value(authority)?;
     let execution::OriginClaim::Round(claim) = execution::decode_claim(id, &request, &authority)?
@@ -435,6 +441,24 @@ pub(in crate::app::conversation) async fn complete_round(
     }
     .into();
     result.success = true;
+    // The whole ingress fixture is uncommitted. Supply a synthetic terminal
+    // receipt in that transaction so delivery resolves a real, scoped file.
+    let attempt: Uuid = sqlx::query_scalar(
+        "SELECT id FROM public.llm_inference_attempts WHERE inference_id=$1 AND status='queued'",
+    ).bind(id).fetch_one(&mut **db).await?;
+    result.metadata.insert("inference_id".into(), json!(id));
+    result.metadata.insert("attempt_id".into(), json!(attempt));
+    let reference = files::write_result(id, attempt, &json!(result)).await?;
+    let digest = reference["run_file"].as_str().unwrap();
+    sqlx::query("UPDATE public.llm_inference_attempts SET status='completed',result=$2,
+                 started_at=clock_timestamp(),completed_at=clock_timestamp(),final_sequence=1 WHERE id=$1")
+        .bind(attempt).bind(json!({"run_file":digest,"success":true,"control_revision":2}))
+        .execute(&mut **db).await?;
+    sqlx::query("UPDATE public.llm_inferences SET status='completed',revision=revision+1 WHERE id=$1")
+        .bind(id).execute(&mut **db).await?;
+    record_control(db, id).await?;
+    let (_, _, state, result) = store.terminal_in(db,id).await?.unwrap();
+    assert_eq!(state, InferenceState::Completed);
     let projected = external_text::project(
         db,
         Some(key),
@@ -444,9 +468,15 @@ pub(in crate::app::conversation) async fn complete_round(
         InferenceState::Completed,
         &result,
         Utc::now(),
+        Some(digest),
     )
     .await?;
     assert!(matches!(projected, execution::Projection::Recorded));
+    let compact: Value = sqlx::query_scalar(
+        "SELECT execution_result FROM public.conversation_rounds WHERE id=$1",
+    ).bind(round).fetch_one(&mut **db).await?;
+    assert!(!compact.to_string().contains(&result.result));
+    assert_eq!(compact["native_result"]["digest"], digest);
     assert!(matches!(
         external_text::project(
             db,
@@ -456,25 +486,11 @@ pub(in crate::app::conversation) async fn complete_round(
             &request,
             InferenceState::Completed,
             &result,
-            Utc::now()
+            Utc::now(),
+            Some(digest),
         )
         .await?,
         execution::Projection::NoLongerOwned
     ));
-    // The test supplied a synthetic model completion; do not make a queued
-    // request visible to concurrent LLM workers on fixture commit.
-    for sql in [
-        "DELETE FROM public.llm_inference_attempts WHERE inference_id=$1 AND status='queued'",
-        "DELETE FROM public.llm_inferences WHERE id=$1 AND status='queued'",
-    ] {
-        assert_eq!(
-            sqlx::query(sql)
-                .bind(id)
-                .execute(&mut **db)
-                .await?
-                .rows_affected(),
-            1
-        );
-    }
     Ok(())
 }

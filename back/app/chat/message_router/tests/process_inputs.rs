@@ -50,7 +50,10 @@ async fn postgres_chat_process_inputs_only_launch_the_assessed_dossier()
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let client = provider_transport().unwrap();
     let client = client.inner().unwrap();
-    for enabled in [false, true] {
+    // An approval-gated action is discoverable, but preparation alone must
+    // never schedule it. Only the enabled scenario requests an immediate start.
+    for policy in ["disabled", "ask", "enabled"] {
+        let enabled = policy == "enabled";
         let room = Uuid::new_v4();
         let code = format!("local-{}", room.simple());
         let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -71,7 +74,7 @@ async fn postgres_chat_process_inputs_only_launch_the_assessed_dossier()
        }
        let tools=request["tools"].as_array().unwrap();
        assert!(tools.iter().any(|t|t["function"]["name"]=="process_prepare"));
-       assert_eq!(tools.iter().any(|t|t["function"]["name"]=="process_start_conversation"),enabled);
+       assert_eq!(tools.iter().any(|t|t["function"]["name"]=="process_start_conversation"),policy != "disabled");
        if turn==2+usize::from(enabled){return worker::tests::stream_answer(model,"<p>Processed.</p>").into_response()}
        let name=if turn==0{"process_prepare"}else{"process_start_conversation"};
        let chunk=json!({"id":"prepare","object":"chat.completion.chunk","created":1,"model":model,
@@ -91,9 +94,13 @@ async fn postgres_chat_process_inputs_only_launch_the_assessed_dossier()
             .await?;
         let (agent, _, _, _) = create_room(&pool, room, user, &endpoint).await;
         let account:i32=sqlx::query_scalar("INSERT INTO connections(service_id,agent_id,active) SELECT id,$1,true FROM services WHERE code='process' RETURNING id").bind(agent).fetch_one(&pool).await?;
-        if enabled {
-            sqlx::query("INSERT INTO public.connection_function_state(connection_id,function_name,enabled,state) VALUES($1,'process_start_conversation',true,'enabled')").bind(account).execute(&pool).await?;
-        }
+        sqlx::query("INSERT INTO public.connection_function_state(connection_id,function_name,enabled,state)
+                     VALUES($1,'process_start_conversation',$2,$3)")
+            .bind(account)
+            .bind(policy != "disabled")
+            .bind(policy)
+            .execute(&pool)
+            .await?;
         sqlx::query("WITH sharing AS (INSERT INTO public.share_configs(id,resource_kind) VALUES(gen_random_uuid(),'process') RETURNING id)
    INSERT INTO public.process_definitions(agent_id,service_id,engine_process_id,label,code,bpmn_xml,share_id,share_kind)
    SELECT $1,s.id,$2,'Synthetic live process',$2,$3,c.id,'process' FROM sharing c CROSS JOIN public.services s WHERE s.code='galaris'")
@@ -126,6 +133,22 @@ async fn postgres_chat_process_inputs_only_launch_the_assessed_dossier()
         stop.cancel();
         runner.await?;
         assert_eq!(status, "completed");
+        let (assessment, request, proof, answer): (Uuid, Value, Value, Value) = sqlx::query_as(
+            "SELECT i.id,i.request,i.authority->'origin_claim',a.result
+             FROM public.llm_inferences i
+             JOIN public.llm_inference_attempts a ON a.inference_id=i.id AND a.number=i.generation
+             WHERE i.authority->>'source_kind'='conversation_process_inputs'
+               AND i.authority->'source_id'=to_jsonb($1::uuid) AND i.status='completed'",
+        )
+        .bind(round)
+        .fetch_one(&pool)
+        .await?;
+        assert!(request["run_file"].is_string() && answer["run_file"].is_string());
+        assert!(request.get("prompt").is_none() && answer.get("structured_output").is_none());
+        assert_eq!(proof["parent"], json!(id));
+        assert!(!proof.to_string().contains(&code));
+        let store = crate::app::llm::store::InferenceStore::new(pool.clone());
+        assert!(!store.can_access(assessment, Some(user), None).await?);
         let launches=sqlx::query_as::<_,(String,Value,bool)>("SELECT r.status,r.input,EXISTS(SELECT FROM public.process_start_jobs j WHERE j.run_id=r.id)
      FROM public.process_runs r JOIN public.conversation_process_links l ON l.process_run_id=r.id WHERE l.round_id=$1").bind(round).fetch_all(&pool).await?;
         assert_eq!(

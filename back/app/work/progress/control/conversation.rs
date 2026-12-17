@@ -52,16 +52,20 @@ impl ConversationControl {
         result: &Value,
     ) -> Result<(), InferenceError> {
         self.authorized(db).await?;
-        let current = self.current(db, id).await?;
-        let mut saved: Value =
-            serde_json::from_str(result.as_str().ok_or(InferenceError::Forbidden)?)
-                .map_err(|_| InferenceError::Forbidden)?;
-        let fields = saved.as_object_mut().ok_or(InferenceError::Forbidden)?;
-        fields.remove("action");
-        if saved != current {
-            return Err(InferenceError::Forbidden);
-        }
-        Ok(())
+        // The journal seals the outcome. A scheduler transition or a later
+        // command can already have changed the live projection. Reauthorize
+        // the exact Work just like a sealed work_get, without replaying it.
+        let args = json!({"work_id": format!("galaris://work/{id}")});
+        super::super::conversation::verify(
+            db,
+            self.agent,
+            self.connection,
+            self.room,
+            false,
+            args.as_object().ok_or(InferenceError::Storage)?,
+            result,
+        )
+        .await
     }
 
     pub(crate) async fn apply(
@@ -80,8 +84,9 @@ impl ConversationControl {
         }
         let mut action = "unchanged";
         if self.op == WorkControl::Resume && root.status == "ERROR" {
-            // Only a retry compatible with the persisted internal request is admissible.
-            retry::enqueue(
+            // An unsupported recovery is a known no-op. Do not retry with a
+            // different driver or describe it as an invalid model argument.
+            match retry::enqueue(
                 &mut tx,
                 Scope {
                     user: self.requester,
@@ -91,8 +96,11 @@ impl ConversationControl {
                 root.revision,
             )
             .await
-            .map_err(launch_error)?;
-            action = "retried";
+            {
+                Ok(()) => action = "retried",
+                Err(LaunchError::Unsupported) => {}
+                Err(error) => return Err(launch_error(error)),
+            }
         } else if !root.terminal() {
             for row in rows.iter().rev().filter(|w| !w.terminal()) {
                 if !row.native {
@@ -114,7 +122,8 @@ impl ConversationControl {
                         hold(&mut tx, row, self.requester, "user", true).await?;
                     }
                     WorkControl::Resume => {
-                        if hold(&mut tx, row, self.requester, "user", false).await? {
+                        if hold(&mut tx, row, self.requester, "user", false).await? && row.id == id
+                        {
                             action = "resumed";
                         }
                     }
@@ -124,6 +133,22 @@ impl ConversationControl {
         let mut current = self.current(&mut tx, id).await?;
         if self.op == WorkControl::Resume {
             current["action"] = json!(action);
+            let reason = match (action, current["operational_state"].as_str()) {
+                (_, Some("WAITING")) => Some(
+                    "An automatic wait is still active. Check waits and pause_reasons before continuing.",
+                ),
+                ("unchanged", Some("QUEUED")) => Some("The Work is already queued."),
+                ("unchanged", Some("RUNNING")) => Some("The Work is already running."),
+                ("unchanged", _) if root.status == "ERROR" => Some(
+                    "This failure has no compatible safe retry. Inspect the error and prior effects before starting a new Work.",
+                ),
+                ("unchanged", _) if root.terminal() => Some("The Work is already complete."),
+                ("unchanged", _) => Some("No manual hold can be released."),
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                current["reason"] = json!(reason);
+            }
         }
         self.authorized(&mut tx).await?;
         tx.commit().await.map_err(storage)?;

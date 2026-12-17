@@ -223,8 +223,7 @@ impl Runtime {
         let caller = CancellationToken::new();
         let _on_drop = caller.clone().drop_guard();
         tokio::spawn(async move {
-            store
-                .create(id, &stored, &authority, false)
+            crate::app::agent::execution::submit_owned(&store, id, &stored, &authority, false)
                 .await
                 .map_err(|_| Failure::Storage)?;
             loop {

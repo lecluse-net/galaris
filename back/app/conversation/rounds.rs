@@ -144,6 +144,7 @@ async fn detail(
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| missing(headers))?;
+    super::execution::projection::hydrate(&mut tx, id, &mut body["execution_result"]).await?;
     let calls:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM public.llm_calls WHERE conversation_round_id=$1 AND agent_id=$2 AND work_id IS NULL")
         .bind(id).bind(agent).fetch_all(&mut *tx).await?;
     let (timing, startup) = work::round_timings(&mut tx, id, agent, &calls).await?;

@@ -38,6 +38,17 @@ async fn postgres_personal_transcription_uses_personal_model_and_budget() {
         "rust_test"
     );
     let (person, credential) = token(&pool, "dictation", false).await;
+    let (manager, monitor) = token(&pool, "audio-monitor", true).await;
+    sqlx::query(
+        "INSERT INTO public.role_privileges (role_id,privilege_id)
+         SELECT a.role_id,p.id FROM public.assignments a
+         JOIN public.privileges p ON p.code='LLM_CALL_ACCESS' WHERE a.user_id IN ($1,$2)",
+    )
+    .bind(manager)
+    .bind(person)
+    .execute(&pool)
+    .await
+    .unwrap();
     let marker = Uuid::new_v4();
     let seen = Arc::new(AtomicUsize::new(0));
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
@@ -92,13 +103,15 @@ async fn postgres_personal_transcription_uses_personal_model_and_budget() {
         "http://{}/api/llm/me/transcription",
         listener.local_addr().unwrap()
     );
+    let calls = format!("http://{}/api/llm-calls", listener.local_addr().unwrap());
     let state = AppState {
         pool: pool.clone(),
         encryption: None,
         secure_cookies: false,
         shutdown: CancellationToken::new(),
     };
-    let api = tokio::spawn(axum::serve(listener, routes().with_state(state)).into_future());
+    let app = routes().merge(crate::app::llm::call_router::routes());
+    let api = tokio::spawn(axum::serve(listener, app.with_state(state)).into_future());
     let client = provider_resources::client().unwrap();
     let send = |mime: &str| {
         let file = reqwest::multipart::Part::bytes(b"RIFF-synthetic-audio-marker".to_vec())
@@ -205,8 +218,53 @@ async fn postgres_personal_transcription_uses_personal_model_and_budget() {
         !events
             .iter()
             .any(|row| row.to_string().contains("synthetic-audio-marker")
-                || row.to_string().contains("untrusted-filename"))
+                || row.to_string().contains("untrusted-filename")
+                || row.to_string().contains("Transcription synthétique."))
     );
+    let response: String = sqlx::query_scalar("SELECT response_text FROM llm_calls WHERE id=$1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(response.is_empty());
+    #[cfg(target_os = "linux")]
+    {
+        use crate::app::llm::store::files;
+        use std::{fs::File, time::{Duration, SystemTime}};
+
+        // A detached call has no inference row. The transcript outlives the
+        // orphan grace period until archival, then only billing can be read.
+        File::open(files::RunDir::existing(id).unwrap().path())
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(2 * 86400))
+            .unwrap();
+        let now = chrono::Utc::now();
+        assert_eq!(files::prune_one(&pool, id, now).await.unwrap(), 0);
+        let detail = |token: &str| client.get(format!("{calls}/{id}")).bearer_auth(token).send();
+        assert_eq!(detail(&credential).await.unwrap().status(), StatusCode::NOT_FOUND);
+        let trace: Value = detail(&monitor).await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(trace["response_text"], payload["text"]);
+        for secret in ["synthetic-audio-marker", "synthetic-asr-provider-key", "untrusted-filename"] {
+            assert!(!trace.to_string().contains(secret));
+        }
+        let archived: uuid::Uuid = sqlx::query_scalar(concat!(
+            "WITH policy AS (SELECT clock_timestamp() + interval '1 minute' AS cutoff,
+                                    $1::uuid AS target, NULL::integer AS actor),
+                  supervisable_calls AS (SELECT $1::uuid AS id) ",
+            include_str!("../call_retention.sql"),
+            include_str!("../call_archive.sql")
+        ))
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(archived, id);
+        let archived: Value = detail(&monitor).await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(archived["response_text"], "");
+        assert_eq!(archived["cost"], row.8);
+        assert_eq!(files::prune_one(&pool, id, now).await.unwrap(), 1);
+        assert!(files::RunDir::existing(id).is_err());
+    }
     assert!(
         !sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT FROM public.llm_provider_permits WHERE call_id=$1)"

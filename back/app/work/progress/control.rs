@@ -141,6 +141,7 @@ async fn hold(
        next_attempt_at=CASE WHEN NOT $2 AND status='DISPATCH' AND (data ? 'native_retry' OR data ? 'native_dispatch_wait') THEN clock_timestamp() ELSE next_attempt_at END,
        data=CASE WHEN $2 THEN jsonb_set(coalesce(data,'{}'),'{pause_reasons}',$4) ELSE data-'pause_reasons' END WHERE id=$1")
         .bind(row.id).bind(!reasons.is_empty()).bind(user).bind(json!(reasons)).execute(&mut **db).await.map_err(storage)?;
+    crate::app::llm::store::profile_controls::work_changed(db, row.id).await?;
     Ok(true)
 }
 

@@ -1,0 +1,847 @@
+{
+  "approval": [
+    {
+      "version": 1,
+      "type": "submit",
+      "request_id": "10000000-0000-4000-8000-000000000001",
+      "level": "agent_call",
+      "start": "immediate",
+      "purpose": "sample.rename",
+      "target_ref": "sample-agent-v3",
+      "content": {
+        "llm": {
+          "id": 7
+        },
+        "prompts": [
+          {
+            "kind": "system",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Report confirmed changes only.",
+                "format": "plain"
+              }
+            ]
+          },
+          {
+            "kind": "current",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Rename the sample document to Atlas.",
+                "format": "plain"
+              }
+            ]
+          }
+        ],
+        "skills": [],
+        "tools": [
+          {
+            "name": "rename_sample",
+            "description": "Rename the selected sample document.",
+            "arguments_schema": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "title"
+              ],
+              "additionalProperties": false
+            }
+          }
+        ]
+      },
+      "output": {
+        "kind": "text",
+        "format": "plain"
+      },
+      "limits": {
+        "model_calls": 2,
+        "tool_calls": 1
+      }
+    },
+    {
+      "version": 1,
+      "type": "admission",
+      "request_id": "10000000-0000-4000-8000-000000000001",
+      "execution_id": "10000000-0000-4000-8000-000000000100",
+      "revision": 1,
+      "level": "agent_call",
+      "state": "queued"
+    },
+    {
+      "version": 1,
+      "type": "observe",
+      "request_id": "10000000-0000-4000-8000-000000000002",
+      "execution_id": "10000000-0000-4000-8000-000000000100"
+    },
+    {
+      "version": 1,
+      "type": "event",
+      "request_id": "10000000-0000-4000-8000-000000000002",
+      "execution_id": "10000000-0000-4000-8000-000000000100",
+      "revision": 2,
+      "cursor": "cursor-1",
+      "event": {
+        "kind": "message",
+        "producer": {
+          "level": "agent_call",
+          "call_id": "10000000-0000-4000-8000-000000000100",
+          "attempt_id": "10000000-0000-4000-8000-000000000101"
+        },
+        "sequence": 1,
+        "message": {
+          "kind": "proposal",
+          "proposal": {
+            "proposal_id": "10000000-0000-4000-8000-000000000021",
+            "name": "rename_sample",
+            "arguments": {
+              "title": "Atlas"
+            }
+          }
+        }
+      }
+    },
+    {
+      "version": 1,
+      "type": "event",
+      "request_id": "10000000-0000-4000-8000-000000000002",
+      "execution_id": "10000000-0000-4000-8000-000000000100",
+      "revision": 3,
+      "cursor": "cursor-2",
+      "event": {
+        "kind": "result",
+        "producer": {
+          "level": "agent_call",
+          "call_id": "10000000-0000-4000-8000-000000000100",
+          "attempt_id": "10000000-0000-4000-8000-000000000101"
+        },
+        "sequence": 2,
+        "result": {
+          "outcome": "waiting",
+          "completeness": "none",
+          "proposals": [],
+          "effects": [
+            {
+              "operation_id": "10000000-0000-4000-8000-000000000022",
+              "proposal_id": "10000000-0000-4000-8000-000000000021",
+              "name": "rename_sample",
+              "status": "pending_approval"
+            }
+          ],
+          "waits": [
+            {
+              "kind": "approval",
+              "operation_id": "10000000-0000-4000-8000-000000000022",
+              "wait_id": "10000000-0000-4000-8000-000000000023",
+              "summary": "Rename Sample to Atlas",
+              "allow_remember": false
+            }
+          ],
+          "usage": {
+            "model_calls": 1,
+            "tool_calls": 0,
+            "token_quality": "exact",
+            "input_tokens": 30,
+            "output_tokens": 8,
+            "cost_quality": "unknown"
+          },
+          "duration_ms": 48
+        }
+      }
+    },
+    {
+      "version": 1,
+      "type": "get",
+      "request_id": "10000000-0000-4000-8000-000000000003",
+      "execution_id": "10000000-0000-4000-8000-000000000100"
+    },
+    {
+      "version": 1,
+      "type": "snapshot",
+      "request_id": "10000000-0000-4000-8000-000000000003",
+      "execution_id": "10000000-0000-4000-8000-000000000100",
+      "revision": 3,
+      "level": "agent_call",
+      "cursor": "cursor-2",
+      "status": {
+        "state": "waiting",
+        "actions": [
+          "pause",
+          "stop"
+        ],
+        "waits": [
+          {
+            "kind": "approval",
+            "operation_id": "10000000-0000-4000-8000-000000000022",
+            "wait_id": "10000000-0000-4000-8000-000000000023",
+            "summary": "Rename Sample to Atlas",
+            "allow_remember": false
+          }
+        ]
+      },
+      "latest": {
+        "producer": {
+          "level": "agent_call",
+          "call_id": "10000000-0000-4000-8000-000000000100",
+          "attempt_id": "10000000-0000-4000-8000-000000000101"
+        },
+        "sequence": 2,
+        "result": {
+          "outcome": "waiting",
+          "completeness": "none",
+          "proposals": [],
+          "effects": [
+            {
+              "operation_id": "10000000-0000-4000-8000-000000000022",
+              "proposal_id": "10000000-0000-4000-8000-000000000021",
+              "name": "rename_sample",
+              "status": "pending_approval"
+            }
+          ],
+          "waits": [
+            {
+              "kind": "approval",
+              "operation_id": "10000000-0000-4000-8000-000000000022",
+              "wait_id": "10000000-0000-4000-8000-000000000023",
+              "summary": "Rename Sample to Atlas",
+              "allow_remember": false
+            }
+          ],
+          "usage": {
+            "model_calls": 1,
+            "tool_calls": 0,
+            "token_quality": "exact",
+            "input_tokens": 30,
+            "output_tokens": 8,
+            "cost_quality": "unknown"
+          },
+          "duration_ms": 48
+        }
+      },
+      "blocks": [],
+      "usage": {
+        "model_calls": 1,
+        "tool_calls": 0,
+        "token_quality": "exact",
+        "input_tokens": 30,
+        "output_tokens": 8,
+        "cost_quality": "unknown"
+      }
+    },
+    {
+      "version": 1,
+      "type": "observe",
+      "request_id": "10000000-0000-4000-8000-000000000004",
+      "execution_id": "10000000-0000-4000-8000-000000000100",
+      "after": "cursor-2"
+    },
+    {
+      "version": 1,
+      "type": "respond",
+      "request_id": "10000000-0000-4000-8000-000000000005",
+      "execution_id": "10000000-0000-4000-8000-000000000100",
+      "expected_revision": 3,
+      "wait_id": "10000000-0000-4000-8000-000000000023",
+      "answer": {
+        "kind": "approval",
+        "decision": "approve"
+      }
+    },
+    {
+      "version": 1,
+      "type": "receipt",
+      "request_id": "10000000-0000-4000-8000-000000000005",
+      "execution_id": "10000000-0000-4000-8000-000000000100",
+      "revision": 4,
+      "action": "respond",
+      "status": "accepted"
+    },
+    {
+      "version": 1,
+      "type": "respond",
+      "request_id": "10000000-0000-4000-8000-000000000005",
+      "execution_id": "10000000-0000-4000-8000-000000000100",
+      "expected_revision": 3,
+      "wait_id": "10000000-0000-4000-8000-000000000023",
+      "answer": {
+        "kind": "approval",
+        "decision": "approve"
+      }
+    },
+    {
+      "version": 1,
+      "type": "receipt",
+      "request_id": "10000000-0000-4000-8000-000000000005",
+      "execution_id": "10000000-0000-4000-8000-000000000100",
+      "revision": 4,
+      "action": "respond",
+      "status": "accepted"
+    },
+    {
+      "version": 1,
+      "type": "event",
+      "request_id": "10000000-0000-4000-8000-000000000004",
+      "execution_id": "10000000-0000-4000-8000-000000000100",
+      "revision": 4,
+      "cursor": "cursor-3",
+      "event": {
+        "kind": "state",
+        "status": {
+          "state": "queued",
+          "waits": [],
+          "actions": [
+            "pause",
+            "stop"
+          ]
+        }
+      }
+    },
+    {
+      "version": 1,
+      "type": "event",
+      "request_id": "10000000-0000-4000-8000-000000000004",
+      "execution_id": "10000000-0000-4000-8000-000000000100",
+      "revision": 5,
+      "cursor": "cursor-4",
+      "event": {
+        "kind": "message",
+        "producer": {
+          "level": "agent_call",
+          "call_id": "10000000-0000-4000-8000-000000000100",
+          "attempt_id": "10000000-0000-4000-8000-000000000102"
+        },
+        "sequence": 1,
+        "message": {
+          "kind": "effect",
+          "effect": {
+            "operation_id": "10000000-0000-4000-8000-000000000022",
+            "proposal_id": "10000000-0000-4000-8000-000000000021",
+            "name": "rename_sample",
+            "status": "confirmed",
+            "receipt_ref": "sample-receipt-1"
+          }
+        }
+      }
+    },
+    {
+      "version": 1,
+      "type": "event",
+      "request_id": "10000000-0000-4000-8000-000000000004",
+      "execution_id": "10000000-0000-4000-8000-000000000100",
+      "revision": 6,
+      "cursor": "cursor-5",
+      "event": {
+        "kind": "result",
+        "producer": {
+          "level": "agent_call",
+          "call_id": "10000000-0000-4000-8000-000000000100",
+          "attempt_id": "10000000-0000-4000-8000-000000000102"
+        },
+        "sequence": 2,
+        "result": {
+          "outcome": "completed",
+          "completeness": "complete",
+          "proposals": [],
+          "effects": [
+            {
+              "operation_id": "10000000-0000-4000-8000-000000000022",
+              "proposal_id": "10000000-0000-4000-8000-000000000021",
+              "name": "rename_sample",
+              "status": "confirmed",
+              "receipt_ref": "sample-receipt-1"
+            }
+          ],
+          "waits": [],
+          "usage": {
+            "model_calls": 2,
+            "tool_calls": 1,
+            "token_quality": "exact",
+            "input_tokens": 75,
+            "output_tokens": 14,
+            "cost_quality": "unknown"
+          },
+          "duration_ms": 95,
+          "parts": [
+            {
+              "kind": "text",
+              "text": "Renamed to Atlas.",
+              "format": "plain"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "version": 1,
+      "type": "event",
+      "request_id": "10000000-0000-4000-8000-000000000004",
+      "execution_id": "10000000-0000-4000-8000-000000000100",
+      "revision": 6,
+      "cursor": "cursor-6",
+      "event": {
+        "kind": "state",
+        "status": {
+          "state": "completed",
+          "actions": [],
+          "waits": []
+        }
+      }
+    }
+  ],
+  "standalone": [
+    {
+      "version": 1,
+      "type": "submit",
+      "request_id": "10000000-0000-4000-8000-000000000006",
+      "level": "llm_call",
+      "start": "prepared",
+      "purpose": "sample.extract",
+      "content": {
+        "llm": {
+          "id": 7
+        },
+        "prompts": [
+          {
+            "kind": "current",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "Extract the name Atlas.",
+                "format": "plain"
+              }
+            ]
+          }
+        ],
+        "skills": [],
+        "tools": []
+      },
+      "output": {
+        "kind": "json",
+        "name": "sample",
+        "mode": "native",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ]
+        }
+      },
+      "limits": {
+        "model_calls": 1,
+        "tool_calls": 0
+      }
+    },
+    {
+      "version": 1,
+      "type": "admission",
+      "request_id": "10000000-0000-4000-8000-000000000006",
+      "execution_id": "10000000-0000-4000-8000-000000000103",
+      "revision": 1,
+      "level": "llm_call",
+      "state": "prepared"
+    },
+    {
+      "version": 1,
+      "type": "command",
+      "request_id": "10000000-0000-4000-8000-000000000007",
+      "execution_id": "10000000-0000-4000-8000-000000000103",
+      "action": "start",
+      "expected_revision": 1
+    },
+    {
+      "version": 1,
+      "type": "receipt",
+      "request_id": "10000000-0000-4000-8000-000000000007",
+      "execution_id": "10000000-0000-4000-8000-000000000103",
+      "revision": 2,
+      "status": "accepted",
+      "action": "start"
+    },
+    {
+      "version": 1,
+      "type": "observe",
+      "request_id": "10000000-0000-4000-8000-000000000008",
+      "execution_id": "10000000-0000-4000-8000-000000000103"
+    },
+    {
+      "version": 1,
+      "type": "event",
+      "request_id": "10000000-0000-4000-8000-000000000008",
+      "execution_id": "10000000-0000-4000-8000-000000000103",
+      "revision": 4,
+      "cursor": "simple-end",
+      "event": {
+        "kind": "result",
+        "producer": {
+          "level": "llm_call",
+          "call_id": "10000000-0000-4000-8000-000000000104"
+        },
+        "sequence": 1,
+        "result": {
+          "outcome": "completed",
+          "completeness": "complete",
+          "structured_output": {
+            "name": "Atlas"
+          },
+          "model_id": 7,
+          "proposals": [],
+          "effects": [],
+          "waits": [],
+          "usage": {
+            "model_calls": 1,
+            "tool_calls": 0,
+            "token_quality": "exact",
+            "input_tokens": 30,
+            "output_tokens": 8,
+            "cost_quality": "unknown"
+          },
+          "duration_ms": 24
+        }
+      }
+    },
+    {
+      "version": 1,
+      "type": "command",
+      "request_id": "10000000-0000-4000-8000-000000000009",
+      "execution_id": "10000000-0000-4000-8000-000000000103",
+      "expected_revision": 2,
+      "action": "pause"
+    },
+    {
+      "version": 1,
+      "type": "error",
+      "request_id": "10000000-0000-4000-8000-000000000009",
+      "execution_id": "10000000-0000-4000-8000-000000000103",
+      "current_revision": 4,
+      "problem": {
+        "code": "stale_revision",
+        "message": "Execution has changed.",
+        "recovery": "refresh"
+      }
+    }
+  ],
+  "work": [
+    {
+      "version": 1,
+      "type": "submit",
+      "request_id": "10000000-0000-4000-8000-000000000202",
+      "level": "agent_run",
+      "agent_id": 42,
+      "origin": "work",
+      "start": "immediate",
+      "purpose": "sample.plan",
+      "content": {
+        "prompts": [
+          {
+            "kind": "current",
+            "parts": [
+              {
+                "kind": "text",
+                "format": "plain",
+                "text": "Prepare two independent reports, one for each branch."
+              }
+            ]
+          }
+        ]
+      },
+      "output": {
+        "kind": "text",
+        "format": "plain"
+      },
+      "limits": {
+        "model_calls": 5,
+        "tool_calls": 0
+      }
+    },
+    {
+      "version": 1,
+      "type": "admission",
+      "request_id": "10000000-0000-4000-8000-000000000202",
+      "execution_id": "10000000-0000-4000-8000-000000000200",
+      "revision": 1,
+      "level": "agent_run",
+      "state": "queued"
+    },
+    {
+      "version": 1,
+      "type": "observe",
+      "request_id": "10000000-0000-4000-8000-000000000203",
+      "execution_id": "10000000-0000-4000-8000-000000000200"
+    },
+    {
+      "version": 1,
+      "type": "event",
+      "request_id": "10000000-0000-4000-8000-000000000203",
+      "execution_id": "10000000-0000-4000-8000-000000000200",
+      "revision": 2,
+      "cursor": "work-3",
+      "event": {
+        "kind": "message",
+        "producer": {
+          "level": "agent_run",
+          "call_id": "10000000-0000-4000-8000-000000000200",
+          "attempt_id": "10000000-0000-4000-8000-000000000201",
+          "origin": "work"
+        },
+        "sequence": 1,
+        "message": {
+          "kind": "dispatch",
+          "decision": {
+            "route": "plan",
+            "effort": "high",
+            "source": "model"
+          }
+        }
+      }
+    },
+    {
+      "version": 1,
+      "type": "event",
+      "request_id": "10000000-0000-4000-8000-000000000203",
+      "execution_id": "10000000-0000-4000-8000-000000000200",
+      "revision": 3,
+      "cursor": "work-4",
+      "event": {
+        "kind": "result",
+        "producer": {
+          "level": "agent_run",
+          "call_id": "10000000-0000-4000-8000-000000000200",
+          "attempt_id": "10000000-0000-4000-8000-000000000201",
+          "origin": "work"
+        },
+        "sequence": 2,
+        "result": {
+          "outcome": "completed",
+          "completeness": "none",
+          "proposals": [],
+          "effects": [],
+          "waits": [],
+          "usage": {
+            "token_quality": "unknown",
+            "cost_quality": "unknown",
+            "model_calls": 1,
+            "tool_calls": 0
+          },
+          "duration_ms": 82,
+          "dispatch": {
+            "route": "plan",
+            "effort": "high",
+            "source": "model"
+          }
+        }
+      }
+    },
+    {
+      "version": 1,
+      "type": "event",
+      "request_id": "10000000-0000-4000-8000-000000000203",
+      "execution_id": "10000000-0000-4000-8000-000000000200",
+      "revision": 3,
+      "cursor": "work-5",
+      "event": {
+        "kind": "state",
+        "status": {
+          "state": "completed",
+          "actions": [],
+          "waits": []
+        }
+      }
+    }
+  ],
+  "conversation": [
+    {
+      "version": 1,
+      "type": "submit",
+      "request_id": "10000000-0000-4000-8000-000000000302",
+      "level": "agent_run",
+      "agent_id": 42,
+      "origin": "conversation",
+      "start": "immediate",
+      "purpose": "sample.reply",
+      "content": {
+        "prompts": [
+          {
+            "kind": "current",
+            "parts": [
+              {
+                "kind": "text",
+                "format": "plain",
+                "text": "How many items are in the sample list A, B, C?"
+              }
+            ]
+          }
+        ]
+      },
+      "output": {
+        "kind": "text",
+        "format": "plain"
+      },
+      "limits": {
+        "model_calls": 5,
+        "tool_calls": 0
+      }
+    },
+    {
+      "version": 1,
+      "type": "admission",
+      "request_id": "10000000-0000-4000-8000-000000000302",
+      "execution_id": "10000000-0000-4000-8000-000000000300",
+      "revision": 1,
+      "level": "agent_run",
+      "state": "queued"
+    },
+    {
+      "version": 1,
+      "type": "observe",
+      "request_id": "10000000-0000-4000-8000-000000000303",
+      "execution_id": "10000000-0000-4000-8000-000000000300"
+    },
+    {
+      "version": 1,
+      "type": "event",
+      "request_id": "10000000-0000-4000-8000-000000000303",
+      "execution_id": "10000000-0000-4000-8000-000000000300",
+      "revision": 2,
+      "cursor": "conversation-3",
+      "event": {
+        "kind": "message",
+        "producer": {
+          "level": "agent_run",
+          "call_id": "10000000-0000-4000-8000-000000000300",
+          "attempt_id": "10000000-0000-4000-8000-000000000301",
+          "origin": "conversation"
+        },
+        "sequence": 1,
+        "message": {
+          "kind": "dispatch",
+          "decision": {
+            "route": "exec",
+            "effort": "standard",
+            "source": "policy"
+          }
+        }
+      }
+    },
+    {
+      "version": 1,
+      "type": "event",
+      "request_id": "10000000-0000-4000-8000-000000000303",
+      "execution_id": "10000000-0000-4000-8000-000000000300",
+      "revision": 2,
+      "cursor": "conversation-4",
+      "event": {
+        "kind": "message",
+        "producer": {
+          "level": "agent_run",
+          "call_id": "10000000-0000-4000-8000-000000000300",
+          "attempt_id": "10000000-0000-4000-8000-000000000301",
+          "origin": "conversation"
+        },
+        "sequence": 2,
+        "message": {
+          "kind": "text",
+          "format": "plain",
+          "block_id": "answer",
+          "mode": "delta",
+          "complete": false,
+          "text": "The sample"
+        }
+      }
+    },
+    {
+      "version": 1,
+      "type": "event",
+      "request_id": "10000000-0000-4000-8000-000000000303",
+      "execution_id": "10000000-0000-4000-8000-000000000300",
+      "revision": 2,
+      "cursor": "conversation-5",
+      "event": {
+        "kind": "message",
+        "producer": {
+          "level": "agent_run",
+          "call_id": "10000000-0000-4000-8000-000000000300",
+          "attempt_id": "10000000-0000-4000-8000-000000000301",
+          "origin": "conversation"
+        },
+        "sequence": 3,
+        "message": {
+          "kind": "text",
+          "format": "plain",
+          "block_id": "answer",
+          "mode": "snapshot",
+          "complete": true,
+          "text": "The sample contains three items."
+        }
+      }
+    },
+    {
+      "version": 1,
+      "type": "event",
+      "request_id": "10000000-0000-4000-8000-000000000303",
+      "execution_id": "10000000-0000-4000-8000-000000000300",
+      "revision": 3,
+      "cursor": "conversation-6",
+      "event": {
+        "kind": "result",
+        "producer": {
+          "level": "agent_run",
+          "call_id": "10000000-0000-4000-8000-000000000300",
+          "attempt_id": "10000000-0000-4000-8000-000000000301",
+          "origin": "conversation"
+        },
+        "sequence": 4,
+        "result": {
+          "outcome": "completed",
+          "completeness": "complete",
+          "parts": [
+            {
+              "kind": "text",
+              "format": "plain",
+              "text": "The sample contains three items."
+            }
+          ],
+          "proposals": [],
+          "effects": [],
+          "waits": [],
+          "usage": {
+            "token_quality": "unknown",
+            "cost_quality": "unknown",
+            "model_calls": 1,
+            "tool_calls": 0
+          },
+          "duration_ms": 82,
+          "dispatch": {
+            "route": "exec",
+            "effort": "standard",
+            "source": "policy"
+          }
+        }
+      }
+    },
+    {
+      "version": 1,
+      "type": "event",
+      "request_id": "10000000-0000-4000-8000-000000000303",
+      "execution_id": "10000000-0000-4000-8000-000000000300",
+      "revision": 3,
+      "cursor": "conversation-7",
+      "event": {
+        "kind": "state",
+        "status": {
+          "state": "completed",
+          "actions": [],
+          "waits": []
+        }
+      }
+    }
+  ]
+}

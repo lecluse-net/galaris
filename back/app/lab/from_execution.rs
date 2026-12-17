@@ -65,7 +65,7 @@ async fn work(
     headers: &HeaderMap,
 ) -> Result<Value, ApiError> {
     // A globally managed historical work may have no assigned agent.
-    let row: Value = sqlx::query_scalar(
+    let mut row: Value = sqlx::query_scalar(
         "SELECT jsonb_build_object('label',w.label,'revision',w.revision,'objective',w.objective,
             'status',w.status,'language',w.data->>'language','driver',coalesce(a.agent_driver,''),
             'execution_result',w.execution_result,'agent',jsonb_build_object('first_name',a.first_name,
@@ -76,7 +76,8 @@ async fn work(
          ) a ON true
          WHERE w.id=$1 AND w.deleted_at IS NULL AND ($2::integer IS NULL OR a.user_id=$2)
          FOR SHARE OF w",
-    ).bind(source).bind(owner).fetch_optional(db).await?.ok_or_else(||cases::missing(headers))?;
+    ).bind(source).bind(owner).fetch_optional(&mut *db).await?.ok_or_else(||cases::missing(headers))?;
+    crate::app::work::result_content::hydrate(db, source, &mut row["execution_result"]).await?;
     let mut trace = executor::work_projection(&row, source).map_err(failure)?;
     // Preserve the prompt, reply and observed tool requests. The Lab is
     // readable independently of Work, so never copy checkpoints or raw results.

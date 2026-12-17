@@ -2,6 +2,7 @@
 //! physical journal. Source and generated text stay in the owner’s media path.
 use super::{Model, Specialty};
 use crate::app::{
+    agent::execution::media,
     harness::{
         contracts::{
             AIResult, InferenceError, InferenceOrigin, InferenceRequest, ModelParameters, Output,
@@ -10,7 +11,6 @@ use crate::app::{
     },
     llm::{
         rig::{RigDriver, RigProtocol, RigProviderSettings},
-        store::specialist as journal,
         worker::account_physical,
     },
 };
@@ -81,13 +81,10 @@ impl Model {
         InferenceFacade::validate(&request)?;
         driver.validate_request(&request)?;
         let proof = hex::encode(Sha256::digest(format!("{identity}:{}", request.prompt)));
-        let call = journal::reserve_analysis(&mut tx, owner, agent, stage, self, &proof, None)
-            .await
-            .map_err(|_| InferenceError::Forbidden)?;
+        let call = media::Analysis::admit(&mut tx, owner, agent, stage, self, &proof, None).await?;
         let pricing = self.pricing;
-        tokio::spawn(async move {
-            tx.commit().await.map_err(|_| InferenceError::Storage)?;
-            let physical = driver.physical_call_for(call);
+        media::after_commit(tx, move || async move {
+            let physical = driver.physical_call_for(call.id());
             let mut events = InferenceFacade::physical_stream(&physical, request, cancel.clone());
             let mut result = loop {
                 match events.next().await {
@@ -104,30 +101,22 @@ impl Model {
                 result.usage = usage
             }
             let accounting = account_physical(&mut result, pricing, false);
-            let mut evidence = AIResult::from_prompts(String::new(), String::new());
-            evidence.success = result.success;
-            evidence.usage = result.usage;
-            evidence.cost = result.cost;
-            let mut write = pool.begin().await.map_err(|_| InferenceError::Storage)?;
-            journal::settle_transcript(
+            let mut write = pool.begin().await?;
+            call.settle_summary(
                 &mut write,
-                call,
-                agent,
-                stage,
-                &evidence,
+                &result,
                 accounting,
                 cancel.is_cancelled() && !result.success,
             )
-            .await
-            .map_err(|_| InferenceError::Storage)?;
-            write.commit().await.map_err(|_| InferenceError::Storage)?;
+            .await?;
+            write.commit().await?;
             if cancel.is_cancelled() {
-                return Err(InferenceError::Cancelled);
+                return Ok(Err(InferenceError::Cancelled));
             }
             if !result.success || result.result.trim().is_empty() {
-                return Err(InferenceError::InvalidOutput("Missing transcript summary."));
+                return Ok(Err(InferenceError::InvalidOutput("Missing transcript summary.")));
             }
-            Ok(result.result.trim().to_owned())
+            Ok(Ok(result.result.trim().to_owned()))
         })
         .await
         .map_err(|_| InferenceError::Storage)?

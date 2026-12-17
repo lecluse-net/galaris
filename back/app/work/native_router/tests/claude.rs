@@ -145,6 +145,10 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
         encryption: Some(encryption.clone()),
         shutdown: shutdown.clone(),
     };
+    let operator =
+        crate::core::user::Actor::authenticate(&state, &axum::http::HeaderMap::new(), &bearer)
+            .await
+            .unwrap();
     let server = routes()
         .merge(embedded_anthropic::routes())
         .merge(crate::app::services::authorization_read_router::routes())
@@ -268,8 +272,8 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
     let requests = if directory { 2 } else { 1 };
     assert!((outcome["cost"].as_f64().unwrap() - 0.000034 * requests as f64).abs() < 1e-10);
     assert_eq!(calls.load(Ordering::SeqCst), requests);
-    let results: Vec<sqlx::types::Json<Value>> = sqlx::query_scalar(
-        "SELECT a.result FROM public.llm_inferences i
+    let results: Vec<(Uuid, Uuid, Value, Value)> = sqlx::query_as(
+        "SELECT i.id,a.id,i.request,a.result FROM public.llm_inferences i
          JOIN public.llm_inference_attempts a ON a.inference_id=i.id
          WHERE i.authority->>'source_kind'='work' AND i.authority->>'source_id'=$1
            AND a.status='completed' AND a.final_sequence IS NOT NULL",
@@ -279,7 +283,13 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
     .await
     .unwrap();
     assert_eq!(results.len(), 1);
-    let result = &results[0].0;
+    let (run, attempt, input, receipt) = results.into_iter().next().unwrap();
+    assert_eq!(input["execution"]["level"], "agent_run");
+    assert!(input["run_file"].is_string() && input.get("prompt").is_none());
+    assert!(receipt["run_file"].is_string() && receipt.get("messages").is_none());
+    let result = crate::app::llm::store::hydrate_result(run, attempt, receipt)
+        .await
+        .unwrap();
     assert_eq!(result["result"], ANSWER);
     assert_eq!(result["usage"]["requests"], requests);
     let receipts: Vec<(bool, i32, i32)> = sqlx::query_as(
@@ -309,6 +319,39 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
     .fetch_one(&pool)
     .await
     .unwrap());
+    let call: Uuid = sqlx::query_scalar("SELECT id FROM public.llm_calls WHERE work_id=$1 ORDER BY started_at DESC LIMIT 1")
+        .bind(work)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut db = pool.acquire().await.unwrap();
+    let trace = crate::app::llm::store::hydrate_trace(&mut db, call)
+        .await
+        .unwrap()
+        .expect("authorized Claude trace");
+    assert_eq!(trace["response_text"], ANSWER);
+    drop(db);
+    let ctx = crate::app::agent::execution::Context {
+        pool: &pool,
+        actor: &operator,
+        key: None,
+    };
+    use crate::app::llm::store::approvals::tests::snapshot;
+    let before = Box::pin(snapshot(&ctx, run)).await;
+    assert_eq!(before["usage"]["model_calls"], requests);
+    assert_eq!(before["latest"]["result"]["parts"][0]["text"], ANSWER);
+    if !directory { assert_eq!(before["blocks"], json!([])); }
+    sqlx::query(
+        "UPDATE llm_calls SET cost=0.25, inference_cost=0.25, cost_estimated=false WHERE id=$1",
+    )
+    .bind(call)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let after = Box::pin(snapshot(&ctx, run)).await;
+    assert_eq!(after["usage"]["cost_usd"], if directory { "0.250034" } else { "0.25" });
+    assert_eq!(before["latest"], after["latest"]);
+    assert_eq!(calls.load(Ordering::SeqCst), requests);
 }
 
 fn tool_response(request:&Value, step:u64, name:&str, args:Value) -> impl IntoResponse + use<> {
@@ -337,35 +380,7 @@ fn tool_response(request:&Value, step:u64, name:&str, args:Value) -> impl IntoRe
     message(MODEL, step, block, delta, reason, (11, 4))
 }
 
-pub(super) fn message(
-    model: &str,
-    step: u64,
-    block: Value,
-    delta: Value,
-    reason: &str,
-    (input, output): (u32, u32),
-) -> impl IntoResponse + use<> {
-    let events = [
-        json!({"type":"message_start","message":{"type":"message","id":format!("msg_work_{step}"),"role":"assistant",
-            "model":model,"content":[],"stop_reason":null,"stop_sequence":null,
-            "usage":{"input_tokens":input,"output_tokens":0}}}),
-        json!({"type":"content_block_start","index":0,"content_block":block}),
-        json!({"type":"content_block_delta","index":0,"delta":delta}),
-        json!({"type":"content_block_stop","index":0}),
-        json!({"type":"message_delta","delta":{"stop_reason":reason,"stop_sequence":null},"usage":{"output_tokens":output}}),
-        json!({"type":"message_stop"}),
-    ];
-    let body: String = events
-        .iter()
-        .map(|event| {
-            format!(
-                "event: {}\ndata: {event}\n\n",
-                event["type"].as_str().unwrap()
-            )
-        })
-        .collect();
-    ([(CONTENT_TYPE, "text/event-stream")], body)
-}
+pub(super) use embedded_anthropic::fixture::message;
 
 async fn launch(client: &reqwest::Client, base: &str, agent: i32, token: &str, objective:&str) -> Uuid {
     let draft = response(client.post(base).bearer_auth(token).header(CONTENT_TYPE,"application/json").header("X-Editorial-Profile-Version","1")

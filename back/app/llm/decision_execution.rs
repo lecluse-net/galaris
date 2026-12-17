@@ -577,7 +577,11 @@ impl DecisionExecution<'_> {
                 }
                 event = events.next() => match event {
                     Some(PhysicalAgentEvent::Message { message }) => {
-                        self.store.append_message(&self.claim.lease, call_id, &message).await?;
+                        // Dispatcher output is private until the owner validates
+                        // the complete decision. Preserve historical SQL streams.
+                        if self.claim.request.get("run_file").is_none() {
+                            self.store.append_message(&self.claim.lease, call_id, &message).await?;
+                        }
                     }
                     Some(PhysicalAgentEvent::Result { mut result, .. }) => {
                         if failure.is_none() && !interrupted {

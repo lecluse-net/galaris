@@ -163,7 +163,8 @@ async fn upstream(
         };
         if request.contains("journal-unicode") || request.contains("journal-burst") {
             let large = request.contains("journal-unicode");
-            let content = if large { format!("x{}", "é".repeat(50_000)) } else { "é".to_owned() };
+            // Cross the replay byte limit while keeping the event count small.
+            let content = if large { format!("x{}", "é".repeat(160_000)) } else { "é".to_owned() };
             for _ in 0..if large {1} else {32} {
                 yield Ok::<_,std::convert::Infallible>(chunk(json!({"content":content}),Value::Null));
             }

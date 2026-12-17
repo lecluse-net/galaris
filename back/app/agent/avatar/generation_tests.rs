@@ -103,7 +103,7 @@ async fn postgres_public_portrait_generation_admits_journals_and_guards_publicat
     let (owner, owner_api_token) = principal(
         &mut db,
         &format!("generation-owner-{tag}"),
-        &["AGENT_EDIT", "AGENT_ACCESS"],
+        &["AGENT_EDIT", "AGENT_ACCESS", "LLM_CALL_ACCESS"],
     )
     .await?;
     let (outsider, _) = principal(&mut db, &format!("generation-outsider-{tag}"), EDIT).await?;
@@ -202,6 +202,7 @@ async fn postgres_public_portrait_generation_admits_journals_and_guards_publicat
         crate::core::params::crypto::Encryption::from_master_key(Some(&master), false)?;
     let app = routes()
         .merge(management_read::routes())
+        .merge(crate::app::llm::call_router::routes())
         .merge(crate::core::user::routes())
         .with_state(AppState {
             pool: pool.clone(),
@@ -325,6 +326,22 @@ async fn postgres_public_portrait_generation_admits_journals_and_guards_publicat
     assert_eq!(jpeg.dimensions(), (500, 500));
     assert!(jpeg.get_pixel(250, 250)[2] > 230);
     assert_eq!(fixture.calls.load(Ordering::SeqCst), 2);
+
+    // The inspector can still reconstruct the user turn, even though no
+    // copy of the prompt is left in the physical call or its event log.
+    let (call, compact): (uuid::Uuid, bool) = sqlx::query_as(
+        "SELECT id, prompt='' AND request_messages='[]' AND NOT EXISTS (
+               SELECT FROM llm_call_events e WHERE e.call_id=c.id AND e.payload::text LIKE '%Natural light%')
+         FROM llm_calls c WHERE purpose='image.generation' AND agent_id=$1 AND requester_user_id=$2
+                            AND status='completed'",
+    ).bind(agent).bind(owner).fetch_one(&pool).await?;
+    assert!(compact);
+    let trace: Value = client.get(format!("{origin}/api/llm-calls/{call}"))
+        .bearer_auth(token).send().await?.error_for_status()?.json().await?;
+    assert!(!trace.to_string().contains("synthetic-avatar-key"));
+    assert!(trace["prompt"].as_str().unwrap().ends_with("Natural light"));
+    assert_eq!(trace["request_messages"], json!([{"role":"user","content":trace["prompt"]}]));
+    assert!(trace["response_text"].as_str().unwrap().contains("1024x1024"));
 
     for (mode, expected) in [(1, StatusCode::CONFLICT), (2, StatusCode::FORBIDDEN)] {
         fixture.mode.store(mode, Ordering::SeqCst);

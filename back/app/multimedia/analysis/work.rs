@@ -2,7 +2,7 @@
 //! selected model, private memory and (for STT) published output.
 use super::*;
 use crate::{
-    app::{llm::store::specialist::avatar::WorkSource, memory::media_analysis},
+    app::{agent::execution::media::WorkSource, memory::media_analysis},
     core::authorize,
 };
 

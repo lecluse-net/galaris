@@ -3,6 +3,14 @@ use std::sync::{Mutex, atomic::AtomicBool};
 use tokio::sync::Semaphore;
 
 use super::*;
+use crate::app::llm::store::approvals::tests as approval_checks;
+use crate::app::work::execution::checkpoint::{self, Kind};
+
+fn compact_checkpoint(value: &Value, field: &str) {
+    let token = value[field].as_str().expect("checkpoint reference");
+    let prefix = format!("run_file:v1:{field}:");
+    assert_eq!(token.strip_prefix(&prefix).unwrap().len(), 64);
+}
 mod external;
 mod choice;
 mod files;
@@ -203,6 +211,18 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
         encryption: Some(encryption.clone()),
         shutdown: shutdown.clone(),
     };
+    let operator = crate::core::user::Actor::authenticate(
+        &state, &axum::http::HeaderMap::new(), &owner_token,
+    ).await.unwrap();
+    let execution = crate::app::agent::execution::Context {
+        pool: &pool, actor: &operator, key: Some(&encryption),
+    };
+    let viewer = crate::core::user::Actor::authenticate(
+        &state, &axum::http::HeaderMap::new(), &reader_token,
+    ).await.unwrap();
+    let read_only = crate::app::agent::execution::Context {
+        pool: &pool, actor: &viewer, key: Some(&encryption),
+    };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/work", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
@@ -218,16 +238,17 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
     });
     let start_workers = || {
         let stop = shutdown.child_token();
+        let settle = stop.child_token();
         let key = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
         let work = tokio::spawn(native_text::serve(
             pool.clone(),
             Some(key.clone()),
-            stop.clone(),
+            settle.clone(),
         ));
         let inference = tokio::spawn(worker::serve(pool.clone(), Some(key), stop.clone()));
-        (stop, work, inference)
+        (stop, settle, work, inference)
     };
-    let (mut stop, mut work_worker, mut inference_worker) = start_workers();
+    let (mut stop, mut settle, mut work_worker, mut inference_worker) = start_workers();
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
     if extra==Extra::Browser{
@@ -551,6 +572,10 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
             .unwrap()
             .forget();
         let before = attempts(&pool, work).await;
+        if number == 0 {
+            let run = serde_json::from_value(before.last().unwrap().data["native_text"]["inference_id"].clone()).unwrap();
+            Box::pin(recovery::read_only_controls(&execution, &read_only, run)).await;
+        }
         let [dispatch, execution] = before.as_slice() else {
             panic!("expected a policy decision and an active execution: {before:?}")
         };
@@ -1211,6 +1236,8 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
         )
         .await;
         let mut decisions = Vec::new();
+        let mut approval_root = None;
+        let mut approval_cursor = None;
         if let Some(approved) = ask {
             for choice in [approved, !approved] {
                 let approvals = base.replace("/work", "/services/action-authorizations");
@@ -1266,12 +1293,25 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
                         .contains("call_directory")
                 );
                 assert_eq!(paused.data["native_wait"]["request_id"], id);
+                compact_checkpoint(&paused.data["native_wait"], "record");
                 // Simulate an upgrade while the first action is waiting.
                 // The second wait of the same run uses the new Rig envelope.
                 if scenario == Ask(true) && decisions.is_empty() {
                     let sealed = paused.data["native_wait"]["record"].as_str().unwrap();
+                    let mut tx = pool.begin().await.unwrap();
+                    let proof = checkpoint::read(
+                        &mut tx, work, paused.id, Kind::Wait, &paused.data["native_wait"],
+                    ).await.unwrap();
+                    // Even a valid blob digest cannot be attached to a different
+                    // operation in SQL. Roll back before simulating a legacy wait.
+                    let mut changed_wait = paused.data["native_wait"].clone();
+                    changed_wait["operation_id"] = json!(Uuid::new_v4());
+                    sqlx::query("UPDATE public.work_attempts SET data=jsonb_set(data,'{native_wait}',$2) WHERE id=$1")
+                        .bind(paused.id).bind(&changed_wait).execute(&mut *tx).await.unwrap();
+                    assert!(checkpoint::read(&mut tx, work, paused.id, Kind::Wait, &changed_wait).await.is_err());
+                    tx.rollback().await.unwrap();
                     let mut record: Value =
-                        serde_json::from_str(&encryption.decrypt(sealed).unwrap()).unwrap();
+                        serde_json::from_str(&encryption.decrypt(proof["record"].as_str().unwrap()).unwrap()).unwrap();
                     let resume = &mut record["continuation"];
                     let snapshot = resume
                         .as_object_mut()
@@ -1391,17 +1431,38 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
                     assert!(paused.data.get("native_mutations").is_some());
                     assert_eq!(contact_count().await, previous_contacts + 1);
                 }
-                let reply = response(
-                    client
-                        .post(format!("{approvals}/{id}/answer"))
-                        .bearer_auth(&owner_token)
-                        .header(CONTENT_TYPE, "application/json")
-                        .body(json!({"approved":choice,"remember":false}).to_string()),
-                    StatusCode::OK,
-                )
-                .await;
-                assert_eq!(reply["accepted"], true, "{reply}");
+                if matches!(scenario, Ask(true) | RestartAfterCreate) {
+                    let root = *approval_root.get_or_insert_with(|| {
+                        serde_json::from_value(paused.data["native_text"]["inference_id"].clone()).unwrap()
+                    });
+                    if restart && approval_cursor.is_none() {
+                        approval_cursor = Some(Box::pin(approval_checks::snapshot(&execution, root))
+                            .await["cursor"].clone());
+                    }
+                    Box::pin(approval_checks::decide(
+                        &execution, root, Uuid::parse_str(&id).unwrap(), choice,
+                    )).await;
+                } else {
+                    let reply = response(
+                        client
+                            .post(format!("{approvals}/{id}/answer"))
+                            .bearer_auth(&owner_token)
+                            .header(CONTENT_TYPE, "application/json")
+                            .body(json!({"approved":choice,"remember":false}).to_string()),
+                        StatusCode::OK,
+                    )
+                    .await;
+                    assert_eq!(reply["accepted"], true, "{reply}");
+                }
                 if manual_hold {
+                    // This choice came from the existing Services API. The
+                    // execution facade must see the decision during the hold.
+                    let run = serde_json::from_value(
+                        paused.data["native_text"]["inference_id"].clone(),
+                    ).unwrap();
+                    let held_view = Box::pin(approval_checks::snapshot(&execution, run)).await;
+                    assert_eq!(held_view["status"]["state"], "paused");
+                    assert_eq!(held_view["status"]["waits"], json!([]));
                     native_text::retry::wake_approvals(&pool, &mut None)
                         .await
                         .unwrap();
@@ -1452,7 +1513,7 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
                 assert!(!decisions.contains(&id));
                 decisions.push(id);
                 if restart {
-                    (stop, work_worker, inference_worker) = start_workers();
+                    (stop, settle, work_worker, inference_worker) = start_workers();
                     break;
                 }
             }
@@ -1477,7 +1538,8 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
         if interrupted {
             let held = attempts(&pool, work).await;
             let turn = held.last().unwrap();
-            assert!(turn.data["native_tools"]["recovery"].is_string());
+            compact_checkpoint(&turn.data["native_tools"], "record");
+            compact_checkpoint(&turn.data["native_tools"], "recovery");
             let command = json!({"run_id":turn.data["agent_run"]["request_run_id"],"request_id":Uuid::new_v4(),"expected_control_version":0});
             let interrupt = || {
                 response(
@@ -1607,6 +1669,8 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
                 restored.data["native_tools"]["record"],
                 turn.data["native_tools"]["record"]
             );
+            compact_checkpoint(&restored.data["native_tools"], "record");
+            compact_checkpoint(&restored.data["native_tools"], "recovery");
             assert_eq!(
                 restored.data["agent_run"]["request_run_id"],
                 turn.data["agent_run"]["request_run_id"]
@@ -1616,6 +1680,17 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
         if fail_after_mutation {
             provider.refuse.store(true, Ordering::SeqCst);
         }
+        let pending = if scenario == Revoke {
+            // Let the paid worker succeed while the Work publisher is offline.
+            settle.cancel();
+            (&mut work_worker).await.unwrap();
+            let turn = attempts(&pool, work).await.pop().unwrap();
+            let run = serde_json::from_value(turn.data["native_text"]["inference_id"].clone()).unwrap();
+            provider.release.add_permits(1);
+            Some((run, Box::pin(recovery::await_publication(&read_only, run)).await))
+        } else {
+            None
+        };
         if revoked {
             // project_list contributes a description to the prompt even
             // when the model only calls team_list.
@@ -1629,7 +1704,14 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
                 .await
                 .unwrap();
         }
-        provider.release.add_permits(1);
+        if pending.is_some() {
+            settle = stop.child_token();
+            work_worker = tokio::spawn(native_text::serve(
+                pool.clone(), Some(encryption.clone()), settle.clone(),
+            ));
+        } else {
+            provider.release.add_permits(1);
+        }
         let full = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 let body = response(
@@ -1666,6 +1748,25 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
             assert_ne!(previous.lease_token, final_attempt.lease_token);
         }
         let effects = &final_attempt.data["native_tools"]["effects"];
+        if let Some(root) = approval_root {
+            let finished = Box::pin(approval_checks::snapshot(&execution, root)).await;
+            assert_eq!(finished["status"]["state"], "completed", "{finished:?}");
+            assert_eq!(finished["status"]["waits"], json!([]));
+            if let Some(after) = approval_cursor {
+                Box::pin(approval_checks::reconnect_after_restore(&execution, root, after, &finished)).await;
+            }
+            let projected = finished["latest"]["result"]["effects"].as_array().unwrap();
+            assert_eq!(projected.len(), effects.as_array().unwrap().len());
+            for (record, proof) in effects.as_array().unwrap().iter().zip(projected) {
+                assert_eq!(proof["operation_id"], record["operation_id"]);
+                if record["rejected"] == true {
+                    assert_eq!(proof["status"], "rejected");
+                } else {
+                    assert_eq!(proof["status"], "confirmed");
+                    assert!(proof["receipt_ref"].is_string());
+                }
+            }
+        }
         assert_eq!(
             effects.as_array().unwrap().len(),
             if mutation && !restart { 1 } else { 2 },
@@ -1694,6 +1795,9 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
         } else if revoked {
             assert_eq!(full["status"], "ERROR", "{full}");
             assert!(!full.to_string().contains(ANSWER_BODY));
+            if let Some((run, cursor)) = pending {
+                Box::pin(recovery::refused_publication(&read_only, run, cursor)).await;
+            }
             let leaked:bool=sqlx::query_scalar(
                 "SELECT EXISTS(SELECT FROM public.llm_call_events e JOIN public.llm_calls c ON c.id=e.call_id
                  WHERE c.work_id=$1 AND position($2 in e.payload::text)>0)",

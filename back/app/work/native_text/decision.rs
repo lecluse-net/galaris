@@ -10,19 +10,10 @@ use crate::app::harness::{
     decision::{DecisionQuestions, DecisionResult},
 };
 
-fn code(choice: DispatchChoice) -> Option<&'static str> {
-    match (choice.route, choice.effort) {
-        (Route::Exec, Effort::Standard) => Some("EXEC:standard"),
-        (Route::Exec, Effort::High) => Some("EXEC:high"),
-        (Route::Plan, Effort::High) => Some("PLAN:high"),
-        _ => None,
-    }
-}
-
 pub(super) fn questions(choices: &[DispatchChoice]) -> Result<DecisionQuestions, InferenceError> {
     let mut routes = BTreeMap::new();
     for choice in choices {
-        let name = code(*choice).ok_or(InferenceError::Forbidden)?;
+        let name = choice.work_code().ok_or(InferenceError::Forbidden)?;
         routes.insert(name, match choice.route {
             Route::Plan => "Several independent substantial outputs need separate execution, verification, or recovery. A shared goal or ordered checklist alone does not make them one output.",
             Route::Exec if choice.effort == Effort::High => "One coherent demanding output whose diagnosis, synthesis, or decisions are tightly coupled.",
@@ -52,7 +43,7 @@ pub(super) fn decode(
     let choice = choices
         .iter()
         .copied()
-        .find(|choice| code(*choice) == Some(route))?;
+        .find(|choice| choice.work_code() == Some(route))?;
     let language = match result.answers.get("language")?.choice.as_str() {
         "en" => Language::En,
         "fr" => Language::Fr,

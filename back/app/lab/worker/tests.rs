@@ -238,6 +238,23 @@ async fn postgres_lab_worker_recovers_and_rejudges_without_rerunning_candidate()
         );
         assert_eq!(calls.candidates.load(Ordering::SeqCst), 1);
         assert_eq!(calls.judgments.load(Ordering::SeqCst), pass as usize + 1);
+        // The rejected first judgment, its corrected request and the separate
+        // rejudge each keep their own receipt without copying the case to SQL.
+        let rows: Vec<(Value, Value)> = sqlx::query_as(
+            "SELECT i.request,a.result FROM public.llm_inferences i
+             JOIN public.llm_inference_attempts a ON a.inference_id=i.id
+             WHERE i.authority->>'source_kind'='lab_run' AND i.authority->>'source_id'=$1",
+        )
+        .bind(run.to_string())
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(rows.len(), pass as usize + 2);
+        for (request, result) in rows {
+            assert!(request["run_file"].is_string() && result["run_file"].is_string());
+            assert!(request.get("prompt").is_none() && request.get("system_prompt").is_none());
+            assert!(request.get("history").is_none_or(|history| history == &json!([])));
+            assert!(result.get("structured_output").is_none() && result.get("messages").is_none());
+        }
     }
     let (status, body) = post(
         format!("datasets/{dataset}/runs"),

@@ -9,6 +9,7 @@ pub(crate) mod defaults;
 pub(crate) mod dialogue;
 pub(crate) mod directory;
 pub(crate) mod edit;
+pub(crate) mod execution;
 pub(crate) mod management_read;
 pub(crate) mod manager_transfer;
 pub(crate) mod memory_source;

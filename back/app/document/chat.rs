@@ -61,10 +61,12 @@ pub(crate) async fn room_documents(
     anchor: Uuid,
     page: i64,
     size: i64,
+    unindexed: std::collections::HashMap<Uuid, chrono::DateTime<chrono::Utc>>,
 ) -> Result<serde_json::Value, ApiError> {
     let global =
         authorize::lock_any(db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
     let references = crate::app::conversation::activity::room_documents_sql();
+    let (documents, activity): (Vec<_>, Vec<_>) = unindexed.into_iter().unzip();
     let access = super::live_acl::candidate_rights_subquery();
     let sql = format!(
         "{references}, candidates_for_read AS (
@@ -105,6 +107,8 @@ pub(crate) async fn room_documents(
         .bind(agent)
         .bind((page - 1).saturating_mul(size))
         .bind(size)
+        .bind(documents)
+        .bind(activity)
         .fetch_one(&mut **db)
         .await?;
     Ok(serde_json::json!({"items":items,"total":total,"page":page,"page_size":size}))

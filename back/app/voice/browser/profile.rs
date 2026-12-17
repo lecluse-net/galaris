@@ -1,7 +1,7 @@
 //! Native browser calls use the exact realtime voice selected on the agent.
 //! Chat owns admission to the room. No database connection survives the handshake.
 use crate::{
-    app::{agent::voice_selection, voice::realtime::Settings},
+    app::agent::{execution::media::Realtime as Profile, voice_selection},
     bridge::openai::realtime::Session,
     core::{
         http::{ApiError, AppState},
@@ -22,15 +22,6 @@ struct Selection {
     job_title: String,
     personality: String,
     job_description: String,
-}
-
-struct Profile {
-    model: String,
-    voice: String,
-    base: String,
-    credential: String,
-    instructions: String,
-    greeting: &'static str,
 }
 
 fn native_voice(id: i32, selection: &str) -> Option<String> {
@@ -79,37 +70,7 @@ impl Selection {
             instructions,
             greeting,
         };
-        Session::available(&profile.base, &profile.credential, profile.settings())
-            .then_some(profile)
-    }
-}
-
-impl Profile {
-    fn settings(&self) -> Settings<'_> {
-        Settings {
-            model: &self.model,
-            voice: Some(&self.voice),
-            instructions: &self.instructions,
-            tools: &[],
-            output_audio: true,
-        }
-    }
-
-    async fn connect(self) -> Result<Session, ApiError> {
-        let unavailable = || {
-            ApiError::new(
-                StatusCode::BAD_GATEWAY,
-                "Realtime voice provider unavailable.",
-            )
-        };
-        let mut session = Session::open(&self.base, &self.credential, self.settings())
-            .await
-            .map_err(|_| unavailable())?;
-        if session.request_response(Some(self.greeting)).await.is_err() {
-            let _ = session.close().await;
-            return Err(unavailable());
-        }
-        Ok(session)
+        profile.available().then_some(profile)
     }
 }
 
@@ -169,7 +130,12 @@ pub(crate) async fn open(
             "Realtime voice is not configured.",
         )
     })?;
-    profile.connect().await
+    profile.connect().await.map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "Realtime voice provider unavailable.",
+        )
+    })
 }
 
 #[cfg(test)]

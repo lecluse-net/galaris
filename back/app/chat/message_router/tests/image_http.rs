@@ -144,15 +144,25 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
     let web = format!("http://{}", listener.local_addr().unwrap());
     let url = format!("{web}/api/chat/rooms/{room}/messages");
     let cancellation = CancellationToken::new();
+    let state = AppState {
+        pool: pool.clone(),
+        secure_cookies: false,
+        encryption: Some(encryption.clone()),
+        shutdown: cancellation.clone(),
+    };
+    let operator =
+        crate::core::user::Actor::authenticate(&state, &axum::http::HeaderMap::new(), &bearer)
+            .await
+            .unwrap();
+    let ctx = crate::app::agent::execution::Context {
+        pool: &pool,
+        actor: &operator,
+        key: None,
+    };
     let router = routes()
         .merge(crate::app::chat::history_router::routes())
         .merge(crate::app::chat::activity_router::routes())
-        .with_state(AppState {
-            pool: pool.clone(),
-            secure_cookies: false,
-            encryption: Some(encryption.clone()),
-            shutdown: cancellation.clone(),
-        });
+        .with_state(state);
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
@@ -302,6 +312,10 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
         cancel_first.clone(),
     ));
     wait_fragment(&pool, active).await;
+    use crate::app::llm::store::approvals::tests::snapshot as execution_snapshot;
+    let draft = Box::pin(execution_snapshot(&ctx, active)).await;
+    assert_eq!(draft["blocks"], json!([]));
+    assert!(draft.get("latest").is_none());
     for role_bearer in [&bearer, &restricted] {
         let response: Value = client
             .get(format!("{web}/api/chat/rooms/{room}/activity"))
@@ -318,6 +332,9 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
     }
     probe.release.notify_one();
     wait_round(&pool, current_round, "SUCCEEDED").await;
+    let published = Box::pin(execution_snapshot(&ctx, active)).await;
+    assert_eq!(published["latest"]["result"]["parts"][0]["text"], ANSWER);
+    assert_eq!(published["blocks"], json!([]));
     cancel_first.cancel();
     first_worker.await.unwrap();
     let sent = probe.seen.lock().unwrap().clone();
@@ -351,6 +368,11 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
     .await
     .unwrap();
     assert_eq!(durable.3, 1);
+    assert!(durable.0.get("prompt").is_none());
+    let full = crate::app::llm::store::hydrate_input(active, durable.0.clone())
+        .await
+        .unwrap();
+    assert!(!full.to_string().contains(PNG));
     assert_eq!(durable.1["conversation_image"]["uri"], uri);
     for data in [durable.0, durable.1, durable.2] {
         assert!(!data.to_string().contains(PNG));
@@ -429,8 +451,16 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
          WHERE l.round_id=r.id AND l.role='output') FROM public.conversation_rounds r WHERE r.id=$1",
     ).bind(revoked_round).fetch_one(&pool).await.unwrap();
     assert!(!delivered);
-    assert_eq!(result["messages"], json!([]));
-    assert_eq!(result["result"], "");
+    assert_eq!(result["success"], false);
+    assert!(!result.to_string().contains(FRAGMENT));
+    use crate::app::agent::execution::{get, wire};
+    let read = wire::Get::try_from(json!({"version":1,"type":"get","request_id":Uuid::new_v4(),
+        "execution_id":revoked_attempt}))
+    .unwrap();
+    assert_eq!(
+        Box::pin(get(&ctx, read)).await.unwrap_err()["problem"]["code"],
+        "forbidden"
+    );
     assert_eq!(probe.seen.lock().unwrap().len(), 2);
 
     // A Document image has its own parent and privilege. A Chat file grant
@@ -551,18 +581,20 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
 }
 
 async fn wait_fragment(pool: &PgPool, inference: Uuid) {
+    let attempt: Uuid = sqlx::query_scalar(
+        "SELECT a.id FROM llm_inference_attempts a JOIN llm_inferences i ON i.id=a.inference_id
+         WHERE i.id=$1 AND a.number=i.generation AND i.request ? 'run_file'",
+    )
+    .bind(inference)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let journalled: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM public.llm_call_events WHERE inference_id=$1
-                 AND payload#>>'{message,content}'=$2)",
-            )
-            .bind(inference)
-            .bind(FRAGMENT)
-            .fetch_one(pool)
-            .await
-            .unwrap();
-            if journalled {
+            let frames = crate::app::llm::store::stream::read(inference, attempt, 0)
+                .await
+                .unwrap();
+            if frames.iter().any(|frame| frame.message.content == FRAGMENT) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;

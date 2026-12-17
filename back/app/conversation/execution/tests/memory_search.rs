@@ -167,8 +167,10 @@ async fn exercise(deep: bool) -> Result<(), Box<dyn std::error::Error>> {
     .fetch_one(&mut *tx)
     .await?;
     assert_eq!(admission["tool_calls_used"], 4);
+    assert_eq!(admission["native_directory"].is_object(), !deep);
+    let sealed = directory::sealed_record(id, &admission["native_directory"]).await?;
     let directory::Directory(saved, user, reads, _): directory::Directory<Value> =
-        serde_json::from_str(&key.decrypt(admission["native_directory"].as_str().unwrap())?)?;
+        serde_json::from_str(&key.decrypt(&sealed)?)?;
     assert_eq!(saved, expected);
     assert_eq!(user, room.requester);
     assert_eq!(reads.iter().filter(|r| r.memory_query.is_some()).count(), 3);

@@ -42,6 +42,8 @@ impl InferenceStore {
             .await?
             .is_none()
             || lock_open_call(&mut transaction, Some(lease.attempt_id), call_id).await? != 1
+            || (operation.request.get("run_file").is_some()
+                && super::super::stream::highwater(operation.id, lease.attempt_id).await? > 0)
         {
             return Ok(false);
         }

@@ -24,19 +24,103 @@ pub(in crate::app::lab) fn output(call: &Value) -> Option<Value> {
         })
 }
 
+/// Native Goal decisions have a closed choice. Keep the historical flat
+/// actions for the existing compatibility checks in case_edit.
+pub(in crate::app::lab) fn case_output(key: &str, raw: Value) -> Option<Value> {
+    if key != "goal_tracking" || raw.get("answers").is_none() {
+        return Some(raw);
+    }
+    match raw["answers"]["action"]["choice"].as_str() {
+        Some(action @ ("STOP" | "CONTINUE")) if raw.get("action").is_none() => {
+            Some(json!({"action":action}))
+        }
+        _ => None,
+    }
+}
+
+// A file-backed call has no indexed prompt. Narrow the lookup by the
+// admitted purpose, then check the actual marker after the live grant.
+pub(in crate::app::lab) fn purpose(key: &str) -> Option<&'static str> {
+    match key {
+        "planner" => Some("agent.planning"),
+        "goal_tracking" => Some("goal.tracking"),
+        "outcome_reflection" => Some("dream.task_outcome_reflection"),
+        "work_executor" => Some("agent.exec"),
+        "conversation_executor" => Some("conversation.text"),
+        "dispatcher" => Some("agent.dispatch"),
+        _ => None,
+    }
+}
+
+pub(in crate::app::lab) async fn work_call(
+    db: &mut sqlx::PgConnection,
+    work: Uuid,
+    mechanism: &str,
+    markers: &[&str],
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT id FROM llm_calls c WHERE work_id=$1 AND deleted_at IS NULL
+         AND status IN ('completed','success') AND (system_prompt ILIKE ANY($2::text[])
+           OR (purpose=$3 AND usage->>'trace_retention' IS DISTINCT FROM 'expired' AND EXISTS (
+               SELECT FROM llm_call_events r WHERE r.call_id=c.id AND r.sequence=1
+                 AND r.payload->'request' ? 'run_file')))
+         ORDER BY created_at DESC,id DESC LIMIT 1 FOR SHARE",
+    )
+    .bind(work)
+    .bind(markers)
+    .bind(purpose(mechanism))
+    .fetch_optional(db)
+    .await
+}
+
+pub(in crate::app::lab) async fn restore_call(
+    db: &mut sqlx::PgConnection,
+    id: Uuid,
+    markers: &[&str],
+    trace: &mut Value,
+) -> Result<bool, sqlx::Error> {
+    if trace["system"] != "" {
+        return Ok(true); // The legacy query already checked the marker.
+    }
+    let Some(mut detail) = crate::app::llm::store::hydrate_trace(db, id).await? else {
+        return Ok(false);
+    };
+    if !matches_system(detail["system_prompt"].as_str().unwrap_or(""), markers) {
+        return Ok(false);
+    }
+    trace["system"] = detail["system_prompt"].take();
+    trace["prompt"] = detail["prompt"].take();
+    trace["response"] = detail["response_text"].take();
+    if trace["response"] == "" && !detail["structured_output"].is_null() {
+        trace["response"] = json!(detail["structured_output"].to_string());
+    }
+    Ok(true)
+}
+
+/// Lab markers are ASCII literal substrings with escaped underscores.
+pub(in crate::app::lab) fn matches_system(system: &str, markers: &[&str]) -> bool {
+    let system = system.to_ascii_lowercase();
+    markers.iter().any(|marker| {
+        system.contains(
+            &marker
+                .trim_matches('%')
+                .replace("\\_", "_")
+                .to_ascii_lowercase(),
+        )
+    })
+}
+
 pub(super) async fn from_work(
     tx: &mut Tx<'_>,
     mechanism: &str,
     work: Uuid,
 ) -> Result<Value, InferenceError> {
-    let id: Uuid = sqlx::query_scalar(
-        "SELECT id FROM llm_calls WHERE work_id=$1 AND deleted_at IS NULL
-        AND status IN ('completed','success') AND system_prompt ILIKE ANY($2::text[])
-        ORDER BY created_at DESC,id DESC LIMIT 1 FOR SHARE",
+    let id = work_call(
+        tx,
+        work,
+        mechanism,
+        super::super::sources::markers(mechanism),
     )
-    .bind(work)
-    .bind(super::super::sources::markers(mechanism))
-    .fetch_optional(&mut **tx)
     .await
     .map_err(storage)?
     .ok_or(INVALID)?;
@@ -72,9 +156,21 @@ pub(super) async fn load(
         'model',c.llm_id)
         FROM llm_calls c LEFT JOIN work w ON w.id=c.work_id
         WHERE c.id=$1 AND c.deleted_at IS NULL AND (c.work_id IS NULL OR w.id IS NOT NULL AND w.deleted_at IS NULL)
-        AND c.status IN ('completed','success') AND c.system_prompt ILIKE ANY($2::text[]) FOR SHARE OF c")
-        .bind(id).bind(super::super::sources::markers(mechanism))
+        AND c.status IN ('completed','success')
+        AND (c.system_prompt ILIKE ANY($2::text[]) OR (c.system_prompt='' AND c.purpose=$3)) FOR SHARE OF c")
+        .bind(id).bind(super::super::sources::markers(mechanism)).bind(purpose(mechanism))
         .fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(INVALID)?;
+    if !restore_call(
+        tx,
+        id,
+        super::super::sources::markers(mechanism),
+        &mut trace,
+    )
+    .await
+    .map_err(storage)?
+    {
+        return Err(INVALID);
+    }
     model_snapshot(tx, &mut trace, false).await?;
     Ok(trace)
 }
@@ -119,9 +215,10 @@ pub(in crate::app::lab) fn capture_data(key: &str, call: &Value) -> Result<Value
         } else {
             call["prompt"].clone()
         };
+        let output = output(call).and_then(|raw| case_output(key, raw)).ok_or(INVALID)?;
         let mut captured = json!({
         "fidelity":if input.is_string(){"context_requires_review"}else{"captured"},
-        "input_data":input,"output":output(call).ok_or(INVALID)?,"llm":call["reference"],
+        "input_data":input,"output":output,"llm":call["reference"],
         "prompts":{"system_prompt":call["system"]}});
         if key == "planner" && call["objective"].is_string() {
             captured["work_objective"] = call["objective"].clone()

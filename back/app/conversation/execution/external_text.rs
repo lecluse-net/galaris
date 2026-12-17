@@ -244,6 +244,7 @@ pub(in crate::app::conversation) async fn project(
     state: InferenceState,
     result: &AIResult,
     completed: DateTime<Utc>,
+    digest: Option<&str>,
 ) -> Result<Projection, InferenceError> {
     let permitted = authorize(
         tx,
@@ -276,13 +277,14 @@ pub(in crate::app::conversation) async fn project(
         && result.result.chars().count() <= 100000
         && !result.result.contains('\0')
     {
+        let accepted = projection::external_reply(round, result, digest);
         finish_round(
             tx,
             round,
             "SUCCEEDED",
             "SUCCESS",
             "PENDING",
-            &json!({"success":true,"result":result.result,"text":result.result}),
+            &accepted,
             None,
             true,
         )

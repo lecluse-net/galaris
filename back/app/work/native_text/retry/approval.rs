@@ -1,6 +1,7 @@
 //! Re-admit a suspended tool proposal under a new Work lease, retaining its
 //! original run and model call. Services remains authoritative for the answer.
 use super::*;
+use crate::app::work::execution::checkpoint::{self, Kind};
 
 pub(in crate::app::work) async fn wake(
     pool: &PgPool,
@@ -42,10 +43,11 @@ pub(super) async fn transfer(
     waiting: Value,
     requester: i32,
     encryption: Option<&Encryption>,
-) -> Result<(), LaunchError> {
+) -> Result<execution::WaitingTool, LaunchError> {
     let key = encryption.ok_or(LaunchError::Unsupported)?;
+    let proof = checkpoint::read(tx, run.claim.work_id, previous, Kind::Wait, &waiting).await?;
     let text = key
-        .decrypt(waiting["record"].as_str().ok_or(LaunchError::Unsupported)?)
+        .decrypt(proof["record"].as_str().ok_or(LaunchError::Unsupported)?)
         .map_err(|_| LaunchError::Unsupported)?;
     let mut held: execution::WaitingTool =
         serde_json::from_str(&text).map_err(|_| LaunchError::Unsupported)?;
@@ -63,17 +65,17 @@ pub(super) async fn transfer(
     let old_inference = held.inference_id;
     held.inference_id = run.inference_id;
     held.lease_token = lease;
-    let record = key.encrypt(&serde_json::to_string(&held).map_err(|_| LaunchError::Unsupported)?);
-    let checkpoint = json!({"request_id":held.request_id,"record":record});
+    // The turn is needed to authorize the replacement inference. The new
+    // encrypted record is bound to that inference immediately after admission.
     let changed=sqlx::query("UPDATE public.work_attempts a SET data=a.data||jsonb_build_object(
-        'native_wait',$3::jsonb,'native_approval_of',$4::uuid) FROM public.work_attempts p
+        'native_approval_of',$3::uuid) FROM public.work_attempts p
         WHERE a.id=$1 AND a.lease_token=$2 AND a.status='CLAIMED' AND a.data->'native_retry_of'=to_jsonb(p.id)
-          AND p.id=$5 AND p.work_id=a.work_id AND p.status='WAITING_APPROVAL' AND p.data->'native_wait'=$6::jsonb
-          AND p.lease_token=$7 AND p.data#>'{native_text,inference_id}'=to_jsonb($8::uuid)")
-        .bind(run.claim.attempt_id).bind(lease).bind(checkpoint).bind(held.call.turn_id).bind(previous)
+          AND p.id=$4 AND p.work_id=a.work_id AND p.status='WAITING_APPROVAL' AND p.data->'native_wait'=$5::jsonb
+          AND p.lease_token=$6 AND p.data#>'{native_text,inference_id}'=to_jsonb($7::uuid)")
+        .bind(run.claim.attempt_id).bind(lease).bind(held.call.turn_id).bind(previous)
         .bind(waiting).bind(old_lease).bind(old_inference).execute(&mut **tx).await?;
     if changed.rows_affected() != 1 {
         return Err(LaunchError::Unsupported);
     }
-    Ok(())
+    Ok(held)
 }

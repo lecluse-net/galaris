@@ -21,7 +21,7 @@ use crate::{
             model_admission::{AdmissionError, AdmittedModel, TokenPricing, admit_model},
             store::{
                 CallAccounting, CallAdmission, DetachedCall, InferenceAuthority, InferenceStore,
-                StoreError,
+                StoreError, check_gateway_attempt,
             },
         },
     },
@@ -278,7 +278,7 @@ async fn count_tokens(
     // Counting does not generate a message or spend a logical model request.
     // Still revalidate the admitted attempt immediately before the wire call.
     let mut transaction = state.pool.begin().await.map_err(StoreError::from)?;
-    origin
+    let live = origin
         .authorize_provider_io(
             &mut transaction,
             encryption,
@@ -287,6 +287,15 @@ async fn count_tokens(
             &body,
         )
         .await?;
+    let (_, admission) = call_admission(&model, &live);
+    let _ = check_gateway_attempt(
+        &mut transaction,
+        origin.claims.inference_attempt,
+        live.requester_user_id,
+        &admission,
+        &json!(live.origin),
+    )
+    .await?;
     transaction.commit().await.map_err(StoreError::from)?;
 
     let count = async move {

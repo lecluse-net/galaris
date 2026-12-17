@@ -98,6 +98,9 @@ pub(crate) enum QueuedClaim {
 #[derive(FromRow)]
 struct PlannedChatSource {
     tool: bool,
+    preparation: Uuid,
+    receipt_id: Uuid,
+    receipt: Option<serde_json::Value>,
     forced_plan: bool,
     language: String,
     source: String,
@@ -106,6 +109,7 @@ struct PlannedChatSource {
     stored_label: String,
     context: String,
     dispatch_prompt: String,
+    private_dispatch: Option<serde_json::Value>,
 }
 
 /// A Chat plan must use the exact prepared text already passed to the
@@ -118,17 +122,20 @@ pub(in crate::app::work) async fn verified_plan_objective_in(
     objective: &str,
     work_data: &serde_json::Value,
 ) -> Result<String, LaunchError> {
-    let source = sqlx::query_as::<_, PlannedChatSource>(
-        "SELECT r.language,m.text AS source,
+    let mut source = sqlx::query_as::<_, PlannedChatSource>(
+        "SELECT r.language,m.text AS source, i.id AS preparation, receipt.id AS receipt_id,
+                CASE WHEN i.request->>'purpose'='conversation.work_objective' THEN receipt.result END AS receipt,
                 i.request->>'purpose'='conversation.text' AS tool,
                 CASE WHEN i.request->>'purpose'='conversation.text' THEN t.data#>>'{native_chat_submission,source_digest}'
                      ELSE i.authority#>>'{origin_claim,source_digest}' END AS source_digest,
                 t.label AS stored_label,
                 CASE WHEN i.request->>'purpose'='conversation.text' THEN t.data#>>'{native_chat_submission,label}'
-                     ELSE receipt.result#>>'{structured_output,label}' END AS label,
+                     ELSE '' END AS label,
                 CASE WHEN i.request->>'purpose'='conversation.text' THEN t.data#>>'{native_chat_submission,objective}'
-                     ELSE receipt.result#>>'{structured_output,objective}' END AS context,
+                     ELSE '' END AS context,
                 t.forced_route IS NOT DISTINCT FROM 'PLAN' AS forced_plan,
+                CASE WHEN dispatch.data#>'{native_text,dispatch,private_executor}'='true'::jsonb
+                     THEN dispatch.data->'native_text' END AS private_dispatch,
                 CASE WHEN t.forced_route='PLAN' THEN dispatch.data->>'native_plan_prompt'
                      ELSE dispatch.data#>>'{native_text,dispatch,executor,prompt}' END AS dispatch_prompt
          FROM public.work t JOIN public.work_attempts a ON a.work_id=t.id AND a.id=$2
@@ -153,9 +160,7 @@ pub(in crate::app::work) async fn verified_plan_objective_in(
            AND dispatch.data->'native_chat_work_role_id'=a.data->'native_chat_work_role_id'
            AND ((i.request->>'purpose'='conversation.work_objective'
            AND i.authority#>'{origin_claim,effort}'=COALESCE(to_jsonb(t.forced_effort),'null'::jsonb)
-           AND COALESCE(receipt.result#>'{structured_output,write_targets}','[]'::jsonb)='[]'::jsonb
-           AND jsonb_typeof(receipt.result#>'{structured_output,label}')='string'
-           AND jsonb_typeof(receipt.result#>'{structured_output,objective}')='string')
+           AND receipt.result IS NOT NULL)
            OR (i.request->>'purpose'='conversation.text' AND prepared.status='SUCCESS'
                AND prepared.inference_admission->'native_submissions'->(t.id::text)=t.data#>'{native_chat_submission,operation}'
                AND t.data#>>'{native_chat_submission,route}' IS NOT DISTINCT FROM t.forced_route))",
@@ -165,6 +170,27 @@ pub(in crate::app::work) async fn verified_plan_objective_in(
     .fetch_optional(&mut **db)
     .await?
     .ok_or(LaunchError::Forbidden)?;
+    if !source.tool {
+        let receipt = crate::app::llm::store::hydrate_result(
+            source.preparation,
+            source.receipt_id,
+            source.receipt.take().ok_or(LaunchError::Forbidden)?,
+        )
+        .await
+        .map_err(super::execution::store_error)?;
+        let output = &receipt["structured_output"];
+        if output.get("write_targets").is_some_and(|targets| targets != &json!([])) {
+            return Err(LaunchError::Forbidden);
+        }
+        source.label = output["label"].as_str().ok_or(LaunchError::Forbidden)?.to_owned();
+        source.context = output["objective"].as_str().ok_or(LaunchError::Forbidden)?.to_owned();
+    }
+    if let Some(saved) = source.private_dispatch.take() {
+        let mut run: super::NativeRun = serde_json::from_value(saved)
+            .map_err(|_| LaunchError::Forbidden)?;
+        run.restore_dispatch(db, work_id).await?;
+        source.dispatch_prompt = run.dispatch.ok_or(LaunchError::Forbidden)?.executor.prompt;
+    }
     let digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
         source.source.as_bytes(),
     ));
@@ -615,6 +641,7 @@ async fn start_in(
         };
         return match super::external::launch(
             db,
+            store,
             accepted.work_id,
             context,
             constraints,
@@ -711,7 +738,7 @@ async fn start_in(
                 &deterministic_dispatch(&decision, executor.driver.code(), policy, &contact_infos),
             )
             .await?;
-            execution::submit_in(store, db, run.inference_id, &request, &run.claim, lease).await?;
+            execution::reserve_operation(store, db, run.inference_id, &request, &run.claim, lease).await?;
         }
         (_, DispatchSelection::Infer(choices)) => {
             reserve_dispatch_in(

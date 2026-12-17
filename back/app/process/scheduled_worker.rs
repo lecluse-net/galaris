@@ -385,8 +385,12 @@ async fn advance(
                 } else {
                     return fail(tx, run.id, "llm_if_failed").await;
                 }
-                sqlx::query("UPDATE public.process_node_attempts SET status='success',finished_at=clock_timestamp(),receipt=$2 WHERE node_run_id=$1 AND status='llm_waiting'")
-                    .bind(node.id).bind(json!({"output":node_output,"llm_inference_id":context["llm_inference_id"]})).execute(&mut **tx).await?;
+                sqlx::query("UPDATE public.process_node_attempts SET status='success',finished_at=clock_timestamp(),
+                    receipt=CASE WHEN prompt IS NULL AND input ? 'process_model_prompt_sha256'
+                        THEN $2::jsonb ELSE $2::jsonb || jsonb_build_object('output',$3::jsonb) END
+                    WHERE node_run_id=$1 AND status='llm_waiting'")
+                    .bind(node.id).bind(json!({"llm_inference_id":context["llm_inference_id"]}))
+                    .bind(node_output.as_ref()).execute(&mut **tx).await?;
             }
         }
     }

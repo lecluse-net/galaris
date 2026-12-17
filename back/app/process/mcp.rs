@@ -262,6 +262,9 @@ async fn occurrence(
             .await
             .map_err(storage)?
             .ok_or(DENIED)?;
+    super::decisions::restore_occurrence(tx, id, node, &mut value)
+        .await
+        .map_err(storage)?;
     for (field, date) in [("started_at", started), ("finished_at", finished)] {
         value[field] = json!(date.map(|time| time.to_rfc3339_opts(
             if time.timestamp_subsec_micros() == 0 {

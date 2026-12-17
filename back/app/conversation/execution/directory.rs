@@ -1,6 +1,7 @@
 //! Seal each batch under its live Chat lease, atomically with local effects.
 //! Once an effect is committed the input cannot be submitted as a new turn.
 use super::*;
+use crate::app::llm::store::files;
 use crate::app::mcp::native::{self, Binding, Context, ToolReceipt};
 
 /// Existing encrypted directories contain the first three fields only.
@@ -11,6 +12,27 @@ pub(crate) struct Directory<T>(
     pub(crate) Vec<ToolReceipt>,
     #[serde(default)] pub(crate) Vec<Binding>,
 );
+
+/// Deep and historical turns use an inline encrypted directory. Native v1
+/// turns retain the same authenticated ciphertext in their private run.
+pub(in crate::app::conversation) async fn sealed_record(
+    inference: Uuid,
+    proof: &Value,
+) -> Result<String, InferenceError> {
+    match proof {
+        Value::String(record) => Ok(record.clone()),
+        Value::Object(_) => {
+            let record = files::read_blob(inference, proof)
+                .await
+                .map_err(store_error)?;
+            record
+                .as_str()
+                .map(str::to_owned)
+                .ok_or(InferenceError::Storage)
+        }
+        _ => Err(InferenceError::Forbidden),
+    }
+}
 
 fn binding(context: &Context) -> Result<(Value, i32), InferenceError> {
     match context {
@@ -98,7 +120,7 @@ pub(crate) async fn record(
         Context::Deep { claim, .. } => (
             "UPDATE public.deep_submissions d
                 SET inference_admission=d.inference_admission||jsonb_build_object(
-                    'native_directory',$4::text,
+                    'native_directory',$4::jsonb,
                     'tool_calls_used',(d.inference_admission->>'tool_calls_used')::integer+$5)
               WHERE d.id=$1 AND d.session_id=$2 AND d.lease_token=$3 AND d.state='running'
                 AND NOT d.stop_requested AND d.lease_until>clock_timestamp() AND NOT $6::boolean AND $7::jsonb='{}'::jsonb
@@ -111,7 +133,7 @@ pub(crate) async fn record(
         Context::Conversation { claim, .. } => (
             "UPDATE public.conversation_round_attempts a
                 SET inference_admission=a.inference_admission||jsonb_build_object(
-                    'native_directory',$4::text,
+                    'native_directory',$4::jsonb,
                     'tool_calls_used',(a.inference_admission->>'tool_calls_used')::integer+$5)
                     ||CASE WHEN $6::boolean THEN jsonb_build_object('native_effect',true) ELSE '{}'::jsonb END
                     ||CASE WHEN $7::jsonb<>'{}'::jsonb THEN jsonb_build_object('native_submissions',$7::jsonb) ELSE '{}'::jsonb END
@@ -127,11 +149,23 @@ pub(crate) async fn record(
         ),
         Context::Work { .. } => return Err(InferenceError::Forbidden),
     };
+    let mut record = Value::String(key.encrypt(&sealed));
+    if matches!(context, Context::Conversation { .. })
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM public.llm_inferences WHERE id=$1 AND request ? 'run_file')",
+        )
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|_| InferenceError::Storage)?
+    {
+        record = files::write_blob(id, &record).await.map_err(store_error)?;
+    }
     let changed = sqlx::query(query)
         .bind(id)
         .bind(owner)
         .bind(lease)
-        .bind(key.encrypt(&sealed))
+        .bind(record)
         .bind(added)
         .bind(changed)
         .bind(submissions)
@@ -150,10 +184,11 @@ pub(super) async fn verify(
     requester: Option<i32>,
     proof: &Value,
     key: Option<&Encryption>,
-) -> Result<(), InferenceError> {
+) -> Result<Vec<ToolReceipt>, InferenceError> {
     let key = key.ok_or(InferenceError::Forbidden)?;
+    let record = sealed_record(claim.inference_id(), proof).await?;
     let text = key
-        .decrypt(proof.as_str().ok_or(InferenceError::Forbidden)?)
+        .decrypt(&record)
         .map_err(|_| InferenceError::Forbidden)?;
     let Directory(source, user, reads, sensitive): Directory<Value> =
         serde_json::from_str(&text).map_err(|_| InferenceError::Forbidden)?;
@@ -174,11 +209,11 @@ pub(super) async fn verify(
         return Err(InferenceError::Forbidden);
     }
     native::verify_sensitive_context(tx, &context, &sensitive).await?;
-    for receipt in reads {
+    for receipt in &reads {
         if receipt.approval.is_some() {
             return Err(InferenceError::Forbidden);
         }
         receipt.verify(tx, &context, key).await?;
     }
-    Ok(())
+    Ok(reads)
 }

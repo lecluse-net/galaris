@@ -8,16 +8,21 @@ use std::{sync::Arc, time::Duration};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use super::{LEASE_SECONDS, deep_event, deep_stream};
+use super::{
+    InferenceAuthority, InferenceStore, LEASE_SECONDS, deep_event, deep_stream, store_error,
+};
 use crate::{
     app::services::runtime_grants,
     app::{
-        agent::dialogue::lock_human_dialogue_for_role,
+        agent::{dialogue::lock_human_dialogue_for_role, execution::managed},
         conversation::{
             TEXT_ONLY_INSTRUCTIONS, deep_text_admission as deep,
             text_admission::{self, TextRejection, Turn},
         },
-        harness::contracts::{AIResult, PromptMessage},
+        harness::{
+            contracts::{AIResult, InferenceError, PromptMessage},
+            events::redacted_failure,
+        },
         harnesses::external::{self, DRIVER, Endpoint},
         messenger::{
             native_input::{self, Target},
@@ -78,6 +83,7 @@ fn digest(system: &str, history: &[PromptMessage], text: &str) -> String {
 
 pub(in crate::app::conversation) async fn admit(
     tx: &mut Tx<'_>,
+    store: &InferenceStore,
     target: &Target,
     turn: Turn<'_>,
     role: Option<i32>,
@@ -167,8 +173,32 @@ pub(in crate::app::conversation) async fn admit(
         VALUES($1,$2,$3,CASE WHEN $7 THEN 'queued' ELSE 'running' END,0,
             CASE WHEN NOT $7 THEN clock_timestamp()+make_interval(secs=>$4) END,
             CASE WHEN NOT $7 THEN $5::uuid END,$6)")
-        .bind(submission).bind(session).bind(turn.message_id).bind(LEASE_SECONDS as f64).bind(lease).bind(admission).bind(pending)
+        .bind(submission).bind(session).bind(turn.message_id).bind(LEASE_SECONDS as f64).bind(lease).bind(&admission).bind(pending)
         .execute(&mut **tx).await?;
+    // The endpoint is the driver. Its own model and transport credentials
+    // are never copied into the execution request.
+    let payload = json!({
+        "purpose":"conversation.deep", "agent_id":target.agent_id, "run_id":submission,
+        "origin":{"kind":"deep","session_id":session,"submission_id":submission},
+        "llm_id":null, "prompt":prompt, "history":history, "system_prompt":system,
+        "output":{"kind":"text"}
+    });
+    let authority = InferenceAuthority {
+        requester_user_id: Some(target.requester),
+        source_kind: Some("conversation".into()),
+        source_id: Some(format!("deep:{session}:submission:{submission}")),
+        manual_driver: true,
+        origin_claim: Some(json!({
+            "kind":"deep", "driver":DRIVER, "agent_id":target.agent_id,
+            "session_id":session, "submission_id":submission, "lease_token":lease,
+            "model_id":null, "request_limit":null, "call_id":admission["call_id"],
+            "role_id":role, "message_id":turn.message_id, "digest":admission["digest"]
+        })),
+        ..Default::default()
+    };
+    super::submit_profile(tx, store, lease, &payload, &authority, None)
+        .await
+        .map_err(TextRejection::Inference)?;
     deep::set_enabled(tx, target.room_id, true).await?;
     Ok(lease)
 }
@@ -301,6 +331,36 @@ enum Phase {
     Finish(Option<AIResult>),
 }
 
+/// A storage failure can settle the inference as failed without aborting its
+/// owner's transaction. Only a completed attempt for this submission can
+/// authorize publication. A historical send has no inference row.
+async fn stored_reply(tx: &mut Tx<'_>, job: Job, row: &Submission) -> Result<bool, TextRejection> {
+    let committed = sqlx::query_scalar::<_, bool>(
+        "SELECT coalesce(i.status='completed' AND t.status='completed'
+                AND t.completed_at IS NOT NULL AND t.result->'success'='true'::jsonb
+                AND t.result ? 'run_file' AND i.request ? 'run_file'
+                AND i.request->>'purpose'='conversation.deep' AND i.requester_user_id=$2
+                AND i.authority->>'source_kind'='conversation'
+                AND i.authority#>'{origin_claim,session_id}'=to_jsonb($3::uuid)
+                AND i.authority#>'{origin_claim,submission_id}'=to_jsonb($4::uuid)
+                AND i.authority#>'{origin_claim,message_id}'=to_jsonb($5::uuid)
+                AND i.authority#>'{origin_claim,call_id}'=$6
+                AND i.authority#>'{origin_claim,digest}'=$7,false)
+         FROM public.llm_inferences i LEFT JOIN public.llm_inference_attempts t
+           ON t.inference_id=i.id AND t.number=i.generation WHERE i.id=$1",
+    )
+    .bind(job.lease)
+    .bind(job.user_id)
+    .bind(row.session)
+    .bind(job.id)
+    .bind(row.anchor)
+    .bind(&row.admission["call_id"])
+    .bind(&row.admission["digest"])
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(committed.unwrap_or(true))
+}
+
 async fn transition(
     pool: &PgPool,
     job: Job,
@@ -357,10 +417,18 @@ async fn transition(
     .bind(&row.admission["native_runtime_grant"]).bind(row.agent).bind(job.id).fetch_one(&mut *tx).await?{
       request=None;
     }
-    if matches!(phase, Phase::Start | Phase::Renew) && request.is_some() {
-        if sent != matches!(phase, Phase::Renew) {
-            return Ok(None);
-        }
+    let sending = matches!(phase, Phase::Start | Phase::Renew) && request.is_some();
+    if sending && sent != matches!(phase, Phase::Renew) {
+        return Ok(None);
+    }
+    // Validate the frozen file before issuing any grant or marking a send.
+    // A failed start already recorded a terminal storage failure.
+    if sending
+        && (sent
+            || managed::start(&mut tx, job.lease)
+                .await
+                .map_err(|error| TextRejection::Inference(store_error(error)))?)
+    {
         let changed=sqlx::query("UPDATE public.deep_submissions SET inference_admission=inference_admission||'{\"sent\":true}',
             lease_until=clock_timestamp()+make_interval(secs=>$2) WHERE id=$1 AND lease_until>clock_timestamp()")
             .bind(job.id).bind(LEASE_SECONDS as f64).execute(&mut *tx).await?;
@@ -392,55 +460,71 @@ async fn transition(
         tx.commit().await?;
         return Ok(request);
     }
-    let mut reply = None;
-    let status = match (phase, request) {
-        (_, None) if row.stopped => "cancelled",
-        (_, None) => "interrupted",
-        (Phase::Finish(Some(result)), Some(_)) if sent => {
-            if let Some(native) = result
-                .metadata
-                .get("native_session")
-                .and_then(Value::as_str)
-            {
-                sqlx::query("UPDATE public.deep_sessions SET native_session=$2 WHERE id=$1")
-                    .bind(row.session)
-                    .bind(native)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            reply = Some(
-                publish_reply(
-                    &mut tx,
-                    Reply {
-                        room_id: job.room,
-                        agent_id: row.agent,
-                        anchor_id: row.anchor,
-                        text: &result.result,
-                        source: ReplySource::Deep {
-                            session_id: row.session,
-                            submission_id: job.id,
-                        },
-                    },
-                )
-                .await
-                .map_err(TextRejection::Inference)?,
-            );
-            deep_stream::record_text_fallback(&mut tx, job.id, &result.result)
-                .await
-                .map_err(TextRejection::Inference)?;
-            "completed"
+    let result = match phase {
+        Phase::Finish(Some(result)) if sent && request.is_some() => Some(result),
+        Phase::Finish(Some(result)) if sent && !row.stopped => {
+            Some(redacted_failure(&result, InferenceError::Forbidden))
         }
-        _ => {
-            deep_event(
+        _ => None,
+    };
+    if !sending {
+        if row.stopped {
+            managed::cancel(&mut tx, job.lease).await
+        } else {
+            managed::finish(&mut tx, job.lease, result.as_ref()).await
+        }
+        .map_err(|error| TextRejection::Inference(store_error(error)))?;
+    }
+    let mut reply = None;
+    let status = if row.stopped {
+        "cancelled"
+    } else if request.is_none() {
+        "interrupted"
+    } else if let Some(result) = result.filter(|result| result.success)
+        && stored_reply(&mut tx, job, &row).await?
+    {
+        if let Some(native) = result
+            .metadata
+            .get("native_session")
+            .and_then(Value::as_str)
+        {
+            sqlx::query("UPDATE public.deep_sessions SET native_session=$2 WHERE id=$1")
+                .bind(row.session)
+                .bind(native)
+                .execute(&mut *tx)
+                .await?;
+        }
+        reply = Some(
+            publish_reply(
                 &mut tx,
-                job.id,
-                "failure",
-                json!({"code":"runtime","http_status":null}),
+                Reply {
+                    room_id: job.room,
+                    agent_id: row.agent,
+                    anchor_id: row.anchor,
+                    text: &result.result,
+                    source: ReplySource::Deep {
+                        session_id: row.session,
+                        submission_id: job.id,
+                    },
+                },
             )
             .await
+            .map_err(TextRejection::Inference)?,
+        );
+        deep_stream::record_text_fallback(&mut tx, job.id, job.lease, &result.result)
+            .await
             .map_err(TextRejection::Inference)?;
-            "failed"
-        }
+        "completed"
+    } else {
+        deep_event(
+            &mut tx,
+            job.id,
+            "failure",
+            json!({"code":"runtime","http_status":null}),
+        )
+        .await
+        .map_err(TextRejection::Inference)?;
+        "failed"
     };
     let changed = sqlx::query(
         "UPDATE public.deep_submissions SET state=$2,response_message_id=$3,lease_until=NULL,lease_token=NULL

@@ -186,8 +186,9 @@ pub(crate) async fn answer(
     {
         return Err(LaunchError::Forbidden);
     }
-    let frozen: NativeRun =
+    let mut frozen: NativeRun =
         serde_json::from_value(waiting.frozen).map_err(|_| LaunchError::Forbidden)?;
+    frozen.restore_dispatch(db, pending.work).await?;
     let dispatch = frozen.dispatch.ok_or(LaunchError::Forbidden)?;
     let target_model = catalog::resolve(
         db,
@@ -328,7 +329,9 @@ pub(super) async fn expire(
         failure
             .metadata
             .insert("dispatch_inference_id".into(), json!(run.inference_id));
-        let result = execution_result(&failure, Some(message))?;
+        let mut result = execution_result(&failure, Some(message))?;
+        crate::app::work::result_content::compact(&mut tx, work, run.inference_id, &mut result)
+            .await.map_err(storage)?;
         sqlx::query("UPDATE public.messenger_interactions SET status='EXPIRED',resolved_at=COALESCE(resolved_at,clock_timestamp()) WHERE id=$1")
             .bind(interaction).execute(&mut *tx).await.map_err(storage)?;
         sqlx::query("UPDATE public.work SET paused=false,status='ERROR',feedback=$2,last_error=$2,

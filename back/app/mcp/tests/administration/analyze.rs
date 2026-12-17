@@ -146,6 +146,40 @@ pub(super) async fn exercise(
     let coverage = &result["result"]["structuredContent"]["output"]["coverage"];
     assert_eq!(coverage["expected_batches"], 2);
     assert_eq!(coverage["completed_batches"], 2);
+    let (checkpoint, output): (Value, Value) = sqlx::query_as(
+        "SELECT checkpoint,output FROM llm_document_analyses WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await?;
+    assert!(!checkpoint.to_string().contains("Initial evidence"));
+    assert!(!checkpoint.to_string().contains("Final evidence"));
+    assert!(!output.to_string().contains("Final answer"));
+    assert!(result["result"]["structuredContent"]["output"].get("answer_digest").is_none());
+    // A missing or corrupt receipt must never fall back to an inline answer.
+    let mut corrupt = output.clone();
+    corrupt["answer_digest"] = json!("0".repeat(64));
+    let mut missing = output.clone();
+    missing.as_object_mut().unwrap().remove("answer_digest");
+    let mut forged = missing.clone();
+    forged["answer"] = json!("Forged answer");
+    let mut mixed = output.clone();
+    mixed["answer"] = json!("Forged answer");
+    for changed in [corrupt, missing, forged, mixed] {
+        sqlx::query("UPDATE llm_document_analyses SET output=$2 WHERE id=$1")
+            .bind(id)
+            .bind(changed)
+            .execute(pool)
+            .await?;
+        let denied = response(get(), StatusCode::OK).await;
+        assert_eq!(denied["result"]["isError"], true, "{denied}");
+        assert!(!denied.to_string().contains("Forged answer"));
+    }
+    sqlx::query("UPDATE llm_document_analyses SET output=$2 WHERE id=$1")
+        .bind(id)
+        .bind(output)
+        .execute(pool)
+        .await?;
     tick(pool, &InferenceStore::new(pool.clone()))
         .await
         .unwrap();
@@ -375,6 +409,10 @@ pub(super) async fn exercise(
         Uuid::new_v5(&id, b"document-batch:1"),
         Uuid::new_v5(&id, b"document-batch:2"),
     ];
+    sqlx::query("DELETE FROM llm_execution_states WHERE inference_id=ANY($1)")
+        .bind(&batches[..])
+        .execute(pool)
+        .await?;
     for statement in [
         "DELETE FROM llm_calls WHERE inference_attempt_id IN (SELECT id FROM llm_inference_attempts WHERE inference_id=ANY($1))",
         "DELETE FROM llm_inference_attempts WHERE inference_id=ANY($1)",

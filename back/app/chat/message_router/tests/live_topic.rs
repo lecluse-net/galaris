@@ -115,7 +115,7 @@ async fn postgres_chat_live_topic_keeps_manual_overrides_and_one_paid_decision()
             .bind(first.to_string()).fetch_one(&pool).await.unwrap(), "enabling a model must not bill an earlier message");
         sqlx::query("UPDATE messenger_messages SET topic_id=$2,topic_overridden=true WHERE id=$1")
             .bind(first).bind(topic).execute(&pool).await.unwrap();
-        for scenario in 0..5{
+        for scenario in 0..6{
             if scenario==3{
                 let unclassified=publish(&pool,room,owner,"Unclassified prior message").await;
                 sqlx::query("UPDATE messenger_messages SET topic_id=NULL,topic_overridden=true WHERE id=$1")
@@ -137,10 +137,21 @@ async fn postgres_chat_live_topic_keeps_manual_overrides_and_one_paid_decision()
             let id:Uuid=sqlx::query_scalar("SELECT lease_token FROM dream_receipts WHERE subject_id=$1 AND status='running'")
                 .bind(message.to_string()).fetch_one(&pool).await.unwrap();
             assert!(!store.can_access(id,Some(owner),None).await.unwrap());
-            if scenario==4{
+            if scenario==5{
                 sqlx::query("DELETE FROM role_privileges WHERE role_id=$1").bind(role).execute(&pool).await.unwrap();
             }
             for _ in 0..2{worker::execute(id,&store,&pool,None,&CancellationToken::new()).await.unwrap();}
+            let original=if scenario==4{
+                // The paid choice is no longer readable. Release the live queue
+                // without assigning a topic or asking the provider a second time.
+                let receipt:(Uuid,Value)=sqlx::query_as("SELECT id,result FROM llm_inference_attempts
+                    WHERE inference_id=$1 AND status='completed' AND result ? 'run_file'")
+                    .bind(id).fetch_one(&pool).await.unwrap();
+                sqlx::query("UPDATE llm_inference_attempts
+                    SET result=jsonb_set(result,'{run_file}',to_jsonb(repeat('0',64))) WHERE id=$1")
+                    .bind(receipt.0).execute(&pool).await.unwrap();
+                Some(receipt)
+            }else{None};
             if scenario==1{
                 sqlx::query("UPDATE messenger_messages SET topic_id=$2,topic_overridden=true WHERE id=$1")
                     .bind(message).bind(replacement).execute(&pool).await.unwrap();
@@ -157,16 +168,24 @@ async fn postgres_chat_live_topic_keeps_manual_overrides_and_one_paid_decision()
                 "SELECT m.topic_id,m.topic_overridden,d.result_count,d.cost FROM messenger_messages m
                  JOIN dream_receipts d ON d.subject_id=m.id::text WHERE m.id=$1")
                 .bind(message).fetch_one(&pool).await.unwrap();
-            assert_eq!(selected,[Some(topic),Some(replacement),Some(topic),Some(topic),None][scenario]);
+            assert_eq!(selected,[Some(topic),Some(replacement),Some(topic),Some(topic),None,None][scenario]);
             assert_eq!(manual,scenario==1);
             let round_topic:Option<Uuid>=sqlx::query_scalar("SELECT r.topic_id FROM conversation_rounds r
                 JOIN conversation_round_messages l ON l.round_id=r.id WHERE l.message_id=$1")
                 .bind(message).fetch_one(&pool).await.unwrap();
             assert_eq!(round_topic,selected.filter(|_|!manual));
             assert_eq!(applied,i32::from(matches!(scenario,0|2|3)));
-            assert_eq!(cost,[0.0002,0.0002,0.0004,0.0002,0.][scenario]);
+            assert_eq!(cost,[0.0002,0.0002,0.0004,0.0002,0.0002,0.][scenario]);
+            if let Some((attempt,original))=original{
+                sqlx::query("UPDATE llm_inference_attempts SET result=$2 WHERE id=$1")
+                    .bind(attempt).bind(original).execute(&pool).await.unwrap();
+                let failed:bool=sqlx::query_scalar("SELECT status='error' AND lease_token IS NULL
+                    FROM dream_receipts WHERE subject_id=$1")
+                    .bind(message.to_string()).fetch_one(&pool).await.unwrap();
+                assert!(failed);
+            }
         }
-        assert_eq!(sent.load(Ordering::SeqCst),5);
+        assert_eq!(sent.load(Ordering::SeqCst),6);
         server.abort();
     }).await;
 }

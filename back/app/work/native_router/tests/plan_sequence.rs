@@ -896,19 +896,25 @@ async fn assert_leaf_context(sequence: &Sequence, ordinal: usize, messages: &[Va
         assert_eq!(previous.status, "SUCCESS");
         assert!(previous.lease_token.is_none());
         assert_eq!(previous.result.as_ref().unwrap()["result"], step.result);
-        let previous_receipt: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT FROM public.llm_calls c
+        // The next leaf must see the exact committed answer before it starts.
+        // A preview on Work is not evidence that the final receipt is readable.
+        let (run, attempt, receipt): (Uuid, Uuid, Value) = sqlx::query_as(
+            "SELECT i.id, a.id, a.result FROM public.llm_calls c
              JOIN public.llm_inference_attempts a ON a.id=c.inference_attempt_id
-             JOIN public.llm_inferences i ON i.id=a.inference_id
+             JOIN public.llm_inferences i ON i.id=a.inference_id AND i.generation=a.number
              WHERE c.work_id=$1 AND c.status='completed' AND i.status='completed'
-               AND a.final_sequence IS NOT NULL AND a.result->>'result'=$2)",
+               AND i.request->>'purpose'='agent.exec' AND a.final_sequence IS NOT NULL
+             ORDER BY a.completed_at DESC LIMIT 1",
         )
         .bind(previous.id)
-        .bind(step.result)
         .fetch_one(&sequence.pool)
         .await
         .unwrap();
-        assert!(previous_receipt);
+        assert!(receipt["run_file"].is_string());
+        let answer = crate::app::llm::store::hydrate_result(run, attempt, receipt)
+            .await
+            .unwrap();
+        assert_eq!(answer["result"], step.result);
         let expected = format!(
             "### {} (galaris://work/{}; SUCCESS)\n{}",
             step.label, previous.id, step.result

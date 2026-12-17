@@ -3,6 +3,91 @@ use crate::app::llm::{store::InferenceStore, worker};
 use axum::{Json, routing::post};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+async fn verify_legacy_prompt(pool: &PgPool, store: &InferenceStore, id: Uuid) {
+    use crate::app::{llm::process::Decision, process::authorize_decision};
+
+    // Reproduce the original attempt representation in a rollback-only
+    // transaction. Both representations must reject a changed prompt.
+    let request = store.read(id).await.unwrap().request;
+    let prompt = request["prompt"].as_str().unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let owner: Value = sqlx::query_scalar(
+        "SELECT authority->'origin_claim' FROM llm_inferences WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let decision: Decision = serde_json::from_value(owner).unwrap();
+    for (legacy, text, valid) in [
+        (false, "changed", false),
+        (true, prompt, true),
+        (true, "changed", false),
+    ] {
+        let input = if legacy {
+            request["process_inputs"].clone()
+        } else {
+            json!({"process_model_prompt_sha256": "wrong"})
+        };
+        sqlx::query("UPDATE process_node_attempts SET prompt=$2,input=$3 WHERE id=$1")
+            .bind(decision.attempt)
+            .bind(legacy.then_some(text))
+            .bind(input)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(authorize_decision(&mut tx, &decision, prompt).await.unwrap(), valid);
+    }
+    tx.rollback().await.unwrap();
+}
+
+async fn inspect_gate(
+    pool: &PgPool,
+    browser: &ControlServer,
+    owner: &User,
+    run: Uuid,
+    inference: Uuid,
+) {
+    let (node, request, result, input, receipt, prompt): (Uuid, Value, Value, Value, Value, Option<String>) =
+        sqlx::query_as(
+            "SELECT n.id,i.request,a.result,t.input,t.receipt,t.prompt
+             FROM process_node_runs n JOIN process_node_attempts t ON t.node_run_id=n.id
+             JOIN llm_inferences i ON n.context->'llm_inference_id'=to_jsonb(i.id)
+             JOIN llm_inference_attempts a ON a.inference_id=i.id AND a.number=i.generation
+             WHERE n.run_id=$1 AND i.id=$2",
+        )
+        .bind(run)
+        .bind(inference)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert!(request["run_file"].is_string() && result["run_file"].is_string());
+    assert!(request.get("prompt").is_none() && result.get("structured_output").is_none());
+    assert!(prompt.is_none() && input.get("amount").is_none() && receipt.get("output").is_none());
+    let inspect = || {
+        browser.http
+            .get(format!("{}/internal/runs/{run}/nodes/{node}", browser.root))
+            .bearer_auth(owner.token(&browser.key))
+            .send()
+    };
+    assert_eq!(inspect().await.unwrap().status(), StatusCode::FORBIDDEN);
+    sqlx::query(
+        "INSERT INTO role_privileges (role_id,privilege_id)
+         SELECT $1,id FROM privileges WHERE code='PROCESS_READ'",
+    )
+    .bind(owner.role)
+    .execute(pool)
+    .await
+    .unwrap();
+    let occurrence = inspect().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
+    let detail = &occurrence["attempts"][0];
+    assert_eq!(detail["input"]["amount"]["value"], 12);
+    assert!(detail["prompt"].as_str().unwrap().contains("Is the amount positive?"));
+    assert_eq!(detail["receipt"]["output"]["decision"]["value"], true);
+    assert_eq!(detail["receipt"]["llm_inference_id"], json!(inference));
+    assert!(!occurrence.to_string().contains(request["run_file"].as_str().unwrap()));
+}
+
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL rust_test and local HTTP"]
 async fn postgres_process_model_gate_releases_only_the_current_branch() {
@@ -110,6 +195,7 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
     };
     let store = InferenceStore::new(pool.clone());
     let (run, id) = launch().await;
+    Box::pin(verify_legacy_prompt(&pool, &store, id)).await;
     assert!(!store.can_access(id, Some(owner.id), None).await.unwrap());
     for _ in 0..2 {
         worker::execute(id, &store, &pool, None, &CancellationToken::new())
@@ -131,6 +217,7 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
         .bind(run).fetch_one(&pool).await.unwrap();
     assert_eq!(calls, 1);
     let browser = ControlServer::start(&pool).await;
+    Box::pin(inspect_gate(&pool, &browser, &owner, run, id)).await;
     let (cancelled, pending) = launch().await;
     for _ in 0..2 {
         let response = browser
@@ -334,6 +421,35 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
         .execute(&pool)
         .await
         .unwrap();
+    // A provider receipt may disappear after payment and before resumption.
+    // Never choose a branch from a summary or charge again for this attempt.
+    let (unreadable, pending) = launch().await;
+    worker::execute(pending, &store, &pool, None, &CancellationToken::new())
+        .await
+        .unwrap();
+    let damaged = sqlx::query(
+        "UPDATE llm_inference_attempts SET result=jsonb_set(result,'{run_file}',to_jsonb(repeat('0',64)))
+         WHERE inference_id=$1 AND status='completed' AND result ? 'run_file'",
+    )
+    .bind(pending)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(damaged.rows_affected(), 1);
+    assert!(scheduled_worker::step(&pool).await.unwrap());
+    worker::execute(pending, &store, &pool, None, &CancellationToken::new())
+        .await
+        .unwrap();
+    let (status, released): (String, bool) = sqlx::query_as(
+        "SELECT status, EXISTS(SELECT FROM process_node_runs WHERE run_id=$1 AND node_key IN ('Yes','No'))
+         FROM process_runs WHERE id=$1",
+    )
+    .bind(unreadable)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((status.as_str(), released), ("error", false));
+    assert_eq!(count.load(Ordering::SeqCst), 5);
     let (revoked, pending) = launch().await;
     sqlx::query("UPDATE public.process_definitions SET archived=true WHERE id=$1")
         .bind(definition)
@@ -350,7 +466,7 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
         .await
         .unwrap();
     assert_eq!(failed, "error");
-    assert_eq!(count.load(Ordering::SeqCst), 4);
+    assert_eq!(count.load(Ordering::SeqCst), 5);
     browser.close().await;
     server.abort();
 }

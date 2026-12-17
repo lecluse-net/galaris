@@ -201,6 +201,8 @@ async fn postgres_external_chat_uses_chat_wire_for_api_keys_without_loosening_co
         .bind(id).fetch_one(&pool).await.unwrap();
     assert_eq!(request["api_request"]["inline_image"], true);
     let sealed = authority["sealed_proxy_image"].as_str().unwrap();
+    assert!(sealed.starts_with("run-blob-v1:"));
+    assert!(!request.to_string().contains("Describe the synthetic pixel"));
     assert!(!sealed.contains(png) && !events.is_null());
     for public in [request, events] {
         let text = public.to_string();
@@ -484,10 +486,11 @@ async fn check_text_document(
         .unwrap()
         .parse()
         .unwrap();
-    let link:String=sqlx::query_scalar(
-        "SELECT request#>>'{api_request,document_embedding_call}' FROM public.llm_inferences WHERE id=$1"
-    ).bind(generation).fetch_one(pool).await.unwrap();
-    assert_eq!(link, call.to_string());
+    let restored = crate::app::llm::store::InferenceStore::new(pool.clone())
+        .read(generation)
+        .await
+        .unwrap();
+    assert_eq!(restored.request["api_request"]["document_embedding_call"], json!(call));
     let sent = provider.sent.lock().unwrap().last().unwrap()["messages"].to_string();
     assert!(
         sent.contains("hybrid") && sent.contains("Aurora 8731") && !sent.contains("PRIVATE-HEAD")
@@ -524,7 +527,7 @@ async fn check_journal(
 ) {
     for (prompt, expected) in [
         ("journal-burst", "é".repeat(32)),
-        ("journal-unicode", format!("x{}", "é".repeat(50_000))),
+        ("journal-unicode", format!("x{}", "é".repeat(160_000))),
     ] {
         let response = client
             .post(api)
@@ -558,22 +561,44 @@ async fn check_journal(
             .collect();
         assert_eq!(text.len(), expected.len());
         assert!(text == expected);
-        let (commits, largest, saved): (i64, i32, String) = sqlx::query_as(
-            "SELECT count(DISTINCT xmin::text), max(octet_length(payload#>>'{message,content}')),
-                    string_agg(payload#>>'{message,content}', '' ORDER BY inference_sequence)
-             FROM public.llm_call_events WHERE inference_id=$1 AND payload->>'kind'='message'
-                AND payload#>>'{message,content}' <> ''",
+        // The SQL journal only carries compact receipts. Read the actual
+        // transcript after the HTTP producer has disconnected.
+        let (attempt, compact): (Uuid, bool) = sqlx::query_as(
+            "SELECT a.id, a.result ? 'run_file' AND NOT EXISTS (
+               SELECT FROM public.llm_call_events WHERE inference_id=$1 AND payload->>'kind'='message'
+             ) FROM public.llm_inference_attempts a WHERE a.inference_id=$1",
         )
         .bind(id)
         .fetch_one(pool)
         .await
         .unwrap();
-        assert_eq!(saved.len(), expected.len(), "{prompt}: {commits} commits");
-        assert!(saved == expected);
-        assert!(largest <= 65_536, "{prompt}: largest fragment {largest}");
-        assert!(
-            commits <= 2,
-            "{prompt}: {commits} transactions for one response burst"
-        );
+        assert!(compact);
+        let store = crate::app::llm::store::InferenceStore::new(pool.clone());
+        let mut saved = String::new();
+        let mut cursor = 0;
+        let mut ended = false;
+        loop {
+            let page = store.read_events(id, attempt, cursor, 2).await.unwrap();
+            if page.events.is_empty() {
+                break;
+            }
+            for event in page.events {
+                assert!(!ended);
+                assert_eq!(event.sequence, cursor + 1);
+                cursor = event.sequence;
+                match event.data {
+                    crate::app::llm::store::EventData::Message { message, .. } => {
+                        let text = message["content"].as_str().unwrap();
+                        assert!(text.len() <= 65_536);
+                        saved.push_str(text);
+                    }
+                    crate::app::llm::store::EventData::Result { result } => {
+                        assert_eq!(result["success"], true);
+                        ended = true;
+                    }
+                }
+            }
+        }
+        assert!(ended && saved == expected);
     }
 }

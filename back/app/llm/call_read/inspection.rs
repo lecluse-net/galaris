@@ -128,11 +128,14 @@ pub(crate) async fn inspect(
         .bind(PRIVATE_REQUEST_FIELD)
         .bind(members)
         .bind(format!("{prefix}%"))
-        .fetch_optional(db)
+        .fetch_optional(&mut *db)
         .await
         .map_err(|_| Error::Storage)?
         .ok_or(Error::Forbidden)?;
-    let mut body = json!(trace.raw.public());
+    let detail = super::super::store::hydrate_trace(db, trace.raw.call.id)
+        .await
+        .map_err(|_| Error::Storage)?;
+    let mut body = json!(trace.raw.detail(detail));
     if let Some(id) = body["work_id"].as_str() {
         body["work_uri"] = json!(format!("galaris://work/{id}"));
     }
@@ -171,13 +174,26 @@ pub(crate) async fn round_calls(
         .bind(super::PRIVATE_REQUEST_FIELD)
         .bind(round)
         .bind(agent)
-        .fetch(db);
+        .fetch(&mut *db);
+    // Bound the SQL rows before loading file content, then enforce the
+    // export limit again on the same projection used by supervision.
+    const EXPORT_LIMIT: usize = 1_000_000;
+    let mut rows = Vec::new();
+    let mut bytes = 0;
+    while let Some(row) = calls.try_next().await.map_err(|_| Error::Storage)? {
+        bytes += serde_json::to_vec(&row.call).map_err(|_| Error::Storage)?.len();
+        if bytes > EXPORT_LIMIT {
+            return Err(Error::Forbidden);
+        }
+        rows.push(row);
+    }
+    drop(calls);
     let mut output = vec![];
     let mut size = 0;
-    while let Some(call) = calls.try_next().await.map_err(|_| Error::Storage)? {
-        let body = json!(call.public());
+    for call in RawCall::page(db, rows).await.map_err(|_| Error::Storage)? {
+        let body = json!(call);
         size += body.to_string().len();
-        if size > 1_000_000 {
+        if size > EXPORT_LIMIT {
             return Err(Error::Forbidden);
         }
         output.push(body);

@@ -30,6 +30,49 @@ fn signature(
     )))
 }
 
+// Only fixed selectors and field names belong in an approval preview. Keep
+// free text and the rest of the proposal inside the sealed worker turn.
+fn target_id(call: &EffectCall, field: &str) -> Option<i64> {
+    call.arguments.get(field)?.as_i64()
+}
+
+pub(crate) fn work_target(call: &EffectCall) -> String {
+    let mut parts = Vec::new();
+    for (field, label) in [
+        ("id", "item"),
+        ("agent_id", "agent"),
+        ("team_id", "team"),
+        ("project_id", "project"),
+        ("connection_id", "connection"),
+    ] {
+        if let Some(id) = target_id(call, field) {
+            parts.push(format!("{label} #{id}"));
+        }
+    }
+    if matches!(
+        call.tool_name.as_str(),
+        "team_list" | "team_members" | "agent_list"
+    ) {
+        let offset = target_id(call, "offset").unwrap_or(0);
+        let limit = target_id(call, "limit").unwrap_or(50);
+        parts.push(format!("offset {offset}, limit {limit}"));
+    }
+    // Distinguish private targets using the existing public operation
+    // reference, never a hash of the input or a provider-controlled ID.
+    let public = parts.len();
+    for field in [
+        "search", "team_name", "path", "url", "query", "message_ref", "params", "fields",
+    ] {
+        if call.arguments.contains_key(field) {
+            parts.push(format!("{field} redacted"));
+        }
+    }
+    if parts.is_empty() || parts.len() != public {
+        parts.push(format!("operation #{}", &call.operation_id.simple().to_string()[..8]));
+    }
+    parts.join(" · ")
+}
+
 pub(crate) async fn request(
     tx: &mut Tx<'_>,
     context: &Context,
@@ -72,7 +115,7 @@ pub(crate) async fn request(
         .and_then(Value::as_object)
         .unwrap_or(&call.arguments);
     let mut preview = fields.keys().cloned().collect::<Vec<_>>().join(", ");
-    if let Some(id) = args.get("id").and_then(Value::as_i64) {
+    if let Some(id) = target_id(call, "id") {
         preview = format!("#{id} · {preview}");
     }
     let config = hex::encode(

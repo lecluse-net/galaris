@@ -340,8 +340,8 @@ async fn linked_sources(
     let round = Uuid::new_v4();
     sqlx::query(
         "WITH inserted AS (
-            INSERT INTO conversation_rounds(id,room_id,status,execution_result,finished_at)
-            VALUES($1,$2,'SUCCEEDED',$3,now()) RETURNING id
+            INSERT INTO conversation_rounds(id,room_id,status,delivery_state,execution_result,finished_at)
+            VALUES($1,$2,'SUCCEEDED','SKIPPED',$3,now()) RETURNING id
          )
          INSERT INTO conversation_round_messages(round_id,message_id,role,sequence)
          SELECT id,$4,'input',1 FROM inserted",
@@ -353,6 +353,12 @@ async fn linked_sources(
     .execute(pool)
     .await
     .unwrap();
+    assert_eq!(get(client, url, bearer).await.1["total"], 1);
+    sqlx::query("UPDATE conversation_rounds SET delivery_state='DELIVERED' WHERE id=$1")
+        .bind(round)
+        .execute(pool)
+        .await
+        .unwrap();
     assert_eq!(get(client, url, bearer).await.1["total"], 2);
     sqlx::query("UPDATE conversation_rounds SET execution_result=jsonb_set(execution_result,'{messages,0,success}','false') WHERE id=$1")
         .bind(round).execute(pool).await.unwrap();

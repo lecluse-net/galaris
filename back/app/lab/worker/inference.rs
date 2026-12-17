@@ -3,6 +3,7 @@
 use super::RunClaim;
 use crate::{
     app::{
+        agent::execution::{matches_owned_input, submit_owned_in},
         harness::{
             contracts::{
                 AIResult, InferenceOrigin, InferenceRequest, ModelParameters, Output,
@@ -52,13 +53,15 @@ pub(super) fn merge_accounting(items: &[Value]) -> Value {
     cost::summary(&entries.iter().collect::<Vec<_>>())
 }
 
-async fn receipts(state: &AppState, ids: &[Uuid]) -> Result<Value, String> {
+async fn receipts(state: &AppState, id: Uuid) -> Result<Value, String> {
     let rows = sqlx::query_as::<_, cost::CostRow>(
-        "SELECT id AS call_id,purpose,status,cost,inference_cost,cost_estimated,is_subscription,
-         usage->'_galaris_cost' AS evidence FROM public.llm_calls WHERE id=ANY($1)
-         ORDER BY array_position($1,id)",
+        "SELECT c.id AS call_id,c.purpose,c.status,c.cost,c.inference_cost,
+         c.cost_estimated,c.is_subscription,c.usage->'_galaris_cost' AS evidence
+         FROM public.llm_inference_attempts a
+         JOIN public.llm_calls c ON c.inference_attempt_id=a.id
+         WHERE a.inference_id=$1 ORDER BY a.number,c.started_at,c.id",
     )
-    .bind(ids)
+    .bind(id)
     .fetch_all(&state.pool)
     .await
     .map_err(|_| STORAGE)?;
@@ -121,15 +124,14 @@ async fn execute(
     if let Some(turn) = tools {
         frozen["lab_functions"] = turn.clone();
     }
-    store
-        .create_in(&mut tx, id, &frozen, &authority, false)
+    submit_owned_in(&store, &mut tx, id, &frozen, &authority, false)
         .await
         .map_err(|_| STORAGE)?;
     tx.commit().await.map_err(|_| STORAGE)?;
     // Keep the large transport future off the scheduler stack. The physical
     // call owns its handles and is dropped with the current lease.
     let transport = state.clone();
-    async move {
+    let execution = async move {
         let journal = InferenceStore::new(transport.pool.clone());
         llm::worker::execute(
             id,
@@ -141,14 +143,21 @@ async fn execute(
         .await
     }
     .boxed()
-    .await
-    .map_err(|_| STORAGE)?;
-    // The shared consumer may have acquired the operation first.
-    let snapshot = tokio::time::timeout(Duration::from_secs(130), async {
+    .await;
+    // The shared consumer may have acquired the operation first. Read only
+    // status while waiting, even for a large captured dataset or retry.
+    let status = tokio::time::timeout(Duration::from_secs(130), async {
+        execution.map_err(|_| STORAGE)?;
         loop {
-            let snapshot = store.read(id).await.map_err(|_| STORAGE)?;
-            if snapshot.status.is_terminal() {
-                return Ok::<_, &str>(snapshot);
+            let status = sqlx::query_scalar::<_, InferenceState>(
+                "SELECT status::text FROM public.llm_inferences WHERE id=$1",
+            )
+            .bind(id)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(|_| STORAGE)?;
+            if status.is_terminal() {
+                return Ok::<_, &str>(status);
             }
             tokio::select! {
                 _=state.shutdown.cancelled()=>return Err(FAILED),
@@ -157,32 +166,26 @@ async fn execute(
         }
     })
     .await
-    .map_err(|_| FAILED)??;
-    let ids = snapshot
-        .attempts
-        .iter()
-        .flat_map(|attempt| attempt.call_ids.iter().copied())
-        .collect::<Vec<_>>();
-    let summary = receipts(state, &ids).await?;
-    total.cost += if summary["calls"] == 0 {
-        snapshot.cost
-    } else {
-        summary["recorded_cost"].as_f64().unwrap_or(snapshot.cost)
-    };
+    .map_err(|_| FAILED);
+    // A failed read of the accepted answer must not erase a paid attempt.
+    let summary = receipts(state, id).await?;
+    total.cost += summary["recorded_cost"].as_f64().ok_or(STORAGE)?;
     total.accounting = merge_accounting(&[total.accounting.take(), summary]);
-    if !matches!(
-        snapshot.status,
-        InferenceState::Completed | InferenceState::Failed
-    ) {
+    let status = status??;
+    if !matches!(status, InferenceState::Completed | InferenceState::Failed) {
         return Err(FAILED.into());
     }
-    let saved = snapshot
-        .attempts
-        .into_iter()
-        .last()
-        .and_then(|attempt| attempt.result)
+    let mut tx = state.pool.begin().await.map_err(|_| STORAGE)?;
+    let (saved, owner, settled, result) = store
+        .terminal_in(&mut tx, id)
+        .await
+        .map_err(|_| STORAGE)?
         .ok_or(FAILED)?;
-    serde_json::from_value(saved).map_err(|_| FAILED.into())
+    tx.commit().await.map_err(|_| STORAGE)?;
+    if owner != authority || status != settled || !matches_owned_input(&saved, &frozen) {
+        return Err(FAILED.into());
+    }
+    Ok(result)
 }
 
 fn output(result: AIResult, kind: &Output, tools: bool) -> Result<Value, String> {

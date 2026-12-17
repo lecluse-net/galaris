@@ -250,6 +250,7 @@ impl AIResult {
         self.success = false;
         self.result.clear();
         self.structured_output = None;
+        self.metadata.insert("error_code".into(), Value::String(error.code().into()));
         self.metadata
             .insert("error".into(), Value::String(error.to_string()));
     }
@@ -336,6 +337,28 @@ impl fmt::Display for InferenceError {
 }
 
 impl Error for InferenceError {}
+
+impl InferenceError {
+    /// Stable projection for consumers. Provider diagnostics stay private.
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::InvalidRequest(_) => "invalid_request",
+            Self::Forbidden => "forbidden",
+            Self::SubscriptionDenied => "subscription_denied",
+            Self::ModelNotFound => "model_not_found",
+            Self::Unavailable(_) => "unavailable",
+            Self::Provider(_) => "provider",
+            Self::Protocol(_) => "protocol",
+            Self::InvalidOutput(_) => "invalid_output",
+            Self::Cancelled => "outcome_unknown",
+            Self::Deadline => "deadline",
+            Self::BudgetExhausted => "budget_exhausted",
+            Self::RequestLimit(_) => "request_limit",
+            Self::OutputRetriesExhausted(_) => "output_retries_exhausted",
+            Self::Storage => "storage",
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

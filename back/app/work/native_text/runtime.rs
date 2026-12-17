@@ -287,7 +287,7 @@ async fn reconcile(
     let Some(work) = lock_owned(&mut tx, work_id).await? else {
         return Ok(None);
     };
-    let run = work.run()?;
+    let mut run = work.run()?;
     let step = run_step(&run);
     let parent_revoked = if work.planned_leaf {
         match validate_work_parent_in(&mut tx, work_id).await {
@@ -321,6 +321,9 @@ async fn reconcile(
         } else {
             None
         };
+        if terminal.is_some() {
+            run.restore_dispatch(&mut tx, work_id).await?;
+        }
         if !stopped && let Some(result) = &terminal {
             settle(&mut tx, store, &work, &run, result, false, encryption).await?;
             tx.commit().await.map_err(storage)?;
@@ -378,6 +381,7 @@ async fn reconcile(
     if let Some(result) =
         execution::record_outcome(store, &mut tx, run.inference_id, work.lease_token).await?
     {
+        run.restore_dispatch(&mut tx, work_id).await?;
         settle(&mut tx, store, &work, &run, &result, true, encryption).await?;
         tx.commit().await.map_err(storage)?;
         return Ok(None);
@@ -708,6 +712,10 @@ async fn settle_dispatch(
         (!lease_active).then_some(DISPATCH_EXPIRED),
         work.chat_work,
     );
+    if let Some(projection) = &mut dispatch_result {
+        crate::app::work::result_content::compact(tx, work.work_id, run.inference_id, projection)
+            .await.map_err(storage)?;
+    }
     if lease_active && dispatch_result.is_some() {
         match catalog::dispatch_targets(tx, work.agent_id).await {
             Ok(current) if dispatch.targets.as_ref() == Some(&current) => {}
@@ -1103,6 +1111,9 @@ async fn fail_dispatch(
     error: &str,
     lease_active: bool,
 ) -> Result<(), InferenceError> {
+    let mut output = output.clone();
+    crate::app::work::result_content::compact(tx, work.work_id, work.run()?.inference_id, &mut output)
+        .await.map_err(storage)?;
     let updated = sqlx::query(
         "UPDATE public.work SET status='ERROR',dispatch_result=$3,cost=$4,execution_result=$8,
              last_error=$5,feedback=$5,lease_token=NULL,lease_expires_at=NULL,
@@ -1265,7 +1276,7 @@ async fn handoff_dispatch(
     if updated.rows_affected() != 1 {
         return Err(InferenceError::Forbidden);
     }
-    execution::submit_in(store, tx, next.inference_id, &request, claim, lease).await?;
+    execution::reserve_operation(store, tx, next.inference_id, &request, claim, lease).await?;
     Ok(())
 }
 
@@ -1322,6 +1333,14 @@ async fn complete(
         metadata["model_code"] = json!(run.claim.model_code);
         metadata["model_fallback_used"] = json!(fallback);
     }
+    let compact = crate::app::work::result_content::compact(
+        tx, work.work_id, run.inference_id, &mut projection,
+    ).await.map_err(storage)?;
+    let feedback = feedback.map(|text| if compact {
+        crate::app::work::result_content::preview(text)
+    } else {
+        text.to_owned()
+    });
     let updated = sqlx::query(
         "UPDATE public.work SET status=$3::workstatus,execution_result=$4,cost=$5,feedback=$6,
              last_error=$7,lease_token=NULL,lease_expires_at=NULL,
@@ -1656,6 +1675,7 @@ mod tests {
                 targets: None,
                 choices: choices.choices().to_vec(),
                 executor,
+                private_executor: true,
                 executor_claim: claim,
                 executor_id: Uuid::new_v4(),
                 language: Language::Fr,
@@ -2039,7 +2059,8 @@ mod tests {
         persist_dispatch_attempt(tx, &run, lease, user, None)
             .await
             .expect("synthetic CREATE lease");
-        execution::submit_dispatch_in(store, tx, run.inference_id, &request, &run.claim, lease, None)
+        execution::submit_dispatch_in(store, tx, run.inference_id, &request, &run.claim, lease,
+            &run.dispatch.as_ref().unwrap().executor, None)
             .await?;
         Ok((run, request))
     }

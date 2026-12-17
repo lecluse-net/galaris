@@ -30,6 +30,17 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
                 Err(_) => tracing::warn!("LLM trace retention timed out"),
             }
         }
+        // Keep disk maintenance off the claim loop and out of the SQL trace
+        // transaction. Both cleanup passes can resume after interruption.
+        tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => return,
+            result = timeout(Duration::from_secs(30), super::store::files::prune_orphans(&pool)) => match result {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "Could not reclaim expired execution files"),
+                Err(_) => tracing::warn!("Execution file retention timed out"),
+            }
+        }
     }
 }
 
@@ -61,7 +72,7 @@ async fn prune(db: &mut PgConnection, before: DateTime<Utc>) -> Result<u64, sqlx
          supervisable_calls AS NOT MATERIALIZED (
            SELECT id FROM public.llm_calls
            WHERE deleted_at IS NULL AND completed_at<$1 AND updated_at<$1
-             AND status IN ('completed','error','cancelled')
+             AND status IN ('completed','error','cancelled','failed')
          )\n",
         include_str!("call_retention.sql"),
         include_str!("call_archive.sql"),

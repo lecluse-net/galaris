@@ -6,7 +6,7 @@ use crate::app::{
     harness::checkpoint::{Checkpoint, RigCheckpoint, RigProgress},
     llm::rig::ToolTurn,
     mcp::native::{self, Binding, Context, Definition, Outcome},
-    work::execution::checkpoint::{self, MAX_TRANSCRIPT_BYTES},
+    work::execution::checkpoint::{self, Kind, MAX_TRANSCRIPT_BYTES},
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -97,6 +97,7 @@ pub(super) mod mail;
 pub(super) mod probe;
 mod memory_search;
 mod conversation_approval;
+mod approval_checkpoint;
 #[cfg(target_os="linux")]
 pub(super) mod media;
 fn advance_wire(wire: &ToolTurn, reads: &[Read]) -> Result<ToolTurn, InferenceError> {
@@ -204,7 +205,26 @@ impl Turn {
         names
     }
 
-    pub(super) async fn verify(
+    /// The provider ran outside the admission transaction. Lock the room
+    /// again before verifying receipts or locking the approval owner, even
+    /// when the very first tool call asks for permission.
+    pub(super) async fn verify_reply(
+        &self,
+        tx: &mut Tx<'_>,
+        encryption: Option<&Encryption>,
+    ) -> Result<(), InferenceError> {
+        let origin = match &self.context {
+            Context::Conversation { claim, .. } => Some(claim.origin()),
+            Context::Deep { claim, .. } => Some(claim.origin()),
+            Context::Work { .. } => None,
+        };
+        if let Some(origin) = origin {
+            conversation::inference::lock_directory_room(tx, origin).await?;
+        }
+        self.verify(tx, encryption).await
+    }
+
+    async fn verify(
         &self,
         tx: &mut Tx<'_>,
         encryption: Option<&Encryption>,
@@ -379,7 +399,11 @@ impl Turn {
                 definitions: Vec::new(),
                 chain: self.chain.clone(),
             };
-            return Ok(Progress::Deferred(Box::new(PendingBatch { turn, chain, batch })));
+            let pending = Box::new(PendingBatch { turn, chain, batch });
+            if waiting {
+                pending.checkpoint(tx, inference, call_id, encryption.ok_or(InferenceError::Forbidden)?).await?;
+            }
+            return Ok(Progress::Deferred(pending));
         }
         if batch.queued.iter().any(|(_, binding)| native::service_skill::direct(binding)) {
             if batch.queued.len() != 1 {
@@ -742,6 +766,13 @@ pub(super) async fn resume(
     key: Option<&Encryption>,
     shutdown: &CancellationToken,
 ) -> Result<Resume, InferenceError> {
+    if matches!(request.origin, InferenceOrigin::Work { .. } | InferenceOrigin::Conversation { .. })
+        && let Some(restored) = Box::pin(approval_checkpoint::resume(
+            store, pool, request, claim, key, shutdown
+        )).await?
+    {
+        return Ok(restored);
+    }
     let InferenceOrigin::Work {
         work_id,
         attempt_id,
@@ -840,6 +871,7 @@ pub(super) async fn resume(
     if native::console::command(&held.call.tool_name) {
         native::console::validate(&held.binding, &held.call, &turn.chain.reads)?;
     }
+    approval_checkpoint::locked(&mut tx, claim).await?;
     if let Some(job) = native::prepare_dispatch(
         &mut tx,
         &turn.context,
@@ -850,6 +882,7 @@ pub(super) async fn resume(
     )
     .await?
     {
+        approval_checkpoint::locked(&mut tx, claim).await?;
         tx.commit().await.map_err(|_| InferenceError::Storage)?;
         // The image provider has its own permit. Renew the parent inference
         // independently and settle the paid request even if the caller stops.
@@ -888,6 +921,7 @@ pub(super) async fn resume(
         )
         .await?;
         turn.verify(&mut tx, Some(key)).await?;
+        approval_checkpoint::locked(&mut tx, claim).await?;
     }
     let outcome = native::resume(
         &mut tx,
@@ -922,6 +956,7 @@ pub(super) async fn resume(
     if cleared.rows_affected() != 1 {
         return Err(InferenceError::Forbidden);
     }
+    let first = batch.first;
     let progress = turn
         .dispatch(&mut tx, claim.lease.inference_id, key, next, batch)
         .await?;
@@ -933,6 +968,13 @@ pub(super) async fn resume(
         Progress::Screenshot(_) | Progress::Media(_) =>return Err(InferenceError::Forbidden),
         Progress::Deferred(_) | Progress::Probe(_) | Progress::Mail(_) | Progress::Process(_) | Progress::Children(_) | Progress::Input(_) | Progress::Summary(_) => return Err(InferenceError::Forbidden),
         Progress::Continue(chain) => {
+            if claim.request.get("run_file").is_some() {
+                turn.save_batch(
+                    &mut tx, claim.lease.inference_id, claim.lease.attempt_id, predecessor,
+                    key, &chain, &Batch { first, queued: Default::default() },
+                ).await?;
+            }
+            approval_checkpoint::locked(&mut tx, claim).await?;
             Resume::Continue(NextCall::Tools(predecessor, Box::new(chain)))
         }
         Progress::Waiting(request) => {

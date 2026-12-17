@@ -82,7 +82,7 @@ async fn read(
             WHERE m.id=c.llm_id AND m.deleted_at IS NULL AND p.deleted_at IS NULL FOR SHARE OF m,p
          ) model ON true
          WHERE c.id=$1 AND c.deleted_at IS NULL AND c.status IN ('completed','success')
-           AND c.system_prompt ILIKE ANY($2::text[])
+           AND (c.system_prompt ILIKE ANY($2::text[]) OR (c.system_prompt='' AND c.purpose=$5))
            AND ($4 IS NULL OR w.id=$4)
            AND ($3::integer IS NULL OR EXISTS (
              SELECT FROM public.agents a WHERE a.deleted_at IS NULL AND a.user_id=$3
@@ -104,9 +104,13 @@ async fn read(
     .bind(markers(mechanism))
     .bind(owner)
     .bind(work)
+    .bind(trace::purpose(mechanism))
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| missing(headers))?;
+    if !trace::restore_call(tx, source, markers(mechanism), &mut row.journal).await? {
+        return Err(missing(headers));
+    }
     if let Some(binding) = row.binding {
         row.journal["reference"]["binding"] = json!(fingerprint(&binding));
     }

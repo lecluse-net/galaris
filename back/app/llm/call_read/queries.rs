@@ -49,9 +49,9 @@ pub(in crate::app::llm) async fn list(
         .bind(query.process)
         .bind(query.room)
         .bind(query.limit.unwrap_or(50))
-        .fetch_all(db)
+        .fetch_all(&mut *db)
         .await?;
-    Ok(calls.into_iter().map(RawCall::public).collect())
+    RawCall::page(db, calls).await
 }
 
 #[derive(Serialize, FromRow)]
@@ -107,10 +107,10 @@ pub(in crate::app::llm) async fn history(
         .bind(query.errors)
         .bind(query.size)
         .bind(query.offset)
-        .fetch_all(db)
+        .fetch_all(&mut *db)
         .await?;
     Ok(Page {
-        items: calls.into_iter().map(RawCall::public).collect(),
+        items: RawCall::page(db, calls).await?,
         page: query.page,
         page_size: query.size,
         total: summary.total,

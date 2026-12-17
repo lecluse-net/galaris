@@ -1318,6 +1318,37 @@ async fn assert_directory_boundaries(
             panic!("missing pause")
         };
         native::verify_conversation_control(&mut controls, &ctx, control, &pause, &held).await?;
+        // A Chat control needs a fresh read at dispatch. Its sealed receipt
+        // must survive the scheduler advancing before the model replies.
+        let resume = action("work_resume", EffectPolicy::NonIdempotent);
+        let release = binding("work_resume");
+        let read_again = action("work_get", EffectPolicy::Read);
+        let Outcome::Completed(content) =
+            native::invoke(&mut controls, &ctx, read, &read_again).await?
+        else { panic!("missing paused Work") };
+        let observed = native::ToolReceipt {
+            memory_query: None, attachment: None, call: read_again, content,
+            binding: read.clone(), rejected: false, approval: None,
+        };
+        let Outcome::Completed(resumed) = native::invoke_conversation_control(
+            &mut controls, &ctx, release, &resume, std::slice::from_ref(&observed),
+        ).await? else { panic!("missing resume receipt") };
+        let snapshot: serde_json::Value = serde_json::from_str(resumed.as_str().unwrap())?;
+        assert_eq!(snapshot["action"], "resumed");
+        assert_eq!(snapshot["paused"], false);
+        assert!(matches!(native::invoke_conversation_control(
+            &mut controls, &ctx, release, &resume, &[observed],
+        ).await?, Outcome::Rejected(_)));
+        sqlx::query("UPDATE public.work SET status='DISPATCH', revision=revision+1 WHERE id=$1")
+            .bind(item).execute(&mut *controls).await?;
+        native::verify_conversation_control(&mut controls, &ctx, release, &resume, &resumed)
+            .await.expect("a scheduler transition must not erase the accepted resume");
+        native::verify_conversation_control(&mut controls, &ctx, control, &pause, &held).await?;
+        let mut wrong_target = resume.clone();
+        wrong_target.arguments.insert("work_id".into(), json!(format!("galaris://work/{}",Uuid::new_v4())));
+        assert!(native::verify_conversation_control(
+            &mut controls, &ctx, release, &wrong_target, &resumed,
+        ).await.is_err());
         sqlx::query("DELETE FROM public.role_privileges WHERE role_id=$1")
             .bind(role)
             .execute(&mut *controls)
@@ -1327,6 +1358,9 @@ async fn assert_directory_boundaries(
                 .await
                 .is_err()
         );
+        assert!(native::verify_conversation_control(
+            &mut controls, &ctx, release, &resume, &resumed,
+        ).await.is_err());
         controls.rollback().await?;
     }
     let wrong = Context::Conversation {

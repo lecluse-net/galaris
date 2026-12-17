@@ -61,10 +61,13 @@ async fn stop<const PILOT: bool>(
         "Cet appel ne dispose pas de commande d’arrêt. Utilisez les commandes du travail ou du processus associé.",
         "此调用没有停止命令。"
     ])))?;
-    store::stop_physical_call(&mut tx, id, attempt, owner, PILOT)
+    let stopped = store::stop_physical_call(&mut tx, id, attempt, owner, PILOT)
         .await
         .map_err(|e| inference_router::map_store_error(e, &headers))?;
     tx.commit().await?;
+    if let Some(run) = stopped {
+        store::stream::fence(run, attempt);
+    }
     Ok(StatusCode::ACCEPTED)
 }
 

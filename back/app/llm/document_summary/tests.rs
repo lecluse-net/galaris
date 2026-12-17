@@ -200,6 +200,23 @@ async fn postgres_document_summary_uses_one_traced_call_and_never_accepts_invali
     assert_eq!(traces[0].1, "completed");
     assert_eq!(traces[1].1, "failed");
     let trace_id = traces[0].0;
+    let (request, result): (Value, Value) = sqlx::query_as(
+        "SELECT i.request,a.result FROM llm_inferences i
+         JOIN llm_inference_attempts a ON a.inference_id=i.id AND a.number=i.generation
+         WHERE i.id=$1",
+    )
+    .bind(trace_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(request["run_file"].is_string() && result["run_file"].is_string());
+    assert!(!request.to_string().contains("Synthetic contents"));
+    assert!(!result.to_string().contains("Résumé synthétique valide."));
+    let (_, committed) = InferenceStore::new(pool.clone())
+        .current_result(trace_id)
+        .await
+        .unwrap();
+    assert_eq!(super::description(committed.as_ref()).unwrap(), description);
     for (_, _, input, output, cost, user, agent) in traces {
         assert_eq!((input, output), (7, 3));
         assert!((cost - 0.013).abs() < 1e-10);
