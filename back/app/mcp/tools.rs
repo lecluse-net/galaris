@@ -1378,6 +1378,7 @@ pub(super) fn reserved(name: &str) -> bool {
     name == caps::WORK_RUN.name
         || name == caps::SERVICES_LIST.name
         || name == caps::console::STATUS.name
+        || caps::console::Operation::from_name(name).is_some()
         || name == caps::search::SEARCH_WEB.name
         || Tool::registered().any(|tool| tool.name() == name)
         || PROJECT.iter().any(|tool| tool.name == name)

@@ -2040,23 +2040,41 @@
         "type": "object",
         "properties": {
           "command": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32768
           },
           "cwd": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "default": "."
           },
-          "timeout_s": {}
+          "timeout_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 1,
+                "maximum": 86400
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
         },
         "required": [
           "command"
-        ]
+        ],
+        "additionalProperties": false
       },
       "effect": null,
       "service": "console",
       "name": "console_exec",
       "description": "Execute a shell command on the agent's persistent SSH machine and wait for completion. Use for short bounded steps. Run long tests/builds separately with console_start, then console_poll the same run_id until terminal. cwd is relative to the Unix home, ~/..., or an absolute path inside that home.",
       "default": "ask",
-      "conversation": true,
+      "conversation": false,
       "enabled": false,
       "requires": [
         "console_execution"
@@ -2071,22 +2089,27 @@
         "type": "object",
         "properties": {
           "cursor": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 18446744073709551615,
+            "default": 0
           },
           "run_id": {
-            "type": "string"
+            "type": "string",
+            "format": "uuid"
           }
         },
         "required": [
           "run_id"
-        ]
+        ],
+        "additionalProperties": false
       },
       "effect": null,
       "service": "console",
       "name": "console_poll",
-      "description": "Read new bounded output from a durable console run starting at cursor.",
+      "description": "Read bounded output from a command in this Work. Pass the last returned cursor to read only new bytes.",
       "default": "enabled",
-      "conversation": true,
+      "conversation": false,
       "enabled": false,
       "requires": [
         "console_execution"
@@ -2101,22 +2124,28 @@
         "type": "object",
         "properties": {
           "command": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32768
           },
           "cwd": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "default": "."
           }
         },
         "required": [
           "command"
-        ]
+        ],
+        "additionalProperties": false
       },
       "effect": null,
       "service": "console",
       "name": "console_start",
-      "description": "Start a durable command through galaris-exec v2 and return its run_id. Check console_status.operation_recovery_available first. Use for long tests/builds, separately from file edits or publication. Poll this run_id; do not start a duplicate.",
+      "description": "Start a durable SSH command with galaris-exec v2 or v3. Check console_status.operation_recovery_available first. Poll the returned run_id in this Work, never start a duplicate.",
       "default": "ask",
-      "conversation": true,
+      "conversation": false,
       "enabled": false,
       "requires": [
         "console_execution"
@@ -2129,14 +2158,15 @@
       "work": true,
       "schema": {
         "type": "object",
-        "properties": {}
+        "properties": {},
+        "additionalProperties": false
       },
       "effect": null,
       "service": "console",
       "name": "console_status",
       "description": "Check the configured SSH console, home, SFTP, and enhanced session support.",
       "default": "enabled",
-      "conversation": true,
+      "conversation": false,
       "enabled": false,
       "requires": [
         "console_execution"
@@ -2151,19 +2181,21 @@
         "type": "object",
         "properties": {
           "run_id": {
-            "type": "string"
+            "type": "string",
+            "format": "uuid"
           }
         },
         "required": [
           "run_id"
-        ]
+        ],
+        "additionalProperties": false
       },
       "effect": null,
       "service": "console",
       "name": "console_stop",
       "description": "Stop the complete process group of a durable console run.",
       "default": "ask",
-      "conversation": true,
+      "conversation": false,
       "enabled": false,
       "requires": [
         "console_execution"
@@ -2178,23 +2210,27 @@
         "type": "object",
         "properties": {
           "data": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
           },
           "run_id": {
-            "type": "string"
+            "type": "string",
+            "format": "uuid"
           }
         },
         "required": [
           "run_id",
           "data"
-        ]
+        ],
+        "additionalProperties": false
       },
       "effect": null,
       "service": "console",
       "name": "console_write",
-      "description": "Write UTF-8 data to the stdin of a durable console run.",
+      "description": "Write up to 4096 UTF-8 bytes to stdin of a running command from this Work. Include a newline when the program expects Enter.",
       "default": "ask",
-      "conversation": true,
+      "conversation": false,
       "enabled": false,
       "requires": [
         "console_execution"

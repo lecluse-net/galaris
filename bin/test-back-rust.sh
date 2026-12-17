@@ -165,6 +165,10 @@ agent_database_tests() {
                     return 1
                 fi
             }
+            if [ "$1" = "--console-admin" ]; then
+                required_test app::console::bound::command::tests::embedded_ssh_console_preserves_command_identity
+                exit 0
+            fi
             if [ "$1" = "--filter" ]; then
                 result=$(cargo test --release --locked --offline --bin galaris-backend \
                     "$4" -- --include-ignored --test-threads=1) || {
@@ -319,7 +323,7 @@ if [[ "$scope" == "--checkout" ]]; then
 fi
 
 if [[ "$scope" == "--console-admin" ]]; then
-    "${compose[@]}" build backend ssh-executor
+    "${compose[@]}" build backend ssh-executor unit
     "${compose[@]}" up --detach --wait --wait-timeout 60 postgres ssh-executor
     "${compose[@]}" run --rm --no-deps backend dbadmin synchronize --mode test >/dev/null
     "${compose[@]}" up --detach --wait --wait-timeout 60 backend

@@ -625,6 +625,7 @@
       {
         "files": [
           "back/app/console/bound.rs",
+          "back/app/console/bound/command.rs",
           "back/app/console/files.rs",
           "back/app/console/legacy.rs",
           "back/app/console/native.rs",
@@ -1948,13 +1949,6 @@
       },
       {
         "files": [
-          "back/app/llm/worker/tools/probe.rs"
-        ],
-        "source": "app.llm",
-        "target": "app.browser"
-      },
-      {
-        "files": [
           "back/app/llm/worker/tools/screenshot.rs"
         ],
         "source": "app.llm",
@@ -1978,9 +1972,7 @@
       },
       {
         "files": [
-          "back/app/llm/analysis_read.rs",
-          "back/app/llm/worker/tools.rs",
-          "back/app/llm/worker/tools/probe.rs"
+          "back/app/llm/analysis_read.rs"
         ],
         "source": "app.llm",
         "target": "app.file_share"
@@ -2371,8 +2363,7 @@
           "back/app/llm/provider_router/quota.rs",
           "back/app/llm/provider_specialized.rs",
           "back/app/llm/store.rs",
-          "back/app/llm/worker/tools/media.rs",
-          "back/app/llm/worker/tools/probe.rs"
+          "back/app/llm/worker/tools/media.rs"
         ],
         "source": "app.llm",
         "target": "core.http"
@@ -2426,7 +2417,8 @@
       },
       {
         "files": [
-          "back/app/mcp/native/browser.rs"
+          "back/app/mcp/native/browser.rs",
+          "back/app/mcp/native/probe.rs"
         ],
         "source": "app.mcp",
         "target": "app.browser"
@@ -2465,6 +2457,8 @@
       {
         "files": [
           "back/app/mcp/native.rs",
+          "back/app/mcp/native/approval.rs",
+          "back/app/mcp/native/console.rs",
           "back/app/mcp/tools.rs"
         ],
         "source": "app.mcp",
@@ -2506,6 +2500,7 @@
       {
         "files": [
           "back/app/mcp/native.rs",
+          "back/app/mcp/native/probe.rs",
           "back/app/mcp/tools.rs"
         ],
         "source": "app.mcp",
@@ -2623,6 +2618,7 @@
         "files": [
           "back/app/mcp/native.rs",
           "back/app/mcp/native/approval.rs",
+          "back/app/mcp/native/console.rs",
           "back/app/mcp/native/control.rs",
           "back/app/mcp/native/delegation.rs",
           "back/app/mcp/native/recipient.rs",
@@ -2660,6 +2656,7 @@
       {
         "files": [
           "back/app/mcp/native/audio_message.rs",
+          "back/app/mcp/native/probe.rs",
           "back/app/mcp/principal.rs",
           "back/app/mcp/tokens.rs",
           "back/app/mcp/tools/voices.rs",
@@ -3601,6 +3598,14 @@
       },
       {
         "files": [
+          "back/app/services/team_directory/approval.rs",
+          "back/app/services/team_directory/approval/dispatch.rs"
+        ],
+        "source": "app.services",
+        "target": "app.console"
+      },
+      {
+        "files": [
           "back/app/services/authorization_read.rs",
           "back/app/services/runtime_grants.rs",
           "back/app/services/team_directory/approval/inspection.rs"
@@ -3634,6 +3639,7 @@
         "files": [
           "back/app/services/authorization_read_router.rs",
           "back/app/services/delegated_definition.rs",
+          "back/app/services/native_capabilities/console.rs",
           "back/app/services/service_detail.rs",
           "back/app/services/team_directory/approval.rs",
           "back/app/services/team_directory/members.rs"
@@ -5680,12 +5686,12 @@
         },
         {
           "count": 6,
-          "module": "app.browser",
+          "module": "app.console",
           "modules": [
-            "app.document",
-            "app.dream",
+            "app.agent",
+            "app.code",
+            "app.connection",
             "app.file_share",
-            "app.llm",
             "app.mcp",
             "app.services"
           ]
@@ -5740,13 +5746,13 @@
         },
         {
           "count": 5,
-          "module": "app.console",
+          "module": "app.browser",
           "modules": [
-            "app.agent",
-            "app.code",
-            "app.connection",
+            "app.document",
+            "app.dream",
             "app.file_share",
-            "app.mcp"
+            "app.mcp",
+            "app.services"
           ]
         },
         {
@@ -6131,10 +6137,9 @@
       ],
       "fan_out": [
         {
-          "count": 42,
+          "count": 41,
           "module": "app.llm",
           "modules": [
-            "app.browser",
             "app.chat",
             "app.contact",
             "app.dream",
@@ -6211,13 +6216,14 @@
           ]
         },
         {
-          "count": 25,
+          "count": 26,
           "module": "app.services",
           "modules": [
             "app.agent",
             "app.browser",
             "app.calendar",
             "app.connection",
+            "app.console",
             "app.conversation",
             "app.dispatch",
             "app.document",
@@ -6957,7 +6963,7 @@
     "mcp_tools": [
       {
         "file": "back/app/services/native_capabilities/console.rs",
-        "line": 4,
+        "line": 6,
         "module": "app.services",
         "name": "console_status",
         "namespace": "console"

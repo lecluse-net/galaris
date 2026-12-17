@@ -84,6 +84,7 @@ fn preview_change(input: &DirectoryApprovalInput) -> Option<String> {
 impl Titles {
     fn for_read(&self, read: Action, service_skill: bool) -> &'static str {
         match read {
+            Action::Console(op) => op.tool().description,
             Action::Browser(tool) => tool.description,
             Action::SearchWeb => super::native_capabilities::search::SEARCH_WEB.description,
             Action::MailProcess=>"Allow processing of one incoming email",
@@ -548,6 +549,7 @@ const TEAM_APPROVALS: &str = "SELECT request.id, request.agent_id, request.appro
          OR (NOT request.dispatch_expected AND jsonb_typeof(service.mail_config)='object' AND request.capability_name='mail_process' AND (request.context_key LIKE 'principal:%' OR request.context_key LIKE 'work:%'))
          OR (NOT request.dispatch_expected AND jsonb_typeof(service.mail_config)='object' AND request.capability_name IN ('mail_set_flags','mail_move','mail_trash','mail_send','mail_reply','mail_forward') AND (request.context_key LIKE 'principal:%' OR request.context_key LIKE 'work:%'))
          OR (NOT request.dispatch_expected AND service.code='browser' AND request.capability_name IN ('search_web','browser_open','browser_navigate','browser_content','browser_screenshot','browser_click','browser_type','browser_press','browser_scroll','browser_back') AND request.context_key LIKE 'work:%')
+         OR (NOT request.dispatch_expected AND service.code='console' AND request.capability_name IN ('console_exec','console_start','console_poll','console_write','console_stop') AND request.context_key LIKE 'work:%')
          OR (NOT request.dispatch_expected AND service.code='file_sharing' AND request.capability_name='file_create' AND request.context_key LIKE 'work:%')
          OR (NOT request.dispatch_expected AND service.code='agent' AND (request.capability_name IN ('team_list','team_members','agent_list') OR ((request.capability_name IN ('agent_harness_set','agent_harness_reset')) AND (request.context_key LIKE 'work:%' OR request.context_key LIKE 'principal:%')))))
       AND request.runtime='internal' AND (request.context_key LIKE 'deep:%:submission:%' OR
@@ -761,7 +763,12 @@ pub(super) async fn detail(
     let service_skill = parked.as_ref().is_some_and(|(proposal, _)| proposal.service_skill().is_some());
     let change_preview = parked
         .as_ref()
-        .and_then(|(proposal, _)| preview_change(&proposal.arguments));
+        .and_then(|(proposal, _)| match &proposal.arguments {
+            // Only the person deciding this action needs the exact shell
+            // input. Keep it out of list responses and supervisory views.
+            DirectoryApprovalInput::Console(_, args, _) if can_answer => Some(args.to_string()),
+            other => preview_change(other),
+        });
     let cancellation = if can_revoke && request.managed_by(&scope) {
         match request.status.as_str() {
             "pending" => parked,

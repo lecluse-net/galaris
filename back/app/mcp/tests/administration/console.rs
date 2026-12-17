@@ -30,7 +30,23 @@ pub(super) async fn exercise(
             .iter()
             .any(|t| t["name"] == "console_status")
     };
-    assert!(listed(response(list(), StatusCode::OK).await));
+    let catalogue = response(list(), StatusCode::OK).await;
+    for (name, args) in [
+        ("console_exec", json!({"command":"printf synthetic"})),
+        ("console_start", json!({"command":"printf synthetic"})),
+        ("console_poll", json!({"run_id":Uuid::new_v4()})),
+        ("console_write", json!({"run_id":Uuid::new_v4(),"data":"hello"})),
+        ("console_stop", json!({"run_id":Uuid::new_v4()})),
+    ] {
+        assert!(!catalogue["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == name));
+        let call = modern(client, url, token, "tools/call", json!({"name":name,"arguments":args}));
+        let denied = tokio::select! {
+            reply = response(call, StatusCode::OK) => reply,
+            _ = fixture.server.accept() => panic!("Public MCP token opened an SSH channel for {name}"),
+        };
+        assert_eq!(denied["result"]["isError"], true, "{denied}");
+    }
+    assert!(listed(catalogue));
     let wrong = response(invoke(json!({"host":"other.example.test"})), StatusCode::OK).await;
     assert_eq!(wrong["result"]["isError"], true);
     let advice: Value = serde_json::from_str(wrong["result"]["content"][0]["text"].as_str().unwrap())

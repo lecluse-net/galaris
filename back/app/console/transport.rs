@@ -125,12 +125,12 @@ pub(super) fn fixed_command(
     Ok((status, output))
 }
 
-fn probe_helper(session: &Session, deadline: Instant) -> Result<Option<String>, ReadError> {
+pub(super) fn probe_helper(session: &Session, deadline: Instant) -> Result<Option<(String, &'static str)>, ReadError> {
     // Both names are fixed. No path returned by the remote shell is executed.
     let mut observed = None;
-    for probe in [
-        "test -x \"$HOME/.galaris/bin/galaris-exec\" && \"$HOME/.galaris/bin/galaris-exec\" --version",
-        "command -v galaris-exec >/dev/null 2>&1 && galaris-exec --version",
+    for (probe, executable) in [
+        ("test -x \"$HOME/.galaris/bin/galaris-exec\" && \"$HOME/.galaris/bin/galaris-exec\" --version", "\"$HOME/.galaris/bin/galaris-exec\""),
+        ("command -v galaris-exec >/dev/null 2>&1 && galaris-exec --version", "galaris-exec"),
     ] {
         let (exit, value) = fixed_command(session, deadline, probe, 1024)?;
         if exit == 0
@@ -142,9 +142,9 @@ fn probe_helper(session: &Session, deadline: Instant) -> Result<Option<String>, 
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
         {
             if version == "2" {
-                return Ok(Some(version.to_owned()));
+                return Ok(Some((version.to_owned(), executable)));
             }
-            observed.get_or_insert_with(|| version.to_owned());
+            observed.get_or_insert_with(|| (version.to_owned(), executable));
         }
     }
     Ok(observed)
@@ -163,7 +163,7 @@ pub(super) async fn helper_version(
             native::verify_active(&key, session, &sftp, &home, deadline)?;
             Ok(Some("3".into()))
         } else {
-            probe_helper(session, deadline)
+            Ok(probe_helper(session, deadline)?.map(|(version, _)| version))
         }
     })
     .await
@@ -212,7 +212,7 @@ pub(super) async fn status(
             native::verify_active(key, session, &sftp, &verified_home, deadline)?;
             Some("3".into())
         } else {
-            probe_helper(session, deadline)?
+            probe_helper(session, deadline)?.map(|(version, _)| version)
         };
         Ok(ConsoleStatus {
             reachable: true,

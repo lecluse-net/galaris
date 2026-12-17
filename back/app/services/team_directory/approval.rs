@@ -148,6 +148,7 @@ pub(crate) struct DirectoryApprovalProposal {
 
 #[derive(Clone)]
 pub(crate) enum DirectoryApprovalInput {
+    Console(crate::app::services::native_capabilities::console::Operation, Value, [u8; 32]),
     Browser(&'static crate::app::services::native_capabilities::Tool, Value, Option<[u8; 32]>),
     SearchWeb(Value),
     Mail(crate::bridge::mail::agent::Proposal),
@@ -172,7 +173,7 @@ impl DirectoryApprovalInput {
     fn value(&self) -> Result<Value, InferenceError> {
         match self {
             Self::Mail(item)=>serde_json::to_value(item),
-            Self::Browser(_, value, _) | Self::SearchWeb(value) | Self::Inspect(_, value) | Self::CreateFile(value) => return Ok(value.clone()),
+            Self::Console(_, value, _) | Self::Browser(_, value, _) | Self::SearchWeb(value) | Self::Inspect(_, value) | Self::CreateFile(value) => return Ok(value.clone()),
             Self::Service(change) => return Ok(change.args.clone()),
             Self::AgentAdmin(change) => return Ok(change.arguments.clone()),
             Self::List(arguments) => {
@@ -197,7 +198,7 @@ impl DirectoryApprovalInput {
         binding: Binding,
     ) -> Result<DirectoryReadOutcome, InferenceError> {
         match self {
-            Self::Browser(..) | Self::SearchWeb(_) | Self::Mail(_) | Self::Inspect(..) | Self::Service(_) | Self::AgentAdmin(_) | Self::CreateFile(_) => {
+            Self::Console(..) | Self::Browser(..) | Self::SearchWeb(_) | Self::Mail(_) | Self::Inspect(..) | Self::Service(_) | Self::AgentAdmin(_) | Self::CreateFile(_) => {
                 Err(InferenceError::Forbidden)
             }
             Self::List(arguments) => binding
@@ -265,6 +266,7 @@ impl ApprovalProof {
         }
         let data = canonical(&payload)?;
         let domain: &[u8] = match proposal.read() {
+            Action::Console(op) => op.tool().name.as_bytes(),
             Action::Browser(tool) => tool.name.as_bytes(),
             Action::SearchWeb => b"galaris-search-web-proof/v1:",
             Action::MailProcess=>b"galaris-mail-processing-proof/v1:",
@@ -378,6 +380,7 @@ impl DirectoryApprovalProposal {
 
     pub(crate) fn read(&self) -> Action {
         match &self.arguments {
+            DirectoryApprovalInput::Console(op, _, _) => Action::Console(*op),
             DirectoryApprovalInput::Browser(tool, _, _) => Action::Browser(tool),
             DirectoryApprovalInput::SearchWeb(_) => Action::SearchWeb,
             DirectoryApprovalInput::Mail(item)=>match item.operation(){crate::app::services::native_capabilities::mail::Read::Change(op)=>Action::MailChange(op),_=>Action::MailProcess},
@@ -402,7 +405,7 @@ impl DirectoryApprovalProposal {
                 | Action::Change(_)
         ) && matches!(context, ApprovalContext::Deep(_)))
             || (matches!(self.read(),Action::MailProcess|Action::MailChange(_)) && matches!(context,ApprovalContext::Deep(_)))
-            || (matches!(self.read(), Action::CreateFile | Action::SearchWeb | Action::Browser(_))
+            || (matches!(self.read(), Action::CreateFile | Action::SearchWeb | Action::Browser(_) | Action::Console(_))
                 && !matches!(context, ApprovalContext::Work { .. }))
             || self.agent_id <= 0
             || self.operation_id.is_nil()
@@ -452,6 +455,7 @@ impl Snapshot {
         } = identity;
         let context_snapshot = context.snapshot();
         let reason = match proposal.read() {
+            Action::Console(op) => op.tool().description,
             Action::Browser(tool) => tool.description,
             Action::SearchWeb => search::SEARCH_WEB.description,
             Action::List => {
@@ -611,6 +615,25 @@ async fn snapshot(
         }
         configuration::AgentConfiguration{
             label:"Mail".to_owned(),tool:json!({"config":mail.configuration,"receipt":mail.receipt}),params:Default::default()
+        }
+    } else if let DirectoryApprovalInput::Console(op, args, expected) = &proposal.arguments {
+        let ApprovalContext::Work {work_id, requester_user_id, ..} = proposal.context else {
+            return Err(InferenceError::Forbidden);
+        };
+        if requester_user_id != owner.user_id || mode != PolicyMode::Ask
+            || crate::app::work::skill_admission::authorized(db, proposal.agent_id, work_id).await?.is_some()
+        {
+            return Err(InferenceError::Forbidden);
+        }
+        crate::app::console::CommandRequest::parse(*op, args)?;
+        let current = crate::app::services::native_capabilities::console::binding(db, proposal.agent_id).await?;
+        if current != (scope.service_id, scope.connection_id, *expected) {
+            return Err(InferenceError::Forbidden);
+        }
+        configuration::AgentConfiguration {
+            label: "Console".into(),
+            tool: json!({"code":"console","operation":op.tool().name,"account":hex::encode(expected)}),
+            params: Default::default(),
         }
     } else if let DirectoryApprovalInput::Browser(tool, args, expected) = &proposal.arguments {
         let ApprovalContext::Work {work_id, run_id, requester_user_id, ..} = proposal.context else {
@@ -1038,6 +1061,7 @@ impl DirectoryReceipt {
         match (read, self.members_v1) {
             (
                 Action::List
+                | Action::Console(_)
                 | Action::Browser(_)
                 | Action::SearchWeb
                 | Action::Agents
@@ -1257,6 +1281,7 @@ async fn complete_locked(
     let members_v1 = match (read, &outcome) {
         (
             Action::List
+            | Action::Console(_)
             | Action::Browser(_)
             | Action::SearchWeb
             | Action::Agents

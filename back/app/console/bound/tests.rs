@@ -167,14 +167,14 @@ async fn official_ssh_reads_only_terminal_receipts_for_the_original_work() {
     }
     let file = release.join("record.json");
     let native_record = |state| {
-        json!({"request":{"cwd":home,"task":work},"state":state,
+        json!({"request":{"cwd":home,"work":work},"state":state,
         "started_ms":100,"finished_ms":130,"exit_code":0})
     };
     fs::write(&file, native_record("completed").to_string()).unwrap();
     fs::write(release.join("stdout"), vec![b'x'; 32 * 1024 + 8]).unwrap();
     fs::write(
         session.join("metadata.json"),
-        json!({"run_id":legacy,"task_id":work,"cwd_relative":"repo",
+        json!({"run_id":legacy,"work_id":work,"cwd_relative":"repo",
         "state":"failed","started_at":10.0,"finished_at":11.0,"exit_code":1})
         .to_string(),
     )
@@ -223,6 +223,27 @@ async fn official_ssh_reads_only_terminal_receipts_for_the_original_work() {
         (old.status, old.exit_code, old.cwd.as_str()),
         (TerminalState::Failed, Some(1), "repo")
     );
+
+    // Both helpers used the former task spelling before the Work rename.
+    let mut historical = native_record("completed");
+    historical["request"].as_object_mut().unwrap().remove("work");
+    historical["request"]["task"] = json!(work);
+    fs::write(&file, historical.to_string()).unwrap();
+    let metadata = session.join("metadata.json");
+    let mut previous: Value = serde_json::from_slice(&fs::read(&metadata).unwrap()).unwrap();
+    previous.as_object_mut().unwrap().remove("work_id");
+    previous["task_id"] = json!(work);
+    fs::write(&metadata, previous.to_string()).unwrap();
+    for operation in [native, legacy] {
+        assert_eq!(
+            console.recover_terminal(&scope, work, operation, 0).await.unwrap().unwrap().run_id,
+            operation
+        );
+        assert!(matches!(
+            console.recover_terminal(&scope, uuid::Uuid::nil(), operation, 0).await,
+            Err(ConsoleError::Changed)
+        ));
+    }
 
     fs::write(&file, native_record("prepared").to_string()).unwrap();
     assert!(

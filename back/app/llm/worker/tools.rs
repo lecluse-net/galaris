@@ -146,55 +146,7 @@ impl Turn {
         if limit == 0 && previous.is_none() {
             return Ok(None);
         }
-        let definitions = native::catalogue_with_key(tx, &context, encryption)
-            .await?
-            .into_iter()
-            .filter(|item| {
-                item.policy == EffectPolicy::Read
-                    || item.name.starts_with("project_")
-                    || item.name.starts_with("browser_")
-                    || native::is_reference_change(&item.name)
-                    || native::is_service_change(&item.name)
-                    || matches!(item.name.as_str(),"process_admin_get"|"process_admin_list"|"process_admin_list_runs"|"process_admin_get_run")
-                    || matches!(
-                        item.name.as_str(),
-                        "work_update"
-                            | "mail_process" | "mail_reply" | "mail_forward" | "mail_send" | "mail_set_flags" | "mail_move" | "mail_trash"
-                            | "memory_forget"
-                            | "memory_remember"
-                            | "memory_summarize"
-                            | "work_pause"
-                            | "work_run"
-                            | "messenger_send_message_to_user"
-                            | "messenger_room_send_message"
-                            | "messenger_room_send_file" | "messenger_send_file_to_user" | "messenger_send_audio_message"
-                            | "file_to_pdf"
-                            | "image_read" | "audio_transcribe" | "audio_listen" | "video_read"
-                            | "document_show"
-                            | "chat_repository_show"
-                            | "chat_screenshot"
-                            | "voice_call_stop" | "voice_call_start"
-                            | "process_prepare" | "process_start_conversation"
-                            | "process_respond"
-                            | "chat_choice_resolve"
-                            | "goal_retrospective_learn"
-                            | "goal_ask_referrer"
-                            | "goal_retrospective_record"
-                            | "process_activity_complete"
-                            | "process_activity_question"
-                            | "work_resume"
-                            | "work_cancel"
-                            | "file_create"
-                            | "topic_create"
-                            | "llm_call"
-                            | "llm_calls"
-                            | "contact_create"
-                            | "contact_update"
-                            | "agent_harness_set"
-                            | "agent_harness_reset"
-                    )
-            })
-            .collect::<Vec<_>>();
+        let definitions = native::execution_catalogue(tx, &context, encryption).await?;
         let mut chain = match previous {
             Some(value) => value.clone(),
             None if definitions.is_empty() => return Ok(None),
@@ -361,6 +313,36 @@ impl Turn {
             })
             .collect::<Vec<_>>();
         chain.wire.advance(&expected)?;
+        Box::pin(self.execute_batch(store, tx, call_id, inference, encryption, chain, batch)).await
+    }
+
+    async fn execute_batch(
+        &self,
+        store: &InferenceStore,
+        tx: &mut Tx<'_>,
+        call_id: Uuid,
+        inference: Uuid,
+        encryption: Option<&Encryption>,
+        mut chain: Chain,
+        mut batch: Batch,
+    ) -> Result<Progress, InferenceError> {
+        if batch.queued.iter().any(|(call, _)| native::console::command(&call.tool_name)) {
+            if batch.queued.len() != 1 {
+                return Err(InferenceError::InvalidRequest("Run Console commands in a separate turn."));
+            }
+            let (call, binding) = batch.queued.front().ok_or(InferenceError::Forbidden)?;
+            let key = encryption.ok_or(InferenceError::Forbidden)?;
+            self.verify(tx, Some(key)).await?;
+            if let Err(error) = native::console::validate(binding, call, &chain.reads) {
+                if !matches!(error, InferenceError::InvalidRequest(_)) {
+                    return Err(error);
+                }
+                let (call, binding) = batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
+                chain.record(call, binding, native::console::rejected(), None)?;
+                self.trace_tools(tx, &chain.reads[batch.first..]).await?;
+                return Ok(Progress::Continue(self.advance(tx, chain, batch.first, key).await?));
+            }
+        }
         #[cfg(target_os="linux")]
         if batch.queued.iter().any(|(call,_)|call.tool_name=="chat_screenshot") {
             if batch.queued.len()!=1 {return Err(InferenceError::InvalidRequest("Request a screenshot separately."))}
@@ -433,14 +415,7 @@ impl Turn {
             let next=self.advance(tx,chain,batch.first,key).await?;
             return Ok(Progress::File(next,Box::new(pending)));
         }
-        if batch.queued.iter().any(|(call, binding)| {
-            (matches!(call.tool_name.as_str(), "file_read" | "file_info")
-                && crate::app::file_share::archive_read::handles(&call.arguments))
-                || call.tool_name == "console_status"
-                || native::search::direct(binding)
-                || native::browser::direct(binding)
-                || native::browser::needs_observation(binding)
-        }) {
+        if batch.queued.iter().any(|(call, binding)| native::probe::required(call, binding)) {
             if batch.queued.len()!=1 {
                 return Err(InferenceError::InvalidRequest("Run this remote operation in a separate turn."));
             }
@@ -890,6 +865,9 @@ pub(super) async fn resume(
         chain,
     };
     turn.verify(&mut tx, Some(key)).await?;
+    if native::console::command(&held.call.tool_name) {
+        native::console::validate(&held.binding, &held.call, &turn.chain.reads)?;
+    }
     if let Some(job) = native::prepare_dispatch(
         &mut tx,
         &turn.context,

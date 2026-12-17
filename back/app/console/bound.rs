@@ -15,6 +15,8 @@ use crate::{
 use super::sftp::{self, ConsoleCredentials, ReadError};
 
 mod editor;
+mod command;
+pub(crate) use command::{CommandPlan, CommandRequest};
 pub(crate) use editor::{EditorEndpoint, EditorStream};
 mod receipts;
 mod probe;
@@ -39,6 +41,8 @@ pub(crate) struct BoundConsole {
     credentials: ConsoleCredentials,
     legacy_editor: Option<(u16, String)>,
     fingerprint: String,
+    connect_timeout: std::time::Duration,
+    command_timeout: std::time::Duration,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -137,6 +141,8 @@ impl BoundConsole {
             credentials,
             legacy_editor: runtime_port.zip(runtime_token),
             fingerprint,
+            connect_timeout: std::time::Duration::from_secs_f64(connect_timeout),
+            command_timeout: std::time::Duration::from_secs_f64(command_timeout),
         })
     }
 

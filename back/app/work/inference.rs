@@ -1237,6 +1237,7 @@ async fn valid_forced_dispatch_in(
                             OR (p.status='WAITING_APPROVAL' AND p.data ? 'native_wait' AND a.data ? 'native_approval_of'
                               AND p.data#>'{agent_run,request_run_id}'=a.data#>'{agent_run,request_run_id}')) AND p.finished_at IS NOT NULL AND p.phase='DISPATCH'
                         AND p.data->'native_exec_forced'='true'::jsonb
+                        AND NOT p.data ? 'native_pending_effect'
                         AND (p.data->'native_text_only') IS NOT DISTINCT FROM (a.data->'native_text_only')
                         AND (p.data#>'{agent_run,native_text_only}') IS NOT DISTINCT FROM (a.data#>'{agent_run,native_text_only}')
                         AND a.data->'native_retry_of'=to_jsonb(p.id))))

@@ -79,6 +79,7 @@ WHERE w.id=ANY($1) AND w.status='EXEC' AND w.deleted_at IS NULL
   AND a.data#>>'{agent_run,driver_code}'='internal'
   AND a.data#>'{agent_run,local_interrupt}'='true'::jsonb
   AND a.data#>'{agent_run,call_recovery}'='true'::jsonb
+  AND NOT a.data ? 'native_pending_effect'
   AND a.data#>>'{agent_run,request_run_id}' IS NOT NULL
   AND (NOT (a.data ? 'native_tools') OR jsonb_typeof(a.data#>'{native_tools,recovery}')='string')
   AND NOT (a.data ? 'agent_checkpoint' OR a.data ? 'native_wait' OR w.data ? '_agent_run_checkpoint')

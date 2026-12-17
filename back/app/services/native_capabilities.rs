@@ -1591,6 +1591,8 @@ pub(crate) fn for_service(
         .chain((code=="goal").then_some(&ASK_REFERRER))
         .chain((code == "browser").then_some(&search::SEARCH_WEB))
         .chain(browser::TOOLS.iter().filter(move |_| code == "browser"))
+        .chain((code == "console").then_some(&console::STATUS))
+        .chain(console::Operation::ALL.into_iter().filter(move |_| code == "console").map(console::Operation::tool))
         .chain(ReviewOperation::ALL.into_iter().filter(move |_|code=="goal").map(ReviewOperation::tool))
         .chain((code=="process").then_some(&PROCESS_COMPLETE))
         .chain((code=="process").then_some(&PROCESS_QUESTION))

@@ -269,8 +269,9 @@ pub(super) const PROVIDERS: &[Provider] = &[
             "cancellation",
             "local_interrupt",
             "taskless_runs",
+            "console_execution",
         ],
-        stored_controls: &["resume", "voice_calling", "file_tools", "console_execution"],
+        stored_controls: &["resume", "voice_calling", "file_tools"],
         max_parallel_tasks: None,
         declared_driver: Some(DriverDeclaration {
             label_key: "agent.harnessInternal",

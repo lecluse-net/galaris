@@ -1,6 +1,80 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sqlx::PgPool;
+
+/// Register one disposable SSH account and its real signed command helper.
+pub(crate) async fn signed(
+    pool: &PgPool,
+    key: &Encryption,
+    agent: i32,
+) -> (i32, std::path::PathBuf) {
+    use crate::app::console::native;
+    use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+    use uuid::Uuid;
+    let root = PathBuf::from(std::env::var("GALARIS_TEST_SFTP_FIXTURE").unwrap());
+    let home = root.join("code-home");
+    let read = |file: &str| fs::read_to_string(root.join(file)).unwrap();
+    let mut db = pool.begin().await.unwrap();
+    let connection: i32 = sqlx::query_scalar(
+        "INSERT INTO public.connections(agent_id,service_id,active)
+         SELECT $1,id,true FROM public.services WHERE code='console' RETURNING id",
+    )
+    .bind(agent)
+    .fetch_one(&mut *db)
+    .await
+    .unwrap();
+    for (name, value) in [
+        ("host", "127.0.0.1".into()),
+        ("port", read("port").trim().into()),
+        ("username", "fixture-code".into()),
+        ("private_key", key.encrypt(&read("client"))),
+        ("private_key_passphrase", key.encrypt("synthetic-secret")),
+        ("known_host_key", key.encrypt(&read("server.pub"))),
+    ] {
+        sqlx::query("INSERT INTO public.connection_params(connection_id,param_name,param_value) VALUES($1,$2,$3)")
+            .bind(connection).bind(name).bind(value).execute(&mut *db).await.unwrap();
+    }
+    let account = BoundConsole::resolve(&mut db, connection, agent, key)
+        .await
+        .unwrap();
+    let stored = native::StoredKey {
+        id: Uuid::new_v4(),
+        connection_scope: native::scope(connection, &account.credentials),
+        encrypted_signing_key: key.encrypt(&hex::encode([42_u8; 32])),
+    };
+    sqlx::query("INSERT INTO public.console_exec_credentials(id,connection_id,connection_scope,phase,encrypted_signing_key)
+                 VALUES($1,$2,$3,'active',$4)")
+        .bind(stored.id).bind(connection).bind(&stored.connection_scope)
+        .bind(&stored.encrypted_signing_key).execute(&mut *db).await.unwrap();
+    let installation = stored.decrypt(key).unwrap();
+    let executable = installation.executable(&home);
+    fs::create_dir_all(executable.parent().unwrap()).unwrap();
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        _ => panic!("fixture requires a packaged architecture"),
+    };
+    let mut bytes = fs::read(Path::new("/opt/galaris-exec").join(arch)).unwrap();
+    bytes.extend(installation.identity());
+    fs::write(&executable, bytes).unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        installation.directory(&home).join("active-release"),
+        installation.id.to_string(),
+    )
+    .unwrap();
+    assert!(
+        std::process::Command::new("chown")
+            .args(["-R", "fixture-code:fixture-code"])
+            .arg(home.join(".galaris"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    db.commit().await.unwrap();
+    (connection, home)
+}
+
 pub(crate) struct Fixture {
     pub server: tokio::net::TcpListener,
     pub account: i32,

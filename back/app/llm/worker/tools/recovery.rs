@@ -45,7 +45,8 @@ impl Turn {
                  JOIN public.llm_inferences i ON p.data#>'{native_text,inference_id}'=to_jsonb(i.id)
                  WHERE a.id=$1 AND a.work_id=$2 AND a.lease_token=$3 AND a.status='CLAIMED' AND a.finished_at IS NULL
                    AND a.data->'native_restore_from'=to_jsonb(p.id) AND a.data->'native_retry_of'=to_jsonb(p.id)
-                   AND NOT a.data ? 'native_wait' AND ((p.status='ERROR' AND i.status='interrupted')
+                   AND NOT p.data ? 'native_pending_effect'
+                   AND NOT a.data ?| ARRAY['native_wait','native_pending_effect'] AND ((p.status='ERROR' AND i.status='interrupted')
                       OR (p.status='CANCELLED' AND p.data ? 'native_pause_by'
                           AND i.status IN ('completed','failed','stopped','interrupted')))
                    AND i.request->'run_id'=to_jsonb($5::uuid) AND i.authority#>'{origin_claim,claim,attempt_id}'=to_jsonb(p.id)
@@ -57,7 +58,7 @@ impl Turn {
                 "SELECT data->'native_tools' FROM public.work_attempts WHERE id=$1 AND work_id=$2
              AND lease_token=$3 AND status='CLAIMED' AND finished_at IS NULL
              AND data->'native_recovery_call'=to_jsonb($4::uuid)
-             AND data#>>'{call_recovery,state}'='accepted' AND NOT data ? 'native_wait' FOR SHARE",
+             AND data#>>'{call_recovery,state}'='accepted' AND NOT data ?| ARRAY['native_wait','native_pending_effect'] FOR SHARE",
             )
             .bind(claim.attempt_id)
             .bind(claim.work_id)

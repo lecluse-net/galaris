@@ -1,4 +1,4 @@
-//! Last line of defense for local, transactional mutations. The result belongs
+//! Last line of defense for transactional mutations and remote commands. The result belongs
 //! to the harness checkpoint. Only identities and the hash of the exact call
 //! are retained here, including when a later attempt takes over the same run.
 
@@ -67,6 +67,54 @@ pub(crate) async fn reserve(
     .bind(op)
     .bind(provider)
     .bind(proof)
+    .execute(&mut **tx)
+    .await
+    .map_err(|_| InferenceError::Storage)?;
+    (rows.rows_affected() == 1)
+        .then_some(())
+        .ok_or(InferenceError::Forbidden)
+}
+
+/// Commit this marker before SSH I/O. If the lease expires after dispatch,
+/// a checkpoint from a previous turn cannot safely resume the operation.
+pub(crate) async fn reserve_external(
+    tx: &mut Transaction<'_, Postgres>,
+    claim: &WorkClaim,
+    lease: Uuid,
+    call: &EffectCall,
+    account: &impl serde::Serialize,
+) -> Result<(), InferenceError> {
+    reserve(tx, claim, lease, call, account).await?;
+    let rows = sqlx::query(
+        "UPDATE public.work_attempts SET data=jsonb_set(data,'{native_pending_effect}',to_jsonb($2::uuid))
+         WHERE id=$1 AND NOT data ?| ARRAY['native_pending_effect','native_wait','native_pause_by']
+           AND data#>>'{call_recovery,state}' IS DISTINCT FROM 'requested'",
+    )
+    .bind(claim.attempt_id)
+    .bind(call.operation_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|_| InferenceError::Storage)?;
+    (rows.rows_affected() == 1)
+        .then_some(())
+        .ok_or(InferenceError::Forbidden)
+}
+
+/// Clear the marker only together with the sealed receipt and checkpoint.
+pub(crate) async fn finish_external(
+    tx: &mut Transaction<'_, Postgres>,
+    claim: &WorkClaim,
+    call: &EffectCall,
+    account: &impl serde::Serialize,
+    result: &serde_json::Value,
+) -> Result<(), InferenceError> {
+    finish(tx, claim, call, account, result).await?;
+    let rows = sqlx::query(
+        "UPDATE public.work_attempts SET data=data-'native_pending_effect'
+         WHERE id=$1 AND data->'native_pending_effect'=to_jsonb($2::uuid)",
+    )
+    .bind(claim.attempt_id)
+    .bind(call.operation_id)
     .execute(&mut **tx)
     .await
     .map_err(|_| InferenceError::Storage)?;

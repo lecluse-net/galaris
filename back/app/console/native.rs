@@ -1,5 +1,5 @@
 //! Signed, installation-scoped calls to the packaged galaris-exec helper.
-//! Only the Console administration and release protocol are exposed here.
+//! The caller selects the protocol operation and binds it to the active account.
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use chrono::Utc;
@@ -159,7 +159,7 @@ impl Installation {
         bytes
     }
 
-    /// Execute only an internally chosen release-protocol operation, after
+    /// Execute only an internally chosen operation, after
     /// verifying the SSH account and the exact installation path.
     pub(super) fn authenticated_channel(
         &self,
@@ -253,16 +253,20 @@ impl Installation {
         serde_json::from_slice(&payload).map_err(|_| ReadError::InvalidText)
     }
 
-    pub(super) fn receipt(mut channel: ssh2::Channel) -> Result<(i32, Vec<u8>), ReadError> {
+    pub(super) fn receipt(channel: ssh2::Channel) -> Result<(i32, Vec<u8>), ReadError> {
+        Self::bounded_receipt(channel, 16_384)
+    }
+
+    pub(super) fn bounded_receipt(mut channel: ssh2::Channel, limit: usize) -> Result<(i32, Vec<u8>), ReadError> {
         channel
             .send_eof()
             .map_err(|error| sftp::transport_error(&error))?;
         let mut payload = Vec::new();
         (&mut channel)
-            .take(16_385)
+            .take(limit as u64 + 1)
             .read_to_end(&mut payload)
             .map_err(|_| ReadError::Transport)?;
-        if payload.len() > 16_384 {
+        if payload.len() > limit {
             return Err(ReadError::TooLarge);
         }
         channel

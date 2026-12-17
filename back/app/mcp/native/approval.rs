@@ -17,7 +17,9 @@ pub(super) const REFUSED: &str =
     "Directory access declined or approval expired. Do not retry this request.";
 
 pub(super) fn invalid_message(binding: &Binding) -> &'static str {
-    if binding.name == search::SEARCH_WEB.name {
+    if console::command(&binding.name) {
+        console::INVALID
+    } else if binding.name == search::SEARCH_WEB.name {
         "Provide a nonempty search query."
     } else if binding.name.starts_with("browser_") {
         "Invalid browser arguments."
@@ -29,8 +31,12 @@ pub(super) fn invalid_message(binding: &Binding) -> &'static str {
         "Invalid directory arguments."
     }
 }
+
+
 pub(super) fn refused(binding: &Binding) -> &'static str {
-    if binding.name == search::SEARCH_WEB.name {
+    if console::command(&binding.name) {
+        "Console action declined or approval expired. Do not retry this request."
+    } else if binding.name == search::SEARCH_WEB.name {
         "Web search declined or approval expired. Do not retry this request."
     } else if binding.name.starts_with("browser_") {
         "Browser action declined or approval expired. Do not retry this request."
@@ -113,7 +119,12 @@ pub(crate) async fn catalogue_with_key(
         }
         return Ok(list);
     }
-    if key.is_some() {
+    if let Some(key) = key {
+        match Box::pin(console::definitions(tx, agent, run, requester, key)).await {
+            Ok(commands) => list.extend(commands),
+            Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => (),
+            Err(error) => return Err(error),
+        }
         for tool in caps::browser::approvals() {
             if list.iter().any(|d| d.name == tool.name) || !access.allows(Tool::Browser(tool)) {
                 continue;
@@ -346,7 +357,7 @@ pub(crate) fn work_proposal(
             != (browser::needs_observation(binding) || skill_path.is_some() || read.administration().is_some()
                 || matches!(
                     read,
-                    approval::Action::Inspect(_) | approval::Action::Service(_) | approval::Action::MailProcess | approval::Action::MailChange(_)
+                    approval::Action::Console(_) | approval::Action::Inspect(_) | approval::Action::Service(_) | approval::Action::MailProcess | approval::Action::MailChange(_)
                 ))
         || binding.contacts.is_some()
         || binding.management.is_some()
@@ -356,7 +367,9 @@ pub(crate) fn work_proposal(
             != read
                 .administration()
                 .map(|q| Tool::AgentReference(q).policy())
-                .unwrap_or(if read == approval::Action::Service(caps::ServiceChange::AnalysisCancel) || read==approval::Action::MailProcess {
+                .unwrap_or(if let approval::Action::Console(op) = read {
+                    op.effect()
+                } else if read == approval::Action::Service(caps::ServiceChange::AnalysisCancel) || read==approval::Action::MailProcess {
                     EffectPolicy::Idempotent
                 } else if matches!(read, approval::Action::Browser(_) | approval::Action::Service(_) | approval::Action::MailChange(_)) {
                     EffectPolicy::NonIdempotent
@@ -392,6 +405,10 @@ pub(crate) fn work_proposal(
         )?.for_work(claim.work_id))
     } else if let approval::Action::Inspect(op) = read {
         DirectoryApprovalInput::Inspect(op, input)
+    } else if let approval::Action::Console(op) = read {
+        if binding.mail.is_some() { return Err(InferenceError::Forbidden); }
+        crate::app::console::CommandRequest::parse(op, &input)?;
+        DirectoryApprovalInput::Console(op, input, binding.context_hash.ok_or(InferenceError::Forbidden)?)
     } else if let approval::Action::Browser(tool) = read {
         if binding.mail.is_some() {
             return Err(InferenceError::Forbidden);
@@ -498,6 +515,8 @@ pub(super) async fn proposal(
         {
             return Err(InferenceError::Forbidden);
         }
+    } else if matches!(proposal.arguments, DirectoryApprovalInput::Console(..)) {
+        Box::pin(console::check(tx, context, binding, call)).await?;
     } else if let DirectoryApprovalInput::Browser(tool, _, _) = &proposal.arguments {
         service_reads::require_owner(tx, claim.agent_id, active.requester_user_id).await?;
         if caps::browser::ask(tx, claim.agent_id, tool).await?
@@ -560,7 +579,11 @@ pub(crate) async fn invoke_with_approval(
         Err(error) => return Err(error),
     };
     let request = approval::reserve(tx, encryption, &proposal).await?;
-    context.lock(tx).await?;
+    if console::command(&binding.name) {
+        console::check(tx, context, binding, call).await?;
+    } else {
+        context.lock(tx).await?;
+    }
     match request.status {
         ApprovalStatus::Pending => Ok(Outcome::ApprovalRequired(request.id)),
         ApprovalStatus::Closed => Ok(Outcome::Rejected(Value::String(refused(binding).into()))),
@@ -594,6 +617,15 @@ pub(crate) async fn pending(tx: &mut Tx<'_>, request_id: Uuid) -> Result<bool, I
                 Ok(grant.scope.service_id == service && grant.scope.connection_id == connection)
             }
             Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => Ok(false),
+            Err(error) => Err(error),
+        };
+    }
+    if let Some(approval::Action::Console(op)) = approval::Action::from_name(&name) {
+        return match caps::console::binding(tx, agent).await {
+            Ok((s, c, _)) if (s, c) == (service, connection) => {
+                Ok(caps::policy(tx, s, c, op.tool().capability()).await?.effective_state == State::Ask)
+            }
+            Ok(_) | Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => Ok(false),
             Err(error) => Err(error),
         };
     }
@@ -682,7 +714,11 @@ pub(crate) async fn resume(
         } else {
             tool_effects::verify(&mut effect, claim, call, binding, &result).await?;
         }
-        context.lock(&mut effect).await?;
+        if console::command(&binding.name) {
+            console::check(&mut effect, context, binding, call).await?;
+        } else {
+            context.lock(&mut effect).await?;
+        }
         effect.commit().await.map_err(|_| InferenceError::Storage)?;
         return Ok(Outcome::Completed(result));
     }

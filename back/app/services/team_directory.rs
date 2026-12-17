@@ -240,6 +240,8 @@ pub(crate) async fn lock_policy_for(
     let action = read.into();
     let code = if let approval::Action::Service(op) = action {
         op.service_code()
+    } else if matches!(action, approval::Action::Console(_)) {
+        "console"
     } else if matches!(action, approval::Action::SearchWeb | approval::Action::Browser(_)) {
         "browser"
     } else if let approval::Action::Inspect(item)=action {
@@ -252,6 +254,7 @@ pub(crate) async fn lock_policy_for(
     let (service_id, connection_id) =
         native_capabilities::lock_native_account(db, agent_id, code).await?;
     let capability = match action {
+        approval::Action::Console(op) => op.tool().capability(),
         approval::Action::Browser(tool) => tool.capability(),
         approval::Action::SearchWeb => native_capabilities::search::SEARCH_WEB.capability(),
         approval::Action::MailProcess|approval::Action::MailChange(_)=>return Err(InferenceError::Forbidden),

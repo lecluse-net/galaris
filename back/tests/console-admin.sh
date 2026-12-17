@@ -62,6 +62,7 @@ software=$(console_http --fail "${admin[@]}" "$console_origin/console/connection
 [[ "$software" == *'"editor_configured":true'* && "$software" == *'"helper":"current"'* ]]
 helper=$(console_http --fail-with-body "${admin[@]}" -X POST "$console_origin/console/connections/$account/install-helper")
 [[ "$helper" == *'"version":"2"'* ]]
+agent_database_tests
 test "$(console_code "${admin[@]}" -X DELETE "$console_origin/console/connections/$account/helper")" = 400
 test "$(console_code "${admin[@]}" -X POST "$console_origin/console/connections/$account/install-editor")" = 400
 

@@ -17,7 +17,8 @@ use super::super::{native, sftp::ReadError};
 use super::{BoundConsole, ConsoleError, sftp};
 
 const OUTPUT_CHUNK: u64 = 32 * 1024;
-const MAX_RECORD: usize = 96 * 1024;
+// Legacy JSON may escape each byte of a bounded 32 KiB command.
+const MAX_RECORD: usize = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -53,13 +54,15 @@ struct NativeRecord {
 #[derive(Deserialize)]
 struct NativeRequest {
     cwd: String,
-    task: Option<Uuid>,
+    #[serde(alias = "task")]
+    work: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
 struct LegacyRecord {
     run_id: Uuid,
-    task_id: Option<Uuid>,
+    #[serde(alias = "task_id")]
+    work_id: Option<Uuid>,
     cwd_relative: String,
     state: Option<String>,
     started_at: f64,
@@ -94,7 +97,7 @@ impl BoundConsole {
             {
                 let payload: NativeRecord =
                     serde_json::from_str(&raw).map_err(|_| ReadError::InvalidText)?;
-                if payload.request.task != Some(work) {
+                if payload.request.work != Some(work) {
                     return Err(ReadError::Changed);
                 }
                 let Some(status) = terminal(&payload.state) else {
@@ -138,7 +141,7 @@ impl BoundConsole {
             };
             let payload: LegacyRecord =
                 serde_json::from_str(&raw).map_err(|_| ReadError::InvalidText)?;
-            if payload.run_id != operation || payload.task_id != Some(work) {
+            if payload.run_id != operation || payload.work_id != Some(work) {
                 return Err(ReadError::Changed);
             }
             let Some(status) = payload.state.as_deref().and_then(terminal) else {
@@ -171,6 +174,58 @@ impl BoundConsole {
     }
 }
 
+/// A session control must match both the receipt layout of the selected
+/// helper and the Work. Never fall back to another installation for a write.
+pub(super) fn owned_state(
+    session: &Session,
+    client: &Sftp,
+    deadline: Instant,
+    home: &Path,
+    installation: Option<std::path::PathBuf>,
+    work: Uuid,
+    operation: Uuid,
+) -> Result<String, ReadError> {
+    let (path, name) = match &installation {
+        Some(dir) => (dir.join("operations"), "record.json"),
+        None => (home.join(".galaris/sessions"), "metadata.json"),
+    };
+    let path = path.join(operation.to_string());
+    private_directory(session, client, home, &path, deadline)?;
+    let record = path.join(name);
+    let relative = record
+        .strip_prefix(home)
+        .ok()
+        .and_then(Path::to_str)
+        .ok_or(ReadError::Changed)?;
+    let raw = match sftp::read_exact_text(session, client, relative, MAX_RECORD, deadline) {
+        // The helper publishes each transition by an atomic rename.
+        Err(ReadError::Changed) => {
+            sftp::read_exact_text(session, client, relative, MAX_RECORD, deadline)
+        }
+        value => value,
+    }?
+    .ok_or(ReadError::Changed)?;
+    let state = if installation.is_some() {
+        let payload: NativeRecord =
+            serde_json::from_str(&raw).map_err(|_| ReadError::InvalidText)?;
+        if payload.request.work != Some(work) {
+            return Err(ReadError::Changed);
+        }
+        payload.state
+    } else {
+        let payload: LegacyRecord =
+            serde_json::from_str(&raw).map_err(|_| ReadError::InvalidText)?;
+        if payload.work_id != Some(work) || payload.run_id != operation {
+            return Err(ReadError::Changed);
+        }
+        payload.state.ok_or(ReadError::Changed)?
+    };
+    if terminal(&state).is_none() && !matches!(state.as_str(), "prepared" | "running") {
+        return Err(ReadError::Changed);
+    }
+    Ok(state)
+}
+
 fn terminal(value: &str) -> Option<TerminalState> {
     Some(match value {
         "completed" => TerminalState::Completed,
@@ -188,6 +243,29 @@ fn validate_cwd(cwd: &str) -> Result<(), ReadError> {
     }
 }
 
+fn private_directory(
+    session: &Session,
+    client: &Sftp,
+    home: &Path,
+    path: &Path,
+    deadline: Instant,
+) -> Result<u32, ReadError> {
+    sftp::set_timeout(session, deadline)?;
+    let home_uid = client
+        .stat(home)
+        .map_err(|error| sftp::transport_error(&error))?
+        .uid
+        .ok_or(ReadError::UnsafePath)?;
+    let dir = client
+        .lstat(path)
+        .map_err(|error| sftp::transport_error(&error))?;
+    if !dir.is_dir() || dir.uid != Some(home_uid) || dir.perm.is_none_or(|mode| mode & 0o077 != 0) {
+        return Err(ReadError::UnsafePath);
+    }
+    sftp::check_realpath(session, client, path, deadline)?;
+    Ok(home_uid)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect(
     session: &Session,
@@ -203,18 +281,7 @@ fn collect(
     deadline: Instant,
 ) -> Result<RecoveredRun, ReadError> {
     let path = home.join(directory);
-    let home_uid = client
-        .stat(home)
-        .map_err(|error| sftp::transport_error(&error))?
-        .uid
-        .ok_or(ReadError::UnsafePath)?;
-    let dir = client
-        .lstat(&path)
-        .map_err(|error| sftp::transport_error(&error))?;
-    if !dir.is_dir() || dir.uid != Some(home_uid) || dir.perm.is_none_or(|mode| mode & 0o077 != 0) {
-        return Err(ReadError::UnsafePath);
-    }
-    sftp::check_realpath(session, client, &path, deadline)?;
+    let home_uid = private_directory(session, client, home, &path, deadline)?;
     let (stdout, out_offset, stdout_truncated) = output(
         session,
         client,

@@ -105,6 +105,7 @@ enum Preparation {
     AudioMessage,
     LabDataset(lab_generation::Job),
     ServiceSkill,
+    Console(Box<crate::app::console::CommandPlan>),
     Browser(Box<crate::app::browser::session::Plan>),
     Search(search::Plan),
     #[cfg(target_os="linux")]
@@ -148,7 +149,7 @@ pub(crate) async fn start(
     let target = match &proposal.arguments {
         DirectoryApprovalInput::CreateFile(_) if proposal.service_skill().is_some() => None,
         DirectoryApprovalInput::AgentAdmin(change) => Some(change.target.ok_or(DENY)?),
-        DirectoryApprovalInput::Browser(..) | DirectoryApprovalInput::SearchWeb(_) | DirectoryApprovalInput::Service(_) | DirectoryApprovalInput::Mail(_) => None,
+        DirectoryApprovalInput::Console(..) | DirectoryApprovalInput::Browser(..) | DirectoryApprovalInput::SearchWeb(_) | DirectoryApprovalInput::Service(_) | DirectoryApprovalInput::Mail(_) => None,
         _ => return Err(DENY),
     };
     let effect = live_tool(db, key, &proposal, id).await?;
@@ -172,6 +173,15 @@ pub(crate) async fn start(
         DirectoryApprovalInput::CreateFile(_) if proposal.service_skill().is_some() => {
             effect.as_ref().ok_or(DENY)?;
             Preparation::ServiceSkill
+        }
+        DirectoryApprovalInput::Console(op, args, _) => {
+            let work = effect.as_ref().ok_or(DENY)?.source.work_id;
+            let request = crate::app::console::CommandRequest::parse(*op, args)?;
+            let plan = Box::pin(crate::app::console::CommandPlan::prepare(
+                &mut tx, key, proposal.agent_id, proposal.scope.connection_id,
+                work, proposal.operation_id, request,
+            )).await?;
+            Preparation::Console(Box::new(plan))
         }
         DirectoryApprovalInput::Browser(..) => {
             effect.as_ref().ok_or(DENY)?;
@@ -290,6 +300,28 @@ impl Claim {
         self.record_in(&mut tx, key, &value, &json!({"path":path})).await?;
         pending.commit(tx, pool).await?;
         Ok(value)
+    }
+
+    async fn console(
+        &self,
+        pool: &PgPool,
+        key: &Encryption,
+        shutdown: CancellationToken,
+        plan: Box<crate::app::console::CommandPlan>,
+        dispatched: &mut bool,
+    ) -> Result<Value, InferenceError> {
+        let mut tx = pool.begin().await.map_err(storage)?;
+        self.recheck(&mut tx, key).await?;
+        tx.commit().await.map_err(storage)?;
+        if shutdown.is_cancelled() { return Err(InferenceError::Cancelled); }
+        *dispatched = true;
+        let value = plan.execute(&shutdown).await?;
+        let mut tx = pool.begin().await.map_err(storage)?;
+        self.recheck(&mut tx, key).await?;
+        let DirectoryApprovalInput::Console(_, _, scope) = &self.proposal.arguments else {
+            return Err(DENY);
+        };
+        self.record(tx, key, value, json!(scope)).await
     }
 
     async fn browser(
@@ -655,12 +687,13 @@ impl Job {
         shutdown: CancellationToken,
     ) -> Result<Value, InferenceError> {
         let Self { prepared, claim } = self;
-        let mut imap_started=false;
+        let mut external_started=false;
         let result = match prepared {
             Preparation::ServiceSkill => Box::pin(claim.service_skill(pool,key,shutdown)).await,
+            Preparation::Console(plan) => Box::pin(claim.console(pool, key, shutdown, plan, &mut external_started)).await,
             Preparation::Browser(plan) => Box::pin(claim.browser(pool, key, shutdown, plan)).await,
             Preparation::Search(plan) => claim.search(pool, key, shutdown, plan).await,
-            Preparation::Mail(plan) => claim.mail(pool, key, shutdown, *plan,&mut imap_started).await,
+            Preparation::Mail(plan) => claim.mail(pool, key, shutdown, *plan,&mut external_started).await,
             #[cfg(target_os="linux")]
             Preparation::PdfPage=>Box::pin(claim.pdf_page(pool,key,shutdown)).await,
             Preparation::SkillFiles => claim.files(pool, key).await,
@@ -675,7 +708,7 @@ impl Job {
             // LLM journal, and a lost response must not start another call.
             sqlx::query("UPDATE public.service_action_authorizations SET status=$2,finished_at=clock_timestamp(),
                 encrypted_arguments=NULL WHERE id=$1 AND status='executing'")
-                .bind(claim.id).bind(if imap_started{"outcome_unknown"}else{"failed"}).execute(pool).await.map_err(storage)?;
+                .bind(claim.id).bind(if external_started{"outcome_unknown"}else{"failed"}).execute(pool).await.map_err(storage)?;
         }
         result
     }

@@ -30,7 +30,9 @@ use crate::app::{
 };
 
 mod approval;
+pub(crate) mod probe;
 pub(crate) mod browser;
+pub(crate) mod console;
 pub(crate) mod conversation_approval;
 mod control;
 use crate::app::services::team_directory::approval::inspection;
@@ -1045,6 +1047,7 @@ impl Tool {
                 let requester = authorize_work(tx,claim).await?.requester_user_id;
                 service_reads::require_owner(tx,agent,requester).await?;
                 let (service,connection,hash) = caps::console::binding(tx,agent).await?;
+                caps::require_enabled(tx,service,connection,&caps::console::STATUS).await?;
                 (service,connection,caps::console::STATUS.description,
                     serde_json::json!({"type":"object","properties":{},"additionalProperties":false}),
                     None,Permit::ConsoleStatus(hash))
@@ -1673,6 +1676,65 @@ impl Tool {
     }
 }
 
+/// Common model-facing subset of the native catalogue for an admitted turn.
+pub(crate) async fn execution_catalogue(
+    tx: &mut Tx<'_>,
+    context: &Context,
+    encryption: Option<&Encryption>,
+) -> Result<Vec<Definition>, InferenceError> {
+    let definitions = catalogue_with_key(tx, context, encryption)
+        .await?
+        .into_iter()
+        .filter(|item| {
+            item.policy == EffectPolicy::Read
+                || item.name.starts_with("project_")
+                || item.name.starts_with("browser_")
+                || console::command(&item.name)
+                || is_reference_change(&item.name)
+                || is_service_change(&item.name)
+                || matches!(item.name.as_str(),"process_admin_get"|"process_admin_list"|"process_admin_list_runs"|"process_admin_get_run")
+                || matches!(
+                    item.name.as_str(),
+                    "work_update"
+                        | "mail_process" | "mail_reply" | "mail_forward" | "mail_send" | "mail_set_flags" | "mail_move" | "mail_trash"
+                        | "memory_forget"
+                        | "memory_remember"
+                        | "memory_summarize"
+                        | "work_pause"
+                        | "work_run"
+                        | "messenger_send_message_to_user"
+                        | "messenger_room_send_message"
+                        | "messenger_room_send_file" | "messenger_send_file_to_user" | "messenger_send_audio_message"
+                        | "file_to_pdf"
+                        | "image_read" | "audio_transcribe" | "audio_listen" | "video_read"
+                        | "document_show"
+                        | "chat_repository_show"
+                        | "chat_screenshot"
+                        | "voice_call_stop" | "voice_call_start"
+                        | "process_prepare" | "process_start_conversation"
+                        | "process_respond"
+                        | "chat_choice_resolve"
+                        | "goal_retrospective_learn"
+                        | "goal_ask_referrer"
+                        | "goal_retrospective_record"
+                        | "process_activity_complete"
+                        | "process_activity_question"
+                        | "work_resume"
+                        | "work_cancel"
+                        | "file_create"
+                        | "topic_create"
+                        | "llm_call"
+                        | "llm_calls"
+                        | "contact_create"
+                        | "contact_update"
+                        | "agent_harness_set"
+                        | "agent_harness_reset"
+                )
+        })
+        .collect::<Vec<_>>();
+    Ok(definitions)
+}
+
 pub(crate) async fn catalogue(
     tx: &mut Tx<'_>,
     context: &Context,
@@ -1965,6 +2027,19 @@ pub(crate) async fn verify_receipt_with_key(
     result: &Value,
     encryption: Option<&Encryption>,
 ) -> Result<(), InferenceError> {
+    if console::command(&binding.name) {
+        // A bad argument or a foreign session is refused while the physical
+        // call is still local. It never obtains a remote dispatch permit.
+        if result.as_str() == Some(console::INVALID) {
+            return match console::check(tx, context, binding, call).await {
+                Ok(_) | Err(InferenceError::InvalidRequest(_)) => Ok(()),
+                Err(error) => Err(error),
+            };
+        }
+        if console::direct(binding) {
+            return Box::pin(console::verify(tx, context, binding, call, result)).await;
+        }
+    }
     if conversation_approval::required(context, binding) {
         if result.as_str() == Some(conversation_approval::REFUSED)
             && conversation_approval::remembered_refusal(tx, context, encryption.ok_or(InferenceError::Forbidden)?, binding, call).await?
@@ -3018,6 +3093,7 @@ pub(super) fn registered_names() -> std::collections::BTreeSet<&'static str> {
         .chain(caps::ServiceRead::ALL.map(Tool::AdminRead))
         .chain(caps::PROJECT.iter().map(Tool::Project))
         .map(Tool::name)
+        .chain(caps::console::Operation::ALL.map(|op| op.tool().name))
         .chain(caps::Reference::ALL.map(|op| op.tool().name))
         .chain(work_changes().map(|op| op.tool().name))
         .collect()

@@ -20,7 +20,7 @@ mod transport;
 
 pub(crate) use bound::{
     Probe,
-    BoundConsole, CheckoutObservation, ConsoleError, EditorEndpoint, EditorStream,
+    BoundConsole, CheckoutObservation, CommandPlan, CommandRequest, ConsoleError, EditorEndpoint, EditorStream,
     RecoveredRun, RepositoryListing,
     RepositoryTarget, TerminalState,
 };

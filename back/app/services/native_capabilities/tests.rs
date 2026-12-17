@@ -12,6 +12,24 @@ fn work_run_is_enabled_in_policy_without_advertising_rust_execution() {
 }
 
 #[test]
+fn console_commands_are_work_only_and_default_to_approval_except_reads() {
+    let mut names = Vec::new();
+    for tool in for_service("console", false) {
+        let expected = match tool.name {
+            "console_status" | "console_poll" => State::Enabled,
+            "console_exec" | "console_start" | "console_write" | "console_stop" => State::Ask,
+            name => panic!("Unexpected Console tool {name}"),
+        };
+        assert_eq!(tool.capability().default, expected);
+        assert!(!tool.conversation);
+        assert!(for_configuration("console", false).any(|configured| configured.name == tool.name));
+        assert!(!names.contains(&tool.name));
+        names.push(tool.name);
+    }
+    assert_eq!(names.len(), 6);
+}
+
+#[test]
 fn native_directory_and_documentation_are_declared_on_their_exact_services() {
     let codes = ["agent", "galaris", "file_sharing", "synthetic"];
     for (name, owner) in [

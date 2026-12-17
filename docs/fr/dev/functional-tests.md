@@ -8,6 +8,10 @@ la relecture d’une photo, un message vocal sans légende et le texte suivant.
 Une erreur d’écriture du curseur doit annuler aussi les fichiers du message.
 Une légende ne doit déclencher aucune réponse, même après accord du contact.
 
+`make tests-rust-console` couvre le shell SSH standard, dont une sortie
+d’erreur volumineuse. `make tests-rust-console-admin` vérifie l’unicité
+du lancement et le délai d’expiration avec le compte intégré v2.
+
 `app/document/tests/test_mindmap.py` couvre les conversions structurelles, l’import
 dans la bibliothèque, l’export d’une révision sous ACL et les commandes MCP atomiques.
 `front/browser-tests/mindmap.spec.mjs` exerce la création d’une branche au clavier,

@@ -92,6 +92,7 @@ async fn lock(
                                  THEN (p.data#>>'{native_text,inference_id}')::uuid END
                    AND to_jsonb(i.id)=p.data#>'{native_text,inference_id}'
                 WHERE p.work_id=t.id AND p.attempt_number=t.attempt_count AND p.attempt_number>=2
+                    AND NOT p.data ? 'native_pending_effect'
                     AND p.worker_id=$4 AND p.phase='DISPATCH' AND p.finished_at IS NOT NULL
                     AND (p.data->'native_exec_forced'='true'::jsonb OR (
                        NOT (p.data ?| ARRAY['native_exec_forced','native_text_only','native_wait'])

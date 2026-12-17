@@ -8,6 +8,10 @@ a voice message without a caption and the following text. A failed offset write
 must roll back the message's files too. A caption must never trigger a text
 reply, even after contact approval.
 
+`make tests-rust-console` covers the
+standard SSH shell, including a large stderr stream. `make tests-rust-console-admin`
+checks launch deduplication and timeout on the built-in v2 account.
+
 `app/document/tests/test_mindmap.py` covers structural interchange, library import,
 revision export under the document ACL and atomic MCP branch commands.
 `front/browser-tests/mindmap.spec.mjs` exercises keyboard branch creation,
