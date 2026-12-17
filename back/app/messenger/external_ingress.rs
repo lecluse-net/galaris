@@ -229,15 +229,28 @@ fn parse_cursor(raw: Option<&str>) -> Result<Option<i64>, IngressError> {
     .transpose()
 }
 
-/// A heard message remains `received`, not admitted. No Work, round, push or
-/// transport action is scheduled here. For an explicitly filtered update the
-/// transport may pass `None` to acknowledge it without creating a message.
+/// Text-only fixture for consumers that seed a polling observation.
+#[cfg(test)]
 pub(crate) async fn record(
     db: &mut Tx<'_>,
     scope: Scope,
     expected_offset: Option<i64>,
     next_offset: i64,
     input: Option<ObservedText<'_>>,
+) -> Result<Receipt, IngressError> {
+    let input = input.map(|text| (text, &[][..]));
+    record_poll(db, scope, expected_offset, next_offset, input).await
+}
+
+/// A heard message remains `received`, not admitted. No Work, round, push or
+/// transport action is scheduled here. For an explicitly filtered update the
+/// transport may pass `None` to acknowledge it without creating a message.
+pub(crate) async fn record_poll(
+    db: &mut Tx<'_>,
+    scope: Scope,
+    expected_offset: Option<i64>,
+    next_offset: i64,
+    input: Option<(ObservedText<'_>, &[push::ReceivedFile])>,
 ) -> Result<Receipt, IngressError> {
     if next_offset <= 0 {
         return Err(IngressError::Invalid);
@@ -248,7 +261,7 @@ pub(crate) async fn record(
     require_bound_recipient(
         scope,
         &state,
-        input.as_ref().map(|message| message.recipient_id),
+        input.as_ref().map(|(message, _)| message.recipient_id),
     )?;
     let prior = state.cursor;
     let current = parse_cursor(prior.as_deref())?;
@@ -263,8 +276,8 @@ pub(crate) async fn record(
         });
     }
     let (message, inserted) = match input {
-        Some(message) => {
-            let (id, inserted) = append(&mut write, scope, message, false).await?;
+        Some((message, files)) => {
+            let (id, inserted) = push::append_files(&mut write, scope, message, files).await?;
             (Some(id), inserted)
         }
         None => (None, false),

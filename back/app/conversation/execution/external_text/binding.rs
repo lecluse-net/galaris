@@ -69,6 +69,7 @@ pub(super) async fn capture(
         if (!row.is_direct() && channel.protocol != "one_bot")
             || row.status() != InputStatus::Admitted
             || !row.belongs_to(round)
+            || (channel.protocol == "telegram" && row.has_attachments())
             || matches!(channel.protocol, "matrix" | "whatsapp" | "one_bot")
                 && external_ingress::push::has_media(tx, scope, *source)
                     .await

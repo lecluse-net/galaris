@@ -35,7 +35,9 @@ pub(crate) async fn record(
     record_with_size(db, scope, message, media, None).await
 }
 
-#[derive(serde::Serialize)]
+pub(crate) const MAX_RECEIVED_FILES: usize = 20;
+
+#[derive(Debug, PartialEq, serde::Serialize)]
 pub(crate) struct ReceivedFile {
     pub id: String,
     pub name: String,
@@ -93,10 +95,24 @@ pub(crate) async fn record_files(
     message: ObservedText<'_>,
     files: &[ReceivedFile],
 ) -> Result<Uuid, IngressError> {
-    if !matches!(scope.protocol, "nextcloud_talk" | "one_bot") || files.len() > 20 {
+    if !matches!(scope.protocol, "nextcloud_talk" | "one_bot") {
         return Err(IngressError::Invalid);
     }
     lock_scope(db, scope).await?;
+    Ok(append_files(db, scope, message, files).await?.0)
+}
+
+/// Caller holds the account lock. A poller also needs the insertion flag
+/// and must commit the file links and offset in the same savepoint.
+pub(super) async fn append_files(
+    db: &mut Tx<'_>,
+    scope: Scope,
+    message: ObservedText<'_>,
+    files: &[ReceivedFile],
+) -> Result<(Uuid, bool), IngressError> {
+    if files.len() > MAX_RECEIVED_FILES {
+        return Err(IngressError::Invalid);
+    }
     let token = message.room_id;
     let (source, inserted) = append(db, scope, message, !files.is_empty()).await?;
     if inserted && !files.is_empty() {
@@ -115,7 +131,7 @@ pub(crate) async fn record_files(
             .await?;
         }
     }
-    Ok(source)
+    Ok((source, inserted))
 }
 
 pub(crate) async fn record_with_size(

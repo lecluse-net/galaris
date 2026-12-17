@@ -23,7 +23,6 @@ pub(crate) enum Error {
     NoLongerAuthorized,
     CursorMoved,
     Journal,
-    MediaPending,
     DeliveryConflict,
     DeliveryUnknown,
 }

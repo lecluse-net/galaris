@@ -2,6 +2,12 @@
 
 # Functional guarantees catalogue
 
+`make tests ARGS=telegram` checks reception with a simulated Bot API and
+disposable PostgreSQL. It covers token rotation, album replay, reopening a photo,
+a voice message without a caption and the following text. A failed offset write
+must roll back the message's files too. A caption must never trigger a text
+reply, even after contact approval.
+
 `app/document/tests/test_mindmap.py` covers structural interchange, library import,
 revision export under the document ACL and atomic MCP branch commands.
 `front/browser-tests/mindmap.spec.mjs` exercises keyboard branch creation,

@@ -45,6 +45,7 @@ pub(crate) struct ExternalInput {
     dream_only: bool,
     stale: bool,
     text: String,
+    has_attachments: bool,
     created_at: DateTime<Utc>,
 }
 
@@ -61,6 +62,7 @@ impl ExternalInput {
     pub(crate) fn sender_label(&self) -> &str { &self.sender_label }
     pub(crate) fn requester_user_id(&self) -> Option<i32> { self.requester }
     pub(crate) fn text(&self) -> &str { &self.text }
+    pub(crate) fn has_attachments(&self) -> bool { self.has_attachments }
     pub(crate) fn observed_at(&self) -> DateTime<Utc> { self.created_at }
     pub(crate) fn topic_id(&self) -> Option<Uuid> {
         if self.topic_overridden { self.topic } else { self.room_topic.or(self.topic) }
@@ -118,6 +120,9 @@ pub(crate) async fn lock_input(
                 human.galaris_user_id AS linked_user,input.requester_user_id AS requester,
                 bot.id AS bot,bot.external_id AS bot_external,bot.display_name AS bot_label,
                 input.status,input.text,input.created_at,
+                (input.attachments <> '[]'::jsonb OR EXISTS (
+                    SELECT FROM public.messenger_message_files WHERE message_id=input.id
+                )) AS has_attachments,
                 input.metadata->>'rust_external_admitted_round' AS admitted_round,
                 (input.metadata#>>'{inbound_admission,disposition}' IS NOT DISTINCT FROM 'dream_only') AS dream_only,
                 input.created_at < clock_timestamp()-interval '1 hour' AS stale

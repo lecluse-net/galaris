@@ -244,6 +244,16 @@ In the absence of a corresponding Dream decision, it appears as a manual assignm
 | Mail | IMAP polling | Incoming UID to canonical journal, then direct reading Work |
 | Internal | Galaris API + WebSocket per room | Native human message to foreground round; long work to linked Work |
 
+For Telegram, Messenger saves the message, its attachments in album order and
+the bot's polling offset in one transaction. If a write fails, polling resumes
+at the last committed offset. A replay preserves the original caption and
+files. Each URI uses the Service code, Telegram chat and local file UUID.
+The original account retrieves the bytes.
+
+Media stays in history even without a caption. Automatic text processing ignores
+captions, including when a file exceeds the size limit. The next text message
+still requires the usual contact authorization.
+
 The native provider retains the technical kind `internal`, while its public Service is `chat`.
 Its attachment URIs therefore use the `chat://` scheme.
 

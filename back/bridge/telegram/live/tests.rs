@@ -4,9 +4,10 @@ use axum::{
     Json, Router,
     extract::{Request, State},
     http::StatusCode,
-    routing::post,
+    routing::{get, post},
 };
 use serde_json::{Value, json};
+use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -86,6 +87,10 @@ async fn remote(
                "message_id":49 + sequence, "from":{"id":123456,"is_bot":true}})
     } else if path.ends_with("/getMe") {
         json!({"id":123456,"first_name":"Synthetic bot","is_bot":true,"username":"ProofBot"})
+    } else if path.ends_with("/getFile") {
+        assert!(path.starts_with(&format!("/bot{ROTATED}/")));
+        assert_eq!(payload["file_id"], "photo");
+        json!({"file_path":"photos/first.jpg","file_size":10})
     } else {
         assert!(path.ends_with("/getUpdates"));
         let offset = payload["offset"].as_i64();
@@ -100,10 +105,35 @@ async fn remote(
                 json!([event(12, 18, "credential changed during HTTP")])
             }
             Some(12) => {
-                let mut attachment = event(12, 18, "has attached data");
-                attachment["message"]["document"] =
-                    json!({"file_id":"synthetic-file","file_unique_id":"fixture","file_size":10});
-                json!([attachment])
+                let mut photo = event(12, 18, "");
+                photo["message"]["media_group_id"] = json!("album");
+                photo["message"]["photo"] = json!([
+                    {"file_id":"photo","file_unique_id":"first","file_size":10}
+                ]);
+                let mut document = event(13, 19, "");
+                document["message"]["media_group_id"] = json!("album");
+                document["message"]["caption"] = json!("Album caption");
+                document["message"]["document"] = json!({
+                    "file_id":"document","file_unique_id":"second",
+                    "mime_type":"application/pdf","file_name":"report.pdf","file_size":25
+                });
+                json!([photo, document, event(14, 20, "Following text")])
+            }
+            Some(15) => {
+                // Replay the same messages under fresh update IDs. An edit
+                // must not replace the original caption or either file link.
+                let mut photo = event(15, 18, "");
+                photo["message"]["media_group_id"] = json!("album");
+                photo["message"]["photo"] = json!([{"file_id":"photo","file_unique_id":"first"}]);
+                let mut replay = event(16, 19, "");
+                replay["message"]["media_group_id"] = json!("album");
+                replay["message"]["caption"] = json!("Changed replay");
+                replay["message"]["document"] =
+                    json!({"file_id":"replacement","file_unique_id":"changed"});
+                let mut voice = event(17, 21, "");
+                voice["message"]["voice"] =
+                    json!({"file_id":"voice","file_unique_id":"third"});
+                json!([photo, replay, voice])
             }
             _ => panic!("unexpected cursor"),
         }
@@ -174,6 +204,10 @@ async fn postgres_telegram_authenticates_and_journals_loopback_with_cas_and_cred
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}/", listener.local_addr().unwrap());
     let router = Router::new()
+        .route(
+            &format!("/file/bot{ROTATED}/photos/first.jpg"),
+            get(|| async { "image data" }),
+        )
         .fallback(post(remote))
         .with_state(fixture.clone());
     let server = tokio::spawn(async move {
@@ -254,16 +288,20 @@ async fn postgres_telegram_authenticates_and_journals_loopback_with_cas_and_cred
             now
         )
         .await,
-        Err(Error::MediaPending)
+        Ok(Some(15))
     );
+    let cursor = journal.bind_bot(&bot.id().to_string()).await.unwrap();
+    assert_eq!(cursor, Some(15));
     assert_eq!(
-        journal.bind_bot(&bot.id().to_string()).await.unwrap(),
-        cursor
+        poll_once(&api, &journal, &bot, &journal.authority.policy, cursor, 1, now).await,
+        Ok(Some(18))
     );
+    assert_eq!(journal.bind_bot(&bot.id().to_string()).await.unwrap(), Some(18));
     assert_eq!(
         *fixture.offsets.lock().unwrap(),
-        vec![None, Some(11), Some(12), Some(12)]
+        vec![None, Some(11), Some(12), Some(12), Some(12), Some(15), Some(15)]
     );
+    assert_received_media(&state, scope, origin, &format!("tg-{suffix}")).await;
     assert_delivery_lifecycle(&fixture, &api, &journal).await;
     server.abort();
     sqlx::query("UPDATE public.params SET value=$1 WHERE name='MESSENGER_ENABLED_CHANNELS'")
@@ -271,6 +309,47 @@ async fn postgres_telegram_authenticates_and_journals_loopback_with_cas_and_cred
         .execute(&pool)
         .await
         .unwrap();
+}
+
+async fn assert_received_media(state: &AppState, scope: Scope, origin: String, service: &str) {
+    let pool = &state.pool;
+    let connection = scope.connection_id;
+    let rows = sqlx::query_as::<_, (String, String, i32)>(
+        "SELECT remote_message_id,text,jsonb_array_length(attachments)
+         FROM messenger_messages WHERE connection_id=$1 AND status='received'
+         ORDER BY journal_position",
+    ).bind(connection).fetch_all(pool).await.unwrap();
+    assert_eq!(rows, vec![
+        ("20:17".into(), "first".into(), 0),
+        ("20:19".into(), "Album caption".into(), 2),
+        ("20:20".into(), "Following text".into(), 0),
+        ("20:21".into(), String::new(), 1),
+    ]);
+    let files = sqlx::query_as::<_, (String, i32, String, String, String, Option<i64>)>(
+        "SELECT m.remote_message_id,l.position,f.external_identifier,f.name,f.mime_type,f.size_bytes
+         FROM messenger_messages m JOIN messenger_message_files l ON l.message_id=m.id
+         JOIN messenger_files f ON f.id=l.file_id AND f.connection_id=m.connection_id
+         WHERE m.connection_id=$1 AND f.external_identifier=m.attachments->l.position->>'id'
+           AND f.remote_url IS NULL ORDER BY m.journal_position,l.position",
+    ).bind(connection).fetch_all(pool).await.unwrap();
+    assert_eq!(files, vec![
+        ("20:19".into(), 0, "photo".into(), "photo-first.jpg".into(), "image/jpeg".into(), Some(10)),
+        ("20:19".into(), 1, "document".into(), "report.pdf".into(), "application/pdf".into(), Some(25)),
+        ("20:21".into(), 0, "voice".into(), "voice-third.ogg".into(), "audio/ogg".into(), None),
+    ]);
+    let uris: Vec<String> = sqlx::query_scalar(
+        "SELECT payload#>>'{result,uri}' FROM file_observation_repairs
+         WHERE connection_id=$1 ORDER BY payload#>>'{result,name}' COLLATE \"C\"",
+    ).bind(connection).fetch_all(pool).await.unwrap();
+    assert_eq!(uris.len(), 3);
+    assert!(uris.iter().all(|uri| uri.starts_with(&format!("{service}://20/"))));
+    let mut image = archive::ARCHIVE_PEER.scope(
+        origin,
+        crate::app::messenger::download_archive(state, scope.agent_id, connection, &uris[0], 10),
+    ).await.unwrap().expect("the original Telegram account can reopen the photo");
+    let mut bytes = Vec::new();
+    image.read_to_end(&mut bytes).await.unwrap();
+    assert_eq!(bytes, b"image data");
 }
 
 async fn assert_delivery_lifecycle(fixture: &Fixture, api: &BotApi, journal: &AccountJournal) {

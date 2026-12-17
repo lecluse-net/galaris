@@ -222,18 +222,13 @@ impl Journal for AccountJournal {
         next: i64,
         input: Option<Incoming>,
     ) -> Result<(), Error> {
-        // Do not convert a Telegram file into text or advance past it until
-        // Messenger can persist its canonical provider binding in this tx.
-        if input.as_ref().is_some_and(|input| !input.files.is_empty()) {
-            return Err(Error::MediaPending);
-        }
         let mut db = self.fenced().await?;
         let observed = input
             .as_ref()
             .map(|message| {
                 let observed_at =
                     DateTime::from_timestamp(message.timestamp, 0).ok_or(Error::BadResponse)?;
-                Ok::<_, Error>(ObservedText {
+                let observed = ObservedText {
                     remote_id: &message.remote_message_id,
                     room_id: &message.room_id,
                     room_label: &message.room_label,
@@ -250,10 +245,11 @@ impl Journal for AccountJournal {
                     text: &message.text,
                     reply_to: message.reply_to.as_deref(),
                     observed_at,
-                })
+                };
+                Ok::<_, Error>((observed, message.files.as_slice()))
             })
             .transpose()?;
-        external_ingress::record(&mut db, self.scope, expected, next, observed)
+        external_ingress::record_poll(&mut db, self.scope, expected, next, observed)
             .await
             .map_err(ingress_error)?;
         db.commit().await.map_err(|_| Error::Journal)?;

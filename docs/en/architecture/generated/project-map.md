@@ -696,7 +696,7 @@ tests remain authoritative for behavior.
 | `bridge.samba` | `core.storage` | `back/bridge/samba/client.rs` |
 | `bridge.sunoapi` | `app.llm` | `back/bridge/sunoapi/mod.rs` |
 | `bridge.sunoapi` | `app.multimedia` | `back/bridge/sunoapi/generation.rs` |
-| `bridge.telegram` | `app.messenger` | `back/bridge/telegram/live.rs`, `back/bridge/telegram/live/response.rs` |
+| `bridge.telegram` | `app.messenger` | `back/bridge/telegram/inbound.rs`, `back/bridge/telegram/live.rs`, `back/bridge/telegram/live/response.rs` |
 | `bridge.together` | `app.llm` | `back/bridge/together/mod.rs` |
 | `bridge.whatsapp` | `app.connection` | `back/bridge/whatsapp/verification.rs` |
 | `bridge.whatsapp` | `app.messenger` | `back/bridge/whatsapp/archive.rs` |

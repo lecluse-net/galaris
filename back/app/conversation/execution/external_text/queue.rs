@@ -45,6 +45,8 @@ pub(in crate::app::conversation) async fn candidates(
          LEFT JOIN public.conversation_round_messages l ON l.message_id=m.id AND l.role='input'
          LEFT JOIN public.conversation_rounds r ON r.id=l.round_id
          WHERE m.direction='inbound' AND m.platform = ANY($3::text[]) AND m.deleted_at IS NULL
+           AND (m.platform <> 'telegram' OR (m.attachments='[]'::jsonb AND NOT EXISTS (
+               SELECT FROM public.messenger_message_files WHERE message_id=m.id)))
            AND ((m.status='received' AND m.metadata->'rust_external_observation'='true'::jsonb
                 AND ((r.id IS NULL AND NOT m.metadata ? 'native_goal_reply'
                       AND (m.platform='telegram' OR (m.platform='one_bot' AND m.metadata ?| ARRAY['awaiting_one_bot_receipt','one_bot_deferred']

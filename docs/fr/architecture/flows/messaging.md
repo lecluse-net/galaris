@@ -252,6 +252,17 @@ correspondante, elle apparaît comme une affectation manuelle dans l'audit.
 | Mail | Polling IMAP | UID entrant vers journal canonique puis travail directe de lecture |
 | Internal | API Galaris + WebSocket par room | Message humain natif vers round foreground ; travail long vers travail lié |
 
+Pour Telegram, Messenger enregistre le message, les pièces jointes dans l’ordre
+de l’album et le curseur du bot dans une même transaction. En cas d’échec, le
+lecteur reprend au dernier curseur validé. Un rejeu conserve la légende et les
+fichiers du premier enregistrement. Chaque URI utilise le code du Service, le
+salon Telegram et l’UUID local du fichier. La lecture des octets passe par le
+compte d’origine.
+
+Un média reste dans l’historique, même sans légende. Le traitement automatique
+du texte ignore les légendes, y compris si la limite de taille exclut le fichier.
+Le texte suivant reste soumis à l’autorisation de contact habituelle.
+
 Le provider natif conserve le kind technique `internal`, tandis que son Service public est `chat`.
 Les URI de ses pièces jointes utilisent donc le schéma `chat://`.
 

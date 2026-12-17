@@ -2,6 +2,12 @@
 
 # Catalogue des garanties fonctionnelles
 
+`make tests ARGS=telegram` vérifie la réception avec une API Bot simulée et
+PostgreSQL jetable. Le parcours couvre la rotation du jeton, le rejeu d’un album,
+la relecture d’une photo, un message vocal sans légende et le texte suivant.
+Une erreur d’écriture du curseur doit annuler aussi les fichiers du message.
+Une légende ne doit déclencher aucune réponse, même après accord du contact.
+
 `app/document/tests/test_mindmap.py` couvre les conversions structurelles, l’import
 dans la bibliothèque, l’export d’une révision sous ACL et les commandes MCP atomiques.
 `front/browser-tests/mindmap.spec.mjs` exerce la création d’une branche au clavier,

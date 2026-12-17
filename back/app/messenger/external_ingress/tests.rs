@@ -37,7 +37,7 @@ fn sender_profile_never_turns_untrusted_fields_into_local_authority() {
 
 #[tokio::test]
 #[ignore = "requires synchronized disposable Rust integration PostgreSQL"]
-async fn postgres_external_ingress_keeps_journal_and_offset_atomic_under_replay_and_revocation()
+async fn postgres_external_ingress_keeps_telegram_journal_and_offset_atomic_under_replay_and_revocation()
 -> Result<(), Box<dyn Error>> {
     let settings = Settings::from_env()?;
     assert_eq!(settings.app_env, "test");
@@ -172,14 +172,28 @@ async fn postgres_external_ingress_keeps_journal_and_offset_atomic_under_replay_
     .await?;
     let update = ObservedText {
         remote_id: "-912:45",
-        ..message("Journal must roll back with its offset.")
+        ..message("")
     };
-    assert!(matches!(
-        record(&mut db, scope, Some(12), 1912, Some(update)).await,
-        Err(IngressError::Storage(_))
-    ));
+    let files = [push::ReceivedFile {
+        id: "synthetic-image".into(),
+        name: "image.jpg".into(),
+        mime: "image/jpeg".into(),
+        url: None,
+        size: Some(12),
+        kind: "image",
+    }];
+    let Err(IngressError::Storage(sqlx::Error::Database(failure))) =
+        record_poll(&mut db, scope, Some(12), 1912, Some((update, &files))).await
+    else {
+        panic!("the cursor write must fail after recording the attachment");
+    };
+    assert_eq!(failure.constraint(), Some("fixture_cursor_failure"));
     assert_eq!(fetch_cursor(&mut db, scope).await?, Some(12));
     assert_eq!(count_messages(&mut db, connection).await?, 1);
+    assert!(!sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM messenger_files WHERE connection_id=$1)
+             OR EXISTS(SELECT FROM file_observation_repairs WHERE connection_id=$1)",
+    ).bind(connection).fetch_one(&mut *db).await?);
     sqlx::query(
         "ALTER TABLE public.messenger_listener_state DROP CONSTRAINT fixture_cursor_failure",
     )

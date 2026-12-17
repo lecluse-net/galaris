@@ -57,7 +57,10 @@ async fn admit_in(db: &mut Tx<'_>, scope: Scope, source: Uuid) -> Result<Admissi
     // any round. Never infer identity from provider text or accept a receipt
     // from another account, room, participant or bot.
     let input = lock_input(db, scope, source).await?;
+    // The Telegram text worker cannot process the files behind a caption.
+    // Keep the entire observation in history, including after contact consent.
     if (!input.is_direct() && !matches!(scope.protocol,"matrix"|"one_bot"))
+        || (scope.protocol == "telegram" && input.has_attachments())
         || (input.text().trim().is_empty()
             && (!matches!(scope.protocol, "whatsapp" | "matrix")
                 || !crate::app::messenger::external_ingress::push::has_media(db, scope, source).await?))

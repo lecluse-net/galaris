@@ -272,14 +272,22 @@ async fn telegram_settles_album_from_pending_cursor_and_filters_attachments() {
     second["message"]["caption"] = json!("préfixe@ProofBot @PROOFBOT, synthétique");
     second["message"]["reply_to_message"] = json!({"message_id":15});
     second["message"]["document"] = json!({"file_id":"large","file_unique_id":"large_pdf","file_size":11,"mime_type":"application/pdf"});
+    let mut oversized = second.clone();
+    oversized["update_id"] = json!(12);
+    oversized["message"]["message_id"] = json!(19);
+    oversized["message"]["media_group_id"] = Value::Null;
+    let mut missing = oversized.clone();
+    missing["update_id"] = json!(13);
+    missing["message"]["message_id"] = json!(20);
+    missing["message"]["document"] = json!({"file_unique_id":"missing_provider_id"});
     fixture.log.lock().unwrap().batches.extend([
         (vec![first.clone()], false),
-        (vec![first.clone(), second.clone()], false),
+        (vec![first.clone(), second.clone(), oversized, missing], false),
         (vec![first, second], false),
     ]);
     assert_eq!(
         poll_once(&api, &fixture, &bot, &policy, None, 30, || NOW).await,
-        Ok(Some(12))
+        Ok(Some(14))
     );
     let log = fixture.log.lock().unwrap();
     assert_eq!(log.messages.len(), 1);
@@ -288,7 +296,7 @@ async fn telegram_settles_album_from_pending_cursor_and_filters_attachments() {
     assert_eq!(message.reply_to.as_deref(), Some("-33:15"));
     assert_eq!(message.remote_message_id, "-33:18");
     assert_eq!(message.files.len(), 1);
-    assert_eq!(message.files[0].external_id, "photo");
+    assert_eq!(message.files[0].id, "photo");
     assert_eq!(message.files[0].kind, "image");
     assert_eq!(log.requests[2].1["offset"], 10);
     assert_eq!(log.requests[3].1["offset"], 10);

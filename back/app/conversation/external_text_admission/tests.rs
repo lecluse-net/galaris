@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     app::messenger::{
         external_delivery::{DeliveryError, resolve_anchor},
-        external_ingress::{ObservedText, RoomKind, bind_polling_identity, record},
+        external_ingress::{ObservedText, RoomKind, bind_polling_identity, push::ReceivedFile, record_poll},
     },
     core::settings::Settings,
 };
@@ -57,13 +57,24 @@ pub(in crate::app::conversation) async fn receive(
     position: i64,
     sender: &str,
 ) -> Result<Uuid, IngressError> {
+    receive_files(db, scope, previous, position, sender, &[]).await
+}
+
+async fn receive_files(
+    db: &mut Tx<'_>,
+    scope: Scope,
+    previous: Option<i64>,
+    position: i64,
+    sender: &str,
+    files: &[ReceivedFile],
+) -> Result<Uuid, IngressError> {
     let remote_id = format!("{sender}:{position}");
-    let receipt = record(
+    let receipt = record_poll(
         db,
         scope,
         previous,
         position,
-        Some(ObservedText {
+        Some((ObservedText {
             remote_id: &remote_id,
             room_id: sender,
             room_label: "Synthetic Room",
@@ -76,7 +87,7 @@ pub(in crate::app::conversation) async fn receive(
             text: "A synthetic Telegram message.",
             reply_to: None,
             observed_at: Utc::now(),
-        }),
+        }, files)),
     )
     .await?;
     Ok(receipt.message.expect("the observation was journaled"))
@@ -103,6 +114,23 @@ async fn postgres_external_telegram_round_keeps_consent_scope_and_freezes_exact_
     bind_polling_identity(&mut db, other, "507").await?;
     let first = receive(&mut db, scope, None, 1, "72").await?;
     let second = receive(&mut db, scope, Some(1), 2, "72").await?;
+    let media = receive_files(&mut db, scope, Some(2), 3, "72", &[ReceivedFile {
+        id: "synthetic-audio".into(),
+        name: "audio.ogg".into(),
+        mime: "audio/ogg".into(),
+        url: None,
+        size: None,
+        kind: "audio",
+    }]).await?;
+    let before = sqlx::query_as(
+        "SELECT created_at-interval '1 microsecond',id FROM messenger_messages WHERE id=$1",
+    ).bind(first).fetch_one(&mut *db).await?;
+    let candidates = crate::app::conversation::execution::external_text::candidates(
+        &mut db, Some(before),
+    ).await?;
+    assert!(candidates.iter().any(|row| row.source == second));
+    assert!(!candidates.iter().any(|row| row.source == media));
+    assert_eq!(admit_observed_text(&mut db, scope, media).await?, Admission::Unavailable);
     assert!(matches!(
         admit_observed_text(&mut db, other, first).await,
         Err(IngressError::Revoked)
@@ -154,6 +182,7 @@ async fn postgres_external_telegram_round_keeps_consent_scope_and_freezes_exact_
         admit_observed_text(&mut db, scope, first).await?,
         Admission::Frozen { round }
     );
+    assert_eq!(admit_observed_text(&mut db, scope, media).await?, Admission::Unavailable);
     assert_eq!(
         admit_observed_text(&mut db, scope, second).await?,
         Admission::AlreadyLinked { round }
@@ -188,7 +217,7 @@ async fn postgres_external_telegram_round_keeps_consent_scope_and_freezes_exact_
         ("72", "72:2", "507")
     );
 
-    let refused = receive(&mut db, scope, Some(2), 3, "73").await?;
+    let refused = receive(&mut db, scope, Some(3), 4, "73").await?;
     let Admission::AwaitingConsent {
         round: denied,
         decision,
@@ -228,7 +257,7 @@ async fn postgres_external_telegram_round_keeps_consent_scope_and_freezes_exact_
     .await?;
     assert_eq!(attempts, 0);
 
-    let stale = receive(&mut db, scope, Some(3), 4, "72").await?;
+    let stale = receive(&mut db, scope, Some(4), 5, "72").await?;
     sqlx::query(
         "UPDATE public.messenger_messages SET created_at=created_at-interval '2 hours' WHERE id=$1",
     )

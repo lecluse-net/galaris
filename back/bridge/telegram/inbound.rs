@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::polling::Error;
+use crate::app::messenger::external_ingress::push::{MAX_RECEIVED_FILES, ReceivedFile};
 
 #[derive(Clone, Deserialize)]
 pub(crate) struct BotIdentity {
@@ -105,7 +106,9 @@ struct Reply {
 
 #[derive(Deserialize)]
 struct File {
+    #[serde(default)]
     file_id: String,
+    #[serde(default)]
     file_unique_id: String,
     file_size: Option<u64>,
     file_name: Option<String>,
@@ -281,16 +284,13 @@ pub(crate) struct Incoming {
     pub(crate) text: String,
     pub(crate) reply_to: Option<String>,
     pub(crate) timestamp: i64,
-    pub(crate) files: Vec<Attachment>,
+    pub(crate) files: Vec<ReceivedFile>,
 }
 
-#[derive(Debug, PartialEq)]
-pub(crate) struct Attachment {
-    pub(crate) external_id: String,
-    pub(crate) name: String,
-    pub(crate) mime: String,
-    pub(crate) size: Option<u64>,
-    pub(crate) kind: &'static str,
+fn safe_name(value: &str) -> bool {
+    !matches!(value.trim(), "" | "." | "..")
+        && !value.contains(['/', '\\'])
+        && !value.chars().any(char::is_control)
 }
 
 fn attachment(
@@ -300,11 +300,16 @@ fn attachment(
     fallback_mime: &str,
     kind: Option<&'static str>,
     use_name: bool,
-) -> Attachment {
+) -> Option<ReceivedFile> {
+    if !safe_name(&file.file_id) || file.file_id.contains(':') || file.file_id.chars().count() > 512 {
+        return None;
+    }
     let mime = file
         .mime_type
         .as_deref()
-        .filter(|value| !value.is_empty())
+        .filter(|value| {
+            value.contains('/') && value.len() <= 255 && !value.chars().any(char::is_control)
+        })
         .unwrap_or(fallback_mime);
     let kind = kind.unwrap_or_else(|| match mime.split('/').next() {
         Some("image") => "image",
@@ -312,22 +317,22 @@ fn attachment(
         Some("video") => "video",
         _ => "document",
     });
-    let name = use_name
-        .then_some(file.file_name.as_deref())
-        .flatten()
-        .filter(|value| !value.is_empty());
-    Attachment {
-        external_id: file.file_id.clone(),
-        name: name
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("{prefix}-{}{suffix}", file.file_unique_id)),
+    let name = match file.file_name.as_deref() {
+        Some(name) if use_name && safe_name(name) => name.to_owned(),
+        _ if safe_name(&file.file_unique_id) => format!("{prefix}-{}{suffix}", file.file_unique_id),
+        _ => format!("{prefix}{suffix}"),
+    };
+    Some(ReceivedFile {
+        id: file.file_id.clone(),
+        name: name.chars().take(512).collect(),
         mime: mime.to_owned(),
-        size: file.file_size,
+        size: file.file_size.map(i64::try_from).transpose().ok()?,
+        url: None,
         kind,
-    }
+    })
 }
 
-fn files(message: &Message) -> impl Iterator<Item = Attachment> {
+fn files(message: &Message) -> impl Iterator<Item = ReceivedFile> {
     [
         (
             message.photo.last(),
@@ -372,7 +377,7 @@ fn files(message: &Message) -> impl Iterator<Item = Attachment> {
     ]
     .into_iter()
     .filter_map(|(file, prefix, suffix, mime, kind, use_name)| {
-        Some(attachment(file?, prefix, suffix, mime, kind, use_name))
+        attachment(file?, prefix, suffix, mime, kind, use_name)
     })
 }
 
@@ -408,12 +413,14 @@ pub(super) fn observe(
     let files: Vec<_> = messages
         .into_iter()
         .flat_map(files)
-        .filter(|file| {
-            !file.external_id.is_empty()
-                && file.size.is_none_or(|size| size <= policy.max_file_bytes)
-        })
+        .filter(|file| file.size.is_none_or(|size| size as u64 <= policy.max_file_bytes))
         .collect();
-    if text.trim().is_empty() && files.is_empty() {
+    // Filtering the last unsupported or oversized attachment must not turn
+    // its caption into a plain text request.
+    if files.len() > MAX_RECEIVED_FILES
+        || (files.is_empty()
+            && (text.trim().is_empty() || primary.text.as_deref().is_none_or(str::is_empty)))
+    {
         return None;
     }
     let room_id = primary.chat.id.to_string();
