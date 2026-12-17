@@ -1,0 +1,51 @@
+services:
+    events-samba:
+        build: ./back/tests/samba
+        tmpfs:
+            - /shares
+        healthcheck:
+            test: ["CMD", "smbclient", "//localhost/synthetic", "-U", "writer%synthetic-writer-password", "-c", "ls"]
+            interval: 2s
+            timeout: 5s
+            retries: 30
+    postgres:
+        command: ["postgres", "-c", "wal_level=logical", "-c", "shared_preload_libraries=pg_stat_statements"]
+    backend:
+        networks:
+            default:
+                aliases: [back]
+        tmpfs:
+            - /data/skills:size=16m,mode=0700,uid=65534,gid=65534,nosuid,nodev,noexec
+            - /run/galaris-file-fixtures:size=32m,mode=0700,uid=65534,gid=65534,nosuid,nodev,noexec
+    events-peer:
+        tmpfs:
+            - /data/skills:size=16m,mode=0700,uid=65534,gid=65534,nosuid,nodev,noexec
+        extends:
+            file: compose.rust-tests.yaml
+            service: backend
+        image: ${COMPOSE_PROJECT_NAME}-backend
+        environment:
+            BACK_ALLOWED_HOSTS: events-peer
+            POSTGRES_DB: rust_events
+    events-client:
+        image: node:26-alpine@sha256:c6ad9e9c1d80f6eb607c26b4b0a132ff7a2344fad1c78ea3baa2a7d4c8de6d94
+        volumes:
+            - ./back/tests/events.mjs:/probe/events.mjs:ro
+            - ./back/tests/events-commands.mjs:/probe/events-commands.mjs:ro
+        entrypoint: ["node", "/probe/events.mjs"]
+    events-ui:
+        build:
+            context: ./front
+            target: prod-stage
+        healthcheck:
+            test: [CMD, wget, -q, --spider, http://127.0.0.1:8484/]
+            interval: 1s
+            timeout: 3s
+            retries: 30
+    events-browser:
+        build: ./e2e
+        init: true
+        network_mode: service:events-ui
+        volumes:
+            - ./back/tests/events-browser.mjs:/tests/events-browser.mjs:ro
+        entrypoint: ["node", "/tests/events-browser.mjs"]

@@ -1,4 +1,5 @@
 use super::*;
+use super::super::tests::{clear_rules, index_rules, recorded};
 use crate::app::file_share::{
     observe_received_resource,
     test_support::{agent, user},
@@ -50,7 +51,8 @@ async fn postgres_file_index_repair_preserves_identity_and_fences_old_observatio
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
-    let run = |id| tick(&state, Some(id));
+    let engine = index_rules(&pool, owner, connection).await;
+    let run = |id| tick(&state, &engine, Some(id));
     let (first, second) = tokio::join!(run(row.id), run(row.id));
     first?;
     second?;
@@ -62,6 +64,7 @@ async fn postgres_file_index_repair_preserves_identity_and_fences_old_observatio
             .await
     };
     assert_eq!(status(row.id).await?, "success");
+    assert_eq!(recorded(&pool, connection).await, [events::OBSERVED]);
     let (entry,node):(Uuid,Uuid)=sqlx::query_as(
         "SELECT e.id,u.memory_node_id FROM file_catalog_entries e JOIN memory_urls u ON u.id=e.memory_url_id
          WHERE e.connection_id=$1 AND e.uri=$2 AND u.url=e.uri AND e.present")
@@ -86,13 +89,15 @@ async fn postgres_file_index_repair_preserves_identity_and_fences_old_observatio
         .bind(entry)
         .execute(&mut *tx)
         .await?;
-    apply(
+    let facts = apply(
         &mut tx,
         &scope,
         Action::Move(source.clone(), descriptor.clone()),
     )
     .await?;
-    tx.commit().await?;
+    let mut batch = events::Batch::new(Some(axum::Extension(engine.clone())));
+    facts.record(&mut batch, Uuid::new_v4(), &scope);
+    batch.commit_worker(tx).await?;
     run(late).await?;
     assert!(
         sqlx::query_scalar::<_, bool>(
@@ -124,6 +129,8 @@ async fn postgres_file_index_repair_preserves_identity_and_fences_old_observatio
     .await?;
     run(deleted).await?;
     run(delayed).await?;
+    assert_eq!(recorded(&pool, connection).await,
+        [events::DELETED, events::MOVED, events::METADATA_CHANGED, events::OBSERVED]);
     assert!(
         sqlx::query_scalar::<_, bool>(
             "SELECT NOT present AND memory_url_id IS NULL FROM file_catalog_entries WHERE id=$1"
@@ -153,12 +160,67 @@ async fn postgres_file_index_repair_preserves_identity_and_fences_old_observatio
         .await?;
     run(malformed).await?;
     assert_eq!(status(malformed).await?, "error");
+    run(malformed).await?;
+    let before = recorded(&pool, connection).await;
+    assert_eq!(before, [events::DELETED, events::MOVED, events::METADATA_CHANGED,
+        events::OBSERVATION_FAILED, events::OBSERVED, events::OBSERVED]);
+    let other = json!({"uri":format!("{scheme}://other.txt"),"name":"other.txt","size":8});
+    let listing = |truncated: bool| json!({"kind":"ResourceListing","recursive":false,
+        "result":{"uri":format!("{scheme}://"),"truncated":truncated,"entries":[other,other]}});
+    run(enqueue(listing(true)).await?).await?;
+    let mut expected = before;
+    expected.push(events::OBSERVED.to_owned());
+    assert_eq!(recorded(&pool, connection).await, expected);
+    assert!(sqlx::query_scalar::<_,bool>("SELECT present FROM file_catalog_entries
+        WHERE connection_id=$1 AND uri=$2 AND generation=2")
+        .bind(connection).bind(&target).fetch_one(&pool).await?);
+    run(enqueue(listing(false)).await?).await?;
+    expected.push(events::FOLDER_LISTED.to_owned());
+    expected.sort();
+    assert_eq!(recorded(&pool, connection).await, expected);
+    sqlx::query("UPDATE file_catalog_entries SET file_sha256=repeat('a',64),
+        fingerprint_version=source_version WHERE connection_id=$1 AND uri=$2 AND present")
+        .bind(connection).bind(&target).execute(&pool).await?;
+    let changed = enqueue(json!({"kind":"ResourceDescriptor","recursive":false,
+        "result":{"uri":target,"name":"renamed.txt","size":9,"media_type":"text/plain"}})).await?;
+    run(changed).await?;
+    expected.extend([events::VERSION_CHANGED.to_owned(), events::INDEX_STALE.to_owned()]);
+    for action in [
+        Action::Observe(json!({"uri":format!("{scheme}://old/"),"is_collection":true})),
+        Action::Move(format!("{scheme}://old/"),json!({"uri":format!("{scheme}://new/"),"is_collection":true})),
+        Action::Move(format!("{scheme}://new/"),json!({"uri":format!("{scheme}://sub/new/"),"is_collection":true})),
+        Action::Delete(format!("{scheme}://sub/new/")),
+    ] {
+        let mut tx = pool.begin().await?;
+        assert!(scope.lock(&mut tx).await?);
+        scope.started_at = sqlx::query_scalar("SELECT clock_timestamp()").fetch_one(&mut *tx).await?;
+        let facts = apply(&mut tx, &scope, action).await?;
+        let mut batch = events::Batch::new(Some(axum::Extension(engine.clone())));
+        facts.record(&mut batch, Uuid::new_v4(), &scope);
+        batch.commit_worker(tx).await?;
+    }
+    expected.extend([events::FOLDER_RENAMED, events::FOLDER_MOVED, events::FOLDER_DELETED]
+        .map(str::to_owned));
+    expected.sort();
+    assert_eq!(recorded(&pool, connection).await, expected);
+    assert_eq!(events::deliver_next_refresh(&pool).await?, (1, "success".into()));
     let stale = enqueue(row.payload.clone()).await?;
+    sqlx::query("INSERT INTO connection_params(connection_id,param_name,param_value)
+        VALUES ($1,'services.fileindexing','recursive')").bind(connection).execute(&pool).await?;
+    let mut priorities = std::collections::BTreeSet::new();
+    for _ in 1..expected.len() {
+        let (priority, reason) = events::deliver_next_refresh(&pool).await?;
+        assert_eq!(reason, "access_lost");
+        priorities.insert(priority);
+    }
+    assert_eq!(priorities.into_iter().collect::<Vec<_>>(), [1, 2, 3]);
     sqlx::query("UPDATE connections SET active=false WHERE id=$1")
         .bind(connection)
         .execute(&pool)
         .await?;
     run(stale).await?;
     assert_eq!(status(stale).await?, "excluded");
+    assert_eq!(recorded(&pool, connection).await, expected);
+    clear_rules(&pool, owner).await;
     Ok(())
 }

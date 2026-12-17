@@ -1,7 +1,7 @@
 //! Standalone Dream polling. A monitoring count request never authorizes execution.
-//! Deliveries, structure repairs and Process projections share one slot.
+//! Deliveries, structure repairs, Process projections and directory pages share one slot.
 use crate::{
-    app::{voice, work},
+    app::{file_share::FileTraversal, voice, work},
     core::{events::Fact, http::ApiError, params, params::crypto::Encryption, websocket},
 };
 use serde_json::{Value, json};
@@ -12,6 +12,7 @@ use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+mod directory;
 mod process;
 mod publisher;
 use super::events::{Batch, Engine, queue};
@@ -73,6 +74,8 @@ struct Claim {
     prepared_payload: Option<Value>,
     #[sqlx(skip)]
     delivery: Option<queue::Delivery>,
+    #[sqlx(skip)]
+    directory: Option<FileTraversal>,
 }
 
 impl Claim {
@@ -97,7 +100,8 @@ impl Claim {
 async fn recover(db: &mut PgConnection, attempts: i32, batch: &mut Batch) -> Result<(), sqlx::Error> {
     queue::recover(db, attempts).await?;
     let recovered: Vec<(Uuid, Option<Uuid>, bool)> = sqlx::query_as("WITH expired AS (
-    SELECT id,lease_token FROM public.dream_receipts WHERE mechanism_key=ANY($1) AND
+    SELECT id,lease_token FROM public.dream_receipts WHERE (mechanism_key=ANY($1) OR
+      (mechanism_key='memory.file_catalogue' AND subject_kind='file_directory')) AND
       ((status='running' AND lease_expires_at<=statement_timestamp()) OR (status='retry' AND attempts>=$2))
     ORDER BY available_at,id LIMIT 100 FOR UPDATE SKIP LOCKED)
     UPDATE public.dream_receipts AS receipt SET
@@ -120,7 +124,7 @@ async fn recover(db: &mut PgConnection, attempts: i32, batch: &mut Batch) -> Res
             batch.run_fact(Fact::DreamRunFailed, id, id);
         }
     }
-    Ok(())
+    directory::retire(db).await
 }
 
 async fn claim(
@@ -141,6 +145,7 @@ async fn claim(
             subject_id: id.to_string(),
             prepared_payload: None,
             delivery: Some(delivery),
+            directory: None,
         }));
     }
     let retry = sqlx::query_as::<_, Claim>(
@@ -236,7 +241,10 @@ async fn settle(
     WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_expires_at>clock_timestamp()
     RETURNING attempts,available_at,status='error'")
     .bind(row.id).bind(row.lease_token).bind(attempts).bind(interrupted).fetch_optional(&mut *db).await?;
-    if let Some((_count, _available, exhausted)) = changed {
+    if let Some((count, available, exhausted)) = changed {
+        if let Some(run) = &row.directory {
+            run.defer(db, batch, count, available, exhausted).await?;
+        }
         if exhausted {
             batch.run_fact(Fact::DreamRunFailed, row.id, row.id);
         } else if !interrupted {
@@ -268,6 +276,14 @@ async fn apply(
         return Ok(false);
     }
     let (count, payload) = match row.mechanism_key.as_str() {
+        directory::KEY => {
+            let run = row.directory.as_ref().ok_or(sqlx::Error::RowNotFound)?;
+            let count = Box::pin(run.apply(tx, batch, row.id)).await?;
+            (
+                count,
+                json!({"discovery":{"identity":row.subject_id,"run_id":run.id}}),
+            )
+        }
         process::KEY => process::apply(tx, row).await?,
         KEY => {
             let id = row.identity().ok_or(sqlx::Error::RowNotFound)?;
@@ -277,6 +293,7 @@ async fn apply(
         _ => return Ok(false),
     };
     if voice::has_active_voice_calls(tx).await?
+        || (row.directory.is_some() && work::has_active_work(tx).await?)
     {
         return Ok(false);
     }
@@ -328,7 +345,7 @@ async fn select(
     runtime.send_modify(Snapshot::claiming);
     if sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT FROM public.dream_receipts
-       WHERE mechanism_key=ANY($1)
+       WHERE (mechanism_key=ANY($1) OR (mechanism_key='memory.file_catalogue' AND subject_kind='file_directory'))
          AND status='running' AND lease_expires_at>statement_timestamp())
        OR EXISTS(SELECT FROM dream_event_deliveries
        WHERE status='running' AND lease_expires_at>statement_timestamp())",
@@ -340,7 +357,10 @@ async fn select(
         return Ok((None, Outcome::Busy));
     }
     let process_first = runtime.borrow().process_first();
-    let row = claim(tx, config, process_first).await?;
+    let row = match claim(tx, config, process_first).await? {
+        Some(row) => Some(row),
+        None => directory::claim(tx, config, batch).await?,
+    };
     // Delivering a rule must never produce a fresh run for that same rule.
     if let Some(claim) = &row && claim.delivery.is_none() {
         batch.run_fact(Fact::DreamRunClaimed, claim.lease_token, claim.id);
@@ -404,6 +424,9 @@ async fn cycle(
                 delivery.prepare(pool).await?;
             } else if !batch().start_run(pool, row.id, row.lease_token).await? {
                 return Ok::<_, ApiError>(false);
+            }
+            if let Some(run) = &mut row.directory {
+                Box::pin(run.prepare(pool, key)).await?;
             }
             let mut tx = pool.begin().await?;
             sqlx::query("SELECT set_config('statement_timeout',$1,true)")

@@ -266,6 +266,7 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
         "SELECT EXISTS(SELECT FROM public.memory_items WHERE managed_source_kind='process_definition'
            AND managed_source_ref=$1 AND deleted_at IS NULL)"
     ).bind(format!("process_definition:{definition}")).fetch_one(&mut *tx).await?);
+    directory_recovery(&mut tx, &mut config, &runtime, agent).await?;
     tx.rollback().await?;
     Ok(())
 }
@@ -374,6 +375,120 @@ async fn event_launch_order(
             assert!(select(tx, config, runtime, &mut batch).await?.0.is_none());
         }
         assert!(apply(tx, &row, None, &mut batch).await.unwrap());
+    }
+    Ok(())
+}
+
+async fn directory_recovery(
+    tx: &mut Tx<'_>,
+    config: &mut Settings,
+    runtime: &watch::Sender<Snapshot>,
+    agent: i32,
+) -> Result<(), sqlx::Error> {
+    let mut batch = Batch::new(None);
+    let connection: i32 = sqlx::query_scalar(
+        "WITH service AS (
+            INSERT INTO services(code,label,description,connection_schema,file_share_config)
+            VALUES($1,'Synthetic source','',
+                '{\"params\":{\"services.fileindexing\":{\"default\":\"recursive\"}}}', '{\"service\":\"samba\"}')
+            RETURNING id)
+         INSERT INTO connections(service_id,agent_id,active) SELECT id,$2,true FROM service RETURNING id")
+        .bind(format!("browse-{}", Uuid::new_v4().simple())).bind(agent).fetch_one(&mut **tx).await?;
+    config.attempts = 3;
+    for terminal in ["cancelled", "error", "excluded"] {
+        let run: Uuid = sqlx::query_scalar(
+            "INSERT INTO file_index_runs(id,agent_id,connection_id,binding_stamp,runtime,root_uri,
+                status,frontier,started_at,updated_at,next_attempt_at,scanned,directories,attempts,max_entries,max_depth)
+             SELECT gen_random_uuid(),c.agent_id,c.id,encode(sha256(convert_to(jsonb_build_array(
+                  s.file_share_config,s.global_params,s.connection_schema,s.mcp_config,null)::text,'UTF8')),'hex'),
+                  'internal',s.code||'://','queued',jsonb_build_array(jsonb_build_object(
+                  'uri',s.code||'://','depth',0,'cursor',null)),now(),now(),now(),0,0,0,100,2
+             FROM connections c JOIN services s ON s.id=c.service_id WHERE c.id=$1 RETURNING id")
+            .bind(connection).fetch_one(&mut **tx).await?;
+        config.enabled = false;
+        assert!(select(tx, config, runtime, &mut batch).await?.0.is_none());
+        config.enabled = true;
+        let first = select(tx, config, runtime, &mut batch).await?.0.unwrap();
+        assert_eq!(first.directory.as_ref().unwrap().id, run);
+        assert!(select(tx, config, runtime, &mut batch).await?.0.is_none());
+        let before_expiry = batch.staged_facts.len();
+        sqlx::query(
+            "UPDATE dream_receipts SET lease_expires_at=now()-interval '1 minute' WHERE id=$1",
+        )
+        .bind(first.id)
+        .execute(&mut **tx)
+        .await?;
+        let resumed = select(tx, config, runtime, &mut batch).await?.0.unwrap();
+        assert_eq!(resumed.id, first.id);
+        assert_ne!(resumed.lease_token, first.lease_token);
+        assert!(!apply(tx, &first, None, &mut batch).await.unwrap());
+        settle(tx, &resumed, config.attempts, false, &mut batch).await?;
+        settle(tx, &resumed, config.attempts, false, &mut batch).await?;
+        assert!(select(tx, config, runtime, &mut batch).await?.0.is_none());
+        let staged = &batch.staged_facts[before_expiry..];
+        for expected in [Fact::DreamRunLeaseExpired, Fact::DreamRunRecovered, Fact::DreamRunRetryScheduled] {
+            assert_eq!(staged.iter().filter(|&&fact| fact == expected).count(), 1, "{expected:?}");
+        }
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT f.status='retry' AND r.status='retry' AND f.attempts=2
+                 AND f.next_attempt_at=r.available_at AND f.scanned=0
+             FROM file_index_runs f,dream_receipts r WHERE f.id=$1 AND r.id=$2",
+        )
+        .bind(run)
+        .bind(first.id)
+        .fetch_one(&mut **tx)
+        .await?;
+        assert!(waiting);
+        sqlx::query("UPDATE dream_receipts SET available_at=now() WHERE id=$1")
+            .bind(first.id)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("UPDATE file_index_runs SET next_attempt_at=now() WHERE id=$1")
+            .bind(run)
+            .execute(&mut **tx)
+            .await?;
+        let last = select(tx, config, runtime, &mut batch).await?.0.unwrap();
+        assert_eq!(last.id, first.id);
+        match terminal {
+            "cancelled" => {
+                sqlx::query("UPDATE file_index_runs SET status='cancelled' WHERE id=$1")
+                    .bind(run)
+                    .execute(&mut **tx)
+                    .await?;
+                settle(tx, &last, config.attempts, true, &mut batch).await?;
+            }
+            "error" => {
+                sqlx::query("UPDATE dream_receipts SET lease_expires_at=now()-interval '1 minute' WHERE id=$1")
+                    .bind(first.id).execute(&mut **tx).await?;
+            }
+            _ => {
+                sqlx::query("UPDATE connections SET active=false WHERE id=$1")
+                    .bind(connection)
+                    .execute(&mut **tx)
+                    .await?;
+                settle(tx, &last, config.attempts, true, &mut batch).await?;
+            }
+        }
+        assert!(select(tx, config, runtime, &mut batch).await?.0.is_none());
+        assert!(!apply(tx, &last, None, &mut batch).await.unwrap());
+        let state: (String, i32, String) = sqlx::query_as(
+            "SELECT f.status,f.scanned,r.status FROM file_index_runs f,dream_receipts r
+             WHERE f.id=$1 AND r.id=$2",
+        )
+        .bind(run)
+        .bind(first.id)
+        .fetch_one(&mut **tx)
+        .await?;
+        assert_eq!(state.0, terminal);
+        assert_eq!(state.1, 0);
+        assert_eq!(
+            state.2,
+            if terminal == "error" {
+                "error"
+            } else {
+                "success"
+            }
+        );
     }
     Ok(())
 }

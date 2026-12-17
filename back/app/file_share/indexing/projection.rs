@@ -1,6 +1,6 @@
 //! Catalogue observations ordered by the start of the operation, never by
 //! arrival time. A new occupant of a deleted URI cannot inherit its notes.
-use super::{Scope, Uuid, Value, json};
+use super::{Facts, Scope, Uuid, Value, events, json};
 use crate::app::{file_share::console_browser::uri, memory::catalogue_projection as memory};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -69,6 +69,15 @@ fn version(descriptor: &Value) -> String {
     ]
     .map(|field| format!("\"{field}\": {}", descriptor[field]));
     key(&format!("{{{}}}", fields.join(", ")))
+}
+
+// Partial listings often omit the version or label. Only compare values
+// actually reported by both observations, never a provider's missing field.
+fn changed(before: &Value, after: &Value, fields: &[&str]) -> bool {
+    fields.iter().any(|field| {
+        let (old, new) = (&before[*field], &after[*field]);
+        !old.is_null() && !new.is_null() && old != "" && new != "" && old != new
+    })
 }
 
 impl Scope {
@@ -143,10 +152,11 @@ impl Scope {
     pub(super) async fn observe(
         &self,
         db: &mut PgConnection,
-        descriptor: &Value,
-    ) -> Result<(), sqlx::Error> {
+        input: &Value,
+        facts: &mut Facts,
+    ) -> Result<Option<Uuid>, sqlx::Error> {
         let descriptor: Descriptor =
-            serde_json::from_value(descriptor.clone()).map_err(|_| invalid())?;
+            serde_json::from_value(input.clone()).map_err(|_| invalid())?;
         if descriptor.size.is_some_and(|n| n < 0)
             || descriptor.revision.is_some_and(|n| n < 1)
             || descriptor.lock_version.is_some_and(|n| n < 1)
@@ -165,16 +175,17 @@ impl Scope {
         let fingerprint = version(&value);
         let hash = key(&reference);
         if self.stale(db, &reference).await? {
-            return Ok(());
+            return Ok(None);
         }
-        let existing:Option<(Uuid,i32,bool,bool)>=sqlx::query_as(
-            "SELECT id,generation,present,file_sha256 IS NOT NULL AND fingerprint_version IS DISTINCT FROM $5
+        let existing:Option<(Uuid,i32,bool,bool,Value)>=sqlx::query_as(
+            "SELECT id,generation,present,file_sha256 IS NOT NULL AND fingerprint_version IS DISTINCT FROM $5,descriptor
              FROM file_catalog_entries WHERE connection_id=$1 AND binding_stamp=$2 AND runtime=$3
              AND uri_key=$4 FOR UPDATE")
             .bind(self.connection_id).bind(&self.stamp).bind(&self.runtime).bind(&hash).bind(&fingerprint)
             .fetch_optional(&mut *db).await?;
-        let (id, generation) = match existing {
-            Some((id, generation, false, _)) => {
+        let previous = existing.as_ref().filter(|row| row.2);
+        let (id, generation) = match existing.as_ref() {
+            Some((id, generation, false, _, _)) => {
                 sqlx::query("UPDATE file_catalog_entries SET uri_key=$2 WHERE id=$1")
                     .bind(id)
                     .bind(key(&format!("retained:{id}")))
@@ -182,8 +193,8 @@ impl Scope {
                     .await?;
                 (Uuid::new_v4(), generation + 1)
             }
-            Some((id, generation, true, true)) => {
-                memory::detach(db, id).await?;
+            Some((id, generation, true, true, _)) => {
+                memory::detach(db, *id).await?;
                 sqlx::query(
                     "UPDATE file_catalog_entries SET file_sha256=NULL,fingerprint_version=NULL,
                     memory_url_id=NULL WHERE id=$1",
@@ -191,11 +202,24 @@ impl Scope {
                 .bind(id)
                 .execute(&mut *db)
                 .await?;
-                (id, generation + 1)
+                facts.add(events::INDEX_STALE, *id);
+                (*id, generation + 1)
             }
-            Some((id, generation, true, false)) => (id, generation),
+            Some((id, generation, true, false, _)) => (*id, *generation),
             None => (Uuid::new_v4(), 1),
         };
+        if !descriptor.is_collection {
+            if let Some((_, _, _, _, old)) = previous {
+                if changed(old, input, &["checksum", "etag", "revision", "size", "modified_at"]) {
+                    facts.add(events::VERSION_CHANGED, id);
+                }
+                if changed(old, input, &["name", "label_code"]) {
+                    facts.add(events::METADATA_CHANGED, id);
+                }
+            } else {
+                facts.add(events::OBSERVED, id);
+            }
+        }
         sqlx::query("INSERT INTO file_catalog_entries AS e
             (id,agent_id,connection_id,binding_stamp,runtime,uri,uri_key,generation,descriptor,notes,
              source_version,enrichment_text,present,operation_started_at,last_seen_at)
@@ -227,7 +251,7 @@ impl Scope {
         {
             self.link(db, &format!("{parent}/"), &reference).await?;
         }
-        Ok(())
+        Ok(Some(id))
     }
 
     pub(super) async fn link(

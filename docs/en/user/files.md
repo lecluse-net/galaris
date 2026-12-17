@@ -52,6 +52,21 @@ groups file indexing: select an agent to inspect traversals, start or cancel ind
 and retry repairs. This page separately requires `FILE_INDEX_ACCESS` or `FILE_INDEX_RUN`;
 the latter allows actions. Neither file browsing nor Dream access is required.
 
+On a Samba or Nextcloud connection in recursive mode, start a traversal
+of the desired folder. The request waits while Dream is disabled or other
+activity prevents it from starting. Dream saves progress in pages of up to
+500 entries. A partial result means a limit prevented a full traversal.
+Previously saved pages remain available. If you cancel the traversal, Dream
+discards the result of any read still in progress.
+
+When a remote listing is incomplete or access is denied, files missing from the
+response stay in the index. An index entry grants no read access. Cancelling the
+same traversal twice preserves the first result.
+
+On a Samba share, if the new folder name is already taken, choose another name
+and try again. After a successful rename, indexed files keep their identity
+when the catalogue updates their paths.
+
 <a id="file-actions"></a>
 ## Preview, rename or delete a file
 

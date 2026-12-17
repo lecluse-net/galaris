@@ -59,6 +59,21 @@ pour consulter ses parcours, lancer ou annuler une indexation et relancer les r�
 Cette page utilise séparément `FILE_INDEX_ACCESS` ou `FILE_INDEX_RUN` ; le second autorise
 les actions. Elle est accessible sans droit d’exploration Fichiers ni droit Dream.
 
+Sur une connexion Samba ou Nextcloud en mode récursif, lancez le parcours
+du dossier souhaité. La demande reste en attente tant que Dream est désactivé
+ou que l’activité en cours empêche son démarrage. Dream enregistre l’avancement
+par pages de 500 entrées au maximum. Un résultat partiel indique qu’une limite
+a interrompu l’exploration. Les pages déjà enregistrées restent disponibles.
+Si vous annulez le parcours, la réponse d’une lecture encore en cours sera ignorée.
+
+Si une liste distante est incomplète ou si l’accès est refusé, les fichiers absents
+de la réponse restent dans l’index. Leur présence dans l’index ne donne aucun droit
+de lecture. Annuler deux fois le même parcours conserve le premier résultat.
+
+Sur un partage Samba, si le nouveau nom du dossier est déjà pris, choisissez
+un autre nom et réessayez. Après le renommage, les fichiers déjà indexés
+conservent leur identité lorsque le catalogue actualise leur chemin.
+
 <a id="file-actions"></a>
 ## Prévisualiser, renommer ou supprimer un fichier
 

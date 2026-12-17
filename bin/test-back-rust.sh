@@ -6,9 +6,24 @@ set -Eeuo pipefail
 
 cd "$(dirname "$0")/.."
 scope="${1:-}"
+events_files_only=false
+events_admin_only=false
+events_commands_only=false
+if [[ "$scope" == --events-commands ]]; then
+    scope=--events
+    events_commands_only=true
+fi
+if [[ "$scope" == --events-admin ]]; then
+    scope=--events
+    events_admin_only=true
+fi
+if [[ "$scope" == --events-files ]]; then
+    scope=--events
+    events_files_only=true
+fi
 filter=""
 usage() {
-    printf 'Usage: %s [TEST_FILTER|--agentic|--agent-browser|--process-python|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade]\n' "$0" >&2
+    printf 'Usage: %s [TEST_FILTER|--events|--events-files|--events-admin|--events-consumers|--events-producers|--events-commands|--agentic|--agent-browser|--process-python|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade]\n' "$0" >&2
     exit 2
 }
 playwright=()
@@ -18,7 +33,7 @@ else
     (($# <= 1)) || usage
 fi
 case "$scope" in
-    ""|--agentic|--agent-browser|--process-python|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade) ;;
+    ""|--events|--events-consumers|--events-producers|--agentic|--agent-browser|--process-python|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade) ;;
     *)
         [[ "$scope" =~ ^[[:alnum:]_:]+$ ]] || usage
         filter=$scope
@@ -31,6 +46,7 @@ network_created=false
 compose=(docker compose --env-file /dev/null -p "$project" -f compose.rust-tests.yaml)
 if [[ "$scope" == "--checkout" ]]; then compose+=(--profile checkout); fi
 if [[ "$scope" == "--console-admin" ]]; then compose+=(-f compose.rust-console-tests.yaml); fi
+if [[ "$scope" == "--events" ]]; then compose+=(-f compose.rust-events.yaml); fi
 if [[ "$scope" == "--process-python" ]]; then compose+=(-f compose.rust-process.yaml); fi
 if [[ "$scope" == "--agent-browser" ]]; then compose+=(-f compose.rust-agent.yaml); fi
 
@@ -82,7 +98,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 network_options=()
-if [[ "$scope" == "--process-python" || "$scope" == "--filter" || "$scope" == "--agent-browser" || "$scope" == --auth* || "$scope" == "--checkout" || "$scope" == "--console-admin" || "$scope" == "--upgrade" ]]; then network_options+=(--internal); fi
+if [[ "$scope" == "--process-python" || "$scope" == "--filter" || "$scope" == --events* || "$scope" == "--agent-browser" || "$scope" == --auth* || "$scope" == "--checkout" || "$scope" == "--console-admin" || "$scope" == "--upgrade" ]]; then network_options+=(--internal); fi
 if network_error=$(docker network create "${network_options[@]}" "$GALARIS_RUST_TEST_NETWORK" 2>&1); then
     network_created=true
 elif [[ "$network_error" == *'address pools have been fully subnetted'* ]]; then
@@ -141,6 +157,9 @@ fi
 agent_database_tests() {
     local browser_test=app::work::native_router::tests::explicit_exec::browser::postgres_work_http_browser_session_is_private_and_released
     local options=()
+    if [[ "$scope" == --events-producers ]]; then
+        options+=(-v "$PWD/back/tests/events-producers.sh:/events-producers.sh:ro")
+    fi
     if [[ -z "$scope" || "$scope" == --work || "$scope" == --agentic ||
           ( "$scope" == --filter && "$browser_test" == *"$filter"* ) ]]; then
         compose+=(-f compose.rust-browser-tests.yaml)
@@ -165,8 +184,45 @@ agent_database_tests() {
                     return 1
                 fi
             }
+            if [ "$1" = "--events-producers" ]; then
+                exec sh -e /events-producers.sh
+            fi
             if [ "$1" = "--console-admin" ]; then
                 required_test app::console::bound::command::tests::embedded_ssh_console_preserves_command_identity
+                exit 0
+            fi
+            if [ "$1" = "--events-consumers" ]; then
+                required_test app::project::tests::postgres_project_tasks
+                required_test app::document::manager_projection::tests::postgres_document_archive_revokes_only_derived_access_and_preserves_history
+                required_test app::calendar::sync::tests::postgres_calendar_sync_preserves_pending_revisions_and_rejects_stale_leases
+                required_test bridge::mail::administration::tests::postgres_web_editor_discovers_mailboxes_for_exact_managed_account_only
+                required_test app::chat::interaction_router::tests::mail::postgres_chat_mail_approval_reviews_once_and_preserves_uncertain_delivery
+                required_test app::chat::message_router::tests::draft_http::postgres_chat_draft_coexistence_keeps_python_snapshots_private_and_serializes_saves
+                required_test app::chat::message_router::tests::postgres_chat_text_post_reserves_one_inference_and_journals_its_reply
+                required_test app::process::external_callback::tests::postgres_process_callback_serializes_redelivery_and_preserves_terminal_projection
+                required_test app::process::run_router::tests::control::events::postgres_process_run_events_serialize_replays_and_protect_armed_waits
+                required_test app::process::signal_deliveries::tests::postgres_process_signal_delivery_preserves_scope_deadline_order_and_one_receipt
+                required_test app::goal::terminal::tests::postgres_goal_terminal_reconciles_exact_work_once_and_never_fakes_a_declared_judge
+                required_test app::agent::edit::tests::postgres_agent_edit_http_keeps_omissions_and_rolls_back_manager_and_memberships
+                required_test app::agent::team_membership::tests::postgres_agent_team_membership_http_preserves_roles_projection_and_audit
+                required_test app::skill::router::tests::postgres_skill_ownership_replays_receipts_and_revokes_earlier_owners_and_grants
+                required_test core::user::session_reads::postgres_auth_session_reads_recheck_credentials
+                required_test app::plugin::provider_tests::postgres_coexist_plugin_mutations_keep_samples_and_signed_selection_separate
+                exit 0
+            fi
+            if [ "$1" = "--events" ]; then
+                cargo test --release --locked --offline event_launch_
+                required_test core::storage::disk::staging::postgres_staged_upload_preserves_uncertain_commits_and_prior_links
+                required_test app::file_share::downloads::tests::postgres_managed_file_download_keeps_owner_scope_and_streams_existing_bytes
+                required_test app::file_share::indexing::known::tests::postgres_file_index_known_refresh_preserves_chat_identity_and_rejects_stale_rebinding
+                required_test app::file_share::indexing::repair::tests::postgres_file_index_repair_preserves_identity_and_fences_old_observations
+                required_test app::file_share::indexing::tests::postgres_file_index_http_scopes_progress_cancellation_and_retries
+                required_test app::dream::scheduler::tests::postgres_dream_scheduler_pauses_reclaims_and_projects_once
+                required_test app::dream::scheduler::publisher::tests::postgres_dream_publisher_fences_replacements_and_counts_replayable_work
+                required_test bridge::mail::journal::tests::postgres_mail_journal_projects_scoped_receipts_review_and_work_without_provider
+                required_test app::dream::receipts::tests::postgres_dream_receipts_http_filters_previews_and_live_grants
+                required_test core::websocket::tests::postgres_websocket_long_work_projection_uses_a_bounded_notice_and_live_room_scope
+                required_test app::goal::calendar::tests::postgres_goal_recurrence_projects_and_recovers_exact_durable_passage
                 exit 0
             fi
             if [ "$1" = "--filter" ]; then
@@ -317,6 +373,24 @@ if [[ "$scope" == "--agent-browser" ]]; then
     exit 0
 fi
 
+if [[ "$scope" == "--events" ]]; then
+    "${compose[@]}" up --detach --wait --wait-timeout 60 postgres
+    if [[ "$events_files_only" == true || "$events_commands_only" == true ]]; then
+        "${compose[@]}" build backend
+    elif [[ "$events_admin_only" == true ]]; then
+        "${compose[@]}" build backend events-ui events-browser
+    else
+        "${compose[@]}" build unit backend events-ui events-browser
+    fi
+    "${compose[@]}" run --rm --no-deps backend dbadmin synchronize --mode test >/dev/null
+    # Keep the HTTP servers independent of active Work fixtures left by the
+    # WebSocket tests. Dream must use its real idle guard in both scenarios.
+    database -q -c 'CREATE DATABASE rust_events TEMPLATE rust_test'
+    if [[ "$events_files_only" == false && "$events_admin_only" == false && "$events_commands_only" == false ]]; then agent_database_tests; fi
+    source back/tests/events.sh
+    exit 0
+fi
+
 if [[ "$scope" == "--checkout" ]]; then
     "${compose[@]}" build backend
     "${compose[@]}" up --detach --wait --wait-timeout 60 postgres
@@ -394,9 +468,13 @@ if [[ "$scope" == --auth* ]]; then
 fi
 
 "${compose[@]}" build unit backend
-if [[ "$scope" == "--filter" || "$scope" == "--agentic" || "$scope" == "--work" || "$scope" == "--project" || "$scope" == "--memory" || "$scope" == "--calendar" ]]; then
+if [[ "$scope" == "--filter" || "$scope" == "--events-consumers" || "$scope" == "--events-producers" || "$scope" == "--agentic" || "$scope" == "--work" || "$scope" == "--project" || "$scope" == "--memory" || "$scope" == "--calendar" ]]; then
     "${compose[@]}" up --detach --wait --wait-timeout 60 postgres
     "${compose[@]}" run --rm --no-deps backend dbadmin synchronize --mode test
+    if [[ "$scope" == --events-consumers ]]; then
+        database < back/tests/dbadmin/file-access.sql >/dev/null
+        echo "Verified effective access through overlapping teams and independent file owners."
+    fi
     agent_database_tests
     exit 0
 fi

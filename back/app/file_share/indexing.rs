@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::app::dream::events;
 use crate::core::{
     http::{ApiError, AppState, localized},
     user::Actor,
@@ -20,6 +21,8 @@ mod known;
 mod projection;
 mod repair;
 mod start;
+mod traversal;
+pub(crate) use traversal::FileTraversal;
 
 #[derive(Clone, Debug, sqlx::FromRow)]
 struct Scope {
@@ -29,6 +32,23 @@ struct Scope {
     runtime: String,
     started_at: chrono::DateTime<chrono::Utc>,
     scheme: String,
+}
+
+// A provider may return the same entry twice. Keep one fact per resource
+// and operation, including for direct actions that have no durable ledger.
+#[derive(Default)]
+struct Facts(std::collections::BTreeSet<(&'static str, Uuid)>);
+
+impl Facts {
+    fn add(&mut self, kind: &'static str, id: Uuid) {
+        self.0.insert((kind, id));
+    }
+
+    fn record(self, batch: &mut events::Batch, operation: Uuid, scope: &Scope) {
+        for (kind, id) in self.0 {
+            batch.record_index(kind, operation, id, scope.agent_id, scope.connection_id, &scope.stamp);
+        }
+    }
 }
 
 pub(crate) async fn index_binding_current(
@@ -48,6 +68,7 @@ pub(crate) async fn index_binding_current(
 
 pub(crate) async fn serve_index_maintenance(
     state: AppState,
+    engine: events::Engine,
     shutdown: tokio_util::sync::CancellationToken,
 ) {
     use std::time::Duration;
@@ -71,8 +92,8 @@ pub(crate) async fn serve_index_maintenance(
     tokio::select! {
         biased;
         _ = shutdown.cancelled() => {},
-        _ = periodic("file-index-repair", 2, || repair::tick(&state,None)) => {},
-        _ = periodic("file-index-known", 2, || known::tick(&state)) => {},
+        _ = periodic("file-index-repair", 2, || repair::tick(&state, &engine, None)) => {},
+        _ = periodic("file-index-known", 2, || known::refresh(&state, &engine, None)) => {},
         _ = periodic("file-index-history", 3600, || history::tick(&state.pool)) => {},
     }
 }
@@ -148,6 +169,7 @@ async fn progress(
 
 async fn cancel(
     State(state): State<AppState>,
+    context: events::Context,
     actor: Actor,
     headers: HeaderMap,
     Path(run): Path<String>,
@@ -165,14 +187,16 @@ async fn cancel(
         &["FILE_INDEX_RUN"],
     )
     .await?;
-    let status: Option<String> = sqlx::query_scalar(
-        "SELECT status FROM public.file_index_runs WHERE id=$1 AND agent_id=$2 FOR UPDATE",
+    let row: Option<(String, Option<i32>, String)> = sqlx::query_as(
+        "SELECT status,connection_id,binding_stamp FROM public.file_index_runs
+         WHERE id=$1 AND agent_id=$2 FOR UPDATE",
     )
     .bind(run)
     .bind(query.agent_id)
     .fetch_optional(&mut *db)
     .await?;
-    match status.as_deref() {
+    let mut batch = events::Batch::new(context);
+    match row {
         None => {
             return Err(ApiError::new(
                 StatusCode::NOT_FOUND,
@@ -186,7 +210,7 @@ async fn cancel(
                 ),
             ));
         }
-        Some("queued" | "running" | "retry") => {
+        Some((status, connection, stamp)) if matches!(status.as_str(), "queued" | "running" | "retry") => {
             sqlx::query(
                 "UPDATE public.file_index_runs SET status='cancelled', updated_at=clock_timestamp()
                  WHERE id=$1 AND agent_id=$2",
@@ -195,10 +219,13 @@ async fn cancel(
             .bind(query.agent_id)
             .execute(&mut *db)
             .await?;
+            if let Some(connection) = connection {
+                batch.record_index(events::INDEX_CANCELLED, run, run, query.agent_id, connection, &stamp);
+            }
         }
         Some(_) => {} // A repeated cancellation acknowledges the unchanged terminal result.
     }
-    db.commit().await?;
+    batch.commit(db).await?;
     Ok(Json(json!({"cancelled": true})))
 }
 

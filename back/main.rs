@@ -286,8 +286,9 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         shutdown: shutdown.clone(),
     };
     let catalogue = state.clone();
+    let index_events = events.clone();
     let file_index = runtime.supervise("file_index", false, move |shutdown| {
-        app::file_share::serve_index_maintenance(catalogue.clone(), shutdown)
+        app::file_share::serve_index_maintenance(catalogue.clone(), index_events.clone(), shutdown)
     });
     let listeners_pool = pool.clone();
     let listeners_key = state.encryption.clone();

@@ -1,4 +1,5 @@
 use super::*;
+use super::super::tests::{clear_rules, index_rules, recorded};
 use crate::app::file_share::test_support::{agent, user};
 
 #[tokio::test]
@@ -71,6 +72,7 @@ async fn postgres_file_index_known_refresh_preserves_chat_identity_and_rejects_s
         .observe(
             &mut tx,
             &json!({"uri":uri,"name":"Earlier.txt","media_type":"text/plain","size":6}),
+            &mut Facts::default(),
         )
         .await?;
     let (id, location): (Uuid, Uuid) = sqlx::query_as(
@@ -82,7 +84,8 @@ async fn postgres_file_index_known_refresh_preserves_chat_identity_and_rejects_s
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
-    let refresh = || refresh(&state, Some(id));
+    let engine = index_rules(&pool, owner, connection).await;
+    let refresh = || refresh(&state, &engine, Some(id));
     let (a, b) = tokio::join!(refresh(), refresh());
     a?;
     b?;
@@ -91,11 +94,12 @@ async fn postgres_file_index_known_refresh_preserves_chat_identity_and_rejects_s
         FROM file_catalog_entries WHERE id=$1")
         .bind(id).bind(location).bind(&scope.stamp).fetch_one(&pool).await?;
     assert!(observed);
+    assert_eq!(recorded(&pool, connection).await, [events::METADATA_CHANGED]);
     // A later probe already completed. Even an exact miss from the old
-    // reservation must not retire the file.
+    // reservation must not retire the file or publish a deletion.
     let mut expired = scope.clone();
     expired.started_at = sqlx::query_scalar("SELECT clock_timestamp()").fetch_one(&pool).await?;
-    finish(&state, Candidate {
+    finish(&state, &engine, Candidate {
         id, uri: uri.clone(), original: scope.stamp.clone(), native_chat: true, scope: expired,
     }, ResultKind::Missing).await?;
     assert!(sqlx::query_scalar::<_, bool>("SELECT present FROM file_catalog_entries WHERE id=$1")
@@ -147,5 +151,7 @@ async fn postgres_file_index_known_refresh_preserves_chat_identity_and_rejects_s
         .fetch_one(&pool)
         .await?
     );
+    assert_eq!(recorded(&pool, connection).await, [events::METADATA_CHANGED]);
+    clear_rules(&pool, owner).await;
     Ok(())
 }
