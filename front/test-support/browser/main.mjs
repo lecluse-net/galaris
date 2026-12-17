@@ -26,10 +26,18 @@ window.testApp = {
     this.pendingMount = this.mountComponent(options)
     return this.pendingMount
   },
-  async mountComponent({ component, props = {}, slots = {}, setProps = [], containerStyle = {}, route = '/', browserHistory = false, authenticated = true, dark = toQuasarDark(getThemeMode()), locale = 'en', user = {}, role = null, shell = false }) {
+  async mountComponent({ component, props = {}, slots = {}, setProps = [], containerStyle = {}, route = '/', browserHistory = false, authenticated = true, dark = toQuasarDark(getThemeMode()), locale = 'en', user = {}, role = null, shell = false, connected = false }) {
     this.unmount?.()
     errors.length = 0
     const pinia = createPinia()
+    // disposePinia stops effect scopes but does not call per-store cleanup hooks.
+    const stores = new Set()
+    pinia.use(({ store }) => { stores.add(store) })
+    const app = createApp({
+      setup() { useBrowserTheme(); provideSignedInAvatar() },
+      render: () => shellComponent ? h(shellComponent) : h(QLayout, {}, () => h(QPageContainer, { style: containerStyle }, renderTarget)),
+    })
+    app.use(pinia)
     const router = createRouter({
       history: browserHistory ? createWebHistory() : createMemoryHistory(),
       routes: [{ path: '/:pathMatch(.*)*', name: 'component', component: { render: () => null } }],
@@ -63,17 +71,17 @@ window.testApp = {
       router.addRoute({ path: '/:pathMatch(.*)*', name: 'component', component: { render: renderTarget } })
       await router.replace({ path: router.currentRoute.value.path, query: router.currentRoute.value.query, force: true })
     }
-    const app = createApp({
-      setup() { useBrowserTheme(); provideSignedInAvatar() },
-      render: () => shellComponent ? h(shellComponent) : h(QLayout, {}, () => h(QPageContainer, { style: containerStyle }, renderTarget)),
-    })
     app.config.errorHandler = error => errors.push(String(error.stack ?? error))
-    app.use(pinia).use(router).use(i18n).use(Quasar, {
+    app.use(router).use(i18n).use(Quasar, {
       ...quasarUserOptions,
       plugins: { Dialog, Notify, Loading, Meta },
       config: { ...quasarUserOptions.config, dark },
     })
     app.provide(contextHelpKey, useHelpStore(pinia))
+    if (connected) {
+      const socket = websocket.createWebsocket()
+      for (const listener of socket.listeners('connect')) listener()
+    }
     app.mount('#app')
     Object.assign(this, {
       pinia, router, auth, authorize, privileges, events,
@@ -91,7 +99,12 @@ window.testApp = {
         for (const callback of websocket.socket?.listeners(name) ?? []) callback(payload)
         await nextTick()
       },
-      unmount() { app.unmount(); disposePinia(pinia) },
+      unmount() {
+        app.unmount()
+        for (const store of stores) store.$dispose()
+        stores.clear()
+        disposePinia(pinia)
+      },
     })
     await nextTick()
   },

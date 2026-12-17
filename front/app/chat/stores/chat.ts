@@ -69,6 +69,26 @@ export function useChatState(objectUri: () => string | null = () => null) {
   let sendSequence = 0
   let unconfirmedSend: { signature: string; files: readonly File[]; clientMessageId: string } | null = null
   const roomSearch = ref('')
+  const roomsPending = ref(false)
+  const roomsFailed = ref(false)
+  let initialization = 0
+  let ownerSession: string | undefined
+  function prepareHome(reuse: boolean): string {
+    if (ownerSession !== undefined && ownerSession !== sessionGeneration()) {
+      disconnect()
+      purge()
+      status.value = null
+    }
+    ownerSession = sessionGeneration()
+    if (!reuse) {
+      ++roomsRequestSequence
+      rooms.value = []
+      roomsTotal.value = 0
+      roomSearch.value = ''
+    }
+    roomsFailed.value = false
+    return roomSearch.value
+  }
   const viewerAgentId = ref<number | null>(null)
   const incomingMessageNotification = ref<{ roomId: string; messageId: string } | null>(null)
   const observedRealtimeMessageIds = new Set<string>()
@@ -291,6 +311,8 @@ export function useChatState(objectUri: () => string | null = () => null) {
     includeArchived = includeArchivedRooms.value,
   ): Promise<void> {
     const sequence = ++roomsRequestSequence
+    roomsPending.value = true
+    roomsFailed.value = false
     try {
       roomSearch.value = search
       const result = await service.rooms(
@@ -309,10 +331,18 @@ export function useChatState(objectUri: () => string | null = () => null) {
       roomsPage.value = 1
       includeExternalRooms.value = includeExternal
       includeArchivedRooms.value = includeArchived
-    } catch (error) { if (sequence === roomsRequestSequence) handleScopeError(error) }
+    } catch (error) {
+      if (sequence === roomsRequestSequence) {
+        roomsFailed.value = true
+        rooms.value = []
+        roomsTotal.value = 0
+        handleScopeError(error)
+      }
+    } finally { if (sequence === roomsRequestSequence) roomsPending.value = false }
   }
   async function refreshRooms(canApply: () => boolean = () => true): Promise<void> {
     const sequence = ++roomsRequestSequence
+    roomsPending.value = false
     const loadedCount = Math.max(roomsPageSize.value, rooms.value.length)
     try {
       const result = await service.rooms(
@@ -326,6 +356,7 @@ export function useChatState(objectUri: () => string | null = () => null) {
         objectUri(),
       )
       if (sequence !== roomsRequestSequence || !canApply()) return
+      roomsFailed.value = false
       rooms.value = result.items
       roomsTotal.value = result.total
       roomsPage.value = Math.max(1, Math.ceil(result.items.length / roomsPageSize.value))
@@ -955,6 +986,10 @@ export function useChatState(objectUri: () => string | null = () => null) {
     connected = false
   }
   function releaseSelectedRoom(): void {
+    ++initialization
+    ++roomsRequestSequence
+    roomsPending.value = false
+    loading.value = false
     selectedRoomGeneration += 1
     disconnect()
     loadingRoomId.value = selectedRoom.value?.id ?? null
@@ -973,6 +1008,10 @@ export function useChatState(objectUri: () => string | null = () => null) {
     pendingVoiceTranscriptions.value = []
   }
   function purge(): void {
+    ++initialization
+    roomsPending.value = false
+    loading.value = false
+    roomSearch.value = ''
     sendSequence += 1
     sending.value = false
     unconfirmedSend = null
@@ -1020,6 +1059,8 @@ export function useChatState(objectUri: () => string | null = () => null) {
     if (subscribedRoom) websocket.leaveRoom(subscribedRoom)
     subscribedRoom = null
     changeMessageScope(agentId)
+    rooms.value = []
+    roomsTotal.value = 0
     selectedRoom.value = null
     loadingRoomId.value = null
     messages.value = []
@@ -1038,11 +1079,22 @@ export function useChatState(objectUri: () => string | null = () => null) {
     await loadRooms(roomSearch.value)
   }
   async function initialize(): Promise<void> {
+    const attempt = ++initialization
     loading.value = true
     try {
-      await loadStatus()
+      const result = await service.status().catch(error => {
+        if (attempt === initialization) {
+          status.value = null
+          rooms.value = []
+          roomsTotal.value = 0
+          handleScopeError(error)
+        }
+      })
+      if (!result || attempt !== initialization) return
+      status.value = result
       if (enabled.value) {
         await loadRooms()
+        if (attempt !== initialization) return
         connect()
         if (selectedRoom.value) {
           const room = rooms.value.find(item => item.id === selectedRoom.value?.id)
@@ -1052,10 +1104,10 @@ export function useChatState(objectUri: () => string | null = () => null) {
       } else {
         connect()
       }
-    } finally { loading.value = false }
+    } finally { if (attempt === initialization) loading.value = false }
   }
 
-  return { status, enabled, viewerAgentId, rooms, roomsTotal, hasMoreRooms, loadingMoreRooms, includeExternalRooms, includeArchivedRooms, selectedRoom, loadingSelectedRoom, messages, messagesTotal, latestDisplayedMessageId, hasOlderMessages, loadingOlderMessages, loadingRecentMessages, activity, activityTotal, activityPage, activityPageSize, commands, activeCall, stoppingCallId, endedCallId, callAvailable, liveRound, pendingVoiceTranscriptions, incomingMessageNotification, loading, sending, initialize, loadRooms, loadMoreRooms, selectRoom, setDisplayedRoom, markSelectedRoomRead, updateRoomPreferences, setRoomArchived, updateRoomTopic, prepareCallStart, markCallStopping, refreshSelected, loadRecentMessages, loadOlderMessages, setActivityPage, setViewerAgent, send, applyMessageTopicChange, disconnect, releaseSelectedRoom, purge }
+  return { prepareHome, roomsPending, roomsFailed, status, enabled, viewerAgentId, rooms, roomsTotal, hasMoreRooms, loadingMoreRooms, includeExternalRooms, includeArchivedRooms, selectedRoom, loadingSelectedRoom, messages, messagesTotal, latestDisplayedMessageId, hasOlderMessages, loadingOlderMessages, loadingRecentMessages, activity, activityTotal, activityPage, activityPageSize, commands, activeCall, stoppingCallId, endedCallId, callAvailable, liveRound, pendingVoiceTranscriptions, incomingMessageNotification, loading, sending, initialize, loadRooms, loadMoreRooms, selectRoom, setDisplayedRoom, markSelectedRoomRead, updateRoomPreferences, setRoomArchived, updateRoomTopic, prepareCallStart, markCallStopping, refreshSelected, loadRecentMessages, loadOlderMessages, setActivityPage, setViewerAgent, send, applyMessageTopicChange, disconnect, releaseSelectedRoom, purge }
 }
 
 export const useChatStore = defineStore('chat', () => useChatState())

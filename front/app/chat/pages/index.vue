@@ -5,7 +5,11 @@
     :style-fn="chatPageStyle"
   >
     <q-banner v-if="store.status && !store.enabled" class="bg-warning text-dark q-ma-md" rounded>{{ t('chat.disabled') }}</q-banner>
-    <q-inner-loading :showing="store.loading" />
+    <q-inner-loading :showing="store.loading && !store.enabled" />
+    <q-banner v-if="startupFailed && !store.enabled" role="alert">
+      {{ t('chat.error') }}
+      <q-btn color="primary" :label="t('chat.home.retry')" @click="startChat" />
+    </q-banner>
     <div ref="messengerGrid" v-if="store.enabled" class="messenger-grid" :class="{ 'messenger-grid--empty': !store.selectedRoom, 'messenger-grid--resizing': resizingColumns, 'messenger-grid--document': integratedWorkspace }" :style="messengerGridStyle">
       <main v-if="!store.selectedRoom" class="chat-home q-pa-md">
         <PageHeader help-key="chat" :help-text="t('contextHelpPages.chat')" :icon="navigationIcon('forum')" :title="t('nav.chat')" :description="t('nav.chat_desc')" />
@@ -32,7 +36,7 @@
               </template>
             </RoomList>
             <div v-if="homeRoomsError" role="alert" class="q-mt-md">
-              {{ t('chat.error') }} <q-btn outline color="primary"  :label="t('chat.home.retry')" @click="homeRoomsRevision++" />
+              {{ t('chat.error') }} <q-btn outline color="primary"  :label="t('chat.home.retry')" @click="retryHomeRooms" />
             </div>
             <ListPagination v-model:page="homeRoomsPage" v-model:page-size="homeRoomsPageSize" :total="homeRoomsTotal" :loading="loadingHomeRooms" :label="t('chat.home.conversationPages')" :page-size-label="t('chat.home.perPage')" />
           </section>
@@ -207,7 +211,7 @@
 
     <RoomCreateDialog v-if="createDialog" v-model="createDialog" :agents="recipients.agents" :initial-agent-id="initialAgentId" :saving="creatingRoom" :can-edit-topic="canEditConversationTopic" @create="createRoom" />
     <RoomPreferencesDialog v-if="preferencesDialog" v-model="preferencesDialog" :room="store.selectedRoom" :saving="savingRoomPreferences" :archiving="archivingRoom" :can-edit-topic="canEditConversationTopic" @save="saveRoomPreferences" @archive="setRoomArchived" />
-    <ConversationDocumentDialog ref="mobileDocument" v-model="mobileDocumentOpen" :document-id="selectedDocument?.id ?? null"
+    <ConversationDocumentDialog v-if="store.selectedRoom && $q.screen.lt.md" ref="mobileDocument" v-model="mobileDocumentOpen" :document-id="selectedDocument?.id ?? null"
       :agent-id="selectedDocumentAgentId" :title="selectedDocument?.title ?? t('chat.workingDocument')" :editable="canEditDocuments" @changed="displayedDocumentId = $event.id" @unavailable="displayedDocumentId = null" @deleted="onDocumentDeleted" />
     <ChatDocumentSearchDialog v-if="documentSearchMounted && canReadDocuments && store.viewerAgentId === null" v-model="documentSearchOpen" @select="openLibraryDocument" />
     <q-dialog v-model="mobileCodeOpen" maximized>
@@ -219,6 +223,7 @@
 <script setup lang="ts">
 import { ContextHelp, PageHeader, StatusBadge } from '@/core/util'
 import { navigationIcon } from '@/core/navigation'
+import { useAuthStore } from '@/core/user/facade'
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { copyToClipboard, useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
@@ -228,7 +233,7 @@ import { websocket } from '@/core/websocket'
 import { privileges } from '@/core/authorize'
 import { usePrivilegeStore } from '@/core/authorize/facade'
 import RoomList from '../components/RoomList.vue'; import ConversationMessages from '../components/ConversationMessages.vue'; import Composer from '../components/Composer.vue'; import AgentWorkItemsPanel from '../components/AgentWorkItemsPanel.vue'; import VoiceCallPanel from '../components/VoiceCallPanel.vue'; import InternalAgentAvatar from '../components/InternalAgentAvatar.vue'
-import { defineAsyncView } from '@/core/util/facade'
+import { defineAsyncView, usePageSnapshot } from '@/core/util/facade'
 const RoomPreferencesDialog = defineAsyncView(() => import('../components/RoomPreferencesDialog.vue'))
 import { useDeepConversation } from '../useDeepConversation'
 const RoomCreateDialog = defineAsyncView(() => import('../components/RoomCreateDialog.vue'))
@@ -236,7 +241,7 @@ import ChatWelcome from '../components/ChatWelcome.vue'
 import ChatParticipantFilter from '../components/ChatParticipantFilter.vue'
 import { useChatHomeActivity } from '../useChatHomeActivity'
 import ConversationDocumentsPanel from '../components/ConversationDocumentsPanel.vue'
-import ConversationDocumentDialog from '../components/ConversationDocumentDialog.vue'
+const ConversationDocumentDialog = defineAsyncView(() => import('../components/ConversationDocumentDialog.vue'))
 import ConversationProcessesPanel from '../components/ConversationProcessesPanel.vue'
 import ChatDocumentPane from '../components/ChatDocumentPane.vue'
 import { CodeWorkspacePane, RepositoryBrowser, codeService, codeErrorTranslationKey, useCodeStore, type CodeWorkspace } from '../code'
@@ -248,6 +253,10 @@ import { sourceTranslationKey } from '../sourcePresentation'
 import { useChatStore } from '../stores/chat'; import { chatService as service } from '../services/chatService'; import type { ChatViewerAgent, MessageTopicChange, MessengerMessage, MessengerRoom, ReasoningEffort, RecipientCatalog } from '../types'
 
 const $q=useQuasar(); const {t,locale}=useI18n(); const route=useRoute(); const store=useChatStore(); const inboxStore=useChatInboxStore(); const privilegeStore=usePrivilegeStore(); const mobileView=ref<'conversation'|'details'>('details'); const createDialog=ref(false); const creatingRoom=ref(false); const preferencesDialog=ref(false); const savingRoomPreferences=ref(false); const archivingRoom=ref(false); const conversationsExpanded=ref(false); const workItemsExpanded=ref(false); const documentsExpanded=ref(false); const processesExpanded=ref(false); const recipients=ref<RecipientCatalog>({agents:[]}); const viewerAgents=ref<ChatViewerAgent[]>([]); const roomSearch=ref(''); const replyingTo=ref<MessengerMessage|null>(null); const selectedTopicId=ref<string|null>(null)
+const homeCache = usePageSnapshot<{ agents: RecipientCatalog['agents']; total: number }>(
+  'chat', ['scope_changed', 'personal_message', 'message'], { auth: useAuthStore(), access: privilegeStore, websocket })
+const previousHome = homeCache.take()
+roomSearch.value = store.prepareHome(Boolean(previousHome))
 const roomFiltersVisible = ref(false)
 const deep = useDeepConversation(() => {
   const room = store.selectedRoom
@@ -329,10 +338,10 @@ const homeParticipant = ref<ChatParticipant | null>(null)
 const loadingRecipients = ref(false)
 const recipientsError = ref(false)
 const recipientsRevision = ref(0)
-const homeAgents = ref<RecipientCatalog['agents']>([])
+const homeAgents = ref<RecipientCatalog['agents']>(previousHome?.agents ?? [])
 const agentsPage = ref(1)
 const agentsPageSize = ref(50)
-const agentsTotal = ref(0)
+const agentsTotal = ref(previousHome?.total ?? 0)
 const homeRooms = ref<MessengerRoom[]>([])
 const homeUnreadOnly = ref(false)
 const homeRoomsPage = ref(1)
@@ -351,6 +360,7 @@ watch(() => store.viewerAgentId, () => {
 function toggleUnreadConversations(): void {
   roomSearch.value = ''
   homeUnreadOnly.value = !homeUnreadOnly.value
+  if (!homeUnreadOnly.value) void report(() => store.loadRooms(''))
 }
 function toggleRoomFilters(): void {
   roomFiltersVisible.value = !roomFiltersVisible.value
@@ -672,7 +682,7 @@ watch([canCreateRoom, homeVisible, recipientsRevision, agentsPage, agentsPageSiz
   onCleanup(() => { cancelled = true })
   loadingRecipients.value = false
   if (!canCreate || !showHome) return
-  loadingRecipients.value = true
+  loadingRecipients.value = !previousHome || !initializingChat.value || agentsPage.value !== 1
   recipientsError.value = false
   void service.recipientPage(agentsPage.value, agentsPageSize.value).then(result => {
     if (cancelled) return
@@ -681,18 +691,35 @@ watch([canCreateRoom, homeVisible, recipientsRevision, agentsPage, agentsPageSiz
     agentsPage.value = Math.min(agentsPage.value, Math.max(1, Math.ceil(result.total / agentsPageSize.value)))
     homeAgents.value = result.agents
   }).catch(() => {
-    if (!cancelled) recipientsError.value = true
+    if (!cancelled) { recipientsError.value = true; homeAgents.value = []; agentsTotal.value = 0 }
   }).finally(() => {
     if (!cancelled) loadingRecipients.value = false
   })
 }, { immediate: true })
+// The sidebar already owns the first unfiltered page, including live updates.
+const sharedPage = computed(() => homeRoomsPage.value === 1 && homeRoomsPageSize.value === 50
+  && !homeParticipant.value && !homeUnreadOnly.value)
+function retryHomeRooms() {
+  if (!sharedPage.value) homeRoomsRevision.value++
+  else if (!chatReady) startChat()
+  else void report(() => store.loadRooms(roomSearch.value))
+}
 watch([() => store.enabled, homeVisible, () => store.rooms, roomSearch, homeParticipant,
+  () => sharedPage.value && (store.roomsPending || initializingChat.value),
+  () => sharedPage.value && store.roomsFailed, () => sharedPage.value && store.roomsTotal,
   () => store.viewerAgentId, () => store.includeExternalRooms, () => store.includeArchivedRooms,
   homeRoomsPage, homeRoomsPageSize, homeRoomsRevision, homeUnreadOnly], (_, __, onCleanup) => {
   let cancelled = false
   onCleanup(() => { cancelled = true })
   loadingHomeRooms.value = false
   if (!store.enabled || !homeVisible.value) return
+  if (sharedPage.value) {
+    homeRooms.value = store.rooms.slice(0, 50)
+    homeRoomsTotal.value = store.roomsTotal
+    homeRoomsError.value = store.roomsFailed
+    loadingHomeRooms.value = !homeRoomsError.value && !homeRooms.value.length && (store.roomsPending || initializingChat.value)
+    return
+  }
   loadingHomeRooms.value = true
   homeRoomsError.value = false
   homeRooms.value = []
@@ -816,10 +843,17 @@ watch(
     }
   },
 )
-onMounted(() => {
-  document.addEventListener('paste', pasteIntoConversation)
+const startupFailed = ref(false)
+function startChat() {
+  initializingChat.value = true
+  startupFailed.value = false
   void report(async () => {
-    await store.initialize()
+    try { await store.initialize() }
+    catch (error) {
+      if (documentPageDisposed) return
+      startupFailed.value = true
+      throw error
+    }
     if (documentPageDisposed) return
     if (canImpersonate.value) {
       const session = sessionGeneration()
@@ -836,13 +870,22 @@ onMounted(() => {
       await scrollInitialChatZonesToBottom()
     }
   }).finally(() => { initializingChat.value = false })
+}
+onMounted(() => {
+  document.addEventListener('paste', pasteIntoConversation)
+  startChat()
 })
 onBeforeUnmount(() => {
   document.removeEventListener('paste', pasteIntoConversation)
-  chatReady = false
   ++roomSelectionRequest
   ++roomNavigationRequest
   removeRoomNavigationGuard()
+  if (homeVisible.value && sharedPage.value && chatReady && !initializingChat.value && store.enabled
+    && store.viewerAgentId === null && !store.roomsPending && !store.roomsFailed
+    && !recipientsError.value && !loadingRecipients.value && agentsPage.value === 1 && agentsPageSize.value === 50) {
+    homeCache.save({ agents: homeAgents.value, total: agentsTotal.value })
+  }
+  chatReady = false
   store.releaseSelectedRoom()
 })
 function onObservedEvent(event: { data?: { room_id?: string; document_id?: string } }): void { void onDocumentShow(event).catch(error => console.error('Live refresh failed', error)) }

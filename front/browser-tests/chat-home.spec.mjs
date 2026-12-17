@@ -61,7 +61,7 @@ async function home(page, options = {}) {
   await jsonRoute(page, '**/api/chat/rooms/room-a/speech/status*', { available_agent_ids: [] })
   await jsonRoute(page, '**/api/chat/inbox', { unread_count: 0 })
   await jsonRoute(page, '**/api/chat/emojis/frequent', { items: [] })
-  await mount(page, 'app/chat/pages/index.vue', { route: '/chat', privileges: options.privileges ?? ['CHAT_MANAGE', 'CHAT_SEND'], dark: options.dark ?? false, shell: options.shell ?? false, browserHistory: options.shell ?? false })
+  await mount(page, 'app/chat/pages/index.vue', { route: '/chat', privileges: options.privileges ?? ['CHAT_MANAGE', 'CHAT_SEND'], dark: options.dark ?? false, connected: options.connected, shell: options.shell ?? false, browserHistory: options.shell ?? false })
   if (options.shell && page.viewportSize().width < 1024) {
     const backdrop = page.locator('.q-drawer__backdrop')
     await expect(backdrop).toBeVisible()
@@ -189,6 +189,35 @@ for (const width of [390, 1280]) {
     await expect.poll(() => used).toEqual(['👋'])
   })
 }
+
+test('chat reuses one room page, refreshes on return and discards it after scope changes', async ({ page }) => {
+  const rooms = [{ ...room }]
+  const { requests } = await home(page, { shell: true, connected: true, privileges: [], rooms })
+  const original = page.getByText('Project outline', { exact: true })
+  await expect(original).toBeVisible()
+  expect(requests).toHaveLength(1)
+  await page.evaluate(() => {
+    window.testApp.router.addRoute({ path: '/away', component: { render: () => null } })
+  })
+  for (const revoked of [false, true]) {
+    await page.evaluate(() => window.testApp.navigate('/away'))
+    const row = page.getByText(rooms[0].label, { exact: true })
+    await expect(row).toHaveCount(0)
+    if (revoked) await page.evaluate(() => window.testApp.emitSocket('chat.scope_changed', {}))
+    const pending = page.waitForRequest('**/api/chat/rooms?*')
+    let resume
+    const gate = new Promise(resolve => { resume = resolve })
+    await page.route('**/api/chat/rooms?*', async route => { await gate; await route.fallback() }, { times: 1 })
+    rooms[0].label = revoked ? 'New scope' : 'Renamed project'
+    await page.evaluate(() => window.testApp.navigate('/chat'))
+    await pending
+    try {
+      if (revoked) await expect(row).toHaveCount(0)
+      else await expect(row).toBeVisible()
+    } finally { resume() }
+    await expect(page.getByText(rooms[0].label, { exact: true })).toBeVisible()
+  }
+})
 
 test('chat home keeps search and filters visible without creation privileges', async ({ page }) => {
   const { requests } = await home(page, { privileges: [] })

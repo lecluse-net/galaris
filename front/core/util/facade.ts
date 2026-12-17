@@ -49,6 +49,7 @@ export { browserResourceKind } from './resourceViewer'
 export { registerResourceViewer, findResourceViewer } from './resourceViewers'
 export type { ResourceViewerContribution, ResourceViewerSource } from './resourceViewers'
 export { defineAsyncView }
+export { usePageSnapshot } from './pageSnapshot'
 export { startVisiblePolling } from './visiblePolling'
 export { withSessionScope, storeRequests, storeRequestFailure, storeCatalogueReadState, isCatalogueAccessDenied, loadStoreCatalogue, invalidateStoreCatalogue, hasStoreCatalogueRead, activeStoreCatalogueKeys } from './sessionStore'
 

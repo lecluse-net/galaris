@@ -120,7 +120,7 @@
         </q-item>
       </q-list>
     </q-menu>
-    <DocumentImportDialog v-model="importDialogOpen" :files="importFiles" :agent-id="selectedAgentId" :tag="createDocumentTag"
+    <DocumentImportDialog v-if="importMounted" v-model="importDialogOpen" :files="importFiles" :agent-id="selectedAgentId" :tag="createDocumentTag"
       :parent="createDocumentParent" :at-root="createDocumentAtRoot" :complete="completeImportedDocument" @progress="importingFileName = $event" @files-consumed="importFiles = []" @structure-changed="navigation?.reload()" />
     <q-dialog v-model="createDocumentOpen">
       <q-card class="documents-create-dialog galaris-dialog-card">
@@ -188,8 +188,9 @@ import DocumentEditor from '@/app/document/components/DocumentEditor.vue'
 import DocumentIcon from '@/app/document/components/DocumentIcon.vue'
 import DocumentLibraryNavigation from '@/app/document/components/DocumentLibraryNavigation.vue'
 import { LibrarySplitterHandle } from '@/core/util'
-import DocumentBulkList from '@/app/document/components/DocumentBulkList.vue'
-import DocumentImportDialog from '@/app/document/components/DocumentImportDialog.vue'
+import { defineAsyncView } from '@/core/util/facade'
+const DocumentBulkList = defineAsyncView(() => import('./DocumentBulkList.vue'))
+const DocumentImportDialog = defineAsyncView(() => import('./DocumentImportDialog.vue'))
 
 interface MemoryRealtimeEvent { data: { id: string; node_kind: DocumentNodeKind } }
 
@@ -244,6 +245,8 @@ const createMenuOpen = ref(false)
 const createMenuTarget = shallowRef<HTMLElement | false>(false)
 const createDocumentFormat = ref<DocumentFormatCode>('text')
 const importDialogOpen = ref(false)
+const importMounted = ref(false)
+watch(importDialogOpen, open => { if (open) importMounted.value = true })
 const importFiles = shallowRef<File[]>([])
 const lastImportedDocument = shallowRef<{ document: DocumentRecord; actor: number | null } | null>(null)
 const createDocumentOpen = ref(false)

@@ -607,6 +607,8 @@ test('successive committed moves stay usable during a stale folder read and a re
 for (const event of ['connect', 'document.invalidate']) {
 test(`${event} reconciles documents without removing rows and failed refreshes preserve usable content`, async ({ page }) => {
   const state = await fixture(page)
+  // Repeated reconnects also refresh the signed-in user's avatar.
+  await jsonRoute(page, '**/api/auth/me', await page.evaluate(() => window.testApp.auth.user))
   state.assignments.add('work')
   await toggleUnclassified(page)
   await page.getByText('Work', { exact: true }).click()

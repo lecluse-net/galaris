@@ -54,7 +54,7 @@
             </div>
           </template>
         </q-tree>
-        <q-spinner v-if="branches.loading.value.root" size="16px" />
+        <q-spinner v-if="branches.loading.value.root && !branchSnapshots.root" size="16px" />
         <q-banner v-else-if="branchErrors.root" dense role="alert">{{ t('documents.loadError') }}<q-btn outline color="primary" :label="t('documents.retry')" @click="branches.refresh('root')" /></q-banner>
         <div v-if="!tree.length && !tagError && !branchErrors.root && !branches.loading.value.root" class="text-caption q-pa-sm">{{ t('documents.empty') }}</div>
         <div role="group" :aria-label="t('documents.library.root')" class="row no-wrap q-gutter-x-sm q-mt-sm" :class="{ 'tag-row--drop': dropTarget === 'root' }"
@@ -117,13 +117,14 @@ import { DialogHeader } from '@/core/util'
 import { websocket } from '@/core/websocket'
 import { TreePageHeader, TREE_PAGE_SIZE, treePages, treePageKey, treePageFromKey, treePageDataKey, virtualTreeNodes, type TreePage } from '@/core/util'
 import { navigationIcon } from '@/core/navigation'
+import { usePageSnapshot } from '@/core/util/facade'
 import { computed, onBeforeUnmount, onMounted, ref, shallowReactive, shallowRef, watch, type ComponentPublicInstance, type ComputedRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { useAuthStore, type DocumentLibraryMode } from '@/core/user'
 import { AUTH_TOKEN_CHANGED_EVENT, sessionGeneration as authSessionGeneration } from '@/core/api'
-import type { DocumentLibraryEntry, DocumentLibraryFilters as LibraryRequest, DocumentOwnerOption, DocumentTag, DocumentOrderNode, DocumentOrderMove, DocumentRecord } from '../types'
+import type { DocumentLibraryEntry, DocumentLibraryRange, DocumentLibraryFilters as LibraryRequest, DocumentOwnerOption, DocumentTag, DocumentOrderNode, DocumentOrderMove, DocumentRecord } from '../types'
 import { documentService } from '../services/documentService'
 import type { DocumentCreationMode } from '../documentFormats'
 import { defaultLibraryFilters, libraryRequestFilters } from '@/app/document/libraryFilterState'
@@ -198,7 +199,7 @@ function hoverTreeMode(mode: DocumentLibraryMode): void {
     topicDragActive.value = mode !== 'folders' && canMoveClassification.value
   }, 350)
 }
-const userId = ref<number | null>(null)
+const userId = ref<number | null>(authStore.user?.id ?? null)
 const split = ref(35)
 const splitLimits: [number, number] = [0, 100]
 const tags = ref<DocumentTag[]>([])
@@ -224,8 +225,49 @@ const tagError = ref(false)
 const busy = ref(false)
 const deleteDialog = ref(false)
 const editingTag = ref<DocumentTag | null>(null)
+const libraryCache = usePageSnapshot<{
+  mode: DocumentLibraryMode; type: string | null; query: string | null; filters: ReturnType<typeof defaultLibraryFilters>
+  page: number; size: number; unclassified: boolean; total: number; entries: DocumentLibraryEntry[]
+  tags: DocumentTag[]; root: DocumentLibraryEntry[]; owners: DocumentOwnerOption[]; keywords: string[]
+  rootTotal: number; ranges: DocumentLibraryRange[]
+}>('document', ['invalidate', 'classification', 'create', 'update', 'delete'],
+  { auth: authStore, access: privilegeStore, websocket })
+const snapshot = libraryCache.take()
+const previous = snapshot?.mode === treeMode.value && snapshot.type === initialType ? snapshot : undefined
+if (previous) {
+  query.value = previous.query
+  filters.value = previous.filters
+  onlyUnclassified.value = previous.unclassified
+  page.value = previous.page
+  pageSize.value = previous.size
+  total.value = previous.total
+  entries.value = previous.entries
+  tags.value = previous.tags
+  owners.value = previous.owners
+  keywords.value = previous.keywords
+}
+// Capture before useDocumentBranches disposes its data. Exclude incomplete or changing lists.
+onBeforeUnmount(() => {
+  const root = branchSnapshots.value.root
+  if (!root || busy.value || loading.value || loadError.value
+    || branches.loading.value.root || branchErrors.value.root || tagError.value || pendingChanges.length
+    || refreshInFlight || loadedFacetsGeneration !== facetsGeneration || userId.value !== authStore.user?.id) return
+  libraryCache.save({
+    mode: treeMode.value, type: initialType, query: query.value, filters: filters.value,
+    page: page.value, size: pageSize.value, unclassified: onlyUnclassified.value, total: total.value,
+    entries: projectEntries(entries.value), tags: tags.value, root: projectEntries(root),
+    owners: owners.value, keywords: keywords.value,
+    rootTotal: branches.totals.value.root, ranges: branches.ranges.value.root,
+  })
+})
 const branches = useDocumentBranches(publishEntries)
 const { entries: branchSnapshots, errors: branchErrors } = branches
+if (previous) {
+  branchSnapshots.value.root = previous.root
+  branches.totals.value.root = previous.rootTotal
+  branches.ranges.value.root = previous.ranges
+  branches.invalidate(['root'])
+}
 const documentMutations = useDocumentMutations()
 // One current item per document; list/folder entries retain only their placement and access context.
 const libraryItems = shallowRef(shallowReactive<Record<string, DocumentRecord>>({}))
@@ -576,6 +618,12 @@ async function reload(): Promise<void> {
     publishEntries(result.entries)
   } catch {
     if (!disposed && current === generation) {
+      if (previous && loadedFacetsGeneration === -1) {
+        entries.value = []
+        total.value = 0
+        owners.value = []
+        keywords.value = []
+      }
       loadError.value = true
     }
   }
@@ -590,7 +638,12 @@ async function loadTags(): Promise<void> {
     tags.value = reconcileLibrarySnapshot(tags.value, result.tags, tag => tag.id); tagError.value = false
     expanded.value = expanded.value.filter(id => result.tags.some(tag => tag.id === id))
     for (const id of Object.keys(branchSnapshots.value)) if (id !== 'root' && !id.startsWith('doc:') && !result.tags.some(tag => tag.id === id)) branches.forget(id)
-  } catch { if (!disposed && current === tagGeneration) tagError.value = true }
+  } catch {
+    if (!disposed && current === tagGeneration) {
+      if (previous && current === 1) tags.value = []
+      tagError.value = true
+    }
+  }
 }
 async function refreshTree(ids = ['root', ...expanded.value, ...expandedDocuments.value]): Promise<void> {
   await Promise.all([...new Set(ids)].map(id => {
@@ -1084,6 +1137,7 @@ watch(() => [...expanded.value], (value, previous) => {
   for (const id of value) if (!previous.includes(id)) void branches.load(id)
 })
 const storageKey = computed(() => `galaris:document-library-split:${userId.value ?? 'session'}`)
+restoreSplit()
 function restoreSplit(): void {
   try {
     const stored = localStorage.getItem(storageKey.value)
@@ -1114,6 +1168,8 @@ async function changeSession(event: Event): Promise<void> {
 onMounted(async () => {
   window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, onSessionEvent)
   ready = true
+  // Start the editor's own authorized read in parallel with both list requests.
+  if (previous) publishEntries()
   await Promise.all([loadTags(), reload(), branches.load('root')])
 })
 onBeforeUnmount(() => { disposed = true; ++generation; ++tagGeneration; listController?.abort(); window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, onSessionEvent) })

@@ -55,18 +55,50 @@ import { shellContributions } from '../shellContributions'
 import { useAppStore } from '@/app/index/stores/appStore'
 import { useAuthStore } from '@/core/user/facade'
 import { settings } from '@/core/settings'
-import { computed } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, watch } from 'vue'
+import { loadRouteLocation, useRoute, useRouter } from 'vue-router'
+import { usePrivilegeStore } from '@/core/authorize/facade'
 import { useQuasar } from 'quasar'
 import EnvironmentBadge from './EnvironmentBadge.vue'
 import { environmentLabel, environmentStyle } from '../environmentPresentation'
-import { usePageTitle } from '@/core/navigation'
+import { useNavigation, usePageTitle } from '@/core/navigation'
 
 const $q = useQuasar()
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const route = useRoute()
 usePageTitle()
+
+// Resolve the real route chunks without mounting pages or requesting private data.
+const router = useRouter()
+const access = usePrivilegeStore()
+const { findByRoute } = useNavigation()
+watch(() => authStore.isAuthenticated && access.loaded, (ready, _, onCleanup) => {
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection
+  if (!ready || connection?.saveData) return
+  let cancelled = false
+  let cancelIdle: () => void
+  function schedule(callback: () => void) {
+    if (cancelled) return
+    if (typeof window.requestIdleCallback === 'function') {
+      const id = window.requestIdleCallback(callback)
+      cancelIdle = () => window.cancelIdleCallback(id)
+    } else {
+      const id = window.setTimeout(callback, 1000)
+      cancelIdle = () => window.clearTimeout(id)
+    }
+  }
+  async function warm(path: string) {
+    if (cancelled || route.path === path || !findByRoute(path)) return
+    const target = router.resolve(path)
+    if (target.matched.at(-1)?.path !== path) return
+    try { await loadRouteLocation(target) } catch { /* Navigation can retry the download. */ }
+  }
+  schedule(() => {
+    void warm('/chat').then(() => schedule(() => { void warm('/documents') }))
+  })
+  onCleanup(() => { cancelled = true; cancelIdle?.() })
+}, { immediate: true })
 
 const isMobileLayout = computed(() => $q.screen.lt.md)
 const guestLoginHiddenPaths = new Set(['/', '/user/login', '/user/register', '/user/invitation'])

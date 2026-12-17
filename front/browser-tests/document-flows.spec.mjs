@@ -23,6 +23,35 @@ async function library(page, agentId = null) {
   return state
 }
 
+test('library reopens before the list responds and drops cached rows on access invalidation', async ({ page }) => {
+  const state = await library(page)
+  await mount(page, 'app/document/components/DocumentLibraryPage.vue', { shell: true, connected: true, route: '/documents', privileges: ['DOCUMENT_EDIT'] })
+  const list = page.getByRole('list', { name: 'Unclassified documents', exact: true })
+  await expect(page.getByLabel('Title', { exact: true })).toHaveValue(state.item.title)
+  await page.evaluate(() => {
+    window.testApp.router.addRoute({ path: '/away', component: { render: () => null } })
+  })
+  for (const revoked of [false, true]) {
+    await expect(list).toHaveAttribute('aria-busy', 'false')
+    await page.evaluate(() => window.testApp.navigate('/away'))
+    await expect(list).toHaveCount(0)
+    if (revoked) await page.evaluate(() => window.testApp.emitSocket('document.invalidate', {}))
+    let resume
+    const gate = new Promise(resolve => { resume = resolve })
+    await page.route('**/api/documents/library', async route => { await gate; await route.fallback() }, { times: 2 })
+    const old = list.getByText(state.item.title, { exact: true })
+    state.item = { ...state.item, title: revoked ? 'New scope' : 'Renamed document' }
+    await page.evaluate(() => window.testApp.navigate('/documents'))
+    await expect(list).toBeVisible()
+    try {
+      if (revoked) await expect(old).toHaveCount(0)
+      else await expect(old).toBeVisible()
+    } finally { resume() }
+    await expect(list.getByText(state.item.title, { exact: true })).toBeVisible()
+    await expect(page.getByLabel('Title', { exact: true })).toHaveValue(state.item.title)
+  }
+})
+
 test('mobile repeated deletion survives a delayed autosave acknowledgement and reopening', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   const state = await library(page, 7)
