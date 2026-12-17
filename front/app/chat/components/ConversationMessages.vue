@@ -91,6 +91,10 @@ async function scrollToBottom(): Promise<void> {
 }
 async function onScroll(info: ReturnType<QScrollArea['getScroll']>): Promise<void> {
   if (restoring || !visible) return
+  // QScrollArea debounces notifications. The user may already have scrolled
+  // away when the initial jump to the bottom is reported.
+  const target = scrollArea.value?.getScrollTarget()
+  if (target && Math.abs(target.scrollTop - info.verticalPosition) > 1) return
   const atBottom = info.verticalSize - info.verticalContainerSize - info.verticalPosition <= 24
   showBottom.value = !atBottom
   if (atBottom && (info.verticalPosition > 120 || !store.hasOlderMessages)) {

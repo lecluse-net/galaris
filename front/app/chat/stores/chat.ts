@@ -386,7 +386,7 @@ export function useChatState(objectUri: () => string | null = () => null) {
     } catch (error) { if (sequence === roomsRequestSequence) handleScopeError(error) }
     finally { loadingMoreRooms.value = false }
   }
-  async function refreshSelected(): Promise<void> {
+  async function refreshSelected(freshRoom?: MessengerRoom): Promise<void> {
     if (!selectedRoom.value) return
     const id = selectedRoom.value.id
     const request = selectedProjectionRequest()
@@ -398,7 +398,7 @@ export function useChatState(objectUri: () => string | null = () => null) {
         && selectedRoom.value.kind === 'direct' && privilegeStore.hasPrivilege('CHAT_CALL')
       const canLoadCommands = selectedRoom.value.writable && scopeAgentId === null
       const [room, [messageResult, activityResult]] = await Promise.all([
-        service.room(id, scopeAgentId, objectUri()),
+        freshRoom ?? service.room(id, scopeAgentId, objectUri()),
         loadMessageActivitySnapshot(
           () => service.messages(id, 1, messagesPageSize, scopeAgentId),
           () => service.activity(id, activityPage.value, activityPageSize.value, scopeAgentId),
@@ -449,14 +449,26 @@ export function useChatState(objectUri: () => string | null = () => null) {
       }).catch(optionalError)
     } catch (error) { if (request.canApply()) handleScopeError(error) }
   }
-  async function selectRoom(room: MessengerRoom | null): Promise<void> {
-    if (!room) {
+  async function selectRoom(target: MessengerRoom | string | null, isCurrent = () => true): Promise<void> {
+    if (!target) {
       releaseSelectedRoom()
       selectedRoom.value = null
       loadingRoomId.value = null
       connect()
       return
     }
+    // A deep link may arrive before the list, or point outside its first page.
+    // Only reuse a detail fetched for this selection, never a list summary.
+    const generation = selectedRoomGeneration
+    const current = () => generation === selectedRoomGeneration && isCurrent()
+    let room: MessengerRoom
+    try {
+      room = typeof target === 'string' ? await service.room(target, viewerAgentId.value, objectUri()) : target
+    } catch (error) {
+      if (current()) throw error
+      return
+    }
+    if (!current()) return
     selectedRoomGeneration += 1
     if (subscribedRoom) websocket.leaveRoom(subscribedRoom)
     loadingRoomId.value = room.id
@@ -476,7 +488,7 @@ export function useChatState(objectUri: () => string | null = () => null) {
     subscribedRoom = new ChatRoom(room.id)
     websocket.joinRoom(subscribedRoom)
     try {
-      await refreshSelected()
+      await refreshSelected(typeof target === 'string' ? room : undefined)
     } finally {
       if (loadingRoomId.value === room.id) loadingRoomId.value = null
     }
@@ -1078,8 +1090,12 @@ export function useChatState(objectUri: () => string | null = () => null) {
     roomsPage.value = 1
     await loadRooms(roomSearch.value)
   }
-  async function initialize(): Promise<void> {
+  async function initialize({ directLink = false } = {}): Promise<void> {
     const attempt = ++initialization
+    if (directLink) {
+      selectedRoom.value = null
+      loadingRoomId.value = null
+    }
     loading.value = true
     try {
       const result = await service.status().catch(error => {
@@ -1092,7 +1108,7 @@ export function useChatState(objectUri: () => string | null = () => null) {
       })
       if (!result || attempt !== initialization) return
       status.value = result
-      if (enabled.value) {
+      if (enabled.value && !directLink) {
         await loadRooms()
         if (attempt !== initialization) return
         connect()

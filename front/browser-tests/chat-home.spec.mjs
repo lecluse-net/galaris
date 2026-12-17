@@ -219,6 +219,36 @@ test('chat reuses one room page, refreshes on return and discards it after scope
   }
 })
 
+test('returning to Chat reads only the requested history and resumes it without a link', async ({ page }) => {
+  await home(page, { shell: true, privileges: ['CHAT_SEND'] })
+  await page.evaluate(() => window.testApp.router.addRoute({ path: '/away', component: { render: () => null } }))
+  const other = { ...room, id: 'outside', label: 'Older conversation', unread_count: 0 }
+  const reply = { ...message, id: 'older', room_id: other.id, text: 'Earlier discussion' }
+  await jsonRoute(page, '**/api/chat/rooms/outside', other)
+  await jsonRoute(page, '**/api/chat/rooms/outside/messages?*', { items: [reply], total: 1 })
+  await jsonRoute(page, '**/api/chat/rooms/outside/activity?*', { items: [], total: 0 })
+  await jsonRoute(page, '**/api/chat/rooms/outside/commands', { commands: [] })
+  await jsonRoute(page, '**/api/chat/rooms/outside/read', {})
+  await jsonRoute(page, '**/api/chat/rooms/outside/speech/status*', { available_agent_ids: [] })
+  const pane = page.locator('.conversation-pane')
+  await page.getByRole('button', { name: /Project outline Alice/ }).click()
+  await expect(pane).toContainText(message.text)
+  const histories = []
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (path.endsWith('/messages')) histories.push(path)
+  })
+  for (const url of ['/chat?room=outside', '/chat?room=outside', '/chat']) {
+    await page.evaluate(() => window.testApp.navigate('/away'))
+    await expect(pane).toHaveCount(0)
+    histories.length = 0
+    await page.evaluate(url => window.testApp.navigate(url), url)
+    await expect(pane).toContainText(reply.text)
+    await expect(page).toHaveURL('/chat?room=outside')
+    expect(histories).toEqual(['/api/chat/rooms/outside/messages'])
+  }
+})
+
 test('chat home keeps search and filters visible without creation privileges', async ({ page }) => {
   const { requests } = await home(page, { privileges: [] })
   await expect(page.getByRole('button', { name: /New conversation/ })).toHaveCount(0)

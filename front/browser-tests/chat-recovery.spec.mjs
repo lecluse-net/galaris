@@ -11,7 +11,10 @@ async function conversation(page, privileges = ['CHAT_SEND'], commandsHandler = 
     created_at: '2026-09-01T12:00:00Z', is_mine: true, status: 'sent',
   }]))
   await jsonRoute(page, '**/api/chat/status', { enabled: true, chat_enabled: true, max_attachment_bytes: 1000000 })
-  await jsonRoute(page, '**/api/chat/rooms?*', { items: rooms, total: rooms.length })
+  await page.route('**/api/chat/rooms?*', async route => {
+    await options.roomsReady
+    await route.fulfill({ json: { items: rooms, total: rooms.length } })
+  })
   for (const room of rooms) {
     await jsonRoute(page, `**/api/chat/rooms/${room.id}`, room)
     await jsonRoute(page, `**/api/chat/rooms/${room.id}/activity?*`, { items: [], total: 0 })
@@ -35,13 +38,20 @@ async function conversation(page, privileges = ['CHAT_SEND'], commandsHandler = 
 }
 
 for (const privileges of [['CHAT_SEND'], ['CHAT_SEND', 'CHAT_MANAGE']]) {
-test(`opening a conversation does not fetch the unused home catalogues (${privileges.join(', ')})`, async ({ page }) => {
+test(`a direct link opens once without waiting for the list or fetching home catalogues (${privileges.join(', ')})`, async ({ page }) => {
   const reads = []
+  let details = 0
   page.on('request', request => {
     const url = new URL(request.url())
+    if (url.pathname === '/api/chat/rooms/room-a') details++
     if (['/api/chat/rooms', '/api/chat/recipients'].includes(url.pathname)) reads.push(url.pathname)
   })
-  await conversation(page, privileges)
+  let release
+  const roomsReady = new Promise(resolve => { release = resolve })
+  try {
+    await conversation(page, privileges, null, null, { roomsReady })
+    expect(details).toBe(1)
+  } finally { release() }
   console.log('Conversation startup catalogue reads:', JSON.stringify(reads))
   expect(reads).toEqual(['/api/chat/rooms'])
   await page.evaluate(() => window.testApp.router.push('/chat'))

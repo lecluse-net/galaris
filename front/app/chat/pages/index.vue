@@ -777,20 +777,13 @@ async function selectRequestedRoom(initial = false): Promise<boolean> {
   const request = ++roomSelectionRequest
   const roomId = requestedRoomId(route.query.room)
   if (!roomId && initial) return false
-  let room: MessengerRoom | null
-  try {
-    room = roomId ? store.rooms.find(item => item.id === roomId) ?? await service.room(roomId, store.viewerAgentId) : null
-  } catch (error) {
-    if (!documentPageDisposed && request === roomSelectionRequest && requestedRoomId(route.query.room) === roomId) throw error
-    return false
-  }
-  if (documentPageDisposed || request !== roomSelectionRequest || requestedRoomId(route.query.room) !== roomId) return false
-  replyingTo.value = null
-  selectedTopicId.value = null
+  const current = () => !documentPageDisposed && request === roomSelectionRequest && requestedRoomId(route.query.room) === roomId
+  const room = roomId ? store.rooms.find(item => item.id === roomId) ?? roomId : null
   mobileView.value = room ? 'conversation' : 'details'
-  await store.selectRoom(room)
-  if (room && store.selectedRoom?.id === room.id) await scrollInitialChatZonesToBottom()
-  return room !== null
+  await store.selectRoom(room, current)
+  if (!current() || !roomId || store.selectedRoom?.id !== roomId) return false
+  await scrollInitialChatZonesToBottom()
+  return true
 }
 async function prepareMessage(): Promise<boolean> {
   const roomId = store.selectedRoom?.id
@@ -834,7 +827,10 @@ async function setRoomArchived(archived: boolean): Promise<void> {
 async function toggleMute(){if(!store.selectedRoom)return;await report(async()=>{await service.setMuted(store.selectedRoom!.id,!store.selectedRoom!.muted);await store.refreshSelected()})}
 async function toggleDeviceNotifications():Promise<void>{try{if(inboxStore.subscribed){await inboxStore.disablePush();$q.notify({type:'positive',message:t('chat.notifications.disabled')});return}const enabled=await inboxStore.enablePush();if(enabled)$q.notify({type:'positive',message:t('chat.notifications.enabled')});else if(inboxStore.permission==='denied')$q.notify({type:'warning',message:t('chat.notifications.denied')})}catch(error){reportError(error)}}
 watch(() => store.rooms.length > 0, value => { conversationsExpanded.value = value || roomFiltersVisible.value }, { immediate: true })
-watch(() => store.selectedRoom?.id ?? null, () => { selectedTopicId.value=null })
+watch(() => store.selectedRoom?.id ?? null, () => {
+  replyingTo.value = null
+  selectedTopicId.value = null
+})
 watch(
   () => route.query.room,
   value => {
@@ -848,13 +844,15 @@ function startChat() {
   initializingChat.value = true
   startupFailed.value = false
   void report(async () => {
-    try { await store.initialize() }
+    const directLink = Boolean(requestedRoomId(route.query.room))
+    try { await store.initialize({ directLink }) }
     catch (error) {
       if (documentPageDisposed) return
       startupFailed.value = true
       throw error
     }
-    if (documentPageDisposed) return
+    if (documentPageDisposed || !store.enabled) return
+    if (directLink) void report(() => store.loadRooms())
     if (canImpersonate.value) {
       const session = sessionGeneration()
       const current = () => !documentPageDisposed && canImpersonate.value && session === sessionGeneration()
