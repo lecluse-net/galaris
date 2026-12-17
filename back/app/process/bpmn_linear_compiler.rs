@@ -762,6 +762,10 @@ fn node<'xml>(
         {
             return None;
         }
+    } else if kind == "if" && config.get("mode").and_then(Value::as_str) == Some("code") {
+        if !settings.typed() || !selections.outputs.is_empty() || !calculation_config(&config, true) {
+            return None;
+        }
     } else if kind == "if" && !selections.inputs.is_empty() {
         return None;
     } else if kind == "parallel" {
@@ -904,7 +908,7 @@ fn topology(nodes: &[Node], flows: &[Flow], token_semantics: &str) -> Option<()>
             if nodes[source].kind != "if" {
                 return None;
             }
-            if matches!(nodes[source].config.get("mode").and_then(Value::as_str), Some("human"|"ai"))
+            if matches!(nodes[source].config.get("mode").and_then(Value::as_str), Some("human"|"ai"|"code"))
                 && flow.condition.as_deref() != Some("decision")
             {
                 return None;
@@ -993,12 +997,22 @@ pub(super) fn direct_python_config<'a>(
     mut keys: impl Iterator<Item = &'a str>,
     field: impl Fn(&str) -> Option<&'a Value>,
 ) -> bool {
-    keys.all(|key| matches!(key, "code" | "dataset_code" | "capabilities"))
+    keys.all(|key| matches!(key, "code" | "dataset_code" | "capabilities" | "prompt"))
+        && field("prompt").is_none_or(Value::is_string)
         && field("code")
             .and_then(Value::as_str)
             .is_some_and(|code| !trim_legacy(code).is_empty() && code.chars().count() <= 100_000)
-        && field("dataset_code").is_none_or(|value| value.as_bool() == Some(false))
+        && field("dataset_code").is_none_or(Value::is_boolean)
         && direct_read_capability(field("capabilities")).is_some()
+}
+
+pub(super) fn calculation_config(config: &BTreeMap<String, Value>, decision: bool) -> bool {
+    (!decision || config.get("mode").is_some_and(|v| v == "code"))
+        && !config.contains_key("capabilities")
+        && direct_python_config(
+            config.keys().map(String::as_str).filter(|k| !decision || *k != "mode"),
+            |key| config.get(key),
+        )
 }
 
 /// One declared operation. Shape admission does not resolve an account,

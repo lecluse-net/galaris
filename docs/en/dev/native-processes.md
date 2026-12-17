@@ -1308,78 +1308,35 @@ may reference any actor or none. Agentic and human work items retain their actor
 moving a node never changes its type.
 See [0272](../../../project/decisions/0272-explicit-process-activity-types.md).
 
-`preprocess`, `code` and `postprocess` use `IsolatedCodeRunner`. The Monty adapter starts a fresh
-worker per invocation: a Python subset without mounts, networking, external functions or host
-objects. Limits are 32 MB per VM, one second of execution, three seconds per request and two
-concurrent workers. The worker closes before its result becomes usable. Intent and receipts
-are durable; only pure computation may repeat after a lost result. Process integration remains
-idempotent. Absent scripts retain default behavior; explicitly empty scripts prepare or
-integrate empty values.
-
-With `dataset_code: true`, a code work receives a detached JSON snapshot of its run data.
-Keys valid as Python identifiers become local parameters; every key remains accessible via
-`dataset["name"]`. An IF may use `return variable_2 != "pas mon projet"`; a work item returns an ordinary
-output dictionary, converted and validated before integration. Data never interpolates into source.
-Monty calculations use their local inputs.
-
 <a id="python-capabilities"></a>
 
-### Isolated Python and Service capabilities
+### Isolated Python in a Process
 
-The `python` type uses CPython through a dedicated-host supervisor.
-It uses the same return and variable conventions as `code`. The editor's default mode
-also supplies `input_files`, the attachment-reference list. The program can assign
-or append objects such as `{"uri": "..."}` to `output_files` and continue to provide its
-variables with `return`. Process checks new URIs against the executing agent's access
-before adding them to the manifest. Business variables with a reserved name
-(`input_files`, `output_files`, or `call_service`) remain available through `dataset["name"]`.
-File bytes travel through declared capabilities such as `file_read` and `file_create`.
+The Rust server owns BPMN state, permissions and the journal. An HTTPS supervisor
+launches each program in a disposable container on a dedicated host. If the
+supervisor is unavailable the server never falls back to local execution.
 
-The editor flags missing
-or invalid runner configuration. Execution fails if the original runner is unavailable beyond its
-reconciliation window. Input preparation and output integration use Monty.
+For an HTTP-launched v2 process, choose a `python` activity for CPython or a
+`code` activity for a pure Monty calculation. An IF with `mode: code` uses Monty
+and must return a Boolean. Its positive flow has the condition `decision`.
+Decisions never write business variables. Monty limits VM memory to 32 MB and
+computation to one second. It has no external functions or host file access.
 
-The node can declare up to sixteen capabilities under `config.capabilities`.
+With `dataset_code: true`, the program receives a copy of the selected inputs.
+Use `dataset["name"]` for reserved names. Ordinary ASCII identifiers are also
+available directly. For example, with integer inputs `amount` and `delta` and
+an integer output `total`:
 
-```json
-{
-  "lookup": {"kind": "mcp", "operation": "file_read"},
-  "items": {"kind": "rest", "operation": "synthetic_inventory"}
-}
+```python
+return {"total": amount + dataset["delta"]}
 ```
 
-`call_service("lookup", {"uri": "galaris://processes/synthetic"})` returns the MCP output.
-`call_service("items", {"method": "GET", "path": "items"})` returns the HTTP status,
-filtered headers and the REST body. Galaris checks the executing agent's access and
-current MCP authorizations. Each call has an intent and a receipt tied to the execution.
-The broker rejects new admissions after fifteen minutes. It resends the current receipt
-unchanged when the same call is redelivered and rejects reuse of a superseded call ID or
-one with changed arguments. When an external effect has been admitted and its receipt
-is missing, runner shutdown preserves `effect_outcome_unknown` and blocks resumption
-until reconciliation.
-For an approved local `file://` creation, Services can confirm creation in its journal.
-The engine uses that evidence for the original call to finish stopping and close the
-context Work without creating the file again. A call without evidence remains pending.
-The MCP reply is persisted before closing its context Work. After an interruption at
-that boundary, the worker finishes closing the work item using the receipt.
-
-#### Reconcile an n8n row insertion
-
-For a Python REST capability, set `rest_config.effect_receipt` to `n8n_data_table_insert`
-on the Service, use a base URL ending in `/api/v1`, and select `X-N8N-API-KEY` header
-authentication. The key stays in the executing agent's active Connection and grants row
-insertion and read access. Create a text column named `operation_reference` in the Data
-Table. The script calls `POST data-tables/<id>/rows` with one scalar-valued row in
-`json_body.data` and omits the reference column, headers, and query parameters. The broker
-adds a server-generated reference and stores it with a fingerprint of the request and
-effective connection before sending.
-
-While the run is stopping, the worker looks up the reference by `GET` with the original
-connection. Exactly one row matching the reference and the request's values confirms the
-insertion. A missing or contradictory response, a changed key, or a changed destination
-leaves the blocker active. The confirmed receipt resolves the uncertainty after the sandbox
-stops. Other REST operations keep their generic behavior. `make qualify-process-n8n`
-exercises this path with a disposable [n8n Data Tables API](https://github.com/n8n-io/n8n-docs/blob/main/docs/build/work-with-data/data-tables.md) instance.
+In direct mode, activities read `input` and assign typed values to `output`.
+The engine checks names, types, nullability and size before applying any change.
+The profile covers `int`, `bool` and `string` scalars. Files, MCP/REST calls
+through `call_service`, `preprocess` and `postprocess` phases, and scheduled
+launches of these programs remain outside this profile. Declared capabilities
+block launch. The supervisor protocol retains opaque handles for authorized clients.
 
 #### Deploy the supervisor
 
@@ -1390,11 +1347,12 @@ with a read-only root filesystem, bounded temporary storage and a loopback-only 
 [gVisor configuration for Docker](https://gvisor.dev/docs/user_guide/quick_start/docker/) ·
 [Docker none network](https://docs.docker.com/engine/network/drivers/none/)
 
-Build the `sandbox` and `supervisor` targets, then publish and provision the images
+Build the `sandbox`, `calculation` and `supervisor` targets, then publish and provision the images
 on the VM by digest.
 
 ```bash
 docker build --target sandbox -t "$SANDBOX_TAG" process-runner
+docker build --target calculation -t "$MONTY_TAG" process-runner
 docker build --target supervisor -t "$SUPERVISOR_TAG" process-runner
 ```
 
@@ -1409,6 +1367,7 @@ docker run --name process-python-runner --restart unless-stopped \
   --mount type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock \
   --mount "type=bind,src=$RUNNER_TLS_DIRECTORY,dst=/run/runner,readonly" \
   --mount type=volume,src=process-python-state,dst=/var/lib/process-runner \
+  --env "PROCESS_MONTY_IMAGE=$MONTY_IMAGE" \
   --env "PROCESS_PYTHON_IMAGE=$SANDBOX_IMAGE" "$SUPERVISOR_IMAGE"
 ```
 
@@ -1416,7 +1375,7 @@ Set `PROCESS_PYTHON_RUNNER_URL=https://<runner>:8443` and
 `PROCESS_PYTHON_RUNNER_TOKEN` in the backend. Initial limits are four simultaneous
 sandboxes, 128 MiB of memory, half a CPU, 8 MiB of temporary storage, fifteen minutes
 and sixteen capability calls per execution. Linux limits the Docker cgroup to 128
-Work items, including gVisor and OCI hook threads. Inside the sandbox, Python and its
+tasks, including gVisor and OCI hook threads. Inside the sandbox, Python and its
 descendants share a hard limit of sixteen processes and threads. When the Docker
 daemon is unavailable, the supervisor keeps the sandbox slot occupied and retries
 cleanup with backoff capped at 30 seconds. It records the stop receipt after Docker
@@ -1424,27 +1383,25 @@ confirms that the container was removed or is absent. Restoring access to Docker
 the same supervisor finish cleanup. Qualify the deployment on the VM using synthetic
 workflows before enabling it for users.
 
-Export the two test runner parameters in the qualification environment and run
-`make qualify-process-python`. It uses an ephemeral PostgreSQL database and exercises
-the real TLS transport, a file round trip through the broker, lost acknowledgement
-at two boundaries, stopping one execution independently of the others, and rejection
-of a seventeenth process or thread inside the sandbox. Broker scenarios cover the
-assigned agent's REST connection, REST and MCP revocation, a lost REST response after
-the external effect, and rejection of expired or replayed calls. The expiry test moves
-the broker's clock to the fifteen-minute threshold.
-The endurance test submits 112 small synthetic calculations, four at a time. Each job
-checks its result and waits for its stop receipt. The campaign has ten minutes to run,
-with a further sixty seconds to confirm cleanup of outstanding invocations on failure.
-It records throughput, median and p95 latency from submission to the stop receipt in
-`artifacts/process-python-qualification/endurance-*.json`.
+The supervisor admits at most two Monty calculations concurrently. Without a
+Monty image, calculations are refused and never fall back to CPython. The server
+binds the HTTPS origin and occurrence ID before submission. A lost response can
+be retried with the same inputs for one minute. Cancellation requests sandbox
+removal and waits for a stop receipt. After an hour without confirmation, the
+run fails with `remote_python_stop_unconfirmed` and `remote_may_continue`.
+Check the dedicated host before retrying.
 
-#### Process worker
+#### Verify the engine
 
-The API supervises a separate worker process from the backend image. The worker owns
-periodic progress, admission, service effects and reconciliation. Long calls use
-independent slots. The API applies recipient authorization to events received over
-a private Unix connection. HTTP and MCP reads use persisted state. Explicit control
-commands retain their existing authorization.
+`make tests-process-sandbox` checks the images and simulates Docker outages.
+`make tests-process-python` adds the API, PostgreSQL, TLS and result integration.
+The test peer relays synthetic programs without access to the Docker socket.
+These local tests do not qualify gVisor on the VM.
+
+For a dedicated test host, export both runner variables in the shell and run
+`make qualify-process-python`. The client submits 112 CPython calculations with
+four concurrent workers and verifies each result and stop receipt. It records
+throughput, median and p95 in `artifacts/process-python-qualification/`.
 
 ## Historical v1 profile
 

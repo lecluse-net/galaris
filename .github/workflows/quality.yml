@@ -98,6 +98,9 @@ jobs:
           galaris-front-quality
           npm audit --omit=dev --audit-level=high
 
+      - name: Process Python sandbox
+        run: make tests-process-sandbox
+
       - name: Browser executor build and tests
         run: |
           docker build --tag galaris-browser-quality browser-executor
@@ -138,6 +141,8 @@ jobs:
 
       - name: Test Rust against isolated PostgreSQL
         run: make tests-rust
+      - name: Execute Python Process activities and decisions
+        run: make tests-process-python
       - name: Exercise Work and Document persistence
         run: make tests-rust-work tests-rust-document
 

@@ -61,13 +61,18 @@ class Job:
 
 
 class Supervisor:
-    def __init__(self, image: str, storage: Path) -> None:
-        if not re.fullmatch(r"[a-z0-9./:_-]+@sha256:[a-f0-9]{64}", image):
-            raise ValueError("Provide an immutable sandbox image reference")
+    def __init__(self, image: str, storage: Path, calculation_image: str | None = None) -> None:
+        self.images = {"activity": image}
+        if calculation_image:
+            if calculation_image == image:
+                raise ValueError("Calculations require a separate Monty image")
+            self.images["calculation"] = calculation_image
+        for reference in self.images.values():
+            if not re.fullmatch(r"[a-z0-9./:_-]+@sha256:[a-f0-9]{64}", reference):
+                raise ValueError("Provide an immutable sandbox image reference")
+            docker("image", "inspect", "--format", "{{.Id}}", reference)
         if "runsc" not in json.loads(docker("info", "--format", "{{json .Runtimes}}").stdout):
             raise RuntimeError("Docker must provide the runsc runtime")
-        docker("image", "inspect", "--format", "{{.Id}}", image)
-        self.image = image
         storage.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.owner = (storage / "owner.lock").open("a")
         fcntl.flock(self.owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -88,7 +93,8 @@ class Supervisor:
         return self.db.execute("SELECT signature, receipt FROM jobs WHERE id = ?", (identity,)).fetchone()
 
     def submit(self, identity: str, payload: JSON) -> JSON:
-        if (set(payload) != {"phase", "source", "values", "handles"} or payload["phase"] != "activity"
+        if (set(payload) != {"phase", "source", "values", "handles"} or payload["phase"] not in self.images
+                or (payload["phase"] == "calculation" and payload["handles"])
                 or not isinstance(payload["source"], str) or len(payload["source"]) > 200_000
                 or not isinstance(payload["values"], dict) or not isinstance(payload["handles"], dict)
                 or len(payload["handles"]) > 16):
@@ -103,7 +109,9 @@ class Supervisor:
                 return json.loads(receipt) if receipt else self.active[identity].observation()
             with self.db:
                 self.db.execute("DELETE FROM jobs WHERE receipt IS NOT NULL AND updated < ?", (time.time() - RETENTION,))
-                if len(self.active) >= 4 or self.db.execute("SELECT count(*) FROM jobs").fetchone()[0] >= 1024:
+                calculations = sum(job.invocation["phase"] == "calculation" for job in self.active.values())
+                if (len(self.active) >= 4 or (payload["phase"] == "calculation" and calculations >= 2)
+                        or self.db.execute("SELECT count(*) FROM jobs").fetchone()[0] >= 1024):
                     raise OverflowError("Runner capacity exhausted")
                 self.db.execute("INSERT INTO jobs VALUES (?, ?, NULL, ?)", (identity, signature, time.time()))
             job = Job(identity, payload)
@@ -176,7 +184,8 @@ class Supervisor:
             # reconciliation still requires verified container removal below.
             attached.kill()
 
-        timer = Timer(900, deadline)
+        phase = job.invocation["phase"]
+        timer = Timer(10 if phase == "calculation" else 900, deadline)
         try:
             # The Docker cgroup also counts gVisor and OCI hook threads. RLIMIT_NPROC
             # separately caps the unprivileged script and its descendants inside gVisor.
@@ -184,7 +193,7 @@ class Supervisor:
                 "--network=none", "--read-only", "--user=65532:65532", "--cap-drop=ALL",
                 "--security-opt=no-new-privileges", "--memory=128m", "--memory-swap=128m",
                 "--cpus=0.5", "--pids-limit=128", "--ulimit=nproc=16:16", "--log-driver=none",
-                "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777", "-i", self.image)
+                "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777", "-i", self.images[phase])
             created = True
             with job.condition:
                 if job.cancelled:
@@ -368,7 +377,8 @@ def main() -> None:
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain("/run/runner/tls.crt", "/run/runner/tls.key")
-    supervisor = Supervisor(os.environ["PROCESS_PYTHON_IMAGE"], Path("/var/lib/process-runner"))
+    supervisor = Supervisor(os.environ["PROCESS_PYTHON_IMAGE"], Path("/var/lib/process-runner"),
+                            os.environ.get("PROCESS_MONTY_IMAGE"))
     with RunnerServer(supervisor, token, tls) as server:
         server.serve_forever()
 

@@ -9,7 +9,7 @@ Qualification covers BPMN definitions, the engine, user entry points and integra
 Use the filename and case ID from the report to isolate a failure with one of these commands.
 
 ```bash
-make tests-python TEST_ARGS_BACK= ARGS='app/process/tests/test_process_qualification.py -k expense_deadline'
+make tests ARGS=process
 make tests-front-components ARGS='native-processes.spec.mjs -g "draft simulation"'
 make tests-processes-e2e ARGS='--project=chromium -g "FOREACH"'
 ```

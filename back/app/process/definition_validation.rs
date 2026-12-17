@@ -98,7 +98,7 @@ pub(super) fn model(xml: &str) -> Option<Value> {
         || model["graph"]["nodes"].as_array()?.iter().any(|node| {
             !matches!(
                 node["kind"].as_str(),
-                Some("start" | "end" | "event_none" | "task" | "human_task" | "parallel" | "if")
+                Some("start" | "end" | "event_none" | "task" | "human_task" | "python" | "code" | "parallel" | "if")
             )
         })
     {

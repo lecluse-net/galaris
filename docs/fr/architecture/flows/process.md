@@ -71,7 +71,7 @@ s’appuient sur les arguments applicables. Les paramètres requis, les cibles a
 et les préconditions d’écriture restent validés. Un refus avant l’exécution de l’outil
 permet à l’agent de poursuivre. Claude compare les arguments applicables et les valeurs
 par défaut lors d’une reprise. Un appel rejeté sans effet peut être soumis de nouveau
-sous les droits courants. Dans un travail Pydantic AI ou Claude, le serveur MCP enregistre
+sous les droits courants. Dans un travail Rig Core ou Claude, le serveur MCP enregistre
 un accusé durable pour les opérations non idempotentes, y compris celles des services
 MCP externes. Il le lie à l’agent, au travail, à l’outil et à l’identifiant de l’opération.
 Il le valide avec la transaction de l’outil lorsqu’il la contrôle, ou dès réception d’une
@@ -95,7 +95,7 @@ lie l’opération à son compte. Un envoi déjà confirmé localement suffit. U
 peut être confirmé par le Message-ID dans le dossier Envoyés du même compte. La reprise
 revérifie la liaison et les droits, puis restitue un reçu technique. Le chemin normal
 d’envoi ajoute cette liaison à l’écriture existante, sans requête SQL ou réseau supplémentaire.
-Si un worker s’arrête après la création d’un Document ou d’un Dataset natif, Pydantic AI
+Si un worker s’arrête après la création d’un Document ou d’un Dataset natif, Rig Core
 et Claude retrouvent le reçu de la première révision par la clé enregistrée avec la ressource.
 Les deux harnais comparent les arguments applicables et leurs valeurs par défaut si le modèle
 repropose cette création. La clé lie l’agent, le travail et l’opération MCP. La reprise revérifie
@@ -325,10 +325,11 @@ règles d'idempotence, d'annulation et d'état terminal que les autres engines.
 
 ## Points d’entrée à lire
 
-- Contrats d’engine : `back-python/app/process/engine.py` et `registry.py`.
-- Persistance et matrice : `back-python/app/process/models.py`, `process_service.py`.
-- Outils : `back-python/app/process/mcp.py` et `back-python/app/services/mcp_loader.py`.
-- Adaptateur n8n : `back-python/bridge/n8n/`.
+- Contrats d’engine : `back/app/process/mod.rs`, `back/app/process/engine_services.rs`.
+- Persistance et matrice : `back/app/process/models.rs`, `back/app/process/external_admission.rs`.
+- Outils : `back/app/process/mcp.rs` et `back/app/services/mod.rs`.
+- Adaptateur n8n : `back/bridge/n8n/engine.rs`.
+
 ## Preuve d'arrêt pour un remplacement
 
 Le propriétaire Process enregistre un bloqueur et un coordinateur auprès du propriétaire

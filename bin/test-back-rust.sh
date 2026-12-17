@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 scope="${1:-}"
 filter=""
 usage() {
-    printf 'Usage: %s [TEST_FILTER|--agentic|--agent-browser|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade]\n' "$0" >&2
+    printf 'Usage: %s [TEST_FILTER|--agentic|--agent-browser|--process-python|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade]\n' "$0" >&2
     exit 2
 }
 playwright=()
@@ -18,7 +18,7 @@ else
     (($# <= 1)) || usage
 fi
 case "$scope" in
-    ""|--agentic|--agent-browser|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade) ;;
+    ""|--agentic|--agent-browser|--process-python|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade) ;;
     *)
         [[ "$scope" =~ ^[[:alnum:]_:]+$ ]] || usage
         filter=$scope
@@ -31,6 +31,7 @@ network_created=false
 compose=(docker compose --env-file /dev/null -p "$project" -f compose.rust-tests.yaml)
 if [[ "$scope" == "--checkout" ]]; then compose+=(--profile checkout); fi
 if [[ "$scope" == "--console-admin" ]]; then compose+=(-f compose.rust-console-tests.yaml); fi
+if [[ "$scope" == "--process-python" ]]; then compose+=(-f compose.rust-process.yaml); fi
 if [[ "$scope" == "--agent-browser" ]]; then compose+=(-f compose.rust-agent.yaml); fi
 
 remove_project_images() {
@@ -54,6 +55,7 @@ cleanup() {
     local status=$?
     if ((status != 0)); then
         local diagnostic_services=(backend postgres)
+        if [[ "$scope" == "--process-python" ]]; then diagnostic_services+=(python-peer); fi
         if [[ "$scope" == "--console-admin" ]]; then diagnostic_services+=(ssh-executor); fi
         if [[ "$scope" == --auth* ]]; then diagnostic_services+=(smtp rust-cutover); fi
         "${compose[@]}" logs --no-color --tail 120 "${diagnostic_services[@]}" >&2 || true
@@ -80,7 +82,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 network_options=()
-if [[ "$scope" == "--filter" || "$scope" == "--agent-browser" || "$scope" == --auth* || "$scope" == "--checkout" || "$scope" == "--console-admin" || "$scope" == "--upgrade" ]]; then network_options+=(--internal); fi
+if [[ "$scope" == "--process-python" || "$scope" == "--filter" || "$scope" == "--agent-browser" || "$scope" == --auth* || "$scope" == "--checkout" || "$scope" == "--console-admin" || "$scope" == "--upgrade" ]]; then network_options+=(--internal); fi
 if network_error=$(docker network create "${network_options[@]}" "$GALARIS_RUST_TEST_NETWORK" 2>&1); then
     network_created=true
 elif [[ "$network_error" == *'address pools have been fully subnetted'* ]]; then
@@ -120,6 +122,14 @@ services:
 YAML
 }
 
+if [[ "$scope" == "--process-python" ]]; then
+    "${compose[@]}" build backend python-peer
+    "${compose[@]}" up --no-build --detach --wait --wait-timeout 60 postgres python-peer
+    "${compose[@]}" run --rm --no-deps backend dbadmin synchronize --mode test >/dev/null
+    "${compose[@]}" up --no-build --detach --wait --wait-timeout 60 backend
+    source back/tests/process_python.sh
+    exit 0
+fi
 
 if [[ "$scope" == "--upgrade" ]]; then
     "${compose[@]}" build backend

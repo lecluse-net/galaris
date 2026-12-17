@@ -201,7 +201,9 @@ async fn execute_control(
     let native = metadata["native"]
         .as_object_mut()
         .ok_or_else(ApiError::internal)?;
-    if native.get("cancel_requested").and_then(Value::as_bool) == Some(true) {
+    if native.get("cancel_requested").and_then(Value::as_bool) == Some(true)
+        || native.get("python").is_some_and(|job| job["stop"] == "cancelled")
+    {
         return Err(invalid("This Process run is stopping"));
     }
     let revision = native
@@ -353,6 +355,16 @@ fn lab_conflict(error: ApiError) -> ApiError {
     }
 }
 
+pub(super) async fn finish_python_cancel(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+) -> Result<(), sqlx::Error> {
+    let error = |_| sqlx::Error::Protocol("Unable to confirm Python cancellation".into());
+    let run = load(tx, id, true).await.map_err(error)?;
+    execute_cancel(tx, id, run).await.map_err(error)?;
+    Ok(())
+}
+
 async fn execute_cancel(
     transaction: &mut Transaction<'_, Postgres>,
     id: Uuid,
@@ -388,6 +400,21 @@ async fn execute_cancel(
             StatusCode::CONFLICT,
             "The local worker cannot confirm this stop",
         ));
+    }
+
+    let job = &run.engine_metadata["native"]["python"];
+    if job.is_object() && job["stopped"] != true {
+        // A DELETE also fences an in-flight PUT. Keep the occurrence live
+        // until the original supervisor confirms physical removal.
+        if job["stop"] != "cancelled" {
+            sqlx::query("UPDATE public.process_runs SET engine_metadata=jsonb_set(engine_metadata,
+                '{native}', ((engine_metadata->'native') - 'decision_poll_after') ||
+                jsonb_build_object('paused',false,'step_pending',false,'python',
+                    (engine_metadata#>'{native,python}') || '{\"stop\":\"cancelled\"}'::jsonb)),
+                updated_at=clock_timestamp() WHERE id=$1")
+                .bind(id).execute(&mut *tx).await?;
+        }
+        return Ok(json!({"id":id,"status":"cancelling"}));
     }
 
     sqlx::query("UPDATE public.process_node_attempts a SET status='cancelled',finished_at=clock_timestamp()
@@ -448,6 +475,8 @@ async fn execute_cancel(
         .as_object_mut()
         .ok_or_else(ApiError::internal)?;
     for transient in [
+        "python",
+        "decision_poll_after",
         "lease",
         "lease_until",
         "wait_refresh_at",

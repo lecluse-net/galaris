@@ -64,7 +64,7 @@ gets its filename from an exact file URI. Scope and authorization use the applic
 arguments. Required parameters, ambiguous targets, and write preconditions still
 undergo validation. A rejection before the tool runs lets the agent continue. On
 retry, Claude compares applicable arguments and defaults. A call rejected before
-it took effect can be submitted again under current permissions. In a Pydantic AI
+it took effect can be submitted again under current permissions. In a Rig Core
 or Claude work, the MCP server records a durable acknowledgement for non-idempotent
 operations, including external MCP calls. It binds the record to the agent, work,
 tool, and operation ID. The server commits it with the tool transaction when it
@@ -91,7 +91,7 @@ An uncertain delivery can be confirmed by its Message-ID in the same account's S
 folder. Recovery verifies the account binding and current rights, then returns a
 technical receipt. The normal send path adds the binding to an existing write with
 zero extra SQL or network requests.
-If a worker stops after creating a native Document or Dataset, Pydantic AI and Claude
+If a worker stops after creating a native Document or Dataset, Rig Core and Claude
 look up the receipt for the first revision using the key committed with the resource.
 Both harnesses compare applicable arguments and defaults if the model proposes that creation
 again. The key binds the agent, work, and MCP operation. Recovery checks `file_create` and
@@ -319,10 +319,11 @@ idempotency, cancellation, and terminal-state rules as the other engines.
 
 ## Entry Points to Read
 
-- Engine contracts: `back-python/app/process/engine.py` and `registry.py`.
-- Persistence and matrix: `back-python/app/process/models.py`, `process_service.py`.
-- Services: `back-python/app/process/mcp.py` and `back-python/app/services/mcp_loader.py`.
-- n8n adapter: `back-python/bridge/n8n/`.
+- Engine contracts: `back/app/process/mod.rs`, `back/app/process/engine_services.rs`.
+- Persistence and matrix: `back/app/process/models.rs`, `back/app/process/external_admission.rs`.
+- Services: `back/app/process/mcp.rs` and `back/app/services/mod.rs`.
+- n8n adapter: `back/bridge/n8n/engine.rs`.
+
 ## Stop evidence for replacement
 
 The Process owner registers a blocker and coordinator with the work item owner.

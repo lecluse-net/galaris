@@ -249,22 +249,17 @@ of the branch to finish before assigning the next item. An empty list takes
 **List complete** immediately. The current item variable is read-only in the item branch.
 
 If the REST configuration or request is rejected before sending, the **API call** work ends
-with an error. In **Python**, `call_service` reports the rejection to the program.
+with an error.
 
-In **Python**, `input_files` contains the run's file references. Add
-resulting URIs to `output_files` to make them visible as attachments to later steps.
-Use `return` to set output variables.
-Each execution has its own `/tmp` directory, which is removed when the script ends.
-If the runner loses access to Docker during cancellation, the process remains in
-the cancelling state until cleanup of the sandbox is confirmed.
-If an admitted MCP or REST call has an uncertain outcome, the run still shows that
-reconciliation is required after the sandbox stops.
-If the original receipt arrives later and stopping is confirmed, tracking clears the
-blocker. The initial error remains in the run history.
-For an approved local file creation, the Services journal can also confirm the
-outcome when the broker receipt is lost.
-For a Python insert into a configured n8n Data Table, tracking can also clear the
-blocker once it finds the row from the original call.
+A **Python** work item runs inside a dedicated CPython sandbox. Select integer,
+Boolean or text inputs and outputs. To compute `total` from two integers, enter
+`return {"total": amount + delta}`. A Python **Decision** uses Monty, a restricted
+interpreter, and expects a Boolean, for example `return amount > 0`.
+
+These scripts cannot attach files or call a Service directly. If the isolated
+runner is unavailable, contact your administrator. Cancellation waits for
+confirmation that the sandbox was removed. If the stop remains unconfirmed,
+check the execution status before retrying.
 
 When you ask the agent to launch a process, it first gathers all inputs selected by Start.
 It reuses known information, searches accessible documents and asks for missing details or
@@ -707,8 +702,7 @@ identifier to produce the [qualification report](../dev/testing.md).
 
 Secrets remain in Connections. Service nodes call declared MCP operations. REST activities use
 their execution agent's connection and paths relative to the configured API; HTTP errors
-stop the activity. Code and optional preparation/integration scripts use an isolated Python
-subset with no filesystem, network or third-party package access, bounded by time and memory.
+stop the activity. Isolated calculations have time and memory limits.
 Documentary programs require their separately qualified
 executor; its absence is reported. See the [native BPMN profile](../dev/native-processes.md).
 

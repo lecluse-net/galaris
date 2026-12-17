@@ -54,6 +54,9 @@ pub(in crate::app::process) async fn check_plan(
     if !plan.is_interactive() {
         return Err(invalid("Unsupported native Process plan"));
     }
+    if plan.uses_python && crate::app::process::python_runner::Runner::configured().is_none() {
+        return Err(invalid("A dedicated HTTPS Python runner is required"));
+    }
     let user = actor.user.id;
     if !plan.is_local() && !manages_agent(tx, agent, user, false).await? {
         return Err(denied());

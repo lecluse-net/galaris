@@ -42,6 +42,7 @@ backend:
   stage: verify
   script:
     - make tests-rust
+    - make tests-process-python
     - make tests-rust-work tests-rust-document
 
 components:

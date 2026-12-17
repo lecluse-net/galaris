@@ -19,6 +19,7 @@ docker run --rm "$tag-front" npm audit --omit=dev --audit-level=high
 docker build -t "$tag-browser" browser-executor
 docker run --rm "$tag-browser" npm test
 docker run --rm "$tag-browser" npm audit --omit=dev --audit-level=high
+make tests-process-sandbox
 make tests-focus-gates
 make tests-validation-source
 make tests-e2e-orchestration

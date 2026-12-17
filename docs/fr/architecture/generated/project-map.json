@@ -3412,6 +3412,13 @@
       },
       {
         "files": [
+          "back/app/process/python_runner.rs"
+        ],
+        "source": "app.process",
+        "target": "core.outbound_https"
+      },
+      {
+        "files": [
           "back/app/process/definition_history.rs",
           "back/app/process/export.rs",
           "back/app/process/mcp/change.rs",
@@ -11291,6 +11298,7 @@
           "people.rs",
           "privileges.rs",
           "provenance.rs",
+          "python_runner.rs",
           "realtime.rs",
           "references.rs",
           "replacement.rs",

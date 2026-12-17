@@ -274,22 +274,18 @@ suivant. Une liste vide emprunte directement **Liste terminée**. La variable
 de l’élément courant est en lecture seule dans le traitement.
 
 Si la configuration ou la requête REST est rejetée avant envoi, le travail **Appel API** termine
-en erreur. Dans **Python**, `call_service` signale ce refus au programme.
+en erreur.
 
-Dans **Python**, `input_files` contient les références des fichiers du run.
-Ajoutez les URI produites dans `output_files` pour les rendre visibles comme pièces
-jointes aux étapes suivantes. Utilisez `return` pour renseigner les variables de sortie.
-Chaque exécution possède son propre répertoire `/tmp`, supprimé à la fin du script.
-Si le runner perd l'accès à Docker pendant une annulation, le processus reste en cours
-d'arrêt jusqu'à confirmation du nettoyage de la sandbox.
-Si un appel MCP ou REST déjà admis a un résultat incertain, le suivi continue de signaler
-la réconciliation nécessaire après l'arrêt de la sandbox.
-Si le reçu de cet appel arrive ensuite et que l'arrêt est confirmé, le suivi clôt le
-blocage. L'erreur initiale reste dans l'historique du processus.
-Pour une création de fichier local approuvée, le journal de Services peut aussi
-confirmer le résultat lorsque le reçu du broker a été perdu.
-Pour une insertion Python dans une Data Table n8n configurée à cet effet, le suivi
-peut aussi lever le blocage après avoir retrouvé la ligne de l'appel d'origine.
+Un travail **Python** s’exécute dans une sandbox CPython dédiée. Sélectionnez
+des entrées et sorties de type entier, booléen ou texte. Pour calculer une sortie
+`total` à partir de deux entiers, écrivez `return {"total": amount + delta}`.
+Une **Décision** Python utilise Monty, un interpréteur restreint, et attend
+un booléen, par exemple `return amount > 0`.
+
+Ces scripts ne peuvent pas joindre de fichiers ni appeler directement un Service.
+Si le moteur isolé est indisponible, contactez l’administrateur. Une annulation
+attend la confirmation de la suppression de la sandbox. Si cet arrêt reste
+incertain, vérifiez l’état de l’exécution avant de la relancer.
 
 Quand vous demandez à l'agent de lancer un processus, il doit d'abord réunir toutes les
 entrées sélectionnées dans l'étape Début. Il réutilise les informations connues, recherche
@@ -797,9 +793,7 @@ son identifiant dans le Lab pour produire le [rapport de qualification](../dev/t
 
 Les secrets restent dans les Connections. Les nœuds Service appellent des opérations MCP
 déclarées. L'activité API REST utilise la connexion de son agent et une requête relative
-à l'API configurée ; un refus HTTP arrête l'activité. Les activités Code et les scripts
-facultatifs de préparation/intégration utilisent un interpréteur Python limité et isolé,
-sans accès aux fichiers, au réseau ou aux packages tiers, avec des limites de temps et de mémoire.
+à l'API configurée ; un refus HTTP arrête l'activité. Les calculs isolés ont des limites de temps et de mémoire.
 Les programmes
 documentaires nécessitent leur exécuteur qualifié séparé ; son absence est signalée.
 Les conventions sont détaillées dans le [profil BPMN natif](../dev/native-processes.md).

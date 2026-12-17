@@ -23,6 +23,7 @@ mod resource_options;
 pub(crate) mod resources;
 pub(crate) use decisions::authorize_decision;
 mod execution_plan;
+mod python_runner;
 mod legacy_graph;
 pub(crate) mod human_requests;
 pub(crate) mod external_discovery;

@@ -2,6 +2,7 @@
 //! Each transition commits the marking and its journal together.
 
 mod activities;
+mod python;
 mod wait;
 use crate::core::params::crypto::Encryption;
 use std::time::Duration;
@@ -110,6 +111,16 @@ pub(super) async fn step_selected(
          ORDER BY r.updated_at NULLS FIRST,r.created_at,r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED",
     ).bind(PROFILE).bind(selected).fetch_optional(&mut *tx).await?;
     if let Some(run) = run {
+        let job = &run.engine_metadata["native"]["python"];
+        if job.is_object() && job["stopped"] != true {
+            python::poll(tx, pool, run).await?;
+            return Ok(true);
+        }
+        if job["stop"] == "cancelled" {
+            super::scheduled_control::finish_python_cancel(&mut tx, run.id).await?;
+            tx.commit().await?;
+            return Ok(true);
+        }
         advance(&mut tx, pool, run, key).await?;
         tx.commit().await?;
         Ok(true)
@@ -232,6 +243,27 @@ async fn advance(
         transition = Some(next);
     } else if context.get("pending_waits").is_some() || context.get("wake_receipt").is_some() {
         return fail(db, run.id, "invalid_event_receipt").await;
+    } else if matches!(transition, Some(Transition::Python)) {
+        let job = &native["python"];
+        if job.is_null() {
+            return python::arm(db, run.id, node, &plan, &run.data, &run.launch_snapshot, native).await;
+        }
+        if job["id"] != json!(node.id) || job["node"] != node.node_key || job["stopped"] != true
+            || !super::native_launch::still_allowed(db, run.id, &run.launch_snapshot, true).await?
+        {
+            return fail(db, run.id, "process_unavailable").await;
+        }
+        let Some((patch, next)) = plan.python_output(&node.node_key, &job["result"], &run.data) else {
+            return fail(db, run.id, "isolated_code_failed").await;
+        };
+        if let Transition::Follow { decision: Some(decision), .. } = &next {
+            node_output = Some(json!({"decision":{"type":"bool","value":decision}}));
+        } else {
+            super::decisions::apply(db, run.id, node.id, &run.data, &patch).await?;
+            node_output = Some(Value::Object(patch));
+        }
+        transition = Some(next);
+        native.as_object_mut().unwrap().remove("python");
     } else if matches!(transition, Some(Transition::HumanDecision)) {
         let Some(spec) = plan.human_decision(&node.node_key,&run.data) else {
             return fail(db,run.id,"invalid_human_inputs").await;
@@ -549,6 +581,9 @@ async fn fail(db: &mut PgConnection, run: Uuid, code: &str) -> Result<(), sqlx::
          error_message=CASE WHEN $2 IN ('calendar_process_unavailable','goal_process_unavailable') THEN 'The scheduled process is no longer available to its agent'
                             WHEN $2='process_unavailable' THEN 'The Process is no longer available to its requester'
                             WHEN $2='process_attachment_unavailable' THEN 'A Process input attachment is no longer available'
+                            WHEN $2='remote_python_stop_unconfirmed' THEN 'The Python runner did not confirm sandbox removal'
+                            WHEN $2 IN ('remote_python_unavailable','invalid_python_inputs','isolated_code_failed',
+                                        'invalid_python_invocation') THEN 'The isolated Python activity could not complete'
                             ELSE 'The durable BPMN marking is invalid' END,
          engine_metadata=jsonb_set(engine_metadata,'{native}',
              ((engine_metadata->'native')-'lease'-'lease_until'-'step_pending'-'wait_refresh_at')||'{\"status\":\"error\"}')

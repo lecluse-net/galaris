@@ -46,6 +46,18 @@ struct InputFlow {
     target: String,
     condition: Option<String>,
 }
+// scriptTask is shared with other languages. Only the canonical BPMN
+// representation carries the discriminator, never the editable graph.
+fn activity_config(kind: &str, mut config: Value) -> Option<Value> {
+    if matches!(kind, "python" | "code") {
+        if config.get("activity_kind").is_some() {
+            return None;
+        }
+        config["activity_kind"] = json!(kind);
+    }
+    Some(config)
+}
+
 fn graph(data: &Value) -> Option<Workflow> {
     let mut fields = data.as_object()?.clone();
     let nodes: Vec<InputNode> = serde_json::from_value(fields.remove("nodes")?).ok()?;
@@ -68,6 +80,7 @@ fn graph(data: &Value) -> Option<Workflow> {
                 "end" => "endEvent",
                 "task" => "task",
                 "human_task" => "userTask",
+                "python" | "code" => "scriptTask",
                 "parallel" => "parallelGateway",
                 "if" => "exclusiveGateway",
                 "event_none" => "intermediateThrowEvent",
@@ -81,7 +94,7 @@ fn graph(data: &Value) -> Option<Workflow> {
             "variables",
             &json!({"inputs":node.inputs,"outputs":node.outputs}),
         ));
-        extensions.items.push(text("config", &json!(node.config)));
+        extensions.items.push(text("config", &activity_config(&node.kind, json!(node.config))?));
         item.items.push(extensions);
         elements.push(item);
         positions.push((node.x, node.y));

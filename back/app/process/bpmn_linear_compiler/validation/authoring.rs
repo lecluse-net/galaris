@@ -18,7 +18,7 @@ pub(in crate::app::process) fn inspect(xml: &str) -> Option<Value> {
         || read["graph"]["nodes"].as_array()?.iter().any(|node| {
             !matches!(
                 node["kind"].as_str(),
-                Some("start" | "end" | "event_none" | "task" | "human_task" | "parallel" | "if")
+                Some("start" | "end" | "event_none" | "task" | "human_task" | "python" | "code" | "parallel" | "if")
             )
         })
     {
@@ -82,6 +82,7 @@ pub(in crate::app::process) fn prepare_in_namespace(
             "end" => "endEvent",
             "task" => "task",
             "human_task" => "userTask",
+            "python" | "code" => "scriptTask",
             "event_none" => "intermediateThrowEvent",
             "parallel" => "parallelGateway",
             "if" => "exclusiveGateway",
@@ -91,7 +92,7 @@ pub(in crate::app::process) fn prepare_in_namespace(
         let title = escape(node["title"].as_str()?);
         let variables =
             escape(&json!({"inputs":node["inputs"],"outputs":node["outputs"]}).to_string());
-        let config = escape(&node["config"].to_string());
+        let config = escape(&activity_config(node["kind"].as_str()?, node["config"].clone())?.to_string());
         xml.push_str(&format!(r#"<{tag} id="{id}" name="{title}"><extensionElements><g:variables>{variables}</g:variables><g:config>{config}</g:config></extensionElements></{tag}>"#));
         let (x, y) = (node["x"].as_f64()?, node["y"].as_f64()?);
         if x != 0.0 || y != 0.0 {

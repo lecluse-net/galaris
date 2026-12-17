@@ -167,7 +167,7 @@ tests-rust-console-admin: ## Qualify Rust Console administration with isolated P
 	@bash -c 'source "$$0"' bin/test-back-rust.sh --console-admin
 .PHONY: tests-rust-console-admin
 
-tests-rust-checkout: ## Qualify Chat Deep with PostgreSQL, OpenSSH and the pinned Claude Agent CLI
+tests-rust-checkout: ## Qualify Work Console and Chat Deep with PostgreSQL, OpenSSH and the pinned Claude Agent CLI
 	@bash -c 'source "$$0"' bin/test-back-rust.sh --checkout
 .PHONY: tests-rust-checkout
 
@@ -179,8 +179,19 @@ tests-rust-auth-http: ## Exercise Rust HTTP, Socket.IO and legacy credential mig
 	@bash -c 'source "$$0"' bin/test-back-rust.sh --auth-http
 .PHONY: tests-rust-auth-http
 
+tests-process-sandbox: ## Exercise the standalone CPython sandbox with synthetic data
+	@bash bin/test-process-sandbox.sh
+.PHONY: tests-process-sandbox
 
-tests-processes: ## Run Process Rust tests and process editor components
+tests-process-python: tests-process-sandbox ## Run BPMN Python through Rust, a TLS test peer and a disposable sandbox
+	@bash -c 'source "$$0"' bin/test-back-rust.sh --process-python
+.PHONY: tests-process-python
+
+qualify-process-python: ## Run 112 synthetic calculations on an explicitly configured dedicated TLS test runner
+	@bash bin/qualify-process-python.sh
+.PHONY: qualify-process-python
+
+tests-processes: tests-process-python ## Run Process sandbox, Rust tests and process editor components
 	@$(MAKE) tests-rust ARGS=process
 	@$(MAKE) tests-front-components ARGS='native-processes.spec.mjs process-loading.spec.mjs process-references.spec.mjs'
 .PHONY: tests-processes

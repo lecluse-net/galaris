@@ -10,6 +10,8 @@ def main() -> None:
     transport = sys.stdout
     sys.stdout = sys.stderr
     request = json.loads(sys.stdin.readline())
+    if request["phase"] != "activity":
+        raise ValueError("Only CPython activities may run in this image")
     handles = request["handles"]
 
     def send(frame: dict[str, Any]) -> None:

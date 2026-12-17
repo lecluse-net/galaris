@@ -1,0 +1,30 @@
+services:
+    backend:
+        environment:
+            PROCESS_PYTHON_RUNNER_URL: https://python-peer:8443
+            PROCESS_PYTHON_RUNNER_TOKEN: synthetic-process-integration-credential
+            SSL_CERT_FILE: /runner-public/ca.pem
+        volumes:
+            - runner-public:/runner-public:ro
+    python-peer:
+        build:
+            context: ./back/tests
+            dockerfile: auth-client.Dockerfile
+        read_only: true
+        user: "0:0"
+        environment:
+            TMPDIR: ${TMPDIR:-/run/fixture}
+        tmpfs:
+            - ${TMPDIR:-/run/fixture}:mode=0700,nosuid,nodev,noexec
+        volumes:
+            - runner-public:/runner-public
+            - ./process-runner/supervisor.py:/client/supervisor.py:ro
+            - ./back/tests/process_peer.py:/client/process_peer.py:ro
+        command: ["/client/process_peer.py"]
+        healthcheck:
+            test: ["CMD", "test", "-s", "/runner-public/ca.pem"]
+            interval: 1s
+            timeout: 2s
+            retries: 15
+volumes:
+    runner-public:

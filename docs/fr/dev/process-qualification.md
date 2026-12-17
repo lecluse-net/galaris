@@ -9,7 +9,7 @@ La qualification couvre la définition BPMN, le moteur, les points d’entrée u
 Les commandes suivantes isolent un échec à partir du fichier et de l’identifiant du cas signalés dans le rapport.
 
 ```bash
-make tests-python TEST_ARGS_BACK= ARGS='app/process/tests/test_process_qualification.py -k expense_deadline'
+make tests ARGS=process
 make tests-front-components ARGS='native-processes.spec.mjs -g "draft simulation"'
 make tests-processes-e2e ARGS='--project=chromium -g "FOREACH"'
 ```

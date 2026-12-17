@@ -126,6 +126,7 @@ enum NodeKind {
     Task,
     HumanTask,
     If,
+    Code,
     Python,
     End,
 }
@@ -146,6 +147,13 @@ struct Node {
     _x: f64,
     #[serde(rename = "y")]
     _y: f64,
+}
+
+impl Node {
+    fn calculation(&self) -> bool {
+        self.kind == NodeKind::Code
+            || self.kind == NodeKind::If && self.config.get("mode").is_some_and(|v| v == "code")
+    }
 }
 
 #[derive(Deserialize)]
@@ -273,11 +281,14 @@ impl Plan {
         self.is_scheduled() && self.llm_decisions.is_empty() && self.has_agent_tasks()
     }
     pub(super) fn is_scheduled(&self) -> bool {
-        self.is_interactive() && self.human_assignees.is_empty()
+        !self.uses_python && self.is_interactive() && self.human_assignees.is_empty()
     }
 
     pub(super) fn is_interactive(&self) -> bool {
-        !self.uses_python && (self.human_assignees.is_empty() || self.llm_decisions.is_empty())
+        (self.human_assignees.is_empty() || self.llm_decisions.is_empty())
+            && (!self.uses_python || self.nodes.values().all(|node| {
+                node.kind != NodeKind::Python || self.python_capability_alias(&node.id).is_none()
+            }))
     }
 
     pub(super) fn contains_node(&self, key: &str) -> bool {
@@ -429,11 +440,12 @@ impl Plan {
             if !matches!(
                 node.kind,
                 NodeKind::Start | NodeKind::Python | NodeKind::EventWait | NodeKind::Rest
-            ) && !human
+            ) && !node.calculation()
+                && !human
                 && !model
                 && !assigned
                 && !node.inputs.is_empty()
-                || !matches!(node.kind, NodeKind::End | NodeKind::Python | NodeKind::Task | NodeKind::HumanTask | NodeKind::Rest)
+                || !matches!(node.kind, NodeKind::End | NodeKind::Python | NodeKind::Code | NodeKind::Task | NodeKind::HumanTask | NodeKind::Rest)
                     && !node.outputs.is_empty()
                 || node
                     .inputs
@@ -483,9 +495,13 @@ impl Plan {
                 if variables.get(variable)?.kind != Kind::String {
                     return None;
                 }
+            } else if node.calculation() {
+                if !super::bpmn_linear_compiler::calculation_config(&node.config, node.kind == NodeKind::If) {
+                    return None;
+                }
+                uses_python = true;
             } else if node.kind == NodeKind::Python {
-                if uses_python
-                    || !super::bpmn_linear_compiler::direct_python_config(
+                if !super::bpmn_linear_compiler::direct_python_config(
                         node.config.keys().map(String::as_str),
                         |key| node.config.get(key),
                     )
@@ -532,7 +548,7 @@ impl Plan {
             let incoming = ingresses.get(key).copied().unwrap_or_default();
             match (node.kind, incoming, outgoing) {
                 (NodeKind::Start, 0, [flow]) if flow.condition.is_none() => (),
-                (NodeKind::Python | NodeKind::Task | NodeKind::HumanTask | NodeKind::EventWait | NodeKind::Rest, 1, [flow])
+                (NodeKind::Python | NodeKind::Code | NodeKind::Task | NodeKind::HumanTask | NodeKind::EventWait | NodeKind::Rest, 1, [flow])
                     if flow.condition.is_none() =>
                 {
                     ()
@@ -544,7 +560,7 @@ impl Plan {
                         (Some(expression), None) | (None, Some(expression)) => expression,
                         _ => return None,
                     };
-                    if human_assignees.contains_key(key) || llm_decisions.contains(key) {
+                    if human_assignees.contains_key(key) || llm_decisions.contains(key) || node.calculation() {
                         // The boolean is a durable activity result, not a
                         // variable in the workflow's application data.
                         if expression != "decision" {
@@ -903,6 +919,7 @@ impl Plan {
                     decision: None,
                 })
             }
+            NodeKind::If if node.calculation() => Some(Transition::Python),
             NodeKind::If => {
                 if self.llm_decisions.contains(&node.id) {
                     return Some(Transition::ModelDecision);
@@ -932,7 +949,7 @@ impl Plan {
             NodeKind::Rest | NodeKind::EventWait => None,
             NodeKind::Task => Some(Transition::ModelDecision),
             NodeKind::HumanTask => Some(Transition::HumanDecision),
-            NodeKind::Python => Some(Transition::Python),
+            NodeKind::Python | NodeKind::Code => Some(Transition::Python),
             NodeKind::End => {
                 let data = data.as_object()?;
                 let mut values = Map::new();
@@ -954,7 +971,7 @@ impl Plan {
 
     pub(crate) fn python_inputs(&self, node: &str, data: &Value) -> Option<Map<String, Value>> {
         let node = self.nodes.get(node)?;
-        if node.kind != NodeKind::Python {
+        if node.kind != NodeKind::Python && !node.calculation() {
             return None;
         }
         let mut selected = Map::new();
@@ -969,36 +986,62 @@ impl Plan {
         Some(selected)
     }
 
+    pub(super) fn python_program(&self, key: &str) -> Option<(&str, bool, &'static str)> {
+        let node = self.nodes.get(key)?;
+        let phase = if node.calculation() {
+            "calculation"
+        } else if node.kind == NodeKind::Python && self.python_capability_alias(key).is_none() {
+            "activity"
+        } else {
+            return None;
+        };
+        Some((
+            node.config.get("code")?.as_str()?,
+            node.kind == NodeKind::If || node.config.get("dataset_code").is_some_and(|v| v == true),
+            phase,
+        ))
+    }
+
     pub(crate) fn python_capability_alias(&self, node: &str) -> Option<&str> {
         let node = self.nodes.get(node)?;
         super::bpmn_linear_compiler::direct_read_capability(node.config.get("capabilities"))?
             .map(|(alias, _, _)| alias)
     }
 
-    pub(crate) fn python_output<'a>(
-        &'a self,
+    pub(super) fn python_output(
+        &self,
         node: &str,
         receipt: &Value,
-    ) -> Option<(Map<String, Value>, &'a str, &'a str)> {
-        let node = self.nodes.get(node)?;
-        if node.kind != NodeKind::Python {
+        data: &Value,
+    ) -> Option<(Map<String, Value>, Transition<'_>)> {
+        let (_, dataset, _) = self.python_program(node)?;
+        if receipt.as_object()?.keys().any(|k| k != "output" && k != "output_files")
+            || receipt.get("output_files").is_some_and(|files| files != &json!([]))
+        {
             return None;
         }
-        let output = match receipt.get("output") {
-            None => Map::new(),
-            Some(output) => output.as_object()?.clone(),
-        };
-        if output.iter().any(|(name, value)| {
-            !node.outputs.contains(name)
-                || self
-                    .variables
-                    .get(name)
-                    .is_none_or(|declaration| !declaration.accepts(value))
-        }) {
+        if self.nodes.get(node)?.kind == NodeKind::If {
+            return Some((Map::new(), self.branch(node, receipt["output"].as_bool()?)?));
+        }
+        let mut output = receipt.get("output")?.as_object()?.clone();
+        let mut next = data.as_object()?.clone();
+        for (name, value) in &mut output {
+            if !self.nodes.get(node)?.outputs.contains(name) {
+                return None;
+            }
+            let variable = self.variables.get(name)?;
+            if dataset {
+                *value = json!({"type":variable.kind.code(),"value":value});
+            }
+            if !variable.accepts(value) {
+                return None;
+            }
+            next.insert(name.clone(), value.clone());
+        }
+        if serde_json::to_vec(&next).ok()?.len() > MAX_DATA_BYTES {
             return None;
         }
-        let flow = self.exits.get(&node.id)?.first()?;
-        Some((output, &flow.target, &flow.id))
+        Some((output, self.unconditional(node)?))
     }
 }
 
