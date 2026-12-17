@@ -37,6 +37,8 @@ const DEEP_TOKEN: &str = "galaris-deep-v1.";
 const DEEP_PAYLOAD: &str = "galaris:embedded-deep:v1:";
 const MAX_CREDENTIAL_BYTES: usize = 8192;
 
+#[cfg(test)]
+pub(crate) mod fixture;
 mod gateway;
 mod image;
 mod wire;

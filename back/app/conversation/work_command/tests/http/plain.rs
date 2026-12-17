@@ -2,6 +2,7 @@ use super::*;
 
 mod clarification;
 mod delegation;
+mod executor;
 
 const LOW_MODEL: &str = "fixture-chat-work-dispatcher";
 const PLANNER_MODEL: &str = "fixture-chat-work-planner";
@@ -131,6 +132,16 @@ async fn serve_journey(journey: Journey) {
             .unwrap(),
         "rust_test"
     );
+    if matches!(journey, Journey::Direct) {
+        exercise_journey(pool, journey).await;
+    } else {
+        crate::app::llm::fixture_catalog::with_catalog_slot(
+            &pool, "anthropic-api", exercise_journey(pool.clone(), journey),
+        ).await;
+    }
+}
+
+async fn exercise_journey(pool: PgPool, journey: Journey) {
     let fixture = Arc::new(DispatcherFixture {
         held: matches!(journey, Journey::Held),
         peer: Mutex::new(None),
@@ -142,6 +153,8 @@ async fn serve_journey(journey: Journey) {
     let upstream_url = format!("http://{}/v1", listener.local_addr().unwrap());
     let upstream = Router::new()
         .route("/v1/chat/completions", post(model))
+        .route("/v1/messages", post(executor::reply))
+        .route("/v1/messages/count_tokens", post(|| async { Json(json!({"input_tokens":7})) }))
         .with_state(fixture.clone());
     let upstream = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
     let source = Source::seed(&pool, &upstream_url).await;
@@ -177,6 +190,9 @@ async fn serve_journey(journey: Journey) {
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
         .unwrap_or_else(|_| "synthetic legacy master passphrase 01".to_owned());
     let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
+    if !matches!(journey, Journey::Direct) {
+        executor::configure(&pool, &source, &upstream_url, &encryption).await;
+    }
     let key = params::auth_key(&pool, &encryption).await.unwrap();
     let sender = token(
         source.requester,
@@ -193,7 +209,7 @@ async fn serve_journey(journey: Journey) {
         encryption: Some(encryption.clone()),
         shutdown: shutdown.clone(),
     };
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await.unwrap();
     let endpoint = format!(
         "http://{}/api/chat/rooms/{}/messages",
         listener.local_addr().unwrap(),
@@ -201,8 +217,12 @@ async fn serve_journey(journey: Journey) {
     );
     let app = message_router::routes()
         .merge(crate::app::work::native_router::routes())
+        .merge(crate::app::llm::embedded_anthropic::routes())
         .with_state(state);
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+            .await.unwrap()
+    });
     let worker_handle = tokio::spawn(native_text::serve(
         pool.clone(),
         Some(encryption.clone()),
@@ -732,6 +752,7 @@ async fn submit_work(
         assert_eq!(result.status, "SUCCESS");
         assert_eq!(result.forced_route.as_deref(), Some("EXEC"));
         assert_eq!(result.forced_effort, None);
+        executor::verify_notice(&pool, &result).await;
         assert_eq!(result.execution.unwrap()["result"], ANSWER);
         assert!(close_cost(result.cost, 0.026));
         assert_eq!(
@@ -1123,7 +1144,10 @@ async fn model(
             }
         }
     } else if model == MODEL && peer.is_some() {
-        delegation::answer(&request, prompt, peer.unwrap())
+        let tools = request["tools"].as_array().into_iter().flatten()
+            .filter_map(|tool| tool["function"]["name"].as_str()).collect::<Vec<_>>();
+        let last = request["messages"].as_array().unwrap().last().unwrap();
+        delegation::answer(&tools, prompt, last["tool_call_id"] == "peers", peer.unwrap())
     } else if model == LOW_MODEL {
         assert_eq!(tool["name"], "final_result");
         assert!(
@@ -1201,21 +1225,13 @@ async fn model(
         )
     } else {
         assert_eq!(model, MODEL);
-        if prompt.contains(REPLACE_DEMAND) {
-            assert!(!prompt.contains(EXTRA));
-        } else if !prompt.contains(SUBMIT_DEMAND) {
+        if !prompt.contains(REPLACE_DEMAND) && !prompt.contains(SUBMIT_DEMAND) {
             assert!(request["tools"].is_null() || request["tools"] == json!([]));
-        } else {
-            assert_eq!(prompt.matches(EXTRA).count(), 1);
-            assert_eq!(
-                prompt.matches(HELD_EXTRA).count(),
-                usize::from(fixture.held)
-            );
         }
         if prompt.contains(LEAF_DEMAND) {
             (Phase::Leaf, None)
         } else {
-            assert!(prompt.contains(PREPARED_CONTEXT), "{prompt}");
+            executor::assert_objective(prompt, fixture.held);
             if prompt.contains(clarification::DEMAND) {
                 assert!(prompt.contains(clarification::FIRST_ANSWER));
                 assert!(prompt.contains(clarification::FINAL_ANSWER));

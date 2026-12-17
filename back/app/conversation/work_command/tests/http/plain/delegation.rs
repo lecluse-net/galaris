@@ -178,11 +178,12 @@ pub(super) async fn exercise(
 }
 
 pub(super) fn answer(
-    request: &Value,
+    tools: &[&str],
     prompt: &str,
+    has_directory: bool,
     (peer, room, dialogue): (i32, Uuid, bool),
 ) -> (Phase, Option<Value>) {
-    let empty = request["tools"].is_null() || request["tools"] == json!([]);
+    let empty = tools.is_empty();
     if prompt.contains(CONTRIBUTION) {
         assert!(empty && prompt.contains(SUBMIT_DEMAND));
         assert_eq!(prompt.matches(CONTRIBUTION).count(), 1);
@@ -190,7 +191,7 @@ pub(super) fn answer(
     } else if prompt.contains(QUESTION) {
         assert!(empty && !prompt.contains(SUBMIT_DEMAND));
         (Phase::Peer, None)
-    } else if request["messages"].as_array().unwrap().last().unwrap()["tool_call_id"] == "peers" {
+    } else if has_directory {
         let list: Value = serde_json::from_str(prompt).expect(prompt);
         let agent = list["items"]
             .as_array()
@@ -200,13 +201,8 @@ pub(super) fn answer(
             .unwrap();
         assert_eq!(agent["agent_id"], peer);
         if dialogue {
-            let tools = request["tools"].as_array().unwrap();
-            assert!(!tools.iter().any(|t| t["function"]["name"] == "work_run"));
-            assert!(
-                tools
-                    .iter()
-                    .any(|t| t["function"]["name"] == "messenger_send_message_to_user")
-            );
+            assert!(!tools.contains(&"work_run"));
+            assert!(tools.contains(&"messenger_send_message_to_user"));
             return (
                 Phase::Delegate,
                 Some(json!({
@@ -215,13 +211,7 @@ pub(super) fn answer(
                 })),
             );
         }
-        assert!(
-            request["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|t| t["function"]["name"] == "work_run")
-        );
+        assert!(tools.contains(&"work_run"));
         (
             Phase::Delegate,
             Some(
@@ -230,13 +220,7 @@ pub(super) fn answer(
         )
     } else {
         assert!(prompt.contains(SUBMIT_DEMAND));
-        assert!(
-            request["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|t| t["function"]["name"] == "agent_list")
-        );
+        assert!(tools.contains(&"agent_list"));
         (
             Phase::Directory,
             Some(json!({"team_name":format!("Synthetic lighthouse team {}",room.simple())})),

@@ -551,8 +551,22 @@ async fn has_bare_dispatch_proof(
                   AND a.data#>'{agent_run,reasoning_effort}'=a.data#>'{native_text,claim,reasoning_effort}'
                   AND a.data#>'{agent_run,request_limit}'=a.data#>'{native_text,claim,request_limit}'
                   AND a.data#>'{agent_run,executor_profile_effort}'=a.data#>'{native_text,claim,executor_profile_effort}'
-                  AND a.data#>>'{agent_run,driver_code}'='internal'
-                  AND a.data#>>'{native_text,claim,driver}'='internal'
+                  AND a.data#>'{agent_run,driver_code}'=a.data#>'{native_text,claim,driver}'
+                  AND (a.data#>>'{native_text,claim,driver}'='internal'
+                       OR (NOT $3 AND a.data#>>'{native_text,claim,driver}'='claude_embedded'
+                          AND EXISTS (SELECT FROM public.llm_inferences i
+                            WHERE i.id=CASE WHEN pg_input_is_valid(a.data#>>'{native_text,inference_id}','uuid')
+                                        THEN (a.data#>>'{native_text,inference_id}')::uuid END
+                              AND to_jsonb(i.id)=a.data#>'{native_text,inference_id}'
+                              AND i.authority->'manual_driver'='true'::jsonb
+                              AND i.authority->>'source_kind'='work'
+                              AND i.authority->'source_id'=to_jsonb(t.id)
+                              AND i.authority#>'{origin_claim,claim}'=a.data#>'{native_text,claim}'
+                              AND i.authority#>'{origin_claim,lease_token}'=to_jsonb(a.lease_token)
+                              AND i.request->'run_id'=a.data#>'{agent_run,request_run_id}'
+                              AND i.request->>'purpose'='agent.exec'
+                              AND (a.status='CANCELLED' OR i.status=receipts.execution->>'status')
+                            FOR SHARE OF i)))
                   AND a.data#>'{native_text,claim,work_id}'=to_jsonb(t.id)
                   AND a.data#>'{native_text,claim,attempt_id}'=to_jsonb(a.id)
                   AND a.data#>'{native_text,claim,agent_id}'=to_jsonb(t.agent_id)

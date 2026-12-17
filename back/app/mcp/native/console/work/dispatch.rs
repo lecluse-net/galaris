@@ -51,7 +51,7 @@ impl WorkTools {
         let call = self.physical_call(&mut tx, id, &definition, input).await?;
         let mut binding = definition.binding;
         let mut approval_id = None;
-        if is_peer(&call) {
+        if binding.ask && (is_peer(&call) || call.tool_name == caps::WORK_RUN.name) {
             return Err(DENIED);
         }
         if matches!(call.tool_name.as_str(), "mail_process" | "mail_reply" | "mail_forward"

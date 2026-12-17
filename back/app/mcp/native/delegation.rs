@@ -20,6 +20,19 @@ pub(super) async fn source(
     context: &Context,
     dialogue: bool,
 ) -> Result<(i32, i32, [u8; 32]), InferenceError> {
+    // The SDK catalogue is fixed for the turn. Whether the preceding
+    // calls still permit delegation is checked again inside invoke.
+    let (claim, _) = context.work()?;
+    let catalogue = claim.driver == crate::app::work::inference::WorkDriver::ClaudeEmbedded;
+    check_source(tx, context, dialogue, catalogue).await
+}
+
+async fn check_source(
+    tx: &mut Tx<'_>,
+    context: &Context,
+    dialogue: bool,
+    catalogue: bool,
+) -> Result<(i32, i32, [u8; 32]), InferenceError> {
     let (claim, lease) = context.work()?;
     let user = progress::control::actor(tx, claim, *lease).await?;
     if crate::app::work::inference::tool_effects::personal_reader(tx, claim.agent_id, claim.work_id)
@@ -46,15 +59,20 @@ pub(super) async fn source(
                 AND d.finished_at IS NOT NULL AND NOT d.retryable
                 AND d.data#>'{native_text,inference_id}'=w.dispatch_result#>'{decision_inference,inference_id}'
                 AND to_jsonb(d.id)=w.dispatch_result#>'{decision_inference,attempt_id}'
-                AND (w.effort='high' OR d.data#>'{native_text,dispatch,executor_claim}'=a.data#>'{native_text,claim}')
+                AND (w.effort='high' OR d.data#>'{native_text,dispatch,executor_claim}'=a.data#>'{native_text,claim}'
+                     OR (a.data#>>'{native_text,claim,driver}'='claude_embedded'
+                          AND d.data#>>'{native_text,dispatch,executor_claim,driver}'='internal'
+                          AND jsonb_set(d.data#>'{native_text,dispatch,executor_claim}','{driver}',to_jsonb('claude_embedded'::text))
+                             =a.data#>'{native_text,claim}'))
                 FOR SHARE OF d)))
-        AND NOT(a.data ?| ARRAY['native_wait','native_mutations','call_recovery'])
+        AND NOT(a.data ?| ARRAY['call_recovery','native_pending_effect'])
+        AND ($5 OR (NOT(a.data ?| ARRAY['native_wait','native_mutations'])
         AND (NOT (a.data ? 'native_tools') OR (
           jsonb_typeof(a.data#>'{native_tools,effects}')='array'
           AND NOT EXISTS(SELECT FROM jsonb_array_elements(CASE WHEN jsonb_typeof(a.data#>'{native_tools,effects}')='array'
               THEN a.data#>'{native_tools,effects}' ELSE '[]' END) e
              WHERE NOT COALESCE(e->>'tool_name' IN ('agent_list','agent_get','team_list','team_members')
-                  AND e->>'policy'='read' AND e->>'rejected'='false' AND e->>'request_id' IS NULL,false))))
+                  AND e->>'policy'='read' AND e->>'rejected'='false' AND e->>'request_id' IS NULL,false))))))
         AND w.data->>'organization'='direct' AND NOT w.ai AND NOT w.auto_approve
         AND w.topic_id IS NULL AND w.contact_memory_item_id IS NULL AND w.agent_id=$4
         AND NOT EXISTS(SELECT FROM public.work c WHERE c.parent_id=w.id OR c.source_work_id=w.id)
@@ -64,6 +82,7 @@ pub(super) async fn source(
     .bind(claim.attempt_id)
     .bind(lease)
     .bind(claim.agent_id)
+    .bind(catalogue)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|_| InferenceError::Storage)?;
@@ -109,6 +128,9 @@ pub(crate) async fn invoke(
         _ => return Err(InferenceError::Forbidden),
     }
     let (claim, lease) = context.work()?;
+    if claim.driver == crate::app::work::inference::WorkDriver::ClaudeEmbedded {
+        check_source(tx, context, is_peer(call), false).await?;
+    }
     let user = progress::control::actor(tx, claim, *lease).await?;
     let mut savepoint = tx.begin().await.map_err(|_| InferenceError::Storage)?;
     let result = delegation::run(

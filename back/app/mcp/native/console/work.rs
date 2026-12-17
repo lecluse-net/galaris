@@ -116,9 +116,10 @@ impl Grant {
             return Err(DENIED);
         }
         let mut entries = Box::pin(execution_catalogue(tx, context, Some(key))).await?;
-        // Never offer a callback which requires a separate worker continuation.
+        // Child work hands the lease back to the scheduler. Keep callbacks
+        // without a durable handoff out of the signed catalogue.
         entries.retain(|entry| {
-            !matches!(entry.name.as_str(), "work_run" | "chat_screenshot" | "goal_ask_referrer"
+            !matches!(entry.name.as_str(), "chat_screenshot" | "goal_ask_referrer"
                 | "process_activity_question")
                 && WorkTool::from_name(&entry.name).is_some()
         });

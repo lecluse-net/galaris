@@ -132,6 +132,12 @@ limites de durée, de requêtes et d'outils configurées par l'administrateur.
 
 ## Modifier une consigne pendant les contributions
 
+Lorsqu’un Travail lancé depuis le Chat demande une contribution à un autre
+agent, son état passe en attente. L’autre agent reçoit la consigne à traiter.
+Le résultat final revient dans la conversation d’origine. Si le droit de
+consulter la contribution est retiré pendant l’échange ou la synthèse,
+Galaris interrompt ce parcours sans publier son contenu.
+
 Dans la même discussion, précisez ce qui change et ce qui reste valable, par exemple :
 « Le budget passe à 6 800 EUR ; les engagements restent de 6 300 EUR. »
 Lorsque l'agent accepte cette modification pour le travail en cours, elle peut rester en attente

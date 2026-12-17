@@ -1283,7 +1283,14 @@ async fn valid_forced_dispatch_in(
               AND a.data->'native_exec_forced'='true'::jsonb
               AND t.dispatch_result @> '{"success":true,"cost":0,
                  "decision_inference":null,"decision":{"route":"EXEC","organization":"direct"}}'::jsonb
-              AND t.dispatch_result->>'driver_code'=$4
+              AND (t.dispatch_result->>'driver_code'=$4
+                   OR ($4='internal' AND t.dispatch_result->>'driver_code'='claude_embedded'
+                       AND a.data ? 'native_synthesis_children'
+                       AND EXISTS (SELECT FROM public.work_attempts p
+                          WHERE p.work_id=t.id AND p.attempt_number=a.attempt_number-1
+                            AND p.status='WAITING_CHILDREN' AND p.data#>>'{native_text,claim,driver}'='claude_embedded'
+                            AND p.data->'native_children'=a.data->'native_synthesis_children'
+                            AND a.data->'native_retry_of'=to_jsonb(p.id))))
               AND t.dispatch_result#>'{decision,effort}'=to_jsonb(t.effort)
               AND t.dispatch_result#>'{decision,clarification_questions}'='[]'::jsonb
               AND dispatch.worker_id=$3 AND dispatch.phase='CREATE' AND dispatch.status='SUCCESS'

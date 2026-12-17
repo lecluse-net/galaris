@@ -143,13 +143,24 @@ async fn lock(
                             AND i.authority->'manual_driver'='true'::jsonb
                             AND t.requester_user_id=a.user_id AND t.project_task_id IS NULL
                             AND i.requester_user_id=t.requester_user_id
-                            AND p.status='ERROR' AND p.data->'native_exec_forced'='true'::jsonb
-                            AND t.dispatch_result->>'driver_code'='claude_embedded'
-                            AND NOT (p.data ?| ARRAY['native_tools','agent_checkpoint','native_mutations',
-                                'native_wait','native_children','native_chat_work_link','native_text_only'])
-                            AND NOT EXISTS (SELECT FROM public.llm_calls c WHERE c.work_attempt_id=p.id
-                               AND (c.status='running' OR c.tool_calls<>'[]'::jsonb
-                                    OR c.finish_reason IN ('tool_use','pause_turn')))))
+                            AND NOT (p.data ?| ARRAY['agent_checkpoint','native_mutations','native_wait','native_text_only'])
+                            AND ((p.status='ERROR' AND p.data->'native_exec_forced'='true'::jsonb
+                               AND t.dispatch_result->>'driver_code'='claude_embedded'
+                               AND NOT (p.data ?| ARRAY['native_tools','native_children','native_chat_work_link'])
+                               AND NOT EXISTS (SELECT FROM public.llm_calls c WHERE c.work_attempt_id=p.id
+                                 AND (c.status='running' OR c.tool_calls<>'[]'::jsonb
+                                      OR c.finish_reason IN ('tool_use','pause_turn'))))
+                              OR (p.status='WAITING_CHILDREN' AND p.attempt_number=2
+                                AND (NOT p.data ? 'native_exec_forced' OR t.dispatch_result->>'driver_code'='claude_embedded')
+                                AND EXISTS (SELECT FROM public.llm_calls c
+                                   WHERE c.work_attempt_id=p.id AND c.work_id=t.id AND c.agent_id=t.agent_id
+                                     AND c.agent_run_id::text=p.data#>>'{native_text,claim,run_id}'
+                                     AND c.status='completed' AND c.finish_reason='tool_use'
+                                     AND c.deleted_at IS NULL AND c.purpose='agent.exec'
+                                     AND c.tool_calls#>>'{0,status}'='completed'
+                                     AND c.tool_calls#>>'{0,name}' IN ('work_run','messenger_send_message_to_user')
+                                     AND c.tool_calls#>'{0,name}'=p.data#>'{native_tools,effects,-1,tool_name}'
+                                     AND c.tool_calls#>'{0,id}'=p.data#>'{native_tools,effects,-1,operation_id}')))))
                     AND p.data#>'{native_text,claim,work_id}'=to_jsonb(t.id)
                     AND p.data#>'{native_text,claim,attempt_id}'=to_jsonb(p.id)
                     AND i.request->>'purpose'='agent.exec' AND i.request#>>'{output,kind}'='text'
@@ -382,8 +393,8 @@ async fn reserve(
     if !active.contains(&requester) || !active.contains(&ticket.requested_by) {
         return Err(LaunchError::Unsupported);
     }
-    // Never switch an interrupted turn to a different harness. A Claude
-    // restart is admitted only for a frozen request with no tool activity.
+    // Reconstruct the frozen request with its original driver. A completed
+    // delegation starts a separate text-only synthesis below.
     let driver = if work.claude {
         WorkDriver::ClaudeEmbedded
     } else {
@@ -447,6 +458,11 @@ async fn reserve(
         if json!(previous_request) != json!(request) {
             return Err(LaunchError::Unsupported);
         }
+    }
+    if work.claude && work.children.is_some() {
+        // Only the authorized child's evidence enters the new prompt. No
+        // SDK transcript, tool catalogue or checkpoint passes over to Rig.
+        run.claim.driver = WorkDriver::Internal;
     }
     let lease = Uuid::new_v4();
     let number = work.count.checked_add(1).ok_or(LaunchError::Unsupported)?;

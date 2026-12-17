@@ -463,9 +463,25 @@ pub(crate) async fn synthesis(
            AND a.data#>'{agent_run,retry_dispatch}'=d.data#>'{native_text,inference_id}'
            AND p.data#>ARRAY['agent_inference_receipts',p.data#>>'{native_text,inference_id}']
               =jsonb_build_object('run_id',a.data#>'{agent_run,request_run_id}','status','paused')
-           AND (p.data#>'{native_text,claim}')-'attempt_id'=(a.data#>'{native_text,claim}')-'attempt_id'
-           AND (w.effort='high' OR (p.data#>'{native_text,claim}'=d.data#>'{native_text,dispatch,executor_claim}'
+           AND (w.effort='high' OR ((p.data#>'{native_text,claim}'=d.data#>'{native_text,dispatch,executor_claim}'
+                 OR (d.data#>>'{native_text,dispatch,executor_claim,driver}'='internal'
+                   AND p.data#>>'{native_text,claim,driver}'='claude_embedded'
+                   AND p.data#>'{native_text,claim}'=jsonb_set(d.data#>'{native_text,dispatch,executor_claim}',
+                       '{driver}',to_jsonb('claude_embedded'::text))))
                 AND p.data#>'{native_text,inference_id}'=d.data#>'{native_text,dispatch,executor_id}'))))
+           AND a.data#>>'{native_text,claim,driver}'='internal'
+           AND ((p.data#>'{native_text,claim}')-'attempt_id'=(a.data#>'{native_text,claim}')-'attempt_id'
+             OR (p.data#>>'{native_text,claim,driver}'='claude_embedded'
+                 AND (p.data#>'{native_text,claim}')-ARRAY['attempt_id','driver']
+                     =(a.data#>'{native_text,claim}')-ARRAY['attempt_id','driver']
+                 AND NOT (a.data ?| ARRAY['native_tools','native_wait','native_mutations','agent_checkpoint'])
+                 AND EXISTS (SELECT FROM public.llm_inferences i
+                   WHERE i.id=CASE WHEN pg_input_is_valid(p.data#>>'{native_text,inference_id}','uuid')
+                               THEN (p.data#>>'{native_text,inference_id}')::uuid END
+                     AND to_jsonb(i.id)=p.data#>'{native_text,inference_id}' AND i.status='paused'
+                     AND i.authority->'manual_driver'='true'::jsonb
+                     AND i.authority#>'{origin_claim,claim}'=p.data#>'{native_text,claim}'
+                     AND i.authority#>'{origin_claim,lease_token}'=to_jsonb(p.lease_token))))
          FOR SHARE OF w,a,p,d,c"
     ).bind(work).bind(attempt).bind(chat).fetch_optional(&mut **tx).await? else{return Ok(false)};
     Ok(authorize::lock_any(tx, user, None, &["WORK_EDIT"]).await?

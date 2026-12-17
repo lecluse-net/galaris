@@ -1242,11 +1242,12 @@ pub(super) async fn check_capacity(
                 count(*) FILTER (WHERE t.agent_id=$1 AND t.deleted_at IS NULL),
                 count(*) FILTER (WHERE a.user_id=$2)
          FROM public.work t JOIN public.agents a ON a.id=t.agent_id
-         WHERE t.lease_token IS NOT NULL AND (t.lease_expires_at IS NULL OR t.lease_expires_at>clock_timestamp())",
+         WHERE t.id <> $4 AND t.lease_token IS NOT NULL AND (t.lease_expires_at IS NULL OR t.lease_expires_at>clock_timestamp())",
     )
     .bind(agent_id)
     .bind(owner_id)
     .bind(NATIVE_OWNER)
+    .bind(work_id)
     .fetch_one(&mut **tx)
     .await?;
     if active_native >= concurrency

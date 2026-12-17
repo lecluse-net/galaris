@@ -230,9 +230,22 @@ It retains the original logical run and request ceiling. A pending operation,
 a tool turn without a receipt or an incompatible checkpoint blocks this path.
 
 Work approval waits release the transaction while the SDK waits for the decision.
-Delegation and questions that hand the lease back to the scheduler remain outside
-this mount. Deep submissions use their own grants. A Work credential cannot
-authorize a Deep tool or a local SDK command.
+An authorized direct Work may request one text contribution after directory
+reads only. The worker commits the authenticated tool receipt, child and paused
+parent in the same transaction before closing the SDK turn. The scheduler
+checks the caller, recipient, conversation and service access again before
+using the result. Rig produces a text-only synthesis with the same run and
+request budget. It receives the authorized contribution as untrusted evidence.
+It cannot replay the SDK tools or continue its transcript. Questions requiring
+a separate worker continuation remain outside this mount. Deep submissions
+use their own grants. A Work credential cannot authorize a Deep tool or a
+local SDK command.
+
+For a Chat dispatch, Rig owns the routing decision and the frozen EXEC claim
+identifies the intended executor. Chat publishes the terminal result only
+after matching both phase receipts and the live audience. Earlier dispatches
+could bind Claude at handoff. Their original model, budget, attempt and run
+must still match the signed origin.
 
 Chat accepts a stop against the exact attempt the requester observed. A queued
 round can close before any model call. An in-flight stop prevents both lease

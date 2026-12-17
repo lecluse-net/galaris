@@ -57,8 +57,16 @@ pub(crate) async fn execute(
                 tx.commit().await.map_err(|_| STORAGE)
             }).await.map_err(|_| STORAGE)?;
         }
-        // These require handing the lease back to the Work scheduler.
-        Progress::Waiting(_) | Progress::Children(_) | Progress::Input(_) => return Err(DENIED),
+        Progress::Children(child) => {
+            // The gateway already closed the physical call. Commit the
+            // attested effect, child and parked parent in one transaction
+            // before stopping this SDK turn. Only Work may start synthesis.
+            store.park_children_in(&mut tx, &parent.lease, child).await.map_err(|_| STORAGE)?;
+            tx.commit().await.map_err(|_| STORAGE)?;
+            shutdown.cancel();
+            return Err(InferenceError::Cancelled);
+        }
+        Progress::Waiting(_) | Progress::Input(_) => return Err(DENIED),
         _ => (),
     }
     tx.commit().await.map_err(|_| STORAGE)?;

@@ -1,13 +1,13 @@
 use super::*;
 
 #[test]
-fn work_run_is_enabled_in_policy_without_advertising_rust_execution() {
+fn work_run_is_enabled_and_advertised_on_work_only() {
     let work_run = for_configuration("work", false)
         .find(|tool| tool.name == "work_run")
         .expect("Work policy declaration");
     assert_eq!(work_run.capability().default, State::Enabled);
     assert!(work_run.conversation);
-    assert!(!for_service("work", false).any(|tool| tool.name == work_run.name));
+    assert!(for_service("work", false).any(|tool| tool.name == work_run.name));
     assert!(!for_configuration("chat", false).any(|tool| tool.name == work_run.name));
 }
 

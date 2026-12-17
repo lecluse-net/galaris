@@ -338,7 +338,15 @@ pub(crate) async fn check_in_flight(
     authority: &InferenceAuthority,
 ) -> Result<(), InferenceError> {
     let mut transaction = pool.begin().await.map_err(|_| InferenceError::Storage)?;
-    check_in_flight_in(&mut transaction, inference_id, request, authority).await?;
+    let proof = bound_proof(inference_id, request, authority)?;
+    if proof.claim.driver == WorkDriver::ClaudeEmbedded {
+        // A callback can hold the agent's approval lock and still need to
+        // write its attempt. Wait at the Work boundary before taking either
+        // of those locks, in the same order used to settle the turn.
+        lock_work_parent_in(&mut transaction, proof.claim.work_id).await?;
+        lock_work(&mut transaction, proof.claim.work_id).await?;
+    }
+    active_proof(&mut transaction, &proof, authority, None).await?;
     transaction
         .commit()
         .await

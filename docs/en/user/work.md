@@ -130,6 +130,12 @@ model request, and tool limits configured by the administrator.
 
 ## Change an instruction during contributions
 
+When a Work started from Chat requests a contribution from another agent,
+the parent waits while that agent processes the instruction. The final result
+returns to the original conversation. If access to the contribution is
+revoked while the colleague replies or during synthesis, Galaris stops the
+Work without publishing that content.
+
 In the same conversation, state what changes and what remains valid, for example:
 “The budget changes to EUR 6,800; commitments remain EUR 6,300.”
 When the agent accepts this change for the current work item, it can remain pending while colleagues
