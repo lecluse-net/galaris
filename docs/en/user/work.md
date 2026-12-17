@@ -282,7 +282,7 @@ These aids are enabled per driver. In the current configuration:
 
 | Driver | Planner |
 |---|---:|
-| Internal (Pydantic AI) | yes |
+| Internal (Rig Core) | yes |
 | Hermès | no |
 
 Hermès therefore retains its own capabilities without being confined to a second harness.

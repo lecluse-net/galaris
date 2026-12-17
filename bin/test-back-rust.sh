@@ -260,12 +260,15 @@ agent_database_tests() {
 
 checkout_database_test() {
     "${compose[@]}" build checkout
-    "${compose[@]}" run --rm --no-deps \
-        -e APP_ENV=test -e POSTGRES_HOST=postgres -e POSTGRES_DB=rust_test -e POSTGRES_USER=rust_test \
-        -e 'POSTGRES_PASSWORD=synthetic@rust:test/only' \
-        -e 'GALARIS_INFERENCE_TEST_DATABASE_URL=postgres://rust_test:synthetic%40rust%3Atest%2Fonly@postgres:5432/rust_test' \
-        -e GALARIS_TEST_SFTP_FILTER=claude_checkout_with_ssh \
-        checkout sh /build/console-sftp-fixture.sh --disposable-docker-build --release --locked --offline
+    local ssh_filter
+    for ssh_filter in work_console_with_ssh claude_checkout_with_ssh; do
+        "${compose[@]}" run --rm --no-deps \
+            -e APP_ENV=test -e POSTGRES_HOST=postgres -e POSTGRES_DB=rust_test -e POSTGRES_USER=rust_test \
+            -e 'POSTGRES_PASSWORD=synthetic@rust:test/only' \
+            -e 'GALARIS_INFERENCE_TEST_DATABASE_URL=postgres://rust_test:synthetic%40rust%3Atest%2Fonly@postgres:5432/rust_test' \
+            -e GALARIS_TEST_SFTP_FILTER="$ssh_filter" \
+            checkout sh /build/console-sftp-fixture.sh --disposable-docker-build --release --locked --offline
+    done
 }
 
 if [[ "$scope" == "--agent-browser" ]]; then

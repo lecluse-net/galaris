@@ -9,7 +9,6 @@ use crate::app::{
         AIMessage, Completion, InferenceError, InferenceRequest, Usage, UsageQuality,
     },
     llm::embedded_anthropic::ClaudeInputImage,
-    services::team_directory::{DirectoryRead, DirectoryReads},
 };
 
 const CLI_FRAME_LIMIT: usize = 1024 * 1024;
@@ -116,22 +115,23 @@ fn parse_frame(bytes: &[u8]) -> Result<Option<Value>, InferenceError> {
         .map_err(|_| InferenceError::Protocol("Claude Agent returned invalid stream JSON."))
 }
 
-pub(super) fn requests_unadmitted_tools(frame: &Value, allowed_tools: DirectoryReads) -> bool {
+use super::tools::Allowed;
+
+pub(super) fn requests_unadmitted_tools(frame: &Value, allowed_tools: Allowed) -> bool {
     frame["message"]["content"]
         .as_array()
         .is_some_and(|blocks| {
             blocks
                 .iter()
-                .any(|block| unadmitted_tool(block, allowed_tools))
+                .any(|block| unadmitted_tool(block, &allowed_tools))
         })
 }
 
-fn unadmitted_tool(block: &Value, allowed_tools: DirectoryReads) -> bool {
+fn unadmitted_tool(block: &Value, allowed_tools: &Allowed) -> bool {
     match block["type"].as_str() {
         Some("server_tool_use") => true,
         Some("tool_use") => block["name"]
             .as_str()
-            .and_then(DirectoryRead::from_wire_name)
             .is_none_or(|read| !allowed_tools.contains(read)),
         _ => false,
     }
@@ -143,12 +143,12 @@ pub(super) struct ClaudeTrace {
     thinking: BTreeMap<(u64, u64), String>,
     thinking_bytes: usize,
     stop_reason: Option<String>,
-    allowed_tools: DirectoryReads,
+    allowed_tools: Allowed,
     tool_blocks: BTreeSet<u64>,
 }
 
 impl ClaudeTrace {
-    pub(super) fn new(run_id: Uuid, allowed_tools: DirectoryReads) -> Self {
+    pub(super) fn new(run_id: Uuid, allowed_tools: Allowed) -> Self {
         Self {
             run_id,
             message_number: 0,
@@ -172,7 +172,7 @@ impl ClaudeTrace {
                 self.stop_reason = reason(&event["delta"]["stop_reason"]);
             }
             Some("content_block_start")
-                if unadmitted_tool(&event["content_block"], self.allowed_tools) =>
+                if unadmitted_tool(&event["content_block"], &self.allowed_tools) =>
             {
                 return Err(InferenceError::Protocol(
                     "Claude Agent attempted an unadmitted tool call.",

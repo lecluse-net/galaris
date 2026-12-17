@@ -54,6 +54,7 @@ mod compact;
 mod chat_journal;
 pub(super) mod arbitration;
 mod tools;
+pub(crate) use tools::embedded::execute as execute_work_tool;
 pub(crate) use tools::summary::memory_summary_request;
 use crate::app::memory::acquisition::extraction as memory_capture;
 #[cfg(test)]

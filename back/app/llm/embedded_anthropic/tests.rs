@@ -390,6 +390,51 @@ fn only_one_signed_deep_directory_tool_and_its_paired_history_can_be_forwarded()
 }
 
 #[test]
+fn work_tools_cannot_leak_into_deep_or_admit_parallel_or_ungranted_commands() {
+    use crate::app::mcp::native::console::work::WorkTool;
+    let exec = WorkTool::from_name("console_exec").unwrap();
+    let grant = WorkGrant::only(exec.clone());
+    let mut origin = EmbeddedOrigin::decode(&encryption(), PYTHON_TOKEN).unwrap();
+    origin.claims.work_tools = Some(grant);
+    assert!(origin.validate().is_err());
+    let mut request = body();
+    request.insert("stream".into(), json!(true));
+    request.insert("tools".into(), json!([{
+        "name":exec.wire_name(),"description":"untrusted","input_schema":{"type":"object"}
+    }]));
+    let admit = |body, access| wire::provider_body(body, "synthetic-claude", None, access);
+    assert!(admit(request.clone(), DirectoryAccess::None).is_err());
+    assert!(admit(request.clone(), LIST_READ).is_err());
+    let (forwarded, tools) = admit(request.clone(), DirectoryAccess::Work(grant)).unwrap();
+    let WorkTool::Command(op) = exec else { unreachable!() };
+    assert_eq!(forwarded["tools"][0]["input_schema"], op.schema());
+    assert_eq!(forwarded["tools"][0]["description"], op.tool().description);
+    assert_eq!(forwarded["tool_choice"]["disable_parallel_tool_use"], true);
+    for name in ["Bash", WIRE_NAME, "mcp__galaris__console_start"] {
+        request.get_mut("tools").unwrap()[0]["name"] = json!(name);
+        assert!(admit(request.clone(), DirectoryAccess::Work(grant)).is_err());
+    }
+    let start = json!({"type":"message_start", "message":{"content":[],"usage":{"input_tokens":11}}});
+    let frame = |index, name: &str| json!({"type":"content_block_start","index":index,
+        "content_block":{"type":"tool_use","id":format!("toolu_{index}"),"name":name,"input":{"command":"pwd"}}});
+    let mut blocked = receipt(tools.clone());
+    observe(&mut blocked, &start).unwrap();
+    assert!(observe(&mut blocked, &frame(0,"mcp__galaris__console_start")).is_err());
+    let mut allowed = receipt(tools);
+    observe(&mut allowed, &start).unwrap();
+    observe(&mut allowed, &frame(0,&exec.wire_name())).unwrap();
+    assert!(observe(&mut allowed, &frame(1,&exec.wire_name())).is_err());
+    let mut history = body();
+    history.insert("messages".into(), json!([
+        {"role":"assistant","content":[{"type":"tool_use","id":"toolu_one","name":exec.wire_name(),"input":{"command":"pwd"}}]},
+        {"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_one","content":"synthetic"}]}
+    ]));
+    assert_eq!(wire::console_history(&history).unwrap().len(),1);
+    history.get_mut("messages").unwrap()[1]["content"][0]["tool_use_id"]=json!("toolu_other");
+    assert!(wire::console_history(&history).is_err());
+}
+
+#[test]
 fn resuming_an_approval_admits_only_the_committed_tool_history() {
     let args = json!({"limit":1,"search":"synthetic"});
     let result = "The human authorization did not permit this tool call.";
@@ -655,6 +700,17 @@ fn members_wire_contains_only_the_receipt_text_and_rejects_nontext_results() {
     assert!(wire::provider_body(request, "synthetic-claude", None, access).is_err());
 }
 
+fn observe(
+    receipt: &mut wire::Receipt,
+    payload: &Value,
+) -> Result<Option<crate::app::harness::contracts::AIMessage>, InferenceError> {
+    let frame = receipt
+        .frames(format!("data: {payload}\n\n").as_bytes())
+        .unwrap()
+        .remove(0);
+    receipt.observe(&frame)
+}
+
 #[test]
 fn native_directory_tool_frame_requires_an_advertised_tool_and_valid_arguments() {
     let valid_start = json!({"type":"content_block_start", "index":0,
@@ -666,13 +722,6 @@ fn native_directory_tool_frame_requires_an_advertised_tool_and_valid_arguments()
         "delta":{"type":"input_json_delta", "partial_json":text}})
     };
     let block_stop = json!({"type":"content_block_stop", "index":0});
-    let observe = |receipt: &mut wire::Receipt, payload: &Value| {
-        let frame = receipt
-            .frames(format!("data: {payload}\n\n").as_bytes())
-            .unwrap()
-            .remove(0);
-        receipt.observe(&frame)
-    };
     for mode in [Tools::None, Tools::History] {
         let mut receipt = receipt(mode);
         observe(&mut receipt, &start).unwrap();

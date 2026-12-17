@@ -78,6 +78,10 @@ pub(crate) enum WorkDriver {
 }
 
 impl WorkDriver {
+    pub(super) fn for_execution(agentic: bool) -> Self {
+        if agentic { Self::ClaudeEmbedded } else { Self::Internal }
+    }
+
     pub(crate) fn code(self) -> &'static str {
         match self {
             Self::Internal => "internal",
@@ -595,7 +599,8 @@ pub(super) async fn authorize_step_in(
     let link = lock_linked_parent(transaction, claim.work_id).await?;
     let delegated = link.as_ref().is_some_and(|l| l.delegation.is_some());
     let parent = match &link {
-        Some(link) if step == WorkStep::Execute && claim.driver == WorkDriver::Internal => {
+        Some(link) if step == WorkStep::Execute
+            && (claim.driver == WorkDriver::Internal || !delegated) => {
             if let Some(proof) = &link.delegation {
                 super::native_text::delegation::validate(
                     transaction,
@@ -794,7 +799,7 @@ pub(super) async fn authorize_step_in(
         Box::pin(crate::app::goal::mcp::question::Question::verify_resume(transaction,claim.work_id,claim.agent_id)).await?;
     }
     if active.process_activity{
-        if !active.forced_execution||claim.driver!=WorkDriver::Internal||active.chat_linked{return Err(InferenceError::Forbidden)}
+        if !active.forced_execution || active.chat_linked { return Err(InferenceError::Forbidden); }
         let owner=crate::app::process::mcp::activity::owner(transaction,claim.agent_id).await?;
         if active.child.requester_user_id!=Some(owner){return Err(InferenceError::Forbidden)}
         Box::pin(crate::app::process::mcp::activity::Activity::admit(transaction,claim.work_id,claim.agent_id)).await?;
@@ -883,8 +888,7 @@ pub(super) async fn authorize_step_in(
         }
     }
     if active.chat_linked
-        && (claim.driver != WorkDriver::Internal
-            || !valid_chat_work_source_in(transaction, claim.work_id, claim.attempt_id)
+        && (!valid_chat_work_source_in(transaction, claim.work_id, claim.attempt_id)
                 .await
                 .map_err(|_| InferenceError::Storage)?
             || (!active.forced_execution
@@ -1223,7 +1227,7 @@ async fn valid_forced_dispatch_in(
                        AND prior.cost=0 AND to_jsonb(prior.id)=dispatch.data#>'{native_legacy_dispatch,previous}')))
             WHERE t.id=$1 AND a.id=$2 AND t.lease_owner=$3 AND a.worker_id=$3
               AND a.attempt_number=t.attempt_count AND a.phase='DISPATCH'
-              AND (a.attempt_number=dispatch.attempt_number+1 OR (a.attempt_number>dispatch.attempt_number+1 AND $4='internal' AND NOT $5
+              AND (a.attempt_number=dispatch.attempt_number+1 OR (a.attempt_number>dispatch.attempt_number+1 AND NOT $5
                     AND EXISTS (SELECT FROM public.work_attempts p WHERE p.work_id=t.id
                         AND p.attempt_number=a.attempt_number-1 AND p.worker_id=$3
                         AND (p.status='ERROR' OR (p.status='CANCELLED' AND p.data ? 'native_pause_by')
@@ -1238,6 +1242,15 @@ async fn valid_forced_dispatch_in(
                               AND p.data#>'{agent_run,request_run_id}'=a.data#>'{agent_run,request_run_id}')) AND p.finished_at IS NOT NULL AND p.phase='DISPATCH'
                         AND p.data->'native_exec_forced'='true'::jsonb
                         AND NOT p.data ? 'native_pending_effect'
+                        AND ($4='internal' OR ($4='claude_embedded' AND p.status='ERROR'
+                          AND p.data#>>'{native_text,claim,driver}'=$4
+                          AND p.data#>'{native_text,claim,run_id}'=a.data#>'{native_text,claim,run_id}'
+                          AND p.data#>'{native_text,claim,model_id}'=a.data#>'{native_text,claim,model_id}'
+                          AND p.data#>'{native_text,claim,request_limit}'=a.data#>'{native_text,claim,request_limit}'
+                          AND NOT (p.data ?| ARRAY['native_tools','agent_checkpoint','native_mutations','native_wait'])
+                          AND NOT EXISTS (SELECT FROM public.llm_calls c WHERE c.work_attempt_id=p.id
+                             AND (c.status='running' OR c.tool_calls<>'[]'::jsonb
+                                  OR c.finish_reason IN ('tool_use','pause_turn')))))
                         AND (p.data->'native_text_only') IS NOT DISTINCT FROM (a.data->'native_text_only')
                         AND (p.data#>'{agent_run,native_text_only}') IS NOT DISTINCT FROM (a.data#>'{agent_run,native_text_only}')
                         AND a.data->'native_retry_of'=to_jsonb(p.id))))

@@ -102,6 +102,19 @@ du rappel et des signalements de doublon ou de contradiction mémoire. Le LLM re
 Voir [0255](../../../../project/decisions/0255-dispatcher-contact-coordinate-detection.md)
 et [0256](../../../../project/decisions/0256-contact-acquisition-and-dream-reconciliation.md).
 
+## Outils de Work dans Claude Agent
+
+Le serveur MCP privé de Claude publie les outils natifs autorisés pour la tentative
+de Work, y compris les lectures des compétences attribuées. Une connexion Console
+est nécessaire uniquement pour les outils Console. La passerelle reconstruit les
+déclarations à partir du catalogue signé et vérifie chaque résultat précédent.
+Une modification des droits ou du compte invalide l'autorisation en cours.
+
+Le moteur commun à Rig et Claude traite les appels et conserve les reçus chiffrés.
+Lorsqu'une approbation est requise, Claude attend la réponse sans maintenir de
+transaction ouverte. La délégation et les questions qui rendent la main à
+l'ordonnanceur restent hors de ce catalogue. Deep garde ses autorisations propres.
+
 ## Organisation du travail
 
 Seul `messenger_send_message_to_user(..., wait_for_reply=True)` demande une attente immédiate

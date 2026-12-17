@@ -17,7 +17,7 @@ pub(super) async fn commands(
     let driver = native_recipients::chat_driver(&mut db, agent).await?;
     db.commit().await?;
     let mut commands = vec!["work"];
-    if driver.trim().eq_ignore_ascii_case("internal") {
+    if matches!(driver.trim().to_ascii_lowercase().as_str(), "internal" | "claude_embedded") {
         commands.extend(["exec", "plan"]);
     }
     // InternalRoomAccessAssertion accepts only direct rooms.

@@ -73,7 +73,6 @@ pub(crate) async fn change_admin_harness(
         DriverChoice::Embedded(driver_code) => Choice::Embedded { driver_code },
     };
     let external = matches!(choice, Choice::Endpoint { .. });
-    let claude = matches!(&choice,Choice::Embedded{driver_code} if driver_code=="claude_embedded");
     let scope = catalogue::Scope {
         user_id: manager,
         global,
@@ -90,15 +89,11 @@ pub(crate) async fn change_admin_harness(
                 InferenceError::Unavailable("This Harness selection is unavailable.")
             }
         })?;
-    if (external
+    if external
         && super::external::resolve(&mut savepoint, agent, Some(encryption))
             .await
             .map_err(|_| InferenceError::Storage)?
-            .is_none())
-        || (claude
-            && !super::configuration::execution_drivers(true)
-                .iter()
-                .any(|d| d.name == "claude_embedded" && d.available))
+            .is_none()
     {
         return Err(InferenceError::Unavailable(
             "The selected Harness is unavailable.",

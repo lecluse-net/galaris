@@ -6,12 +6,14 @@ use crate::app::{
     harness::checkpoint::{Checkpoint, RigCheckpoint, RigProgress},
     llm::rig::ToolTurn,
     mcp::native::{self, Binding, Context, Definition, Outcome},
+    work::execution::checkpoint::{self, MAX_TRANSCRIPT_BYTES},
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
 
 mod incident;
+pub(crate) mod embedded;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 async fn allowance(tx: &mut Tx<'_>, request: &Value) -> Result<usize, InferenceError> {
@@ -27,7 +29,6 @@ async fn allowance(tx: &mut Tx<'_>, request: &Value) -> Result<usize, InferenceE
             .map_err(|_| InferenceError::Storage),
     }
 }
-const MAX_TRANSCRIPT_BYTES: usize = 4_000_000;
 
 use crate::app::mcp::native::ToolReceipt as Read;
 
@@ -566,6 +567,12 @@ impl Turn {
             return Err(InferenceError::Forbidden);
         }
         let (agent, run, driver) = match &self.context {
+            Context::Work { claim, .. } if claim.driver == work::inference::WorkDriver::ClaudeEmbedded => {
+                if receipts.len() != 1 {
+                    return Err(InferenceError::Forbidden);
+                }
+                return native::console::work::complete(tx, &first.call, first.rejected).await;
+            }
             Context::Work { claim, .. } => (claim.agent_id, claim.run_id, claim.driver.code()),
             Context::Conversation { claim, .. } => (claim.agent_id, claim.round_id, "internal"),
             Context::Deep { claim, .. } => (claim.agent_id, claim.submission_id, claim.driver.code()),
@@ -603,6 +610,14 @@ impl Turn {
         first: usize,
         key: &Encryption,
     ) -> Result<Chain, InferenceError> {
+        if let Context::Work { claim, lease_token } = &self.context
+            && claim.driver == work::inference::WorkDriver::ClaudeEmbedded
+        {
+            // The SDK owns the transcript. Only authenticated native receipts
+            // survive here, never a Rig continuation for an SDK call.
+            checkpoint::save_tools(tx, claim, *lease_token, &chain.reads, key, |_| Ok(None)).await?;
+            return Ok(chain);
+        }
         chain.wire = advance_wire(&self.chain.wire, &chain.reads[first..])?;
         if !matches!(&self.context, Context::Work { .. }) {
             conversation::execution::directory::record(
@@ -619,39 +634,9 @@ impl Turn {
         let Context::Work { claim, lease_token } = &self.context else {
             return Err(InferenceError::Forbidden);
         };
-        let text =
-            serde_json::to_string(&(claim.work_id, claim.attempt_id, claim.run_id, &chain.reads))
-                .map_err(|_| InferenceError::Storage)?;
-        if text.len() > MAX_TRANSCRIPT_BYTES {
-            return Err(InferenceError::BudgetExhausted);
-        }
-        let effects = chain
-            .reads
-            .iter()
-            .map(|read| {
-                json!({
-                    "operation_id":read.call.operation_id,"turn_id":read.call.turn_id,
-                    "tool_name":read.call.tool_name,"rejected":read.rejected,
-                    "request_id":read.approval,"policy":read.call.policy,
-                })
-            })
-            .collect::<Vec<_>>();
-        let mut proof = json!({"effects":effects,"record":key.encrypt(&text)});
-        if let Some(recovery) = self.seal_recovery(&chain, first, &text, key)? {
-            proof["recovery"] = json!(recovery);
-        }
-        let written=sqlx::query(
-            "UPDATE public.work_attempts a SET data=(data-'native_wait')||jsonb_build_object('native_tools',$3::jsonb)
-             WHERE a.id=$1 AND a.lease_token=$2 AND a.status='CLAIMED' AND a.finished_at IS NULL
-               AND a.data->'call_recovery' IS NULL
-               AND EXISTS(SELECT FROM public.work w WHERE w.id=a.work_id AND w.lease_token=$2
-                   AND w.status='EXEC' AND NOT w.cancel_requested AND NOT w.paused
-                   AND w.lease_expires_at>clock_timestamp())",
-        ).bind(claim.attempt_id).bind(lease_token).bind(proof)
-            .execute(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
-        if written.rows_affected() != 1 {
-            return Err(InferenceError::Forbidden);
-        }
+        checkpoint::save_tools(tx, claim, *lease_token, &chain.reads, key, |text| {
+            self.seal_recovery(&chain, first, text, key)
+        }).await?;
         Ok(chain)
     }
 }
@@ -745,20 +730,7 @@ impl Turn {
             continuation: json!({"version":2,"batch":batch,"wire":chain.wire.checkpoint()?,"reads":chain.reads,
                 "checkpoint":checkpoint,"bytes":chain.bytes,"sensitive":chain.sensitive}),
         };
-        let text = serde_json::to_string(&held).map_err(|_| InferenceError::Storage)?;
-        if text.len() > MAX_TRANSCRIPT_BYTES {
-            return Err(InferenceError::BudgetExhausted);
-        }
-        let waiting = json!({"request_id":request_id,"record":key.encrypt(&text)});
-        let changed=sqlx::query("UPDATE public.work_attempts a SET data=data||jsonb_build_object('native_wait',$2::jsonb)
-            WHERE id=$1 AND NOT(data ? 'native_wait' OR data ? 'call_recovery') AND lease_token=$3
-              AND a.data#>'{native_text,inference_id}'=to_jsonb($4::uuid)")
-            .bind(claim.attempt_id).bind(waiting).bind(lease_token).bind(inference_id)
-            .execute(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
-        if changed.rows_affected() != 1 {
-            return Err(InferenceError::Forbidden);
-        }
-        Ok(())
+        checkpoint::save_wait(tx, &held, key).await
     }
 }
 

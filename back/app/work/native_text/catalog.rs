@@ -1,4 +1,4 @@
-//! Freeze the configured embedded driver, execution model and limits.
+//! Freeze the driver for the current phase, execution model and limits.
 
 use serde_json::json;
 use sqlx::{FromRow, Postgres, Transaction};
@@ -164,13 +164,28 @@ pub(in crate::app::work) async fn resolve_execution(
     reasoning_override: Option<&str>,
     encryption: Option<&Encryption>,
 ) -> Result<Target, LaunchError> {
+    resolve_target(tx, agent_id, requester, requested, reasoning_override, encryption, WorkDriver::Internal).await
+}
+
+pub(in crate::app::work) async fn resolve_target(
+    tx: &mut Transaction<'_, Postgres>,
+    agent_id: i32,
+    requester: i32,
+    requested: Effort,
+    reasoning_override: Option<&str>,
+    encryption: Option<&Encryption>,
+    driver: WorkDriver,
+) -> Result<Target, LaunchError> {
     let agent = load_agent_for(false, tx, agent_id).await?;
-    let (driver, default_parallelism) = match agent.agent_driver.as_str() {
-        "internal" => (WorkDriver::Internal, None),
-        "claude_embedded" if encryption.is_some() => (WorkDriver::ClaudeEmbedded, Some(1_i64)),
-        _ => return Err(LaunchError::Unsupported),
+    if agent.agent_driver != "internal" {
+        return Err(LaunchError::Unsupported);
+    }
+    let default_parallelism = match driver {
+        WorkDriver::Internal => None,
+        WorkDriver::ClaudeEmbedded if encryption.is_some() => Some(1_i64),
+        WorkDriver::ClaudeEmbedded => return Err(LaunchError::Unsupported),
     };
-    let policy = load_policy(tx, &agent.agent_driver).await?;
+    let policy = load_policy(tx, driver.code()).await?;
     let tier = match requested {
         Effort::Standard => Tier::Standard,
         Effort::High => Tier::ExecutorHigh,
@@ -348,10 +363,11 @@ pub(super) async fn load_agent_for(
     tx: &mut Transaction<'_, Postgres>,
     agent_id: i32,
 ) -> Result<AgentProfile, LaunchError> {
-    // The local embedded selection lives on agents. A current or transitional
-    // external assignment stays on its existing lifecycle path.
+    // Both historical embedded codes use the same phase-based routing.
+    // External assignments retain their independent lifecycle.
     sqlx::query_as(
-        "SELECT agent_driver, profile_id, first_name, last_name, job_title,
+        "SELECT CASE WHEN agent_driver='claude_embedded' THEN 'internal' ELSE agent_driver END AS agent_driver,
+                profile_id, first_name, last_name, job_title,
                 left(personality, 4096) AS personality, left(job_description, 4096) AS job_description
          FROM public.agents a
          WHERE a.id = $1 AND a.deleted_at IS NULL AND ($2 OR (a.work_harness_id IS NULL
@@ -442,8 +458,8 @@ impl AgentProfile {
         let name = format!("{} {}", self.first_name, self.last_name);
         format!(
             "Complete the Work objective with a self-contained written answer. \
-             Read the objective and profile as editorial HTML when present. You can produce only text. \
-             Tools, file access, and external actions are unavailable. Do not claim to have performed them.\n\n\
+             Read the objective and profile as editorial HTML when present. Use only the tools explicitly \
+             available for this Work. Never claim an external action without a confirmed result.\n\n\
              Agent: {}\nPosition: {}\nPersonality: {}\nJob description: {}",
             name.trim(),
             self.job_title.as_deref().unwrap_or_default(),

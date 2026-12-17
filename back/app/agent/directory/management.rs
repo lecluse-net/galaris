@@ -330,7 +330,7 @@ pub(crate) fn schema(query: AgentReference) -> Value {
     }
     if query == AgentReference::ResetHarness {
         return json!({"type":"object","additionalProperties":false,"required":["agent_id"],
-                "properties":{"agent_id":{"type":"integer"},"driver_code":{"type":"string","enum":["internal","claude_embedded"],"default":"internal"}}});
+                "properties":{"agent_id":{"type":"integer"},"driver_code":{"type":"string","enum":["internal"],"default":"internal"}}});
     }
     if matches!(query, AgentReference::Harness | AgentReference::Blockers) {
         return json!({"type":"object","additionalProperties":false,"required":["agent_id"],

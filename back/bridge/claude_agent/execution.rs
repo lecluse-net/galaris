@@ -32,6 +32,7 @@ use crate::{
             embedded_receipts::EmbeddedReceiptScope,
         },
         messenger::native_input::ConversationImage,
+        mcp::native::console::work::WorkTools,
         services::team_directory::{self, DirectoryRead},
         work::inference::{WorkClaim, WorkDriver},
     },
@@ -107,6 +108,7 @@ impl ClaudeClaim<'_> {
 #[derive(Clone)]
 pub(crate) struct ClaudeExecution {
     inference_attempt: Option<Uuid>,
+    work_parent: Option<Arc<crate::app::llm::store::Claim>>,
     pool: PgPool,
     encryption: Arc<Encryption>,
     binary: PathBuf,
@@ -140,7 +142,11 @@ enum DirectoryGrant {
 impl ClaudeExecution {
     /// Bind one invocation, leaving the shared executor free of call state.
     pub(crate) fn for_attempt(&self, id: Uuid) -> Self {
-        Self { inference_attempt: Some(id), ..self.clone() }
+        Self { inference_attempt: Some(id), work_parent: None, ..self.clone() }
+    }
+
+    pub(crate) fn for_work_attempt(&self, parent: Arc<crate::app::llm::store::Claim>) -> Self {
+        Self { inference_attempt: Some(parent.lease.attempt_id), work_parent: Some(parent), ..self.clone() }
     }
 
     pub(crate) fn configured(pool: PgPool, encryption: Arc<Encryption>) -> Self {
@@ -169,6 +175,7 @@ impl ClaudeExecution {
             gateway: Url::parse(GATEWAY).expect("constant Claude gateway URL"),
             configured_directory: false,
             inference_attempt: None,
+            work_parent: None,
         }
     }
 
@@ -322,6 +329,19 @@ impl ClaudeExecution {
             origin = origin.for_inference_attempt(id);
         }
         InferenceFacade::validate(&request)?;
+        let console = match (&claim, self.inference_attempt) {
+            (ClaudeClaim::Work(work, lease), Some(attempt)) => {
+                let mounted = Box::pin(WorkTools::open(
+                    &self.pool, &self.encryption, work, *lease, attempt, cancellation.clone(),
+                    self.work_parent.clone().ok_or(InferenceError::Forbidden)?, request.clone(),
+                )).await?;
+                if let Some(tools) = &mounted {
+                    origin = origin.with_work_tools(tools.grant());
+                }
+                mounted
+            }
+            _ => None,
+        };
         let (credential, admitted_at, directory) = tokio::select! {
             biased;
             _ = cancellation.cancelled() => return Err(InferenceError::Cancelled),
@@ -338,6 +358,10 @@ impl ClaudeExecution {
             ClaudeGrant::new(request.run_id, request.llm_id, credential),
         )?;
         let mut approval = None;
+        if let Some(console) = console {
+            config.mounted_tools = Some(super::tools::MountedTools::Work(Box::new(console)));
+            request.system_prompt.push_str("\n\nUse Galaris tools only for the requested Work. Wait for authorization when requested. Use run IDs returned in this Work only.");
+        }
         match session {
             Some(Session::Retained {
                 previous,
@@ -441,7 +465,12 @@ impl ClaudeExecution {
         // The gateway applies it to the protected model for every call.
         request.parameters.additional.remove("reasoning_effort");
         let run_id = request.run_id;
-        let scope = EmbeddedReceiptScope::new(&request, claim.agent_id(), admitted_at);
+        let scope = EmbeddedReceiptScope::new(
+            &request,
+            claim.agent_id(),
+            admitted_at,
+            self.inference_attempt,
+        );
         let pool = self.pool.clone();
         let mut stream = InferenceFacade::stream_with_cancellation(
             &ClaudeDriver::new(config),

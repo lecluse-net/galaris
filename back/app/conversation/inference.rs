@@ -462,7 +462,7 @@ async fn check_deep(
                 OR ($6 AND submission.state = 'waiting_approval' AND submission.lease_token IS NULL
                        AND submission.lease_until IS NULL AND submission.response_message_id IS NULL
                        AND session.target#>'{metadata,rust_native_text}' = 'true'::jsonb))
-           AND ($5 <> 'internal' OR agent.agent_driver = 'internal')
+           AND ($5 <> 'internal' OR agent.agent_driver IN ('internal','claude_embedded'))
            AND jsonb_typeof(submission.inference_admission) = 'object'
          FOR SHARE OF room, connection, service, session, agent, submission",
     )

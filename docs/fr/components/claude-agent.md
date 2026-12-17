@@ -4,15 +4,23 @@
 
 ## Claude Agent embarqué
 
-Le backend installe le SDK Python et lance son exécutable local. **Claude Agent** est
-le harnais présélectionné dans **Fiche Agent → Général → Harnais** à la création d'un agent.
-L'API et l'outil MCP `agent_create` appliquent le même défaut. Vous pouvez sélectionner
-Pydantic AI pour les travaux. Les agents existants conservent leur affectation.
+Dans **Fiche Agent → Général → Harnais**, vous pouvez choisir un harnais externe dès la création.
+Le mode **Harnais interne + Claude Agent** est sélectionné par défaut.
+Rig traite les tours de conversation ordinaires et les appels simples au modèle.
+Claude Agent exécute les travaux agentiques et les sessions `@deep` avec un modèle Anthropic compatible.
+Chaque harnais externe configuré et actif apparaît sur sa propre ligne.
 
 Les appels passent par la passerelle locale de Galaris. Le journal LLM permet de retrouver
 la tentative de travail. Les outils MCP externes utilisent les connexions du Service et ses
 fonctions autorisées pour le travail. Les demandes d’accord se traitent dans l’interface habituelle. Voir le
 [flux d’exécution](../architecture/flows/agent-execution.md).
+
+Dans un Travail lancé par le propriétaire de l’agent, les outils Console
+utilisent sa connexion SSH active. Le SDK ne reçoit aucune clé SSH. Le
+serveur vérifie chaque demande d’accord et l’origine de la commande avant
+d’envoyer une entrée, de lire la sortie ou d’arrêter une session. Un autre
+Travail ne peut pas réutiliser son identifiant. Ces outils ne sont pas
+ouverts aux sessions `@deep`.
 
 Le SDK reçoit les messages littéralement. Il transmet les commandes et mentions
 de fichiers propres à Claude Code comme du texte. L’identifiant reconnu par le CLI
@@ -26,28 +34,29 @@ dont les résumés de raisonnement, dépendent du transport du fournisseur.
 
 ### Routage des conversations
 
-Chat en mode standard et la voix par tours utilisent Pydantic AI. `@deep` ouvre une
+Chat en mode standard et la voix par tours utilisent Rig Core. `@deep` ouvre une
 session directe avec le harnais de l’agent, y compris Claude Agent. La voix audio vers
 audio utilise le fournisseur temps réel sélectionné. Les anciens échanges restent
-consultables. Un tour standard sans effet enregistré peut repartir avec Pydantic AI.
+consultables. Un tour standard sans effet enregistré peut repartir avec Rig Core.
 
-Si le worker d’un travail Claude disparaît avant le premier effet d’un outil, le scheduler
-peut relancer l’exécution en conservant son identité et son budget d’appels. Si le résultat
-final est déjà enregistré dans le checkpoint, le worker suivant le récupère sans appel au modèle.
-Le réglage du plafond de requêtes s’applique aux nouveaux travaux. Une reprise conserve le
-plafond enregistré et compte les appels des tentatives précédentes.
+### Reprise d’un Travail
 
-Un travail embarquée interrompue après la création d’un document peut reprendre à partir
-du reçu enregistré. Galaris vérifie que l’outil reste autorisé et que l’agent peut
-toujours lire le document. La reprise utilise le reçu existant sans répéter la création.
-Si le reçu manque ou que ces vérifications échouent, la reprise s’arrête avant un nouvel
-appel au modèle. Elle conserve le plafond d’outils admis pour l’exécution et tient compte
-des opérations déjà enregistrées.
+Pour une exécution directe demandée par le propriétaire, un échec avant tout
+appel d’outil permet de demander une nouvelle tentative avec le même modèle
+et le même plafond de requêtes. Les appels déjà effectués restent comptabilisés.
+Si le résultat final est déjà enregistré, sa relecture ne sollicite pas le modèle.
 
-L’enregistrement d’une demande d’autorisation suspend la boucle avant le prochain
-appel au modèle. Si le transcript du SDK est indisponible, Galaris reprend avec
-le message d’origine et les reçus enregistrés. Un travail qui atteint le plafond de requêtes
-conserve un diagnostic avec les effets enregistrés.
+Un refus de validation avant écriture est transmis à Claude Agent. Par exemple,
+une création avec une URI de dossier peut être corrigée en utilisant
+`document://` et le brouillon complet. Seule la demande valide peut nécessiter
+l’accord de l’utilisateur. Le message d’autorisation indique la collection et
+le titre du document. La création confirmée renvoie l’URI du document.
+
+Une action en attente d’accord suspend les appels au modèle. En cas
+d’interruption pendant un outil ou de changement de harnais, consultez
+les résultats enregistrés dans le Travail avant toute nouvelle demande.
+Une tentative dont l’effet reste incertain ne peut pas être relancée
+automatiquement. Un reçu Claude ne peut pas servir de reprise à Rig.
 
 Les fichiers de travail du CLI sont isolés par exécution dans un volume temporaire
 de 256 Mio. Le volume disparaît à l’arrêt du conteneur. Si un worker est tué,

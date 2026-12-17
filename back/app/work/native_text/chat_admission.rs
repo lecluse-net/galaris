@@ -631,18 +631,16 @@ async fn start_in(
             Err(error) => Err(error),
         };
     }
-    let executor = catalog::resolve_execution(
+    let executor = catalog::resolve_target(
         db,
         accepted.agent_id,
         accepted.requester,
         draft.effort.unwrap_or(Effort::Standard),
         draft.reasoning_effort_override,
         encryption,
+        super::launch_driver(draft.route(), draft.effort.map(effort_code)),
     )
     .await?;
-    if executor.driver != WorkDriver::Internal {
-        return Err(LaunchError::Unsupported);
-    }
     match check_capacity(
         db,
         accepted.work_id,

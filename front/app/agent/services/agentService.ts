@@ -29,7 +29,7 @@ export interface TitleCreate {
 
 export interface TitleUpdate extends Partial<TitleCreate> { }
 
-// Executor driver used by the agent_driver selector. Source: GET /agents/drivers.
+// Runtime descriptor used to display agent information. Source: GET /agents/drivers.
 export interface ExecutorDriverInfo {
     name: string
     label_key: string
@@ -94,6 +94,7 @@ export interface Agent {
 }
 
 export interface AgentCreate {
+    work_harness_id?: string
     team_ids?: number[]
     user_id?: number | null
     title_id: number
@@ -109,7 +110,7 @@ export interface AgentCreate {
     voice?: string | null
 }
 
-export type AgentUpdate = Partial<Omit<AgentCreate, 'code'>>
+export type AgentUpdate = Partial<Omit<AgentCreate, 'code' | 'work_harness_id'>>
 
 // Title service
 export const titleService = {

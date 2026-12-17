@@ -154,7 +154,7 @@ pub(crate) async fn authorize_claude_image(
     let current = authorize_deep(db, claim, Some(encryption)).await?;
     let target: Option<Value> = sqlx::query_scalar(
         "SELECT s.target FROM public.deep_sessions s
-            JOIN public.agents a ON a.id=s.agent_id AND a.agent_driver='claude_embedded' AND a.deleted_at IS NULL
+            JOIN public.agents a ON a.id=s.agent_id AND a.agent_driver IN ('internal','claude_embedded') AND a.deleted_at IS NULL
             JOIN public.llms m ON m.id=$2 AND m.input_image AND m.deleted_at IS NULL
             WHERE s.id=$1 AND s.closed_at IS NULL FOR SHARE OF s,m",
     )

@@ -1155,7 +1155,7 @@ async fn handoff_dispatch(
     projected: &Value,
     high: Option<(NativeRun, InferenceRequest)>,
 ) -> Result<(), InferenceError> {
-    let (effort, next, mut request) = match high {
+    let (effort, mut next, mut request) = match high {
         Some((next, request)) => (Effort::High, next, request),
         None => (
             Effort::Standard,
@@ -1168,6 +1168,12 @@ async fn handoff_dispatch(
             dispatch.executor.clone(),
         ),
     };
+    // The dispatcher used Rig. Keep the frozen standard model and inference
+    // identity, but bind the admitted EXEC phase to the Claude worker.
+    if effort == Effort::Standard {
+        next.claim.driver = WorkDriver::ClaudeEmbedded;
+        request.parameters.temperature = None;
+    }
     let claim = &next.claim;
     let language = projected["decision"]["language"].as_str().ok_or(InferenceError::Forbidden)?;
     if effort == Effort::Standard && dispatch.decision_questions.is_some() {
@@ -1182,7 +1188,7 @@ async fn handoff_dispatch(
     if claim.work_id != work.work_id
         || claim.agent_id != work.agent_id
         || claim.attempt_id == work.attempt_id
-        || claim.driver != WorkDriver::Internal
+        || claim.driver != WorkDriver::ClaudeEmbedded
         || !claim.permits_step(&request, WorkStep::Execute)
         || projected["decision"]["effort"] != effort_code(effort)
     {

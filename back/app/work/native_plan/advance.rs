@@ -588,7 +588,6 @@ async fn validate_leaf_receipt(
     if run.claim.work_id != leaf_id
         || run.claim.attempt_id != leaf.attempt_id
         || run.claim.agent_id != source.agent_id
-        || run.claim.driver != WorkDriver::Internal
         || run.inference_id.is_nil()
         || leaf.lease_token.is_nil()
         || authority.requester_user_id != Some(source.requester)
@@ -596,7 +595,7 @@ async fn validate_leaf_receipt(
         || authority.source_id.as_deref() != Some(leaf_id.to_string().as_str())
         || authority.origin_claim != Some(expected_proof)
         || authority.authenticated_direct
-        || authority.manual_driver
+        || authority.manual_driver != (run.claim.driver == WorkDriver::ClaudeEmbedded)
         || authority.messenger_origin
         || authority.scheduled_worker.is_some()
         || !run.claim.permits(&request)

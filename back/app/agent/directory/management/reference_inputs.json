@@ -455,6 +455,7 @@
           },
           "agent_driver": {
             "default": "internal",
+            "enum": ["internal"],
             "type": "string"
           },
           "profile_id": {

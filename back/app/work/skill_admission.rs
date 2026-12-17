@@ -206,7 +206,7 @@ pub(crate) async fn authorized(
         "SELECT s.code FROM public.services s JOIN public.params p ON p.name='galaris.agent_id'
          JOIN public.agents a ON p.value=a.id::text AND a.id=$2 AND a.deleted_at IS NULL
          WHERE s.id=$1 AND jsonb_typeof(s.rest_config)='object' AND s.rest_config<>'{}'::jsonb
-           AND a.agent_driver='internal' FOR SHARE OF s,p,a",
+           AND a.agent_driver IN ('internal','claude_embedded') FOR SHARE OF s,p,a",
     )
     .bind(receipt.service_id)
     .bind(agent)

@@ -290,7 +290,7 @@ pub(super) async fn launch_draft_in(
     if service_skill
         && (scheduled.is_some()
             || !draft.owned_native
-            || draft.agent_driver != "internal"
+            || !matches!(draft.agent_driver.as_str(), "internal" | "claude_embedded")
             || skill_admission::authorized(tx, draft.agent_id, work_id)
                 .await?
                 .is_none())
@@ -422,7 +422,7 @@ pub(super) async fn launch_draft_in(
         )
         .await;
     }
-    let target = catalog::resolve_execution(
+    let target = catalog::resolve_target(
         &mut tx,
         draft.agent_id,
         requester,
@@ -432,6 +432,7 @@ pub(super) async fn launch_draft_in(
             .as_deref()
             .filter(|_| !forced_plan),
         encryption,
+        launch_driver(draft.forced_route.as_deref(), draft.forced_effort.as_deref()),
     )
     .await?;
     check_capacity(
@@ -443,7 +444,6 @@ pub(super) async fn launch_draft_in(
     )
     .await?;
 
-    if matches!(scheduled,Some(ScheduledSource::Process{..})) && target.driver!=WorkDriver::Internal{return Err(LaunchError::Unsupported)}
     let policy = DriverPolicy::for_driver(Some(target.driver.code()))
         .map_err(|_| LaunchError::Unsupported)?;
     let selection = work_dispatch(
@@ -760,6 +760,11 @@ pub(super) fn needs_dispatch(route: Option<&str>, effort: Option<&str>) -> bool 
     )
 }
 
+// Automatic work acquires its agentic driver only when dispatch selects EXEC.
+pub(super) fn launch_driver(route: Option<&str>, effort: Option<&str>) -> WorkDriver {
+    WorkDriver::for_execution(explicit_exec_effort(route, effort).is_some())
+}
+
 pub(super) fn explicit_exec_effort(route: Option<&str>, effort: Option<&str>) -> Option<Effort> {
     match (route, effort) {
         (None | Some("EXEC"), Some("standard")) => Some(Effort::Standard),
@@ -965,18 +970,17 @@ pub(super) async fn reserve_planned_leaf_in(
     if active != Some(true) {
         return Err(LaunchError::Forbidden);
     }
-    let target = catalog::resolve_execution(
+    let tools = leaf.metadata["plan_tools"].as_array().ok_or(LaunchError::Unsupported)?;
+    let target = catalog::resolve_target(
         tx,
         leaf.agent_id,
         leaf.requester,
         leaf.effort,
         None,
         encryption,
+        WorkDriver::for_execution(leaf.tracked || !tools.is_empty()),
     )
     .await?;
-    if target.driver != WorkDriver::Internal {
-        return Err(LaunchError::Unsupported);
-    }
     check_capacity(
         tx,
         leaf.id,

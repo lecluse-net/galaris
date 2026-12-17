@@ -313,7 +313,7 @@ Ces aides sont activées par driver. Dans la configuration actuelle :
 
 | Driver | Planner |
 |---|---:|
-| Interne (Pydantic AI) | oui |
+| Interne (Rig Core) | oui |
 | Hermès | non |
 
 Hermès conserve ainsi ses capacités propres sans être enfermé dans un second harnais.

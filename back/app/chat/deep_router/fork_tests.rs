@@ -75,7 +75,7 @@ async fn postgres_chat_deep_fork_copies_only_its_cutoff_and_continues_from_canon
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query("UPDATE public.agents SET agent_driver = 'claude_embedded' WHERE id = $1")
+    sqlx::query("UPDATE public.agents SET agent_driver = 'internal' WHERE id = $1")
         .bind(agent)
         .execute(&pool)
         .await

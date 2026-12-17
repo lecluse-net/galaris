@@ -77,7 +77,7 @@ pub(super) async fn select(
             if !matches!(driver_code.as_str(), "internal" | "claude_embedded") {
                 return Err(Error::InvalidDriver);
             }
-            (driver_code, None)
+            ("internal".to_owned(), None)
         }
         Choice::Endpoint { harness_id } => {
             let (enabled, revision) = endpoint.ok_or(Error::HarnessMissing)?;

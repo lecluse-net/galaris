@@ -22,7 +22,9 @@ impl ToolReceipt {
             INVALID_TOOL_ARGUMENTS => Some("invalid_arguments"),
             console::INVALID => Some("invalid_arguments"),
             conversation_approval::REFUSED if self.binding.ask => Some("permission_denied"),
-            text if self.binding.ask && text == approval::invalid_message(&self.binding) => {
+            text if (self.binding.ask || self.binding.name == caps::FILE_CREATE.name)
+                && approval::is_invalid_message(&self.binding, text) =>
+            {
                 Some("invalid_arguments")
             }
             text if self.binding.ask && text == approval::refused(&self.binding) => {

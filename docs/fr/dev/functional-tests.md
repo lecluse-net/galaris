@@ -8,6 +8,21 @@ la relecture d’une photo, un message vocal sans légende et le texte suivant.
 Une erreur d’écriture du curseur doit annuler aussi les fichiers du message.
 Une légende ne doit déclencher aucune réponse, même après accord du contact.
 
+Le filtre `make tests ARGS=postgres_work_official_claude_corrects_document`
+fait proposer à Claude Agent une URI de dossier invalide, puis `document://`
+avec le même brouillon. Avec ou sans accord, on attend un refus explicite,
+une seule création et une seule révision. Le test
+`make tests ARGS=postgres_agent_work_claude_reads_the_settled_turn` place
+un contrôle de bail en attente derrière un outil et vérifie que le résultat
+terminal reste accessible sans nouvel appel au modèle.
+
+`make tests-rust-checkout` exerce aussi la Console depuis l’API Travaux avec
+Claude Agent, un fournisseur simulé, PostgreSQL, OpenSSH et un exécuteur signé v3. Un refus doit
+laisser le disque intact. Un accord produit une seule écriture. Le scénario
+vérifie la sortie standard, la sortie d’erreur, le code de retour, le curseur,
+l’entrée, l’isolation des commandes et le double arrêt. Si les baux expirent
+après une écriture et avant le reçu, la relance doit renvoyer HTTP 409
+et conserver l’unique écriture.
 `make tests-rust-console` couvre le shell SSH standard, dont une sortie
 d’erreur volumineuse. `make tests-rust-console-admin` vérifie l’unicité
 du lancement et le délai d’expiration avec le compte intégré v2.

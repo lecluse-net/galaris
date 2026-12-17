@@ -43,7 +43,7 @@ pub(super) async fn capture(
         "SELECT room.id,r.requester_user_id,r.language,r.contact_permission_key,room.kind='group'
          FROM public.conversation_rounds r JOIN public.messenger_rooms room ON room.id=r.room_id
          WHERE room.connection_id=$2 AND (room.kind='direct' OR (room.kind='group' AND $5='one_bot')) AND room.deleted_at IS NULL
-           AND EXISTS(SELECT FROM public.agents WHERE id=$4 AND agent_driver='internal' AND deleted_at IS NULL)
+           AND EXISTS(SELECT FROM public.agents WHERE id=$4 AND agent_driver IN ('internal','claude_embedded') AND deleted_at IS NULL)
            AND r.id=$1 AND r.contact_permission_key IS NOT NULL AND NOT r.contact_authorization_pending
            AND r.voice_session_id IS NULL AND r.driver_code='internal' AND r.control_action IS NULL
            AND NOT r.response_only AND r.encrypted_checkpoint IS NULL AND r.delivery_state='PENDING'

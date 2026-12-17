@@ -28,9 +28,10 @@ const SOURCE_KIND: &str = "work";
 pub(super) const RECEIPT_KEY: &str = "agent_inference_receipts";
 
 mod approval;
+pub(crate) mod checkpoint;
 mod claude;
 pub(crate) use approval::{
-    WaitingTool, parked_tool, ToolWait, suspend_for_tool, verify_publication, waiting_tool,
+    WaitingTool, parked_tool, ToolWait, suspend_for_tool, verified_tools, verify_publication, waiting_tool,
 };
 pub(crate) use claude::stream_claude;
 

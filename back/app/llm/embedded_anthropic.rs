@@ -24,6 +24,7 @@ use crate::{
         harness::claude::ToolContinuation,
         harness::contracts::{InferenceError, InferenceOrigin},
         messenger::native_input::ConversationImage,
+        mcp::native::{Context, console::work::Grant as WorkGrant},
         services::team_directory::{self, DirectoryRead, DirectoryReads},
         work::inference::{WorkClaim, WorkDriver, authorize_work},
     },
@@ -78,6 +79,8 @@ struct CredentialClaims {
     work_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     work_lease_token: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    work_tools: Option<WorkGrant>,
     #[serde(skip_serializing_if = "Option::is_none")]
     executor_profile_effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -165,6 +168,27 @@ impl EmbeddedOrigin {
         self
     }
 
+    pub(crate) fn with_work_tools(mut self, grant: WorkGrant) -> Self {
+        self.claims.work_tools = Some(grant);
+        self
+    }
+
+    fn work_claim(&self, work_id: Uuid) -> WorkClaim {
+        let claims = &self.claims;
+        WorkClaim {
+            work_id,
+            attempt_id: claims.attempt_id,
+            run_id: claims.run_id,
+            agent_id: claims.agent_id,
+            model_id: claims.model_id,
+            model_code: claims.model_code.clone(),
+            reasoning_effort: claims.reasoning_effort.clone(),
+            request_limit: claims.request_limit,
+            executor_profile_effort: claims.executor_profile_effort.clone(),
+            driver: WorkDriver::ClaudeEmbedded,
+        }
+    }
+
     pub(crate) fn from_work_lease(
         claim: &WorkClaim,
         wire_model: Option<String>,
@@ -174,6 +198,7 @@ impl EmbeddedOrigin {
             scope: Scope::Work(claim.work_id),
             claims: CredentialClaims {
                 inference_attempt: None,
+                work_tools: None,
                 agent_id: claim.agent_id,
                 attempt_id: claim.attempt_id,
                 run_id: claim.run_id,
@@ -205,6 +230,7 @@ impl EmbeddedOrigin {
             scope: Scope::Deep(claim.session_id),
             claims: CredentialClaims {
                 inference_attempt: None,
+                work_tools: None,
                 agent_id: claim.agent_id,
                 attempt_id: claim.lease_token,
                 run_id: claim.submission_id,
@@ -457,6 +483,8 @@ impl EmbeddedOrigin {
             DirectoryAccess::Resume(commitment)
         } else if let Some(commitment) = self.claims.team_members_resume {
             DirectoryAccess::ResumeMembers(commitment)
+        } else if let Some(grant) = self.claims.work_tools {
+            DirectoryAccess::Work(grant)
         } else {
             DirectoryAccess::None
         }
@@ -613,8 +641,14 @@ impl EmbeddedOrigin {
                     || self.directory_access() != DirectoryAccess::None
                     || !grant.stamp.is_bounded()
             })
-            || (self.directory_access() != DirectoryAccess::None
-                && !matches!(self.scope, Scope::Deep(_)))
+            || match claims.work_tools {
+                Some(grant) => !matches!(self.scope, Scope::Work(_))
+                    || self.directory_access() != DirectoryAccess::Work(grant)
+                    || claims.inference_attempt.is_none()
+                    || claims.work_lease_token.is_none()
+                    || grant.matches_names([]),
+                None => self.directory_access() != DirectoryAccess::None && !matches!(self.scope, Scope::Deep(_)),
+            }
             || approval_roles > 1
             || (approval_roles != 0
                 && (claims.team_members.is_some() || claims.agent_list.is_some()))
@@ -691,22 +725,7 @@ impl EmbeddedOrigin {
             .scope
         {
             Scope::Work(work_id) => {
-                let authority = authorize_work(
-                    transaction,
-                    &WorkClaim {
-                        work_id,
-                        attempt_id: claims.attempt_id,
-                        run_id: claims.run_id,
-                        agent_id: claims.agent_id,
-                        model_id: claims.model_id,
-                        model_code: claims.model_code.clone(),
-                        reasoning_effort: claims.reasoning_effort.clone(),
-                        request_limit: claims.request_limit,
-                        executor_profile_effort: claims.executor_profile_effort.clone(),
-                        driver: WorkDriver::ClaudeEmbedded,
-                    },
-                )
-                .await?;
+                let authority = authorize_work(transaction, &self.work_claim(work_id)).await?;
                 if claims
                     .work_lease_token
                     .is_some_and(|lease| lease != authority.lease_token)
@@ -802,12 +821,24 @@ impl EmbeddedOrigin {
         if authority.requester_user_id != expected_requester {
             return Err(InferenceError::Forbidden);
         }
+        if let Some(grant) = self.claims.work_tools {
+            let Scope::Work(work) = self.scope else { return Err(InferenceError::Forbidden); };
+            if !matches!(tools, Tools::Work { grant: observed, .. } if observed == grant) {
+                return Err(InferenceError::Forbidden);
+            }
+            let context = Context::Work {
+                claim: self.work_claim(work),
+                lease_token: self.claims.work_lease_token.ok_or(InferenceError::Forbidden)?,
+            };
+            Box::pin(grant.verify_history(transaction, &context, encryption, &wire::console_history(body)?)).await?;
+            return Ok(authority);
+        }
         let mixed = (self.claims.team_members_proposal.is_some()
             || self.claims.agent_list_proposal.is_some())
             && self.claims.team_directory.is_some();
         if resume.is_none() && (tools.requires_binding() || mixed) {
             if tools.requires_binding() {
-                self.authorize_team_directory(transaction, tools).await?;
+                self.authorize_team_directory(transaction, tools.clone()).await?;
             }
             if mixed {
                 let Scope::Deep(session_id) = self.scope else {

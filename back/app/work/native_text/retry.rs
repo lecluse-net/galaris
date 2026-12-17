@@ -26,6 +26,7 @@ struct Candidate {
     waiting: Option<Value>,
     children: Option<Value>,
     interrupted_tools: bool,
+    claude: bool,
     paused_request: Option<Value>,
     paused_claim: Option<Value>,
     chat: bool,
@@ -52,6 +53,7 @@ async fn lock(
                   t.cost,t.data,t.attempt_count AS count,previous.id AS previous,
                   previous.waiting,previous.children,previous.paused_request, previous.paused_claim,
                   previous.interrupted_tools IS TRUE AS interrupted_tools,
+                  previous.claude IS TRUE AS claude,
                   previous.chat IS TRUE AS chat,
                   COALESCE((t.lease_token IS NULL AND t.lease_expires_at IS NULL AND NOT t.cancel_requested
                     AND NOT t.ai AND NOT t.auto_approve AND t.goal_id IS NULL AND t.plan IS NULL
@@ -80,13 +82,18 @@ async fn lock(
            LEFT JOIN LATERAL (
                 SELECT p.id, NOT (p.data ? 'native_exec_forced') AS dispatched,
                     p.data ? 'native_chat_work_link' AS chat,
+                    i.authority->'manual_driver'='true'::jsonb AS claude,
                     (p.data->'native_text_only'='true'::jsonb
                      AND p.data#>'{agent_run,native_text_only}'='true'::jsonb) AS text_only,
                     (i.status='interrupted' OR p.status='CANCELLED') AND p.data ? 'native_tools' AS interrupted_tools,
                     CASE WHEN p.status='WAITING_APPROVAL' THEN p.data->'native_wait' END AS waiting,
                     CASE WHEN p.status='WAITING_CHILDREN' THEN p.data->'native_children' END AS children,
-                    CASE WHEN p.status IN ('CANCELLED','WAITING_APPROVAL','WAITING_CHILDREN') OR (i.status='interrupted' AND p.data ? 'native_tools') THEN i.request END AS paused_request,
-                    CASE WHEN p.status IN ('CANCELLED','WAITING_APPROVAL','WAITING_CHILDREN') OR (i.status='interrupted' AND p.data ? 'native_tools') THEN p.data#>'{native_text,claim}' END AS paused_claim
+                    CASE WHEN p.status IN ('CANCELLED','WAITING_APPROVAL','WAITING_CHILDREN')
+                           OR (i.status='interrupted' AND p.data ? 'native_tools')
+                           OR i.authority->'manual_driver'='true'::jsonb THEN i.request END AS paused_request,
+                    CASE WHEN p.status IN ('CANCELLED','WAITING_APPROVAL','WAITING_CHILDREN')
+                           OR (i.status='interrupted' AND p.data ? 'native_tools')
+                           OR i.authority->'manual_driver'='true'::jsonb THEN p.data#>'{native_text,claim}' END AS paused_claim
                 FROM public.work_attempts p JOIN public.llm_inferences i
                    ON i.id=CASE WHEN pg_input_is_valid(p.data#>>'{native_text,inference_id}','uuid')
                                  THEN (p.data#>>'{native_text,inference_id}')::uuid END
@@ -130,7 +137,19 @@ async fn lock(
                         AND i.status IN ('completed','failed','stopped','interrupted')
                         AND NOT(p.data ?| ARRAY['agent_checkpoint','native_tools','native_wait','native_mutations']))
                     )
-                    AND p.data#>>'{native_text,claim,driver}'='internal'
+                    AND ((p.data#>>'{native_text,claim,driver}'='internal'
+                            AND i.authority->'manual_driver' IS DISTINCT FROM 'true'::jsonb)
+                        OR (p.data#>>'{native_text,claim,driver}'='claude_embedded'
+                            AND i.authority->'manual_driver'='true'::jsonb
+                            AND t.requester_user_id=a.user_id AND t.project_task_id IS NULL
+                            AND i.requester_user_id=t.requester_user_id
+                            AND p.status='ERROR' AND p.data->'native_exec_forced'='true'::jsonb
+                            AND t.dispatch_result->>'driver_code'='claude_embedded'
+                            AND NOT (p.data ?| ARRAY['native_tools','agent_checkpoint','native_mutations',
+                                'native_wait','native_children','native_chat_work_link','native_text_only'])
+                            AND NOT EXISTS (SELECT FROM public.llm_calls c WHERE c.work_attempt_id=p.id
+                               AND (c.status='running' OR c.tool_calls<>'[]'::jsonb
+                                    OR c.finish_reason IN ('tool_use','pause_turn')))))
                     AND p.data#>'{native_text,claim,work_id}'=to_jsonb(t.id)
                     AND p.data#>'{native_text,claim,attempt_id}'=to_jsonb(p.id)
                     AND i.request->>'purpose'='agent.exec' AND i.request#>>'{output,kind}'='text'
@@ -363,18 +382,23 @@ async fn reserve(
     if !active.contains(&requester) || !active.contains(&ticket.requested_by) {
         return Err(LaunchError::Unsupported);
     }
-    let target = catalog::resolve_execution(
+    // Never switch an interrupted turn to a different harness. A Claude
+    // restart is admitted only for a frozen request with no tool activity.
+    let driver = if work.claude {
+        WorkDriver::ClaudeEmbedded
+    } else {
+        WorkDriver::Internal
+    };
+    let target = catalog::resolve_target(
         tx,
         work.agent_id,
         requester,
         effort,
         work.reasoning_effort_override.as_deref(),
         encryption,
+        driver,
     )
     .await?;
-    if target.driver != WorkDriver::Internal {
-        return Err(LaunchError::Unsupported);
-    }
     check_capacity(
         tx,
         id,
@@ -395,7 +419,7 @@ async fn reserve(
         skill_admission::configure(&mut request, data["language"].as_str().unwrap_or("en"));
     }
     if let Some(frozen) = work.paused_request {
-        // A pause retains the original model and request budget. Only the
+        // A continuation retains its model and request budget. Only the
         // attempt identity and lease change when a fresh execution opens.
         let old: WorkClaim =
             serde_json::from_value(work.paused_claim.ok_or(LaunchError::Unsupported)?)
@@ -403,7 +427,11 @@ async fn reserve(
         let mut previous_request: InferenceRequest =
             serde_json::from_value(frozen).map_err(|_| LaunchError::Unsupported)?;
         if old.attempt_id != previous
+            || old.driver != driver
+            || old.agent_id != work.agent_id
+            || old.work_id != id
             || !old.permits(&previous_request)
+            || old.model_id != run.claim.model_id
             || old.model_code != run.claim.model_code
             || !old.request_limit.is_some_and(|n| (1..=500).contains(&n))
         {
@@ -424,6 +452,13 @@ async fn reserve(
     let number = work.count.checked_add(1).ok_or(LaunchError::Unsupported)?;
     let mut admission = tx.begin().await?;
     let result = async {
+        if work.claude
+            && (!authorize::lock_any(&mut admission, ticket.requested_by, None, &["WORK_EDIT"]).await?
+                || (ticket.requested_by != work.owner
+                    && !authorize::lock_any(&mut admission, ticket.requested_by, None, &["AGENT_MANAGE_ALL"]).await?))
+        {
+            return Err(LaunchError::Forbidden);
+        }
         persist_execution(
             &mut admission,
             &run,

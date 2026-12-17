@@ -30,8 +30,16 @@ mod openai;
 mod plan;
 mod plan_sequence;
 
+async fn response(request: reqwest::RequestBuilder, expected: StatusCode) -> Value {
+    let response = request.send().await.unwrap();
+    let status = response.status();
+    let body = response.text().await.unwrap();
+    assert_eq!(status, expected, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
 #[tokio::test]
-#[ignore = "requires the synchronized disposable Rust integration database"]
+#[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical_work() {
     let pool = PgPoolOptions::new()
         .max_connections(8)
@@ -49,7 +57,9 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
     let upstream_url = format!("http://{}/v1", listener.local_addr().unwrap());
     let calls = Arc::new(AtomicUsize::new(0));
     let upstream = Router::new()
-        .route("/v1/chat/completions", post(model))
+        .route("/v1/chat/completions", post(dispatcher_reply))
+        .route("/v1/messages", post(executor_reply))
+        .route("/v1/messages/count_tokens", post(|| async { Json(json!({"input_tokens":7})) }))
         .with_state(calls.clone());
     let upstream_work = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
 
@@ -80,6 +90,19 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
     .execute(&pool)
     .await
     .unwrap();
+    let master = std::env::var("ENCRYPTION_MASTER_KEY")
+        .unwrap_or_else(|_| "synthetic legacy master passphrase 01".to_owned());
+    let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
+    let executor: i32 = sqlx::query_scalar(
+        "INSERT INTO public.llm_providers(name,catalog_code,base_url,api_key,max_concurrent_calls)
+         VALUES($1,'anthropic-api',$2,$3,1) RETURNING id",
+    )
+    .bind(format!("Synthetic Work executor {fixture}"))
+    .bind(&upstream_url)
+    .bind(encryption.encrypt("synthetic-executor-provider-key"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let provider: i32 = sqlx::query_scalar(
         "INSERT INTO public.llm_providers(name,base_url,max_concurrent_calls)
          VALUES($1,$2,1) RETURNING id",
@@ -93,7 +116,7 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
         "INSERT INTO public.llms(llm_provider_id,code,llm_name,label)
          VALUES($1,$2,'fixture-work-model','Synthetic Work') RETURNING id",
     )
-    .bind(provider)
+    .bind(executor)
     .bind(format!("work-model-{unique}"))
     .fetch_one(&pool)
     .await
@@ -137,9 +160,6 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
     .fetch_one(&pool)
     .await
     .unwrap();
-    let master = std::env::var("ENCRYPTION_MASTER_KEY")
-        .unwrap_or_else(|_| "synthetic legacy master passphrase 01".to_owned());
-    let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
     let signing_key = params::auth_key(&pool, &encryption).await.unwrap();
     let shutdown = CancellationToken::new();
     let state = AppState {
@@ -148,14 +168,18 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
         encryption: Some(encryption.clone()),
         shutdown: shutdown.clone(),
     };
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await.unwrap();
     let base = format!("http://{}/api/work", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         let api = routes()
             .nest("/pilot", coexist_routes())
+            .merge(crate::app::llm::embedded_anthropic::routes())
             .merge(crate::app::agent::openai::routes())
             .merge(native_text::openai::routes().layer(axum::Extension(crate::bridge::n8n::EXECUTION_LOOKUP)));
-        axum::serve(listener, api.with_state(state)).await.unwrap()
+        axum::serve(
+            listener,
+            api.with_state(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        ).await.unwrap()
     });
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
@@ -397,11 +421,6 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
     assert_eq!(work_counts(&pool, agent, &users).await, (2, 0, 0, 0));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
-    let work_worker = tokio::spawn(native_text::serve(
-        pool.clone(),
-        Some(encryption.clone()),
-        shutdown.clone(),
-    ));
     let pending = client
         .post(format!("{base}/{stopped}/resume"))
         .bearer_auth(&owner_token)
@@ -441,6 +460,12 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
     assert_eq!(cancelled.status(), StatusCode::OK);
     let cancelled: Value = serde_json::from_str(&cancelled.text().await.unwrap()).unwrap();
     assert_eq!(cancelled["outcome"], "ERROR");
+    // Make cancellation before pickup deterministic for the embedded worker.
+    let work_worker = tokio::spawn(native_text::serve(
+        pool.clone(),
+        Some(encryption.clone()),
+        shutdown.clone(),
+    ));
     tokio::time::timeout(Duration::from_secs(5), async {
         while sqlx::query_scalar::<_, bool>(
             "SELECT lease_token IS NOT NULL FROM public.work WHERE id=$1",
@@ -821,6 +846,8 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
     shutdown.cancel();
     llm_worker.await.unwrap();
     work_worker.await.unwrap();
+    sqlx::query("UPDATE public.llm_providers SET catalog_code=NULL WHERE id=$1")
+        .bind(executor).execute(&pool).await.unwrap();
     match active_profile {
         Some(value) => {
             sqlx::query("UPDATE public.params SET value=$1 WHERE name='llm_profile_id'")
@@ -888,15 +915,15 @@ fn token(user: i32, email: &str, role: i32, key: &str) -> String {
     .unwrap()
 }
 
-async fn model(
-    State(calls): State<Arc<AtomicUsize>>,
+async fn dispatcher_reply(
     Json(request): Json<Value>,
 ) -> impl IntoResponse {
     let prompt = request["messages"].as_array().unwrap().last().unwrap()["content"]
         .as_str()
         .unwrap();
     assert_eq!(request["temperature"], 0.0);
-    if request["model"] == "fixture-work-dispatch-model" {
+    assert_eq!(request["model"], "fixture-work-dispatch-model");
+    {
         let tools = request["tools"].as_array().expect("dispatcher result tool");
         assert_eq!(tools.len(), 1);
         let tool = &tools[0]["function"];
@@ -932,12 +959,26 @@ async fn model(
             "model":"fixture-work-dispatch-model","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],
             "usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}
         });
-        return (
+        (
             [(CONTENT_TYPE, "text/event-stream")],
             format!("data: {tool_call}\n\ndata: {end}\n\ndata: [DONE]\n\n"),
-        );
+        )
     }
+}
+
+async fn executor_reply(
+    State(calls): State<Arc<AtomicUsize>>,
+    headers: HeaderMap,
+    Json(request): Json<Value>,
+) -> impl IntoResponse {
+    assert_eq!(headers.get("x-api-key").unwrap(), "synthetic-executor-provider-key");
     assert_eq!(request["model"], "fixture-work-model");
+    assert_eq!(request["stream"], true);
+    let content = &request["messages"].as_array().unwrap().last().unwrap()["content"];
+    let prompt = content.as_str().or_else(|| {
+        content.as_array()?.iter().rev().filter_map(|b| b["text"].as_str())
+            .find(|t| !t.starts_with("<system-reminder>"))
+    }).expect("Work prompt");
     if prompt.contains("Synthetic API") {
         assert!(!prompt.contains("galaris_process_context"));
         assert!(
@@ -958,20 +999,13 @@ async fn model(
             "{prompt}"
         );
     }
-    calls.fetch_add(1, Ordering::SeqCst);
-    let text = json!({
-        "id":"completion_fixture", "object":"chat.completion.chunk", "created":1,
-        "model":"fixture-work-model","choices":[{"index":0,"delta":{
-            "role":"assistant","content":"Synthetic Work answer"
-        },"finish_reason":null}]
-    });
-    let end = json!({
-        "id":"completion_fixture", "object":"chat.completion.chunk", "created":1,
-        "model":"fixture-work-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],
-        "usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}
-    });
-    (
-        [(CONTENT_TYPE, "text/event-stream")],
-        format!("data: {text}\n\ndata: {end}\n\ndata: [DONE]\n\n"),
+    let turn = calls.fetch_add(1, Ordering::SeqCst);
+    claude::message(
+        "fixture-work-model",
+        turn as u64,
+        json!({"type":"text","text":""}),
+        json!({"type":"text_delta","text":"Synthetic Work answer"}),
+        "end_turn",
+        (7, 3),
     )
 }

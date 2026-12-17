@@ -1,0 +1,186 @@
+//! The SDK waits for an MCP response while the owning Work keeps its lease.
+//! Neither SSH nor human decisions hold an open transaction or provider slot.
+use super::*;
+use std::time::Duration;
+
+impl WorkTools {
+    pub(crate) async fn execute(
+        &self,
+        tool: WorkTool,
+        id: String,
+        input: Map<String, Value>,
+    ) -> Result<(String, bool), InferenceError> {
+        tokio::select! {
+            biased;
+            _ = self.cancellation.cancelled() => Err(InferenceError::Cancelled),
+            result = Box::pin(self.dispatch(tool,id,input)) => result,
+        }
+    }
+
+    async fn dispatch(
+        &self,
+        tool: WorkTool,
+        id: String,
+        input: Map<String, Value>,
+    ) -> Result<(String, bool), InferenceError> {
+        if !self.entries.iter().any(|entry| entry.name == tool.name()) {
+            return Err(DENIED);
+        }
+        let context = Context::Work {
+            claim: self.claim.clone(),
+            lease_token: self.lease,
+        };
+        let key = self.key.as_ref();
+        let mut tx = self.pool.begin().await.map_err(|_| STORAGE)?;
+        let entries = self.grant.recheck(&mut tx, &context, key).await?;
+        let inference_id = self.live_inference(&mut tx).await?;
+        let mut receipts = verified(&mut tx, &context, key).await?;
+        if receipts.len() >= self.grant.limit as usize {
+            return Err(InferenceError::BudgetExhausted);
+        }
+        if receipts
+            .iter()
+            .any(|receipt| receipt.call.tool_call_id == id)
+        {
+            return Err(DENIED);
+        }
+        let definition = entries
+            .into_iter()
+            .find(|entry| entry.name == tool.name())
+            .ok_or(DENIED)?;
+        let call = self.physical_call(&mut tx, id, &definition, input).await?;
+        let mut binding = definition.binding;
+        let mut approval_id = None;
+        if is_peer(&call) {
+            return Err(DENIED);
+        }
+        if matches!(call.tool_name.as_str(), "mail_process" | "mail_reply" | "mail_forward"
+            | "mail_send" | "mail_set_flags" | "mail_move" | "mail_trash")
+        {
+            Box::pin(prepare_mail_processing(&mut tx, &context, &mut binding, &call, key)).await?;
+        }
+        if !binding.ask && !browser::needs_observation(&binding) {
+            let previous = receipts.len();
+            let operation = call.operation_id;
+            Box::pin(crate::app::llm::worker::execute_work_tool(
+                &self.pool, tx, context.clone(), &self.parent, &self.request, key, &self.cancellation,
+                call, binding, receipts,
+            )).await?;
+            // Release only the committed receipt for this exact callback.
+            tx = self.pool.begin().await.map_err(|_| STORAGE)?;
+            self.grant.recheck(&mut tx, &context, key).await?;
+            if self.live_inference(&mut tx).await? != inference_id {
+                return Err(DENIED);
+            }
+            let verified = verified(&mut tx, &context, key).await?;
+            let receipt = verified.last().ok_or(DENIED)?;
+            if verified.len() != previous + 1 || receipt.call.operation_id != operation {
+                return Err(DENIED);
+            }
+            tx.commit().await.map_err(|_| STORAGE)?;
+            return Ok((text(&receipt.content), receipt.rejected));
+        }
+        if browser::needs_observation(&binding) {
+            let plan = Box::pin(browser::observation_plan(&mut tx, &context, &binding, &call)).await?;
+            let signature = plan.signature();
+            tx.commit().await.map_err(|_| STORAGE)?;
+            let result = Box::pin(plan.observe()).await?;
+            tx = self.pool.begin().await.map_err(|_| STORAGE)?;
+            self.grant.recheck(&mut tx, &context, key).await?;
+            let fresh = Box::pin(browser::observation_plan(&mut tx, &context, &binding, &call)).await?;
+            if fresh.signature() != signature {
+                return Err(DENIED);
+            }
+            browser::bind_observation(&mut binding, &result)?;
+        }
+        let outcome = if command(&binding.name) && let Err(error) = validate(&binding, &call, &receipts) {
+            if !matches!(error, InferenceError::InvalidRequest(_)) {
+                return Err(error);
+            }
+            rejected()
+        } else {
+            let outcome = Box::pin(invoke_with_approval(
+                &mut tx, &context, &binding, &call, key,
+            ))
+            .await?;
+            if let Outcome::ApprovalRequired(request_id) = outcome {
+                let held = WaitingTool {
+                    claim: self.claim.clone(),
+                    lease_token: self.lease,
+                    inference_id,
+                    request_id,
+                    requester: authorize_work(&mut tx, &self.claim).await?.requester_user_id.ok_or(DENIED)?,
+                    binding: binding.clone(),
+                    call: call.clone(),
+                    continuation: json!({"version":1,"driver":"claude_embedded","attempt":self.attempt}),
+                };
+                checkpoint::save_wait(&mut tx, &held, key).await?;
+                tx.commit().await.map_err(|_| STORAGE)?;
+                approval_id = Some(request_id);
+                Box::pin(self.wait(&context, &held)).await?;
+                tx = self.pool.begin().await.map_err(|_| STORAGE)?;
+                Box::pin(resume(&mut tx, &context, &binding, &call, request_id, key)).await?
+            } else {
+                outcome
+            }
+        };
+        let (content, rejected) = match outcome {
+            Outcome::Completed(value) => (value, false),
+            Outcome::Rejected(value) => (value, true),
+            Outcome::ApprovalRequired(_) => return Err(DENIED),
+        };
+        self.grant.recheck(&mut tx, &context, key).await?;
+        if self.live_inference(&mut tx).await? != inference_id {
+            return Err(DENIED);
+        }
+        journal::complete(&mut tx, &call, rejected).await?;
+        let reply = text(&content);
+        receipts.push(ToolReceipt {
+            call,
+            binding,
+            content,
+            rejected,
+            approval: approval_id,
+            memory_query: None,
+            attachment: None,
+        });
+        for receipt in &receipts {
+            Box::pin(receipt.verify(&mut tx, &context, key)).await?;
+        }
+        checkpoint::save_tools(&mut tx, &self.claim, self.lease, &receipts, key, |_| {
+            Ok(None)
+        })
+        .await?;
+        tx.commit().await.map_err(|_| STORAGE)?;
+        Ok((reply, rejected))
+    }
+
+    async fn wait(&self, context: &Context, held: &WaitingTool) -> Result<(), InferenceError> {
+        let key = self.key.as_ref();
+        loop {
+            let mut tx = self.pool.begin().await.map_err(|_| STORAGE)?;
+            let waiting = pending(&mut tx, held.request_id).await?;
+            if waiting {
+                tx.commit().await.map_err(|_| STORAGE)?;
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                continue;
+            }
+            self.grant.recheck(&mut tx, context, key).await?;
+            self.live_inference(&mut tx).await?;
+            let job = Box::pin(prepare_dispatch(
+                &mut tx,
+                context,
+                &held.binding,
+                &held.call,
+                held.request_id,
+                key,
+            ))
+            .await?;
+            tx.commit().await.map_err(|_| STORAGE)?;
+            if let Some(job) = job {
+                Box::pin(job.execute(&self.pool, key, self.cancellation.clone())).await?;
+            }
+            return Ok(());
+        }
+    }
+}

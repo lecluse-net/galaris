@@ -110,7 +110,7 @@ async fn messages(
     headers: HeaderMap,
     body: Result<Json<Map<String, Value>>, JsonRejection>,
 ) -> Result<Response, GatewayError> {
-    let Json(body) =
+    let Json(mut body) =
         body.map_err(|_| InferenceError::InvalidRequest("Invalid Claude Messages request."))?;
     let encryption = state
         .encryption
@@ -120,7 +120,7 @@ async fn messages(
 
     // Load provider configuration without retaining a domain row lock or a
     // second checkout from the SQL pool. Recheck the origin for the physical call.
-    let (authority, model) = resolve_model(&state, &origin, encryption, false).await?;
+    let (authority, model) = resolve_model(&state, &origin, encryption, &mut body, false).await?;
 
     let (body, tools) = provider_body_for_grant(
         body,
@@ -153,7 +153,7 @@ async fn messages(
             &mut transaction,
             encryption,
             authority.requester_user_id,
-            tools,
+            tools.clone(),
             &body,
         )
         .await?;
@@ -186,7 +186,7 @@ async fn messages(
             &mut transaction,
             encryption,
             authority.requester_user_id,
-            tools,
+            tools.clone(),
             &body,
         )
         .await?;
@@ -201,6 +201,7 @@ async fn messages(
         started: Instant::now(),
         deadline: Instant::now() + Duration::from_secs(timeout_minutes * 60),
         next_keepalive: Instant::now() + KEEPALIVE,
+        console: origin.claims.work_tools.map(|_| (state.pool.clone(), encryption.clone())),
         shutdown: state.shutdown,
         settlement_cancelled: None,
     };
@@ -250,14 +251,14 @@ async fn count_tokens(
     headers: HeaderMap,
     body: Result<Json<Map<String, Value>>, JsonRejection>,
 ) -> Result<Json<Value>, GatewayError> {
-    let Json(body) =
+    let Json(mut body) =
         body.map_err(|_| InferenceError::InvalidRequest("Invalid Claude token count request."))?;
     let encryption = state
         .encryption
         .as_deref()
         .ok_or(InferenceError::Forbidden)?;
     let origin = EmbeddedOrigin::authenticate_request(encryption, peer, &headers, Some(&body))?;
-    let (authority, model) = resolve_model(&state, &origin, encryption, true).await?;
+    let (authority, model) = resolve_model(&state, &origin, encryption, &mut body, true).await?;
     let (body, tools) = count_body_for_grant(
         body,
         &model.model_name,
@@ -282,7 +283,7 @@ async fn count_tokens(
             &mut transaction,
             encryption,
             authority.requester_user_id,
-            tools,
+            tools.clone(),
             &body,
         )
         .await?;
@@ -350,10 +351,29 @@ async fn resolve_model(
     state: &AppState,
     origin: &EmbeddedOrigin,
     encryption: &Encryption,
+    body: &mut Map<String, Value>,
     count_only: bool,
 ) -> Result<(EmbeddedAuthority, AdmittedModel), GatewayError> {
     let mut transaction = state.pool.begin().await.map_err(StoreError::from)?;
     let authority = origin.authorize(&mut transaction, encryption).await?;
+    if let Some(grant) = origin.claims.work_tools {
+        let super::Scope::Work(work) = origin.scope else {
+            return Err(InferenceError::Forbidden.into());
+        };
+        let context = super::Context::Work {
+            claim: origin.work_claim(work),
+            lease_token: origin.claims.work_lease_token.ok_or(InferenceError::Forbidden)?,
+        };
+        // CLI declarations are untrusted, including on the token counting route.
+        let definitions = Box::pin(grant.recheck(&mut transaction, &context, encryption)).await?;
+        for entry in body.get_mut("tools").and_then(Value::as_array_mut).into_iter().flatten() {
+            let name = entry["name"].as_str().and_then(|s| s.strip_prefix("mcp__galaris__"))
+                .ok_or(InferenceError::Forbidden)?;
+            let tool = definitions.iter().find(|d| d.name == name).ok_or(InferenceError::Forbidden)?;
+            entry["description"] = json!(tool.description);
+            entry["input_schema"] = tool.schema.clone();
+        }
+    }
     transaction.commit().await.map_err(StoreError::from)?;
     let model = if count_only {
         crate::app::llm::model_admission::admit_model_for_count(
@@ -482,6 +502,7 @@ fn stream_reply(mut upstream: reqwest::Response, mut pending: PendingCall) -> Re
 }
 
 struct PendingCall {
+    console: Option<(sqlx::PgPool, Encryption)>,
     store: InferenceStore,
     call: Option<DetachedCall>,
     receipt: Receipt,
@@ -525,6 +546,12 @@ impl PendingCall {
 
     async fn finish(&mut self, cancelled: bool) -> Result<(), InferenceError> {
         let call = self.call.as_ref().ok_or(InferenceError::Storage)?;
+        if let Some((pool, key)) = self.console.take()
+            && self.receipt.result.success && !cancelled
+            && self.receipt.finish_reason.as_deref() == Some("tool_use")
+        {
+            crate::app::mcp::native::console::work::attest(&pool, &key, call.id(), &self.receipt.result.messages).await?;
+        }
         self.settlement_cancelled = Some(cancelled);
         let result = &mut self.receipt.result;
         result.execution_time = self.started.elapsed().as_secs_f64();

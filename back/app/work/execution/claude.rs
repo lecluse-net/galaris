@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use chrono::Utc;
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use sqlx::PgPool;
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
@@ -92,8 +92,9 @@ pub(crate) async fn stream_claude(
         );
     }
     let cancellation = cancellation.child_token();
+    let claim = std::sync::Arc::new(claim);
     let started = execution
-        .for_attempt(claim.lease.attempt_id)
+        .for_work_attempt(claim.clone())
         .stream_with_cancellation(
             ClaudeClaim::Work(work, work_lease),
             request.clone(),
@@ -129,10 +130,10 @@ fn terminal(result: AIResult) -> AgentStream {
     }))
 }
 
-fn observe(
+pub(super) fn observe(
     pool: PgPool,
     store: InferenceStore,
-    claim: Claim,
+    claim: std::sync::Arc<Claim>,
     work_lease: Uuid,
     request: InferenceRequest,
     events: AgentStream,
@@ -142,14 +143,34 @@ fn observe(
         let _cancel_on_drop = cancellation.clone().drop_guard();
         let mut clock = tokio::time::interval(Duration::from_secs(1));
         clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut control_error = None;
+        // Authorize before polling the SDK for the first time. Later probes
+        // may wait for a Work row held by a tool callback inside events.next().
+        // Keep polling both futures until that callback can commit its receipt.
+        clock.tick().await;
+        let mut control_error = if cancellation.is_cancelled() {
+            None
+        } else {
+            heartbeat(&pool, &store, &claim, &request).await.err()
+        };
+        if control_error.is_some() {
+            cancellation.cancel();
+        }
+        let monitor = async {
+            loop {
+                clock.tick().await;
+                if let Err(error) = heartbeat(&pool, &store, &claim, &request).await {
+                    break error;
+                }
+            }
+        };
+        let mut watch = Box::pin(cancellation.run_until_cancelled(monitor).fuse());
         let id = claim.lease.inference_id;
         let mut events = crate::app::harness::events::AgentAttempt { call_id: request.run_id, attempt_id: claim.lease.attempt_id }.observe(&request, events);
         let mut result = loop {
             tokio::select! {
                 biased;
-                _ = clock.tick(), if !cancellation.is_cancelled() => {
-                    if let Err(error) = heartbeat(&pool, &store, &claim, &request).await {
+                error = &mut watch => {
+                    if let Some(error) = error {
                         control_error = Some(error);
                         cancellation.cancel();
                     }
@@ -165,6 +186,8 @@ fn observe(
                 },
             }
         };
+        // Drop any unfinished probe and its transaction before settlement.
+        drop(watch);
         let origin_error = check_in_flight(&pool, id, &request, &claim.authority).await.err();
         if let Some(error) = origin_error.or(control_error) {
             result.fail(error);

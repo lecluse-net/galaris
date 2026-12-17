@@ -437,8 +437,7 @@ async fn configured_driver(
     .fetch_optional(&mut **db)
     .await?;
     match driver.as_deref() {
-        Some("internal") => Ok(DeepDriver::Internal),
-        Some("claude_embedded") if encryption.is_some() => Ok(DeepDriver::ClaudeEmbedded),
+        Some("internal" | "claude_embedded") if encryption.is_some() => Ok(DeepDriver::ClaudeEmbedded),
         _ => Err(TextRejection::Unsupported),
     }
 }

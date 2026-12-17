@@ -57,21 +57,20 @@ pub(super) async fn reserve(
     } else {
         Effort::Standard
     };
-    let target = catalog::resolve_execution(
+    let execute = dispatch.is_some_and(|d| d["decision"]["route"] == "EXEC");
+    let target = catalog::resolve_target(
         tx,
         work.agent_id,
         requester,
         effort,
         reasoning_override.as_deref(),
         encryption,
+        WorkDriver::for_execution(execute),
     )
     .await?;
-    if target.driver != WorkDriver::Internal {
-        return Err(LaunchError::Unsupported);
-    }
     // The standard direct successor uses the originally frozen inference. Do
     // not use a model or execution policy that changed while dispatch waited.
-    if effort == Effort::Standard && dispatch.is_some_and(|d| d["decision"]["route"] == "EXEC") {
+    if effort == Effort::Standard && execute {
         let claim = &frozen.executor_claim;
         let language = match frozen.language {
             Language::En => "en",
@@ -94,13 +93,13 @@ pub(super) async fn reserve(
             return Err(LaunchError::Unsupported);
         }
     }
-    if work.deferred {
+    if work.deferred || execute {
         check_capacity(tx, work.work_id, work.agent_id, owner, target.parallel_work_items).await?;
     } else {
         // The current phase still owns its concurrency slot.
         native_budget::admit(tx, work.work_id).await?;
     }
-    Ok((effort == Effort::High).then_some(target))
+    Ok((execute && effort == Effort::High).then_some(target))
 }
 
 pub(super) async fn deny(

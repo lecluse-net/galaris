@@ -290,8 +290,9 @@ pub(super) const PROVIDERS: &[Provider] = &[
             "local_interrupt",
             "checkpoints",
             "resume",
+            "console_execution",
         ],
-        stored_controls: &["console_execution"],
+        stored_controls: &[],
         max_parallel_tasks: Some(1),
         declared_driver: Some(DriverDeclaration {
             label_key: "agent.harnessClaudeEmbedded",

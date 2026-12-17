@@ -273,6 +273,9 @@ async fn postgres_agent_creation_http_is_scoped_and_atomic()
         StatusCode::BAD_REQUEST,
     )
     .await;
+    let mut missing = body.clone();
+    missing["work_harness_id"] = json!(uuid::Uuid::new_v4());
+    expect(add(&editor, missing), StatusCode::NOT_FOUND).await;
     expect(add(&editor, json!({"title_id":title,"first_name":"Synthetic","code":code,"authorization_version":7})), StatusCode::UNPROCESSABLE_ENTITY).await;
     expect(
         add(
@@ -296,6 +299,17 @@ async fn postgres_agent_creation_http_is_scoped_and_atomic()
     assert_eq!(created["last_name"], "");
     assert_eq!(created["agent_driver"], "internal");
     assert_eq!(created.get("work_harness_id"), Some(&Value::Null));
+
+    let endpoint = uuid::Uuid::new_v4();
+    sqlx::query("INSERT INTO public.harnesses
+        (id,name,provider_code,driver_code,enabled,model,base_url)
+        VALUES ($1,$2,'openai_messages','openai_messages',true,'synthetic-model','https://example.invalid/v1')")
+        .bind(endpoint).bind(format!("Synthetic {endpoint}")).execute(&pool).await?;
+    let external = expect(add(&editor, json!({
+        "title_id":title,"first_name":"Synthetic","code":format!("ext-{tag}"),"work_harness_id":endpoint
+    })), StatusCode::CREATED).await;
+    assert_eq!(external["agent_driver"], "openai_messages");
+    assert_eq!(external["work_harness_id"], json!(endpoint));
     assert_eq!(created["profile_id"], Value::Null);
     assert_eq!(
         expect(
@@ -426,7 +440,7 @@ async fn postgres_agent_creation_http_is_scoped_and_atomic()
         transferred["personality"],
         "<p>Synthetic <strong>style</strong></p>"
     );
-    assert_eq!(transferred["agent_driver"], "claude_embedded");
+    assert_eq!(transferred["agent_driver"], "internal");
     let new_id = transferred["id"].as_i64().unwrap() as i32;
     let creator: Option<i32> = sqlx::query_scalar("SELECT created_by FROM agents WHERE id=$1")
         .bind(new_id)

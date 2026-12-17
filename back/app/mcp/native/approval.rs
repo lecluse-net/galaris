@@ -26,12 +26,20 @@ pub(super) fn invalid_message(binding: &Binding) -> &'static str {
     } else if binding.name == caps::FILE_CREATE.name && binding.context_hash.is_some() {
         "Supply a complete UTF-8 SKILL.md with valid YAML frontmatter for the requested Service."
     } else if binding.name == caps::FILE_CREATE.name {
-        "Invalid Data document. Supply complete UTF-8 JSON with a valid name and collection URI."
+        "Invalid document. For text, set path to exactly document:// and supply a complete UTF-8 HTML fragment. For data, use data:// with complete JSON. Supply the title in name, never in the collection URI."
     } else {
         "Invalid directory arguments."
     }
 }
 
+/// Previously sealed approval refusals used a Data-only correction, even for text.
+pub(super) fn is_invalid_message(binding: &Binding, text: &str) -> bool {
+    text == invalid_message(binding)
+        || (binding.ask
+            && binding.name == caps::FILE_CREATE.name
+            && binding.context_hash.is_none()
+            && text == "Invalid Data document. Supply complete UTF-8 JSON with a valid name and collection URI.")
+}
 
 pub(super) fn refused(binding: &Binding) -> &'static str {
     if console::command(&binding.name) {
@@ -380,7 +388,6 @@ pub(crate) fn work_proposal(
                 } else {
                     EffectPolicy::Read
                 })
-        || claim.driver != WorkDriver::Internal
         || call.tool_call_id.trim().is_empty()
         || binding.agent != claim.agent_id
         || binding.run != claim.run_id

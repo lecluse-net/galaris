@@ -133,6 +133,16 @@ pub(crate) async fn verify_publication(
         crate::app::mcp::native::verify_sensitive_context(tx, &context, &bindings).await?;
     }
     let Some(proof) = proof else { return Ok(()) };
+    verified_tools(tx, claim, &context, proof, key).await.map(drop)
+}
+
+pub(crate) async fn verified_tools(
+    tx: &mut Transaction<'_, Postgres>,
+    claim: &WorkClaim,
+    context: &crate::app::mcp::native::Context,
+    proof: &Value,
+    key: &Encryption,
+) -> Result<Vec<ToolReceipt>, InferenceError> {
     let sealed = proof["record"].as_str().ok_or(InferenceError::Forbidden)?;
     let text = key.decrypt(sealed).map_err(|_| InferenceError::Forbidden)?;
     let (work, attempt, run, receipts): (Uuid, Uuid, Uuid, Vec<ToolReceipt>) =
@@ -142,10 +152,10 @@ pub(crate) async fn verify_publication(
     {
         return Err(InferenceError::Forbidden);
     }
-    for receipt in receipts {
-        receipt.verify(tx, &context, key).await?;
+    for receipt in &receipts {
+        Box::pin(receipt.verify(tx, context, key)).await?;
     }
-    Ok(())
+    Ok(receipts)
 }
 
 /// Only a standalone forced EXEC has a domain scheduler that can re-admit the

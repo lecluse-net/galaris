@@ -1,4 +1,4 @@
-//! Virtual SDK MCP server for the admitted Claude Deep directory reads.
+//! Virtual SDK MCP server for Deep directory reads or Work Console commands.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -23,8 +23,9 @@ use crate::{
             inference::DeepClaim,
         },
         harness::contracts::{
-            AIMessage, InferenceError, InferenceRequest, MessageType, StreamMode,
+            AIMessage, InferenceError, InferenceOrigin, InferenceRequest, MessageType, StreamMode,
         },
+        mcp::native::console::work::{WorkTool, WorkTools},
         services::team_directory::{DirectoryRead, DirectoryReads, PolicyScope},
     },
     core::params::crypto::Encryption,
@@ -206,7 +207,61 @@ async fn capture_proposal(
     })
 }
 
-pub(super) enum Directory {
+#[derive(Clone)]
+pub(super) enum Allowed {
+    Directory(DirectoryReads),
+    Work(std::sync::Arc<std::collections::BTreeSet<String>>),
+}
+
+impl From<DirectoryReads> for Allowed {
+    fn from(reads: DirectoryReads) -> Self { Self::Directory(reads) }
+}
+
+impl Allowed {
+    pub(super) fn contains(&self, name: &str) -> bool {
+        match self {
+            Self::Directory(reads) => DirectoryRead::from_wire_name(name).is_some_and(|read|reads.contains(read)),
+            Self::Work(names) => names.contains(name),
+        }
+    }
+
+    fn admit(self, name: &str, input:&Value) -> Option<String> {
+        if !self.contains(name) { return None; }
+        match self {
+            Self::Directory(_) => DirectoryRead::from_wire_name(name)
+                .filter(|read|read.valid_arguments(input)).map(|read|read.name().to_owned()),
+            Self::Work(_) => WorkTool::from_wire_name(name)
+                .filter(|tool|tool.valid_arguments(input)).map(|tool|tool.name().to_owned()),
+        }
+    }
+
+    pub(super) fn wire_names(self) -> Vec<String> {
+        match self {
+            Self::Directory(reads) => reads.iter().map(|read|read.wire_name().into()).collect(),
+            Self::Work(names) => names.iter().cloned().collect(),
+        }
+    }
+
+}
+
+impl MountedTools {
+    fn definitions(&self) -> Vec<Value> {
+        if let Self::Work(work) = self {
+            return work.definitions().map(|tool| json!({
+                "name":tool.name,"description":tool.description,"inputSchema":tool.schema,
+            })).collect();
+        }
+        match self.allowed() {
+            Allowed::Directory(reads) => reads.iter().map(|read|json!({
+                "name":read.name(),"description":read.description(),"inputSchema":read.schema(),
+            })).collect(),
+            Allowed::Work(_) => unreachable!(),
+        }
+    }
+}
+
+pub(super) enum MountedTools {
+    Work(Box<WorkTools>),
     Enabled {
         list: Option<DeepTeamDirectory>,
         members: Option<DeepTeamDirectory>,
@@ -215,10 +270,11 @@ pub(super) enum Directory {
     Propose(DirectoryProposal),
 }
 
-impl Directory {
+impl MountedTools {
     pub(super) fn permits(&self, request: &InferenceRequest, retains_session: bool) -> bool {
         match self {
-            Self::Enabled { .. } => true,
+            Self::Work(work) => !retains_session && work.permits(request),
+            Self::Enabled { .. } => matches!(request.origin, InferenceOrigin::Deep { .. }),
             Self::Propose(proposal) => {
                 retains_session
                     && proposal.claim.origin() == request.origin
@@ -230,6 +286,7 @@ impl Directory {
 
     pub(super) fn request_limit(&self) -> u32 {
         match self {
+            Self::Work(work) => work.request_limit(),
             Self::Enabled {
                 list,
                 members,
@@ -243,8 +300,9 @@ impl Directory {
         }
     }
 
-    pub(super) fn reads(&self) -> DirectoryReads {
+    pub(super) fn allowed(&self) -> Allowed {
         let (list, members, agents) = match self {
+            Self::Work(work) => return Allowed::Work(std::sync::Arc::new(work.definitions().map(|d| format!("mcp__galaris__{}", d.name)).collect())),
             Self::Enabled {
                 list,
                 members,
@@ -259,7 +317,7 @@ impl Directory {
                 if proposal.enabled_list.is_some() {
                     reads.insert(DirectoryRead::List);
                 }
-                return reads;
+                return reads.into();
             }
         };
         let mut reads = DirectoryReads::NONE;
@@ -272,11 +330,12 @@ impl Directory {
         if agents.is_some() {
             reads.insert(DirectoryRead::Agents);
         }
-        reads
+        reads.into()
     }
 }
 
 pub(super) enum CallbackOutcome {
+    Failed(InferenceError),
     Continue(Option<AIMessage>),
     Parked,
 }
@@ -287,7 +346,7 @@ pub(super) fn hooks() -> Value {
 
 #[derive(Default)]
 pub(super) struct ToolCallbacks {
-    proposals: HashMap<String, (DirectoryRead, Map<String, Value>)>,
+    proposals: HashMap<String, (String, Map<String, Value>)>,
     dispatched: HashSet<String>,
     historical: HashSet<String>,
     callback_ids: HashSet<String>,
@@ -306,7 +365,7 @@ impl ToolCallbacks {
         &mut self,
         writer: &mut ChildStdin,
         frame: &Value,
-        directory: &Directory,
+        directory: &MountedTools,
         prompt_sent: bool,
         transcript: Option<(&Path, Uuid)>,
     ) -> Result<CallbackOutcome, InferenceError> {
@@ -326,7 +385,7 @@ impl ToolCallbacks {
         let request = &frame["request"];
         let (body, outcome) = match request["subtype"].as_str() {
             Some("hook_callback") if request["callback_id"] == HOOK => (
-                self.pre_tool(request, prompt_sent, directory.reads()),
+                self.pre_tool(request, prompt_sent, directory.allowed()),
                 CallbackOutcome::Continue(None),
             ),
             Some("mcp_message") if request["server_name"] == "galaris" => {
@@ -353,14 +412,13 @@ impl ToolCallbacks {
         Ok(outcome)
     }
 
-    fn pre_tool(&mut self, request: &Value, prompt_sent: bool, allowed: DirectoryReads) -> Value {
+    fn pre_tool(&mut self, request: &Value, prompt_sent: bool, allowed: impl Into<Allowed>) -> Value {
         let event = &request["input"];
         if prompt_sent
             && event["hook_event_name"] == "PreToolUse"
             && let Some(read) = event["tool_name"]
                 .as_str()
-                .and_then(DirectoryRead::from_wire_name)
-            && allowed.contains(read)
+                .and_then(|name| allowed.into().admit(name, &event["tool_input"]))
             && let Some(id) = request["tool_use_id"]
                 .as_str()
                 .filter(|id| valid_call_id(id))
@@ -370,7 +428,6 @@ impl ToolCallbacks {
             && !self.historical.contains(id)
             && self.proposals.len() + self.dispatched.len() < MAX_PROPOSALS
             && let Some(arguments) = event["tool_input"].as_object()
-            && read.valid_arguments(&event["tool_input"])
         {
             self.proposals.insert(id.into(), (read, arguments.clone()));
             return json!({});
@@ -385,9 +442,9 @@ impl ToolCallbacks {
         &mut self,
         request: &Value,
         prompt_sent: bool,
-    ) -> Option<(DirectoryRead, String, Map<String, Value>)> {
+    ) -> Option<(String, String, Map<String, Value>)> {
         let params = &request["params"];
-        let read = params["name"].as_str().and_then(DirectoryRead::from_name)?;
+        let read = params["name"].as_str()?;
         let id = params["_meta"]["claudecode/toolUseId"]
             .as_str()
             .filter(|id| valid_call_id(id))?;
@@ -402,15 +459,15 @@ impl ToolCallbacks {
         if *expected != read || *observed != arguments {
             return None;
         }
-        self.proposals.remove(id);
+        let (name, _) = self.proposals.remove(id)?;
         self.dispatched.insert(id.into());
-        Some((read, id.into(), arguments))
+        Some((name, id.into(), arguments))
     }
 
     async fn mcp(
         &mut self,
         request: &Value,
-        directory: &Directory,
+        directory: &MountedTools,
         prompt_sent: bool,
         transcript: Option<(&Path, Uuid)>,
     ) -> (Value, CallbackOutcome) {
@@ -432,11 +489,7 @@ impl ToolCallbacks {
             Some("notifications/initialized") if id.is_null() => json!({}),
             Some("ping") if !id.is_null() => json!({}),
             Some("tools/list") if !id.is_null() => {
-                json!({"tools": directory.reads().iter().map(|read| json!({
-                "name": read.name(),
-                "description": read.description(),
-                "inputSchema": read.schema(),
-            })).collect::<Vec<_>>()})
+                json!({"tools": directory.definitions()})
             }
             Some("tools/call") if !id.is_null() => {
                 let Some((read, call_id, args)) = self.take_call(request, prompt_sent) else {
@@ -448,8 +501,26 @@ impl ToolCallbacks {
                         CallbackOutcome::Continue(None),
                     );
                 };
+                if let MountedTools::Work(work) = directory {
+                    let result = match WorkTool::from_name(&read) {
+                        Some(tool) => Box::pin(work.execute(tool, call_id, args)).await,
+                        None => Err(InferenceError::Forbidden),
+                    };
+                    let (content, rejected) = match result {
+                        Ok(outcome) => outcome,
+                        Err(error) => return (mcp_reply(id, tool_result("The Work tool was interrupted.", true)), CallbackOutcome::Failed(error)),
+                    };
+                    self.recorded += 1;
+                    // Private shell input and output stay in the sealed Work
+                    // checkpoint. Only the tool identity is safe to stream.
+                    return (mcp_reply(id, tool_result(&content, rejected)), CallbackOutcome::Continue(None));
+                }
+                let Some(read) = DirectoryRead::from_name(&read) else {
+                    return (mcp_reply(id, tool_result("Invalid directory call.", true)),CallbackOutcome::Failed(InferenceError::Forbidden));
+                };
                 let directory = match directory {
-                    Directory::Enabled {
+                    MountedTools::Work(_) => unreachable!(),
+                    MountedTools::Enabled {
                         list,
                         members,
                         agents,
@@ -458,13 +529,13 @@ impl ToolCallbacks {
                         DirectoryRead::Members => members.as_ref(),
                         DirectoryRead::Agents => agents.as_ref(),
                     },
-                    Directory::Propose(proposal)
+                    MountedTools::Propose(proposal)
                         if read == DirectoryRead::List
                             && proposal.read != DirectoryRead::List =>
                     {
                         proposal.enabled_list.as_ref()
                     }
-                    Directory::Propose(proposal) => {
+                    MountedTools::Propose(proposal) => {
                         let proposed = if read == proposal.read {
                             proposal.park(call_id, args, transcript).await
                         } else {

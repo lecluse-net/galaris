@@ -18,6 +18,7 @@ pub(crate) struct EmbeddedReceiptScope {
     origin: InferenceOrigin,
     purpose: String,
     admitted_at: DateTime<Utc>,
+    inference_attempt: Option<Uuid>,
 }
 
 impl EmbeddedReceiptScope {
@@ -25,6 +26,7 @@ impl EmbeddedReceiptScope {
         request: &InferenceRequest,
         agent_id: i32,
         admitted_at: DateTime<Utc>,
+        inference_attempt: Option<Uuid>,
     ) -> Self {
         Self {
             run_id: request.run_id,
@@ -33,6 +35,7 @@ impl EmbeddedReceiptScope {
             origin: request.origin,
             purpose: request.purpose.clone(),
             admitted_at,
+            inference_attempt,
         }
     }
 
@@ -71,8 +74,12 @@ impl EmbeddedReceiptScope {
             .await
             .map_err(|_| InferenceError::Storage)?;
 
+        // A resumed turn may share the same domain run and admission window.
+        // The gateway owns its physical calls and keeps inference_attempt_id
+        // null. The request event identifies their signed parent.
         let rows: Vec<(Uuid, String)> = sqlx::query_as(
-            "SELECT id, status FROM public.llm_calls
+            "SELECT c.id, c.status FROM public.llm_calls c
+             LEFT JOIN public.llm_call_events e ON e.call_id=c.id AND e.sequence=1
              WHERE agent_run_id = $1 AND agent_id = $2 AND llm_id = $3
                AND purpose = $4 AND correlation_ref = $5
                AND work_id IS NOT DISTINCT FROM $6
@@ -80,7 +87,8 @@ impl EmbeddedReceiptScope {
                AND deep_session_id IS NOT DISTINCT FROM $8
                AND deep_submission_id IS NOT DISTINCT FROM $9
                AND started_at >= $10 AND inference_attempt_id IS NULL
-             ORDER BY started_at, id",
+               AND (e.payload#>>'{producer,parent,attempt_id}') IS NOT DISTINCT FROM $11::uuid::text
+             ORDER BY c.started_at, c.id",
         )
         .bind(self.run_id)
         .bind(self.agent_id)
@@ -92,6 +100,7 @@ impl EmbeddedReceiptScope {
         .bind(deep_session_id)
         .bind(deep_submission_id)
         .bind(self.admitted_at)
+        .bind(self.inference_attempt)
         .fetch_all(&mut *transaction)
         .await
         .map_err(|_| InferenceError::Storage)?;

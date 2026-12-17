@@ -242,7 +242,7 @@ for (const [mode, width] of [['create', 1440], ['edit', 390]]) {
       await expect(dialog).toBeVisible()
       await testInfo.attach('opening-latency', { body: JSON.stringify({ mode, width, milliseconds: Date.now() - started, selectorsPending: pending.length }), contentType: 'application/json' })
       await dialog.getByLabel('First name *', { exact: true }).fill('Lyra')
-      await expect.poll(() => pending.length).toBe(mode === 'create' ? 1 : 3)
+      await expect.poll(() => pending.length).toBe(mode === 'create' ? 2 : 3)
       pending.splice(0).forEach(resolve => resolve())
       await expect(dialog.getByLabel('Human manager *', { exact: true })).toHaveValue(/Test User/)
       await expect(dialog.getByLabel('First name *', { exact: true })).toHaveValue('Lyra')
@@ -373,32 +373,35 @@ test('models load on demand without losing the saved profile, voice or identity 
   } finally { release() }
 })
 
-test('embedded harnesses save, reopen, and switch back to Python', async ({ page }, testInfo) => {
+const endpoint = { id: '98b34442-5102-4392-b348-428c75c7b544', provider_code: 'openai_messages', name: 'External Test Endpoint', containerized: false, enabled: true }
+const defaultHarness = 'Internal harness + Claude Agent'
+
+test('legacy embedded agents share one default and can switch to an external endpoint and back', async ({ page }) => {
   await agentFixtures(page)
   await page.setViewportSize({ width: 1440, height: 1000 })
-  const saved = { ...agent, agent_driver: 'internal', is_owner: true }
-  let claudeAvailable = true
+  const saved = { ...agent, agent_driver: 'claude_embedded', is_owner: true }
   const writes = []
   await page.route('**/api/agents?*', route => route.fulfill({ json: [saved] }))
   await page.route('**/api/agents/drivers', route => route.fulfill({ json: [
-    ...embeddedDrivers(claudeAvailable),
+    ...embeddedDrivers(true),
     { name: 'rust_work_pilot', label_key: 'agent.harnessRust', transport: 'embedded', available: true, manages_runtime: false },
   ] }))
   await jsonRoute(page, '**/api/agents/managers', [agent.user])
   await jsonRoute(page, '**/api/agents/titles?*', [{ id: agent.title_id, label: 'agent_titles.ms', gender: 'F' }])
   await jsonRoute(page, '**/api/harnesses/catalog?*', [
-    { id: '98b34442-5102-4392-b348-428c75c7b544', provider_code: 'openai_messages', name: 'External Test Endpoint', containerized: false, enabled: true },
+    endpoint,
   ])
   await page.route('**/api/agents/7', route => route.fulfill({ json: saved }))
   await page.route('**/api/harnesses/agents/7', route => {
     if (route.request().method() === 'PUT') {
       const body = route.request().postDataJSON()
       writes.push(body)
-      saved.agent_driver = body.driver_code
+      saved.work_harness_id = body.harness_id ?? null
+      saved.agent_driver = body.driver_code ?? endpoint.provider_code
     }
     return route.fulfill({ json: {
-      harness_id: null, internal: true, driver_code: saved.agent_driver, containerized: false,
-      lifecycle_status: saved.agent_driver === 'claude_embedded' && !claudeAvailable ? 'error' : 'ready',
+      harness_id: saved.work_harness_id, internal: !saved.work_harness_id, driver_code: saved.agent_driver,
+      lifecycle_status: 'ready',
     } })
   })
   await mount(page, 'app/index/pages/agent.vue', { privileges: ['AGENT_EDIT'] })
@@ -410,48 +413,27 @@ test('embedded harnesses save, reopen, and switch back to Python', async ({ page
     await expect(selection).toHaveValue(label)
   }
 
-  await open('Pydantic AI')
+  await open(defaultHarness)
   await selection.click()
-  for (const name of ['Pydantic AI', 'Claude Agent', 'Rust Harness', 'External Test Endpoint']) {
-    await expect(page.getByRole('option', { name, exact: true })).toBeVisible()
-  }
-  await page.getByRole('option', { name: 'Rust Harness', exact: true }).click()
+  await expect(page.getByRole('option')).toHaveText([defaultHarness, endpoint.name])
+  await page.getByRole('option', { name: endpoint.name }).click()
   await dialog.getByRole('button', { name: 'Edit', exact: true }).click()
   await expect(dialog).toHaveCount(0)
-  expect(writes).toEqual([{ driver_code: 'rust_work_pilot' }])
-  await open('Rust Harness')
-  await selection.click()
-  await page.getByRole('option', { name: 'Claude Agent', exact: true }).click()
-  await dialog.getByRole('button', { name: 'Edit', exact: true }).click()
-  await expect(dialog).toHaveCount(0)
-  expect(writes).toEqual([{ driver_code: 'rust_work_pilot' }, { driver_code: 'claude_embedded' }])
-  await open('Claude Agent')
-  await dialog.screenshot({ path: testInfo.outputPath('embedded-claude-desktop.png'), animations: 'disabled' })
-  await page.keyboard.press('Escape')
-  await expect(dialog).toHaveCount(0)
-
-  claudeAvailable = false
-  await page.evaluate(async () => {
-    const { useAgentStore } = await import('/app/agent/stores/agentStore.ts')
-    await useAgentStore(window.testApp.pinia).loadDrivers(true)
-  })
   await page.setViewportSize({ width: 390, height: 844 })
   await page.evaluate(() => window.testApp.dark(true))
-  await open('Claude Agent (unavailable)')
-  await dialog.screenshot({ path: testInfo.outputPath('embedded-claude-mobile.png'), animations: 'disabled' })
+  await open(endpoint.name)
   await selection.click()
-  await page.getByRole('option', { name: 'Pydantic AI', exact: true }).click()
+  await page.getByRole('option', { name: defaultHarness, exact: true }).click()
   await dialog.getByRole('button', { name: 'Edit', exact: true }).click()
   await expect(dialog).toHaveCount(0)
-  expect(writes).toEqual([
-    { driver_code: 'rust_work_pilot' }, { driver_code: 'claude_embedded' }, { driver_code: 'internal' },
-  ])
+  await open(defaultHarness)
+  expect(writes).toEqual([{ harness_id: endpoint.id }, { driver_code: 'internal' }])
 })
 
 const activeHarnessWork = { id: '00000000-0000-4000-8000-000000000081', label: 'Synthetic active work' }
 const pausedHarnessWork = { id: '00000000-0000-4000-8000-000000000082', label: 'Synthetic paused work' }
 
-async function requestEmbeddedHarnessSwitch(page, { active = [], paused = [], inspectionFails = false } = {}) {
+async function requestExternalHarnessSwitch(page, { active = [], paused = [], inspectionFails = false } = {}) {
   const saved = { ...agent, agent_driver: 'internal' }
   const requests = []
   await agentFixtures(page)
@@ -459,7 +441,7 @@ async function requestEmbeddedHarnessSwitch(page, { active = [], paused = [], in
   await jsonRoute(page, '**/api/agents/drivers', embeddedDrivers(true))
   await jsonRoute(page, '**/api/agents/managers', [agent.user])
   await jsonRoute(page, '**/api/agents/titles?*', [{ id: agent.title_id, label: 'agent_titles.ms', gender: 'F' }])
-  await jsonRoute(page, '**/api/harnesses/catalog?*', [])
+  await jsonRoute(page, '**/api/harnesses/catalog?*', [endpoint])
   const selection = () => ({
     harness_id: null, internal: true, driver_code: saved.agent_driver, containerized: false, lifecycle_status: 'ready',
   })
@@ -469,8 +451,7 @@ async function requestEmbeddedHarnessSwitch(page, { active = [], paused = [], in
   })
   await page.route('**/api/harnesses/agents/7', route => {
     if (route.request().method() === 'PUT') {
-      saved.agent_driver = route.request().postDataJSON().driver_code
-      requests.push(saved.agent_driver)
+      requests.push(route.request().postDataJSON().harness_id)
     }
     return route.fulfill({ json: selection() })
   })
@@ -489,9 +470,9 @@ async function requestEmbeddedHarnessSwitch(page, { active = [], paused = [], in
   await page.getByRole('button', { name: 'Edit agent', exact: true }).click()
   const editor = page.getByRole('dialog').filter({ has: page.getByLabel('First name *', { exact: true }) })
   const harness = editor.getByLabel('Harness', { exact: true })
-  await expect(harness).toHaveValue('Pydantic AI')
+  await expect(harness).toHaveValue(defaultHarness)
   await harness.click()
-  await page.getByRole('option', { name: 'Claude Agent', exact: true }).click()
+  await page.getByRole('option', { name: endpoint.name, exact: true }).click()
   await editor.getByRole('button', { name: 'Edit', exact: true }).click()
   const confirmation = page.getByRole('dialog').filter({ hasText: 'Work items are blocking the harness change' })
   const terminate = confirmation.getByRole('button', { name: 'Terminate work items and continue', exact: true })
@@ -500,7 +481,7 @@ async function requestEmbeddedHarnessSwitch(page, { active = [], paused = [], in
 
 for (const paused of [[], [pausedHarnessWork]]) {
   test(`active work items prevent a harness switch (${paused.length} paused)`, async ({ page }) => {
-    const { editor, confirmation, terminate, requests } = await requestEmbeddedHarnessSwitch(page, {
+    const { editor, confirmation, terminate, requests } = await requestExternalHarnessSwitch(page, {
       active: [activeHarnessWork], paused,
     })
     await expect(confirmation.getByText(activeHarnessWork.label, { exact: true })).toBeVisible()
@@ -515,7 +496,7 @@ for (const paused of [[], [pausedHarnessWork]]) {
 }
 
 test('dismissing a harness switch preserves paused work_items', async ({ page }) => {
-  const { editor, confirmation, requests } = await requestEmbeddedHarnessSwitch(page, { paused: [pausedHarnessWork] })
+  const { editor, confirmation, requests } = await requestExternalHarnessSwitch(page, { paused: [pausedHarnessWork] })
   await expect(confirmation.getByText(pausedHarnessWork.label, { exact: true })).toBeVisible()
   await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(editor.getByRole('button', { name: 'Edit', exact: true })).toBeEnabled()
@@ -523,22 +504,22 @@ test('dismissing a harness switch preserves paused work_items', async ({ page })
 })
 
 test('confirming a harness switch terminates paused work items before saving', async ({ page }) => {
-  const { editor, terminate, requests } = await requestEmbeddedHarnessSwitch(page, { paused: [pausedHarnessWork] })
+  const { editor, terminate, requests } = await requestExternalHarnessSwitch(page, { paused: [pausedHarnessWork] })
   await expect(terminate).toBeVisible()
   expect(requests).toEqual(['inspect'])
   await terminate.click()
   await expect(editor).toHaveCount(0)
-  expect(requests).toEqual(['inspect', 'terminate', 'save', 'claude_embedded'])
+  expect(requests).toEqual(['inspect', 'terminate', 'save', endpoint.id])
 })
 
 test('a harness switch with no blockers saves without termination', async ({ page }) => {
-  const { editor, requests } = await requestEmbeddedHarnessSwitch(page)
+  const { editor, requests } = await requestExternalHarnessSwitch(page)
   await expect(editor).toHaveCount(0)
-  expect(requests).toEqual(['inspect', 'save', 'claude_embedded'])
+  expect(requests).toEqual(['inspect', 'save', endpoint.id])
 })
 
 test('failed blocker inspection prevents a harness switch', async ({ page }) => {
-  const { editor, requests } = await requestEmbeddedHarnessSwitch(page, { inspectionFails: true })
+  const { editor, requests } = await requestExternalHarnessSwitch(page, { inspectionFails: true })
   await expect(page.getByText('Unable to check which work items are blocking the harness change.')).toBeVisible()
   await expect(editor.getByRole('button', { name: 'Edit', exact: true })).toBeEnabled()
   expect(requests).toEqual(['inspect'])
@@ -570,9 +551,10 @@ test('agent management shares one catalogue per app instance including empty lis
   await expect.poll(() => reads).toEqual({ agents: 3, titles: 3, groups: 3 })
 })
 
-test('agent creation defaults to Pydantic AI and accepts an empty last name', async ({ page }) => {
+test('agent creation defaults to the combined harness and accepts an empty last name', async ({ page }) => {
   await agentFixtures(page)
   await jsonRoute(page, '**/api/agents?*', [])
+  await jsonRoute(page, '**/api/harnesses/catalog?*', [endpoint])
   await jsonRoute(page, '**/api/agents/drivers', embeddedDrivers(true))
   await jsonRoute(page, '**/api/agents/managers', [agent.user])
   const titles = Array.from({ length: 500 }, (_, index) => ({ id: index + 1, label: `Synthetic title ${index + 1}`, gender: 'X' }))
@@ -595,7 +577,7 @@ test('agent creation defaults to Pydantic AI and accepts an empty last name', as
   const dialog = page.getByRole('dialog')
   const selection = dialog.getByLabel('Harness', { exact: true })
   await expect(selection).toBeEnabled()
-  await expect(selection).toHaveValue('Pydantic AI')
+  await expect(selection).toHaveValue(defaultHarness)
   await dialog.getByLabel('Agent code', { exact: true }).fill('lyra')
   await dialog.getByLabel('Title *', { exact: true }).click()
   await expect(page.getByRole('option').first()).toBeVisible()
@@ -610,12 +592,14 @@ test('agent creation defaults to Pydantic AI and accepts an empty last name', as
   await expect(page.getByText('This code is already used by another agent. Please choose a different code.', { exact: true })).toBeVisible()
   await expect(dialog).toBeVisible()
   await expect(dialog.getByLabel('First name *', { exact: true })).toHaveValue('Lyra')
-  await expect(selection).toHaveValue('Pydantic AI')
+  await expect(selection).toHaveValue(defaultHarness)
+  await selection.click()
+  await page.getByRole('option', { name: endpoint.name }).click()
   await dialog.getByLabel('Agent code', { exact: true }).fill('lyra-available')
   await dialog.getByRole('button', { name: 'Create', exact: true }).click()
   await expect(dialog).toHaveCount(0)
   expect(saves).toHaveLength(2)
-  expect(saves[1]).toMatchObject({ code: 'lyra-available', first_name: 'Lyra', last_name: '', title_id: 501, agent_driver: 'internal' })
+  expect(saves[1]).toMatchObject({ code: 'lyra-available', first_name: 'Lyra', last_name: '', title_id: 501, work_harness_id: endpoint.id })
 })
 
 test('a refreshed portrait survives an older catalogue avatar response', async ({ page }) => {
@@ -703,6 +687,7 @@ test('internal agents remain editable without external runtime supervision', asy
   await jsonRoute(page, '**/api/agents?*', [{ ...agent, agent_driver: 'internal', is_owner: true }])
   await jsonRoute(page, '**/api/agents/drivers', [{ name: 'internal', manages_runtime: false }])
   await jsonRoute(page, '**/api/agents/managers', [agent.user])
+  await jsonRoute(page, '**/api/harnesses/catalog?*', [])
   let supervisionReads = 0
   await page.route('**/api/harnesses/agents/7/status', route => {
     supervisionReads++

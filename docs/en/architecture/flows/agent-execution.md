@@ -96,6 +96,19 @@ findings use that same setting. LLM work remains outside the detection budget. S
 [0255](../../../../project/decisions/0255-dispatcher-contact-coordinate-detection.md) and
 [0256](../../../../project/decisions/0256-contact-acquisition-and-dream-reconciliation.md).
 
+## Work tools in Claude Agent
+
+Claude's private MCP server publishes the native tools authorized for the current
+Work attempt, including reads of assigned skills. Only Console tools require a
+Console connection. The gateway rebuilds declarations from the signed catalogue
+and checks each previous result. A change in permissions or account invalidates
+the current grant.
+
+Rig and Claude share tool execution and encrypted receipts. Claude waits for a
+required approval without holding a transaction open. Delegation and questions
+that return control to the scheduler stay outside this catalogue. Deep keeps its
+own grants.
+
 ## Work organization
 
 Only `messenger_send_message_to_user(..., wait_for_reply=True)` requests an immediate

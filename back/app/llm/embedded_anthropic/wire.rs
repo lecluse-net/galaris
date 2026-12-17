@@ -2,6 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rig_core::http_client::framing::{SseEvent, SseFramer};
 use serde_json::{Map, Value, json};
+use crate::app::mcp::native::console::work::{WorkTool, Grant as WorkGrant};
+
+mod console;
+pub(super) use console::console_history;
 
 use crate::app::{
     harness::claude::{
@@ -24,8 +28,9 @@ const MAX_PENDING_FRAME: usize = 2 * 1024 * 1024;
 const MAX_BLOCKS: usize = 1024;
 const MAX_TOOL_INPUT_BYTES: usize = 8 * 1024;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum Tools {
+    Work { grant: WorkGrant, advertised: bool, names: std::sync::Arc<BTreeSet<String>> },
     None,
     History,
     EnabledDirectory {
@@ -41,6 +46,7 @@ pub(super) enum Tools {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum DirectoryAccess {
+    Work(WorkGrant),
     None,
     Read(DirectoryReads),
     Propose,
@@ -51,8 +57,8 @@ pub(super) enum DirectoryAccess {
 }
 
 impl Tools {
-    pub(super) fn requires_binding(self) -> bool {
-        self != Self::None
+    pub(super) fn requires_binding(&self) -> bool {
+        *self != Self::None
     }
 }
 
@@ -143,7 +149,7 @@ fn bound_body(
 
     let tools = tool_policy(&mut body, directory)?;
     if !count_only
-        && (matches!(tools, Tools::Proposal)
+        && (matches!(tools, Tools::Proposal | Tools::Work { advertised: true, .. })
             || matches!(tools, Tools::ScopedProposal { advertised, .. } if advertised != DirectoryReads::NONE))
     {
         body.insert(
@@ -221,6 +227,7 @@ fn tool_policy(
     directory: DirectoryAccess,
 ) -> Result<Tools, InferenceError> {
     match directory {
+        DirectoryAccess::Work(grant) => return console::policy(body, grant),
         DirectoryAccess::Resume(commitment) => {
             return resume_history(body, commitment, DirectoryRead::List);
         }
@@ -637,12 +644,12 @@ fn tool_id(value: &Value) -> Option<&str> {
 }
 
 fn is_local_directory_call(block: &Value) -> bool {
+    block["name"].as_str().and_then(DirectoryRead::from_wire_name).is_some() && direct_call(block)
+}
+
+fn direct_call(block: &Value) -> bool {
     block.as_object().is_some_and(|fields| {
-        block["name"]
-            .as_str()
-            .and_then(DirectoryRead::from_wire_name)
-            .is_some()
-            && fields.get("toolset_name").is_none_or(Value::is_null)
+        fields.get("toolset_name").is_none_or(Value::is_null)
             && fields.get("caller").is_none_or(|caller| {
                 caller.is_null()
                     || caller
@@ -735,8 +742,37 @@ pub(super) struct Receipt {
     pub finish_reason: Option<String>,
 }
 
+#[derive(Clone)]
+enum AdmittedTool {
+    Directory(DirectoryRead),
+    Work(WorkTool),
+}
+
+impl AdmittedTool {
+    fn name(&self) -> &str {
+        match self {
+            Self::Directory(read) => read.name(),
+            Self::Work(tool) => tool.name(),
+        }
+    }
+
+    fn valid_arguments(&self, args: &Value) -> bool {
+        match self {
+            Self::Directory(read) => read.valid_arguments(args),
+            Self::Work(tool) => tool.valid_arguments(args),
+        }
+    }
+
+    fn input_limit(&self) -> usize {
+        match self {
+            Self::Directory(_) => MAX_TOOL_INPUT_BYTES,
+            Self::Work(_) => 256 * 1024, // Includes JSON escapes for command and cwd.
+        }
+    }
+}
+
 struct ToolBlock {
-    read: DirectoryRead,
+    tool: AdmittedTool,
     id: String,
     initial_input: Value,
     streamed_input: String,
@@ -829,33 +865,36 @@ impl Receipt {
                         block["thinking"].as_str().ok_or(invalid)?.into(),
                         id,
                     )),
-                    "tool_use" if is_local_directory_call(block) => {
-                        let read = block["name"]
-                            .as_str()
-                            .and_then(DirectoryRead::from_wire_name)
-                            .ok_or(invalid)?;
-                        let allowed = match self.tools {
-                            Tools::EnabledDirectory { advertised, .. } => advertised.contains(read),
-                            Tools::Proposal => {
-                                read == DirectoryRead::List && self.tool_ids.is_empty()
+                    "tool_use" if direct_call(block) => {
+                        let name = block["name"].as_str().ok_or(invalid)?;
+                        let tool = if let Tools::Work { ref names, advertised: true, .. } = self.tools {
+                            let tool = WorkTool::from_wire_name(name).ok_or(invalid)?;
+                            if !names.contains(tool.name()) || !self.tool_ids.is_empty() {
+                                return Err(invalid);
                             }
-                            Tools::ScopedProposal { advertised, .. } => {
-                                advertised.contains(read) && self.tool_ids.is_empty()
-                            }
-                            _ => false,
+                            AdmittedTool::Work(tool)
+                        } else {
+                            let read = DirectoryRead::from_wire_name(name).ok_or(invalid)?;
+                            let allowed = match self.tools {
+                                Tools::EnabledDirectory { advertised, .. } => advertised.contains(read),
+                                Tools::Proposal => read == DirectoryRead::List && self.tool_ids.is_empty(),
+                                Tools::ScopedProposal { advertised, .. } => advertised.contains(read) && self.tool_ids.is_empty(),
+                                _ => false,
+                            };
+                            if !allowed { return Err(invalid); }
+                            AdmittedTool::Directory(read)
                         };
                         let input = block["input"].as_object().ok_or(invalid)?;
                         let tool_id = tool_id(&block["id"]).ok_or(invalid)?.to_owned();
-                        if !allowed
-                            || !self.tool_ids.insert(tool_id.clone())
-                            || !input.is_empty() && !read.valid_arguments(&block["input"])
+                        if !self.tool_ids.insert(tool_id.clone())
+                            || !input.is_empty() && !tool.valid_arguments(&block["input"])
                         {
                             return Err(invalid);
                         }
                         self.open_tools.insert(
                             index,
                             ToolBlock {
-                                read,
+                                tool,
                                 id: tool_id,
                                 initial_input: block["input"].clone(),
                                 streamed_input: String::new(),
@@ -883,7 +922,7 @@ impl Receipt {
                             .as_object()
                             .is_none_or(|input| !input.is_empty())
                         || tool.streamed_input.len().saturating_add(fragment.len())
-                            > MAX_TOOL_INPUT_BYTES
+                            > tool.tool.input_limit()
                     {
                         return Err(invalid);
                     }
@@ -913,12 +952,12 @@ impl Receipt {
                     } else {
                         serde_json::from_str(&tool.streamed_input).map_err(|_| invalid)?
                     };
-                    if !tool.read.valid_arguments(&input) {
+                    if !tool.tool.valid_arguments(&input) {
                         return Err(invalid);
                     }
                     let message = AIMessage {
                         message_type: MessageType::Tool,
-                        tool_name: Some(tool.read.name().into()),
+                        tool_name: Some(tool.tool.name().into()),
                         tool_arguments: match input {
                             Value::Object(input) => Some(input),
                             _ => None,
@@ -933,9 +972,9 @@ impl Receipt {
                         .result
                         .tools_used
                         .iter()
-                        .any(|name| name == tool.read.name())
+                        .any(|name| name == tool.tool.name())
                     {
-                        self.result.tools_used.push(tool.read.name().into());
+                        self.result.tools_used.push(tool.tool.name().into());
                     }
                     self.result.messages.push(message.clone());
                     return Ok(Some(message));

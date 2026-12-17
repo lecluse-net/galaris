@@ -8,6 +8,19 @@ a voice message without a caption and the following text. A failed offset write
 must roll back the message's files too. A caption must never trigger a text
 reply, even after contact approval.
 
+Run `make tests ARGS=postgres_work_official_claude_corrects_document` to
+submit a folder URI, then `document://` with the same draft. With or without
+approval, expect one explicit rejection, one document and one revision.
+The `make tests ARGS=postgres_agent_work_claude_reads_the_settled_turn`
+scenario queues a lease check behind a tool and checks that the terminal
+result can be read again without another model call.
+
+`make tests-rust-checkout` also exercises Console through the Work API with
+Claude Agent, a simulated provider, PostgreSQL, OpenSSH and a signed v3 helper. Declining
+must leave the disk untouched. Approval produces exactly one write. The
+scenario checks stdout, stderr, exit status, the output cursor, stdin,
+session isolation and repeated stops. If both leases expire after a write
+and before its receipt, retry must return HTTP 409 and preserve a single write.
 `make tests-rust-console` covers the
 standard SSH shell, including a large stderr stream. `make tests-rust-console-admin`
 checks launch deduplication and timeout on the built-in v2 account.

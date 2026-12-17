@@ -478,6 +478,14 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
     }
     let standard_model = seed_deep_model(&pool, agent_id, &upstream_url, &encryption).await;
     let enable = json!({"client_message_id":Uuid::new_v4(),"text":"@DeEp", "text_format":"composer", "expected_deep":false});
+    // The internal assignment uses Rig for ordinary replies and embedded
+    // Claude for Deep. A generic Chat provider cannot admit this toggle.
+    assert_eq!(
+        send(&client, &endpoint, Some(&owner_token), &enable).await.0,
+        StatusCode::CONFLICT
+    );
+    sqlx::query("UPDATE llm_providers p SET catalog_code='anthropic-api' FROM llms m WHERE m.id=$1 AND p.id=m.llm_provider_id")
+        .bind(standard_model).execute(&pool).await.unwrap();
     let enabled = send(&client, &endpoint, Some(&owner_token), &enable).await;
     assert_eq!(enabled.0, StatusCode::CREATED, "{:?}", enabled.1);
     assert_eq!(
@@ -504,7 +512,34 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
             "structured_tool_events","checkpoints","streaming","normalized_usage","cancellation"],
             "management":[],"unavailable":{}}, "metadata":{},
     });
-    let legacy_session = seed_legacy_deep(&pool, room, agent_id, owner, &legacy_target).await;
+    let incompatible = seed_legacy_deep(&pool, room, agent_id, owner, &legacy_target).await;
+    let item = json!({"client_message_id":Uuid::new_v4(),"text":"@deep Compare les résultats.", "text_format":"composer"});
+    let opaque = encryption.encrypt("[]");
+    sqlx::query("UPDATE public.deep_sessions SET native_history=$2 WHERE id=$1")
+        .bind(incompatible)
+        .bind(&opaque)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        send(&client, &endpoint, Some(&owner_token), &item).await.0,
+        StatusCode::CONFLICT
+    );
+    let preserved: (Value, String) = sqlx::query_as(
+        "UPDATE public.deep_sessions SET closed_at=clock_timestamp()
+         WHERE id=$1 AND closed_at IS NULL RETURNING target,native_history",
+    )
+    .bind(incompatible)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(preserved, (legacy_target.clone(), opaque));
+    // A compatible historical session with only canonical messages can
+    // continue in place. Never transfer an opaque transcript across drivers.
+    let mut compatible = legacy_target;
+    compatible["provider_code"] = json!("claude_embedded");
+    compatible["target_ref"] = json!(format!("agent:{agent_id}:driver:claude_embedded"));
+    let legacy_session = seed_legacy_deep(&pool, room, agent_id, owner, &compatible).await;
     let foreign_input = Uuid::new_v4();
     sqlx::query(
         "WITH foreign_input AS (
@@ -524,31 +559,6 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
     .execute(&pool)
     .await
     .unwrap();
-    let item = json!({"client_message_id":Uuid::new_v4(),"text":"@deep Compare les résultats.", "text_format":"composer"});
-    let opaque = encryption.encrypt("[]");
-    sqlx::query("UPDATE public.deep_sessions SET native_history=$2 WHERE id=$1")
-        .bind(legacy_session)
-        .bind(&opaque)
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        send(&client, &endpoint, Some(&owner_token), &item).await.0,
-        StatusCode::CONFLICT
-    );
-    let preserved: (Value, String) = sqlx::query_as(
-        "SELECT target,native_history FROM public.deep_sessions WHERE id=$1 AND closed_at IS NULL",
-    )
-    .bind(legacy_session)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(preserved, (legacy_target, opaque));
-    sqlx::query("UPDATE public.deep_sessions SET native_history=NULL WHERE id=$1")
-        .bind(legacy_session)
-        .execute(&pool)
-        .await
-        .unwrap();
     let admitted = send(&client, &endpoint, Some(&owner_token), &item).await;
     assert_eq!(admitted.0, StatusCode::CREATED, "{:?}", admitted.1);
     assert_eq!(admitted.1["text"], "@deep Compare les résultats.");
@@ -566,9 +576,25 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
     .unwrap();
     assert_eq!(adopted, (legacy_session, true));
     let store = InferenceStore::new(pool.clone());
-    worker::execute(deep_id, &store, &pool, Some(&encryption), &shutdown)
-        .await
-        .unwrap();
+    assert!(store.pending_scheduled("native-claude-deep").await.unwrap().contains(&deep_id));
+    let claim = store.claim(deep_id).await.unwrap().unwrap();
+    let request: InferenceRequest = serde_json::from_value(claim.request).unwrap();
+    assert_eq!(request.llm_id, standard_model);
+    assert_eq!(request.prompt, "Compare les résultats.");
+    assert_eq!(json!(request.history), json!([
+        {"role":"user","content":"Question historique."},
+        {"role":"assistant","content":"Réponse historique."}
+    ]));
+    // Substitute the external model at the same queue boundary as the
+    // steering journey. Replay the terminal projection after the first commit.
+    let mut answer = AIResult::new(&request);
+    answer.result = "Synthetic comparison".into();
+    store.finish(&claim.lease, &answer, false).await.unwrap();
+    for _ in 0..2 {
+        execution::project_terminal(&pool, &store, deep_id, Some(&encryption))
+            .await
+            .unwrap();
+    }
     let (_, reply, state, _) = deep_status(&pool, room, &item).await;
     assert_eq!(state, "completed");
     let anchor: String = sqlx::query_scalar("SELECT reply_to FROM messenger_messages WHERE id=$1")
@@ -577,19 +603,12 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
         .await
         .unwrap();
     assert_eq!(anchor, item["client_message_id"].as_str().unwrap());
-    let requests = prompts.lock().unwrap();
-    let deep = &requests[2];
-    assert_eq!(deep["model"], "deep-fixture-model");
-    let messages = deep["messages"].as_array().unwrap();
-    assert_eq!(
-        &messages[messages.len() - 3..],
-        [
-            json!({"role":"user","content":"Question historique."}),
-            json!({"role":"assistant","content":"Réponse historique."}),
-            json!({"role":"user","content":"Compare les résultats."})
-        ],
-    );
-    drop(requests);
+    let replies: Vec<String> = sqlx::query_scalar(
+        "SELECT text FROM public.messenger_messages
+         WHERE messenger_room_id=$1 AND direction='outbound' AND reply_to=$2",
+    )
+    .bind(room).bind(anchor).fetch_all(&pool).await.unwrap();
+    assert_eq!(replies, [answer.result]);
     let another_browser_revision = drafts
         .assert_autosave_cannot_restore_sent_message(&client, &endpoint, 0, true)
         .await;
@@ -608,8 +627,6 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE llm_providers p SET catalog_code='anthropic-api' FROM llms m WHERE m.id=$1 AND p.id=m.llm_provider_id")
-        .bind(standard_model).execute(&pool).await.unwrap();
     let claude = json!({"client_message_id":Uuid::new_v4(),"text":"@deep Réponds avec Claude.", "expected_deep":true});
     let queued = send(&client, &endpoint, Some(&owner_token), &claude).await;
     assert_eq!(queued.0, StatusCode::CREATED, "{:?}", queued.1);
@@ -639,7 +656,7 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
             .unwrap()
             .contains(&claude_id)
     );
-    assert_eq!(prompts.lock().unwrap().len(), 3);
+    assert_eq!(prompts.lock().unwrap().len(), 2);
     let queued_claim = store.claim(claude_id).await.unwrap().unwrap();
     let request: InferenceRequest = serde_json::from_value(queued_claim.request).unwrap();
     let mut result = AIResult::new(&request);
@@ -808,7 +825,7 @@ async fn seed_legacy_deep(
     let mut tx = pool.begin().await.unwrap();
     sqlx::query(
         "INSERT INTO public.deep_sessions (id,room_id,agent_id,requester_user_id,driver_code,target)
-         VALUES($1,$2,$3,$4,'internal',$5)",
+         VALUES($1,$2,$3,$4,$5::jsonb->>'provider_code',$5)",
     )
     .bind(session)
     .bind(room)

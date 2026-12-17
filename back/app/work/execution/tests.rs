@@ -308,7 +308,63 @@ async fn postgres_agent_work_claude_reads_the_settled_turn_without_starting_a_ne
     let mut outcome = AIResult::new(&request);
     outcome.result = "The synthetic Claude draft was reviewed".into();
     let first = store.claim(inference).await?.expect("new manual inference");
-    store.finish(&first.lease, &outcome, false).await?;
+    // A callback checks its Work, locks the approver and finally writes
+    // the receipt. Force a lease check to overlap those last two steps.
+    // It must let the callback advance without retaining the attempt row.
+    let callback_pool = pool.clone();
+    let attempt = work.attempt_id;
+    let answer = outcome.clone();
+    let callback = futures_util::stream::once(async move {
+        let mut tx = callback_pool.begin().await.unwrap();
+        let writer: i32 = sqlx::query_scalar(
+            "SELECT pg_backend_pid() FROM public.work_attempts a
+             JOIN public.work w ON w.id=a.work_id JOIN public.agents g ON g.id=w.agent_id
+             WHERE a.id=$1 FOR SHARE OF w,a FOR NO KEY UPDATE OF g",
+        )
+        .bind(attempt)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted AND $1=ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(writer)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        sqlx::query("SELECT id FROM public.work_attempts WHERE id=$1 FOR NO KEY UPDATE")
+            .bind(attempt)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("A lease check retained the attempt while waiting for the approver");
+        tx.commit().await.unwrap();
+        AgentEvent::Result { result: Box::new(answer) }
+    });
+    let observed = claude::observe(
+        pool.clone(),
+        store.clone(),
+        Arc::new(first),
+        lease_token,
+        request.clone(),
+        Box::pin(callback),
+        CancellationToken::new(),
+    );
+    let finished = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        observed.collect::<Vec<_>>(),
+    )
+    .await
+    .expect("A lease check stalled its own callback");
+    let [AgentEvent::Result { result }] = finished.as_slice() else {
+        panic!("expected exactly one terminal result after contention")
+    };
+    assert_eq!(result.result, outcome.result);
 
     // A newly persisted checkpoint blocks further SDK work but must not
     // prevent reading the already settled inference for this lease.

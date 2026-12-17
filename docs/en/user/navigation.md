@@ -263,10 +263,11 @@ agent's record from the list to edit it. Tabs in that record differ from page ta
 they include general settings, models and MCP according to permissions. Choose the work item
 engine in the agent's record. The form appears as soon as it opens; selectors load afterward.
 In **General**, the Harness selection follows the identity fields.
-**Pydantic AI** is selected by default when creating an agent. **Claude Agent** is always available.
-Both run in the Galaris backend. The selected harness executes work items and handles direct
-`@deep` sessions. Standard Chat and turn-based voice use Pydantic AI. On an existing record, wait for open work items to finish before
-switching Harnesses.
+The default is **Internal harness + Claude Agent**.
+Rig handles ordinary conversation rounds and simple model calls.
+Claude Agent runs agentic work and `@deep` sessions with a compatible Anthropic model.
+Each enabled external harness appears as a separate option.
+Wait for open work items to finish before switching harnesses on an existing agent.
 To create or replace a portrait, click **Generate avatar**, enter instructions in the
 dialog (appearance, style, framing), then submit generation. You can request a realistic
 human portrait. A failure preserves the current avatar and the instructions for a retry.
@@ -340,6 +341,15 @@ In the list, Console connections you manage flag a missing or outdated `galaris-
 helper. If the SSH check fails, `galaris-exec` appears as unverified.
 **Install or update galaris-exec** is available directly in SSH settings. The package
 includes VS Code for opening the agent’s repositories in Chat.
+
+When you start a Work item with your agent and **Internal harness + Claude Agent**, Console
+can run commands on the configured SSH account. With the default permissions,
+open the approval details to check the command and its working directory
+before answering. Declining prevents execution. With `galaris-exec` v2 or v3,
+the agent can follow a long-running command within that Work item. Reading
+output is enabled by default. Sending input and stopping the command require
+approval. If a command’s reply is lost, check the machine’s state before
+asking the agent to repeat it.
 
 Under **Services**, **Galaris built-in services** groups integrated definitions protected by the
 software. Created or imported Services remain under **Custom services**, including those

@@ -179,3 +179,18 @@ async fn postgres_work_native_launch_refuses_an_existing_owner_and_unrelated_wor
     assert!(states.contains(&(unrelated, "CREATE".into(), None, 0)));
     Ok(())
 }
+
+#[test]
+fn only_direct_execution_starts_in_claude_before_dispatch() {
+    for (route, effort, expected) in [
+        (None, None, WorkDriver::Internal),
+        (None, Some("high"), WorkDriver::Internal),
+        (Some("EXEC"), None, WorkDriver::Internal),
+        (Some("PLAN"), Some("high"), WorkDriver::Internal),
+        (None, Some("standard"), WorkDriver::ClaudeEmbedded),
+        (Some("EXEC"), Some("standard"), WorkDriver::ClaudeEmbedded),
+        (Some("EXEC"), Some("high"), WorkDriver::ClaudeEmbedded),
+    ] {
+        assert_eq!(launch_driver(route, effort), expected, "{route:?}/{effort:?}");
+    }
+}

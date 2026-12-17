@@ -60,7 +60,7 @@ for (const [scenario, internalPlanner, externalPlanner] of [
     await expect(planner).toHaveCount(Number(internalPlanner || externalPlanner))
     if (internalPlanner || externalPlanner) {
       await expect(planner.getByRole('listitem')).toHaveText([
-        ...(internalPlanner ? ['Pydantic AI'] : []), ...(externalPlanner ? ['Future runtime'] : []),
+        ...(internalPlanner ? ['Rig Core'] : []), ...(externalPlanner ? ['Future runtime'] : []),
       ])
     }
     await setPrivileges(page, ['WORK_CONFIG_ACCESS'])

@@ -212,6 +212,28 @@ Ordinary Chat rounds follow the internal inference path. The lifecycle follows
 [embedded inference authority](0327-embedded-conversation-inference-origin.md) and
 [Claude Deep continuity](0333-claude-deep-continuity.md).
 
+For Work, the private Claude MCP server publishes the native execution catalogue
+for the current agent, including revision-bound skill tools. The signed origin
+commits to the sorted names, schemas, descriptions, account bindings and policies.
+The gateway rebuilds the declarations before provider I/O. A callback must match
+the actual provider turn, including its arguments and call ID. The shared worker
+dispatches the operation and saves a sealed receipt before another turn may use it.
+Claude keeps its own transcript and does not receive a Rig recovery record.
+Lease checks and the SDK stream must make progress concurrently. A callback
+may hold the very attempt row that the check needs to read before the next
+model call. Settlement releases any unfinished check and revalidates the
+origin before accepting the terminal result.
+
+An explicit retry of a forced, owner-requested Claude execution can reuse its
+frozen request only if the previous attempt failed without tool activity.
+It retains the original logical run and request ceiling. A pending operation,
+a tool turn without a receipt or an incompatible checkpoint blocks this path.
+
+Work approval waits release the transaction while the SDK waits for the decision.
+Delegation and questions that hand the lease back to the scheduler remain outside
+this mount. Deep submissions use their own grants. A Work credential cannot
+authorize a Deep tool or a local SDK command.
+
 Chat accepts a stop against the exact attempt the requester observed. A queued
 round can close before any model call. An in-flight stop prevents both lease
 renewal and the publication of a late reply. Once acknowledged, the round
@@ -347,6 +369,24 @@ agent. The cancellation invalidates the signed operation and wakes the waiting
 submission. The saved rule on the connection remains independent of that decision.
 An owner reviewing the decision does not have to wait for the team directory
 when ownership already proves their dialogue authority.
+
+### Console commands in a Work
+
+The embedded SDK receives a private MCP catalogue scoped to the current
+Work lease, the agent's owner, the active Console account and the effective
+function permissions. The local gateway binds each command to the physical
+model call, provider call ID and exact input with a keyed digest. The SDK
+callback must match that digest and the observed pre-tool hook. Deep and
+standalone MCP credentials cannot authorize a shell.
+
+The Work keeps its lease while a Console decision is pending. The server
+releases the provider slot and holds no database transaction across the
+decision or SSH I/O. It records a direct remote operation before dispatch.
+An approved operation uses the existing authorization claim. Only a
+confirmed result can replace the pending state with a sealed receipt.
+A previous checkpoint cannot authorize a retry after an interrupted send.
+Session controls also require a matching launch receipt and remote Work
+identity. The next provider request must reproduce the verified exchanges.
 
 ## Qualification
 

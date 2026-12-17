@@ -4,33 +4,28 @@
 
 ## Embedded Claude Agent
 
-The backend installs the Python SDK and starts its local executable. **Claude Agent** is
-preselected under **General → Harness** when you create an agent. The API and the
-`agent_create` MCP tool use the same default. You can select Pydantic AI for work items.
-Existing agents keep their assigned harness.
+You can choose an external harness under **General → Harness** when creating an agent.
+The default is **Internal harness + Claude Agent**.
+Rig handles ordinary conversation rounds and simple model calls.
+Claude Agent runs agentic work and `@deep` sessions with a compatible Anthropic model.
+Each enabled external harness appears as a separate option.
 
 Calls use the local Galaris gateway. Use the LLM log to find the work item attempt.
 External MCP tools use the Service connections and function permissions for the work item. Approvals use the standard approval interface.
 See the [execution flow](../architecture/flows/agent-execution.md).
 
+In a Work item started by the agent’s owner, Console tools use the agent’s
+active SSH connection. The SDK receives no SSH key. The server verifies each
+approval and the command’s origin before sending input, reading output or
+stopping a session. Another Work item cannot reuse its ID. These tools are
+unavailable in `@deep` sessions.
+
 ### Conversation routing
 
-Standard Chat and turn-based voice use Pydantic AI. `@deep` opens a direct session with
+Standard Chat and turn-based voice use Rig Core. `@deep` opens a direct session with
 the agent’s harness, including Claude Agent. Audio-to-audio voice uses the selected
 realtime provider. Earlier exchanges remain visible. A pending standard round without
-recorded effects can run with Pydantic AI.
-
-If a Claude Work loses its worker before its first tool effect, the scheduler can restart
-execution with the same run identity and request budget. If the final result is already in
-the checkpoint, the replacement worker retrieves it without a model call.
-Changes to the request limit apply to new work items. A resumed execution keeps its recorded
-limit and counts earlier attempts' calls.
-
-A work item interrupted after creating a document can resume from its recorded receipt on either
-embedded harness. Galaris checks that the tool is still authorized and the agent can still
-read the document. Recovery uses the existing receipt without repeating the creation. If
-the receipt is missing or these checks fail, recovery stops before another model call.
-It keeps the original tool budget and accounts for previously recorded operations.
+recorded effects can run with Rig Core.
 
 The SDK receives messages literally. It forwards Claude Code commands and file mentions
 as text. The CLI model name is internal to the transport. The gateway calls the model
@@ -41,9 +36,22 @@ and cache controls supported by the provider. It forwards text cache breakpoints
 Claude models through OpenRouter and reports available cache counters. Native Anthropic
 extensions, including reasoning summaries, depend on the provider's transport.
 
-A recorded tool authorization pauses the loop before the next model call. If the SDK
-transcript is unavailable, Galaris resumes with the original message and recorded
-receipts. A work item that reaches its request limit retains a diagnostic with its recorded effects.
+### Resuming a Work
+
+For a direct execution requested by the owner, a failure before any tool call
+allows a new attempt with the same model and request limit. Earlier calls
+still count. Reading a recorded final result does not call the model again.
+
+Claude Agent receives validation errors that happen before a write. For
+example, after a folder URI is rejected, it can submit the full draft again
+with `document://`. Only the valid request may need user approval. The
+approval shows the collection and title. A successful creation returns the
+document URI.
+
+A pending authorization pauses further model calls. If the worker stops
+during a tool call or the harness changes, check the results recorded in the
+Work before making a new request. An attempt with an uncertain effect cannot
+restart automatically. A Claude receipt cannot be used to resume a Rig turn.
 
 Each CLI run uses a private workspace in a 256 MiB temporary volume. The volume is removed
 when the container stops. If a worker is killed, its CLI stops and the next execution

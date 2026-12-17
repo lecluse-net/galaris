@@ -202,7 +202,7 @@ pub(super) const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "agent_create",
-        description: "Create an agent with an embedded Harness (Pydantic AI by default), a human manager and HTML personality/job description.",
+        description: "Create an agent with an embedded Harness (Rig Core by default), a human manager and HTML personality/job description.",
         default: State::Ask,
         conversation: false,
     },

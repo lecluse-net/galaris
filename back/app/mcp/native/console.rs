@@ -9,6 +9,7 @@ use crate::app::{
 };
 use serde_json::json;
 
+pub(crate) mod work;
 
 const DENIED: InferenceError = InferenceError::Forbidden;
 pub(super) const INVALID: &str = "Invalid Console arguments. Use an existing directory inside the SSH home and a run_id returned in this Work.";

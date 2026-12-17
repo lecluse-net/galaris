@@ -39,7 +39,7 @@ use crate::app::{
     },
     conversation::deep_tools::DeepTeamDirectory,
     llm::embedded_anthropic::ClaudeInputImage,
-    services::team_directory::{DirectoryRead, DirectoryReads},
+    services::team_directory::DirectoryReads,
 };
 
 pub(crate) use self::session::{
@@ -48,7 +48,7 @@ pub(crate) use self::session::{
 };
 use self::wire::{ClaudeTrace, FrameReader, send_frame, user_prompt};
 
-// Keep this version aligned with the bundled CLI used by the Python reference.
+// Keep this version aligned with the pinned CLI in the server image.
 const SDK_VERSION: &str = "0.2.185";
 const INITIALIZE_ID: &str = "galaris-initialize";
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -79,7 +79,7 @@ pub(crate) struct ClaudeConfig {
     wire_model: String,
     grant: ClaudeGrant,
     session: Option<SessionConfig>,
-    team_directory: Option<tools::Directory>,
+    mounted_tools: Option<tools::MountedTools>,
     steering: Option<SteeringSignal>,
     chat_image: Option<ClaudeInputImage>,
 }
@@ -159,7 +159,7 @@ impl ClaudeConfig {
             wire_model,
             grant,
             session: None,
-            team_directory: None,
+            mounted_tools: None,
             steering: None,
             chat_image: None,
         })
@@ -215,7 +215,7 @@ impl ClaudeConfig {
         members: Option<DeepTeamDirectory>,
         agents: Option<DeepTeamDirectory>,
     ) -> Self {
-        self.team_directory = Some(tools::Directory::Enabled {
+        self.mounted_tools = Some(tools::MountedTools::Enabled {
             list,
             members,
             agents,
@@ -225,7 +225,7 @@ impl ClaudeConfig {
 
     /// Compose the callback that parks a live Ask grant for human decision.
     pub(crate) fn mount_team_directory_proposals(mut self, proposal: DirectoryProposal) -> Self {
-        self.team_directory = Some(tools::Directory::Propose(proposal));
+        self.mounted_tools = Some(tools::MountedTools::Propose(proposal));
         self
     }
 }
@@ -257,7 +257,7 @@ impl InferenceDriver for ClaudeDriver {
             {
                 Err(InferenceError::Forbidden)?;
             }
-            let directory = config.team_directory.as_ref();
+            let directory = config.mounted_tools.as_ref();
             if config.chat_image.is_some()
                 && (!matches!(request.origin, InferenceOrigin::Deep { .. })
                     || config.steering.is_some() || config.session.is_some() || directory.is_some())
@@ -270,8 +270,7 @@ impl InferenceDriver for ClaudeDriver {
                 Err(InferenceError::Forbidden)?;
             }
             if directory.is_some_and(|directory| {
-                !matches!(request.origin, InferenceOrigin::Deep { .. })
-                    || !directory.permits(&request, config.session.is_some())
+                !directory.permits(&request, config.session.is_some())
             }) {
                 Err(InferenceError::Forbidden)?;
             }
@@ -312,8 +311,8 @@ impl InferenceDriver for ClaudeDriver {
                 .map_err(|_| InferenceError::Unavailable("Claude Agent initialization timed out."))??;
             send_frame(&mut input, &prompt).await?;
 
-            let allowed_tools = directory.map_or(DirectoryReads::NONE, tools::Directory::reads);
-            let mut trace = ClaudeTrace::new(request.run_id, allowed_tools);
+            let allowed_tools = directory.map_or(DirectoryReads::NONE.into(), tools::MountedTools::allowed);
+            let mut trace = ClaudeTrace::new(request.run_id, allowed_tools.clone());
             let transcript = config.session.as_ref().map(|session| (workspace.0.as_path(), session.id));
             let mut interrupt = steering::Interrupt::new(config.steering.clone());
             loop {
@@ -333,6 +332,7 @@ impl InferenceDriver for ClaudeDriver {
                             match callbacks.respond(&mut input, &frame, directory, true, transcript).await? {
                                 tools::CallbackOutcome::Continue(Some(message)) => yield DriverEvent::Message(message),
                                 tools::CallbackOutcome::Continue(None) => {}
+                                tools::CallbackOutcome::Failed(error) => Err(error)?,
                                 tools::CallbackOutcome::Parked => {
                                     drop(input);
                                     process.terminate();
@@ -349,7 +349,7 @@ impl InferenceDriver for ClaudeDriver {
                             yield DriverEvent::Message(message);
                         }
                     }
-                    Some("assistant") if wire::requests_unadmitted_tools(&frame, allowed_tools) => {
+                    Some("assistant") if wire::requests_unadmitted_tools(&frame, allowed_tools.clone()) => {
                         Err(InferenceError::Protocol("Claude Agent attempted an unadmitted tool call."))?;
                     }
                     Some("result") => {
@@ -396,7 +396,7 @@ impl InferenceDriver for ClaudeDriver {
 async fn initialize<R: tokio::io::AsyncBufRead + Unpin>(
     input: &mut ChildStdin,
     output: &mut FrameReader<R>,
-    directory: Option<&tools::Directory>,
+    directory: Option<&tools::MountedTools>,
     callbacks: &mut tools::ToolCallbacks,
 ) -> Result<(), InferenceError> {
     send_frame(
@@ -539,7 +539,7 @@ impl RunningClaude {
                 "",
                 "--strict-mcp-config",
                 "--mcp-config",
-                if config.team_directory.is_some() {
+                if config.mounted_tools.is_some() {
                     tools::MCP_CONFIG
                 } else {
                     r#"{"mcpServers":{}}"#
@@ -549,9 +549,9 @@ impl RunningClaude {
             .arg(format!(
                 "--max-turns={}",
                 config
-                    .team_directory
+                    .mounted_tools
                     .as_ref()
-                    .map_or(1, tools::Directory::request_limit)
+                    .map_or(1, tools::MountedTools::request_limit)
             ))
             .arg(format!("--model={}", config.wire_model))
             .arg("--system-prompt-file")
@@ -576,13 +576,8 @@ impl RunningClaude {
             .process_group(0)
             .kill_on_drop(true);
 
-        if let Some(directory) = &config.team_directory {
-            let names = directory
-                .reads()
-                .iter()
-                .map(DirectoryRead::wire_name)
-                .collect::<Vec<_>>()
-                .join(",");
+        if let Some(directory) = &config.mounted_tools {
+            let names = directory.allowed().wire_names().join(",");
             command.arg(format!("--allowedTools={names}"));
         }
 

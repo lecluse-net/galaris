@@ -64,6 +64,7 @@ struct AgentCreate {
     job_description: Option<String>,
     job_title: Option<String>,
     agent_driver: Option<String>,
+    work_harness_id: Option<Uuid>,
     profile_id: Option<i32>,
     fallback_profile_id: Option<i32>,
     voice: Option<String>,
@@ -114,17 +115,15 @@ impl AgentCreate {
 
     fn driver(&self, headers: &HeaderMap) -> Result<&'static str, ApiError> {
         match self.agent_driver.as_deref() {
-            None | Some("") => Ok(DEFAULT_CREATION_DRIVER),
-            Some("internal") => Ok("internal"),
-            Some("claude_embedded") => Ok("claude_embedded"),
+            None | Some("" | "internal" | "claude_embedded") => Ok(DEFAULT_CREATION_DRIVER),
             Some(_) => Err(ApiError::new(
                 StatusCode::BAD_REQUEST,
                 localized(
                     headers,
                     [
-                        "Create the agent with an embedded Harness before installing a different one",
-                        "Créez l’agent avec un harnais embarqué avant d’en installer un autre",
-                        "请先使用嵌入式运行框架创建智能体，再安装其他框架",
+                        "Select an external harness by its identifier",
+                        "Sélectionnez un harnais externe par son identifiant",
+                        "请通过标识符选择外部运行框架",
                     ],
                 ),
             )),
@@ -166,6 +165,7 @@ async fn create(
             require_locked(&mut db, &actor, &headers, &[privilege]).await?;
         }
     }
+    let endpoint = data.work_harness_id;
     let id = insert_agent(
         &mut db,
         actor.user.id,
@@ -184,6 +184,11 @@ async fn create(
     (initializers.services)(&mut db, id)
         .await
         .map_err(|error| provisioning_failed("mandatory service connections", error))?;
+    if let Some(harness_id) = endpoint {
+        crate::app::harnesses::assign_endpoint(
+            &mut db, &state, actor.user.id, global, id, harness_id, &headers,
+        ).await?;
+    }
     crate::app::memory::stage_agent_profiles(&mut db, &[id]).await?;
     let console = crate::app::connection::reserve_initial_console(&mut db, id).await?;
     let profile = profile_in(&mut db, actor.user.id, global, id)
@@ -263,6 +268,9 @@ pub(super) async fn delegated_create(
     );
     let data = AgentCreate::decode(input, &headers)?;
     let driver = data.driver(&headers)?;
+    if data.work_harness_id.is_some() {
+        return Err(invalid_body(&headers));
+    }
     let manager = data.user_id.ok_or_else(|| invalid_body(&headers))?;
     if manager != operator && !global {
         return Err(invalid_body(&headers));

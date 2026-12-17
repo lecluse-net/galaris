@@ -190,7 +190,7 @@ impl Context {
             }
             Self::Work { claim, lease_token } => {
                 let active = authorize_work(tx, claim).await?;
-                if claim.driver != WorkDriver::Internal || active.lease_token != *lease_token {
+                if active.lease_token != *lease_token {
                     return Err(InferenceError::Forbidden);
                 }
                 Ok(Access {
@@ -2027,6 +2027,11 @@ pub(crate) async fn verify_receipt_with_key(
     result: &Value,
     encryption: Option<&Encryption>,
 ) -> Result<(), InferenceError> {
+    if binding.name == caps::console::STATUS.name
+        && matches!(context, Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded)
+    {
+        return console::work::verify_status(tx, context, binding, call).await;
+    }
     if console::command(&binding.name) {
         // A bad argument or a foreign session is refused while the physical
         // call is still local. It never obtains a remote dispatch permit.
@@ -2054,7 +2059,7 @@ pub(crate) async fn verify_receipt_with_key(
         // Only a pre-dispatch denial can circulate without an approval ID.
         return match approval::proposal(tx, context, binding, call).await {
             Err(InferenceError::InvalidRequest(_))
-                if result.as_str() == Some(approval::invalid_message(binding)) =>
+                if result.as_str().is_some_and(|text| approval::is_invalid_message(binding, text)) =>
             {
                 Ok(())
             }
@@ -2478,7 +2483,9 @@ async fn dispatch(
             .await
             {
                 Ok(value) => Outcome::Completed(Value::String(value)),
-                Err(InferenceError::InvalidRequest(_)) => invalid(),
+                Err(InferenceError::InvalidRequest(_)) => {
+                    Outcome::Rejected(Value::String(approval::invalid_message(binding).into()))
+                }
                 Err(error) => return Err(error),
             }
         }

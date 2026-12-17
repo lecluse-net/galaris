@@ -32,7 +32,7 @@ const SOURCE_FROM: &str = "
          AND room.kind='direct' AND room.conversation_type='text'
     JOIN public.connections c ON c.id=room.connection_id AND c.active AND c.agent_id=s.agent_id
     JOIN public.services service ON service.id=c.service_id AND service.code='chat'
-    JOIN public.agents agent ON agent.id=s.agent_id AND agent.deleted_at IS NULL AND agent.agent_driver='claude_embedded'
+    JOIN public.agents agent ON agent.id=s.agent_id AND agent.deleted_at IS NULL AND agent.agent_driver IN ('internal','claude_embedded')
     JOIN public.messenger_messages input ON input.id=active.message_id AND input.messenger_room_id=room.id
          AND input.connection_id=c.id AND input.service_id=c.service_id AND input.platform='internal'
          AND input.requester_user_id=s.requester_user_id AND input.created_by=s.requester_user_id

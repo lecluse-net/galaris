@@ -117,6 +117,25 @@ async fn reset_selection(
     change_selection(host, &state, &actor, id, Some(choice)).await
 }
 
+pub(crate) async fn assign_endpoint(
+    tx: &mut Transaction<'_, Postgres>,
+    state: &AppState,
+    actor: i32,
+    global: bool,
+    agent: i32,
+    harness_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<(), ApiError> {
+    let scope = Scope { user_id: actor, global };
+    changes::select(tx, scope, actor, agent, Choice::Endpoint { harness_id })
+        .await
+        .map_err(|error| change_error(error, headers))?;
+    if super::external::resolve(tx, agent, state.encryption.as_deref()).await?.is_none() {
+        return Err(ApiError::new(StatusCode::CONFLICT, "The selected Harness is unavailable."));
+    }
+    Ok(())
+}
+
 async fn change_selection(
     host: ExecutionHost,
     state: &AppState,
@@ -128,18 +147,14 @@ async fn change_selection(
     let mut tx = state.pool.begin().await?;
     let scope = write_scope(&mut tx, actor, &headers, "AGENT_EDIT", false).await?;
     let choice = choice.ok_or_else(|| ApiError::invalid_body("value_error", "Invalid Harness selection"))?;
-    let external = matches!(choice, Choice::Endpoint { .. });
-    let claude = matches!(&choice, Choice::Embedded { driver_code } if driver_code == "claude_embedded");
-    changes::select(&mut tx, scope, actor.user.id, id, choice).await
-        .map_err(|error| change_error(error, &headers))?;
-    if host == ExecutionHost::Native {
-        if external && super::external::resolve(&mut tx, id, state.encryption.as_deref()).await?.is_none() {
-            return Err(ApiError::new(StatusCode::CONFLICT, "The selected Harness is unavailable."));
+    match choice {
+        Choice::Endpoint { harness_id } if host == ExecutionHost::Native => {
+            assign_endpoint(&mut tx, state, actor.user.id, scope.global, id, harness_id, &headers).await?
         }
-        if claude && !configuration::driver_catalogue(state).iter().any(|d| d.name == "claude_embedded" && d.available) {
-            return Err(ApiError::new(StatusCode::CONFLICT, "The embedded Claude runtime is unavailable."));
-        }
-    }
+        _ => changes::select(&mut tx, scope, actor.user.id, id, choice)
+            .await
+            .map_err(|error| change_error(error, &headers))?,
+    };
     let selected = catalogue::selection(&mut tx, state.encryption.is_some(), scope, id, host).await
         .map_err(|error| match error {
             SelectionError::Database(error) => error.into(),

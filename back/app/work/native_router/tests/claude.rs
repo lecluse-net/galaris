@@ -3,6 +3,15 @@ use std::net::SocketAddr;
 use crate::app::llm::embedded_anthropic;
 
 use super::*;
+mod console;
+mod documents;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Journey {
+    Text,
+    Console,
+    Documents,
+}
 
 const MODEL: &str = "fixture-native-claude-work";
 const PROMPT: &str = "Summarize the synthetic report.";
@@ -13,11 +22,11 @@ const SECRET: &str = "synthetic-claude-work-provider-key";
 #[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_work_official_claude_runs_through_the_native_http_worker() {
     for effort in ["standard", "high"] {
-        run_forced_claude_work(effort).await;
+        run_forced_claude_work(effort, Journey::Text).await;
     }
 }
 
-async fn run_forced_claude_work(effort: &str) {
+async fn run_forced_claude_work(effort: &str, journey: Journey) {
     let pool = PgPoolOptions::new()
         .max_connections(8)
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
@@ -36,21 +45,26 @@ async fn run_forced_claude_work(effort: &str) {
     let calls = Arc::new(AtomicUsize::new(0));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_url = format!("http://{}/v1", listener.local_addr().unwrap());
-    let upstream = Router::new()
-        .route("/v1/messages", post(anthropic_message))
+    let slot = Arc::new(std::sync::Mutex::new(String::new()));
+    let directory = journey == Journey::Text && effort == "high";
+    let upstream = match journey {
+        Journey::Console => Router::new().route("/v1/messages", post(console::serve)).with_state(slot.clone()),
+        Journey::Documents => Router::new().route("/v1/messages", post(documents::serve)).with_state(slot.clone()),
+        Journey::Text => Router::new().route("/v1/messages", post(anthropic_message)).with_state((calls.clone(), directory)),
+    }
         .route(
             "/v1/messages/count_tokens",
             post(|| async { Json(json!({"input_tokens":11})) }),
-        )
-        .with_state(calls.clone());
+        );
     let upstream = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
 
     let fixture = Uuid::new_v4().simple().to_string();
     let (owner, email) = user(&pool, &format!("claude-work-{fixture}"), "en").await;
     let role = role(&pool, &format!("claude-work-{fixture}")).await;
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query("INSERT INTO public.role_privileges (role_id,privilege_id) SELECT $1,id FROM public.privileges WHERE code='WORK_EDIT'")
+    sqlx::query("INSERT INTO public.role_privileges (role_id,privilege_id) SELECT $1,id FROM public.privileges WHERE code='WORK_EDIT' OR ($2 AND code='PERMISSION_DECIDE')")
         .bind(role)
+        .bind(journey != Journey::Text)
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -101,15 +115,25 @@ async fn run_forced_claude_work(effort: &str) {
     .unwrap();
     let agent: i32 = sqlx::query_scalar(
         "INSERT INTO public.agents(code,user_id,title_id,first_name,last_name,agent_driver,profile_id)
-         VALUES($1,$2,$3,'Synthetic','Claude','claude_embedded',$4) RETURNING id",
+         VALUES($1,$2,$3,'Synthetic','Claude',$5,$4) RETURNING id",
     )
     .bind(format!("claude-work-agent-{fixture}"))
     .bind(owner)
     .bind(title)
     .bind(profile)
+    .bind(if effort == "standard" { "internal" } else { "claude_embedded" })
     .fetch_one(&mut *tx)
     .await
     .unwrap();
+    if !directory {
+        crate::app::skill::disable_shared_for_test(&mut *tx, agent).await.unwrap();
+    }
+    if directory {
+        let added = sqlx::query("INSERT INTO public.connections (service_id,agent_id,active)
+            SELECT id,$1,true FROM public.services WHERE code='agent'")
+            .bind(agent).execute(&mut *tx).await.unwrap();
+        assert_eq!(added.rows_affected(), 1);
+    }
     tx.commit().await.unwrap();
 
     let shutdown = CancellationToken::new();
@@ -123,6 +147,7 @@ async fn run_forced_claude_work(effort: &str) {
     };
     let server = routes()
         .merge(embedded_anthropic::routes())
+        .merge(crate::app::services::authorization_read_router::routes())
         .with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8000")
         .await
@@ -138,6 +163,21 @@ async fn run_forced_claude_work(effort: &str) {
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
     let base = "http://127.0.0.1:8000/api/work";
+    if journey != Journey::Text {
+        let worker = tokio::spawn(native_text::serve(pool.clone(), Some(encryption.clone()), shutdown.clone()));
+        match journey {
+            Journey::Console => Box::pin(console::journey(&pool,client,base,agent,&bearer,&encryption,slot)).await,
+            Journey::Documents => Box::pin(documents::journey(&pool,client,base,agent,&bearer,slot)).await,
+            Journey::Text => unreachable!(),
+        }
+        shutdown.cancel();
+        worker.await.unwrap();
+        server.abort();
+        upstream.abort();
+        sqlx::query("UPDATE public.llm_providers SET catalog_code=NULL WHERE id=$1")
+            .bind(provider).execute(&pool).await.unwrap();
+        return;
+    }
     let draft = client
         .post(base)
         .bearer_auth(&bearer)
@@ -215,8 +255,19 @@ async fn run_forced_claude_work(effort: &str) {
         outcome["execution_result"]["metadata"]["model_fallback_used"],
         false
     );
-    assert!((outcome["cost"].as_f64().unwrap() - 0.000034).abs() < 1e-10);
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    if directory {
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let statuses: Vec<Value> = sqlx::query_scalar(
+            "SELECT tool_calls FROM public.llm_calls WHERE work_id=$1 AND status='completed' ORDER BY started_at"
+        ).bind(work).fetch_all(&pool).await.unwrap();
+        assert_eq!(statuses.len(), 2);
+        assert_eq!(statuses[0][0]["name"], "team_list");
+        assert_eq!(statuses[0][0]["status"], "completed");
+        assert_eq!(statuses[1], json!([]));
+    }
+    let requests = if directory { 2 } else { 1 };
+    assert!((outcome["cost"].as_f64().unwrap() - 0.000034 * requests as f64).abs() < 1e-10);
+    assert_eq!(calls.load(Ordering::SeqCst), requests);
     let results: Vec<sqlx::types::Json<Value>> = sqlx::query_scalar(
         "SELECT a.result FROM public.llm_inferences i
          JOIN public.llm_inference_attempts a ON a.inference_id=i.id
@@ -230,7 +281,7 @@ async fn run_forced_claude_work(effort: &str) {
     assert_eq!(results.len(), 1);
     let result = &results[0].0;
     assert_eq!(result["result"], ANSWER);
-    assert_eq!(result["usage"]["requests"], 1);
+    assert_eq!(result["usage"]["requests"], requests);
     let receipts: Vec<(bool, i32, i32)> = sqlx::query_as(
         "SELECT COALESCE(c.work_attempt_id=a.id AND c.agent_run_id::text=a.data#>>'{agent_run,request_run_id}'
                  AND c.agent_id=$2 AND c.llm_id=$3 AND c.status='completed'
@@ -248,8 +299,8 @@ async fn run_forced_claude_work(effort: &str) {
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(receipts, [(true, 11, 4)]);
-    assert!(sqlx::query_scalar::<_, bool>(
+    assert_eq!(receipts, vec![(true, 11, 4); requests]);
+    assert!(!sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT FROM public.llm_call_events e JOIN public.llm_calls c ON c.id=e.call_id
          WHERE c.work_id=$1 AND e.payload->>'kind'='message' AND e.payload#>>'{message,content}'=$2)",
     )
@@ -260,25 +311,48 @@ async fn run_forced_claude_work(effort: &str) {
     .unwrap());
 }
 
-async fn anthropic_message(
-    State(calls): State<Arc<AtomicUsize>>,
-    headers: HeaderMap,
-    Json(request): Json<Value>,
-) -> impl IntoResponse {
-    assert_eq!(headers.get("x-api-key").unwrap(), SECRET);
-    assert_eq!(request["model"], MODEL);
-    assert_eq!(request["stream"], true);
-    assert!(request["messages"].to_string().contains(PROMPT));
-    assert!(request["tools"].as_array().is_none_or(Vec::is_empty));
-    calls.fetch_add(1, Ordering::SeqCst);
+fn tool_response(request:&Value, step:u64, name:&str, args:Value) -> impl IntoResponse + use<> {
+    let done = name.is_empty();
+    let wire_name = format!("mcp__galaris__{name}");
+    let declarations = request["tools"].as_array().unwrap();
+    assert_eq!(request["tool_choice"]["disable_parallel_tool_use"], true);
+    let (block, delta, reason) = if done {
+        (
+            json!({"type":"text","text":""}),
+            json!({"type":"text_delta","text":ANSWER}),
+            "end_turn",
+        )
+    } else {
+        assert!(
+            declarations.iter().any(|tool| tool["name"] == wire_name
+                && tool["input_schema"]["additionalProperties"] == false),
+            "missing {name}"
+        );
+        (
+            json!({"type":"tool_use","id":format!("toolu_cmd_{step}"),"name":wire_name,"input":{}}),
+            json!({"type":"input_json_delta","partial_json":args.to_string()}),
+            "tool_use",
+        )
+    };
+    message(MODEL, step, block, delta, reason, (11, 4))
+}
+
+pub(super) fn message(
+    model: &str,
+    step: u64,
+    block: Value,
+    delta: Value,
+    reason: &str,
+    (input, output): (u32, u32),
+) -> impl IntoResponse + use<> {
     let events = [
-        json!({"type":"message_start","message":{"type":"message","id":"msg_work_fixture","role":"assistant",
-            "model":MODEL,"content":[],"stop_reason":null,"stop_sequence":null,
-            "usage":{"input_tokens":11,"output_tokens":0}}}),
-        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
-        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":ANSWER}}),
+        json!({"type":"message_start","message":{"type":"message","id":format!("msg_work_{step}"),"role":"assistant",
+            "model":model,"content":[],"stop_reason":null,"stop_sequence":null,
+            "usage":{"input_tokens":input,"output_tokens":0}}}),
+        json!({"type":"content_block_start","index":0,"content_block":block}),
+        json!({"type":"content_block_delta","index":0,"delta":delta}),
         json!({"type":"content_block_stop","index":0}),
-        json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":4}}),
+        json!({"type":"message_delta","delta":{"stop_reason":reason,"stop_sequence":null},"usage":{"output_tokens":output}}),
         json!({"type":"message_stop"}),
     ];
     let body: String = events
@@ -291,4 +365,49 @@ async fn anthropic_message(
         })
         .collect();
     ([(CONTENT_TYPE, "text/event-stream")], body)
+}
+
+async fn launch(client: &reqwest::Client, base: &str, agent: i32, token: &str, objective:&str) -> Uuid {
+    let draft = response(client.post(base).bearer_auth(token).header(CONTENT_TYPE,"application/json").header("X-Editorial-Profile-Version","1")
+        .body(json!({"label":"Synthetic Work","objective":format!("<p>{objective}</p>"),"agent_id":agent,"forced_route":"EXEC","forced_effort":"standard"}).to_string()), StatusCode::CREATED).await;
+    let work: Uuid = serde_json::from_value(draft["id"].clone()).unwrap();
+    response(
+        client.post(format!("{base}/{work}/run")).bearer_auth(token),
+        StatusCode::OK,
+    )
+    .await;
+    work
+}
+
+async fn anthropic_message(
+    State((calls, directory)): State<(Arc<AtomicUsize>, bool)>,
+    headers: HeaderMap,
+    Json(request): Json<Value>,
+) -> impl IntoResponse {
+    assert_eq!(headers.get("x-api-key").unwrap(), SECRET);
+    assert_eq!(request["model"], MODEL);
+    assert_eq!(request["stream"], true);
+    assert!(request["messages"].to_string().contains(PROMPT));
+    let turn = calls.fetch_add(1, Ordering::SeqCst);
+    let name = "mcp__galaris__team_list";
+    if directory {
+        let tools = request["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|tool| tool["name"] == name && tool["input_schema"]["properties"]["limit"].is_object()));
+        assert!(tools.iter().all(|tool| tool["name"].as_str().unwrap().starts_with("mcp__galaris__") && tool["name"] != "mcp__galaris__console_exec"));
+        if turn == 1 {
+            let result = &request["messages"].as_array().unwrap().last().unwrap()["content"][0];
+            assert_eq!(result["tool_use_id"], "toolu_teams");
+            let page = result["content"].as_str().or_else(|| result["content"][0]["text"].as_str()).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(page).unwrap()["limit"], 1);
+        }
+    } else {
+        assert!(request["tools"].as_array().is_none_or(Vec::is_empty));
+    }
+    let (block, delta, reason) = if directory && turn == 0 {
+        (json!({"type":"tool_use","id":"toolu_teams","name":name,"input":{}}),
+         json!({"type":"input_json_delta","partial_json":json!({"limit":1}).to_string()}), "tool_use")
+    } else {
+        (json!({"type":"text","text":""}), json!({"type":"text_delta","text":ANSWER}), "end_turn")
+    };
+    message(MODEL, turn as u64, block, delta, reason, (11, 4))
 }

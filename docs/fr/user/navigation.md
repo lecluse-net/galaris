@@ -291,11 +291,11 @@ Les onglets de cette fiche ne sont pas les onglets de la page : ils regroupent n
 le général, les modèles et le MCP selon les droits. Le choix du moteur des travaux appartient
 à la fiche de l’agent. Elle s’affiche dès l’ouverture ; les sélecteurs se chargent ensuite.
 Dans **Général**, le choix du harnais suit les champs d’identité.
-À la création, **Pydantic AI** est présélectionné. **Claude Agent** est toujours disponible.
-Ces deux choix utilisent le backend Galaris. Le harnais sélectionné exécute les travaux
-et reçoit les échanges directs en mode `@deep`. Chat en mode standard et la voix par
-tours utilisent Pydantic AI.
-Sur une fiche existante, attendez la fin des travaux ouvertes pour changer de harnais.
+Le mode **Harnais interne + Claude Agent** est sélectionné par défaut.
+Rig traite les tours de conversation ordinaires et les appels simples au modèle.
+Claude Agent exécute les travaux agentiques et les sessions `@deep` avec un modèle Anthropic compatible.
+Chaque harnais externe configuré et actif apparaît sur sa propre ligne.
+Sur une fiche existante, attendez la fin des travaux en cours pour changer de harnais.
 Pour créer ou remplacer le portrait, cliquez sur **Générer un avatar**, saisissez les
 consignes souhaitées dans la modale (apparence, style, cadrage), puis validez la génération.
 Un portrait humain réaliste peut être demandé. L’avatar actuel est conservé en cas d’échec ;
@@ -372,6 +372,15 @@ Les connexions Console que vous gérez signalent dans la liste un `galaris-exec`
 ou à mettre à jour. Si la vérification SSH échoue, `galaris-exec` apparaît comme non vérifié.
 **Installer ou mettre à jour galaris-exec** est disponible directement dans la configuration SSH.
 Le paquet inclut VS Code pour ouvrir les dépôts de l’agent dans la discussion.
+
+Quand vous lancez un Travail avec votre agent et **Harnais interne + Claude Agent**, la Console
+peut exécuter des commandes sur le compte SSH configuré. Par défaut, ouvrez le
+détail de la demande d’autorisation pour vérifier la commande et son répertoire
+avant de répondre. Un refus empêche l’exécution. Avec `galaris-exec` v2 ou v3,
+l’agent peut suivre une commande longue dans ce Travail. La lecture de la
+sortie est activée par défaut. L’envoi de texte et l’arrêt demandent un accord.
+Si le résultat d’une commande se perd, vérifiez l’état de la machine avant de
+demander à l’agent de recommencer.
 
 Dans **Services**, **Services internes à Galaris** regroupe les définitions intégrées protégées par le
 logiciel. Les Services créés ou importés restent dans **Services personnalisés**, y compris

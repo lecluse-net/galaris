@@ -160,7 +160,7 @@ pub(crate) async fn forkable_replies(
     }
     let rows = sqlx::query_as::<_, Source>(&format!(
         "SELECT {SOURCE_FIELDS} {SOURCES}
-         AND a.agent_driver = 'claude_embedded'
+         AND a.agent_driver IN ('internal','claude_embedded')
          AND NOT EXISTS (
              SELECT FROM (
                  SELECT {EFFECTS} OR EXISTS (
@@ -209,7 +209,7 @@ pub(crate) async fn fork_text(
     .fetch_optional(&mut **db)
     .await?
     .ok_or(ForkError::NotFound)?;
-    if selected.current_driver != "claude_embedded" {
+    if !matches!(selected.current_driver.as_str(), "internal" | "claude_embedded") {
         return Err(ForkError::Forbidden);
     }
     let checkout = if let Some(binding) = selected.text_checkout()? {

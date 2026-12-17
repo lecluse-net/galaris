@@ -103,7 +103,7 @@ pub(crate) async fn admit(
     let route = crate::app::dispatch::requested_route(command.raw);
     let plan = route == Some("PLAN");
     let external_target = match driver.as_deref() {
-        Some("internal") => None,
+        Some("internal" | "claude_embedded") => None,
         Some(crate::app::harnesses::external::DRIVER)
             if !plan
                 && command.effort != Some(Effort::High)

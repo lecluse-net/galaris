@@ -1924,13 +1924,6 @@ async fn physical_calls(pool: &PgPool, work: Uuid) -> i64 {
         .unwrap()
 }
 
-async fn response(request: reqwest::RequestBuilder, expected: StatusCode) -> Value {
-    let response = request.send().await.unwrap();
-    let status = response.status();
-    let body = response.text().await.unwrap();
-    assert_eq!(status, expected, "{body}");
-    serde_json::from_str(&body).unwrap()
-}
 
 async fn seed_provider(pool: &PgPool, owner: i32, url: &str, name: &str) -> i32 {
     sqlx::query_scalar("INSERT INTO public.llm_providers(name,base_url,max_concurrent_calls,user_id) VALUES($1,$2,2,$3) RETURNING id")
@@ -1960,9 +1953,7 @@ async fn model(
 ) -> impl IntoResponse {
     let model = request["model"].as_str().unwrap();
     if model == "fixture-work-dispatch-model" {
-        return super::model(State(Arc::new(AtomicUsize::new(0))), Json(request))
-            .await
-            .into_response();
+        return super::dispatcher_reply(Json(request)).await.into_response();
     }
     assert!(matches!(model, STANDARD | HIGH));
     let mutation = request["tools"].as_array().is_some_and(|tools| {

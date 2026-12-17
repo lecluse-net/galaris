@@ -65,18 +65,25 @@ fn preview_change(input: &DirectoryApprovalInput) -> Option<String> {
         DirectoryApprovalInput::Inspect(_, args) => Some(args.to_string()),
         DirectoryApprovalInput::Service(change) => Some(change.preview()),
         DirectoryApprovalInput::AgentAdmin(change) => Some(change.preview()),
-        DirectoryApprovalInput::CreateFile(args) => Some(format!(
-            "data:// · {}",
-            args["name"]
+        DirectoryApprovalInput::CreateFile(args) => {
+            let (collection, default_name) = match (
+                args["path"].as_str(),
+                args["document_format"].as_str(),
+            ) {
+                (Some("document://"), None | Some("text")) => ("document://", "Document"),
+                _ => ("data://", "Dataset"),
+            };
+            let name = args["name"]
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or("Dataset")
+                .unwrap_or(default_name)
                 .chars()
                 .filter(|c| !c.is_control())
                 .take(500)
-                .collect::<String>()
-        )),
+                .collect::<String>();
+            Some(format!("{collection} · {name}"))
+        }
         _ => None,
     }
 }
@@ -1075,9 +1082,17 @@ fn service_skill_approval_distinguishes_shared_and_private_creation_without_disc
     let document = DirectoryApprovalInput::CreateFile(serde_json::json!({
         "path":"data://", "name":"Measurements", "content":"[42]"
     }));
+    let text = DirectoryApprovalInput::CreateFile(serde_json::json!({
+        "path":"document://", "name":"Shell survey", "content":"<p>Synthetic private content.</p>"
+    }));
+    let data_alias = DirectoryApprovalInput::CreateFile(serde_json::json!({
+        "path":"document://", "document_format":"data", "content":"[]"
+    }));
     for (input, title, preview) in [
         (skill, "Shared skill", path),
         (document, "Private document", "data:// · Measurements"),
+        (text, "Private document", "document:// · Shell survey"),
+        (data_alias, "Private document", "data:// · Dataset"),
     ] {
         let shared = input.service_skill().is_some();
         assert_eq!(titles.for_read(Action::CreateFile, shared), title);
