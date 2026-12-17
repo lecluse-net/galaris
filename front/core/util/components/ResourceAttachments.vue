@@ -332,16 +332,16 @@ function clearObjectUrls(): void {
   for (const id of Object.keys(thumbnailUrls)) delete thumbnailUrls[id]
 }
 
-async function loadPreviewContent(attachment: T): Promise<string | null> {
+async function loadPreviewContent(attachment: T, request: number): Promise<string | null> {
   if (objectUrls[attachment.id]) return objectUrls[attachment.id] ?? null
   try {
-    const currentGeneration = generation
+    // Refreshing the list or removing a sibling must not discard an active
+    // download. The preview has its own lifetime, separate from thumbnails.
     if (attachmentKind(attachment) === 'video' && resourceSource.videoUrl) {
-      const request = previewGeneration
       const release = resourceSource.releaseVideoUrl
       const url = await resourceSource.videoUrl(attachment)
       if (url) videoReleases.set(url, () => { void release?.(url).catch(() => undefined) })
-      if (currentGeneration !== generation || request !== previewGeneration) {
+      if (request !== previewGeneration) {
         if (url) releasePreviewUrl(url)
         return null
       }
@@ -352,9 +352,9 @@ async function loadPreviewContent(attachment: T): Promise<string | null> {
     }
     const blob = await resourceSource.content(attachment, true)
     const text = ['markdown', 'text'].includes(attachmentKind(attachment) ?? '') ? await blob.text() : undefined
-    if (currentGeneration !== generation) return null
+    if (request !== previewGeneration) return null
     const url = await isolatedBrowserResourceUrl(blob, attachment.media_type, attachment.name)
-    if (currentGeneration !== generation) { URL.revokeObjectURL(url); return null }
+    if (request !== previewGeneration) { URL.revokeObjectURL(url); return null }
     if (text !== undefined) textContents[attachment.id] = text
     objectUrls[attachment.id] = url
     return url
@@ -417,6 +417,7 @@ function refreshPreviews(): void {
     delete thumbnailUrls[id]
   }
   if (previewAttachment.value && !visibleIds.has(previewAttachment.value.id)) {
+    previewGeneration++
     previewOpen.value = false
     audioOpen.value = false
     previewAttachment.value = null
@@ -446,7 +447,7 @@ async function openPreview(attachment: T): Promise<void> {
   const custom = findResourceViewer(attachment.media_type, attachment.name)
   previewLoading.value = !custom && attachmentKind(attachment) !== 'model3d'
   previewOpen.value = true
-  const loaded = custom || attachmentKind(attachment) === 'model3d' || await loadPreviewContent(attachment)
+  const loaded = custom || attachmentKind(attachment) === 'model3d' || await loadPreviewContent(attachment, request)
   if (request !== previewGeneration) return
   previewLoading.value = false
   if (!loaded) { previewOpen.value = false; $q.notify({ type: 'negative', message: t('documents.attachmentError') }) }

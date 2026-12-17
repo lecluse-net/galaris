@@ -173,4 +173,31 @@ test('pasted references require verification and confirmation, preserve failed i
   await notes.getByRole('button', { name: 'Remove example.txt' }).click()
   await expect(notes.getByRole('button', { name: 'Remove example.txt' })).toHaveCount(0)
   expect(commands).toHaveLength(2)
+
+  // An unrelated hint must not cancel an authorized preview in flight.
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  const saved = area.getByRole('button', { name: 'Open preview of Source.txt' })
+  const content = '**/api/project/8/attachments/' + fileId
+  let release
+  const delayed = new Promise(resolve => { release = resolve })
+  await page.route(content, async route => {
+    await delayed
+    await route.fulfill({ body: 'Task content' })
+  })
+  const opening = page.waitForRequest(content)
+  try {
+    await saved.press('Enter')
+    await opening
+    const refreshed = page.waitForResponse('**/api/project/get')
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await refreshed
+  } finally { release() }
+  await expect(page.getByText('Task content', { exact: true })).toBeVisible()
+
+  // The task stays readable after a missed removal of its last attachment.
+  task.attachments = []
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await expect(page.getByText('Task content', { exact: true })).toHaveCount(0)
+  await expect(saved).toHaveCount(0)
+  await expect(area).toBeVisible()
 })

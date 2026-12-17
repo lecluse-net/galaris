@@ -88,6 +88,9 @@ async fn prepare(state: &AppState, scope: &Scope, payload: &Value) -> Result<Act
             recursive,
         )),
         "ResourceMutation" if result["operation"] == "delete" => {
+            if result["state"] != "deleted" {
+                return Err(invalid());
+            }
             Ok(Action::Delete(scope.canonical(uri)?))
         }
         "ResourceMutation" | "ResourceTransfer" => {

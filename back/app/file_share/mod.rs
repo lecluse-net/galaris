@@ -89,6 +89,8 @@ mod operation_memos;
 #[cfg(target_os = "linux")]
 pub(crate) mod pdf;
 #[cfg(target_os = "linux")]
+pub(crate) mod pdf_insights;
+#[cfg(target_os = "linux")]
 mod uploads;
 #[cfg(target_os = "linux")]
 pub(crate) use managed::ManagedDownload;

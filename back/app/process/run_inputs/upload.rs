@@ -151,7 +151,6 @@ async fn upload(
             None,
         )
         .await?;
-    stage.publish(disk, file).await.map_err(disk_error)?;
-    tx.commit().await?;
+    storage::StagedFile::commit_uploads(tx, [(stage, disk, file)], disk_error).await?;
     Ok(Json(result))
 }

@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::core::{
     http::{ApiError, AppState},
     params::stored_value_in,
-    storage::{DiskError, DiskIdentity, configured_file_root, file_key},
+    storage::{DiskError, DiskIdentity, StagedFile, configured_file_root, file_key},
     user::Actor,
 };
 
@@ -165,8 +165,7 @@ async fn upload(
         .bind(format!("agent-file://{agent}/{id}"))
         .execute(&mut *tx)
         .await?;
-    staged.publish(disk, id).await.map_err(storage_error)?;
-    tx.commit().await?;
+    StagedFile::commit_uploads(tx, [(staged, disk, id)], storage_error).await?;
     Ok((
         StatusCode::CREATED,
         Json(descriptor(id, &name, &media, size, &digest, true, true)),

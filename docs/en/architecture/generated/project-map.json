@@ -1301,6 +1301,13 @@
       },
       {
         "files": [
+          "back/app/file_share/pdf_insights.rs"
+        ],
+        "source": "app.file_share",
+        "target": "app.image"
+      },
+      {
+        "files": [
           "back/app/file_share/discovery.rs",
           "back/app/file_share/managed/passages.rs"
         ],
@@ -3454,6 +3461,7 @@
       },
       {
         "files": [
+          "back/app/project/attachments.rs",
           "back/app/project/write.rs"
         ],
         "source": "app.project",
@@ -5037,6 +5045,10 @@
         ],
         [
           "app.file_share",
+          "app.image"
+        ],
+        [
+          "app.file_share",
           "app.llm"
         ],
         [
@@ -5316,7 +5328,7 @@
           "bridge.matrix"
         ]
       ],
-      "domain_edges": 370,
+      "domain_edges": 371,
       "fan_in": [
         {
           "count": 37,
@@ -5564,11 +5576,12 @@
           ]
         },
         {
-          "count": 10,
+          "count": 11,
           "module": "app.image",
           "modules": [
             "app.agent",
             "app.document",
+            "app.file_share",
             "app.llm",
             "app.multimedia",
             "app.services",
@@ -6253,6 +6266,30 @@
         },
         {
           "count": 18,
+          "module": "app.file_share",
+          "modules": [
+            "app.audio",
+            "app.browser",
+            "app.connection",
+            "app.console",
+            "app.document",
+            "app.documentation",
+            "app.harness",
+            "app.image",
+            "app.llm",
+            "app.memory",
+            "app.messenger",
+            "app.plugin",
+            "app.process",
+            "app.services",
+            "bridge.affine",
+            "bridge.mail",
+            "bridge.nextcloud",
+            "bridge.samba"
+          ]
+        },
+        {
+          "count": 18,
           "module": "app.work",
           "modules": [
             "app.agent",
@@ -6273,29 +6310,6 @@
             "app.skill",
             "app.topic",
             "bridge.openai_messages"
-          ]
-        },
-        {
-          "count": 17,
-          "module": "app.file_share",
-          "modules": [
-            "app.audio",
-            "app.browser",
-            "app.connection",
-            "app.console",
-            "app.document",
-            "app.documentation",
-            "app.harness",
-            "app.llm",
-            "app.memory",
-            "app.messenger",
-            "app.plugin",
-            "app.process",
-            "app.services",
-            "bridge.affine",
-            "bridge.mail",
-            "bridge.nextcloud",
-            "bridge.samba"
           ]
         },
         {
@@ -11172,6 +11186,7 @@
           "observations.rs",
           "operation_memos.rs",
           "pdf.rs",
+          "pdf_insights.rs",
           "privileges.rs",
           "process_directory.rs",
           "resource_directory.rs",
@@ -17819,10 +17834,18 @@
         "module": "app.project"
       },
       {
+        "declared_path": "/api/project/{task}/attachments/{file}/insights",
+        "file": "back/app/project/attachments.rs",
+        "handler": "insights",
+        "line": 21,
+        "method": "GET",
+        "module": "app.project"
+      },
+      {
         "declared_path": "/api/project/{task}/uploads/{action}",
         "file": "back/app/project/attachments.rs",
         "handler": "upload",
-        "line": 21,
+        "line": 22,
         "method": "POST",
         "module": "app.project"
       },
@@ -20519,6 +20542,14 @@
       },
       {
         "files": [
+          "front/app/file_share/components/AgentFileBrowser.vue",
+          "front/app/file_share/useFileRevalidation.ts"
+        ],
+        "source": "app/file_share",
+        "target": "core/websocket"
+      },
+      {
+        "files": [
           "front/app/goal/components/GoalOverview.vue",
           "front/app/goal/pages/index.vue"
         ],
@@ -21356,7 +21387,8 @@
       {
         "files": [
           "front/app/project/components/TaskAttachment.vue",
-          "front/app/project/components/TaskAttachmentInput.vue"
+          "front/app/project/components/TaskAttachmentInput.vue",
+          "front/app/project/components/TaskDialog.vue"
         ],
         "source": "app/project",
         "target": "app/file_share"

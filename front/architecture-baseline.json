@@ -313,6 +313,10 @@
       "target": "core/util"
     },
     {
+      "source": "app/file_share",
+      "target": "core/websocket"
+    },
+    {
       "source": "app/goal",
       "target": "app/agent"
     },

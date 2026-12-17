@@ -32,7 +32,7 @@ for (const picker of [false, true]) for (const width of [1440, 390]) test(`syste
   })
   await page.getByRole('button', { name: 'Ouvrir Ressources Galaris', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Ouvrir Travaux', exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Ouvrir WorkItems', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: `Ouvrir ${custom.name}`, exact: true })).toBeVisible()
   if (width >= 1024) await expect(page.locator('.file-tree')).toContainText('Travaux')
   if (picker) {
     await page.getByRole('checkbox', { name: 'Sélectionner Travaux', exact: true }).check()
@@ -380,7 +380,33 @@ test('opening a cached internal file rereads its registered name before previewi
   await page.getByRole('button', { name: 'Open Old name.txt', exact: true }).click()
   await expect(page.getByRole('article', { name: 'Current registered name.txt', exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
-  await expect(page.getByRole('button', { name: 'Open Current registered name.txt', exact: true })).toBeVisible()
+  const reopen = page.getByRole('button', { name: 'Open Current registered name.txt', exact: true })
+  await expect(reopen).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  // An old successful metadata request must not reopen cached bytes after
+  // the user loses access during that request.
+  let release
+  const delayed = new Promise(resolve => { release = resolve })
+  let first = true
+  await page.route('**/api/file-share/browser/info?*', async route => {
+    if (!first) return route.fulfill({ status: 404, json: { detail: 'Unavailable' } })
+    first = false
+    await delayed
+    await route.fulfill({ json: entry(uri, 'Stale name.txt') })
+  })
+  await jsonRoute(page, '**/api/file-share/browser/entries?*', pageOf('file://', []))
+  const opening = page.waitForRequest('**/api/file-share/browser/info?*')
+  await reopen.click()
+  await opening
+  try {
+    const refreshed = page.waitForResponse('**/api/file-share/browser/entries?*')
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await refreshed
+  } finally { release() }
+  await expect(page.getByRole('alert')).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(reopen).toHaveCount(0)
 })
 
 test('an existing file citation opens through authorized file sharing and retries denied access', async ({ page }) => {
@@ -405,6 +431,17 @@ test('an existing file citation opens through authorized file sharing and retrie
   denied = false
   await page.getByRole('button', { name: 'Retry', exact: true }).click()
   await expect(page.getByRole('dialog').getByText('Existing source content', { exact: true })).toBeVisible()
+  expect(reads).toBe(1)
+  const checkAccess = async () => {
+    const response = page.waitForResponse('**/api/file-share/browser/info?*')
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    return (await response).status()
+  }
+  expect(await checkAccess()).toBe(200)
+  await expect(page.getByRole('dialog')).toBeVisible()
+  denied = true
+  expect(await checkAccess()).toBe(403)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
   expect(reads).toBe(1)
 })
 

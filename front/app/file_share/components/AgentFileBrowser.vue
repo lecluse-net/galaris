@@ -153,6 +153,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useQuasar, type QTreeNode } from 'quasar'
+import { websocket } from '@/core/websocket'
+import { useFileRevalidation } from '../useFileRevalidation'
+import { isAxiosError } from 'axios'
 import { FolderIcon, ResourceAttachments, ResourceDetailDialog, FullscreenPreview, AudioResourcePlayer, browserResourceKind, richLinkTarget, saveBlobAsResource, type ResourceDetailTarget, type AttachmentSource, type ResourceAttachment } from '@/core/util'
 import { fileBrowserService, isDocumentAttachmentCollection, type FileEntry } from '../services/fileBrowserService'
 import { useFileSchemeStore } from '../stores/fileSchemeStore'
@@ -220,6 +223,7 @@ const searchState = ref(createDirectoryState())
 const searchQuery = computed(() => query.value?.trim() ?? '')
 let searchRequest: AbortController | undefined
 let uriRequest: AbortController | undefined
+let revealOnOpen = true
 const uriLoading = ref(false), uriError = ref(false)
 const retryUri = ref(initialUri)
 let anchor = ''
@@ -402,10 +406,12 @@ async function openUri(uri: string, revealParent = true): Promise<void> {
   uriRequest?.abort(); const request = new AbortController(); uriRequest = request
   const location = currentUri.value
   retryUri.value = uri
+  revealOnOpen = revealParent
   uriError.value = false; uriLoading.value = true
   try {
     const entry = await fileBrowserService.info(agentId, uri, request.signal)
     if (request.signal.aborted || !active || currentUri.value !== location) return
+    uriLoading.value = false
     if (current.value) current.value.entries = current.value.entries.map(value => value.uri === uri ? entry : value)
     if (revealParent && !entry.is_collection) { const parent = parentDirectory(entry.uri); if (parent) navigate(parent, true, false) }
     await openEntry(entry, undefined, true)
@@ -477,8 +483,70 @@ function restoreLocation(uri: string | null): void {
   else { target.value = null; previewEntries.value = []; previewKey.value++; void openUri(uri) }
 }
 watch(() => initialUri, uri => { if (ready && active) restoreLocation(uri) })
-onMounted(async () => { await loadSchemes(); ready = true; if (active) restoreLocation(initialUri) })
-onBeforeUnmount(() => { active = false; schemesRequest?.abort(); searchRequest?.abort(); uriRequest?.abort() })
+
+// Hints never carry a resource or grant. Revalidate only managed files, without
+// restarting an unrelated provider or closing a still-authorized preview.
+let recheck: AbortController | undefined
+function revalidateFiles(): void {
+  if (!active || !ready) return
+  // Only resume an opening cancelled by this hint. Navigation or a new
+  // request during the debounce period supersedes the old opening.
+  if (uriLoading.value && uriRequest?.signal.aborted && retryUri.value) {
+    void openUri(retryUri.value, revealOnOpen)
+  }
+  const uri = currentUri.value
+  const cached = findDirectory('file://')
+  if (cached && uri !== 'file://') {
+    cancel('file://')
+    Object.assign(cached, createDirectoryState())
+  }
+  if (uri === 'file://' && !unlistable.value) {
+    cancel(uri)
+    void load(uri, true).then(() => {
+      const state = findDirectory(uri)
+      if (state?.error) state.entries = []
+    })
+    if (searchQuery.value) {
+      searchRequest?.abort()
+      searchState.value = createDirectoryState()
+      void search(true)
+    }
+  }
+  recheck?.abort()
+  const opened = audioPreview.value?.key ?? (filePreviewOpen.value ? previewEntries.value[0]?.uri : null)
+  if (!opened?.startsWith('file://')) return
+  const version = previewKey.value
+  const request = new AbortController()
+  recheck = request
+  void fileBrowserService.info(agentId, opened, request.signal).catch((error: unknown) => {
+    if (!active || request.signal.aborted || version !== previewKey.value
+      || (audioPreview.value?.key ?? previewEntries.value[0]?.uri) !== opened) return
+    if (!isAxiosError(error) || ![401, 403, 404, 410].includes(error.response?.status ?? 0)) return
+    audioPreview.value = null
+    filePreviewOpen.value = false
+    previewEntries.value = []
+    previewKey.value++
+  })
+}
+const scheduleRevalidation = useFileRevalidation(revalidateFiles, () => {
+  // Fence slow metadata before it can authorize cached bytes, even while the
+  // tab is hidden. Wait for visibility before issuing the replacement read.
+  if (uriLoading.value && retryUri.value?.startsWith('file://')) uriRequest?.abort()
+})
+onMounted(async () => {
+  websocket.onConnect(scheduleRevalidation)
+  await loadSchemes()
+  ready = true
+  if (active) restoreLocation(initialUri)
+})
+onBeforeUnmount(() => {
+  active = false
+  websocket.offConnect(scheduleRevalidation)
+  recheck?.abort()
+  schemesRequest?.abort()
+  searchRequest?.abort()
+  uriRequest?.abort()
+})
 </script>
 
 <style scoped>

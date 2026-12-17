@@ -138,12 +138,7 @@ impl Destination<'_> {
             .push(json!(&entry));
         register(&mut tx, self.document, &entry, &staged).await?;
         changes::save(&mut tx, self.document, metadata, self.actor.user.id).await?;
-        staged
-            .publish(disk, entry.id)
-            .await
-            .map_err(storage_error)?;
-        // A lost commit response must never unlink a potentially committed file.
-        tx.commit().await?;
+        StagedFile::commit_uploads(tx, [(staged, disk, entry.id)], storage_error).await?;
         super::super::after_document_updates(
             &self.state.pool,
             &[self.document],

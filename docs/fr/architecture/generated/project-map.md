@@ -11,13 +11,13 @@ tests restent l’autorité sur le comportement.
 
 - 76 modules backend déclarés ;
 - 38 modules frontend déclarés ;
-- 563 arêtes de dépendance backend ;
-- 239 arêtes de dépendance frontend ;
-- 370 arêtes entre domaines `app`/`bridge` ;
-- 93 paires de domaines directement bidirectionnelles ;
+- 564 arêtes de dépendance backend ;
+- 240 arêtes de dépendance frontend ;
+- 371 arêtes entre domaines `app`/`bridge` ;
+- 94 paires de domaines directement bidirectionnelles ;
 - 1 composantes fortement connexes ;
 - 0 paires frontend directement bidirectionnelles ;
-- 834 handlers HTTP/WebSocket détectés ;
+- 835 handlers HTTP/WebSocket détectés ;
 - 239 tables DbAdmin détectées ;
 - 220 outils MCP natifs détectés ;
 - 64 pages Vue détectées.
@@ -63,7 +63,7 @@ tests restent l’autorité sur le comportement.
 | `app.audio` | app | non | oui | `mod.rs`, `normalization.rs`, `privileges.rs`, `transcription.rs` |
 | `app.onboarding` | app | non | oui | `mod.rs`, `overview.rs`, `router.rs` |
 | `app.voice` | app | non | oui | `browser.rs`, `deletion.rs`, `hangup.rs`, `history.rs`, `history_notice.rs`, `legacy_service_migration.rs`, `listeners.rs`, `mod.rs`, `models.rs`, `ownership.rs`, `privileges.rs`, `realtime.rs`, `response_gate.rs` |
-| `app.file_share` | app | non | oui | `access.rs`, `agent_directory.rs`, `analysis.rs`, `archive_read.rs`, `browser.rs`, `catalogue_binding.rs`, `catalogue_probe.rs`, `catalogue_resources.rs`, `chat_image.rs`, `connected.rs`, `console_browser.rs`, `console_proof.rs`, `directory_search.rs`, `discovery.rs`, `documentation_navigation.rs`, `documentation_read.rs`, `documentation_uri.rs`, `downloads.rs`, `file_access.rs`, `goal_directory.rs`, `index_graph.rs`, `index_search.rs`, `indexing.rs`, `managed.rs`, `media.rs`, `media_admission.rs`, `media_console.rs`, `media_release.rs`, `mod.rs`, `models.rs`, `observations.rs`, `operation_memos.rs`, `pdf.rs`, `privileges.rs`, `process_directory.rs`, `resource_directory.rs`, `skill_directory.rs`, `test_support.rs`, `uploads.rs` |
+| `app.file_share` | app | non | oui | `access.rs`, `agent_directory.rs`, `analysis.rs`, `archive_read.rs`, `browser.rs`, `catalogue_binding.rs`, `catalogue_probe.rs`, `catalogue_resources.rs`, `chat_image.rs`, `connected.rs`, `console_browser.rs`, `console_proof.rs`, `directory_search.rs`, `discovery.rs`, `documentation_navigation.rs`, `documentation_read.rs`, `documentation_uri.rs`, `downloads.rs`, `file_access.rs`, `goal_directory.rs`, `index_graph.rs`, `index_search.rs`, `indexing.rs`, `managed.rs`, `media.rs`, `media_admission.rs`, `media_console.rs`, `media_release.rs`, `mod.rs`, `models.rs`, `observations.rs`, `operation_memos.rs`, `pdf.rs`, `pdf_insights.rs`, `privileges.rs`, `process_directory.rs`, `resource_directory.rs`, `skill_directory.rs`, `test_support.rs`, `uploads.rs` |
 | `app.dataset` | app | non | oui | `mod.rs`, `privileges.rs`, `router.rs` |
 | `app.console` | app | non | oui | `bound.rs`, `deployment.rs`, `files.rs`, `keys.rs`, `legacy.rs`, `manager.rs`, `mod.rs`, `models.rs`, `native.rs`, `privileges.rs`, `provision.rs`, `router.rs`, `sftp.rs`, `transport.rs` |
 | `app.code` | app | non | oui | `checkout.rs`, `editor.rs`, `editor_configuration.rs`, `mod.rs`, `models.rs`, `presentation.rs`, `privileges.rs`, `repositories.rs`, `resources.rs` |
@@ -303,6 +303,7 @@ tests restent l’autorité sur le comportement.
 | `app.file_share` | `app.document` | `back/app/file_share/console_browser.rs`, `back/app/file_share/console_browser/documents.rs`, `back/app/file_share/downloads.rs`, `back/app/file_share/index_graph.rs`, `back/app/file_share/managed/passages.rs` |
 | `app.file_share` | `app.documentation` | `back/app/file_share/media_admission.rs` |
 | `app.file_share` | `app.harness` | `back/app/file_share/directory_search.rs`, `back/app/file_share/managed/passages.rs`, `back/app/file_share/pdf.rs` |
+| `app.file_share` | `app.image` | `back/app/file_share/pdf_insights.rs` |
 | `app.file_share` | `app.llm` | `back/app/file_share/discovery.rs`, `back/app/file_share/managed/passages.rs` |
 | `app.file_share` | `app.memory` | `back/app/file_share/downloads.rs` |
 | `app.file_share` | `app.messenger` | `back/app/file_share/catalogue_binding.rs`, `back/app/file_share/catalogue_probe.rs`, `back/app/file_share/catalogue_resources/preview/providers.rs`, `back/app/file_share/index_search.rs` |
@@ -539,7 +540,7 @@ tests restent l’autorité sur le comportement.
 | `app.process` | `core.params` | `back/app/process/definition_history.rs`, `back/app/process/export.rs`, `back/app/process/mcp/change.rs`, `back/app/process/mcp/change/discovery.rs`, `back/app/process/mcp/change/retry.rs`, `back/app/process/mcp/change/start.rs`, `back/app/process/metrics.rs`, `back/app/process/rest_activities.rs`, `back/app/process/retention.rs`, `back/app/process/run_delete.rs`, `back/app/process/run_router/catalogue.rs`, `back/app/process/scheduled_worker.rs` |
 | `app.process` | `core.storage` | `back/app/process/mcp/change/delete.rs`, `back/app/process/resources/attachments.rs`, `back/app/process/resources/provenance.rs`, `back/app/process/run_inputs.rs` |
 | `app.process` | `core.websocket` | `back/app/process/mcp/change/delete.rs` |
-| `app.project` | `app.file_share` | `back/app/project/write.rs` |
+| `app.project` | `app.file_share` | `back/app/project/attachments.rs`, `back/app/project/write.rs` |
 | `app.project` | `app.harness` | `back/app/project/mcp.rs`, `back/app/project/resources.rs` |
 | `app.project` | `app.mcp` | `back/app/project/relay.rs` |
 | `app.project` | `app.services` | `back/app/project/mcp.rs` |
@@ -796,6 +797,7 @@ tests restent l’autorité sur le comportement.
 | `app/file_share` | `core/authorize` | `front/app/file_share/components/FileEntryActions.vue`, `front/app/file_share/components/FileIndexSettings.vue`, `front/app/file_share/navigation.ts`, `front/app/file_share/pages/index.vue`, `front/app/file_share/pages/settings.vue` |
 | `app/file_share` | `core/navigation` | `front/app/file_share/navigation.ts` |
 | `app/file_share` | `core/util` | `front/app/file_share/components/AgentFileBrowser.vue`, `front/app/file_share/components/FileEntryActions.vue`, `front/app/file_share/components/FileIndexPanel.vue`, `front/app/file_share/components/FileTile.vue`, `front/app/file_share/components/MailMessageDialog.vue`, `front/app/file_share/components/PendingAttachmentList.vue`, `front/app/file_share/components/PendingAttachmentThumbnail.vue`, `front/app/file_share/pages/index.vue`, `front/app/file_share/pages/settings.vue`, `front/app/file_share/presentation.ts`, `front/app/file_share/richContent.ts`, `front/app/file_share/services/fileBrowserService.ts`, `front/app/file_share/stores/fileSchemeStore.ts` |
+| `app/file_share` | `core/websocket` | `front/app/file_share/components/AgentFileBrowser.vue`, `front/app/file_share/useFileRevalidation.ts` |
 | `app/goal` | `app/agent` | `front/app/goal/components/GoalOverview.vue`, `front/app/goal/pages/index.vue` |
 | `app/goal` | `core/api` | `front/app/goal/components/GoalCategoryManager.vue`, `front/app/goal/pages/index.vue`, `front/app/goal/services/categoryService.ts`, `front/app/goal/services/goalService.ts`, `front/app/goal/stores/goalCategoryStore.ts`, `front/app/goal/stores/goalStore.ts` |
 | `app/goal` | `core/authorize` | `front/app/goal/components/GoalAgendaPanel.vue`, `front/app/goal/components/GoalProcessRunButton.vue`, `front/app/goal/navigation.ts`, `front/app/goal/pages/index.vue`, `front/app/goal/stores/goalStore.ts` |
@@ -871,7 +873,7 @@ tests restent l’autorité sur le comportement.
 | `app/process` | `core/util` | `front/app/process/components/BpmnCanvas.vue`, `front/app/process/components/ExternalProcessEditor.vue`, `front/app/process/components/ExternalRunDialog.vue`, `front/app/process/components/NativeActivityDetails.vue`, `front/app/process/components/NativeProcessEditor.vue`, `front/app/process/components/NativeRunDialog.vue`, `front/app/process/components/NativeRunPanel.vue`, `front/app/process/components/NativeRunsTable.vue`, `front/app/process/components/ProcessActors.vue`, `front/app/process/components/ProcessCompletionRulesDialog.vue`, `front/app/process/components/ProcessInputEditor.vue`, `front/app/process/components/ProcessPreview.vue`, `front/app/process/components/ProcessRegressionDialog.vue`, `front/app/process/components/ProcessRunDetailContent.vue`, `front/app/process/components/ProcessRunStatusBadge.vue`, `front/app/process/components/ProcessRunVariables.vue`, `front/app/process/components/ProcessRunsPanel.vue`, `front/app/process/components/ProcessSettingsDialog.vue`, `front/app/process/components/ProcessSharingDraft.vue`, `front/app/process/components/ProcessSimulationDialog.vue`, `front/app/process/components/ProcessThumbnail.vue`, `front/app/process/components/ProcessVariableDeclarations.vue`, `front/app/process/components/ProcessVariableHistory.vue`, `front/app/process/composables/useProcessRunHistory.ts`, `front/app/process/contracts.ts`, `front/app/process/index.ts`, `front/app/process/pages/index.vue`, `front/app/process/richContent.ts`, `front/app/process/services/nativeProcessService.ts` |
 | `app/process` | `core/websocket` | `front/app/process/components/ExternalRunDialog.vue`, `front/app/process/components/NativeRunPanel.vue`, `front/app/process/components/ProcessRunsPanel.vue`, `front/app/process/composables/useProcessRunRefresh.ts` |
 | `app/project` | `app/agent` | `front/app/project/components/TaskActivity.vue` |
-| `app/project` | `app/file_share` | `front/app/project/components/TaskAttachment.vue`, `front/app/project/components/TaskAttachmentInput.vue` |
+| `app/project` | `app/file_share` | `front/app/project/components/TaskAttachment.vue`, `front/app/project/components/TaskAttachmentInput.vue`, `front/app/project/components/TaskDialog.vue` |
 | `app/project` | `app/share` | `front/app/project/components/ProjectDialog.vue`, `front/app/project/components/TaskProperties.vue`, `front/app/project/detailTypes.ts`, `front/app/project/pages/index.vue`, `front/app/project/service.ts` |
 | `app/project` | `app/topic` | `front/app/project/components/TaskLinks.vue`, `front/app/project/pages/index.vue` |
 | `app/project` | `core/api` | `front/app/project/components/TaskDialog.vue`, `front/app/project/projectSession.ts`, `front/app/project/service.ts`, `front/app/project/useProjectReader.ts` |
@@ -971,8 +973,8 @@ tests restent l’autorité sur le comportement.
 | `app.mcp` | 26 | `app.agent`, `app.browser`, `app.calendar`, `app.chat`, `app.code`, `app.connection`, `app.console`, `app.conversation`, `app.dispatch`, `app.document`, `app.documentation`, `app.file_share`, `app.goal`, `app.harness`, `app.lab`, `app.llm`, `app.memory`, `app.messenger`, `app.multimedia`, `app.process`, `app.services`, `app.skill`, `app.topic`, `app.voice`, `app.work`, `bridge.mail` |
 | `app.services` | 25 | `app.agent`, `app.browser`, `app.calendar`, `app.connection`, `app.conversation`, `app.dispatch`, `app.document`, `app.goal`, `app.harness`, `app.harnesses`, `app.image`, `app.incident`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.plugin`, `app.process`, `app.skill`, `app.topic`, `app.voice`, `app.work`, `bridge.mail` |
 | `app.conversation` | 18 | `app.agent`, `app.contact`, `app.dispatch`, `app.document`, `app.file_share`, `app.goal`, `app.harness`, `app.harnesses`, `app.incident`, `app.llm`, `app.mcp`, `app.messenger`, `app.process`, `app.services`, `app.work`, `bridge.nextcloud`, `bridge.openai_messages`, `bridge.telegram` |
+| `app.file_share` | 18 | `app.audio`, `app.browser`, `app.connection`, `app.console`, `app.document`, `app.documentation`, `app.harness`, `app.image`, `app.llm`, `app.memory`, `app.messenger`, `app.plugin`, `app.process`, `app.services`, `bridge.affine`, `bridge.mail`, `bridge.nextcloud`, `bridge.samba` |
 | `app.work` | 18 | `app.agent`, `app.connection`, `app.contact`, `app.conversation`, `app.dispatch`, `app.document`, `app.goal`, `app.harness`, `app.harnesses`, `app.llm`, `app.mcp`, `app.messenger`, `app.process`, `app.project`, `app.services`, `app.skill`, `app.topic`, `bridge.openai_messages` |
-| `app.file_share` | 17 | `app.audio`, `app.browser`, `app.connection`, `app.console`, `app.document`, `app.documentation`, `app.harness`, `app.llm`, `app.memory`, `app.messenger`, `app.plugin`, `app.process`, `app.services`, `bridge.affine`, `bridge.mail`, `bridge.nextcloud`, `bridge.samba` |
 | `app.chat` | 15 | `app.agent`, `app.code`, `app.conversation`, `app.dispatch`, `app.document`, `app.file_share`, `app.goal`, `app.harness`, `app.messenger`, `app.process`, `app.services`, `app.voice`, `app.work`, `bridge.mail`, `bridge.openai` |
 | `app.messenger` | 15 | `app.agent`, `app.connection`, `app.contact`, `app.dispatch`, `app.document`, `app.file_share`, `app.harness`, `app.process`, `app.work`, `bridge.mail`, `bridge.matrix`, `bridge.nextcloud`, `bridge.one_bot`, `bridge.telegram`, `bridge.whatsapp` |
 | `app.agent` | 13 | `app.connection`, `app.console`, `app.dispatch`, `app.document`, `app.file_share`, `app.harness`, `app.harnesses`, `app.image`, `app.memory`, `app.process`, `app.services`, `app.share`, `app.skill` |
@@ -1046,7 +1048,7 @@ tests restent l’autorité sur le comportement.
 | `app.connection` | 13 | `app.agent`, `app.browser`, `app.calendar`, `app.console`, `app.file_share`, `app.mcp`, `app.messenger`, `app.multimedia`, `app.services`, `app.skill`, `app.work`, `bridge.mail`, `bridge.whatsapp` |
 | `app.memory` | 12 | `app.agent`, `app.calendar`, `app.contact`, `app.document`, `app.dream`, `app.file_share`, `app.goal`, `app.lab`, `app.llm`, `app.mcp`, `app.services`, `app.topic` |
 | `app.work` | 12 | `app.calendar`, `app.chat`, `app.conversation`, `app.goal`, `app.harnesses`, `app.lab`, `app.llm`, `app.mcp`, `app.messenger`, `app.process`, `app.services`, `app.skill` |
-| `app.image` | 10 | `app.agent`, `app.document`, `app.llm`, `app.multimedia`, `app.services`, `bridge.fireworks`, `bridge.google`, `bridge.huggingface`, `bridge.openai`, `bridge.openrouter` |
+| `app.image` | 11 | `app.agent`, `app.document`, `app.file_share`, `app.llm`, `app.multimedia`, `app.services`, `bridge.fireworks`, `bridge.google`, `bridge.huggingface`, `bridge.openai`, `bridge.openrouter` |
 | `app.agent` | 9 | `app.chat`, `app.conversation`, `app.goal`, `app.mcp`, `app.messenger`, `app.process`, `app.services`, `app.skill`, `app.work` |
 | `app.contact` | 9 | `app.calendar`, `app.conversation`, `app.dream`, `app.goal`, `app.llm`, `app.memory`, `app.messenger`, `app.work`, `bridge.mail` |
 | `app.goal` | 9 | `app.chat`, `app.conversation`, `app.document`, `app.llm`, `app.mcp`, `app.memory`, `app.process`, `app.services`, `app.work` |
@@ -1133,6 +1135,7 @@ tests restent l’autorité sur le comportement.
 - `app.document` ↔ `app.memory`
 - `app.document` ↔ `app.process`
 - `app.dream` ↔ `app.llm`
+- `app.file_share` ↔ `app.image`
 - `app.file_share` ↔ `app.llm`
 - `app.file_share` ↔ `app.memory`
 - `app.file_share` ↔ `app.messenger`
@@ -1886,7 +1889,8 @@ Aucune composante cyclique détectée.
 | GET | `/api/processes/internal/runs/{id}/variables/history` | `app.process` | `history` | `back/app/process/variable_history.rs:25` |
 | GET | `/api/project/attachments/{file}` | `app.project` | `resolve` | `back/app/project/attachments.rs:19` |
 | GET | `/api/project/{task}/attachments/{file}` | `app.project` | `download` | `back/app/project/attachments.rs:20` |
-| POST | `/api/project/{task}/uploads/{action}` | `app.project` | `upload` | `back/app/project/attachments.rs:21` |
+| GET | `/api/project/{task}/attachments/{file}/insights` | `app.project` | `insights` | `back/app/project/attachments.rs:21` |
+| POST | `/api/project/{task}/uploads/{action}` | `app.project` | `upload` | `back/app/project/attachments.rs:22` |
 | POST | `/internal/project` | `app.project` | `dispatch` | `back/app/project/relay.rs:30` |
 | POST | `/api/project/{action}` | `app.project` | `call` | `back/app/project/router.rs:12` |
 | GET | `/api/services` | `app.services` | `list` | `back/app/services/administration.rs:36` |

@@ -66,6 +66,16 @@ async fn refresh(state: &AppState, only: Option<Uuid>) -> Result<(), sqlx::Error
     } else {
         ResultKind::Unavailable
     };
+    finish(state, entry, result).await
+}
+
+async fn finish(
+    state: &AppState,
+    entry: Candidate,
+    result: ResultKind,
+) -> Result<(), sqlx::Error> {
+    let scope = &entry.scope;
+    let rebind = scope.stamp != entry.original;
     let mut tx = state.pool.begin().await?;
     if !matches!(result, ResultKind::Unavailable) && active(&mut tx, scope).await? {
         match result {
@@ -78,7 +88,7 @@ async fn refresh(state: &AppState, only: Option<Uuid>) -> Result<(), sqlx::Error
             _ => {}
         }
     }
-    sqlx::query(
+    let confirmed = sqlx::query(
         "UPDATE public.file_catalog_entries SET checked_at=clock_timestamp()
         WHERE id=$1 AND checked_at=$2::timestamptz-interval '6 hours'+interval '2 minutes'",
     )
@@ -86,6 +96,9 @@ async fn refresh(state: &AppState, only: Option<Uuid>) -> Result<(), sqlx::Error
     .bind(scope.started_at)
     .execute(&mut *tx)
     .await?;
+    if confirmed.rows_affected() != 1 {
+        return tx.rollback().await;
+    }
     tx.commit().await
 }
 

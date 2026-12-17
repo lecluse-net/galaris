@@ -62,6 +62,13 @@ les actions. Elle est accessible sans droit d’exploration Fichiers ni droit Dr
 <a id="file-actions"></a>
 ## Prévisualiser, renommer ou supprimer un fichier
 
+Quand un aperçu de fichier interne (`file://`) est ouvert, Fichiers vérifie
+à nouveau les droits au retour dans l’onglet, à la reconnexion et chaque
+minute tant que l’onglet est visible. Un signal de partage peut avancer cette
+vérification. L’aperçu se ferme si le serveur confirme la perte d’accès.
+Un autre partage encore valide peut maintenir la lecture. Les copies déjà
+téléchargées restent sur votre appareil.
+
 Un clic droit sur un fichier ou un répertoire ouvre son menu contextuel ; au clavier,
 utilisez **Maj+F10** sur l’élément. Sur mobile, un appui prolongé ouvre ce menu ; les
 icônes sont plus petites et le bouton **⋮** est masqué. Sur ordinateur, ce bouton donne

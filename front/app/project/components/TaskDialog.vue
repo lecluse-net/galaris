@@ -123,6 +123,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
 import { useQuasar } from 'quasar'
+import { isAxiosError } from 'axios'
+import { useFileRevalidation } from '@/app/file_share/interface'
 import { useTaskDialog } from '../useTaskDialog'
 import { useI18n } from 'vue-i18n'
 import { AUTH_TOKEN_CHANGED_EVENT } from '@/core/api'
@@ -207,6 +209,7 @@ let request: AbortController | undefined
 
 
 function reset() {
+  previewing.value = false
   logging.value = false
   chatStarted.value = mobileActivity.value = false
   tab.value = 'discussion'
@@ -246,6 +249,23 @@ async function load() {
     if (!signal.aborted) loading.value = false
   }
 }
+
+// Project reconnects already reload the whole dialog. A file hint only needs
+// the authorized task projection, without interrupting an edit or a save.
+useFileRevalidation(() => {
+  const snapshot = task.value
+  if (!snapshot?.attachments.length || busy.value || !allowed.value) return
+  request?.abort()
+  const { signal } = request = new AbortController()
+  void projectService.get(snapshot.id, signal).then(result => {
+    if (!signal.aborted && !busy.value && task.value === snapshot) task.value = result
+  }).catch((error: unknown) => {
+    if (signal.aborted || busy.value || task.value !== snapshot) return
+    if (!isAxiosError(error) || ![401, 403, 404, 410].includes(error.response?.status ?? 0)) return
+    reset()
+    unavailable.value = true
+  })
+})
 
 watch([id, allowed], () => { reset(); void load() }, { immediate: true })
 watch(revision, () => { if (!saving.value) void load() })

@@ -243,9 +243,7 @@ async fn commit(
     db: Tx<'static>,
     _reserved: Reservation,
 ) -> Result<(), Error> {
-    staged.publish(disk, id).await.map_err(disk_error)?;
-    db.commit().await?;
-    Ok(())
+    StagedFile::commit_uploads(db, [(staged, disk, id)], disk_error).await
 }
 pub(in crate::app::chat::message_router) struct Incoming {
     item: File,

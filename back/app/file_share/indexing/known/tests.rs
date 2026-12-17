@@ -91,6 +91,15 @@ async fn postgres_file_index_known_refresh_preserves_chat_identity_and_rejects_s
         FROM file_catalog_entries WHERE id=$1")
         .bind(id).bind(location).bind(&scope.stamp).fetch_one(&pool).await?;
     assert!(observed);
+    // A later probe already completed. Even an exact miss from the old
+    // reservation must not retire the file.
+    let mut expired = scope.clone();
+    expired.started_at = sqlx::query_scalar("SELECT clock_timestamp()").fetch_one(&pool).await?;
+    finish(&state, Candidate {
+        id, uri: uri.clone(), original: scope.stamp.clone(), native_chat: true, scope: expired,
+    }, ResultKind::Missing).await?;
+    assert!(sqlx::query_scalar::<_, bool>("SELECT present FROM file_catalog_entries WHERE id=$1")
+        .bind(id).fetch_one(&pool).await?);
     sqlx::query("UPDATE messenger_messages SET metadata='{\"conversation_output_pending\":true}' WHERE messenger_room_id=$1")
         .bind(room).execute(&pool).await?;
     assert!(metadata(&state, &scope, &uri).await?.is_none());

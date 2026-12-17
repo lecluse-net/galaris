@@ -18,6 +18,7 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/project/attachments/{file}", get(resolve))
         .route("/api/project/{task}/attachments/{file}", get(download))
+        .route("/api/project/{task}/attachments/{file}/insights", get(insights))
         .route("/api/project/{task}/uploads/{action}", post(upload).layer(DefaultBodyLimit::disable()))
 }
 
@@ -153,14 +154,26 @@ async fn resolve(State(state): State<AppState>, actor: Actor, Path(file): Path<U
     Ok(Json(source.unwrap_or(Value::Null)))
 }
 
-async fn download(State(state): State<AppState>, actor: Actor, Path((task, file)): Path<(i32, Uuid)>) -> Result<Response> {
+async fn authorize_attachment(state: &AppState, actor: &Actor, task: i32, file: Uuid) -> Result<Tx<'static>> {
     let mut db = state.pool.begin().await?;
-    check(&mut db, &actor, task, "get").await?;
+    check(&mut db, actor, task, "get").await?;
     let readable: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM task_file_bindings b JOIN file_user_access a USING(file_id)
-         WHERE b.task_id=$1 AND b.file_id=$2 AND a.user_id=$3 AND a.via_task)",
+         WHERE b.task_id=$1 AND b.file_id=$2 AND a.user_id=$3 AND a.via_task FOR SHARE OF a)",
     ).bind(task).bind(file).bind(actor.user.id).fetch_one(&mut *db).await?;
     if !readable { return Err(missing()); }
+    Ok(db)
+}
+
+async fn insights(State(state): State<AppState>, actor: Actor, Path((task, file)): Path<(i32, Uuid)>) -> Result<Response> {
+    let mut db = authorize_attachment(&state, &actor, task, file).await?;
+    let value = crate::app::file_share::pdf_insights::for_attachment(&mut db, file).await?;
+    db.commit().await?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(value)).into_response())
+}
+
+async fn download(State(state): State<AppState>, actor: Actor, Path((task, file)): Path<(i32, Uuid)>) -> Result<Response> {
+    let mut db = authorize_attachment(&state, &actor, task, file).await?;
     let root = storage::configured_file_root().ok_or_else(unavailable)?;
     let bytes = storage::read_immutable_file(&mut db, &root, file).await.map_err(|_| unavailable())?;
     db.commit().await?;

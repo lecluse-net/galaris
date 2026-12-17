@@ -1,6 +1,7 @@
 //! Render from a pinned, authorized file descriptor. Provider names are never
 //! passed as paths, filter expressions or command-line options.
 use super::*;
+use crate::app::file_share::pdf_insights;
 use crate::app::audio::normalization::codec_command;
 use axum::{http::header, response::IntoResponse};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
@@ -201,9 +202,15 @@ async fn respond(
         return Err(unavailable(&headers));
     }
     let digest = source.sha256.clone();
-    let data = thumbnail(source)
-        .await
-        .ok_or_else(|| unavailable(&headers))?;
+    let cached = if pdf_insights::is_pdf(&source.media_type) {
+        pdf_insights::thumbnail(&state.pool, id, &digest).await?
+    } else {
+        None
+    };
+    let data = match cached {
+        Some(image) => image,
+        None => thumbnail(source).await.ok_or_else(|| unavailable(&headers))?,
+    };
     let mut db = access::for_agent(&state, &actor, &headers, agent, READ).await?;
     if record(&mut db, agent, id).await?.sha256 != digest {
         return Err(unavailable(&headers));

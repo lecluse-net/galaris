@@ -55,6 +55,13 @@ the latter allows actions. Neither file browsing nor Dream access is required.
 <a id="file-actions"></a>
 ## Preview, rename or delete a file
 
+While an internal file preview (`file://`) is open, Files checks access again
+when you return to the tab, when the connection resumes and every minute
+while the tab is visible. A sharing notification can trigger an earlier check.
+The preview closes if the server confirms that access has ended. Another
+active share can preserve access. Previously downloaded copies remain on
+your device.
+
 Right-click a file or directory to open its context menu, or use **Shift+F10** while
 the item has focus. On mobile, a long press opens this menu; icons are smaller and
 the **⋮** button is hidden. On desktop, this button provides the same actions in the grid.

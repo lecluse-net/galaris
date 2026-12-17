@@ -9,6 +9,19 @@ Cette revue ne rejoue ni les parcours applicatifs ni les benchmarks.
 
 Un plan ne vaut ni ordre d'implémentation ni nouvelle priorité produit.
 
+## TODO du 15 décembre 2026 — Visibilité des pièces jointes
+
+- [ ] Cumuler les droits de lecture issus des ressources qui partagent un fichier
+  (tâches, notes, documents et conversations). Une seule ressource accessible suffit.
+- [ ] Calculer deux tables de cache reconstructibles, une par couple fichier–utilisateur
+  et une par couple fichier–agent. Les ressources et leurs droits restent la source de vérité.
+- [ ] Vérifier le droit de partager lors de l’ajout d’une référence. La connaissance
+  d’une URI seule ne doit ouvrir aucun accès.
+- [ ] Actualiser le cache lors des ajouts, retraits, suppressions et changements de droits
+  ou de membres. Tester que retirer une source conserve les autres accès et que retirer
+  la dernière révoque immédiatement la visibilité, l’aperçu et le téléchargement,
+  pour les utilisateurs comme pour les agents.
+
 ## Essai sur deux chantiers indépendants
 
 À l’ouverture de chacune des deux prochaines demandes pouvant être livrées séparément,

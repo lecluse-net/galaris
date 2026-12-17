@@ -17,7 +17,7 @@ const icon = computed(() => ({
   image: 'image', pdf: 'picture_as_pdf', audio: 'audio_file', video: 'movie', html: 'html',
   model3d: 'view_in_ar', markdown: 'article', text: 'description',
 })[kind.value ?? 'text'])
-watchEffect(async onCleanup => {
+watchEffect(onCleanup => {
   const controller = new AbortController()
   let objectUrl = ''
   onCleanup(() => {
@@ -25,27 +25,29 @@ watchEffect(async onCleanup => {
     if (objectUrl) URL.revokeObjectURL(objectUrl)
     url.value = ''
   })
-  const owner = agentId, location = uri
-  let blob: Blob
-  if (file && kind.value === 'image') blob = file
-  else if (load && kind.value === 'image') {
-    const read = load
-    try { blob = await queuePreview(() => read(controller.signal), controller.signal) }
-    catch { return }
-  } else if (owner != null && location && !load && kind.value !== 'audio') {
-    const image = kind.value === 'image'
-    try {
-      blob = await queuePreview(async () => {
-        try { return await fileBrowserService.thumbnail(owner, location, controller.signal) }
-        catch (error) {
-          if (!image || controller.signal.aborted) throw error
-          return fileBrowserService.content(owner, location, true, controller.signal, true)
-        }
-      }, controller.signal)
-    } catch { return }
-  } else return
-  if (!controller.signal.aborted) url.value = objectUrl = URL.createObjectURL(blob)
+  void thumbnail(controller.signal).then(blob => {
+    if (blob && !controller.signal.aborted) url.value = objectUrl = URL.createObjectURL(blob)
+  }).catch(() => { /* Keep the fallback icon when a preview is unavailable. */ })
 })
+
+async function thumbnail(signal: AbortSignal): Promise<Blob | undefined> {
+  const owner = agentId, location = uri
+  if (file && kind.value === 'image') return file
+  if (load && kind.value === 'image') {
+    const read = load
+    return queuePreview(() => read(signal), signal)
+  }
+  if (owner != null && location && !load && kind.value !== 'audio') {
+    const image = kind.value === 'image'
+    return queuePreview(async () => {
+      try { return await fileBrowserService.thumbnail(owner, location, signal) }
+      catch (error) {
+        if (!image || signal.aborted) throw error
+        return fileBrowserService.content(owner, location, true, signal, true)
+      }
+    }, signal)
+  }
+}
 </script>
 <style scoped>
 img { object-fit: contain; flex: none; }
