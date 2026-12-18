@@ -9,10 +9,6 @@ use crate::{
     core::{database, settings::Settings},
 };
 
-const ROUNDTRIP_REF: &str = "08234090-8c31-47bc-93b0-e7f4860dc9da";
-const PYTHON_JOB: &str = "00ff4d00-8c31-47bc-bed9-3e0551b6c980";
-const PYTHON_REF: &str = "17683d2a-b112-47fe-b920-c7d8074a78fe";
-
 fn pool() -> Result<PgPool, Box<dyn std::error::Error>> {
     let settings = Settings::from_env()?;
     assert_eq!(settings.app_env, "test");
@@ -121,79 +117,111 @@ async fn postgres_cleanup_journal_merges_only_proven_intents_and_bounds_claims()
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "run only through the isolated Python/Rust storage journal roundtrip"]
-async fn postgres_cleanup_journal_python_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
-    let pool = pool()?;
-    let root = PathBuf::from(std::env::var("HOME")?).join(".codex/tmp/assistant/memory");
-    let resource = Uuid::parse_str(ROUNDTRIP_REF)?;
-    let python_job = Uuid::parse_str(PYTHON_JOB)?;
-    let shard = root.join(&ROUNDTRIP_REF[..2]);
-    let content = shard.join(ROUNDTRIP_REF);
-    let unrelated = shard.join("unrelated-fixture");
-    let python_shard = root.join(&PYTHON_REF[..2]);
-    let python_bytes = python_shard.join(PYTHON_REF);
-    match std::env::var("GALARIS_TEST_MEMORY_JOURNAL_ROUNDTRIP")?.as_str() {
-        "stage" => {
-            let mut tx = pool.begin().await?;
-            reconcile(&mut tx).await?;
-            let compatible = Uuid::parse_str(PYTHON_REF)?;
-            sqlx::query(
-                "INSERT INTO public.memory_automation_jobs(id,kind,idempotency_key,payload)
-                         VALUES($1,'resource_cleanup',$2,$3)",
-            )
-            .bind(python_job)
-            .bind(digest(&format!("resource_cleanup:native:{compatible}")))
-            .bind(json!({"provider_code":"native","resource_id":compatible}))
-            .execute(&mut *tx)
-            .await?;
-            assert_eq!(enqueue(&mut tx, LEGACY, &[resource]).await?.len(), 1);
-            fs::create_dir_all(&root)?;
-            fs::create_dir(&shard)?;
-            fs::create_dir(&python_shard)?;
-            fs::write(&content, "Synthetic legacy Memory bytes")?;
-            fs::write(&unrelated, "Unrelated bytes")?;
-            fs::write(&python_bytes, "Synthetic compatible Python bytes")?;
-            tx.commit().await?;
-        }
-        "resume" => {
-            let (id, status, attempts): (Uuid, String, i32) = sqlx::query_as(
-                "SELECT id,status,attempts FROM galaris_memory_runtime.storage_cleanup WHERE kind=$1 AND resource_ref=$2",
-            ).bind(LEGACY).bind(resource).fetch_one(&pool).await?;
-            assert_eq!((status.as_str(), attempts), ("pending", 0));
-            assert_eq!(
-                sqlx::query_scalar::<_, String>(
-                    "SELECT status FROM public.memory_automation_jobs WHERE id=$1"
-                )
-                .bind(python_job)
-                .fetch_one(&pool)
-                .await?,
-                "success"
-            );
-            assert_eq!(
-                fs::read_to_string(&content)?,
-                "Synthetic legacy Memory bytes"
-            );
-            assert!(!python_bytes.exists());
-            assert_eq!(
-                process_legacy_cleanup(&pool, &root, Some(id)).await?,
-                LegacyCleanup::Removed
-            );
-            assert_eq!(
-                process_legacy_cleanup(&pool, &root, Some(id)).await?,
-                LegacyCleanup::Idle
-            );
-            assert!(!content.exists());
-            assert_eq!(fs::read_to_string(unrelated)?, "Unrelated bytes");
-            fs::remove_dir_all(shard)?;
-            // Python may already have removed the empty directory along with its file.
-            match fs::remove_dir(python_shard) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        phase => return Err(format!("Unexpected synthetic journal test phase: {phase}").into()),
+struct LegacyStore(PathBuf);
+
+impl Drop for LegacyStore {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL and a synthetic legacy store"]
+async fn postgres_cleanup_journal_resumes_committed_intents_without_replaying_historical_jobs()
+-> Result<(), Box<dyn std::error::Error>> {
+    let resource = Uuid::new_v4();
+    let historical = Uuid::new_v4();
+    let historical_job = Uuid::new_v4();
+    let root = std::env::temp_dir().join(format!("memory-journal-{resource}"));
+    fs::create_dir(&root)?;
+    let store = LegacyStore(root);
+    let shard = store.0.join(&resource.to_string()[..2]);
+    fs::create_dir(&shard)?;
+    let content = shard.join(resource.to_string());
+    let unrelated = shard.join("unrelated-fixture");
+    fs::write(&content, "Synthetic legacy Memory bytes")?;
+    fs::write(&unrelated, "Unrelated bytes")?;
+
+    // A previous installation already completed the generic cleanup. A newer
+    // native intent is committed, but its worker has not run before restart.
+    let previous = pool()?;
+    let mut tx = previous.begin().await?;
+    let payload = json!({"provider_code":"native","resource_id":historical});
+    sqlx::query(
+        "INSERT INTO public.memory_automation_jobs(id,kind,idempotency_key,payload,status,attempts)
+         VALUES($1,'resource_cleanup',$2,$3,'success',1)",
+    )
+    .bind(historical_job)
+    .bind(digest(&format!("resource_cleanup:native:{historical}")))
+    .bind(&payload)
+    .execute(&mut *tx)
+    .await?;
+    let jobs = enqueue(&mut tx, LEGACY, &[resource]).await?;
+    assert_eq!(jobs.len(), 1);
+    let job = jobs[0];
+    tx.commit().await?;
+    previous.close().await;
+
+    let current = pool()?;
+    let mut tx = current.begin().await?;
+    reconcile(&mut tx).await?;
+    tx.commit().await?;
+    let pending: (Uuid, String, i32) = sqlx::query_as(
+        "SELECT id,status,attempts FROM galaris_memory_runtime.storage_cleanup
+         WHERE kind=$1 AND resource_ref=$2",
+    )
+    .bind(LEGACY)
+    .bind(resource)
+    .fetch_one(&current)
+    .await?;
+    assert_eq!(pending, (job, "pending".into(), 0));
+    assert_eq!(
+        fs::read_to_string(&content)?,
+        "Synthetic legacy Memory bytes"
+    );
+    assert_eq!(
+        process_legacy_cleanup(&current, &store.0, Some(job)).await?,
+        LegacyCleanup::Removed
+    );
+    let mut tx = current.begin().await?;
+    reconcile(&mut tx).await?;
+    assert!(enqueue(&mut tx, LEGACY, &[resource]).await?.is_empty());
+    tx.commit().await?;
+    assert_eq!(
+        process_legacy_cleanup(&current, &store.0, Some(job)).await?,
+        LegacyCleanup::Idle
+    );
+    assert!(!content.try_exists()?);
+    assert_eq!(fs::read_to_string(&unrelated)?, "Unrelated bytes");
+    let receipt: (String, String, i32) = sqlx::query_as(
+        "SELECT status,outcome,attempts FROM galaris_memory_runtime.storage_cleanup WHERE id=$1",
+    )
+    .bind(job)
+    .fetch_one(&current)
+    .await?;
+    assert_eq!(receipt, ("success".into(), "removed".into(), 1));
+    let original: (String, i32, serde_json::Value) = sqlx::query_as(
+        "SELECT status,attempts,payload FROM public.memory_automation_jobs WHERE id=$1",
+    )
+    .bind(historical_job)
+    .fetch_one(&current)
+    .await?;
+    assert_eq!(original, ("success".into(), 1, payload));
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM galaris_memory_runtime.storage_cleanup WHERE resource_ref=$1)",
+        )
+        .bind(historical)
+        .fetch_one(&current)
+        .await?
+    );
+    sqlx::query("DELETE FROM public.memory_automation_jobs WHERE id=$1")
+        .bind(historical_job)
+        .execute(&current)
+        .await?;
+    sqlx::query("DELETE FROM galaris_memory_runtime.storage_cleanup WHERE id=$1")
+        .bind(job)
+        .execute(&current)
+        .await?;
     Ok(())
 }

@@ -278,16 +278,45 @@ async fn exercise(
         .execute(&pool)
         .await
         .unwrap();
-    indexing::tick(&pool, None, &CancellationToken::new(), Some(job))
+    // The background worker must skip older catalogue entries and recover a
+    // stale claim without consuming another attempt or losing the other job.
+    let catalogue: Uuid = sqlx::query_scalar(
+        "WITH entry AS (
+            INSERT INTO public.memory_items(id,owner_agent_id,resource_id,title,content_hash,node_kind,
+                source_managed,managed_source_kind,managed_source_ref,deletion_protected)
+            VALUES(gen_random_uuid(),$1,gen_random_uuid()::text,'Example folder',repeat('0',64),'directory',
+                true,'file_catalogue',gen_random_uuid()::text,true)
+            RETURNING id
+         )
+         INSERT INTO public.memory_automation_jobs(id,kind,idempotency_key,payload,available_at)
+         SELECT gen_random_uuid(),'semantic_index',id::text,jsonb_build_object('item_id',id),
+                now()-interval '1 day' FROM entry RETURNING id",
+    )
+    .bind(agent)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE public.memory_automation_jobs SET status='running',attempts=1,
+         locked_at=now()-interval '6 minutes' WHERE id=$1",
+    )
+    .bind(job)
+    .execute(&pool)
+    .await
+    .unwrap();
+    indexing::tick(&pool, None, &CancellationToken::new(), None)
         .await
         .unwrap();
-    let state: String =
-        sqlx::query_scalar("SELECT status FROM public.memory_automation_jobs WHERE id=$1")
-            .bind(job)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(state, "success");
+    for (id, status, attempts) in [(job, "success", 1), (catalogue, "pending", 0)] {
+        let state: (String, i32) = sqlx::query_as(
+            "SELECT status,attempts FROM public.memory_automation_jobs WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(state, (status.to_owned(), attempts));
+    }
     assert_eq!(fixture.writes.load(Ordering::SeqCst), 1);
     let send = |hybrid| {
         client

@@ -46,12 +46,7 @@ CROSS JOIN LATERAL (
            m.source_managed AND m.owner_agent_id IS NULL AND m.owner_user_id IS NULL AS public_projection
 ) ownership
 CROSS JOIN LATERAL (
-    SELECT m.metadata ?| ARRAY['evidence_validator', 'source_evidence']
-        OR EXISTS (
-            SELECT FROM public.memory_sources marked
-            WHERE marked.item_id = m.id
-              AND marked.metadata ?| ARRAY['evidence_validator', 'source_evidence']
-        ) AS required
+    SELECT (/* requires evidence */) AS required
 ) evidence
 CROSS JOIN LATERAL (
     SELECT count(*) FILTER (WHERE proof.decision = 1) > 0 AS admitted,

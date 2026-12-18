@@ -1,18 +1,27 @@
 -- Only claim live and verifiable native projections.
 -- Reclaim an abandoned claim after twice the bounded provider budget.
-WITH next_job AS (
+-- Resolve each queued UUID once, before the expensive live-source predicates.
+-- Otherwise a nested loop can repeat the conversion for every eligible item.
+WITH candidates AS MATERIALIZED (
+    SELECT q.id, q.xmin AS version, i.id AS item_id
+    FROM public.memory_automation_jobs q
+    JOIN public.memory_items i ON i.id = CASE
+        WHEN pg_input_is_valid(q.payload->>'item_id','uuid') THEN (q.payload->>'item_id')::uuid END
+    WHERE q.kind='semantic_index' AND ($4::uuid IS NULL OR q.id=$4)
+      AND ((q.status='pending' AND q.available_at <= now() AND q.attempts < $1)
+        OR (q.status='running' AND q.locked_at < now() - interval '5 minutes'))
+      AND i.node_kind IN ('memory','document') AND i.deleted_at IS NULL
+), next_job AS (
     SELECT j.id, j.status, j.payload, m.id AS item_id, m.owner_agent_id, m.owner_user_id,
            coalesce(d.content_hash,m.content_hash) AS content_hash, d.revision AS document_revision,
            d.summary_content,coalesce(d.summary_content_hash,'') AS summary_hash,
            m.semantic_fingerprint, m.title, m.keywords, coalesce(d.content,m.content) AS content, m.search_text, m.media_type, m.managed_source_ref
-    FROM public.memory_automation_jobs j
-    JOIN public.memory_items m ON m.id = CASE
-        WHEN pg_input_is_valid(j.payload->>'item_id','uuid') THEN (j.payload->>'item_id')::uuid END
+    FROM candidates c
+    -- Skip a job reclaimed or rescheduled since the candidate snapshot.
+    JOIN public.memory_automation_jobs j ON j.id=c.id AND j.xmin=c.version
+    JOIN public.memory_items m ON m.id=c.item_id
     LEFT JOIN (/* document sources */) d ON m.node_kind='document' AND m.id=d.id
-    WHERE j.kind='semantic_index' AND ($4::uuid IS NULL OR j.id=$4)
-      AND ((j.status='pending' AND j.available_at <= now() AND j.attempts < $1)
-        OR (j.status='running' AND j.locked_at < now() - interval '5 minutes'))
-      AND ((/* eligible projection */) OR (/* eligible document */))
+    WHERE ((/* eligible projection */) OR (/* eligible document */))
       AND NOT EXISTS (
           SELECT FROM public.memory_automation_jobs sibling
           WHERE sibling.kind='semantic_index' AND sibling.status='running'
