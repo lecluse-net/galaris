@@ -582,7 +582,7 @@ fn node<'xml>(
         (BPMN, "scriptTask") => "program",
         (BPMN, "callActivity") => "call",
         (BPMN, "parallelGateway") => "parallel",
-        (BPMN, "exclusiveGateway") if settings.token_semantics == "galaris" => "if",
+        (BPMN, "exclusiveGateway") => "if",
         (BPMN, "subProcess") => "subprocess",
         (BPMN, "intermediateCatchEvent") => "timer",
         (BPMN, "intermediateThrowEvent") => "event_none",
@@ -719,7 +719,12 @@ fn node<'xml>(
     } else {
         None
     };
-    if matches!(kind,"if"|"task") && super::execution_plan::model_condition(&config,kind=="task"){
+    let model = matches!(kind, "if" | "task")
+        && super::execution_plan::model_condition(&config, kind == "task");
+    if kind == "if" && settings.token_semantics == "bpmn" && !model {
+        return None;
+    }
+    if model {
         if !settings.typed() || repeated.is_some() || kind=="if" && !selections.outputs.is_empty() {
             return None;
         }
@@ -861,8 +866,7 @@ fn flow(element: &Element) -> Option<Flow> {
         [condition]
             if condition.is(BPMN, "conditionExpression")
                 && condition.only(&[])
-                && condition.leaf()
-                && admits_condition(&condition.text) =>
+                && condition.leaf() =>
         {
             (Some(condition.text.clone()), None)
         }
@@ -908,8 +912,10 @@ fn topology(nodes: &[Node], flows: &[Flow], token_semantics: &str) -> Option<()>
             if nodes[source].kind != "if" {
                 return None;
             }
-            if matches!(nodes[source].config.get("mode").and_then(Value::as_str), Some("human"|"ai"|"code"))
-                && flow.condition.as_deref() != Some("decision")
+            if !nodes[source].config.contains_key("case_when")
+                && (!admits_condition(flow.condition.as_deref()?)
+                    || matches!(nodes[source].config.get("mode").and_then(Value::as_str), Some("human"|"ai"|"code"))
+                        && flow.condition.as_deref() != Some("decision"))
             {
                 return None;
             }
@@ -921,6 +927,14 @@ fn topology(nodes: &[Node], flows: &[Flow], token_semantics: &str) -> Option<()>
     let mut start = None;
     let mut ends = 0;
     for (index, node) in nodes.iter().enumerate() {
+        if let Some(ports) = node.config.get("case_when")
+            && (node.kind != "if" || !super::execution_plan::model_condition(&node.config, false)
+                || !super::execution_plan::valid_cases(ports, flows.iter()
+                    .filter(|f| f.source == node.id)
+                    .map(|f| (f.id.as_str(), f.condition.as_deref()))))
+        {
+            return None;
+        }
         match (node.kind, incoming[index], outgoing[index].len()) {
             ("start", 0, 1..) if start.is_none() => start = Some(index),
             ("end", 1.., 0) => ends += 1,

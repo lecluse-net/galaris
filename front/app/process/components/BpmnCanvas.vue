@@ -490,6 +490,7 @@ function activityConditionMarker(flow: BpmnFlow): string {
   return `M${x} ${y} l7 -4 l7 4 l-7 4 Z`
 }
 function isBinaryFlow(flow: BpmnFlow): boolean {
+  if (caseWhenNodes.value.has(flow.source)) return false
   return props.modelValue.nodes.some(node => node.id === flow.source && node.kind === 'if' &&
     (node.config.mode || loopTests.value.has(node.id)))
 }

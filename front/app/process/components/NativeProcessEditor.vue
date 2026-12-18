@@ -337,7 +337,7 @@
                             :aria-label="t('nativeProcesses.caseWhen.remove', { number: index + 1 })" @click="removeCase(id)" />
                         </div>
                         <q-input v-if="flow" :model-value="flow.condition ?? ''" outlined dense :readonly="!editable"
-                          :label="t('nativeProcesses.xor.conditionFor', { target: flowDestination(flow.target) })"
+                          :label="t(currentMode === 'llm' ? 'nativeProcesses.caseCriterion' : 'nativeProcesses.xor.conditionFor', { target: flowDestination(flow.target) })"
                           @update:model-value="setFlowCondition(id, $event)" />
                         <div v-else class="text-caption">{{ t('nativeProcesses.caseWhen.unconnected') }}</div>
                       </div>
@@ -645,6 +645,7 @@ const selected = computed(() => flowSelected.value?.branch_wait?.node ?? localGr
 const showNodeActor = computed(() => {
   const node = selected.value
   return !!node && node.kind !== 'start' && node.kind !== 'end'
+    && !(node.kind === 'if' && node.config.ai_mode === 'llm')
     && (node.kind !== 'call' || Boolean(node.global_task)) && !automaticActivity(node)
 })
 const showNodeVariables = computed(() => {
@@ -940,12 +941,13 @@ const foreachItemOptions = computed(() => foreachVariableOptions('array_variable
 const pythonWork = computed(() => selected.value?.kind === 'python')
 const modeEditable = computed(() => {
   const node = selected.value
-  if (!node || node.exclusive_gateway) return false
+  if (!node || node.exclusive_gateway && !caseWhenOutputs(node)) return false
   if (['task', 'human_task', 'tool_call'].includes(node.kind)) return true
   return localGraph.value.schema_version === 'galaris.bpmn/v2' && ['code', 'python', 'rest', 'if'].includes(node.kind)
 })
 const currentMode = computed(() => selected.value ? processingMode(selected.value) : 'ai')
 const processingSelection = computed(() => {
+  if (caseWhenOutputs(selected.value) && currentMode.value !== 'llm') return 'conditions'
   if (selected.value?.kind === 'if' && !selected.value.config.mode) return null
   if (selected.value?.kind === 'python') return 'python'
   return currentMode.value
@@ -1010,7 +1012,8 @@ function setEscalationCode(value: string | number | null): void {
 const processingOptions = computed(() => {
   const node = selected.value
   if (!node) return []
-  const modes = localGraph.value.schema_version !== 'galaris.bpmn/v2' ? ['ai', 'human', 'tool_call']
+  const modes = caseWhenOutputs(node) ? ['conditions', 'llm']
+    : localGraph.value.schema_version !== 'galaris.bpmn/v2' ? ['ai', 'human', 'tool_call']
     : node.kind === 'if' ? [...(node.config.mode && currentMode.value === 'ai' ? ['ai'] : []), 'code', 'llm', 'human']
     : ['human', 'ai', 'llm', 'tool_call', 'rest', 'python']
   const needsErrorHandler = !node.multi_instance && hasErrorBoundary(localGraph.value, node)
@@ -1050,6 +1053,22 @@ function switchWorkFields(node: BpmnNode, config: BpmnNode['config'], next: Bpmn
 }
 function setProcessingMode(value: unknown): void {
   if (!editable.value || !modeEditable.value || !processingOptions.value.some(option => option.value === value && !option.disable)) return
+  if (caseWhenOutputs(selected.value)) {
+    editNode(node => {
+      const config = { ...node.config }
+      if (value === 'llm') {
+        config.mode = 'ai'
+        config.ai_mode = 'llm'
+        config.llm_profile ??= { model_field: 'decision_llm_id' }
+        delete config.actor
+      } else {
+        delete config.mode
+        delete config.ai_mode
+      }
+      return { ...node, config }
+    })
+    return
+  }
   const converting = selected.value?.kind === 'if' && !selected.value.config.mode ? selected.value.id : null
   editNode(node => {
     const config: Record<string, unknown> = { prompt: '', ...node.config }
@@ -1060,7 +1079,7 @@ function setProcessingMode(value: unknown): void {
       : value === 'python' || value === 'tool_call' || value === 'rest' ? value : value === 'human' ? 'human_task' : 'task'
     if (kind === 'if') {
       config.mode = value === 'llm' ? 'ai' : value
-      config.code ??= defaultDecisionCode
+      if (value === 'code') config.code ??= defaultDecisionCode
     } else {
       delete config.mode
       switchWorkFields(node, config, kind)
@@ -1571,7 +1590,16 @@ function graphForSave(): BpmnGraph {
       if (node.body) scopes.push(node.body)
     }
   }
-  return persistLayout(expandBranchWaits(persistLayout(graph.value)))
+  const candidate = persistLayout(expandBranchWaits(persistLayout(graph.value)))
+  for (const node of candidate.nodes) {
+    if (node.kind !== 'if' || processingMode(node) !== 'llm') continue
+    // Keep inactive drafts in the editor only.
+    node.config = { ...node.config }
+    delete node.config.code
+    delete node.config.human_prompt_variable
+    delete node.config.actor
+  }
+  return candidate
 }
 function setFlowCondition(id: string, value: unknown): void { if (editable.value) localGraph.value = { ...localGraph.value, flows: localGraph.value.flows.map(flow => flow.id === id ? { ...flow, condition: String(value ?? '').trim() || null } : flow) } }
 function removeFlow(id: string): void {

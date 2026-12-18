@@ -23,7 +23,8 @@ export function allowsNodeVariableDirection(node: BpmnNode, direction: VariableD
   if (node.compensation_event || node.cancel_event) return false
   if (node.start_event === 'escalation') return false
   if (node.start_event === 'timer' && !nested) return false
-  return !node.exclusive_gateway && !node.end_event && !node.instantiate && node.start_event !== 'error' && node.start_event !== 'message' && node.start_event !== 'signal' && !(node.body && node.standard_loop)
+  const decisionCase = Array.isArray(node.config.case_when) && node.config.ai_mode === 'llm'
+  return (!node.exclusive_gateway || decisionCase) && !node.end_event && !node.instantiate && node.start_event !== 'error' && node.start_event !== 'message' && node.start_event !== 'signal' && !(node.body && node.standard_loop)
     && allowsVariableDirection(node.kind, direction, node.multi_instance, name)
 }
 

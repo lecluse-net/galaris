@@ -235,6 +235,27 @@ pub(super) struct ModelPrompt {
     pub task: bool,
 }
 
+pub(super) fn valid_cases<'a>(
+    ports: &Value,
+    flows: impl Iterator<Item = (&'a str, Option<&'a str>)>,
+) -> bool {
+    let Some(ports) = ports.as_array() else { return false };
+    let ids: BTreeSet<_> = ports.iter().filter_map(Value::as_str).collect();
+    if ids.len() != ports.len() || ids.iter().any(|id| id.is_empty()) {
+        return false;
+    }
+    let mut cases = 0;
+    let mut defaults = 0;
+    for (id, description) in flows {
+        match description {
+            Some(text) if ids.contains(id) && !text.trim().is_empty() && !text.contains('\0') => cases += 1,
+            None if !ids.contains(id) => defaults += 1,
+            _ => return false,
+        }
+    }
+    defaults == 1 && (1..=254).contains(&cases)
+}
+
 pub(super) fn model_condition(config: &BTreeMap<String, Value>, task: bool) -> bool {
     (if task {
         !config.contains_key("mode")
@@ -245,7 +266,8 @@ pub(super) fn model_condition(config: &BTreeMap<String, Value>, task: bool) -> b
             matches!(
                 k.as_str(),
                 "prompt" | "mode" | "ai_mode" | "llm_id" | "llm_profile"
-            )
+            ) || !task && k == "case_when" && config.contains_key("llm_profile")
+                || !task && k == "prompt_media_type" && config[k] == "text/html"
         })
         && crate::app::llm::process::Selector::parse(
             config.get("llm_id"),
@@ -363,7 +385,7 @@ impl Plan {
         // Its untyped start/end edge has the same deterministic meaning as
         // the standard XML equivalent. Do not admit any other v1 activities.
         let legacy = graph.schema_version == "galaris.bpmn/v1";
-        let event_only = legacy || graph.token_semantics == "bpmn";
+        let bpmn = graph.token_semantics == "bpmn";
         if !(graph.schema_version == "galaris.bpmn/v2"
             && matches!(graph.token_semantics.as_str(), "galaris" | "bpmn")
             || legacy
@@ -407,17 +429,16 @@ impl Plan {
             if node.kind == NodeKind::Rest && !mixed {
                 return None;
             }
-            if event_only
-                && !matches!(node.kind, NodeKind::Start | NodeKind::End)
-                && (legacy || node.kind != NodeKind::EventWait)
+            let model = matches!(node.kind, NodeKind::If | NodeKind::Task)
+                && model_condition(&node.config, node.kind == NodeKind::Task);
+            if !matches!(node.kind, NodeKind::Start | NodeKind::End)
+                && (legacy || bpmn && node.kind != NodeKind::EventWait && !(node.kind == NodeKind::If && model))
             {
                 return None;
             }
             let binary = node.kind == NodeKind::If
                 && node.config.get("mode").and_then(Value::as_str) == Some("human");
             let human = binary || node.kind == NodeKind::HumanTask;
-            let model = matches!(node.kind, NodeKind::If | NodeKind::Task)
-                && model_condition(&node.config, node.kind == NodeKind::Task);
             let assigned = node.kind == NodeKind::Task && !model;
             if assigned {
                 if node.config.keys().any(|k| k != "prompt" && k != "actor")
@@ -554,6 +575,14 @@ impl Plan {
                     ()
                 }
                 (NodeKind::End, 1, []) => (),
+                (NodeKind::If, 1, flows) if node.config.contains_key("case_when") => {
+                    if !llm_decisions.contains(key) || !valid_cases(
+                        &node.config["case_when"],
+                        flows.iter().map(|f| (f.id.as_str(), f.condition.as_deref())),
+                    ) {
+                        return None;
+                    }
+                }
                 (NodeKind::If, 1, [first, second]) => {
                     let expression = match (first.condition.as_deref(), second.condition.as_deref())
                     {
@@ -815,10 +844,22 @@ impl Plan {
             .collect::<Option<Vec<_>>>()?;
         let mut contract =
             json!({"input_variables":inputs,"output_variables":outputs,"input_files":[]});
-        if !task {
+        let cases = node.config.contains_key("case_when");
+        if cases {
+            let mut criteria = Map::new();
+            for flow in self.exits.get(&node.id)? {
+                if let Some(text) = &flow.condition {
+                    criteria.insert(format!("case_{}", flow.id), json!(text));
+                }
+            }
+            criteria.insert("otherwise".into(), json!("None of the listed cases applies."));
+            contract["control_result"] = json!({"name":"decision","type":"choice","criteria":criteria});
+        } else if !task {
             contract["control_result"] = json!({"name":"decision","type":"bool"});
         }
-        let requirement = if task {
+        let requirement = if cases {
+            "Choose the single most relevant case using the given criteria. Use otherwise only if none applies."
+        } else if task {
             "Return an output object containing only the selected business names and ordinary JSON values."
         } else {
             "Return only the Boolean control decision. Never write a process variable."
@@ -862,12 +903,20 @@ impl Plan {
         (serde_json::to_vec(&next).ok()?.len() <= MAX_DATA_BYTES).then_some(outputs)
     }
 
-    pub(super) fn model_continuation(&self, node: &str, decision: bool) -> Option<Transition<'_>> {
+    pub(super) fn model_continuation(&self, node: &str, decision: &Value) -> Option<Transition<'_>> {
         self.llm_decisions.get(node)?;
         if self.nodes.get(node)?.kind != NodeKind::If {
             return None;
         }
-        self.branch(node, decision)
+        if self.nodes.get(node)?.config.contains_key("case_when") {
+            let choice = decision.as_str()?;
+            let flow = self.exits.get(node)?.iter().find(|f| match &f.condition {
+                Some(_) => choice.strip_prefix("case_") == Some(f.id.as_str()),
+                None => choice == "otherwise",
+            })?;
+            return Some(Transition::Follow { target: &flow.target, flow: &flow.id, decision: None });
+        }
+        self.branch(node, decision.as_bool()?)
     }
 
     pub(super) fn named_wait(&self, key: &str) -> Option<(&str, &str, Transition<'_>)> {

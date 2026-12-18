@@ -143,7 +143,26 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
         }
         let fallback=body["model"]=="synthetic-backup";
         assert!(fallback||body["model"]=="synthetic-gate-decision");
-        assert!(body["state"].as_str().unwrap().contains("Is the amount positive?"));
+        let state = body["state"].as_str().unwrap();
+        if state.contains("Classify the amount") {
+            assert!(state.contains("amount") && state.contains("12"));
+            let choices = &body["questions"]["decision"]["criteria"];
+            assert_eq!(choices["case_Positive"], "Above twenty");
+            assert_eq!(choices["case_Medium"], "Between ten and twenty");
+            assert!(choices["otherwise"].is_string());
+            assert_eq!(choices.as_object().unwrap().len(), 3);
+            let choice = if state.contains("invalid answer") {
+                "case_Unknown"
+            } else if state.contains("no match") {
+                "otherwise"
+            } else {
+                "case_Medium"
+            };
+            return Json(json!({"model":body["model"],"id":"case-gate",
+                "answers":{"decision":{"choice":choice}},
+                "usage":{"input_tokens":8,"output_tokens":2,"cost":0.02}})).into_response();
+        }
+        assert!(state.contains("Is the amount positive?"));
         assert_eq!(body["questions"]["decision"]["criteria"].as_object().unwrap().len(),2);
         let choice=if fallback{"false"}else{"true"};
         Json(json!({"model":body["model"],"id":"specialist-gate",
@@ -379,7 +398,7 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
         let xml=xml.replace(&format!(r#""llm_id":{model}"#),
             &format!(r#""llm_profile":{{"profile_id":{},"model_field":"decision_llm_id"}}"#,selected[0]));
         sqlx::query("UPDATE public.process_definitions SET bpmn_xml=$2 WHERE id=$1")
-            .bind(definition).bind(xml).execute(&pool).await.unwrap();
+            .bind(definition).bind(&xml).execute(&pool).await.unwrap();
         let (run,pending)=launch().await;
         for _ in 0..2 {
             worker::execute(pending,&store,&pool,None,&CancellationToken::new()).await.unwrap();
@@ -402,6 +421,36 @@ async fn postgres_process_model_gate_releases_only_the_current_branch() {
             .bind(run).fetch_all(&pool).await.unwrap();
         assert_eq!(calls,[("synthetic-offline".to_owned(),"failed".to_owned(),None,0.),
              ("synthetic-backup".to_owned(),"completed".to_owned(),Some(selected[1]),0.02)]);
+        let cases = xml.replace("Is the amount positive?", "Classify the amount")
+            .replace(r#""token_semantics":"galaris""#, r#""token_semantics":"bpmn""#)
+            .replace(r#""mode":"ai""#, r#""mode":"ai","case_when":["Positive","Medium"],"prompt_media_type":"text/html""#)
+            .replace(">decision<", ">Above twenty<")
+            .replace("</process>", r#"<endEvent id="Mid"><extensionElements><g:variables>{"inputs":[],"outputs":[]}</g:variables><g:config>{}</g:config></extensionElements></endEvent>
+                <sequenceFlow id="Medium" sourceRef="Gate" targetRef="Mid"><conditionExpression>Between ten and twenty</conditionExpression></sequenceFlow></process>"#)
+            .replace(&format!("\"profile_id\":{}", selected[0]), &format!("\"profile_id\":{}", selected[1]));
+        for (suffix, expected) in [("", Some("Mid")), (" no match", Some("No")), (" invalid answer", None)] {
+            let source = cases.replace("Classify the amount", &format!("Classify the amount{suffix}"));
+            let graph = crate::app::process::bpmn_linear_compiler::validation::validate(&json!({"xml":source})).unwrap();
+            let saved = crate::app::process::bpmn_linear_compiler::validation::authoring::prepare("Process", &graph).unwrap();
+            sqlx::query("UPDATE process_definitions SET bpmn_xml=$2 WHERE id=$1")
+                .bind(definition).bind(saved).execute(&pool).await.unwrap();
+            let (run, pending) = launch().await;
+            worker::execute(pending, &store, &pool, None, &CancellationToken::new()).await.unwrap();
+            assert!(scheduled_worker::step(&pool).await.unwrap());
+            if expected.is_some() {
+                assert!(scheduled_worker::step(&pool).await.unwrap());
+            }
+            let nodes: Vec<String> = sqlx::query_scalar("SELECT node_key FROM process_node_runs n
+                JOIN process_runs r ON r.id=n.run_id WHERE n.run_id=$1 AND r.status=$2 ORDER BY admission_order")
+                .bind(run).bind(if expected.is_some() { "success" } else { "error" })
+                .fetch_all(&pool).await.unwrap();
+            assert_eq!(nodes, ["Start", "Gate"].into_iter().chain(expected).collect::<Vec<_>>());
+            let calls: i64 = sqlx::query_scalar("SELECT count(*) FROM llm_calls WHERE process_run_id=$1")
+                .bind(run).fetch_one(&pool).await.unwrap();
+            assert_eq!(calls, 1);
+        }
+        sqlx::query("UPDATE process_definitions SET bpmn_xml=$2 WHERE id=$1")
+            .bind(definition).bind(xml).execute(&pool).await.unwrap();
         let (stale,queued)=launch().await;
         sqlx::query("UPDATE public.llm_profiles SET is_default_fallback=false WHERE id=$1")
             .bind(selected[1]).execute(&pool).await.unwrap();

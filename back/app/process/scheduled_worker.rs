@@ -379,11 +379,13 @@ async fn advance(
                     super::decisions::apply(tx, run.id, node.id, &run.data, &patch).await?;
                     node_output = Some(Value::Object(patch));
                     transition = plan.task_continuation(&node.node_key);
-                } else if let Some(decision) = value.as_bool() {
-                    node_output = Some(json!({"decision":{"type":"bool","value":decision}}));
-                    transition = plan.model_continuation(&node.node_key, decision);
                 } else {
-                    return fail(tx, run.id, "llm_if_failed").await;
+                    transition = plan.model_continuation(&node.node_key, &value);
+                    if transition.is_none() {
+                        return fail(tx, run.id, "llm_if_failed").await;
+                    }
+                    let kind = if value.is_boolean() { "bool" } else { "string" };
+                    node_output = Some(json!({"decision":{"type":kind,"value":value}}));
                 }
                 sqlx::query("UPDATE public.process_node_attempts SET status='success',finished_at=clock_timestamp(),
                     receipt=CASE WHEN prompt IS NULL AND input ? 'process_model_prompt_sha256'

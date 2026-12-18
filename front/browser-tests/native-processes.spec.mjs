@@ -1446,6 +1446,47 @@ test('saved process states require confirmation, preserve drafts on failure and 
   ])
 })
 
+test('decision CASE saves the question, selected data and distinct choices without rewiring', async ({ page }) => {
+  const value = graph()
+  value.schema_version = 'galaris.bpmn/v2'
+  value.variables = [{ name: 'amount', type: 'int', nullable: false }]
+  value.nodes[1] = { ...value.nodes[1], kind: 'if', title: 'Classify', config: { case_when: ['f2', 'medium'] },
+    exclusive_gateway: { default_flow: 'other' } }
+  for (const [id, y] of [['medium', 310], ['other', 520]]) {
+    value.nodes.push({ id: id + 'End', kind: 'end', title: id, config: {}, body: null, x: 620, y })
+    value.flows.push({ id, source: 'work', target: id + 'End', condition: null })
+  }
+  const writes = await definitionFixtures(page, true, 'if', true, { graph: value })
+  await jsonRoute(page, '**/api/processes/internal/llm-profiles', {
+    profiles: [], current_profile_id: null, default_fallback_profile_id: null,
+  })
+  await mount(page, 'app/process/components/NativeProcessEditor.vue', {
+    props: { code: 'invented_process' }, privileges: ['PROCESS_READ', 'PROCESS_EDIT'],
+  })
+  const gate = page.getByRole('button', { name: 'Classify · work', exact: true })
+  await gate.click()
+  await page.getByRole('combobox', { name: 'Processing', exact: true }).click()
+  await page.getByRole('option', { name: 'Decision AI', exact: true }).click()
+  await page.getByLabel('Task instructions', { exact: true }).fill('Classify the amount')
+  await page.getByRole('dialog', { name: 'Activity settings' }).getByRole('combobox', { name: 'Input variables' }).click()
+  await page.getByRole('option', { name: 'amount' }).click()
+  await page.keyboard.press('Escape')
+  const criteria = page.getByRole('textbox', { name: /When to choose/ })
+  await criteria.first().fill('Above twenty')
+  await criteria.last().pressSequentially('Ten to twenty')
+  await saveDiagram(page)
+  await expect.poll(() => writes.length).toBe(1)
+  const saved = writes[0].graph
+  expect(saved.nodes.find(node => node.id === 'work')).toMatchObject({ inputs: ['amount'],
+    config: { ai_mode: 'llm', prompt: expect.stringContaining('Classify the amount'),
+      llm_profile: { model_field: 'decision_llm_id' }, case_when: ['f2', 'medium'] } })
+  expect(saved.flows.slice(1)).toMatchObject([{ id: 'f2', condition: 'Above twenty' },
+    { id: 'medium', condition: 'Ten to twenty' }, { id: 'other', condition: null }])
+  await expect(page.getByText('Ten to twenty', { exact: true })).toBeVisible()
+  await gate.click()
+  await expect(criteria.last()).toHaveValue('Ten to twenty')
+})
+
 for (const initialMode of ['ai', null]) {
 test(`binary IF preserves its processing when moved to a human lane (${initialMode ?? 'historical expression'})`, async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1400 })
@@ -1481,7 +1522,7 @@ test(`binary IF preserves its processing when moved to a human lane (${initialMo
   const code = page.getByRole('textbox', { name: 'Python program', exact: true })
   await code.fill('return variable_2 != "pas mon projet"')
   await mode.click(); await page.getByRole('option', { name: 'Decision AI', exact: true }).click()
-  await expect(page.getByLabel('Work instructions', { exact: true })).toHaveText('Check the project name.')
+  await expect(page.getByLabel('Task instructions', { exact: true })).toHaveText('Check the project name.')
   await mode.click(); await page.getByRole('option', { name: 'Python', exact: true }).click()
   await expect(code).toHaveValue('return variable_2 != "pas mon projet"')
   await closeProcessSettings(page, true)

@@ -37,6 +37,7 @@ struct InputNode {
     #[serde(default)]
     y: f64,
     body: Option<Value>,
+    exclusive_gateway: Option<Value>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -72,6 +73,12 @@ fn graph(data: &Value) -> Option<Workflow> {
     for node in nodes {
         if node.body.is_some() || !names.insert(node.id.clone()) {
             return None;
+        }
+        if let Some(gateway) = node.exclusive_gateway {
+            let default = flows.iter().find(|f| f.source == node.id && f.condition.is_none())?;
+            if !node.config.contains_key("case_when") || gateway != json!({"default_flow":default.id}) {
+                return None;
+            }
         }
         let mut item = element(
             BPMN,
@@ -159,6 +166,10 @@ pub(in crate::app::process) fn validate(data: &Value) -> Option<Value> {
         obj.entry(key).or_insert(json!([]));
     }
     for node in obj.get_mut("nodes")?.as_array_mut()? {
+        if node["config"].get("case_when").is_some() {
+            let default = model.flows.iter().find(|f| node["id"] == f.source && f.condition.is_none())?;
+            node["exclusive_gateway"] = json!({"default_flow":default.id});
+        }
         let node = node.as_object_mut()?;
         for key in ["inputs", "outputs"] {
             node.entry(key).or_insert(json!([]));
