@@ -29,6 +29,7 @@ async function conversation(page, privileges = ['CHAT_SEND'], commandsHandler = 
   }
   await jsonRoute(page, '**/api/chat/inbox', { unread_count: 0 })
   await jsonRoute(page, '**/api/chat/recipients?*', { agents: [], total: 0 })
+  if (privileges.includes('CHAT_MANAGE')) await jsonRoute(page, '**/api/chat/rooms/active-agents', [])
   await jsonRoute(page, '**/api/chat/emojis/frequent', { items: [] })
   await jsonRoute(page, '**/api/chat/agents/7/avatar', {})
   await mount(page, 'app/chat/pages/index.vue', { route: options.route ?? '/chat?room=room-a', browserHistory: true, privileges })
@@ -44,7 +45,7 @@ test(`a direct link opens once without waiting for the list or fetching home cat
   page.on('request', request => {
     const url = new URL(request.url())
     if (url.pathname === '/api/chat/rooms/room-a') details++
-    if (['/api/chat/rooms', '/api/chat/recipients'].includes(url.pathname)) reads.push(url.pathname)
+    if (['/api/chat/rooms', '/api/chat/recipients', '/api/chat/rooms/active-agents'].includes(url.pathname)) reads.push(url.pathname)
   })
   let release
   const roomsReady = new Promise(resolve => { release = resolve })
@@ -98,21 +99,27 @@ for (const status of [200, 503]) {
 }
 
 test('a first message keeps temporary identifiers local and loads its resources after the canonical receipt', async ({ page }) => {
-  const reads = [], invalid = []
-  for (const kind of ['documents', 'processes', 'work_items']) await page.route(`**/api/chat/rooms/room-a/${kind}?*`, route => {
+  let accepted, release, submitted = false
+  const reads = new Set(), invalid = []
+  function readStatus(kind, anchor) {
+    // Work can open its room catalogue before the first message exists.
+    if (!accepted && kind === 'work' && anchor === null) return 200
+    if (!accepted || anchor !== accepted.id) {
+      invalid.push({ kind, anchor, expected: accepted?.id })
+      return 422
+    }
+    reads.add(kind)
+    return 200
+  }
+  for (const kind of ['documents', 'processes', 'work']) await page.route(`**/api/chat/rooms/room-a/${kind}?*`, route => {
     const anchor = new URL(route.request().url()).searchParams.get('from_message_id')
-    reads.push({ kind, anchor })
-    if (anchor?.startsWith('pending:')) invalid.push(kind)
-    return route.fulfill({ status: anchor?.startsWith('pending:') ? 422 : 200, json: { items: [], total: 0 } })
+    return route.fulfill({ status: readStatus(kind, anchor), json: { items: [], total: 0 } })
   })
   await page.route('**/api/chat/rooms/room-a/messages/*/previews*', route => {
     const anchor = new URL(route.request().url()).pathname.split('/').at(-2)
-    reads.push({ kind: 'previews', anchor })
-    if (anchor.startsWith('pending:')) invalid.push('previews')
-    return route.fulfill({ status: anchor.startsWith('pending:') ? 422 : 200, json: [] })
+    return route.fulfill({ status: readStatus('previews', anchor), json: [] })
   })
   const { messages } = await conversation(page, ['CHAT_SEND', 'DOCUMENT_ACCESS', 'WORK_ACCESS', 'PROCESS_READ'], null, null, { empty: true })
-  let accepted, release, submitted = false
   const pending = new Promise(resolve => { release = resolve })
   const canonical = '00000000-0000-4000-8000-000000000399'
   const text = 'Synthetic first request document://00000000-0000-4000-8000-000000000398'
@@ -132,8 +139,8 @@ test('a first message keeps temporary identifiers local and loads its resources 
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     expect(invalid).toEqual([])
     release()
-    await expect.poll(() => [...new Set(reads.filter(read => read.anchor === canonical).map(read => read.kind))].sort())
-      .toEqual(['documents', 'previews', 'processes', 'work_items'])
+    await expect.poll(() => [...reads].sort())
+      .toEqual(['documents', 'previews', 'processes', 'work'])
     await expect(page.locator('.message-row')).toHaveCount(1)
     await expect(page.getByPlaceholder('Write a message…')).toHaveValue('')
     expect(invalid).toEqual([])
@@ -646,7 +653,7 @@ for (const width of [1280, 390]) {
 for (const section of [
   { path: 'documents', label: 'Documents', privilege: 'DOCUMENT_ACCESS', event: 'document.update',
     item: { id: 'doc-a', label: 'Available document', uri: 'document://doc-a', revision: 1 } },
-  { path: 'work_items', label: 'Work', privilege: 'WORK_ACCESS', event: 'work.update',
+  { path: 'work', label: 'Work', privilege: 'WORK_ACCESS', event: 'work.update',
     item: { id: 'work-a', label: 'Available work', status: 'SUCCESS', agent_id: null, data: {}, revision: 1,
       tree_parent_id: null, created_at: '2026-09-01T12:00:00Z' } },
   { path: 'processes', label: 'Processes', privilege: 'PROCESS_READ', event: 'process_run.update',

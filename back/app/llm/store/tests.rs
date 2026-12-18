@@ -8,6 +8,8 @@ use crate::{
 };
 use serde_json::json;
 
+mod disconnect;
+
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
 async fn postgres_inference_leases_receipts_and_partial_output() {
@@ -56,6 +58,7 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
     let prepared = store.read(id).await.unwrap();
     assert_eq!(prepared.status, InferenceState::Prepared);
     assert_eq!(prepared.attempts.len(), 1);
+    disconnect::verify(&pool, id, prepared.attempts[0].id).await;
     assert!(prepared.request.get("origin_claim").is_none());
     assert!(
         store

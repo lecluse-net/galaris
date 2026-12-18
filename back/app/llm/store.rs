@@ -316,6 +316,43 @@ pub(crate) struct InferenceStore {
     direct_only: bool,
 }
 
+// A stream can disappear while PostgreSQL is acknowledging BEGIN. SQLx 0.8
+// records the transaction depth only after that reply, so dropping the future
+// in between can return an open transaction to the next borrower.
+struct SnapshotConnection {
+    connection: sqlx::pool::PoolConnection<Postgres>,
+    opening: bool,
+}
+
+impl SnapshotConnection {
+    async fn acquire(pool: &PgPool) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            connection: pool.acquire().await?,
+            opening: false,
+        })
+    }
+
+    async fn begin(&mut self) -> Result<Transaction<'_, Postgres>, sqlx::Error> {
+        use sqlx::Connection;
+
+        self.opening = true;
+        let transaction = self
+            .connection
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await?;
+        self.opening = false;
+        Ok(transaction)
+    }
+}
+
+impl Drop for SnapshotConnection {
+    fn drop(&mut self) {
+        if self.opening {
+            self.connection.close_on_drop();
+        }
+    }
+}
+
 #[derive(FromRow)]
 struct Operation {
     id: Uuid,
@@ -933,10 +970,8 @@ impl InferenceStore {
     }
 
     pub(crate) async fn read(&self, id: Uuid) -> Result<InferenceSnapshot, StoreError> {
-        let mut transaction = self.pool.begin().await?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .execute(&mut *transaction)
-            .await?;
+        let mut session = SnapshotConnection::acquire(&self.pool).await?;
+        let mut transaction = session.begin().await?;
         let snapshot = self.read_in(&mut transaction, id).await?;
         transaction.commit().await?;
         Ok(snapshot)
@@ -1148,10 +1183,8 @@ impl InferenceStore {
                 "Invalid inference cursor or page size",
             ));
         }
-        let mut transaction = self.pool.begin().await?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .execute(&mut *transaction)
-            .await?;
+        let mut session = SnapshotConnection::acquire(&self.pool).await?;
+        let mut transaction = session.begin().await?;
         // Use the same validated origin binding as settlement, including for
         // live pages that precede the result. Never load a legacy input here.
         #[derive(FromRow)]
@@ -1183,6 +1216,7 @@ impl InferenceStore {
         .ok_or(StoreError::NotFound)?;
         if operation.request.get("run_file").is_some() {
             transaction.commit().await?;
+            drop(session);
             let mut page = execution::read_events(
                 &operation, attempt_id, after, limit, state, final_sequence, result,
             )
@@ -1206,6 +1240,7 @@ impl InferenceStore {
              ORDER BY e.inference_sequence LIMIT $4",
         ).bind(attempt_id).bind(id).bind(after).bind(limit).fetch_all(&mut *transaction).await?;
         transaction.commit().await?;
+        drop(session);
         let mut events: Vec<_> = rows
             .into_iter()
             .map(|(sequence, call_id, message, parent)| InferenceEvent {
