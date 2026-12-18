@@ -126,6 +126,14 @@ des requêtes invalides. Ce reçu interdit un nouvel envoi au fournisseur
 pour la même tentative signée, même si le SDK reformule la demande.
 Une tentative distincte conserve ses propres autorisations.
 
+Un cycle direct de Goal peut interroger son référent avec `goal_ask_referrer`.
+Une activité Process peut interroger son demandeur avec `process_activity_question`.
+Le serveur enregistre la question, le reçu et la mise en attente du Travail dans
+la même transaction, puis arrête le tour Claude. Le domaine vérifie l’identité
+et les droits de la personne qui répond. Une seule reprise avec Rig conserve le
+modèle, le plafond de requêtes et les coûts engagés. Goal termine en texte.
+Process conserve uniquement les outils de l’activité confiée.
+
 ## Organisation du travail
 
 Dans un Travail direct autorisé, Claude peut solliciter une contribution

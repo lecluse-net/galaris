@@ -117,6 +117,14 @@ The gateway records upstream HTTP 400 and 422 responses as invalid requests.
 This receipt prevents another provider request for the same signed attempt,
 even when the SDK reformulates it. A separate attempt retains its own authority.
 
+A direct Goal cycle can ask its referrer a question with `goal_ask_referrer`.
+A Process activity can ask its requester with `process_activity_question`.
+The server saves the question, receipt and paused Work in one transaction
+before stopping the Claude turn. The owning domain checks the respondent's
+identity and permissions. A single Rig continuation keeps the model, request
+limit and incurred costs. Goal finishes in text. Process retains only the
+tools of the assigned activity.
+
 ## Work organization
 
 In an authorized direct Work, Claude can request one text contribution with

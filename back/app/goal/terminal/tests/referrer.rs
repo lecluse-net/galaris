@@ -6,84 +6,117 @@ async fn provider(
     State(calls): State<Arc<AtomicUsize>>,
     Json(request): Json<Value>,
 ) -> ([(axum::http::HeaderName, &'static str); 1], String) {
+    // Ordinary Chat and dispatch use the low model.
+    if request["messages"].to_string().contains("Group review") {
+        assert!(
+            request["messages"]
+                .to_string()
+                .contains("group chat visible to all participants")
+        );
+        assert!(!request["messages"].to_string().contains("Start review"));
+        return review::stream(json!({"role":"assistant","content":"Group ready"}), "stop");
+    }
+    if request["messages"].to_string().contains("Start review")
+        && request["tools"].as_array().is_none_or(Vec::is_empty)
+        && matches!(calls.load(Ordering::SeqCst), 0 | 3)
+    {
+        return review::stream(
+            json!({"role":"assistant","content":"Ready to review"}),
+            "stop",
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    model(State(calls), Json(request)).await
+}
+
+async fn execution(
+    State(calls): State<Arc<AtomicUsize>>,
+    headers: axum::http::HeaderMap,
+    Json(request): Json<Value>,
+) -> axum::response::Response {
+    use embedded_anthropic::fixture;
+
+    assert_eq!(headers["x-api-key"], executor::KEY);
+    assert_eq!(request["model"], executor::MODEL);
     let messages = request["messages"].to_string();
     if let Some((_, rest)) = messages.split_once("Read observed attachment [") {
         let uri = rest.split_once(']').unwrap().0;
         let last = request["messages"].as_array().unwrap().last().unwrap();
-        let tool = if last["role"] == "tool" {
-            let page: Value = serde_json::from_str(last["content"].as_str().unwrap()).unwrap();
+        let reply = last["content"]
+            .as_array()
+            .and_then(|blocks| blocks.iter().find(|block| block["type"] == "tool_result"));
+        let (step, tool) = if let Some(reply) = reply {
+            let page: Value = serde_json::from_str(fixture::prompt(&reply["content"])).unwrap();
             assert_eq!(page["uri"], uri);
             if page.get("content").is_some() {
                 assert_eq!(page["content"], "ZGlhZ3JhbSBkYXRh");
-                return review::stream(json!({"role":"assistant","content":"Attachment received."}), "stop");
+                return fixture::answer(executor::MODEL, 3, "Attachment received.");
             }
             assert_eq!(page["name"], "diagram.png");
             assert_eq!(page["size"], 12);
-            "file_read"
+            (2, "file_read")
         } else {
-            "file_info"
+            (1, "file_info")
         };
-        assert!(request["tools"].as_array().unwrap().iter().any(|t| t["function"]["name"] == tool));
-        return review::stream(json!({"role":"assistant","tool_calls":[{"index":0,"id":tool,"type":"function",
-            "function":{"name":tool,"arguments":json!({"uri":uri}).to_string()}}]}), "tool_calls");
-    }
-    if request["messages"].to_string().contains("Group review"){
-        assert!(request["messages"].to_string().contains("group chat visible to all participants"));
-        assert!(!request["messages"].to_string().contains("Start review"));
-        return review::stream(json!({"role":"assistant","content":"Group ready"}),"stop");
-    }
-    if request["messages"].to_string().contains("Start review") && request["tools"].as_array().is_none_or(Vec::is_empty) && matches!(calls.load(Ordering::SeqCst),0|3) {
-        return review::stream(json!({"role":"assistant","content":"Ready to review"}),"stop");
-    }
-    if calls.load(Ordering::SeqCst) == 0 {
-        return model(State(calls), Json(request)).await;
-    }
-    let turn = calls.fetch_add(1, Ordering::SeqCst);
-    if turn == 1 {
         assert!(
             request["tools"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|t| t["function"]["name"] == "goal_ask_referrer")
+                .any(|t| t["name"] == tool)
         );
-        return review::stream(
-            json!({"role":"assistant","tool_calls":[{"index":0,"id":"ask-confirm","type":"function",
-            "function":{"name":"goal_ask_referrer","arguments":json!({"question":"Which option?"}).to_string()}}]}),
-            "tool_calls",
+        return fixture::propose(executor::MODEL, step, tool, json!({"uri":uri}));
+    }
+    let turn = calls.fetch_add(1, Ordering::SeqCst);
+    if turn == 1 {
+        let name = "mcp__galaris__goal_ask_referrer";
+        assert!(
+            request["tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|t| t["name"] == name)),
+            "missing authorized Goal question"
+        );
+        return fixture::propose(
+            executor::MODEL,
+            turn,
+            name,
+            json!({"question":"Which option?"}),
         );
     }
     assert_eq!(turn, 2);
-    assert!(request["messages"].to_string().contains("Option Amber"));
+    assert!(messages.contains("Option Amber"));
     assert!(request["tools"].as_array().is_none_or(Vec::is_empty));
-    review::stream(json!({"role":"assistant","content":OBSERVED}), "stop")
+    fixture::answer(executor::MODEL, turn, OBSERVED)
 }
-
 #[tokio::test]
-#[ignore = "requires synchronized disposable PostgreSQL rust_test and local HTTP"]
+#[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_goal_referrer_waits_reminds_and_resumes_once()
 -> Result<(), Box<dyn std::error::Error>> {
-    for (delegated, platform) in [(false, "internal"), (true, "internal"), (true, "matrix"), (true, "telegram"), (true, "whatsapp"), (true, "nextcloud_talk"), (true, "one_bot")] {
-        exercise_referrer(delegated, platform).await?;
-    }
-    Ok(())
-}
-
-async fn exercise_referrer(
-    delegated: bool,
-    platform: &'static str,
-) -> Result<(), Box<dyn std::error::Error>> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let pool = PgPoolOptions::new()
         .max_connections(12)
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?)
         .await?;
-    assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT current_database()")
-            .fetch_one(&pool)
-            .await?,
-        "rust_test"
-    );
+    for (delegated, platform) in [
+        (false, "internal"),
+        (true, "internal"),
+        (true, "matrix"),
+        (true, "telegram"),
+        (true, "whatsapp"),
+        (true, "nextcloud_talk"),
+        (true, "one_bot"),
+    ] {
+        let exercise = exercise_referrer(pool.clone(), delegated, platform);
+        with_catalog_slot(&pool, "anthropic-api", exercise).await?;
+    }
+    Ok(())
+}
+
+async fn exercise_referrer(
+    pool: PgPool,
+    delegated: bool,
+    platform: &'static str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let (owner, token) = user(&pool, &["GOAL_EDIT", "CHAT_ACCESS", "CHAT_SEND"]).await;
     let (reviewer, answer_token) = if delegated {
         user(&pool, &["CHAT_ACCESS", "CHAT_SEND"]).await
@@ -92,14 +125,12 @@ async fn exercise_referrer(
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let calls = Arc::new(AtomicUsize::new(0));
-    let (agent, _, _) = agent_fixture(
-        &pool,
-        owner,
-        reviewer,
-        format!("http://{}/v1", listener.local_addr()?),
-        None,
-    )
-    .await?;
+    let master = std::env::var("ENCRYPTION_MASTER_KEY")
+        .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
+    let key = Arc::new(Encryption::from_master_key(Some(&master), false)?);
+    let endpoint = format!("http://{}/v1", listener.local_addr()?);
+    let standard = executor::install(&pool, &endpoint, &key).await?;
+    let (agent, _, _) = agent_fixture(&pool, owner, reviewer, endpoint, standard).await?;
     if delegated {
         let team: i32 = sqlx::query_scalar(
             "INSERT INTO agent_groups(name,description) VALUES($1,'Synthetic review') RETURNING id",
@@ -117,13 +148,16 @@ async fn exercise_referrer(
         .fallback(external::upstream)
         .layer(axum::Extension(Arc::new(AtomicUsize::new(0))))
         .route("/v1/chat/completions", post(provider))
+        .route("/v1/messages", post(execution))
+        .route(
+            "/v1/messages/count_tokens",
+            post(embedded_anthropic::fixture::count_tokens),
+        )
         .with_state(calls.clone());
     let model = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
-    let master = std::env::var("ENCRYPTION_MASTER_KEY")
-        .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
-    let key = Arc::new(Encryption::from_master_key(Some(&master), false)?);
     let stop = CancellationToken::new();
     let app = routes()
+        .merge(embedded_anthropic::routes())
         .merge(crate::app::chat::message_router::routes())
         .merge(crate::bridge::whatsapp::routes())
         .merge(crate::bridge::one_bot::routes())
@@ -133,9 +167,16 @@ async fn exercise_referrer(
             encryption: Some(key.clone()),
             shutdown: stop.clone(),
         });
-    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:8000").await?;
     let base = format!("http://{}/api", socket.local_addr()?);
-    let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let server = tokio::spawn(async move {
+        axum::serve(
+            socket,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
     let client = Client::builder().no_proxy().build()?;
     sqlx::query("INSERT INTO services(code,label,description,connection_schema) VALUES('goal','Goal','','{}'),('chat','Chat','','{}') ON CONFLICT(code) DO NOTHING").execute(&pool).await?;
     let account:i32=sqlx::query_scalar("INSERT INTO connections(service_id,agent_id,active) SELECT id,$1,true FROM services WHERE code='goal' RETURNING id").bind(agent).fetch_one(&pool).await?;
@@ -401,6 +442,7 @@ async fn exercise_referrer(
     worker.await?;
     model.abort();
     server.abort();
+    let _ = server.await;
     if platform == "whatsapp" {
         sqlx::query("UPDATE params SET value=$1 WHERE name='MESSENGER_WHATSAPP_GRAPH_URL'")
             .bind(graph).execute(&pool).await?;
@@ -413,5 +455,6 @@ async fn exercise_referrer(
     }
     assert_eq!(state, "SUCCESS");
     assert_eq!(calls.load(Ordering::SeqCst), 3);
+    native_text::input::assert_answered_run(&pool, work, 2).await?;
     Ok(())
 }

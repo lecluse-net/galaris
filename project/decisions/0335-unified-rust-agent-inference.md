@@ -242,10 +242,16 @@ parent in the same transaction before closing the SDK turn. The scheduler
 checks the caller, recipient, conversation and service access again before
 using the result. Rig produces a text-only synthesis with the same run and
 request budget. It receives the authorized contribution as untrusted evidence.
-It cannot replay the SDK tools or continue its transcript. Questions requiring
-a separate worker continuation remain outside this mount. Deep submissions
-use their own grants. A Work credential cannot authorize a Deep tool or a
-local SDK command.
+It cannot replay the SDK tools or continue its transcript.
+
+An eligible direct Goal or native Process activity can ask its authorized
+human one question. The worker persists the question, tool receipt and
+paused Work together before ending the SDK turn. Only a reply matched by
+the owning domain can open a fresh Rig attempt. It keeps the original run,
+model, request limit and incurred costs. Goal finishes in text. Process
+retains only the tools of the assigned activity. Deep submissions use their
+own grants. A Work credential cannot authorize a Deep tool or a local SDK
+command.
 
 For a Chat dispatch, Rig owns the routing decision and the frozen EXEC claim
 identifies the intended executor. Chat publishes the terminal result only

@@ -1,28 +1,36 @@
 use super::*;
+use crate::app::llm::{embedded_anthropic::fixture, fixture_catalog::with_catalog_slot};
 use crate::app::{
     llm::worker, process::mcp::change, services::native_capabilities::ProcessChange,
     work::native_text,
 };
-use axum::{Json, response::IntoResponse, routing::post};
+use axum::{Json, routing::post};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[tokio::test]
-#[ignore = "requires synchronized disposable PostgreSQL rust_test and local HTTP"]
+#[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_process_work_admission_keeps_one_assigned_activity()
 -> Result<(), Box<dyn std::error::Error>> {
-    Box::pin(activity(false, false, false)).await?;
-    Box::pin(activity(true, false, false)).await?;
-    Box::pin(activity(false, true, false)).await?;
-    Box::pin(activity(false, false, true)).await?;
-    Box::pin(activity(false, true, true)).await
+    let pool = disposable_database().await;
+    for (ask, with_rest, deliver) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+        (false, true, true),
+    ] {
+        let exercise = Box::pin(activity(pool.clone(), ask, with_rest, deliver));
+        with_catalog_slot(&pool, "anthropic-api", exercise).await?;
+    }
+    Ok(())
 }
 
 async fn activity(
+    pool: PgPool,
     ask: bool,
     with_rest: bool,
     deliver: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let pool = disposable_database().await;
     let _ = rustls::crypto::ring::default_provider().install_default();
     let marker = Uuid::new_v4().simple().to_string();
     let owner = user(&pool, format!("work-{marker}"), Some("PROCESS_LAUNCH")).await;
@@ -35,31 +43,57 @@ async fn activity(
     let calls = count.clone();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let endpoint = format!("http://{}/v1", listener.local_addr()?);
-    let app=Router::new().route("/v1/chat/completions",post(move |Json(body):Json<Value>|{
- let calls=calls.clone();
- async move {
- let tools=body["tools"].as_array().expect("activity tools");
- assert!(tools.iter().all(|tool|tool["function"]["name"]=="process_activity_complete" || ask && tool["function"]["name"]=="process_activity_question"));
- assert_eq!(tools.len(),1+usize::from(ask));
- let model="synthetic-activity";
- let turn=calls.fetch_add(1,Ordering::SeqCst);
- if turn<=usize::from(ask){
-     let (name,args)=if ask && turn==0{
-        ("process_activity_question",json!({"question":"How much?","variables":["amount"]}))
-     }else{
-        if ask{assert!(body["messages"].to_string().contains("How much?"))}
-        ("process_activity_complete",json!({"output":{"amount":14}}))
-     };
-     let proposal=json!({"id":"tool_turn","object":"chat.completion.chunk","created":1,
-            "model":model,"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,
-                "id":format!("call_{turn}"),"type":"function","function":{"name":name,"arguments":args.to_string()}}]},"finish_reason":null}]});
-     let end=json!({"id":"tool_turn","object":"chat.completion.chunk","created":1,"model":model,"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],
-            "usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}});
-     return ([("content-type","text/event-stream")],format!("data: {proposal}\n\ndata: {end}\n\ndata: [DONE]\n\n")).into_response()
- }
- assert!(body["messages"].to_string().contains("accepted"));
- worker::tests::stream_answer(model,"<p>The activity has been completed.</p>").into_response()
- }}));
+    let app = Router::new()
+        .route("/v1/messages/count_tokens", post(fixture::count_tokens))
+        .route(
+            "/v1/messages",
+            post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let calls = calls.clone();
+                async move {
+                    assert_eq!(headers["x-api-key"], fixture::SECRET);
+                    assert_eq!(body["model"], fixture::EXECUTOR);
+                    let turn = calls.fetch_add(1, Ordering::SeqCst);
+                    let tools = body["tools"].as_array().expect("activity tools");
+                    // After a human answer the worker issues a new, scoped turn.
+                    let prefix = if ask && turn > 0 {
+                        ""
+                    } else {
+                        "mcp__galaris__"
+                    };
+                    let complete = format!("{prefix}process_activity_complete");
+                    let question = format!("{prefix}process_activity_question");
+                    assert!(tools.iter().all(
+                            |tool| tool["name"] == complete || ask && tool["name"] == question
+                        ));
+                    assert_eq!(tools.len(), 1 + usize::from(ask));
+                    if ask && turn == 0 {
+                        return fixture::propose(
+                            fixture::EXECUTOR,
+                            turn,
+                            &question,
+                            json!({"question":"How much?","variables":["amount"]}),
+                        );
+                    }
+                    if turn == usize::from(ask) {
+                        if ask {
+                            assert!(body["messages"].to_string().contains("How much?"));
+                        }
+                        return fixture::propose(
+                            fixture::EXECUTOR,
+                            turn,
+                            &complete,
+                            json!({"output":{"amount":14}}),
+                        );
+                    }
+                    assert!(body["messages"].to_string().contains("accepted"));
+                    fixture::answer(
+                        fixture::EXECUTOR,
+                        turn,
+                        "<p>The activity has been completed.</p>",
+                    )
+                }
+            }),
+        );
     let effects = Arc::new(AtomicUsize::new(0));
     let observed = effects.clone();
     let app = app.route(
@@ -77,13 +111,16 @@ async fn activity(
         }),
     );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    sqlx::query("WITH provider AS(INSERT INTO public.llm_providers(name,base_url,max_concurrent_calls,user_id) VALUES($1,$2,2,$3) RETURNING id),
- model AS(INSERT INTO public.llms(llm_provider_id,code,llm_name,label,cost_per_input_token,cost_per_output_token)
- SELECT id,$1,'synthetic-activity','Synthetic activity',1000,2000 FROM provider RETURNING id),
- profile AS(INSERT INTO public.llm_profiles(code,label,created_at,updated_at,text_standard_llm_id)
- SELECT $1,'Synthetic activity',now(),now(),id FROM model RETURNING id)
- UPDATE public.agents SET agent_driver='internal',profile_id=profile.id FROM profile WHERE agents.id=$4")
- .bind(format!("activity-{marker}")).bind(&endpoint).bind(owner.id).bind(agent).execute(&pool).await?;
+    sqlx::query("WITH provider AS(
+        INSERT INTO public.llm_providers(name,catalog_code,base_url,max_concurrent_calls,user_id,api_key)
+        VALUES($1,'anthropic-api',$2,2,$3,$5) RETURNING id),
+        model AS(INSERT INTO public.llms(llm_provider_id,code,llm_name,label,cost_per_input_token,cost_per_output_token)
+        SELECT id,$1,$6,'Synthetic activity',1000,2000 FROM provider RETURNING id),
+        profile AS(INSERT INTO public.llm_profiles(code,label,created_at,updated_at,text_standard_llm_id)
+        SELECT $1,'Synthetic activity',now(),now(),id FROM model RETURNING id)
+        UPDATE public.agents SET agent_driver='internal',profile_id=profile.id FROM profile WHERE agents.id=$4")
+        .bind(format!("activity-{marker}")).bind(&endpoint).bind(owner.id).bind(agent)
+        .bind(key.encrypt(fixture::SECRET)).bind(fixture::EXECUTOR).execute(&pool).await?;
     sqlx::query("INSERT INTO public.services(code,label,description,connection_schema) VALUES('process','Process','','{}') ON CONFLICT(code) DO NOTHING").execute(&pool).await?;
     sqlx::query("INSERT INTO public.connections(agent_id,service_id,active) SELECT $1,id,true FROM public.services WHERE code='process'").bind(agent).execute(&pool).await?;
     if ask {
@@ -194,6 +231,7 @@ async fn activity(
     let rows:Vec<Uuid>=sqlx::query_scalar("SELECT a.work_id FROM public.process_node_attempts a JOIN public.process_node_runs n ON n.id=a.node_run_id WHERE n.run_id=$1 AND a.status='accepted'").bind(run).fetch_all(&pool).await?;
     assert_eq!(rows.len(), 1);
     let stop = CancellationToken::new();
+    let gateway = fixture::gateway(&pool, &key, &stop).await?;
     let work = tokio::spawn(native_text::serve(
         pool.clone(),
         Some(key.clone()),
@@ -225,6 +263,8 @@ async fn activity(
     work.await?;
     model.await?;
     server.abort();
+    gateway.abort();
+    let _ = gateway.await;
     assert_eq!(ask, replied, "final state {final_state:?}");
     assert_eq!(
         final_state.as_ref().unwrap()["output"]["amount"]["value"],
@@ -236,6 +276,9 @@ async fn activity(
         usize::from(with_rest) + usize::from(deliver)
     );
     assert_eq!(count.load(Ordering::SeqCst), 2 + usize::from(ask));
+    if ask {
+        native_text::input::assert_answered_run(&pool, rows[0], 3).await?;
+    }
     Ok(())
 }
 

@@ -57,16 +57,20 @@ pub(crate) async fn execute(
                 tx.commit().await.map_err(|_| STORAGE)
             }).await.map_err(|_| STORAGE)?;
         }
-        Progress::Children(child) => {
-            // The gateway already closed the physical call. Commit the
-            // attested effect, child and parked parent in one transaction
-            // before stopping this SDK turn. Only Work may start synthesis.
-            store.park_children_in(&mut tx, &parent.lease, child).await.map_err(|_| STORAGE)?;
+        Progress::Children(id) | Progress::Input(id) => {
+            // Commit the attested effect and its wait together before
+            // stopping the SDK. Only Work may start a new attempt.
+            if matches!(progress, Progress::Input(_)) {
+                store.park_input_in(&mut tx, &parent.lease, id).await
+            } else {
+                store.park_children_in(&mut tx, &parent.lease, id).await
+            }
+            .map_err(|_| STORAGE)?;
             tx.commit().await.map_err(|_| STORAGE)?;
             shutdown.cancel();
             return Err(InferenceError::Cancelled);
         }
-        Progress::Waiting(_) | Progress::Input(_) => return Err(DENIED),
+        Progress::Waiting(_) => return Err(DENIED),
         _ => (),
     }
     tx.commit().await.map_err(|_| STORAGE)?;

@@ -3,43 +3,47 @@ use crate::app::goal::calendar;
 
 async fn provider(
     State(calls): State<Arc<AtomicUsize>>,
+    headers: axum::http::HeaderMap,
     Json(request): Json<Value>,
-) -> ([(axum::http::HeaderName, &'static str); 1], String) {
-    if calls.load(Ordering::SeqCst) == 0 {
-        return model(State(calls), Json(request)).await;
-    }
+) -> axum::response::Response {
+    use embedded_anthropic::fixture;
+
+    assert_eq!(headers["x-api-key"], executor::KEY);
+    assert_eq!(request["model"], executor::MODEL);
+    assert_eq!(request["stream"], true);
     let turn = calls.fetch_add(1, Ordering::SeqCst);
     let tools = request["tools"].as_array().expect("weekly tools");
     for name in ["goal_retrospective_evidence", "goal_retrospective_record"] {
-        assert!(
-            tools.iter().any(|t| t["function"]["name"] == name),
-            "{name}"
-        )
+        let wire = format!("mcp__galaris__{name}");
+        assert!(tools.iter().any(|t| t["name"] == wire), "{name}");
     }
     assert!(tools.iter().all(|t| {
-        t["function"]["name"].as_str().is_some_and(|s| {
-            s.starts_with("goal_retrospective_") || matches!(s, "skills_list" | "services_list")
-        })
+        t["name"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("mcp__galaris__"))
+            .is_some_and(|s| {
+                s.starts_with("goal_retrospective_") || matches!(s, "skills_list" | "services_list")
+            })
     }));
-    let (delta, reason) = if turn == 3 {
-        (json!({"role":"assistant","content":OBSERVED}), "stop")
-    } else {
-        let (tool, args) = if turn == 1 {
-            ("goal_retrospective_evidence", json!({}))
-        } else {
-            assert_eq!(turn, 2);
+    match turn {
+        1 => fixture::propose(
+            executor::MODEL,
+            turn,
+            "mcp__galaris__goal_retrospective_evidence",
+            json!({}),
+        ),
+        2 => {
             assert!(request["messages"].to_string().contains("goal_revision"));
-            (
-                "goal_retrospective_record",
+            fixture::propose(
+                executor::MODEL,
+                turn,
+                "mcp__galaris__goal_retrospective_record",
                 json!({"expected_revision":2,"tracking_content":"<p>Cycle <strong>complete</strong>.</p><ul><li>Inventory checked</li></ul>"}),
             )
-        };
-        (
-            json!({"role":"assistant","tool_calls":[{"index":0,"id":format!("review-{turn}"),"type":"function","function":{"name":tool,"arguments":args.to_string()}}]}),
-            "tool_calls",
-        )
-    };
-    stream(delta, reason)
+        }
+        3 => fixture::answer(executor::MODEL, turn, OBSERVED),
+        _ => panic!("unexpected weekly provider turn {turn}"),
+    }
 }
 pub(super) fn stream(
     delta: Value,
@@ -54,7 +58,7 @@ pub(super) fn stream(
 }
 
 #[tokio::test]
-#[ignore = "requires synchronized disposable PostgreSQL rust_test and local HTTP"]
+#[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_goal_weekly_cycle_reaches_its_private_tracking_document()
 -> Result<(), Box<dyn std::error::Error>> {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -62,30 +66,28 @@ async fn postgres_goal_weekly_cycle_reaches_its_private_tracking_document()
         .max_connections(12)
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?)
         .await?;
-    assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT current_database()")
-            .fetch_one(&pool)
-            .await?,
-        "rust_test"
-    );
+    with_catalog_slot(&pool, "anthropic-api", weekly_cycle(pool.clone())).await
+}
+
+async fn weekly_cycle(pool: PgPool) -> Result<(), Box<dyn std::error::Error>> {
     let (owner, _) = user(&pool, &["GOAL_EDIT"]).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let calls = Arc::new(AtomicUsize::new(0));
-    let (agent, _, _) = agent_fixture(
-        &pool,
-        owner,
-        owner,
-        format!("http://{}/v1", listener.local_addr()?),
-        None,
-    )
-    .await?;
-    let router = Router::new()
-        .route("/v1/chat/completions", post(provider))
-        .with_state(calls.clone());
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
         .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
     let key = Arc::new(Encryption::from_master_key(Some(&master), false)?);
+    let endpoint = format!("http://{}/v1", listener.local_addr()?);
+    let execution = executor::install(&pool, &endpoint, &key).await?;
+    let (agent, _, _) = agent_fixture(&pool, owner, owner, endpoint, execution).await?;
+    let router = Router::new()
+        .route("/v1/chat/completions", post(model))
+        .route("/v1/messages", post(provider))
+        .route(
+            "/v1/messages/count_tokens",
+            post(embedded_anthropic::fixture::count_tokens),
+        )
+        .with_state(calls.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let mut tx = pool.begin().await?;
     let goal =
         crate::app::goal::initialize_retrospective(&mut tx, owner, agent, &Default::default())
@@ -112,6 +114,7 @@ async fn postgres_goal_weekly_cycle_reaches_its_private_tracking_document()
         .await?;
     assert_eq!(work.len(), 1);
     let stop = CancellationToken::new();
+    let gateway = embedded_anthropic::fixture::gateway(&pool, &key, &stop).await?;
     let scheduler = tokio::spawn(native_text::serve(
         pool.clone(),
         Some(key.clone()),
@@ -136,6 +139,7 @@ async fn postgres_goal_weekly_cycle_reaches_its_private_tracking_document()
     scheduler.await?;
     inference.await?;
     server.abort();
+    gateway.abort();
     assert_eq!(status?, "SUCCESS", "calls={}", calls.load(Ordering::SeqCst));
     assert_eq!(calls.load(Ordering::SeqCst), 4);
     advance(&pool, Some(&key), &mut None).await?;

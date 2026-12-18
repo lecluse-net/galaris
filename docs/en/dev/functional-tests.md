@@ -51,6 +51,11 @@ exactly once. If the provider rejects the next request with HTTP 422, the step
 must fail while retaining the milestone, tool name and incurred cost. The
 journal must show exactly one rejected call for that turn.
 
+`make tests ARGS=postgres_process_work_admission` and
+`make tests ARGS=postgres_goal_referrer` follow a question from the Claude
+turn through the Rig continuation. They check the run identity, model,
+request limit and total cost after the reply.
+
 Run `make tests ARGS=postgres_work_http_explicit_exec` to check two paths.
 For new Work, Claude Agent must use the model for the requested effort or
 the standard fallback. Repeating the launch must leave a single billed call.

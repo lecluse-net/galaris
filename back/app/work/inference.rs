@@ -1283,6 +1283,20 @@ async fn valid_forced_dispatch_in(
               AND t.dispatch_result @> '{"success":true,"cost":0,
                  "decision_inference":null,"decision":{"route":"EXEC","organization":"direct"}}'::jsonb
               AND (t.dispatch_result->>'driver_code'=$4
+                   -- Only an answered Process question may transfer this execution
+                   -- from the embedded SDK to Rig. Its run and budget stay fixed.
+                   OR ($4='internal' AND t.dispatch_result->>'driver_code'='claude_embedded'
+                       AND t.ai AND t.data->'native_process_activity'='true' AND NOT $5
+                       AND a.attempt_number=3 AND NOT (a.data ? 'native_synthesis_children')
+                       AND EXISTS (SELECT FROM public.work_attempts p
+                          WHERE p.work_id=t.id AND p.attempt_number=2 AND p.status='SUCCESS'
+                            AND a.data->'native_retry_of'=to_jsonb(p.id)
+                            AND p.data->'native_input'=t.data#>'{input_request,key}'
+                            AND p.data#>>'{native_tools,effects,-1,tool_name}'='process_activity_question'
+                            AND p.data#>'{native_tools,effects,-1,rejected}'='false'
+                            AND p.data#>>'{native_text,claim,driver}'='claude_embedded'
+                            AND (p.data#>'{native_text,claim}')-'driver'-'attempt_id'
+                                =(a.data#>'{native_text,claim}')-'driver'-'attempt_id'))
                    OR ($4='internal' AND t.dispatch_result->>'driver_code'='claude_embedded'
                        AND a.data ? 'native_synthesis_children'
                        AND EXISTS (SELECT FROM public.work_attempts p

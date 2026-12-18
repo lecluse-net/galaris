@@ -6,8 +6,8 @@ use super::{
 };
 use axum::{http::HeaderMap, response::IntoResponse};
 
-const MODEL: &str = "synthetic-goal-execution";
-const KEY: &str = "synthetic-goal-execution-key";
+pub(super) const MODEL: &str = embedded_anthropic::fixture::EXECUTOR;
+pub(super) const KEY: &str = "synthetic-goal-execution-key";
 
 pub(in crate::app::goal) async fn install(
     pool: &PgPool,

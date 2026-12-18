@@ -116,12 +116,12 @@ impl Grant {
             return Err(DENIED);
         }
         let mut entries = Box::pin(execution_catalogue(tx, context, Some(key))).await?;
-        // Child work hands the lease back to the scheduler. Keep callbacks
-        // without a durable handoff out of the signed catalogue.
-        entries.retain(|entry| {
-            !matches!(entry.name.as_str(), "chat_screenshot" | "goal_ask_referrer"
-                | "process_activity_question")
-                && WorkTool::from_name(&entry.name).is_some()
+        // Only the owning Goal or Process can admit a human question. Its
+        // receipt must go through the worker's durable input handoff.
+        entries.retain(|entry| match entry.name.as_str() {
+            "chat_screenshot" => false,
+            "goal_ask_referrer" | "process_activity_question" => !entry.binding.ask,
+            _ => WorkTool::from_name(&entry.name).is_some(),
         });
         if entries.iter().any(|entry| entry.name == caps::console::STATUS.name || command(&entry.name)) {
             match authority(tx, context).await {

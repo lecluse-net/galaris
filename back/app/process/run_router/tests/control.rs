@@ -378,6 +378,16 @@ async fn postgres_process_step_consumes_one_occurrence_under_live_rights_and_wor
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_process_cancel_confirms_only_local_stops_under_live_control_rights() {
+    // The observation clock advances between reads, even for an immutable run.
+    fn terminal_snapshot(mut run: Value) -> Value {
+        let current = run["operational"].as_object_mut().unwrap();
+        let observed = current.remove("observed_at").unwrap();
+        let age = current.remove("seconds_since_activity").unwrap();
+        assert!(chrono::DateTime::parse_from_rfc3339(observed.as_str().unwrap()).is_ok());
+        assert!(age.as_f64().unwrap() >= 0.0);
+        run
+    }
+
     let pool = disposable_database().await;
     let marker = Uuid::new_v4().simple().to_string();
     let owner = user(&pool, format!("process-cancel-owner-{marker}"), Some("PROCESS_LAUNCH")).await;
@@ -483,7 +493,10 @@ async fn postgres_process_cancel_confirms_only_local_stops_under_live_control_ri
         .bind(grant).execute(&pool).await.unwrap();
     assert_eq!(cancel(running, &viewer).await.unwrap().status(), StatusCode::FORBIDDEN);
     assert!(!scheduled_worker::step(&pool).await.unwrap());
-    assert_eq!(inspect(running).await, stopped);
+    assert_eq!(
+        terminal_snapshot(inspect(running).await),
+        terminal_snapshot(stopped)
+    );
 
     let finished = launch().await;
     for _ in 0..3 {
@@ -494,7 +507,10 @@ async fn postgres_process_cancel_confirms_only_local_stops_under_live_control_ri
     let replay = cancel(finished, &owner).await.unwrap().error_for_status().unwrap()
         .json::<Value>().await.unwrap();
     assert_eq!(replay, json!({"id":finished,"status":"success"}));
-    assert_eq!(inspect(finished).await, success);
+    assert_eq!(
+        terminal_snapshot(inspect(finished).await),
+        terminal_snapshot(success)
+    );
     browser.close().await;
 }
 

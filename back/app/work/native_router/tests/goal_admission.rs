@@ -1,15 +1,17 @@
 use super::*;
+use crate::app::llm::{
+    embedded_anthropic::fixture as anthropic, fixture_catalog::with_catalog_slot,
+};
 use crate::app::work::{
     goal_outcome::{TerminalStatus, load_terminal},
     scheduled_admission::{GoalDraft, admit_goal},
 };
-use futures_util::FutureExt;
 
 const OBJECTIVE: &str = "<p>Compute the synthetic Goal summary. The source mentions @plan.</p>";
 const ORIGINAL: &str = "<p>Report the synthetic measure.</p>";
 
 #[tokio::test]
-#[ignore = "requires the synchronized disposable Rust integration database"]
+#[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_work_scheduled_goal_admission_is_atomic_and_executes_once()
 -> Result<(), Box<dyn std::error::Error>> {
     let pool = PgPoolOptions::new()
@@ -45,7 +47,7 @@ impl ProviderProbe {
 }
 
 #[tokio::test]
-#[ignore = "requires the synchronized disposable Rust integration database"]
+#[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_work_goal_decision_dispatch_uses_live_authority_and_low_fallback()
 -> Result<(), Box<dyn std::error::Error>> {
     let pool = PgPoolOptions::new()
@@ -58,38 +60,21 @@ async fn postgres_work_goal_decision_dispatch_uses_live_authority_and_low_fallba
             .await?,
         "rust_test"
     );
-    let seeded: Option<i32> = sqlx::query_scalar(
-        "UPDATE llm_providers SET catalog_code=NULL WHERE catalog_code='openrouter' AND deleted_at IS NULL RETURNING id",
-    ).fetch_optional(&pool).await?;
-    let result = std::panic::AssertUnwindSafe(async {
+    with_catalog_slot(&pool, "openrouter", async {
         exercise(pool.clone(), DispatchMode::Decision).await?;
         exercise(pool.clone(), DispatchMode::DecisionFallback).await
     })
-    .catch_unwind()
-    .await;
-    let mut cleanup = pool.begin().await?;
-    sqlx::query(
-        "UPDATE llm_providers SET catalog_code=NULL,is_active=false
-                 WHERE catalog_code='openrouter' AND id IS DISTINCT FROM $1 AND deleted_at IS NULL",
-    )
-    .bind(seeded)
-    .execute(&mut *cleanup)
-    .await?;
-    sqlx::query("UPDATE llm_providers SET catalog_code='openrouter' WHERE id=$1")
-        .bind(seeded)
-        .execute(&mut *cleanup)
-        .await?;
-    cleanup.commit().await?;
-    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    .await
 }
 
 async fn exercise(pool: PgPool, mode: DispatchMode) -> Result<(), Box<dyn std::error::Error>> {
-    assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT current_database()")
-            .fetch_one(&pool)
-            .await?,
-        "rust_test"
-    );
+    // Keep the large workflow future out of the nested provider fixtures'
+    // stack frames, including in unoptimized coverage builds.
+    let scenario = Box::pin(run(pool.clone(), mode));
+    with_catalog_slot(&pool, "anthropic-api", scenario).await
+}
+
+async fn run(pool: PgPool, mode: DispatchMode) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = Uuid::new_v4().simple();
     let (owner, _) = user(&pool, &format!("goal-work-owner-{fixture}"), "en").await;
     let (requester, _) = user(&pool, &format!("goal-work-requester-{fixture}"), "fr").await;
@@ -101,6 +86,8 @@ async fn exercise(pool: PgPool, mode: DispatchMode) -> Result<(), Box<dyn std::e
     });
     let upstream = Router::new()
         .route("/v1/chat/completions", post(model))
+        .route("/v1/messages", post(executor))
+        .route("/v1/messages/count_tokens", post(anthropic::count_tokens))
         .route("/api/alpha/decisions", post(specialized_decision))
         .with_state(calls.clone());
     let upstream_task = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
@@ -179,6 +166,7 @@ async fn exercise(pool: PgPool, mode: DispatchMode) -> Result<(), Box<dyn std::e
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
         .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
     let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
+    anthropic::configure(&pool, llm, None, &format!("{upstream_url}/v1"), &encryption).await;
     let draft = |objective| GoalDraft {
         goal,
         cycle,
@@ -320,6 +308,7 @@ async fn exercise(pool: PgPool, mode: DispatchMode) -> Result<(), Box<dyn std::e
     before.rollback().await?;
 
     let shutdown = CancellationToken::new();
+    let gateway = anthropic::gateway(&pool, &encryption, &shutdown).await?;
     let work_worker = tokio::spawn(native_text::serve(
         pool.clone(),
         Some(encryption.clone()),
@@ -544,6 +533,8 @@ async fn exercise(pool: PgPool, mode: DispatchMode) -> Result<(), Box<dyn std::e
     shutdown.cancel();
     work_worker.await?;
     inference_worker.await?;
+    gateway.abort();
+    let _ = gateway.await;
 
     let editor = role(&pool, &format!("goal-work-editor-{fixture}")).await;
     sqlx::query(
@@ -673,37 +664,20 @@ async fn model(
             .to_string()
             .contains("Compute the synthetic Goal summary")
     );
-    let (delta, reason) = if let Some(tool) = request["tools"][0]["function"]["name"].as_str() {
-        assert_eq!(name, "synthetic-goal-low");
-        calls.low.fetch_add(1, Ordering::SeqCst);
-        let fallback = request["messages"]
-            .to_string()
-            .contains("Select exactly one criterion for each question.");
-        let arguments = if fallback {
-            json!({"selections":{"dispatch":"EXEC:standard","language":"zh","organization":"direct"}})
-        } else {
-            json!({"route":"EXEC","effort":"standard","organization":"direct","language":"fr"})
-        };
-        (
-            json!({"role":"assistant","tool_calls":[{"index":0,"id":"goal_fixture_tool","type":"function",
-           "function":{"name":tool,"arguments":arguments.to_string()}}]}),
-            "tool_calls",
-        )
+    let tool = request["tools"][0]["function"]["name"].as_str().unwrap();
+    assert_eq!(name, "synthetic-goal-low");
+    calls.low.fetch_add(1, Ordering::SeqCst);
+    let fallback = request["messages"]
+        .to_string()
+        .contains("Select exactly one criterion for each question.");
+    let arguments = if fallback {
+        json!({"selections":{"dispatch":"EXEC:standard","language":"zh","organization":"direct"}})
     } else {
-        assert_eq!(name, "synthetic-goal");
-        calls.executor.fetch_add(1, Ordering::SeqCst);
-        if calls.native.load(Ordering::SeqCst) > 0 {
-            assert!(
-                request["messages"]
-                    .to_string()
-                    .contains("Respond in the work language (zh)")
-            );
-        }
-        (
-            json!({"role":"assistant","content":fixture_summary()}),
-            "stop",
-        )
+        json!({"route":"EXEC","effort":"standard","organization":"direct","language":"fr"})
     };
+    let delta = json!({"role":"assistant","tool_calls":[{"index":0,"id":"goal_fixture_tool","type":"function",
+        "function":{"name":tool,"arguments":arguments.to_string()}}]});
+    let reason = "tool_calls";
     let first = json!({"id":"goal_fixture","object":"chat.completion.chunk","created":1,"model":name,
         "choices":[{"index":0,"delta":delta,"finish_reason":null}]});
     let end = json!({"id":"goal_fixture","object":"chat.completion.chunk","created":1,"model":name,
@@ -712,6 +686,27 @@ async fn model(
         [(CONTENT_TYPE, "text/event-stream")],
         format!("data: {first}\n\ndata: {end}\n\ndata: [DONE]\n\n"),
     )
+}
+
+async fn executor(
+    State(calls): State<Arc<ProviderProbe>>,
+    headers: HeaderMap,
+    Json(request): Json<Value>,
+) -> impl IntoResponse {
+    assert_eq!(headers["x-api-key"], anthropic::SECRET);
+    assert_eq!(request["model"], anthropic::EXECUTOR);
+    assert_eq!(request["stream"], true);
+    let messages = request["messages"].to_string();
+    assert!(messages.contains("Compute the synthetic Goal summary"));
+    if calls.native.load(Ordering::SeqCst) > 0 {
+        assert!(
+            request
+                .to_string()
+                .contains("Respond in the work language (zh)")
+        );
+    }
+    let step = calls.executor.fetch_add(1, Ordering::SeqCst);
+    anthropic::answer(anthropic::EXECUTOR, step, &fixture_summary())
 }
 
 fn fixture_summary() -> String {

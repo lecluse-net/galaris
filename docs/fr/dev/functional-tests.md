@@ -54,6 +54,11 @@ doit rester unique. Si le fournisseur refuse la requête suivante avec un
 code 422, l’étape doit échouer en conservant le jalon, le nom de l’outil et
 le coût engagé. Le journal doit contenir un seul appel refusé pour ce tour.
 
+`make tests ARGS=postgres_process_work_admission` et
+`make tests ARGS=postgres_goal_referrer` suivent une question depuis le
+tour Claude jusqu’à la reprise par Rig. Ils vérifient l’identité de
+l’exécution, le modèle, le plafond de requêtes et le coût total après réponse.
+
 Le filtre `make tests ARGS=postgres_work_http_explicit_exec` distingue deux
 parcours. Pour un nouveau Travail, Claude Agent doit utiliser le modèle de
 l’effort demandé ou le modèle standard de repli. Répéter le lancement doit
