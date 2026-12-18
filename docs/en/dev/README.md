@@ -1694,3 +1694,5 @@ concurrency fixtures and local bridge contracts.
 
 The [editorial HTML contract](editorial-html.md) covers content profiles, validation, revisions,
 attachment images and DbAdmin conversion of rich content.
+
+[Investigating slow HTTP requests](monitoring.md)

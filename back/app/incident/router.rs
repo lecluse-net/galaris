@@ -30,6 +30,7 @@ const READ_PRIVILEGES: &[&str] = &[ACCESS, EDIT];
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/incidents", get(incidents))
+        .route("/api/incidents/metrics", get(performance))
         .route("/api/incidents/recent", get(recent))
         .route("/api/incidents/{incident_id}", get(detail))
         .route("/api/incidents/patterns", get(patterns))
@@ -38,6 +39,23 @@ pub(crate) fn routes() -> Router<AppState> {
             patch(review).delete(purge_pattern),
         )
         .route("/api/incidents/cleanup", delete(purge))
+}
+
+async fn performance(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+) -> Result<impl axum::response::IntoResponse, ApiError> {
+    if !authorize::check_any(&state.pool, &actor, READ_PRIVILEGES).await? {
+        return Err(forbidden(&headers));
+    }
+    Ok((
+        [
+            ("cache-control", "no-store"),
+            ("content-type", "text/plain; version=0.0.4; charset=utf-8"),
+        ],
+        crate::core::http::performance::render(&state.pool).await,
+    ))
 }
 
 #[derive(Deserialize)]

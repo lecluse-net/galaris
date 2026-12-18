@@ -11,13 +11,13 @@ tests remain authoritative for behavior.
 
 - 76 declared backend modules;
 - 38 declared frontend modules;
-- 603 backend dependency edges;
+- 604 backend dependency edges;
 - 240 frontend dependency edges;
 - 385 edges between `app`/`bridge` domains;
 - 100 directly bidirectional domain pairs;
 - 1 strongly connected components;
 - 0 directly bidirectional frontend pairs;
-- 839 detected HTTP/WebSocket handlers;
+- 840 detected HTTP/WebSocket handlers;
 - 245 detected DbAdmin tables;
 - 220 detected native MCP tools;
 - 64 detected Vue pages.
@@ -373,6 +373,7 @@ tests remain authoritative for behavior.
 | `app.image` | `core.storage` | `back/app/image/generation/delegated.rs`, `back/app/image/pdf/approval.rs`, `back/app/image/pdf/render.rs` |
 | `app.incident` | `app.harness` | `back/app/incident/inspection.rs` |
 | `app.incident` | `core.dbadmin` | `back/app/incident/models.rs` |
+| `app.incident` | `core.http` | `back/app/incident/router.rs` |
 | `app.incident` | `core.params` | `back/app/incident/retention.rs` |
 | `app.lab` | `app.conversation` | `back/app/lab/mcp/source_import/executor.rs` |
 | `app.lab` | `app.dispatch` | `back/app/lab/datasets/case_edit.rs`, `back/app/lab/datasets/preview/dispatcher.rs`, `back/app/lab/mcp/source_import/dispatch.rs` |
@@ -650,7 +651,7 @@ tests remain authoritative for behavior.
 | `app.work` | `app.dispatch` | `back/app/work/inference.rs`, `back/app/work/legacy_dispatch.rs`, `back/app/work/native_create.rs`, `back/app/work/native_plan.rs`, `back/app/work/native_plan/activate.rs`, `back/app/work/native_plan/advance.rs`, `back/app/work/native_plan/collection.rs`, `back/app/work/native_plan/context.rs`, `back/app/work/native_plan/planner_output_validation.rs`, `back/app/work/native_plan/planner_prompt.rs`, `back/app/work/native_plan/retry.rs`, `back/app/work/native_plan/synthesis_input.rs`, `back/app/work/native_plan/validate.rs`, `back/app/work/native_text.rs`, `back/app/work/native_text/chat_admission.rs`, `back/app/work/native_text/decision.rs`, `back/app/work/native_text/openai.rs` |
 | `app.work` | `app.document` | `back/app/work/inference/tool_effects.rs` |
 | `app.work` | `app.goal` | `back/app/work/inference.rs`, `back/app/work/native_router.rs` |
-| `app.work` | `app.harness` | `back/app/work/execution.rs`, `back/app/work/execution/claude.rs`, `back/app/work/inference.rs`, `back/app/work/inference/tool_effects.rs`, `back/app/work/legacy_recovery.rs`, `back/app/work/native_budget.rs`, `back/app/work/native_plan/planner_output_validation.rs`, `back/app/work/native_read/activity/checkpoints.rs`, `back/app/work/native_router.rs`, `back/app/work/native_text/context.rs`, `back/app/work/native_text/decision.rs`, `back/app/work/native_text/external.rs`, `back/app/work/progress.rs`, `back/app/work/scheduled_admission.rs` |
+| `app.work` | `app.harness` | `back/app/work/execution.rs`, `back/app/work/execution/claude.rs`, `back/app/work/inference.rs`, `back/app/work/inference/tool_effects.rs`, `back/app/work/legacy_recovery.rs`, `back/app/work/native_budget.rs`, `back/app/work/native_plan/planner_output_validation.rs`, `back/app/work/native_read/activity/checkpoints.rs`, `back/app/work/native_router.rs`, `back/app/work/native_text/decision.rs`, `back/app/work/native_text/external.rs`, `back/app/work/progress.rs`, `back/app/work/scheduled_admission.rs` |
 | `app.work` | `app.harnesses` | `back/app/work/native_create.rs`, `back/app/work/native_text/chat_admission.rs`, `back/app/work/native_text/external.rs` |
 | `app.work` | `app.llm` | `back/app/work/execution.rs`, `back/app/work/execution/approval.rs`, `back/app/work/execution/checkpoint.rs`, `back/app/work/native_control.rs`, `back/app/work/native_cost.rs`, `back/app/work/native_router.rs`, `back/app/work/native_text.rs`, `back/app/work/native_text/chat_admission.rs`, `back/app/work/native_text/external.rs`, `back/app/work/native_text/external/children.rs`, `back/app/work/native_text/input.rs`, `back/app/work/native_text/retry.rs`, `back/app/work/native_text/retry/dispatch.rs`, `back/app/work/native_text/runtime.rs`, `back/app/work/progress/control.rs`, `back/app/work/result_content.rs` |
 | `app.work` | `app.mcp` | `back/app/work/execution.rs`, `back/app/work/execution/approval.rs`, `back/app/work/execution/checkpoint.rs`, `back/app/work/native_control.rs`, `back/app/work/native_plan/collection.rs`, `back/app/work/native_plan/reserve.rs`, `back/app/work/native_text/retry.rs`, `back/app/work/native_text/retry/approval.rs`, `back/app/work/native_text/runtime.rs` |
@@ -1687,12 +1688,13 @@ No cyclic component detected.
 | GET | `/api/harnesses/agents/{id}/work-blockers` | `app.harnesses` | `work_blockers` | `back/app/harnesses/router.rs:52` |
 | POST | `/v1/images/generations` | `app.image` | `respond` | `back/app/image/generation/fixture.rs:83` |
 | GET | `/api/incidents` | `app.incident` | `incidents` | `back/app/incident/router.rs:32` |
-| GET | `/api/incidents/recent` | `app.incident` | `recent` | `back/app/incident/router.rs:33` |
-| GET | `/api/incidents/{incident_id}` | `app.incident` | `detail` | `back/app/incident/router.rs:34` |
-| GET | `/api/incidents/patterns` | `app.incident` | `patterns` | `back/app/incident/router.rs:35` |
-| PATCH | `/api/incidents/patterns/{pattern_id}` | `app.incident` | `review` | `back/app/incident/router.rs:36` |
-| DELETE | `/api/incidents/patterns/{pattern_id}` | `app.incident` | `purge_pattern` | `back/app/incident/router.rs:36` |
-| DELETE | `/api/incidents/cleanup` | `app.incident` | `purge` | `back/app/incident/router.rs:40` |
+| GET | `/api/incidents/metrics` | `app.incident` | `performance` | `back/app/incident/router.rs:33` |
+| GET | `/api/incidents/recent` | `app.incident` | `recent` | `back/app/incident/router.rs:34` |
+| GET | `/api/incidents/{incident_id}` | `app.incident` | `detail` | `back/app/incident/router.rs:35` |
+| GET | `/api/incidents/patterns` | `app.incident` | `patterns` | `back/app/incident/router.rs:36` |
+| PATCH | `/api/incidents/patterns/{pattern_id}` | `app.incident` | `review` | `back/app/incident/router.rs:37` |
+| DELETE | `/api/incidents/patterns/{pattern_id}` | `app.incident` | `purge_pattern` | `back/app/incident/router.rs:37` |
+| DELETE | `/api/incidents/cleanup` | `app.incident` | `purge` | `back/app/incident/router.rs:41` |
 | POST | `/api/evaluation/{mechanism}/cases/{id}/restore-source` | `app.lab` | `super::restore::restore` | `back/app/lab/datasets/cases.rs:20` |
 | GET | `/api/evaluation/{mechanism}/datasets/{id}/cases` | `app.lab` | `list` | `back/app/lab/datasets/cases.rs:24` |
 | POST | `/api/evaluation/{mechanism}/datasets/{id}/cases` | `app.lab` | `super::create::case` | `back/app/lab/datasets/cases.rs:24` |

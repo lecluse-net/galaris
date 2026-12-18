@@ -1931,6 +1931,13 @@
       },
       {
         "files": [
+          "back/app/incident/router.rs"
+        ],
+        "source": "app.incident",
+        "target": "core.http"
+      },
+      {
+        "files": [
           "back/app/incident/retention.rs"
         ],
         "source": "app.incident",
@@ -4517,7 +4524,6 @@
         "source": "app.work",
         "target": "app.harnesses"
       },
-          "back/app/work/native_text/context.rs",
       {
         "files": [
           "back/app/work/execution.rs",
@@ -16349,10 +16355,18 @@
         "module": "app.incident"
       },
       {
+        "declared_path": "/api/incidents/metrics",
+        "file": "back/app/incident/router.rs",
+        "handler": "performance",
+        "line": 33,
+        "method": "GET",
+        "module": "app.incident"
+      },
+      {
         "declared_path": "/api/incidents/recent",
         "file": "back/app/incident/router.rs",
         "handler": "recent",
-        "line": 33,
+        "line": 34,
         "method": "GET",
         "module": "app.incident"
       },
@@ -16360,7 +16374,7 @@
         "declared_path": "/api/incidents/{incident_id}",
         "file": "back/app/incident/router.rs",
         "handler": "detail",
-        "line": 34,
+        "line": 35,
         "method": "GET",
         "module": "app.incident"
       },
@@ -16368,7 +16382,7 @@
         "declared_path": "/api/incidents/patterns",
         "file": "back/app/incident/router.rs",
         "handler": "patterns",
-        "line": 35,
+        "line": 36,
         "method": "GET",
         "module": "app.incident"
       },
@@ -16376,7 +16390,7 @@
         "declared_path": "/api/incidents/patterns/{pattern_id}",
         "file": "back/app/incident/router.rs",
         "handler": "review",
-        "line": 36,
+        "line": 37,
         "method": "PATCH",
         "module": "app.incident"
       },
@@ -16384,7 +16398,7 @@
         "declared_path": "/api/incidents/patterns/{pattern_id}",
         "file": "back/app/incident/router.rs",
         "handler": "purge_pattern",
-        "line": 36,
+        "line": 37,
         "method": "DELETE",
         "module": "app.incident"
       },
@@ -16392,7 +16406,7 @@
         "declared_path": "/api/incidents/cleanup",
         "file": "back/app/incident/router.rs",
         "handler": "purge",
-        "line": 40,
+        "line": 41,
         "method": "DELETE",
         "module": "app.incident"
       },

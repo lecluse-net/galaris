@@ -83,7 +83,7 @@ async fn postgres_incident_journal_filters_reviews_and_purges_with_distinct_priv
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/incidents", listener.local_addr().unwrap());
-    let app = routes().with_state(AppState {
+    let app = routes().layer(axum::middleware::from_fn(crate::core::http::performance::observe)).with_state(AppState {
         pool: pool.clone(),
         encryption: None,
         secure_cookies: false,
@@ -99,6 +99,18 @@ async fn postgres_incident_journal_filters_reviews_and_purges_with_distinct_priv
         .unwrap();
     let list = format!("{base}?page_size=1&search={fingerprint}&kind=llm&category=timeout");
     let read = |url: &str, bearer: &str| client.get(url).bearer_auth(bearer);
+    read(&format!("{base}/{newer}?private=synthetic"), &reader).send().await.unwrap();
+    let idle_transaction = pool.begin().await.unwrap();
+    let metrics = format!("{base}/metrics");
+    assert_eq!(client.get(&metrics).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(read(&metrics, &outsider).send().await.unwrap().status(), StatusCode::FORBIDDEN);
+    let body = read(&metrics, &reader).send().await.unwrap().error_for_status().unwrap().text().await.unwrap();
+    assert!(body.contains("/api/incidents/{incident_id}"));
+    assert!(body.contains("galaris_db_activity_available 1\n"));
+    assert!(body.contains("galaris_db_idle_transaction 1\n"));
+    assert!(body.contains("galaris_process_read_bytes_total "));
+    assert!(!body.contains(&newer.to_string()) && !body.contains("private=synthetic"));
+    idle_transaction.rollback().await.unwrap();
     let change = |bearer: &str, body: Value| {
         client
             .patch(format!("{base}/patterns/{pattern}"))
@@ -249,6 +261,7 @@ async fn postgres_incident_journal_filters_reviews_and_purges_with_distinct_priv
         .execute(&pool)
         .await
         .unwrap();
+    assert_eq!(read(&format!("{base}/metrics"), &editor).send().await.unwrap().status(), StatusCode::FORBIDDEN);
     assert_eq!(
         change(&editor, json!({"status":"ignored"}))
             .send()

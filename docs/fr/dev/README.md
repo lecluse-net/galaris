@@ -1760,3 +1760,5 @@ les fixtures de concurrence et les contrats locaux des bridges.
 
 Le [contrat HTML éditorial](editorial-html.md) décrit les profils, la validation, les révisions,
 les médias joints et la migration DbAdmin des contenus riches.
+
+[Diagnostiquer les lenteurs HTTP](monitoring.md)

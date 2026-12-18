@@ -478,7 +478,8 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         vec![events.rules_wakeup()],
     );
     events.attach(realtime.clone());
-    let app = app.layer(axum::Extension(events));
+    let app = app.layer(axum::Extension(events))
+        .layer(axum::middleware::from_fn(core::http::performance::observe));
     let chat_push_dispatch = if let Some(worker) = chat_push {
         app::chat::set_native_push_sockets(realtime.clone())?;
         let handle = tokio::spawn(health::rollout::worker(shutdown.clone(), worker.serve(realtime.clone(), shutdown.clone())));
