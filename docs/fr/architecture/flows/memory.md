@@ -758,9 +758,9 @@ dans les tables canoniques.
   `memory_remember`, `memory_forget`, `memory_summarize` et `document_share`.
 - Interface : sous `/memory`, **Liste** conserve recherche, filtres, contenu, révisions,
   provenance et liens. **Graphe** charge des pages légères, sans les payloads des souvenirs.
-  Les sources sont revalidées à chaque chargement ; les connexions sont résolues par lot et
-  Nextcloud mutualise les métadonnées par dossier, avec repli individuel. Aucun droit n’est
-  conservé entre requêtes. Le périmètre est celui de l’agent sélectionné ; sa propre projection
+  Les souvenirs privés sont sélectionnés par propriétaire. Pour les documents et pièces
+  jointes, le graphe utilise les accès déjà calculés dans `share_effective_access` et
+  `file_agent_access`. Le périmètre est celui de l’agent sélectionné ; sa propre projection
   n’est pas affichée. Un Topic public exige au moins un souvenir possédé par cet agent ou un
   item directement partagé. L’interface permet consultation, correction et oubli, sans procédure
   d’acceptation des acquisitions.
@@ -772,7 +772,10 @@ compatibles avec l’API, mais aucun renderer ECharts ni sélecteur 2D n’est a
 contexte WebGL affiche une erreur avec réessai de la scène 3D, en conservant données et filtres.
 
 L’ouverture charge tous les répertoires connus et autorisés, avec les racines File Share,
-sujets et contacts, par pages de 500 nœuds et 10 000 liens au maximum, sans plafond global.
+sujets et contacts, sans plafond global. La vue 3D demande jusqu’à 4 000 racines
+par page avec `geometry_limit`. Si le lot dépasse le budget de 10 000 liens ou de
+10 000 relations de conversation, le serveur relit la page au même curseur avec
+la limite ordinaire de 500 racines avant de calculer les positions.
 `defer_resource_files` diffère seulement leurs fichiers, chargés à l’approche par pages de
 500 au maximum avec deux requêtes concurrentes. S’éloigner arrête les pages suivantes.
 Changer de contexte annule les lectures. Une requête SQL par lot lit les nœuds, les liens,

@@ -790,7 +790,8 @@ et l'interlocuteur juste dessous. Dans **Liste**, la date cible et son bouton d'
 complètent ces filtres. Les champs se réorganisent sur les petits écrans.
 
 Dans **Graphe**, les souvenirs se chargent sans filtre de période ni plafond global de nœuds.
-Les répertoires enregistrés en mémoire s’affichent par lots de 500 nœuds au maximum.
+La vue d’ensemble charge les souvenirs et les répertoires par lots de 4 000 nœuds au maximum.
+Si les relations sont trop nombreuses, le graphe charge des lots plus petits.
 Le zoom révèle les fichiers déjà indexés. La navigation ne contacte aucun service distant.
 Un fichier déplacé ou supprimé peut donc rester visible jusqu’à la prochaine synchronisation.
 L’ouverture de la ressource vérifie sa disponibilité et les droits d’accès.

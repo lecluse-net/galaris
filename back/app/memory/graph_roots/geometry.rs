@@ -18,46 +18,41 @@ pub(super) async fn page(
     context: &Context,
     graph: Graph,
 ) -> Result<Value, ApiError> {
-    let points = if graph.nodes.iter().all(|node| graph.points.contains_key(&id(&node["id"]))) {
+    let keys: Vec<_> = graph.nodes.iter().map(|node| id(&node["id"])).collect();
+    let points = if keys.iter().all(|key| graph.points.contains_key(key)) {
         graph.points
     } else {
         resolve(db, user, context, &graph).await?
     };
     // Index local endpoints once. Cross-page endpoints keep their canonical UUID.
-    let indices: HashMap<_, _> = graph
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(i, n)| (id(&n["id"]), i))
-        .collect();
+    let indices: HashMap<_, _> = keys.iter().enumerate().map(|(i, key)| (*key, i)).collect();
     let endpoint = |key: &Value| {
         indices
             .get(&id(key))
             .map_or_else(|| key.clone(), |i| json!(i))
     };
-    let links: Vec<_> = graph
+    let links = graph
         .edges
-        .iter()
-        .map(|edge| {
-            json!([
-                edge["id"],
+        .into_iter()
+        .map(|mut edge| {
+            Value::Array(vec![
+                edge["id"].take(),
                 endpoint(&edge["source_item_id"]),
                 endpoint(&edge["target_item_id"]),
-                edge["relation_type"],
-                edge["confidence"],
-                edge["suggested"]
+                edge["relation_type"].take(),
+                edge["confidence"].take(),
+                edge["suggested"].take(),
             ])
         })
         .collect();
-    let xyz: Vec<_> = graph
-        .nodes
-        .iter()
-        .map(|node| points[&id(&node["id"])])
-        .collect();
-    Ok(
-        json!({"nodes":graph.nodes,"links":links,"xyz":xyz,"next_cursor":graph.next_cursor,
-        "has_more":graph.has_more,"edges_truncated":graph.edges_truncated}),
-    )
+    let xyz = keys.iter().map(|key| json!(points[key])).collect();
+    // Move the large arrays into the response without serializing them through json! again.
+    let mut response = json!({"next_cursor":graph.next_cursor,
+        "has_more":graph.has_more,"edges_truncated":graph.edges_truncated});
+    response["nodes"] = Value::Array(graph.nodes);
+    response["links"] = Value::Array(links);
+    response["xyz"] = Value::Array(xyz);
+    Ok(response)
 }
 
 async fn resolve(

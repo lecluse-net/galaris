@@ -712,9 +712,9 @@ their source identity, creates new items, and then puts their UUIDs back into th
   `memory_remember`, `memory_forget`, `memory_summarize`, and `document_share`.
 - Interface: under `/memory`, **List** retains search, filters, content, revisions,
   provenance and links. **Graph** loads lightweight pages without memory payloads.
-  Sources are revalidated on every load; connections resolve in batches and Nextcloud
-  shares metadata reads per directory, with individual fallback. No access decision survives
-  between requests. Scope follows the selected agent; its own projection is not shown.
+  Private memories are selected by owner. For documents and attachments, the graph
+  joins the existing `share_effective_access` and `file_agent_access` projections.
+  Scope follows the selected agent. Its own projection is not shown.
   A public Topic requires at least one memory owned by that agent or an item directly shared
   with it. The interface supports inspection, correction and forgetting without an
   acquisition acceptance procedure.
@@ -726,7 +726,9 @@ but no ECharts renderer or 2D selector is active. WebGL context loss displays an
 a retry of the 3D scene, preserving current data and filters.
 
 Opening loads all known authorized directories with File Share roots, topics and contacts,
-in pages of at most 500 nodes and 10,000 edges, without a global cap. `defer_resource_files`
+without a global cap. The 3D view requests up to 4,000 roots per page using `geometry_limit`.
+If the page exceeds 10,000 links or 10,000 conversation edges, the server retries the
+same cursor with the standard 500-root limit before placing nodes. `defer_resource_files`
 defers only their files, loaded on approach in pages of at most 500 with two concurrent
 requests. Moving away stops subsequent pages. A context change cancels reads. One SQL query
 per batch reads nodes, links, counts and saved 3D positions. Navigation and restoration use

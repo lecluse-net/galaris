@@ -10,7 +10,7 @@ async fn postgres_memory_graph_same_order_rechecks_both_sources()
     let mut tx = f.pool.begin().await?;
     let invoice = Uuid::new_v4();
     let delivery = Uuid::new_v4();
-    for (id, title) in [(invoice, "Invoice"), (delivery, "Delivery")] {
+    for (id, title, owner) in [(invoice, "Invoice", f.agent), (delivery, "Delivery", f.peer)] {
         sqlx::query(
             "WITH config AS (
             INSERT INTO public.share_configs(id,resource_kind)
@@ -21,7 +21,7 @@ async fn postgres_memory_graph_same_order_rechecks_both_sources()
                 encode(sha256(convert_to($3,'UTF8')),'hex'),1,$3 FROM config",
         )
         .bind(id)
-        .bind(f.agent)
+        .bind(owner)
         .bind(title)
         .execute(&mut *tx)
         .await?;
@@ -33,6 +33,15 @@ async fn postgres_memory_graph_same_order_rechecks_both_sources()
             SELECT gen_random_uuid(),'document',$1,concat('document://',$1::uuid),content_hash,id FROM analysis")
             .bind(id).execute(&mut *tx).await?;
     }
+    let share_delivery = || {
+        sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO public.share_grants(id,share_id,agent_id,can_write)
+             SELECT gen_random_uuid(),share_id,$2,false FROM public.documents WHERE id=$1 RETURNING id",
+        )
+        .bind(delivery)
+        .bind(f.agent)
+    };
+    let grant = share_delivery().fetch_one(&mut *tx).await?;
     let link: Uuid = sqlx::query_scalar(
         "INSERT INTO public.resource_index_links(id,source_id,target_id,relation,state,evidence)
         SELECT gen_random_uuid(),a.id,b.id,'same_order','confirmed','{}'
@@ -59,16 +68,14 @@ async fn postgres_memory_graph_same_order_rechecks_both_sources()
     assert_eq!(page["edges"][0]["relation_type"], "same_order");
     let children: Value = expand(true).await?.error_for_status()?.json().await?;
     assert_eq!(children["edges"], json!([]));
-    let roots: Value = f
-        .client
-        .post(format!("{}/roots", f.url))
-        .bearer_auth(&f.token)
-        .json(&json!({"agent_id":f.agent}))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let read_roots = || {
+        f.client
+            .post(format!("{}/roots", f.url))
+            .bearer_auth(&f.token)
+            .json(&json!({"agent_id":f.agent}))
+            .send()
+    };
+    let roots: Value = read_roots().await?.error_for_status()?.json().await?;
     assert!(
         roots["edges"]
             .as_array()
@@ -88,6 +95,22 @@ async fn postgres_memory_graph_same_order_rechecks_both_sources()
     assert_eq!(stale["edges"], json!([]));
     sqlx::query("UPDATE public.resource_index_sources SET fingerprint=(SELECT content_hash FROM public.documents WHERE id=$1) WHERE source_key=$1")
         .bind(delivery).execute(&f.pool).await?;
+    // Revocation must reach both graph paths without reindexing the document.
+    sqlx::query("DELETE FROM public.share_grants WHERE id=$1")
+        .bind(grant)
+        .execute(&f.pool)
+        .await?;
+    let revoked: Value = read_roots().await?.error_for_status()?.json().await?;
+    let retained = revoked["nodes"].as_array().unwrap().iter().find(|n| n["id"] == json!(invoice));
+    assert_eq!(retained.unwrap()["relation_count"], 0);
+    assert!(!revoked.to_string().contains(&delivery.to_string()));
+    assert!(!revoked.to_string().contains(&link.to_string()));
+    let neighbors: Value = expand(false).await?.error_for_status()?.json().await?;
+    assert_eq!(neighbors["nodes"], json!([]));
+    assert_eq!(neighbors["edges"], json!([]));
+    share_delivery().fetch_one(&f.pool).await?;
+    let restored: Value = expand(false).await?.error_for_status()?.json().await?;
+    assert_eq!(restored["edges"][0]["id"], json!(link));
     sqlx::query("UPDATE public.share_configs SET deleted_at=now() WHERE id=(SELECT share_id FROM public.documents WHERE id=$1)")
         .bind(delivery).execute(&f.pool).await?;
     let hidden: Value = expand(false).await?.error_for_status()?.json().await?;

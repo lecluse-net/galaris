@@ -54,10 +54,10 @@ pub(super) fn candidate_editor_subquery() -> String {
     )
 }
 
-/// Live rights and structural references, bound to just the selected Agent as $1.
+/// Cached grants and structural references, bound to just the selected Agent as $1.
 /// A caller must separately establish its authority to act on behalf of that Agent.
 pub(crate) fn agent_graph_references_sql() -> String {
-    graph_references_sql("1")
+    include_str!("agent_graph_references.sql").to_owned()
 }
 
 /// Browse also needs to check live parent provenance before exposing structure.
@@ -65,13 +65,7 @@ pub(crate) fn agent_graph_references_sql() -> String {
 pub(crate) fn agent_browse_graph_references_sql(evidence_sql: &str) -> String {
     let provenance =
         include_str!("browse_provenance.sql").replace("/* source admission */", evidence_sql);
-    graph_references_sql(&provenance)
-}
-
-fn graph_references_sql(source_check: &str) -> String {
-    include_str!("agent_graph_references.sql")
-        .replace("/* exact agent ACL */", &agent_access())
-        .replace("/* source decision */ 1", source_check)
+    include_str!("agent_graph_references.sql").replace("/* source decision */ 1", &provenance)
 }
 
 pub(super) fn agent_access() -> String {

@@ -395,7 +395,8 @@ function setDensity(value: GraphDensity): void {
   threeScene?.setDensity(value)
 }
 
-const ROOT_PAGE_SIZE = 500
+const ROOT_PAGE_SIZE = 4000
+const STANDARD_PAGE_SIZE = 500
 const AUTO_REFRESH_INTERVAL = 5 * 60_000
 const LINK_WIDTH_SCALE = 0.8
 const NODE_MIN_RADIUS = 10
@@ -810,7 +811,8 @@ function mergeEdges(incoming: MemoryGraphEdge[]): void {
   let next = edges.value
   for (const edge of incoming) {
     if (!nodes.value.has(edge.source_item_id) || !nodes.value.has(edge.target_item_id)) continue
-    if (JSON.stringify(next.get(edge.id)) === JSON.stringify(edge)) continue
+    const existing = next.get(edge.id)
+    if (existing && JSON.stringify(existing) === JSON.stringify(edge)) continue
     if (next === edges.value) next = new Map(next)
     next.set(edge.id, edge)
   }
@@ -998,6 +1000,7 @@ async function loadInitial(options: { preserveView?: boolean } = {}): Promise<vo
       }
     }
     let cursor: MemoryGraphCursor | null = null
+    let rootLimit = ROOT_PAGE_SIZE
     let loadNextPage = true
     const restoredResources = Object.entries(resourceBranches)
     const savedThreeCamera = threeCamera
@@ -1005,7 +1008,7 @@ async function loadInitial(options: { preserveView?: boolean } = {}): Promise<vo
     const context = { agentId, query, topicItemId, contactItemId }
     const regions = new Graph3dChildren(
       (itemId, cursor, signal) => memoryService.expandGraphNode({ ...context, itemId, cursor, signal,
-        limit: ROOT_PAGE_SIZE, childrenOnly: true }),
+        limit: STANDARD_PAGE_SIZE, childrenOnly: true }),
       async page => {
         if (generation !== loadGeneration || threeDisposed) return
         mergeRootPage(page)
@@ -1028,7 +1031,7 @@ async function loadInitial(options: { preserveView?: boolean } = {}): Promise<vo
     while (loadNextPage) {
       const page = await memoryService.listGraphRoots({
         ...context,
-        limit: ROOT_PAGE_SIZE,
+        limit: rootLimit,
         edgeLimit: 10_000,
         orderBy: 'hierarchy',
         deferResourceFiles: true,
@@ -1041,15 +1044,17 @@ async function loadInitial(options: { preserveView?: boolean } = {}): Promise<vo
       if (generation !== loadGeneration) return
       loadNextPage = page.has_more && page.next_cursor !== null
       cursor = page.next_cursor
-      // Paint the first page immediately. Coalesce fast subsequent geometry
-      // pages so we do not rebuild all marker and link buffers every 500 nodes.
+      // A short, nonterminal page signals edge overflow or an older server.
+      // Do not retry an oversized query at every cursor.
+      if (loadNextPage && page.nodes.length < rootLimit) rootLimit = STANDARD_PAGE_SIZE
+      // Paint the first page immediately. Coalesce smaller follow-up pages.
       if (batch) {
         batch.nodes.push(...page.nodes)
         batch.edges.push(...page.edges)
         batch.edges_truncated ||= page.edges_truncated
         if (page.positions) Object.assign(batch.positions ??= {}, page.positions)
       } else batch = page
-      if (loadNextPage && nodes.value.size && page.nodes[0]?.position_3d && batch.nodes.length < 4000
+      if (loadNextPage && nodes.value.size && page.nodes[0]?.position_3d && batch.nodes.length < ROOT_PAGE_SIZE
         && performance.now() - lastPaint < 300) continue
       mergeRootPage(batch)
       batch = null
@@ -1060,7 +1065,7 @@ async function loadInitial(options: { preserveView?: boolean } = {}): Promise<vo
         await renderGraph3d()
         if (generation !== loadGeneration) return
         lastPaint = performance.now()
-        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+        if (loadNextPage) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
       }
     }
     for (const [id, pages] of restoredResources) {
@@ -1076,9 +1081,6 @@ async function loadInitial(options: { preserveView?: boolean } = {}): Promise<vo
     if (selectedNodeId.value !== null && !nodes.value.has(selectedNodeId.value)) {
       selectedNodeId.value = null
     }
-    await nextTick()
-    await initializeRenderer()
-    renderGraph()
   } catch (caught) {
     if (generation === loadGeneration) {
       if (isAxiosError(caught) && [401, 403].includes(caught.response?.status ?? 0)) {
@@ -1148,12 +1150,14 @@ async function refreshLatestRoots(force = false): Promise<void> {
   refreshing.value = true
   try {
     let cursor: MemoryGraphCursor | null = null
+    let rootLimit = ROOT_PAGE_SIZE
     do {
-      const page = await memoryService.listGraphRoots({ ...context, limit: ROOT_PAGE_SIZE,
+      const page = await memoryService.listGraphRoots({ ...context, limit: rootLimit,
         edgeLimit: 10_000, orderBy: 'hierarchy', deferResourceFiles: true, includeMatchingRoots: true, cursor })
       if (generation !== loadGeneration) return
       collect(page)
       cursor = page.has_more ? page.next_cursor : null
+      if (cursor && page.nodes.length < rootLimit) rootLimit = STANDARD_PAGE_SIZE
     } while (cursor)
     for (const id of completed) {
       if (!snapshot.nodes.has(id)) continue
@@ -1163,7 +1167,7 @@ async function refreshLatestRoots(force = false): Promise<void> {
         let page: MemoryGraphPage
         try {
           page = await memoryService.expandGraphNode({ ...context, itemId: id, cursor,
-            limit: ROOT_PAGE_SIZE, childrenOnly: true })
+            limit: STANDARD_PAGE_SIZE, childrenOnly: true })
         } catch (failure) {
           if (!isAxiosError(failure) || failure.response?.status !== 404) throw failure
           snapshot.nodes.delete(id)
@@ -1302,7 +1306,9 @@ async function initializeRenderer(): Promise<void> {
         },
       })
       threeUnavailable.value = false
-      await renderGraph3d()
+      // The loader paints the page after initialization. A manual retry or
+      // an empty initial scene still needs its own render.
+      if (!nodes.value.size || (!loading.value && !reloading.value)) await renderGraph3d()
     } catch {
       threeUnavailable.value = true
       handleRendererFailure()

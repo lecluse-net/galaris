@@ -126,6 +126,8 @@ async fn postgres_memory_graph_roots_http() -> Result<(), Box<dyn std::error::Er
     );
     for invalid in [
         json!({"agent_id":f.agent,"limit":501}),
+        json!({"agent_id":f.agent,"geometry_limit":4000}),
+        json!({"agent_id":f.agent,"geometry_3d":true,"geometry_limit":4001}),
         json!({"agent_id":f.agent,"edge_limit":10001}),
         json!({"agent_id":f.agent,"order_by":"hierarchy","cursor":{"id":first,"activity_at":Utc::now()}}),
     ] {
@@ -170,6 +172,18 @@ async fn postgres_memory_graph_roots_http() -> Result<(), Box<dyn std::error::Er
     assert_eq!(preview, b?);
     assert_eq!(preview["links"], json!([]));
     assert_eq!(preview["has_more"], true);
+    // Both links fit the large window. With only one link allowed, the
+    // original cursor and positions must survive the smaller retry.
+    let mut wide = local.clone();
+    wide["geometry_limit"] = json!(4000);
+    wide["edge_limit"] = json!(1);
+    assert_eq!(read(wide.clone()).await?, preview);
+    wide["edge_limit"] = json!(2);
+    let complete = read(wide).await?;
+    assert_eq!(complete["nodes"].as_array().unwrap().len(), 3);
+    assert_eq!(complete["links"].as_array().unwrap().len(), 2);
+    assert_eq!(complete["has_more"], false);
+    assert_eq!(complete["xyz"][0], preview["xyz"][0]);
     local["limit"] = json!(2);
     let first_page = read(local).await?;
     assert_eq!(first_page["xyz"][0], preview["xyz"][0]);

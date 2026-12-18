@@ -8,8 +8,13 @@ search context. Legacy requests still return XY pairs. Geometry responses align
 `xyz` with `nodes` and encode links as ID, source, target, type, confidence and
 suggestion flag. Endpoints are zero-based indices when local to the page and UUIDs otherwise.
 
-One SQL statement reads up to 500 memory nodes, their relationships, counts and
-cached geometry. It resolves deferred children in bulk. Directory markers carry
+One SQL statement reads memory nodes, their relationships, counts and cached geometry.
+For 3D roots, the browser requests up to 4,000 nodes via `geometry_limit` to avoid
+repeating the graph selection for each group of 500. On edge overflow the server
+retries the same cursor at the ordinary limit before computing geometry. Older
+servers and child expansion keep the 500-node limit. Large layouts bound the number
+of relaxation steps by the number of regions. The query resolves deferred children in bulk.
+Directory markers carry
 only the service scheme and root flag for grouping. Graph state uses the same
 local scope, including document sharing and ownership. A position never grants access.
 

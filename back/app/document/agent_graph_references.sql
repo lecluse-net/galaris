@@ -1,18 +1,19 @@
 WITH RECURSIVE readable_documents AS MATERIALIZED (
-    SELECT candidate.id, candidate.topic_id, acl.can_write,
+    SELECT candidate.id, candidate.topic_id, candidate.can_write,
            (source_proof.decision = 2) AS requires_source_check
     FROM (
-        SELECT d.id, d.topic_id, d.document_format, d.owner_agent_id, d.owner_user_id, d.share_id,
-               d.read_only, s.global_access, s.group_access,
-               d.metadata ?| ARRAY['evidence_validator', 'source_evidence'] AS evidence_marked,
-               d.document_format = 'process'
-                 AND NOT EXISTS (SELECT FROM public.agents a WHERE a.id = d.owner_agent_id AND a.deleted_at IS NULL)
-                 AND NOT EXISTS (SELECT FROM public.users u WHERE u.id = d.owner_user_id AND u.is_active) AS orphan_process
-        FROM public.documents d
-        JOIN public.share_configs s ON s.id = d.share_id AND s.resource_kind = 'document'
-        WHERE d.deleted_at IS NULL AND s.deleted_at IS NULL
+        -- Ownership, team membership and grants are already combined per (agent_id, share_id).
+        SELECT d.id, d.topic_id, NOT d.read_only AND e.can_write AS can_write,
+               d.metadata ?| ARRAY['evidence_validator', 'source_evidence'] AS evidence_marked
+        FROM public.share_effective_access e
+        JOIN public.agents agent ON agent.id = e.agent_id AND agent.deleted_at IS NULL
+        JOIN public.share_configs s ON s.id = e.share_id AND s.resource_kind = 'document'
+        JOIN public.documents d ON d.share_id = e.share_id
+        WHERE e.agent_id = $1 AND d.deleted_at IS NULL AND s.deleted_at IS NULL
+          AND (d.document_format <> 'process'
+               OR EXISTS (SELECT FROM public.agents a WHERE a.id = d.owner_agent_id AND a.deleted_at IS NULL)
+               OR EXISTS (SELECT FROM public.users u WHERE u.id = d.owner_user_id AND u.is_active))
     ) candidate
-    JOIN LATERAL (/* exact agent ACL */) acl ON acl.allowed
     JOIN LATERAL (SELECT (/* source decision */ 1) AS decision) source_proof
       ON source_proof.decision > 0
 ), folders AS (
@@ -32,10 +33,10 @@ FROM readable_documents
 UNION ALL
 SELECT a.memory_item_id, 'attachment', false, NULL::uuid, bool_and(d.requires_source_check)
 FROM public.document_attachments a JOIN readable_documents d ON d.id = a.document_id
+LEFT JOIN public.files f ON f.id = a.id
+LEFT JOIN public.file_agent_access rights ON rights.agent_id = $1 AND rights.file_id = a.id
 WHERE a.active AND a.memory_item_id IS NOT NULL
-  AND (NOT EXISTS (SELECT FROM public.files f WHERE f.id=a.id)
-       OR EXISTS (SELECT FROM public.file_agent_access rights
-                  WHERE rights.agent_id=$1 AND rights.file_id=a.id AND rights.in_document))
+  AND (f.id IS NULL OR rights.in_document)
 GROUP BY a.memory_item_id
 UNION ALL
 SELECT memory_item_id, 'folder', false, NULL::uuid, bool_and(requires_source_check)

@@ -725,7 +725,8 @@ and interlocutor below. In **List**, the target date and its apply button comple
 filters. The fields rearrange on smaller screens.
 
 In **Graph**, memories load without a time range filter or a global node cap.
-Directories stored in memory appear in batches of up to 500 nodes. Zooming reveals
+The overview loads memories and directories in batches of up to 4,000 nodes.
+The graph uses smaller batches for densely connected nodes. Zooming reveals
 indexed files. Navigation never contacts remote services. A moved or deleted file
 may therefore remain visible until the next synchronization. Opening the resource
 checks its availability and access permissions.

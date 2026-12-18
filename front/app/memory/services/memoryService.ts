@@ -193,11 +193,13 @@ async listGraphRoots(params: {
   }): Promise<MemoryGraphPage> {
     const response = await api.post<GraphResponse>('/memory/graph/roots', {
       geometry_3d: true,
+      // Servers predating larger geometry pages continue using the regular limit.
+      geometry_limit: params.limit && params.limit > 500 ? params.limit : undefined,
       agent_id: params.agentId,
       query: params.query ?? '',
       topic_item_id: params.topicItemId ?? null,
       contact_item_id: params.contactItemId ?? null,
-      limit: params.limit ?? 60,
+      limit: Math.min(params.limit ?? 60, 500),
       edge_limit: params.edgeLimit ?? 300,
       order_by: params.orderBy ?? 'activity',
       defer_resource_children: params.deferResourceChildren ?? false,

@@ -4,12 +4,9 @@ import { createDocument } from '../documents.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 
-for (const width of [1440, 390]) test(`exclusive memory branches remain accessible in 3D after zoom and reopening at ${width}px`, async ({ page, request }, testInfo) => {
-  await page.setViewportSize({ width, height: 1000 })
+async function login(page, fixture) {
   await page.addLocatorHandler(notificationPrompt(page), prompt =>
     prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())
-  const errors = collectPageErrors(page)
-  const fixture = await seedAccount()
   const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await page.goto('/user/login')
   await refresh
@@ -19,7 +16,54 @@ for (const width of [1440, 390]) test(`exclusive memory branches remain accessib
   await page.locator('button[type=submit]').click()
   const session = await (await authentication).json()
   await expect(page.locator('input[type=password]')).toHaveCount(0)
-  const headers = { Authorization: `Bearer ${session.access_token}`, 'X-Editorial-Profile-Version': '1' }
+  return { Authorization: `Bearer ${session.access_token}`, 'X-Editorial-Profile-Version': '1' }
+}
+
+test('3000 memory nodes and 6000 links reach the first complete frame in one second', async ({ page }, testInfo) => {
+  const fixture = await seedAccount({ memoryGraph: true })
+  const errors = collectPageErrors(page)
+  await login(page, fixture)
+  const samples = []
+  for (const phase of ['cold', 'reopen']) {
+    await page.goto(`/memory?agent=${fixture.agent_id}`)
+    const tab = page.getByRole('tab', { name: 'Graphe', exact: true })
+    await expect(tab).toBeVisible()
+    await errors.settle()
+    await tab.evaluate(element => {
+      performance.clearResourceTimings()
+      element.addEventListener('click', () => {
+        performance.mark('graph-open')
+        // The scene publishes these counts after submitting the WebGL frame.
+        function frame() {
+          const graph = document.querySelector('.memory-graph__chart--3d:not(.memory-graph__chart--loading)')
+          if (graph?.dataset.graph3dRepresented === '3000' && graph.dataset.graph3dSourceLinks === '6000') {
+            performance.measure('graph-ready', 'graph-open')
+          } else requestAnimationFrame(frame)
+        }
+        requestAnimationFrame(frame)
+      }, { capture: true, once: true })
+    })
+    await tab.click()
+    // Sample in the browser so Playwright polling delays do not enter the timing.
+    const ready = await page.waitForFunction(() => performance.getEntriesByName('graph-ready')[0]?.duration)
+    const requests = await page.evaluate(() => performance.getEntriesByType('resource')
+      .filter(entry => entry.name.includes('/api/memory/graph/'))
+      .map(entry => ({ path: new URL(entry.name).pathname, ms: entry.duration, bytes: entry.encodedBodySize })))
+    samples.push({ phase, elapsedMs: await ready.jsonValue(), requests })
+  }
+  await testInfo.attach('graph-opening', { body: JSON.stringify(samples), contentType: 'application/json' })
+  for (const sample of samples) {
+    expect(sample.requests.filter(entry => entry.path.endsWith('/roots'))).toHaveLength(1)
+    expect(sample.elapsedMs, JSON.stringify(sample)).toBeLessThanOrEqual(1000)
+  }
+  expect(errors()).toEqual([])
+})
+
+for (const width of [1440, 390]) test(`exclusive memory branches remain accessible in 3D after zoom and reopening at ${width}px`, async ({ page, request }, testInfo) => {
+  await page.setViewportSize({ width, height: 1000 })
+  const errors = collectPageErrors(page)
+  const fixture = await seedAccount()
+  const headers = await login(page, fixture)
   const items = []
   for (let index = 0; index < 9; index++) {
     const response = await request.post('/api/memory/items', { headers, data: {

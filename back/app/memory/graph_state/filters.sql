@@ -1,8 +1,9 @@
 WHERE (m.valid_from IS NULL OR m.valid_from <= statement_timestamp())
   AND (m.valid_until IS NULL OR m.valid_until > statement_timestamp())
-  AND CASE WHEN m.node_kind IN ('document', 'attachment', 'folder') THEN EXISTS (
-          SELECT FROM refs WHERE refs.id=m.id AND refs.node_kind=m.node_kind
-      ) ELSE m.owner_agent_id=$1 OR (m.source_managed AND m.owner_agent_id IS NULL AND m.owner_user_id IS NULL)
+  -- Private items need only their owner. Keep the document lookup independent of the current row.
+  AND CASE WHEN m.node_kind IN ('document', 'attachment', 'folder')
+           THEN (m.id, m.node_kind) IN (SELECT id, node_kind FROM refs)
+           ELSE m.owner_agent_id=$1 OR (m.source_managed AND m.owner_agent_id IS NULL AND m.owner_user_id IS NULL)
       END
   AND m.managed_source_kind IS DISTINCT FROM 'agent'
   -- An incomplete evidence projection is not a graph node. Inspect only
@@ -24,9 +25,8 @@ WHERE (m.valid_from IS NULL OR m.valid_from <= statement_timestamp())
       JOIN public.memory_items related ON related.id = link.target_item_id AND related.deleted_at IS NULL
       WHERE link.source_item_id = m.id AND link.relation_type = 'topic_contains'
         AND NOT link.suggested AND link.deleted_at IS NULL
-        AND (related.owner_agent_id = $1 OR EXISTS (
-            SELECT FROM refs acl
-            WHERE acl.node_kind = 'document' AND acl.id = related.id
+        AND (related.owner_agent_id = $1 OR related.id IN (
+            SELECT id FROM refs WHERE node_kind = 'document'
         ))
   ))
   AND ($3::uuid IS NULL OR EXISTS (

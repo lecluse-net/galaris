@@ -285,7 +285,11 @@ fn settle(bodies: &mut [Body], springs: &[(usize, usize, f64)], prior: usize) {
     if bodies.iter().all(|b| b.fixed) {
         return;
     }
-    let iterations = if prior == 0 {
+    // Keep tree traversal bounded on a large initial window. The spiral already
+    // separates the regions; fixed points never participate in relaxation.
+    let iterations = if bodies.len() > 500 {
+        (30_000 / bodies.len()).max(2)
+    } else if prior == 0 {
         (90_000 / bodies.len()).clamp(60, 180)
     } else {
         60

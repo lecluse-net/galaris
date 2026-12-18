@@ -3,7 +3,7 @@ import { Client } from 'pg'
 
 // Only the disposable browser network has this PostgreSQL service. The real
 // application performs login, authorization and all actions under test.
-export async function seedAccount() {
+export async function seedAccount({ memoryGraph = false } = {}) {
   const db = new Client({
     host: 'postgres', port: 5432, database: 'rust_test', user: 'rust_test',
     password: 'synthetic@rust:test/only', connectionTimeoutMillis: 5000,
@@ -43,6 +43,19 @@ export async function seedAccount() {
           VALUES ($1,$2,$3,$4,'direct','text')`, [room, chat.id, room, `Browser ${suffix}`])
       await db.query(`INSERT INTO messenger_room_users(room_id,user_id,role)
           VALUES ($1,$2,'owner'),($1,$3,'member')`, [room, human.id, assistant.id])
+    }
+    if (memoryGraph) {
+      // Two directed rings give every node four neighbors without collapsible leaves.
+      await db.query(`WITH keys AS MATERIALIZED (
+          SELECT i, gen_random_uuid() AS id FROM generate_series(0,2999) i
+        ), items AS (
+          INSERT INTO memory_items(id,owner_agent_id,resource_id,title,content_hash)
+          SELECT id,$1,id::text,'Synthetic node '||i,repeat('0',64) FROM keys RETURNING id
+        )
+        INSERT INTO memory_links(id,source_item_id,target_item_id,relation_type)
+        SELECT gen_random_uuid(),a.id,b.id,'related_to'
+        FROM keys a JOIN items ON items.id=a.id CROSS JOIN (VALUES (1),(37)) offsets(step)
+        JOIN keys b ON b.i=(a.i+offsets.step)%3000`, [agent.id])
     }
     await db.query('COMMIT')
     return { email, password, agent_id: agent.id, rooms }

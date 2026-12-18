@@ -44,7 +44,8 @@ async function graphFixture(page, nodes, edges = [], positions = {}, defer = fal
   await page.route('**/api/memory/graph/roots', async route => {
     const body = route.request().postDataJSON()
     requests.push(body)
-    const offset = Number(body.cursor?.id ?? 0), end = Math.min(nodes.length, offset + body.limit)
+    const offset = Number(body.cursor?.id ?? 0)
+    const end = Math.min(nodes.length, offset + (body.geometry_limit ?? body.limit))
     const ids = new Set(nodes.slice(offset, end).map(node => node.id))
     if (defer && offset === 0) await ready
     const batch = nodes.slice(offset, end)
@@ -273,7 +274,7 @@ test('memory 3d benchmark preserves 10000 nodes and 20000 links', async ({ page 
   await expect(page.getByText(`${edges.length} relation(s)`, { exact: true })).toBeVisible()
   if (renderer === '3d') await expect.poll(async () => Number((await snapshot(page)).graph3dRepresented)).toBe(count)
   const openedMs = Date.now() - start
-  expect(requests.length).toBeLessThanOrEqual(count / 500)
+  expect(requests.length).toBeLessThanOrEqual(Math.ceil(count / 3000))
   expect(requests.every(request => request.geometry_3d)).toBe(true)
   expect(requests.every(request => request.edge_limit === (renderer === '3d' ? 10000 : 2500))).toBe(true)
   expect(requests.every(request => request.order_by === (renderer === '3d' ? 'hierarchy' : 'activity'))).toBe(true)
@@ -515,22 +516,12 @@ test('3D opens the complete known directory map of large shares before any zoom'
   await jsonRoute(page, '**/api/memory/graph/state/read', { format_version: 1, revision: 1,
     preferences: { hidden_entity_kinds: [], expanded_branches: [],
       camera_3d: { position: [0, 0, -100000], target: [0, 0, -101000], layout_version: 2 } }, positions: {} })
-  // Hold the second packet. Entry points must already be usable.
-  let release
-  const pending = new Promise(resolve => { release = resolve })
-  await page.route('**/api/memory/graph/roots', async route => {
-    const body = route.request().postDataJSON()
-    if (body.cursor) await pending
-    await route.fallback()
-  })
   await mount(page, 'app/memory/components/MemoryGraph.vue', { props })
-  try {
-    await expect(scene(page).getByText(/^Synthetic share-0\b/)).toBeVisible()
-  } finally { release() }
+  await expect(scene(page).getByText(/^Synthetic share-0\b/)).toBeVisible()
   await expect(page.getByText('1000 node(s)', { exact: true })).toBeVisible()
   await expect.poll(async () => Number((await snapshot(page)).graph3dRepresented)).toBe(1000)
   await expect.poll(async () => Number((await snapshot(page)).graph3dSourceLinks)).toBe(edges.length)
-  expect(requests).toHaveLength(2)
+  expect(requests).toHaveLength(1)
   expect(requests.every(request => request.defer_resource_files && !request.defer_resource_children)).toBe(true)
   expect(expansions).toBe(0)
   await page.locator('.memory-graph').screenshot({ path: testInfo.outputPath('large-shares-overview.png') })

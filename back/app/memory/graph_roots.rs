@@ -69,6 +69,7 @@ struct Roots {
     include_saved_positions: bool,
     #[serde(default)]
     geometry_3d: bool,
+    geometry_limit: Option<i32>,
     #[serde(default)]
     include_matching_roots: bool,
     #[serde(default)]
@@ -89,6 +90,9 @@ async fn roots(
     if request.agent_id <= 0
         || request.query.chars().count() > 4000
         || !(1..=500).contains(&request.limit)
+        || request.geometry_limit.is_some_and(|size| {
+            !request.geometry_3d || !(request.limit..=4000).contains(&size)
+        })
         || !(1..=10000).contains(&request.edge_limit)
         || request.known_item_ids.len() > 3000
         || !matches!(request.order_by.as_str(), "hierarchy" | "activity")
@@ -229,7 +233,7 @@ pub(super) async fn page(
     if (saved || geometry) && context.query.chars().count() > 2000 {
         return Err(invalid());
     }
-    let request = Query {
+    let mut request = Query {
         sql: include_str!("graph_roots/page.sql")
             .replace("/* indexed links */", graph_resources::LINKS)
             .replace(
@@ -247,7 +251,16 @@ pub(super) async fn page(
     };
     let mut db = state.pool.begin().await?;
     authorize_agent(&mut db, &actor, Some(agent), READ, false).await?;
-    let current = request.load(&mut db, actor.user.id).await?;
+    // Older servers only understand limit. Keep that page size as the fallback
+    // when a larger root window would discard links or conversation edges.
+    let fallback = request.input["geometry_limit"].as_u64().map(|size| {
+        std::mem::replace(&mut request.input["limit"], json!(size))
+    });
+    let mut current = request.load(&mut db, actor.user.id).await?;
+    if let Some(limit) = fallback.filter(|_| current.edges_truncated) {
+        request.input["limit"] = limit;
+        current = request.load(&mut db, actor.user.id).await?;
+    }
     if geometry {
         let response = geometry::page(&mut db, actor.user.id, &request.context, current).await?;
         db.commit().await?;
