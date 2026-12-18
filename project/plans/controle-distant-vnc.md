@@ -6,12 +6,25 @@
 - Première cible retenue le 18 décembre 2026 : le bureau du poste qui exécute Galaris
   Desktop, sous Windows et Linux. Le client Desktop doit intégrer le serveur VNC.
 
+## À reprendre le 19 décembre 2026
+
+Desktop reste en observation seule. Les dix scénarios clavier et souris ont
+été vérifiés sous V8 avec un pilote simulé. Le contrôle réel reste à raccorder.
+
+- **Décision en attente.** Obtenir l’accord explicite de Laurent avant d’ajouter
+  les dépendances du prototype Linux Wayland envisagé avec LibVNCServer et
+  LibVNCClient (GPL), PipeWire et le portail RemoteDesktop. Prévoir une
+  autorisation locale distincte pour le contrôle, sans port réseau entrant.
+- **Vérifications à relancer.** Avec Docker accessible, lancer `make tests-desktop`
+  et `make tests-rust ARGS=postgres_services_desktop_vnc`. Relancer
+  `make docs-prepare` quand le répertoire temporaire autorisé sera accessible
+  en écriture. Suivre ensuite le parcours Wayland décrit ci-dessous.
+
 ## Reprise du 18 décembre 2026
 
 **Le prototype permet l’observation sur demande. Le pilotage par le modèle reste à connecter.**
-Les modifications sont dans le checkout courant, sans commit. Préserver les autres
-travaux en cours et les nouveaux fichiers de `desktop/src/vnc/`, `desktop/renderer/vnc.ts`
-et `desktop/tests/vnc.test.ts`.
+Le prototype Desktop figure dans le commit `36cd5f7f`. Les fichiers principaux sont
+`desktop/src/vnc/`, `desktop/renderer/vnc.ts` et `desktop/tests/vnc.test.ts`.
 
 ### Comportement à conserver
 
@@ -42,6 +55,47 @@ et `desktop/tests/vnc.test.ts`.
   Wayland ne prouve donc pas la capture sur ce poste ni la réception par le modèle.
   Le test du paquet et `make docs-prepare` ont également réussi.
 
+### Suite du 18 décembre — géométrie des captures
+
+Le client suit les dimensions de la piste vidéo, écarte une capture si elles changent
+pendant l’encodage et publie leur génération avec le JPEG. La conversion du clic et
+des deux extrémités d’un glisser est raccordée au contrat d’entrée sur source synthétique.
+Le portail utilise une origine locale. Desktop reste en observation seule. Le serveur
+contrôle la session et la correspondance entre JPEG et métadonnées.
+
+Les essais isolés sous V8 avec dépendances simulées couvrent le changement de taille
+pendant l’encodage et le rejet des coordonnées périmées. Les résultats Docker de la
+section précédente précèdent ces changements. Cette session ne donne accès ni au
+socket Docker pour les contrôles Electron et Rust, ni à Wayland pour l’essai sur poste.
+
+### Suite du 18 décembre — observation et rejeu
+
+Desktop indique `view_only` à l’ouverture et dans le statut. Il attend au plus
+400 ms une trame vidéo par capture et signale l’absence de nouvelle trame avec
+`refreshed=false`. Un JPEG reste disponible dans ce cas. Le compteur `frame`
+numérote les captures. Une fermeture répétée par le même propriétaire ne libère
+pas une session ultérieure.
+
+Les six scénarios de `desktop/tests/vnc.test.ts` ont réussi sous V8 avec des
+dépendances simulées. Le nouveau parcours `make tests-rust ARGS=postgres_services_desktop_vnc`
+relie l’enregistrement du poste, le relais PostgreSQL et le client MCP de l’agent
+avec une cible synthétique. Son exécution et celle de `make tests-desktop` restent
+bloquées par l’accès à Docker. Ce parcours ne lance aucune inférence.
+
+### Suite du 18 décembre — entrées sur pilote synthétique
+
+`DesktopTools` transmet les commandes validées à `sendInput` avec les symboles
+clavier et les masques de boutons RFB. Une action consomme le numéro de la
+dernière capture actualisée. Le propriétaire peut interrompre une saisie avec
+`close`. Une erreur de relâchement termine le partage avec un résultat incertain.
+
+Les dix scénarios de `desktop/tests/vnc.test.ts` ont réussi sous V8 avec des
+dépendances simulées. Un essai en mémoire a enchaîné clic, saisie de
+`Bonjour, été !`, Ctrl+A, défilement dans les deux sens, glisser, nouvelle
+capture et fermeture. Il vérifie les événements reçus par un éditeur simulé.
+La saisie sur le poste, le transport RFB natif et la lecture du résultat par
+un modèle restent à vérifier.
+
 ### Prochaine étape vérifiable
 
 1. Sur une source synthétique sous Wayland, vérifier le relais avec le serveur Rust
@@ -49,14 +103,15 @@ et `desktop/tests/vnc.test.ts`.
    `vnc_close` jusqu’à la requête multimodale effective. Vérifier que le modèle voit
    le JPEG et peut localiser une cible. Distinguer ce parcours de `chat_screenshot`,
    qui renvoie une URI de fichier. Vérifier séparément MCP et les harnais internes.
+   Le point d’entrée MCP monte les outils externes via `mcp/transport/external.rs`.
+   Le catalogue natif de `llm/worker/tools.rs` ne monte pas encore ces outils VNC.
 2. Raccorder le serveur RFB intégré et le client agentique. Dans
    `desktop/src/vnc/sharing.ts`, `DesktopTools` est en lecture seule. Les contrats
-   de `tools.ts` et les événements de `input.ts` existent, mais aucun pilote natif
-   ne déplace la souris ni ne tape au clavier. Le choix du moteur et des dépendances
+   de `tools.ts` et les événements de `input.ts` sont raccordés à un `InputClient`
+   uniquement dans les tests. Le choix du moteur et des dépendances
    structurelles reste ouvert. Prévoir les autorisations du système pour les entrées.
-3. Mapper les pixels du JPEG vers la source sélectionnée en tenant compte du
-   redimensionnement, de l’échelle et de l’origine de l’écran. Invalider les anciennes
-   coordonnées si la géométrie change. Tester sur un éditeur synthétique en demandant
+3. Qualifier le repère du pilote natif par rapport à celui de la piste vidéo, notamment
+   l’échelle et l’origine de l’écran. Tester sur un éditeur synthétique en demandant
    au modèle de cliquer une cible, de saisir un texte puis d’observer une nouvelle image.
 
 ## Adaptation du prototype à Galaris Desktop
@@ -204,9 +259,9 @@ droits courants avant son effet.
 | `vnc_open()` | Résoudre la cible autorisée, ouvrir la session et retourner `session_id`, dimensions, génération de géométrie et capacités. |
 | `vnc_status(session_id)` | Lire état, capacités, détenteur du contrôle et dernière frame, sans rouvrir la session. |
 | `vnc_screenshot(session_id, region?, format?, max_size?, destination?)` | Rendre une image MCP et sa géométrie ; sauvegarder seulement si une destination canonique est demandée. |
-| `vnc_type(session_id, text, interval_ms?)` | Émettre des appuis et relâchements clavier, avec longueur et cadence bornées. |
-| `vnc_press(session_id, keys)` | Émettre une touche ou combinaison normalisée, puis relâcher tous les modificateurs. |
-| `vnc_mouse(session_id, action, x?, y?, button?, end_x?, end_y?, delta?, geometry_generation)` | Déplacer, cliquer, double-cliquer, défiler ou glisser, avec coordonnées et durée bornées. |
+| `vnc_type(session_id, frame, text)` | Émettre des appuis et relâchements clavier, avec longueur et cadence bornées. |
+| `vnc_press(session_id, frame, keys)` | Émettre une touche ou combinaison normalisée, puis relâcher tous les modificateurs. |
+| `vnc_mouse(session_id, frame, action, x, y, end_x?, end_y?, delta?, geometry_generation)` | Déplacer, cliquer, double-cliquer, défiler ou glisser, avec coordonnées et durée bornées. |
 | `vnc_close(session_id)` | Fermer et libérer les ressources ; une fermeture répétée est sans nouvel effet. |
 
 `vnc_open` ouvre en observation. La prise de contrôle explicite par l'API humaine ou une

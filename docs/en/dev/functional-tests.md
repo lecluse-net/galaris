@@ -3788,7 +3788,17 @@ isolated previews, clipboard, microphone permission with a simulated device and 
 return with same-tab state preserved. The real updater rejects corrupted bytes before
 succeeding on retry; local diagnostics cover causes, secret redaction, rotation and write
 failures.
-The VNC scenario checks successive captures, automatic Chat capture during sharing and the return to manual consent after disabling it.
+The VNC scenario decodes two JPEGs and compares their dimensions with the metadata, then checks automatic Chat capture during sharing and the return to manual consent after disabling it.
+`desktop/tests/vnc.test.ts` checks coordinate mapping, stale geometry rejection,
+capture without a new frame, observation mode and repeated close requests.
+A synthetic driver receives accented text, keyboard shortcuts and pointer events.
+Tests check single use of each frame for input, interruption by the owner,
+local revocation and failures to release keys or buttons.
+The Rust test `desktop_frames_require_a_complete_bounded_jpeg` covers invalid images
+and mismatched sessions or dimensions. `make tests-rust ARGS=postgres_services_desktop_vnc`
+exercises the agent MCP endpoint and PostgreSQL relay with a simulated desktop.
+It checks the target in the returned JPEG, revocation and the absence of pixels in
+the receipt and replay. The test stops at the MCP client before model inference.
 The desktop MCP journey discovers a synthetic Codex configuration, verifies explicit
 sharing, calls a real `stdio` MCP, and pauses the relay when the configuration changes.
 `app/services/tests/test_desktop_relay.py` covers RBAC registration, credential isolation,

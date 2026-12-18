@@ -1,5 +1,20 @@
 import { imageGeometry, type Geometry } from '../src/vnc/geometry.ts'
 
+// A static desktop may not publish another frame. Wait at most two nominal
+// frame intervals, then let the caller identify an unconfirmed refresh.
+export function waitForFrame(video: Pick<HTMLVideoElement, 'requestVideoFrameCallback' | 'cancelVideoFrameCallback'>) {
+  return new Promise<boolean>(resolve => {
+    const callback = video.requestVideoFrameCallback(() => {
+      clearTimeout(deadline)
+      resolve(true)
+    })
+    const deadline = setTimeout(() => {
+      video.cancelVideoFrameCallback(callback)
+      resolve(false)
+    }, 400)
+  })
+}
+
 export function installCapture() {
   // Loaded only in the isolated capture view, without a preload or any UI.
   const video = document.createElement('video')
@@ -36,6 +51,7 @@ export function installCapture() {
       return dimensions()
     },
     async captureFrame() {
+      const refreshed = await waitForFrame(video)
       const current = dimensions()
       const { width, height } = current
       const canvas = document.createElement('canvas')
@@ -49,7 +65,7 @@ export function installCapture() {
         const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', quality))
         if (blob?.size && blob.size <= 375_000) {
           const image = await blob.arrayBuffer()
-          return dimensions() === current ? { geometry: current, capturedAt, image } : null
+          return dimensions() === current ? { geometry: current, capturedAt, refreshed, image } : null
         }
       }
       throw new Error('Frame exceeds relay limit')

@@ -137,6 +137,32 @@ stockage du Chat restent applicables. Le relais HTTPS expose aussi `vnc_open`,
 Il renvoie un bloc image JPEG borné, absent du reçu persistant. La fermeture d’une
 session agent libère sa réservation. Seul le poste peut activer le partage.
 
+`vnc_open` et `vnc_status` indiquent le mode d’observation avec `view_only`.
+Pour chaque capture, Desktop attend jusqu’à 400 ms que la vidéo présente une
+trame. Si le bureau reste immobile, le JPEG disponible reste consultable avec
+`refreshed=false`. Seul `refreshed=true` confirme la présentation d’une trame
+pendant la demande, sans garantir un changement visuel. Le compteur `frame`
+numérote les captures. Une nouvelle demande de fermeture de la dernière session
+fermée par son propriétaire laisse la session suivante intacte.
+
+Les coordonnées partent du coin supérieur gauche du JPEG (`width`, `height`).
+`source_width` et `source_height` décrivent la piste vidéo avant réduction.
+Quand ces dimensions changent, `geometry_generation` augmente, même si le JPEG
+garde la même taille. Desktop écarte une capture redimensionnée pendant l’encodage.
+Le serveur vérifie la session, les dimensions du JPEG décodé et la limite de
+375 000 octets. Les anciens clients peuvent omettre les deux dimensions source.
+Le portail conserve son repère local. Les coordonnées globales du poste et le
+pilotage des entrées ne sont pas disponibles via ce partage.
+
+Les tests raccordent un pilote synthétique aux commandes MCP `type`, `press`
+et `mouse`. Chaque action exige le numéro `frame` de la dernière capture avec
+`refreshed=true` et le consomme dès le début de l’envoi. La souris exige aussi
+la même `geometry_generation`. Le pilote reçoit les événements clavier et
+souris au format attendu par RFB. Lors d’une fermeture par le propriétaire ou
+d’une révocation locale, Desktop interrompt la séquence et tente de relâcher
+les touches et boutons avant de fermer le pilote. Une erreur de transmission
+interdit tout rejeu automatique et met fin au partage.
+
 ## Distribution et mises à jour
 
 `electron-builder` produit NSIS Windows, AppImage et Debian Linux. Le client repère

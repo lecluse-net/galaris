@@ -284,11 +284,12 @@ test('VNC menu shares one screen stream across server requests and restores manu
     expect(result.isError).toBe(false)
     return result.content
   }
-  const { session_id, geometry_generation } = JSON.parse((await invoke('open', {}))[0]!.text)
+  const { session_id, geometry_generation, view_only } = JSON.parse((await invoke('open', {}))[0]!.text)
+  expect(view_only).toBe(true)
   for (let i = 0; i < 2; i++) {
     const [info, image] = await invoke('screenshot', { session_id })
     const metadata = JSON.parse(info!.text)
-    expect(metadata).toMatchObject({ session_id, geometry_generation, frame: i + 1, uri: null })
+    expect(metadata).toMatchObject({ session_id, geometry_generation, frame: i + 1, refreshed: expect.any(Boolean), uri: null })
     expect(Buffer.from(image!.data, 'base64').subarray(0, 3).toString('hex')).toBe('ffd8ff')
     const size = await client!.evaluate(({ nativeImage }, data) =>
       nativeImage.createFromBuffer(Buffer.from(data, 'base64')).getSize(), image!.data)

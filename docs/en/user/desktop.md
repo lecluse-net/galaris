@@ -92,6 +92,9 @@ intended agents. While sharing is active the server can request screenshots repe
 including from Chat, without a new prompt on the device. Desktop sends one image per
 request. This option does not enable keyboard or mouse control.
 
+If you resize the shared window during a capture, the agent may need to request
+another image. Sharing stays active on the same source.
+
 The check mark in **☰ → Galaris** indicates that sharing is active. Uncheck the
 option to stop sharing. If sharing fails, reopen the menu to see the error and retry.
 Stopping the source in the operating system, switching servers or restarting Desktop

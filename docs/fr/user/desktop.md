@@ -92,6 +92,9 @@ agents concernés. Tant que le partage est actif, le serveur peut demander plusi
 captures sans nouvelle validation sur le poste, y compris depuis le Chat. Le client
 envoie une image par demande. Cette option ne donne pas accès au clavier ni à la souris.
 
+Si vous redimensionnez la fenêtre partagée pendant une capture, l’agent peut devoir
+demander une nouvelle image. Le partage reste actif sur la même source.
+
 La coche dans **☰ → Galaris** indique que le partage est actif. Décochez l’option
 pour l’arrêter. En cas d’échec, rouvrez ce menu pour connaître la raison et réessayer.
 L’arrêt de la source depuis le système, un changement de serveur ou un redémarrage

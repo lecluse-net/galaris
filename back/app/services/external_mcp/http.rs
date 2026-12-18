@@ -297,9 +297,12 @@ impl Session {
         let is_error = result.get("isError").map_or(Some(false), Value::as_bool)?;
         if desktop_owner.is_some() && name == "screenshot" && !is_error {
             let session = args["session_id"].as_str()?.to_owned();
-            return tokio::task::spawn_blocking(move || desktop_frame(&result, &session))
+            let frame = tokio::task::spawn_blocking(move || desktop_frame(&result, &session))
                 .await
                 .ok()?;
+            return Some(frame.unwrap_or_else(|| {
+                json!({"isError":true,"content":[{"type":"text","text":"Invalid desktop screenshot. No image available."}]})
+            }));
         }
         let mut blocks = vec![];
         for item in result["content"].as_array()? {
@@ -322,22 +325,34 @@ fn desktop_frame(result: &Value, session: &str) -> Option<Value> {
     let [metadata, image] = result["content"].as_array()?.as_slice() else {
         return None;
     };
-    if metadata["type"] != "text" || image["type"] != "image" || image["mimeType"] != "image/jpeg" {
+    if metadata["type"] != "text"
+        || image["type"] != "image"
+        || image["mimeType"] != "image/jpeg"
+    {
         return None;
     }
     let text = metadata["text"].as_str()?;
     let info: Value = serde_json::from_str(text).ok()?;
     let data = image["data"].as_str()?;
+    // Both the original Desktop client and the resizable stream report JPEG dimensions.
+    // Only the latter also reports the dimensions of the source before downscaling.
     if info["session_id"] != session
         || info["geometry_generation"].as_u64()? == 0
         || info["frame"].as_u64()? == 0
-        || data.len() > 500_000
+        || info.get("refreshed").is_some_and(|value| !value.is_boolean())
+        || data.len() > 500_000 // 375,000 bytes encoded as base64
     {
         return None;
     }
     let bytes = STANDARD.decode(data).ok()?;
     let reader = || ImageReader::with_format(std::io::Cursor::new(&bytes), ImageFormat::Jpeg);
     let (width, height) = reader().into_dimensions().ok()?;
+    match (info.get("source_width"), info.get("source_height")) {
+        (None, None) => (),
+        (Some(w), Some(h))
+            if w.as_u64()? >= u64::from(width) && h.as_u64()? >= u64::from(height) => (),
+        _ => return None,
+    }
     if !matches!((width, height), (1..=1600, 1..=1200))
         || info["width"] != width
         || info["height"] != height
@@ -374,7 +389,18 @@ fn desktop_frames_require_a_complete_bounded_jpeg() {
         }
         assert_eq!(desktop_frame(&reply, &session).as_ref(), Some(&reply));
         assert!(desktop_frame(&reply, "another-session").is_none());
-        for (field, invalid) in [("width", 13), ("height", 9), ("geometry_generation", 0)] {
+        info["source_width"] = json!(width);
+        info["source_height"] = json!(10);
+        info["refreshed"] = json!(false);
+        reply["content"][0]["text"] = json!(info.to_string());
+        assert_eq!(desktop_frame(&reply, &session).as_ref(), Some(&reply));
+        for (field, invalid) in [
+            ("width", 13),
+            ("height", 9),
+            ("geometry_generation", 0),
+            ("source_width", 11),
+            ("refreshed", 1),
+        ] {
             let saved = info[field].take();
             info[field] = json!(invalid);
             reply["content"][0]["text"] = json!(info.to_string());
@@ -382,7 +408,12 @@ fn desktop_frames_require_a_complete_bounded_jpeg() {
             info[field] = saved;
         }
         reply["content"][0]["text"] = json!(info.to_string());
-        for invalid in [vec![0xff, 0xd8, 0xff], vec![0; 375_001]] {
+        let mut oversized = bytes.into_inner();
+        oversized.truncate(oversized.len() - 2);
+        let truncated = oversized.clone();
+        oversized.resize(375_000, 0xff);
+        oversized.push(0xd9);
+        for invalid in [vec![0xff, 0xd8, 0xff], truncated, oversized] {
             reply["content"][1]["data"] = json!(STANDARD.encode(invalid));
             assert!(desktop_frame(&reply, &session).is_none());
         }

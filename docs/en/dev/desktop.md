@@ -129,6 +129,29 @@ still apply. The HTTPS relay also exposes `vnc_open`, `vnc_status`,
 It returns a bounded JPEG image block excluded from the persisted receipt.
 Closing an agent session releases its reservation. Only the device can start sharing.
 
+`vnc_open` and `vnc_status` advertise observation mode with `view_only`.
+For each capture, Desktop waits up to 400 ms for the video to present a frame.
+On a static desktop, the available JPEG remains readable with `refreshed=false`.
+Only `refreshed=true` confirms a frame was presented during the request. Its
+contents may be unchanged. The `frame` counter numbers captures. The owner
+can repeat the last session close without affecting a new session.
+
+Coordinates start at the top left of the JPEG (`width`, `height`).
+`source_width` and `source_height` describe the video track before downscaling.
+When those dimensions change, `geometry_generation` increases even if the JPEG
+size stays the same. Desktop discards a capture if the source resizes during encoding.
+The server checks the session, decoded JPEG dimensions and 375,000-byte limit.
+Older clients may omit both source dimensions. The portal uses coordinates local
+to the stream. This sharing mode exposes neither global desktop coordinates nor input control.
+
+Tests connect a synthetic driver to the `type`, `press` and `mouse` MCP tools.
+Each action requires the latest screenshot to have `refreshed=true` and consumes
+its `frame` number when transmission starts. Mouse actions also require a matching
+`geometry_generation`. The driver receives RFB key and pointer events. When the
+owner closes the session or the local user revokes access, Desktop interrupts
+the sequence and attempts to release held keys and buttons before closing the
+driver. A transmission error ends sharing and prevents automatic retries.
+
 ## Distribution and updates
 
 `electron-builder` produces Windows NSIS, Linux AppImage and Debian packages.

@@ -8,6 +8,8 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
+mod vnc;
+
 #[test]
 fn desktop_names_keep_ascii_identity_and_reject_reserved_codes() {
     assert_eq!(

@@ -75,11 +75,13 @@ export class DesktopSharing {
       let pending: Promise<DesktopFrame | null> | undefined
       const capture = (): Promise<DesktopFrame | null> => {
         signal.throwIfAborted()
-        if (pending) return pending
+        // A Chat request may already be encoding a frame presented before
+        // this caller arrived. Share the bytes without claiming a new frame.
+        if (pending) return pending.then(frame => frame && { ...frame, refreshed: false })
         pending = contents.executeJavaScript('window.captureFrame()').then((frame: DesktopFrame | null) => {
           signal.throwIfAborted()
           if (frame === null) return null
-          if (!(frame.image instanceof ArrayBuffer)
+          if (typeof frame.refreshed !== 'boolean' || !(frame.image instanceof ArrayBuffer)
             || !frame.image.byteLength || frame.image.byteLength > 375_000) throw new Error('Invalid desktop frame')
           return { ...frame, geometry: checked(frame.geometry) }
         }).catch(error => { stop(); throw error }).finally(() => { pending = undefined })
