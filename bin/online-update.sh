@@ -19,15 +19,24 @@ online_model() {
     local image=$1
     [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || return 2
     "${standalone[@]}" config --format json | jq -Sce --arg image "$image" --arg env "${APP_ENV-prod}" '
-        .services.frontend.ports as $ports |
-        if (($ports|length)>0 and all($ports[]; .target == 8484 and .protocol == "tcp")
+        .services.frontend as $front |
+        ($front.ports // []) as $ports |
+        .networks as $networks |
+        # A development reverse proxy can reach the single Vite container
+        # by name on an external Docker network without a published port.
+        ($env=="dev" and ($ports|length)==0 and
+            any(($front.networks // {} | keys)[]; $networks[.].external == true)) as $private |
+        if (($private or ($ports|length)>0) and all($ports[]; .target == 8484 and .protocol == "tcp")
             and ((.services["back"].ports // [])|length) == 0
             and .services["back"].hostname == null
             and .services["back"].environment.HOSTNAME == null
             and .services["back"].environment.GALARIS_ROLLOUT == null
             and .services["back"].container_name == null)
         then {services: {edge: {image:$image,pull_policy:"never"}}} |
-            if $env=="dev" then .services.frontend={ports:$ports, environment:{GALARIS_ROLLOUT:"1"}}
+            if $private then .services.frontend=(
+                ($front | {container_name} | with_entries(select(.value != null))) +
+                {environment:{GALARIS_ROLLOUT:"1"}})
+            elif $env=="dev" then .services.frontend={ports:$ports, environment:{GALARIS_ROLLOUT:"1"}}
             else .services.edge.ports=$ports end
         else error("Expected only the frontend to publish port 8484 and an automatically named Rust container") end'
 }

@@ -104,6 +104,35 @@ for version in a b broken; do
     docker build --network none -q -t "$project-front:$version" --build-arg GENERATION="$version" .
 done
 export FRONT_IMAGE="$project-front:a"
+# Validate the Compose model before starting any services. A proxy on a
+# shared network needs the original Vite name and no host port.
+(
+    export APP_ENV=dev
+    image=$(docker image inspect --format '{{.Id}}' "$FRONT_IMAGE")
+    printf 'services:\n  frontend:\n    ports: !reset []\n' > unpublished.yaml
+    standalone+=(-f unpublished.yaml)
+    if online_model "$image"; then echo 'Missing frontend ingress accepted.' >&2; exit 1; fi
+    cat > proxy.yaml <<'YAML'
+services:
+  frontend:
+    networks: [proxy]
+networks:
+  proxy:
+    external: true
+YAML
+    standalone+=(-f proxy.yaml)
+    if APP_ENV=prod online_model "$image"; then echo 'Unpublished production gateway accepted.' >&2; exit 1; fi
+    online_model "$image" > routing.json
+    "${standalone[@]}" -f compose.online.yaml -f routing.json config --format json |
+        jq -e --arg name "$project-front" '
+            .services.frontend.container_name == $name and
+            .services.frontend.environment.GALARIS_ROLLOUT == "1" and
+            (.services.frontend.networks | has("proxy")) and
+            all(.services.frontend, .services.edge, .services.back; (.ports | length) == 0)' >/dev/null
+    printf 'services:\n  back:\n    ports: ["127.0.0.1::8000"]\n' > exposed.yaml
+    standalone+=(-f exposed.yaml)
+    if online_model "$image"; then echo 'Exposed Rust server accepted.' >&2; exit 1; fi
+)
 "${base[@]}" up -d --wait --pull never postgres
 "${base[@]}" run --rm --no-deps -T --pull never --user 0:0 --entrypoint chown back 65534:65534 /data/files
 "${base[@]}" run --rm --no-deps -T --pull never back dbadmin synchronize --mode test >/dev/null

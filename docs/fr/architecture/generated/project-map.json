@@ -2610,6 +2610,7 @@
           "back/app/llm/contact.rs",
           "back/app/llm/decision_execution.rs",
           "back/app/llm/embedded_anthropic.rs",
+          "back/app/llm/embedded_anthropic/fixture.rs",
           "back/app/llm/embedded_anthropic/postgres_tests/deep_pause.rs",
           "back/app/llm/embedded_anthropic/postgres_tests/deep_pause/ask.rs",
           "back/app/llm/embedding_router.rs",
@@ -4476,7 +4477,8 @@
           "back/app/work/native_text.rs",
           "back/app/work/native_text/chat_admission.rs",
           "back/app/work/native_text/decision.rs",
-          "back/app/work/native_text/openai.rs"
+          "back/app/work/native_text/openai.rs",
+          "back/app/work/native_text/runtime/historical.rs"
         ],
         "source": "app.work",
         "target": "app.dispatch"
@@ -4507,6 +4509,7 @@
           "back/app/work/native_plan/planner_output_validation.rs",
           "back/app/work/native_read/activity/checkpoints.rs",
           "back/app/work/native_router.rs",
+          "back/app/work/native_text/context.rs",
           "back/app/work/native_text/decision.rs",
           "back/app/work/native_text/external.rs",
           "back/app/work/progress.rs",

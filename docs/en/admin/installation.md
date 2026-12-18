@@ -192,6 +192,8 @@ works before `make install` or with local changes. A Git checkout and remote acc
 Run `make update` without a mode parameter. On a new installation the first
 `make start` sets up the nginx gateway on the published frontend ports targeting 8484.
 In development Vite keeps those ports and proxies requests through the internal gateway.
+If a reverse proxy already reaches Vite on an external Docker network in development,
+the frontend can keep its container name without publishing a host port.
 Keep `artifacts/online/` with the installation. Reserve enough memory and PostgreSQL
 connections for two Rust instances during the switch.
 

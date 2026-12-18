@@ -197,6 +197,8 @@ locaux. Un checkout Git et l’accès au dépôt distant sont nécessaires.
 Utilisez simplement `make update`. Le premier `make start` d’une nouvelle installation
 met en place la passerelle Nginx. Elle reprend les ports publiés du frontend vers 8484.
 En développement, Vite conserve ces ports et transmet les requêtes à la passerelle interne.
+Si un proxy inverse atteint déjà Vite sur un réseau Docker externe en développement,
+le frontend peut conserver son nom de conteneur sans publier de port sur l’hôte.
 Conservez `artifacts/online/` avec l’installation et prévoyez assez de mémoire et de
 connexions PostgreSQL pour deux instances du serveur Rust pendant la bascule.
 
