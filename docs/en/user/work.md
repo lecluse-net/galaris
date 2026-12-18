@@ -354,6 +354,10 @@ Selections change immediately and buttons remain clickable while saving.
 Successive choices for the same capability are saved in order. If saving fails,
 a message alerts you and Galaris reloads the stored rules.
 
+While a Browser action awaits your approval, the work item keeps its private
+session and can resume on the open page. The Browser idle timeout still
+applies. The session closes when the work ends.
+
 For web browsing, **Public sites allowed** is the initial choice in the Browser parameters for new installations,
 globally or for one agent: new public sites then stop triggering per-site network requests.
 Existing instances keep their behaviour; **Per-site approval** remains available. Localhost and private networks remain blocked by

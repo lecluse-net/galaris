@@ -397,6 +397,10 @@ La sélection change immédiatement et les boutons restent cliquables pendant la
 Les choix successifs d’une même capacité sont enregistrés dans l’ordre. En cas d’échec,
 un message vous prévient et Galaris recharge les règles enregistrées.
 
+Si une action du Navigateur attend votre accord, le travail conserve sa session
+privée et peut reprendre sur la page déjà ouverte. Le délai d’inactivité du
+Navigateur continue de s’appliquer. La fin du travail libère la session.
+
 Pour la navigation web, **Sites publics autorisés** est le choix initial des nouvelles installations du Navigateur,
 globalement ou pour un agent : les nouveaux sites publics ne
 déclenchent alors plus de demandes réseau par site. Les instances existantes gardent leur

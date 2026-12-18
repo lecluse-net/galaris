@@ -44,15 +44,16 @@ async fn postgres_auth_session_reads_recheck_credentials() -> Result<(), Box<dyn
     .bind(hex::encode(Sha256::digest(api.as_bytes())))
     .execute(&pool)
     .await?;
+    let state = AppState {
+        pool: pool.clone(),
+        encryption: Some(encryption),
+        secure_cookies: false,
+        shutdown: CancellationToken::new(),
+    };
     let app = routes()
         .merge(accounts::directory_routes())
         .merge(crate::core::authorize::read_routes())
-        .with_state(AppState {
-            pool: pool.clone(),
-            encryption: Some(encryption),
-            secure_cookies: false,
-            shutdown: CancellationToken::new(),
-        });
+        .with_state(state.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
     let base = format!("{origin}/api/auth");
@@ -291,12 +292,34 @@ async fn postgres_auth_session_reads_recheck_credentials() -> Result<(), Box<dyn
     assert_eq!(listed.headers()[header::CACHE_CONTROL], "no-store");
     assert_eq!(listed.json::<Value>().await?, json!(["a.b_2-7", "agents"]));
 
+    // An execution can keep an authenticated actor across several reads.
+    // Verify that each new transaction sees the same revocations as HTTP.
+    let headers = HeaderMap::new();
+    let web_actor = Actor::authenticate(&state, &headers, &browser)
+        .await
+        .unwrap();
+    let legacy_actor = Actor::authenticate(&state, &headers, &legacy)
+        .await
+        .unwrap();
+    let api_actor = Actor::authenticate(&state, &headers, &api).await.unwrap();
+    let recheck = async |actor: &Actor, token: &str, expected: StatusCode| {
+        assert_eq!(me(token).send().await.unwrap().status(), expected);
+        let mut tx = pool.begin().await.unwrap();
+        let result = actor.lock_shared_identity(&mut tx, &headers).await;
+        tx.commit().await.unwrap();
+        assert_eq!(
+            result.map_or_else(|e| e.status(), |_| StatusCode::OK),
+            expected
+        );
+    };
+    recheck(&web_actor, &browser, StatusCode::OK).await;
+
     // A replacement token in the same family keeps the browser authorized.
     sqlx::query("UPDATE user_refresh_sessions SET revoked_at=now() WHERE user_id=$1")
         .bind(id)
         .execute(&pool)
         .await?;
-    assert_eq!(me(&browser).send().await?.status(), StatusCode::UNAUTHORIZED);
+    recheck(&web_actor, &browser, StatusCode::UNAUTHORIZED).await;
     sqlx::query(
         "INSERT INTO user_refresh_sessions(user_id,family_id,token_hash,expires_at)
          VALUES($1,$2,$3,now()+interval '1 hour')",
@@ -306,23 +329,24 @@ async fn postgres_auth_session_reads_recheck_credentials() -> Result<(), Box<dyn
     .bind(hex::encode(Sha256::digest(Uuid::new_v4().as_bytes())))
     .execute(&pool)
     .await?;
-    assert_eq!(me(&browser).send().await?.status(), StatusCode::OK);
+    recheck(&web_actor, &browser, StatusCode::OK).await;
     sqlx::query("UPDATE user_refresh_sessions SET expires_at=now() WHERE user_id=$1")
         .bind(id)
         .execute(&pool)
         .await?;
-    assert_eq!(me(&browser).send().await?.status(), StatusCode::UNAUTHORIZED);
+    recheck(&web_actor, &browser, StatusCode::UNAUTHORIZED).await;
+    recheck(&legacy_actor, &legacy, StatusCode::OK).await;
     sqlx::query("UPDATE users SET auth_version=auth_version+1 WHERE id=$1")
         .bind(id)
         .execute(&pool)
         .await?;
-    assert_eq!(me(&legacy).send().await?.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(me(&api).send().await?.status(), StatusCode::OK);
+    recheck(&legacy_actor, &legacy, StatusCode::UNAUTHORIZED).await;
+    recheck(&api_actor, &api, StatusCode::OK).await;
     sqlx::query("UPDATE user_tokens SET enabled=false WHERE user_id=$1")
         .bind(id)
         .execute(&pool)
         .await?;
-    assert_eq!(me(&api).send().await?.status(), StatusCode::UNAUTHORIZED);
+    recheck(&api_actor, &api, StatusCode::UNAUTHORIZED).await;
     server.abort();
     sqlx::query("DELETE FROM user_tokens WHERE user_id=$1")
         .bind(id)

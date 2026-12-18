@@ -686,6 +686,9 @@ async fn attachment_roundtrip(pool: &PgPool, owner: &Session, colleague: &Sessio
     let file = files[0]["id"].as_str().unwrap();
     let download = format!("{}/{id}/attachments/{file}", owner.base);
     let read = |s: &Session| s.client.get(&download).bearer_auth(&s.token);
+    let insights = |task: i64| colleague.client
+        .get(format!("{}/{task}/attachments/{file}/insights", colleague.base))
+        .bearer_auth(&colleague.token).send();
     assert_eq!(read(owner).send().await.unwrap().bytes().await.unwrap().as_ref(), b"example");
     assert_eq!(read(colleague).send().await.unwrap().status(), StatusCode::NOT_FOUND);
     let lookup = format!("{}/attachments/{file}", owner.base);
@@ -757,6 +760,7 @@ async fn attachment_roundtrip(pool: &PgPool, owner: &Session, colleague: &Sessio
     colleague.reject(id, "attach", json!({"resource_uri":uri})).await;
     colleague.apply(private, "attach", json!({"resource_uri":uri})).await;
     owner.apply(target, "comment", json!({"content":"Shared","resource_uris":[uri]})).await;
+    assert_eq!(insights(id).await.unwrap().status(), StatusCode::OK);
     share_task_project(owner, id, 3, revoke.clone()).await;
     let grants = transitions().await.unwrap();
     assert_eq!(grants.len(),2);
@@ -764,7 +768,13 @@ async fn attachment_roundtrip(pool: &PgPool, owner: &Session, colleague: &Sessio
     assert!(grants.contains(&("file.access_gained".into(),None,Some(agent))));
     assert!(agent_reads().await);
     assert_eq!(read(colleague).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(insights(id).await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(insights(target).await.unwrap().status(), StatusCode::OK);
     share_task_project(owner, target, 2, revoke).await;
+    assert_eq!(insights(target).await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(insights(private).await.unwrap().status(), StatusCode::OK);
+    let fallback = resolve(colleague).send().await.unwrap().json::<Value>().await.unwrap();
+    assert_eq!(fallback["task_id"], private);
     let after = transitions().await.unwrap();
     assert_eq!(after.len(),3);
     assert!(after.contains(&("file.access_lost".into(),None,Some(agent))));
@@ -798,6 +808,8 @@ async fn attachment_roundtrip(pool: &PgPool, owner: &Session, colleague: &Sessio
         .bind(uuid).fetch_all(pool).await.unwrap();
     assert_eq!(changes, ["file.created", "file.renamed"]);
     assert_eq!(read_copy().send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(insights(private).await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert!(resolve(colleague).send().await.unwrap().json::<Value>().await.unwrap().is_null());
     assert!(sqlx::query_scalar::<_,bool>(
         "SELECT deleted_at IS NOT NULL AND NOT EXISTS(SELECT FROM file_user_access WHERE file_id=$1)
          AND NOT EXISTS(SELECT FROM file_agent_access WHERE file_id=$1) FROM files WHERE id=$1",

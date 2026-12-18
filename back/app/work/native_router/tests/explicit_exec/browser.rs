@@ -281,6 +281,11 @@ pub(super) async fn journey(
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
         assert_eq!(current_step(), step);
+        if step == 2 {
+            // A human can take longer than a full ownership check to approve
+            // typing. The same browser session must still contain the form.
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
         let accepted = response(
             client
                 .post(format!("{approvals}/{id}/answer"))

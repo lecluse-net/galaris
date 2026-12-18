@@ -7,7 +7,12 @@ pub(crate) async fn snapshot(ctx: &Context<'_>, run: Uuid) -> wire::Snapshot {
         "version":1,"type":"get","request_id":Uuid::new_v4(),"execution_id":run
     }))
     .unwrap();
-    execution::get(ctx, get).await.unwrap()
+    execution::get(ctx, get).await.unwrap_or_else(|error| {
+        panic!(
+            "Could not read execution {run}: {}",
+            error["problem"]["code"]
+        )
+    })
 }
 
 pub(crate) async fn reconnect_after_restore(

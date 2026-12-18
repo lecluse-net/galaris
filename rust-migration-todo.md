@@ -69,13 +69,21 @@ repli, la facturation et la relance. Les [données historiques synthétiques](ba
 permettent de tester la reprise avec les workers Rust actuels, sans rouvrir
 la création de nouvelles exécutions agentiques Rig.
 
-Les quatre tests HTTP d’exécution directe, de reprise Rig, de délégation et
-de relance liée à un projet sont passés ensemble sur PostgreSQL 17 jetable
-en profil Rust `local`. Les trois lancements Claude (standard, high et repli)
-ont chacun produit un seul appel facturé. Le scénario de relance simule une
-réponse tronquée jusqu’à la fin de la tentative, puis vérifie la réussite
-après reprise. Le test Rig verrouille désormais le Travail avant sa tentative
-pour éviter qu’un verrou concurrent fasse ignorer la ligne au démarrage.
+Les neuf parcours HTTP de `app::work::native_router::tests::explicit_exec::`
+ont réussi ensemble sur PostgreSQL 17 jetable. Les trois lancements Claude
+(standard, high et repli) ont chacun produit un seul appel facturé. Après une
+réponse tronquée, la relance aboutit une fois le service rétabli. Le test Rig
+verrouille le Travail avant sa tentative pour éviter qu’un verrou concurrent
+fasse ignorer la ligne au démarrage.
+
+**Reprises et droits.** Les [contrôles de reprise](back/app/work/native_router/tests/explicit_exec/recovery.rs)
+vérifient qu’un retrait de droits après la mise en file bloque le prochain
+appel au modèle. Une reprise refusée conserve la pause. La lecture d’un accord
+et l’arrêt depuis la fiche Agent peuvent chacun aboutir pendant le contrôle
+du planificateur. Un jeton révoqué pendant la vérification des travaux
+bloquants ne permet plus de les arrêter. Les [parcours de vérification](docs/fr/dev/functional-tests.md)
+couvrent aussi la session Chromium pendant l’attente d’un accord et la perte
+d’accès aux pièces jointes, y compris aux miniatures déjà en cache.
 
 **Création de document.** Dans le [scénario Claude Agent](back/app/work/native_router/tests/claude/documents.rs),
 `file_create` refuse une URI de dossier, puis le modèle corrige son appel vers

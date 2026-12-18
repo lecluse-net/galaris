@@ -128,6 +128,7 @@
       {
         "files": [
           "back/app/agent/directory/management.rs",
+          "back/app/agent/execution/control.rs",
           "back/app/agent/execution/direct.rs"
         ],
         "source": "app.agent",
@@ -20130,7 +20131,7 @@
         "declared_path": "/api/auth/me",
         "file": "back/core/user/mod.rs",
         "handler": "me",
-        "line": 306,
+        "line": 337,
         "method": "GET",
         "module": "core.user"
       },
@@ -20138,7 +20139,7 @@
         "declared_path": "/api/auth/me/help-dismissals",
         "file": "back/core/user/mod.rs",
         "handler": "help_dismissals",
-        "line": 307,
+        "line": 338,
         "method": "GET",
         "module": "core.user"
       },
@@ -20146,7 +20147,7 @@
         "declared_path": "/api/auth/me/help-dismissals/{key}",
         "file": "back/core/user/mod.rs",
         "handler": "accounts::dismiss_help",
-        "line": 308,
+        "line": 339,
         "method": "PUT",
         "module": "core.user"
       },
@@ -20154,7 +20155,7 @@
         "declared_path": "/api/auth/registration-status",
         "file": "back/core/user/mod.rs",
         "handler": "registration_status",
-        "line": 312,
+        "line": 343,
         "method": "GET",
         "module": "core.user"
       },
@@ -20162,7 +20163,7 @@
         "declared_path": "/api/auth/avatars/{key}",
         "file": "back/core/user/mod.rs",
         "handler": "avatar",
-        "line": 313,
+        "line": 344,
         "method": "GET",
         "module": "core.user"
       },

@@ -101,6 +101,21 @@ impl Actor {
         Ok(())
     }
 
+    /// Pin a principal for an operation that never changes their account.
+    /// A shared lock blocks logout, rotation and credential changes while
+    /// allowing other domains to verify the same active user.
+    pub(crate) async fn lock_shared_identity(
+        &self,
+        db: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        headers: &HeaderMap,
+    ) -> Result<(), ApiError> {
+        if self.web_session {
+            self.pin_web_session(db, headers, false).await
+        } else {
+            self.lock_identity(db, headers).await
+        }
+    }
+
     pub(crate) fn require_web_session(&self, headers: &HeaderMap) -> Result<(), ApiError> {
         if self.web_session {
             return Ok(());
@@ -137,10 +152,26 @@ impl Actor {
         database: &mut sqlx::PgConnection,
         headers: &HeaderMap,
     ) -> Result<(), ApiError> {
+        self.pin_web_session(database, headers, true).await
+    }
+
+    async fn pin_web_session(
+        &self,
+        database: &mut sqlx::PgConnection,
+        headers: &HeaderMap,
+        exclusive: bool,
+    ) -> Result<(), ApiError> {
         self.require_web_session(headers)?;
-        let current: Option<i32> = sqlx::query_scalar("SELECT id FROM users WHERE id = $1 AND email = $2 AND auth_version = $3 AND is_active AND NOT invitation_pending FOR UPDATE")
-            .bind(self.user.id).bind(&self.user.email).bind(self.auth_version)
-            .fetch_optional(&mut *database).await?;
+        let lock = if exclusive { "FOR UPDATE" } else { "FOR SHARE" };
+        let current: Option<i32> = sqlx::query_scalar(&format!(
+            "SELECT id FROM users WHERE id=$1 AND email=$2 AND auth_version=$3
+             AND is_active AND NOT invitation_pending {lock}"
+        ))
+        .bind(self.user.id)
+        .bind(&self.user.email)
+        .bind(self.auth_version)
+        .fetch_optional(&mut *database)
+        .await?;
         if current.is_none() {
             return Err(ApiError::unauthenticated(headers));
         }

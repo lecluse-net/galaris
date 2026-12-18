@@ -30,8 +30,6 @@ services:
         group_add: ["19998"]
         volumes:
             - browser_test_credentials:/run/galaris-browser:ro
-        environment:
-            GALARIS_FILE_ROOT: /tmp/galaris-browser-files
         networks:
             default: {}
             browser_test:

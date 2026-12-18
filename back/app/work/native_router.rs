@@ -623,9 +623,10 @@ pub(crate) async fn terminate_paused(
 ) -> Result<(), ApiError> {
     for work_id in observed.paused_ids() {
         let mut tx = state.pool.begin().await?;
-        if actor.web_session {
-            actor.lock_web_session(&mut tx, headers).await?;
-        }
+        // The blocker inspection may have waited while a credential was
+        // revoked. Allow the approval scheduler to check the same manager
+        // while it holds this Work row.
+        actor.lock_shared_identity(&mut tx, headers).await?;
         let global = lock_scope(&mut tx, actor, &[EDIT], headers).await?;
         let paused = sqlx::query_scalar::<_, Uuid>(
             "SELECT id FROM public.work WHERE id=$1 AND agent_id=$2 AND parent_id IS NULL

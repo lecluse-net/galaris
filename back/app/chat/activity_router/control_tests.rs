@@ -123,6 +123,16 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
     let endpoint = format!("{base}/{room}");
     let activity = format!("{endpoint}/activity");
     let store = InferenceStore::new(pool.clone());
+    // Keep the worker's future off the stack of this multi-turn HTTP test.
+    let execute = |id| {
+        Box::pin(worker::execute(
+            id,
+            &store,
+            &pool,
+            Some(&encryption),
+            &shutdown,
+        ))
+    };
 
     let (running, attempt) = send(
         &pool,
@@ -283,9 +293,7 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
         "A new synthetic turn",
     )
     .await;
-    worker::execute(attempt, &store, &pool, Some(&encryption), &shutdown)
-        .await
-        .unwrap();
+    execute(attempt).await.unwrap();
     assert_eq!(
         stop(client, &endpoint, &owner_token, delivered, 1).await.0,
         StatusCode::CONFLICT
@@ -381,9 +389,7 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
     let resumed_attempt: Uuid = sqlx::query_scalar(
         "SELECT id FROM public.conversation_round_attempts WHERE round_id=$1 AND attempt_number=2 AND status='CLAIMED'",
     ).bind(paused).fetch_one(&pool).await.unwrap();
-    worker::execute(resumed_attempt, &store, &pool, Some(&encryption), &shutdown)
-        .await
-        .unwrap();
+    execute(resumed_attempt).await.unwrap();
     let (_, page) = get(client, &activity, &owner_token).await;
     assert_eq!(page["items"][0]["status"], "SUCCEEDED");
     assert!(
@@ -501,15 +507,7 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
             .await
             .is_err()
     );
-    worker::execute(
-        successor_attempt,
-        &store,
-        &pool,
-        Some(&encryption),
-        &shutdown,
-    )
-    .await
-    .unwrap();
+    execute(successor_attempt).await.unwrap();
     let (_, page) = get(client, &activity, &owner_token).await;
     assert_eq!(page["items"][0]["status"], "SUCCEEDED");
     let delivered_links = page["items"][0]["message_ids"].as_array().unwrap();
@@ -653,9 +651,7 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
         .await
         .is_ok()
     );
-    worker::execute(parked_attempt, &store, &pool, Some(&encryption), &shutdown)
-        .await
-        .unwrap();
+    execute(parked_attempt).await.unwrap();
     let (_, page) = get(client, &activity, &owner_token).await;
     assert_eq!(page["items"][0]["id"], json!(parked));
     assert_eq!(page["items"][0]["status"], "SUCCEEDED");
@@ -764,9 +760,7 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
                 retained,
                 ["Only the newly admitted request".len() as i32, 9_000, 9_000]
             );
-            worker::execute(waiting_attempt, &store, &pool, Some(&encryption), &shutdown)
-                .await
-                .unwrap();
+            execute(waiting_attempt).await.unwrap();
         }
     }
 

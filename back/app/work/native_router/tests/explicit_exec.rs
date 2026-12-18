@@ -296,6 +296,7 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
             listener,
             routes()
                 .merge(crate::app::services::authorization_read_router::routes())
+                .merge(crate::app::harnesses::routes())
                 .merge(crate::app::chat::message_router::routes())
                 .merge(crate::app::llm::embedded_anthropic::routes())
                 .with_state(state)
@@ -1216,6 +1217,7 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
         BadArguments,
         Ask(bool),
         Cancel,
+        TerminatePaused,
         RevokeModel,
         Expire,
         RevokeDescription,
@@ -1241,6 +1243,7 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
         Ask(true),
         Ask(false),
         Cancel,
+        TerminatePaused,
         RevokeModel,
         Expire,
         RevokeDescription,
@@ -1259,7 +1262,7 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
             .store(scenario == BadArguments, Ordering::SeqCst);
         let ask = match scenario {
             Ask(first) => Some(first),
-            Cancel | RestartAfterCreate | RevokeModel => Some(true),
+            Cancel | TerminatePaused | RestartAfterCreate | RevokeModel => Some(true),
             Expire => Some(false),
             _ => None,
         };
@@ -1464,16 +1467,31 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
                     assert_eq!(repeated["updated_at"], frozen["updated_at"]);
                     assert_eq!(repeated["data"]["pause_reasons"], frozen["data"]["pause_reasons"]);
                 }
-                if scenario == Cancel {
-                    let stopped = response(
-                        client
-                            .post(format!("{url}/cancel"))
-                            .bearer_auth(&owner_token)
-                            .header(CONTENT_TYPE, "application/json")
-                            .body(json!({"expected_revision":full["revision"]}).to_string()),
-                        StatusCode::OK,
-                    )
-                    .await;
+                if matches!(scenario, Cancel | TerminatePaused) {
+                    let stopped = if scenario == TerminatePaused {
+                        let harnesses = base.replace("/work", "/harnesses");
+                        let terminate = client
+                            .post(format!("{harnesses}/agents/{agent}/work-blockers/terminate-paused"))
+                            .bearer_auth(&owner_token);
+                        let remaining = Box::pin(recovery::during_approval_poll(
+                            &pool, work, Uuid::parse_str(&id).unwrap(),
+                            response(terminate, StatusCode::OK),
+                        )).await;
+                        assert_eq!(remaining["paused_work_items"], json!([]));
+                        response(
+                            client.get(format!("{url}/full")).bearer_auth(&owner_token),
+                            StatusCode::OK,
+                        ).await
+                    } else {
+                        response(
+                            client
+                                .post(format!("{url}/cancel"))
+                                .bearer_auth(&owner_token)
+                                .header(CONTENT_TYPE, "application/json")
+                                .body(json!({"expected_revision":full["revision"]}).to_string()),
+                            StatusCode::OK,
+                        ).await
+                    };
                     assert_eq!(stopped["status"], "ERROR");
                     assert_eq!(stopped["paused"], false);
                     let late = client
@@ -1533,9 +1551,13 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
                         approval_cursor = Some(Box::pin(approval_checks::snapshot(&execution, root))
                             .await["cursor"].clone());
                     }
-                    Box::pin(approval_checks::decide(
-                        &execution, root, Uuid::parse_str(&id).unwrap(), choice,
-                    )).await;
+                    let wait = Uuid::parse_str(&id).unwrap();
+                    let decide = approval_checks::decide(&execution, root, wait, choice);
+                    if scenario == Ask(true) && !decisions.is_empty() {
+                        Box::pin(recovery::during_approval_poll(&pool, work, wait, decide)).await;
+                    } else {
+                        Box::pin(decide).await;
+                    }
                 } else {
                     let reply = response(
                         client

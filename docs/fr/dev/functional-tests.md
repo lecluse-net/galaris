@@ -46,7 +46,9 @@ la reprise doit conserver la décision et éviter de créer deux fois un contact
 Archiver une tâche pendant une pause doit bloquer la reprise sans changer
 la révision. Si le droit de modifier la tâche passe à un autre rôle avant le
 départ, le travail doit revenir en pause. Le même travail peut reprendre
-une fois le droit rétabli.
+une fois le droit rétabli. Pendant que le planificateur revérifie une demande
+d’accord, la lecture de cette même demande puis la décision doivent aboutir
+sans interblocage.
 
 Avec `make tests ARGS=postgres_work_http_run_uses_the_native_worker`, un reçu
 d’outil arrivé après expiration du bail interdit une nouvelle exécution.
@@ -60,6 +62,14 @@ ticket sans rôle. Le propriétaire du projet doit aussi conserver le droit de
 gérer l’agent d’un autre utilisateur s’il relance son travail. Une fois les
 droits rétablis, la relance ajoute un seul appel.
 
+Les filtres `postgres_document_text_editor_resolves` et `postgres_project_tasks`
+vérifient les pièces jointes. Le premier exige un cache temporaire. Retirer
+un partage à l’utilisateur ou à l’agent sélectionné doit lui interdire l’accès
+à une miniature déjà générée, tout en préservant l’accès du propriétaire.
+Quand plusieurs tâches référencent un fichier, chaque accès retiré doit cesser
+de livrer ses données. La recherche de la source doit encore trouver une tâche
+autorisée jusqu’au dernier retrait.
+
 `make tests ARGS=postgres_work_http_file_copy_requires` vérifie le transfert
 avec le client Claude épinglé. Le fichier transmis au Chat privé doit contenir
 les données du travail courant. Le client ne doit pas pouvoir envoyer le fichier
@@ -67,7 +77,8 @@ d’un autre travail. Le parcours couvre aussi la lecture d’image et l’envoi
 
 Avec `make tests ARGS=postgres_work_http_browser_session_is_private`, un
 travail historique utilise Chromium sur un site isolé. Le test exige les six
-accords attendus et suit chaque opération entre deux demandes. Il vérifie que
+accords attendus et suit chaque opération entre deux demandes. Le formulaire
+doit rester ouvert pendant l’attente du deuxième accord. Le test vérifie que
 la capture appartient à l’agent, qu’un autre agent ne peut pas réutiliser la
 session et que le navigateur la ferme à la fin du travail.
 
@@ -2587,9 +2598,16 @@ URL temporaire est libérée.
 
 `front/browser-tests/agents.spec.mjs` exerce aussi la fiche Agent lors d’une bascule de
 harnais. Un travail actif bloque toute écriture, même si d’autres travaux sont en pause.
-Fermer le dialogue conserve les travaux en pause. Dans le cas où elles sont seules à
-bloquer, la confirmation les termine avant l’enregistrement. Le parcours couvre aussi
-la bascule sans travail bloquante et le refus d’enregistrer si la vérification échoue.
+Fermer le dialogue conserve les travaux en pause. Si eux seuls bloquent la bascule,
+la confirmation les termine avant l’enregistrement. Le parcours couvre aussi
+la bascule sans blocage et le refus d’enregistrer si la vérification échoue.
+
+Le filtre Rust `postgres_work_http_explicit_exec_reopens_historical` exerce cette
+confirmation pendant que le planificateur vérifie un accord. L’arrêt doit aboutir,
+invalider la demande et empêcher toute réponse tardive de relancer le travail.
+Avec `postgres_harness_catalogue_keeps_disabled_selections`, le gestionnaire perd
+son jeton API pendant la lecture des travaux bloquants. L’API doit alors refuser
+l’arrêt avec HTTP 401 et laisser le travail en pause.
 
 ## Organisation des travaux et planification
 

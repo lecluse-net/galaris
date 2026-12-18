@@ -172,9 +172,11 @@ fn admission(request: &wire::Submit, run: Uuid) -> Result<wire::Admission, Code>
     )
 }
 
+const DIRECT_PRIVILEGES: &[&str] = &["LLM_API_ACCESS"];
+
 async fn direct_grant(ctx: &Context<'_>, tx: &mut Tx<'_>) -> Result<(), Code> {
     ctx.actor
-        .lock_grant(tx, &HeaderMap::new(), &["LLM_API_ACCESS"])
+        .lock_grant(tx, &HeaderMap::new(), DIRECT_PRIVILEGES)
         .await
         .map_err(|_| "forbidden")
 }

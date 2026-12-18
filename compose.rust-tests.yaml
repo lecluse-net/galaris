@@ -60,11 +60,14 @@ services:
             target: tests
         environment:
             ENCRYPTION_MASTER_KEY: *isolated_rust_master_key
-            GALARIS_FILE_ROOT: /run/galaris-file-fixtures
+            # File and preview fixtures require a disposable path below the
+            # Rust image's TMPDIR, including when filtered by test name.
+            GALARIS_FILE_ROOT: /build/scratch/galaris-file-fixtures
+            GALARIS_THUMBNAIL_ROOT: /build/scratch/galaris-file-fixtures/thumbnails
         tmpfs:
             - /run/galaris-claude/workspaces:size=256m,mode=0700,nosuid,nodev,noexec
             - /data/runs:size=128m,mode=0700,nosuid,nodev,noexec
-            - /run/galaris-file-fixtures:size=32m,mode=0700,nosuid,nodev,noexec
+            - /build/scratch/galaris-file-fixtures:size=32m,mode=0700,nosuid,nodev,noexec
 
     checkout:
         profiles: [checkout]

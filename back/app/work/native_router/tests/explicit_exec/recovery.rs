@@ -214,6 +214,48 @@ pub(super) async fn project_retry(
     assert_eq!(physical_calls(pool, work).await, 2);
 }
 
+/// The scheduler holds Work while checking whether the manager can still
+/// approve this request. A concurrent control must let that check finish.
+pub(super) async fn during_approval_poll<T>(
+    pool: &PgPool,
+    work: Uuid,
+    wait: Uuid,
+    action: impl Future<Output = T>,
+) -> T {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM public.work WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(work)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let poll = async move {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted
+                        AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))",
+                )
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("The control never reached the pending Work");
+        assert!(
+            crate::app::mcp::native::pending(&mut tx, wait)
+                .await
+                .expect("The control blocked the scheduler's approval check")
+        );
+        tx.commit().await.unwrap();
+    };
+    tokio::join!(poll, Box::pin(action)).1
+}
+
 pub(super) async fn read_only_controls(editor: &Context<'_>, viewer: &Context<'_>, run: Uuid) {
     let editable = approval_checks::snapshot(editor, run).await;
     let visible = approval_checks::snapshot(viewer, run).await;

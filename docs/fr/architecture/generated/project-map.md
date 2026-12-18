@@ -167,7 +167,7 @@ tests restent l’autorité sur le comportement.
 | `app.agent` | `app.share` | `back/app/agent/share_directory.rs` |
 | `app.agent` | `app.skill` | `back/app/agent/directory/management/profile_edit.rs`, `back/app/agent/directory/management/references.rs`, `back/app/agent/edit.rs` |
 | `app.agent` | `bridge.openai` | `back/app/agent/execution/media.rs` |
-| `app.agent` | `core.authorize` | `back/app/agent/directory/management.rs`, `back/app/agent/execution/direct.rs` |
+| `app.agent` | `core.authorize` | `back/app/agent/directory/management.rs`, `back/app/agent/execution/control.rs`, `back/app/agent/execution/direct.rs` |
 | `app.agent` | `core.dbadmin` | `back/app/agent/dbadmin.rs`, `back/app/agent/models.rs` |
 | `app.agent` | `core.events` | `back/app/agent/archive.rs`, `back/app/agent/avatar/generation.rs`, `back/app/agent/preparation/catalogue.rs` |
 | `app.agent` | `core.http` | `back/app/agent/creation/editorial.rs`, `back/app/agent/creation/preferences.rs`, `back/app/agent/management_read.rs` |
@@ -2160,11 +2160,11 @@ Aucune composante cyclique détectée.
 | POST | `/api/auth/mfa/confirm` | `core.user` | `confirm` | `back/core/user/mfa.rs:160` |
 | POST | `/api/auth/mfa/disable` | `core.user` | `disable` | `back/core/user/mfa.rs:161` |
 | POST | `/api/auth/mfa/recovery-codes` | `core.user` | `regenerate` | `back/core/user/mfa.rs:162` |
-| GET | `/api/auth/me` | `core.user` | `me` | `back/core/user/mod.rs:306` |
-| GET | `/api/auth/me/help-dismissals` | `core.user` | `help_dismissals` | `back/core/user/mod.rs:307` |
-| PUT | `/api/auth/me/help-dismissals/{key}` | `core.user` | `accounts::dismiss_help` | `back/core/user/mod.rs:308` |
-| GET | `/api/auth/registration-status` | `core.user` | `registration_status` | `back/core/user/mod.rs:312` |
-| GET | `/api/auth/avatars/{key}` | `core.user` | `avatar` | `back/core/user/mod.rs:313` |
+| GET | `/api/auth/me` | `core.user` | `me` | `back/core/user/mod.rs:337` |
+| GET | `/api/auth/me/help-dismissals` | `core.user` | `help_dismissals` | `back/core/user/mod.rs:338` |
+| PUT | `/api/auth/me/help-dismissals/{key}` | `core.user` | `accounts::dismiss_help` | `back/core/user/mod.rs:339` |
+| GET | `/api/auth/registration-status` | `core.user` | `registration_status` | `back/core/user/mod.rs:343` |
+| GET | `/api/auth/avatars/{key}` | `core.user` | `avatar` | `back/core/user/mod.rs:344` |
 | POST | `/api/auth/logout` | `core.user` | `logout` | `back/core/user/sessions.rs:106` |
 | POST | `/api/auth/refresh` | `core.user` | `refresh` | `back/core/user/sessions.rs:107` |
 | POST | `/api/auth/keep-alive` | `core.user` | `keep_alive` | `back/core/user/sessions.rs:108` |

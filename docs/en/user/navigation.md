@@ -267,7 +267,11 @@ The default is **Internal harness + Claude Agent**.
 Rig handles ordinary conversation rounds and simple model calls.
 Claude Agent runs agentic work and `@deep` sessions with a compatible Anthropic model.
 Each enabled external harness appears as a separate option.
-Wait for open work items to finish before switching harnesses on an existing agent.
+Wait for active work items to finish before switching harnesses. If only paused
+work items block the switch and you can edit them, the dialog offers two choices.
+**Cancel** keeps them paused. **Terminate work items and continue** marks them
+as failed and invalidates their pending approval requests before saving the
+change.
 To create or replace a portrait, click **Generate avatar**, enter instructions in the
 dialog (appearance, style, framing), then submit generation. You can request a realistic
 human portrait. A failure preserves the current avatar and the instructions for a retry.

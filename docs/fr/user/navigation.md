@@ -295,7 +295,11 @@ Le mode **Harnais interne + Claude Agent** est sélectionné par défaut.
 Rig traite les tours de conversation ordinaires et les appels simples au modèle.
 Claude Agent exécute les travaux agentiques et les sessions `@deep` avec un modèle Anthropic compatible.
 Chaque harnais externe configuré et actif apparaît sur sa propre ligne.
-Sur une fiche existante, attendez la fin des travaux en cours pour changer de harnais.
+Pour changer de harnais, attendez la fin des travaux actifs. Si seuls des travaux
+en pause bloquent le changement et que vous pouvez les modifier, le dialogue
+vous propose deux choix. **Annuler** les conserve. **Terminer les travaux et
+continuer** les marque en erreur et invalide leurs demandes d’accord en attente
+avant l’enregistrement du changement.
 Pour créer ou remplacer le portrait, cliquez sur **Générer un avatar**, saisissez les
 consignes souhaitées dans la modale (apparence, style, cadrage), puis validez la génération.
 Un portrait humain réaliste peut être demandé. L’avatar actuel est conservé en cas d’échec ;

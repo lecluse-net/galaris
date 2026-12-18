@@ -358,6 +358,46 @@ async fn postgres_harness_catalogue_keeps_disabled_selections_with_live_scope() 
     for token in [&peer_token, &no_edit] {
         assert_eq!(terminate(token).send().await.unwrap().status(), StatusCode::FORBIDDEN);
     }
+    // Let authentication succeed, then revoke the manager's API token while
+    // the initial blocker inspection is waiting for the agent. The later
+    // termination transaction must not rely on that earlier authentication.
+    let mut inspection = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM public.agents WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(agent)
+        .fetch_one(&mut *inspection)
+        .await
+        .unwrap();
+    let revoke = async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted
+                    AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))",
+            )
+            .fetch_one(&mut *inspection)
+            .await
+            .unwrap()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("The harness change never reached the blocker inspection");
+        let changed = sqlx::query(
+            "UPDATE public.user_tokens SET enabled=false
+             WHERE token_hash=encode(sha256(convert_to($1,'UTF8')),'hex') AND enabled",
+        )
+        .bind(&global_token)
+        .execute(&mut *inspection)
+        .await
+        .unwrap();
+        assert_eq!(changed.rows_affected(), 1);
+        inspection.commit().await.unwrap();
+    };
+    let (_, reply) = tokio::join!(revoke, terminate(&global_token).send());
+    assert_eq!(reply.unwrap().status(), StatusCode::UNAUTHORIZED);
+    let unchanged: Value = blockers(&owner_token).send().await.unwrap().json().await.unwrap();
+    assert_eq!(unchanged["paused_work_items"], json!([{"id":paused,"label":"Paused"}]));
+
     let mut notices = sqlx::postgres::PgListener::connect_with(&pool).await.unwrap();
     notices.listen("galaris_realtime").await.unwrap();
     for _ in 0..2 {

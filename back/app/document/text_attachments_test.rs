@@ -63,7 +63,7 @@ impl Drop for Store {
 }
 
 #[tokio::test]
-#[ignore = "requires synchronized disposable PostgreSQL and a disposable file store"]
+#[ignore = "requires synchronized disposable PostgreSQL, file store and thumbnail cache"]
 async fn postgres_document_text_editor_resolves_inline_bytes_with_current_acl() {
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
@@ -76,6 +76,10 @@ async fn postgres_document_text_editor_resolves_inline_bytes_with_current_acl() 
         "rust_test"
     );
     let root = storage::configured_file_root().expect("disposable managed store root");
+    let thumbnail_root = std::env::var_os("GALARIS_THUMBNAIL_ROOT")
+        .map(PathBuf::from)
+        .filter(|root| root.starts_with(std::env::temp_dir()))
+        .expect("disposable thumbnail cache under TMPDIR");
     fs::create_dir_all(&root).unwrap();
     let mut store = Store {
         root,
@@ -331,33 +335,46 @@ async fn postgres_document_text_editor_resolves_inline_bytes_with_current_acl() 
     assert_eq!(blank.headers()[header::CACHE_CONTROL], "private, no-store");
     // The test container starts with empty storage. Seed the same cache entry
     // the preview worker would have produced under the configured mount.
-    let thumbnail = std::env::var_os("GALARIS_THUMBNAIL_ROOT").map(|root| {
+    let thumbnail = {
         let uri = format!("document://{id}/attachments/{attachment}");
         let key = hex::encode(Sha256::digest(uri));
-        let shard = PathBuf::from(root).join(&key[..2]).join(&key[2..4]);
+        let shard = thumbnail_root.join(&key[..2]).join(&key[2..4]);
         fs::create_dir_all(&shard).unwrap();
         let thumbnail = shard.join(format!("{key}.webp"));
         fs::write(&thumbnail, b"synthetic preview").unwrap();
         store.files.push(thumbnail.clone());
         thumbnail
-    });
+    };
     let detach = |jwt: &str| client.delete(&path).bearer_auth(jwt);
-    if let Some(root) = std::env::var_os("GALARIS_THUMBNAIL_ROOT") {
+    {
         let cached = client.get(&thumb).bearer_auth(&reader_token).send().await.unwrap();
         assert_eq!(cached.status(), StatusCode::OK);
         assert_eq!(cached.headers()[header::CONTENT_TYPE], "image/webp");
         assert_eq!(cached.headers()[header::CACHE_CONTROL], "private, no-store");
         assert_eq!(cached.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
         assert_eq!(cached.bytes().await.unwrap().as_ref(), b"synthetic preview");
-        assert_eq!(status(&format!("{path}/thumbnail?cached_only=true"), &reader_token).await,
-            StatusCode::FORBIDDEN);
+        // A warm preview must follow the selected principal on every read.
+        // The reader manages an authorized agent but loses their personal grant.
+        let personal_thumb = format!("{path}/thumbnail?cached_only=true");
+        sqlx::query("INSERT INTO public.share_grants(id,share_id,user_id,can_write)
+            VALUES(gen_random_uuid(),$1,$2,false)")
+            .bind(share).bind(reader).execute(&pool).await.unwrap();
+        for url in [&path, &personal_thumb] {
+            assert_eq!(status(url, &reader_token).await, StatusCode::OK);
+        }
+        sqlx::query("DELETE FROM public.share_grants WHERE share_id=$1 AND user_id=$2")
+            .bind(share).bind(reader).execute(&pool).await.unwrap();
+        for url in [&path, &personal_thumb] {
+            assert_eq!(status(url, &reader_token).await, StatusCode::FORBIDDEN);
+        }
+        assert_eq!(status(&thumb, &reader_token).await, StatusCode::OK);
 
         // The printer's cache identity includes the submitted snapshot. The
         // reader can use the managed Agent fallback only on the document route.
         let hash=hex::encode(Sha256::digest(html.as_bytes()));
         let key=Uuid::new_v5(&id,format!("first-page-webp/{hash}/{hash}").as_bytes());
         let name=id.to_string();
-        let folder=PathBuf::from(root).join("documents").join(&name[..2]).join(&name[2..4]).join(&name);
+        let folder=thumbnail_root.join("documents").join(&name[..2]).join(&name[2..4]).join(&name);
         fs::create_dir_all(&folder).unwrap();
         let file=folder.join(format!("{key}.webp"));
         fs::write(&file,b"synthetic print").unwrap();
@@ -374,13 +391,9 @@ async fn postgres_document_text_editor_resolves_inline_bytes_with_current_acl() 
         assert_eq!(print(&reader_token,&html,1).await.unwrap().status(),StatusCode::OK);
     }
     assert_eq!(detach(&reader_token).send().await.unwrap().status(),StatusCode::FORBIDDEN);
-    if let Some(path) = &thumbnail {
-        assert_eq!(fs::read(path).unwrap(), b"synthetic preview");
-    }
+    assert_eq!(fs::read(&thumbnail).unwrap(), b"synthetic preview");
     assert_eq!(detach(&owner_token).send().await.unwrap().status(),StatusCode::NO_CONTENT);
-    if let Some(path) = &thumbnail {
-        assert!(!path.try_exists().unwrap());
-    }
+    assert!(!thumbnail.try_exists().unwrap());
     assert_eq!(detach(&owner_token).send().await.unwrap().status(),StatusCode::NOT_FOUND);
     let retained: (i32,i32,bool,Value,i64) = sqlx::query_as(
         "SELECT d.revision,d.lock_version,a.active,d.metadata,
@@ -478,11 +491,11 @@ async fn postgres_document_text_editor_resolves_inline_bytes_with_current_acl() 
     assert!(crate::app::file_share::managed_metadata(&mut db, reader_agent, &[key])
         .await.unwrap().is_empty());
     db.rollback().await.unwrap();
-    if let Some(root)=std::env::var_os("GALARIS_THUMBNAIL_ROOT"){
+    {
         let url=format!("{published}/thumbnail");
         let poll=format!("{url}?cached_only=true");
         let digest=hex::encode(Sha256::digest(format!("document://{id}/attachments/{key}")));
-        let file=PathBuf::from(root).join(&digest[..2]).join(&digest[2..4]).join(format!("{digest}.webp"));
+        let file=thumbnail_root.join(&digest[..2]).join(&digest[2..4]).join(format!("{digest}.webp"));
         store.files.push(file.clone());
         assert_eq!(status(&poll,&owner_token).await, StatusCode::NOT_FOUND);
         assert!(!file.exists());
@@ -501,6 +514,18 @@ async fn postgres_document_text_editor_resolves_inline_bytes_with_current_acl() 
         assert_eq!((preview.width(),preview.height()),(2,1));
         assert_eq!(bytes.as_ref(),fs::read(file).unwrap().as_slice());
         assert_eq!(status(&poll,&reader_token).await,StatusCode::FORBIDDEN);
+        // Check the same cached derivative through a managed agent. Revoking
+        // its grant must take effect even while the owner can still read it.
+        let as_agent = format!("{poll}&agent_id={reader_agent}");
+        sqlx::query("INSERT INTO share_grants(id,share_id,agent_id,can_write)
+            VALUES(gen_random_uuid(),$1,$2,false)")
+            .bind(share).bind(reader_agent).execute(&pool).await.unwrap();
+        assert_eq!(status(&as_agent, &reader_token).await, StatusCode::OK);
+        assert_eq!(status(&poll, &reader_token).await, StatusCode::FORBIDDEN);
+        sqlx::query("DELETE FROM share_grants WHERE share_id=$1 AND agent_id=$2")
+            .bind(share).bind(reader_agent).execute(&pool).await.unwrap();
+        assert_eq!(status(&as_agent, &reader_token).await, StatusCode::FORBIDDEN);
+        assert_eq!(status(&poll, &owner_token).await, StatusCode::OK);
     }
     server.abort();
 }

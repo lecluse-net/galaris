@@ -274,16 +274,39 @@ impl Plan {
         }
         let pool = pool.clone();
         let owner = self.body["owner"].clone();
+        let agent = self.agent;
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(2)).await;
-                let done=sqlx::query_scalar::<_,bool>("SELECT NOT EXISTS(SELECT FROM work w JOIN connections c ON c.id=$2 AND c.agent_id=w.agent_id AND c.active
-                     WHERE w.id=$1 AND w.deleted_at IS NULL AND NOT w.cancel_requested AND w.status NOT IN ('SUCCESS','ERROR')
-                       AND w.data#>>'{_agent_run_identity,request_run_id}'=$3)")
-                    .bind(id.0).bind(id.2).bind(id.1.to_string()).fetch_one(&pool).await.unwrap_or_else(|error| {
-                        tracing::warn!(%error, "Could not check browser session ownership");
-                        false
-                    });
+                // Parking an approval releases the active identity. The retry
+                // still owns this run until its successor takes over, including
+                // the interval between a decision and the next lease.
+                let done = sqlx::query_scalar::<_, bool>(
+                    "SELECT NOT EXISTS(
+                        SELECT FROM work w
+                        JOIN connections c ON c.id=$2 AND c.agent_id=w.agent_id AND c.active
+                        WHERE w.id=$1 AND w.agent_id=$4 AND w.deleted_at IS NULL
+                          AND NOT w.cancel_requested AND w.status NOT IN ('SUCCESS','ERROR')
+                          AND (w.data#>>'{_agent_run_identity,request_run_id}'=$3
+                            OR (w.status='DISPATCH' AND w.lease_token IS NULL
+                              AND NOT (w.data ? '_agent_run_identity')
+                              AND EXISTS(
+                                SELECT FROM work_attempts p
+                                WHERE p.work_id=w.id AND p.attempt_number=w.attempt_count
+                                  AND p.status='WAITING_APPROVAL' AND p.finished_at IS NOT NULL
+                                  AND w.data#>'{native_retry,previous_attempt}'=to_jsonb(p.id)
+                                  AND p.data#>>'{agent_run,request_run_id}'=$3))))",
+                )
+                .bind(id.0)
+                .bind(id.2)
+                .bind(id.1.to_string())
+                .bind(agent)
+                .fetch_one(&pool)
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "Could not check browser session ownership");
+                    false
+                });
                 {
                     let mut owners = OWNERS.lock().unwrap();
                     if !done && owners.get(&id).is_some_and(|t| *t > Instant::now()) {

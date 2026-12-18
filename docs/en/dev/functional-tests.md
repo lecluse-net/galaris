@@ -43,7 +43,8 @@ expired lease must preserve the routing decision and avoid creating a second
 contact. Archiving the project task during a pause must block a resume without
 changing the revision. If another role takes over the task edit privilege before
 execution, the work item must return to a paused state. The same work item can
-resume once the privilege is restored.
+resume once the privilege is restored. Reading an approval request while the
+scheduler rechecks it and then answering it must succeed without a deadlock.
 
 Run `make tests ARGS=postgres_work_http_run_uses_the_native_worker` to check
 that a tool receipt arriving after lease expiry prevents a second execution.
@@ -57,6 +58,13 @@ role. A project owner who retries work assigned to another user’s agent must
 retain permission to manage that agent. Retrying after access is restored must
 add exactly one call.
 
+The `postgres_document_text_editor_resolves` and `postgres_project_tasks`
+filters cover attachments. The first requires a disposable cache. Revoking a
+share must block the selected user or agent from reading a cached preview
+while the owner retains access. When several tasks reference a file, each revoked
+path must stop serving its data. Source lookup must keep finding an authorized
+task until the last reference is removed.
+
 Run `make tests ARGS=postgres_work_http_file_copy_requires` to check transfers
 with the pinned Claude client. The private Chat must receive the current work
 item’s file contents. The client must be unable to send another work item’s
@@ -64,7 +72,8 @@ file. The same test covers image reading and voice message delivery.
 
 Run `make tests ARGS=postgres_work_http_browser_session_is_private` to exercise
 a historical work item with Chromium on an isolated site. The test requires
-all six approvals and tracks progress between requests. It checks that the
+all six approvals and tracks progress between requests. The form must stay
+open while the second decision is pending. The test checks that the
 agent owns the screenshot, another agent cannot reuse the session, and the
 browser releases the session when the work ends.
 
@@ -2376,10 +2385,17 @@ using a synthetic provider.
 that it cannot remove the current catalogue's portrait and that its temporary URL is released.
 
 `front/browser-tests/agents.spec.mjs` also exercises the agent form during a harness
-switch. An active work prevents any write, including when other work items are paused.
+switch. An active work item prevents any write, including when other work items are paused.
 Closing the dialog preserves paused work items. When paused work items are the only blockers,
 confirmation terminates them before saving. The journey also covers switching with
 no blocking work items and preventing a save when the blocker check fails.
+
+The Rust filter `postgres_work_http_explicit_exec_reopens_historical` checks this
+confirmation while the scheduler reviews a pending approval. Termination must
+succeed, invalidate the request and prevent a late answer from restarting the work.
+The `postgres_harness_catalogue_keeps_disabled_selections` filter revokes the
+manager’s API token during the blocker check. The API must reject the termination
+with HTTP 401 and leave the work item paused.
 
 The synthetic `planner_boundaries_corpus.json` contains 24 granularity cases:
 ordered collections, partial recovery, unknown sizes, small batches, complex coherent work items,

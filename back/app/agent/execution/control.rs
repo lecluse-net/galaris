@@ -68,8 +68,10 @@ pub(super) async fn chain(
     root: Uuid,
     write: bool,
 ) -> Result<Vec<Run>, Code> {
+    // Work holds its own row while rechecking the manager. Keep both
+    // identity checks compatible before locking the execution's owner.
     ctx.actor
-        .lock_identity(tx, &HeaderMap::new())
+        .lock_shared_identity(tx, &HeaderMap::new())
         .await
         .map_err(|_| "forbidden")?;
     let mut run = root;
@@ -90,7 +92,19 @@ pub(super) async fn chain(
             if owner != Some(ctx.actor.user.id) {
                 return Err("not_found");
             }
-            direct_grant(ctx, tx).await?;
+            // The identity is already pinned. Do not upgrade the shared lock
+            // when two readers of the same direct execution arrive together.
+            if !crate::core::authorize::lock_any(
+                tx,
+                ctx.actor.user.id,
+                ctx.actor.role_id,
+                DIRECT_PRIVILEGES,
+            )
+            .await
+            .map_err(|_| "forbidden")?
+            {
+                return Err("forbidden");
+            }
         } else if !profile_controls::access(tx, ctx.actor, run).await? {
             return Err("forbidden");
         }
