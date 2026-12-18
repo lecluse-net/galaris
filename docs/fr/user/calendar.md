@@ -131,11 +131,21 @@ Le travail reçoit aussi les dates, le fuseau, le lieu et le contexte complet de
 avec les dernières modifications disponibles au lancement. Chaque occurrence répétée possède
 sa propre exécution, sans doublon lors d’une nouvelle lecture ou d’une reprise.
 
-Les rappels VALARM et les lancements déjà configurés conservent leurs horaires et leurs
-instructions ; ils remplacent le lancement par défaut pour l’occurrence concernée.
-Si un lancement anticipé a été manqué au-delà de son délai de rattrapage, il est reporté au
-début de l’événement, avec le même identifiant pour éviter une double admission. Un lancement
-déjà admis n’est pas redémarré au début de l’événement.
+### Suivre une échéance depuis le Chat privé
+
+« Je dois rendre le dossier le 15 janvier à 10 h, heure de Paris. Préviens-moi le 13 à
+10 h et demande-moi le 14 à 10 h si le dossier est prêt. » L’agent peut vérifier son agenda
+personnel, préciser la date avec vous et confier la programmation à un Travail. Le rappel et
+la relance ont chacun leur horaire. Une autorisation peut être nécessaire pour la relance.
+Vous pouvez vérifier les deux horaires dans le détail de l’événement. Un horaire confirmé
+indique qu’un lancement est prévu. Le message privé dépend ensuite des droits du Travail
+et de la disponibilité de votre conversation avec l’agent.
+
+Les rappels et les actions remplacent le lancement par défaut pour l’occurrence concernée.
+Après une interruption, si le délai de rattrapage est dépassé et que l’événement reste à venir,
+l’agent peut encore traiter le rappel de son agenda interne dès la reprise. Les actions
+explicites, les processus et les agendas externes conservent le report au début de l’événement.
+Le lancement garde son identifiant et un travail déjà admis ne redémarre pas au début de l’événement.
 Les réglages d’activation de l’agenda, de la connexion et des exécutions restent applicables, ainsi que la
 politique de retard maximal. Les travaux utilisent l’agent de la connexion et ses autorisations.
 

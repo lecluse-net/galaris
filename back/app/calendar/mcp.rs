@@ -246,13 +246,14 @@ impl Permit {
         let mut result = vec![];
         for feed in rows {
             let mut item = json!(feed.project(Some(key), true).map_err(domain)?);
+            item["personal"] = json!(item["agent_id"] == self.agent && item["source_kind"] == "internal");
             item.as_object_mut()
                 .ok_or(InferenceError::Storage)?
                 .remove("connection_id");
             result.push(item);
         }
         if self.memory.is_some() {
-            result.push(json!({"id":null,"code":"memory","source_kind":"memory","label":"Memory","writable":false,
+            result.push(json!({"id":null,"code":"memory","source_kind":"memory","label":"Memory","writable":false,"personal":false,
                 "actions_enabled":false,"informational":true,"selection":"calendar_events(include_memory=True)"}));
         }
         Ok(Value::Array(result))

@@ -92,6 +92,32 @@ pub(super) async fn resolve_schedule(
     Ok(false)
 }
 
+// Snapshot the actual projection in the write transaction. An implicit start,
+// another action and a manual relaunch are never proof of a requested alarm.
+async fn next_trigger(
+    tx: &mut Tx<'_>,
+    event: Uuid,
+    action: Option<Uuid>,
+) -> Result<Option<DateTime<Utc>>, InferenceError> {
+    sqlx::query_scalar(
+        "SELECT min(t.occurrence_at) FROM public.calendar_triggers t
+         JOIN public.calendar_events e ON e.id=t.event_id AND e.revision=t.event_revision
+         JOIN public.calendar_feeds f ON f.id=e.calendar_id AND f.id=t.calendar_id
+         JOIN public.connections c ON c.id=f.connection_id
+         WHERE e.id=$1 AND e.deleted_at IS NULL AND NOT e.conflict
+           AND c.active AND f.active AND f.actions_enabled AND f.deleted_at IS NULL
+           AND t.status='scheduled' AND t.completed_at IS NULL AND t.launch_number=0
+           AND t.work_id IS NULL AND t.process_run_id IS NULL AND t.occurrence_at>clock_timestamp()
+           AND CASE WHEN $2::uuid IS NULL THEN t.action_key LIKE 'ical:%'
+                    ELSE t.action_key=$2::uuid::text END",
+    )
+    .bind(event)
+    .bind(action)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(storage)
+}
+
 pub(super) async fn present(
     tx: &mut Tx<'_>,
     agent: i32,
@@ -112,6 +138,7 @@ pub(super) async fn present(
         .remove("process_definition_id");
     result["process_code"] = json!(process.as_ref().and_then(|v| v.code.as_ref()));
     result["process_label"] = json!(process.as_ref().map(|v| &v.label));
+    result["next_reminder_at"] = json!(next_trigger(tx, receipt.event_id, None).await?);
     Ok(result)
 }
 
@@ -283,5 +310,7 @@ pub(crate) async fn apply(
     let (result, _) = event_commands::write_action_in(tx, &feed, event.id, action, data, key, None)
         .await
         .map_err(domain)?;
-    Ok(json!(result))
+    let mut receipt = json!(result);
+    receipt["next_trigger_at"] = json!(next_trigger(tx, event.id, Some(result.id)).await?);
+    Ok(receipt)
 }

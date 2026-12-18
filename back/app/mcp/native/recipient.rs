@@ -126,15 +126,15 @@ pub(super) async fn bind(
     let mut schema = delegation::message_schema();
     schema["required"] = serde_json::json!(["user", "message"]);
     schema["properties"]["wait_for_reply"] = serde_json::json!({"type":"boolean","default":false});
-    let targets = "user:[0-9]{1,10}|[0-9a-f-]{36}";
+    let targets = "requester|user:[0-9]{1,10}|[0-9a-f-]{36}";
     let (description, pattern) = if grant.peer {
         (
-            "On internal Chat, message your requester by their exact user:<ID> or Chat UUID. For an agent:<ID> from agent_list set wait_for_reply=true to delegate a text contribution instead.",
+            "For private delivery to the human requester use user=requester (or their exact user:<ID> or Chat UUID), omit wait_for_reply. For an agent:<ID> from agent_list set wait_for_reply=true to delegate a text contribution instead.",
             format!("^({targets}|agent:[0-9]{{1,10}})$"),
         )
     } else {
         (
-            "On internal Chat, message your requester by their exact user:<ID> or Chat UUID. No other recipient or channel is available.",
+            "Send to the human requester's private internal Chat with user=requester (or their exact user:<ID> or Chat UUID). Omit wait_for_reply. No other recipient or channel is available.",
             format!("^({targets})$"),
         )
     };
@@ -162,14 +162,15 @@ struct Request {
 impl Grant {
     pub(super) fn arguments(&self, args: Value) -> Result<Value, InferenceError> {
         let invalid = InferenceError::InvalidRequest(
-            "Use the requester's exact Chat identity and omit wait_for_reply.",
+            "Use user=requester for private Chat delivery and omit wait_for_reply.",
         );
         let req: Request = serde_json::from_value(args)
             .map_err(|_| InferenceError::InvalidRequest("Invalid Chat recipient."))?;
         if req.wait_for_reply
             || req.channel.as_deref().is_some_and(|s| s != "internal")
             || req.service_code.as_deref().is_some_and(|s| s != "chat")
-            || (req.user != format!("user:{}", self.requester)
+            || (req.user != "requester"
+                && req.user != format!("user:{}", self.requester)
                 && req.user != self.sender.to_string())
         {
             return Err(invalid);

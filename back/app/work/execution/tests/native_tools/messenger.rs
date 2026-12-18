@@ -157,13 +157,27 @@ async fn check_recipient(
     for bad in [
         request(format!("user:{other}"), "internal"),
         request(sender.to_string(), "matrix"),
+        request("requester".into(), "matrix"),
     ] {
         assert!(matches!(
             invoke(&mut tx, ctx, &tool.binding, &bad).await?,
             Outcome::Rejected(_)
         ));
     }
-    let valid = request(sender.to_string(), "internal");
+    // Both forms resolve to the same personal Chat. Roll back the explicit
+    // address so the durable delivery below uses only the requester alias.
+    {
+        let mut probe = tx.begin().await?;
+        let explicit = request(sender.to_string(), "internal");
+        let Outcome::Completed(value) = invoke(&mut probe, ctx, &tool.binding, &explicit).await? else {
+            panic!("Expected explicit Chat identity to remain usable")
+        };
+        verify_receipt(&mut probe, ctx, &tool.binding, &explicit, &value).await?;
+    }
+    let valid = request("requester".into(), "internal");
+    let mut wait = request("requester".into(), "internal");
+    wait.arguments.insert("wait_for_reply".into(), json!(true));
+    assert!(matches!(invoke(&mut tx, ctx, &tool.binding, &wait).await?, Outcome::Rejected(_)));
     let Outcome::Completed(value) = invoke(&mut tx, ctx, &tool.binding, &valid).await? else {
         panic!("Expected one accepted message")
     };
@@ -179,8 +193,9 @@ async fn check_recipient(
             .is_err()
     );
     let sent: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM messenger_messages WHERE connection_id=$1")
+        sqlx::query_scalar("SELECT count(*) FROM messenger_messages WHERE connection_id=$1 AND messenger_room_id=$2")
             .bind(account)
+            .bind(room)
             .fetch_one(&mut *tx)
             .await?;
     assert_eq!(sent, 1);

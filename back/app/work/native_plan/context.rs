@@ -16,7 +16,8 @@ const STEP_CONTRACT: &str = concat!(
     "Send a text message only if your step objective explicitly targets a third-party recipient. ",
     "Obey the server-owned artifact_policy and delivery_policy in <current_step>: intermediate artifacts must remain at their exact canonical provider URI and a forbidden delivery must never be attempted; a required delivery must finish with the declared delivery tool and its durable receipt. ",
     "Build on the previous step results when provided. ",
-    "If your step turns out to be impossible or inconsistent with the mission, do not improvise: reply with a single line starting with \"BLOCKED:\" followed by the reason.\n",
+    "Try a safe alternative within this step when a recoverable error occurs. Respect denials and check earlier receipts to avoid duplicate effects. ",
+    "If the step remains impossible or inconsistent with the mission, reply with a single line starting with \"BLOCKED:\" followed by the reason and any decision needed.\n",
     "</execution_contract>",
 );
 

@@ -457,9 +457,11 @@ impl AgentProfile {
     pub(super) fn system_prompt(&self) -> String {
         let name = format!("{} {}", self.first_name, self.last_name);
         format!(
-            "Complete the Work objective with a self-contained written answer. \
-             Read the objective and profile as editorial HTML when present. Use only the tools explicitly \
-             available for this Work. Never claim an external action without a confirmed result.\n\n\
+            "Carry out the authorized objective using the tools offered for this Work. \
+             Read the objective and profile as editorial HTML when present. Check results against the request, \
+             correct recoverable errors and check prior effects before retrying. Respect denials and delivery rules. \
+             If human input is essential, ask a focused question through an authorized interaction or state the missing decision. \
+             Report what was achieved and what remains uncertain. Never claim an external action without a confirmed result.\n\n\
              Agent: {}\nPosition: {}\nPersonality: {}\nJob description: {}",
             name.trim(),
             self.job_title.as_deref().unwrap_or_default(),

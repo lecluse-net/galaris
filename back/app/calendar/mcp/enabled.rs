@@ -93,9 +93,13 @@ impl Permit {
             let actions = super::super::journal::event_actions(tx, event.id, key)
                 .await
                 .map_err(domain)?;
+            // Timing is a snapshot at write time. It can expire while a Work
+            // waits for a reply. Continue verifying every durable action field.
+            let mut saved = result.clone();
+            saved.as_object_mut().ok_or(InferenceError::Forbidden)?.remove("next_trigger_at");
             return actions
                 .into_iter()
-                .any(|action| json!(action) == *result)
+                .any(|action| json!(action) == saved)
                 .then_some(())
                 .ok_or(InferenceError::Forbidden);
         }

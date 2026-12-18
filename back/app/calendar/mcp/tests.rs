@@ -84,6 +84,7 @@ pub(crate) async fn check(
     let feed = feeds[0]["id"].as_i64().unwrap() as i32;
     assert!(feeds[0].get("connection_id").is_none());
     assert_eq!(feeds[0]["agent_id"], agent);
+    assert_eq!(feeds[0]["personal"], true);
     let event = Uuid::new_v4();
     sqlx::query("INSERT INTO public.calendar_events(id,calendar_id,uid,content_encrypted,content_hash,start_at,end_at)
         VALUES($1,$2,'test-meeting',$3,'hash','2030-01-07T09:00:00Z','2030-01-07T10:00:00Z')")
@@ -252,10 +253,11 @@ pub(crate) async fn check(
         let mut probe = probe.begin().await?;
         let name = "calendar_create_event";
         let binding = &tool(name).binding;
+        let year = chrono::Datelike::year(&Utc::now()) + 1;
         let create = request(
             name,
-            json!({"calendar_id":feed,"summary":"Review","uid":"test-review",
-            "start":"2030-01-07T10:00:00Z","end":"2030-01-07T11:00:00Z","timezone_name":"UTC"}),
+            json!({"calendar_id":feed,"summary":"Review","uid":"test-review","reminder_minutes_before":2880,
+            "start":format!("{year}-01-07T10:00:00Z"),"end":format!("{year}-01-07T11:00:00Z"),"timezone_name":"UTC"}),
         );
         let Outcome::Completed(value) =
             native::invoke_with_approval(&mut probe, ctx, binding, &create, key).await?
@@ -264,6 +266,22 @@ pub(crate) async fn check(
         };
         assert_eq!(value["uid"], "test-review");
         assert_eq!(value["revision"], 1);
+        assert_eq!(value["next_reminder_at"], format!("{year}-01-05T10:00:00Z"));
+        {
+            let mut disabled = probe.begin().await?;
+            sqlx::query("UPDATE public.calendar_feeds SET actions_enabled=false WHERE id=$1")
+                .bind(feed).execute(&mut *disabled).await?;
+            let mut fields = create.arguments.clone();
+            fields.insert("uid".into(), json!("no-agent-reminder"));
+            let call = request(name, Value::Object(fields));
+            let Outcome::Completed(saved) =
+                native::invoke_with_approval(&mut disabled, ctx, binding, &call, key).await?
+            else {
+                panic!("An ordinary event can still be saved")
+            };
+            assert_eq!(saved["state"], "created");
+            assert_eq!(saved.get("next_reminder_at"), Some(&Value::Null));
+        }
         assert!(value.get("process_definition_id").is_none());
         native::verify_receipt_with_key(&mut probe, ctx, binding, &create, &value, Some(key))
             .await?;
@@ -274,7 +292,7 @@ pub(crate) async fn check(
         let count:i64=sqlx::query_scalar("SELECT count(*) FROM public.calendar_events WHERE calendar_id=$1 AND uid='test-review'")
            .bind(feed).fetch_one(&mut *probe).await?;
         assert_eq!(count, 1);
-        Box::pin(enabled_mutations(&mut probe, ctx, key, account, feed)).await?;
+        Box::pin(enabled_mutations(&mut probe, ctx, key, account, feed, year)).await?;
         {
             let mut scheduled = probe.begin().await?;
             sqlx::query(
@@ -537,6 +555,7 @@ async fn enabled_mutations(
     key: &Encryption,
     account: i32,
     feed: i32,
+    year: i32,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut probe = tx.begin().await?;
     sqlx::query("INSERT INTO public.connection_function_state(connection_id,function_name,enabled,state)
@@ -546,7 +565,7 @@ async fn enabled_mutations(
     for (name, fields) in [
         (
             "calendar_action_set",
-            json!({"instructions":"Prepare an outline"}),
+            json!({"instructions":"Prepare an outline","offset_minutes":-1440}),
         ),
         (
             "calendar_update_event",
@@ -573,6 +592,12 @@ async fn enabled_mutations(
         };
         native::verify_receipt_with_key(&mut probe, ctx, &def.binding, &call, &value, Some(key))
             .await?;
+        match name {
+            "calendar_action_set" => assert_eq!(value["next_trigger_at"], format!("{year}-01-06T10:00:00Z")),
+            "calendar_update_event" => assert_eq!(value["next_reminder_at"], format!("{year}-01-05T10:00:00Z")),
+            "calendar_delete_event" => assert_eq!(value.get("next_reminder_at"), Some(&Value::Null)),
+            _ => unreachable!(),
+        }
         assert!(
             native::invoke_with_approval(&mut probe, ctx, &def.binding, &call, key)
                 .await

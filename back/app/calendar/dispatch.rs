@@ -323,8 +323,18 @@ pub(super) async fn admit(
             return Ok(());
         }
         snapshot.payload["missed_notification_at"] = json!(row.occurrence_at);
-        snapshot.payload["fallback_at"] = json!(observed.start);
-        scheduled = observed.start;
+        // A personal alarm is still useful before the deadline. Keep the
+        // original trigger and the start-time fallback for explicit actions,
+        // subscribed calendars and Processes with their own lateness policy.
+        scheduled = if feed.source_kind == "internal"
+            && row.action_key.starts_with("ical:")
+            && event.process_definition_id.is_none()
+        {
+            now.min(observed.start)
+        } else {
+            observed.start
+        };
+        snapshot.payload["fallback_at"] = json!(scheduled);
         if scheduled > now {
             let encrypted =
                 key.encrypt(&serde_json::to_string(&snapshot).map_err(|_| ApiError::internal())?);
@@ -343,6 +353,8 @@ pub(super) async fn admit(
         "rdates":ical::recurrence_dates(master,"RDATE",zone).map_err(invalid)?,
         "exdates":ical::recurrence_dates(master,"EXDATE",zone).map_err(invalid)?});
     snapshot.payload["calendar_source_kind"] = json!(feed.source_kind);
+    snapshot.payload["calendar_timezone"] = json!(feed.timezone);
+    snapshot.payload["is_alarm"] = json!(row.action_key.starts_with("ical:"));
     snapshot.payload["calendar_sync_state"] = json!(store::sync_state(&feed, &event));
     snapshot.payload["calendar_last_synced_at"] = json!(feed.last_synced_at);
     snapshot.payload["calendar_sync_error"] = json!(feed.last_error);

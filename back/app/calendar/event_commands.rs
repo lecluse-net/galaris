@@ -1059,7 +1059,7 @@ impl Anchor {
 
 #[derive(Serialize, sqlx::FromRow)]
 pub(super) struct Action {
-    id: Uuid,
+    pub(super) id: Uuid,
     event_id: Uuid,
     recurrence_key: Option<String>,
     anchor: String,

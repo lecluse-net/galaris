@@ -3,12 +3,14 @@ use std::net::SocketAddr;
 use crate::app::llm::embedded_anthropic;
 
 use super::*;
+mod calendar;
 mod console;
 mod documents;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Journey {
     Text,
+    Calendar,
     Console,
     Documents,
 }
@@ -48,6 +50,7 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
     let slot = Arc::new(std::sync::Mutex::new(String::new()));
     let directory = journey == Journey::Text && effort == "high";
     let upstream = match journey {
+        Journey::Calendar => Router::new().route("/v1/messages", post(calendar::serve)).with_state(slot.clone()),
         Journey::Console => Router::new().route("/v1/messages", post(console::serve)).with_state(slot.clone()),
         Journey::Documents => Router::new().route("/v1/messages", post(documents::serve)).with_state(slot.clone()),
         Journey::Text => Router::new().route("/v1/messages", post(anthropic_message)).with_state((calls.clone(), directory)),
@@ -170,6 +173,7 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
     if journey != Journey::Text {
         let worker = tokio::spawn(native_text::serve(pool.clone(), Some(encryption.clone()), shutdown.clone()));
         match journey {
+            Journey::Calendar => Box::pin(calendar::journey(&pool,client,base,agent,&bearer,slot)).await,
             Journey::Console => Box::pin(console::journey(&pool,client,base,agent,&bearer,&encryption,slot)).await,
             Journey::Documents => Box::pin(documents::journey(&pool,client,base,agent,&bearer,slot)).await,
             Journey::Text => unreachable!(),

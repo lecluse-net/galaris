@@ -134,9 +134,16 @@ est une donnée locale de l'événement et de sa série. À l'échéance, l'Agen
 en conservant les désactivations explicites. Une source en lecture seule peut porter des
 consignes locales. Les WorkItems restent soumises aux droits et politiques de leurs outils.
 
+Les reçus MCP indiquent en UTC la prochaine alarme programmée pour l’événement
+(`next_reminder_at`) ou le prochain déclenchement de l’action écrite (`next_trigger_at`).
+Ces valeurs reflètent la projection au moment de l’écriture. Une valeur nulle signale
+l’absence d’horaire futur pour ce type de déclenchement. La remise d’un message a son propre reçu.
+
 Le worker local examine les échéances toutes les dix secondes, indépendamment du réseau et
 des vues ouvertes. Il vérifie activation, révision, occurrence et politique de retard ; une
-échéance trop tardive est marquée `skipped`. L'admission utilise une clé stable. Une Work déjà
+échéance trop tardive est marquée `skipped`. Une alarme interne destinée à un Travail est
+rattrapée dès la reprise si l’événement est encore à venir. Les autres lancements anticipés
+hors délai conservent le repli au début de l’événement. L'admission utilise une clé stable. Une Work déjà
 créée dont le reçu a été perdu est retrouvée avant modification, reprise ou relance, sans
 nouvelle admission. Le contexte complet est figé à l'admission pour la Work et le reçu.
 L'admission d'un Process enregistre l'exécution, sa demande de démarrage et le reçu de l'Agenda

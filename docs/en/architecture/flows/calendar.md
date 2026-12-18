@@ -120,9 +120,15 @@ the deadline, Agenda admits the selected Process through `app.process.facade` or
 explicit deactivations. Read-only events may have local actions. work items retain ordinary tool
 permissions and policies.
 
+MCP write receipts include the event's next scheduled alarm (`next_reminder_at`) or the
+specific action's next trigger (`next_trigger_at`) in UTC at write time. Null means no
+future schedule of that kind was projected. Message delivery has a separate receipt.
+
 The local worker checks deadlines every ten seconds independently of providers or open views.
 It checks activation, revision, occurrence and lateness; overdue actions become `skipped`.
-Admission uses a stable key. work items whose admission receipts were lost are reconciled before
+An overdue internal alarm targeting a Work can run immediately if the event is still ahead.
+Other early launches past their grace period keep the event-start fallback.
+Admission uses a stable key. Work items whose admission receipts were lost are reconciled before
 edits/retries/relaunches. Full event context is frozen at admission for the work item and its receipt.
 Process admission records the run, its start job and the Agenda receipt in one transaction.
 Agent rights are verified at admission and at Process start. A rejection is recorded as a

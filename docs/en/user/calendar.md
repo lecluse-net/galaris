@@ -122,13 +122,22 @@ The title and description specify the expected work. The work item also receives
 timezone, location and complete event context, including updates available at launch time.
 Each recurring occurrence has its own execution without duplication on reads or recovery.
 
-Existing VALARM reminders and configured launches retain their timing and instructions;
-they replace the default launch for the applicable occurrence. Calendar, connection and
-execution activation settings and maximum lateness policies still apply. If an early launch
-misses its recovery window, it is rescheduled to the event start under the same identity to
-avoid duplicate admission. An already admitted launch does not restart at event start.
-Work items use the
-connection's agent and its ordinary permissions.
+### Follow a deadline in private Chat
+
+“My draft is due January 15 at 10 am Paris time. Remind me on January 13 at 10 am and
+ask me on January 14 at 10 am if it’s ready.” The agent can check its personal calendar,
+clarify the date and submit a Work to schedule both times. The follow-up may require
+approval. Check the event details for the reminder and the separate follow-up. A confirmed
+time means a launch is scheduled. Private delivery still depends on the Work's permissions
+and the availability of your direct Chat with the agent.
+
+Reminders and scheduled actions replace the default launch for that occurrence.
+If an outage exceeds the recovery window while the event is still ahead, a Work for an
+internal calendar alarm can start as soon as the server recovers. Explicit actions,
+Processes and external calendars keep the event-start fallback. The launch keeps its
+identity and an admitted Work does not restart when the event begins. Calendar, connection
+and execution settings and lateness policies still apply. Work items use the connection's
+agent and its ordinary permissions.
 
 Calendar-launched work items are background work, like Goal cycles. Discussion-originated work
 takes precedence in the queue, even when a calendar Work has been waiting longer. This

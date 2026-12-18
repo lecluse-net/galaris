@@ -1042,6 +1042,23 @@ async fn postgres_services_and_connections_http_preserves_settings_and_authority
     let receipt: Value = response.json().await.unwrap();
     assert_eq!(status, StatusCode::CREATED, "{receipt}");
     let due_event: Uuid = receipt["event_id"].as_str().unwrap().parse().unwrap();
+    // The alarm is two hours late after downtime, but there are still two
+    // hours to prepare. Admission must not be postponed until the deadline.
+    let deadline = Utc::now() + TimeDelta::hours(2);
+    let response = call(
+        Method::POST,
+        format!("/api/calendars/{local_calendar_id}/events"),
+        &owner_token,
+    )
+    .json(&json!({"summary":"Synthetic advance reminder","start":deadline,
+        "end":deadline+TimeDelta::minutes(20),"timezone":"UTC","reminder_minutes_before":240}))
+    .send()
+    .await
+    .unwrap();
+    let status = response.status();
+    let advance: Value = response.json().await.unwrap();
+    assert_eq!(status, StatusCode::CREATED, "{advance}");
+    let advance_event: Uuid = serde_json::from_value(advance["event_id"].clone()).unwrap();
     let stop = CancellationToken::new();
     let worker = tokio::spawn(calendar::serve_dispatch(
         pool.clone(),
@@ -1056,13 +1073,28 @@ async fn postgres_services_and_connections_http_preserves_settings_and_authority
             let row:(Uuid,String,Option<Uuid>,bool)=sqlx::query_as(
                 "SELECT id,status,work_id,completed_at IS NOT NULL FROM public.calendar_triggers WHERE event_id=$1"
             ).bind(due_event).fetch_one(&pool).await.unwrap();
-            if row.1!="scheduled" { break row; }
+            let pending:bool=sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM public.calendar_triggers
+                 WHERE event_id=$1 AND status='scheduled' AND occurrence_at<=now())"
+            ).bind(advance_event).fetch_one(&pool).await.unwrap();
+            if row.1!="scheduled" && !pending { break row; }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
     }).await;
     stop.cancel();
     worker.await.unwrap();
     let (trigger, state, work, complete) = result.unwrap();
+    let recovered: Vec<(String, bool, i64)> = sqlx::query_as(
+        "SELECT t.status, t.occurrence_at<e.start_at, count(w.id)
+         FROM public.calendar_triggers t JOIN public.calendar_events e ON e.id=t.event_id
+         LEFT JOIN public.work w ON w.id=t.work_id AND w.data->>'calendar_trigger_id'=t.id::text
+         WHERE t.event_id=$1 GROUP BY t.id,e.start_at",
+    )
+    .bind(advance_event)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(recovered, vec![("submitted".into(), true, 1)]);
     assert_eq!(state, "submitted");
     assert!(complete);
     let work = work.unwrap();

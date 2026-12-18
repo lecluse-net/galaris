@@ -1375,7 +1375,7 @@ pub(crate) const MEMORY_UPCOMING:Tool=read("memory_upcoming","List upcoming memo
 const CALENDAR: &[Tool] = &[
     read(
         "calendar_list",
-        "List calendars in the selected connection and its delegated scope.",
+        "List calendars. Use the returned id as calendar_id. For private reminders select your active personal=true agenda with writable and actions_enabled. Check its timezone. Delegated calendars run for their owner.",
     ),
     read(
         "calendar_events",
@@ -1391,13 +1391,13 @@ const CALENDAR: &[Tool] = &[
     ),
     Tool {
         name: "calendar_create_event",
-        description: "Create an event without sending invitations.",
+        description: "Create an event without invitations. Use zoned start/end and positive reminder_minutes_before for advance notice. Check next_reminder_at (UTC, null if no future alarm scheduled). This schedules a Work or linked Process, it does not confirm delivery. Reuse uid on retries.",
         default: State::Enabled,
         conversation: true,
     },
     action(
         "calendar_update_event",
-        "Update an event or recurrence scope at its current revision.",
+        "Update an event or recurrence scope at its current revision. Check next_reminder_at for the next scheduled alarm in UTC. clear_reminder removes alarms, not separate actions or the event itself.",
         true,
     ),
     action(
@@ -1415,7 +1415,7 @@ const CALENDAR: &[Tool] = &[
     ),
     action(
         "calendar_action_set",
-        "Schedule or update an agent action for an event.",
+        "Schedule a distinct follow-up or preparation on an event. Check calendar_actions first. Use negative offset_minutes before start, e.g. -1440 for 24 hours. Check next_trigger_at (UTC, null if none scheduled for this action). To change or stop it, use action_id, expected_revision and the desired active flag.",
         true,
     ),
 ];

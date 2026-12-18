@@ -359,6 +359,16 @@ impl ClaudeExecution {
         )?;
         let mut approval = None;
         if let Some(console) = console {
+            // Use the live admission clock only on the physical request.
+            // Deferred dispatch revalidates the frozen profile verbatim.
+            if console.definitions().any(|tool| tool.name == "calendar_list") {
+                request.system_prompt.push_str(&format!(
+                    "\n\nExecution started at {}. For a deadline, check the personal calendar and its local timezone. \
+                     Check existing reminders and actions before writing. Verify each authorized time in the receipt. \
+                     Keep scheduling, delivery and human acknowledgement distinct.",
+                    admitted_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                ));
+            }
             config.mounted_tools = Some(super::tools::MountedTools::Work(Box::new(console)));
             request.system_prompt.push_str("\n\nUse Galaris tools only for the requested Work. Wait for authorization when requested. Use run IDs returned in this Work only.");
         }
