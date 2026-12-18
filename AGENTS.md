@@ -27,8 +27,8 @@ Before any work:
 ### Product decisions and autonomy
 
 - The user owns product scope. Apply this boundary throughout discovery, BMAD,
-  planning, implementation and review. A suggestion, generated specification,
-  tool permission or command approval cannot expand the user's request.
+  planning, implementation and review. Only the user can expand the requested scope.
+- Run routine commands within the requested scope without asking for confirmation.
 - For a significant new feature, briefly state the concrete use case, smallest
   useful outcome, scale and exclusions. If these are unclear, ask one focused
   question and wait before making the affected decision. Respect scope already
