@@ -3,7 +3,8 @@ FROM mcr.microsoft.com/playwright:v1.62.1-noble@sha256:dcc5531e97840b9b5e794f281
 ENV NODE_ENV=production
 WORKDIR /opt/galaris-browser
 
-COPY package.json package-lock.json ./
+# Keep the runtime readable by pwuser even from a private source checkout.
+COPY --chmod=0644 package.json package-lock.json ./
 # Only Chromium is used; GStreamer Bad codecs belong to unused WebKit support.
 RUN apt-get update && apt-get upgrade -y \
     && apt-get purge -y gstreamer1.0-plugins-bad libgstreamer-plugins-bad1.0-0 \
@@ -14,7 +15,7 @@ RUN apt-get update && apt-get upgrade -y \
     && npm ci --omit=dev --no-audit --no-fund \
     && npm cache clean --force
 
-COPY *.mjs ./
+COPY --chmod=0644 *.mjs ./
 
 USER pwuser
 EXPOSE 3000

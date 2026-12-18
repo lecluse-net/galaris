@@ -206,6 +206,10 @@ COPY --from=service_catalog_source . /opt/galaris/service-catalog
 COPY --from=product_docs . /opt/galaris-documentation/docs/
 COPY --from=project_docs decisions/ /opt/galaris-documentation/project/decisions/
 COPY --from=project_docs plans/ /opt/galaris-documentation/project/plans/
+# A private source checkout can have root-only directories in the image.
+# These distributed resources must be readable by the installed data owner.
+RUN --network=none chmod -R go=rX /opt/galaris-documentation /opt/galaris/skills \
+    /opt/galaris/service-catalog /opt/galaris-bpmn
 COPY --from=console-bundle /bundle/ /opt/galaris-exec/
 COPY --from=console-editor-pack /vscode-archives/ /opt/galaris-editor-runtime/
 COPY --from=console-legacy-removal /console-legacy-removal.pyz /opt/galaris-exec/legacy-removal.pyz

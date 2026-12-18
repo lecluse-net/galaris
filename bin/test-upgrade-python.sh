@@ -3,13 +3,21 @@
 # an isolated git archive by test-upgrade.sh, never on a user's source path.
 set -Eeuo pipefail
 umask 077
-repo=$PWD
-source bin/test-network.sh
 site=$1
 version=$2
 revision=$3
 [[ "$site" == "$TMPDIR"/galaris-upgrade.?????? && -d "$site" && -O "$site" &&
    ! -L "$site" && ! -e "$site/.env" && ! -e "$site/.git" && -f "$site/back/tests/restore_probe.py" ]]
+# Freeze the candidate inputs together. A rebuild of the historical images
+# can take minutes. The operator files and docs checked at the end must be
+# the ones that entered the Rust build, even on a busy development checkout.
+repo=$site/candidate-sources
+mkdir -m 700 "$repo"
+git ls-files -co --exclude-standard -z -- Makefile bin back front docs galaris-exec \
+    project/decisions project/plans browser-executor ssh-executor code-executor \
+    compose{,.rust-tests,.postgres,.turn,.tools,.rust-only,.online}.yaml |
+    tar -c --null -T - | tar -xp -C "$repo"
+source "$repo/bin/test-network.sh"
 suffix=${site##*.}
 project="galaris-python-$UID-$$-${suffix,,}"
 export APP_NAME=$project COMPOSE_PROJECT_NAME=$project APP_ENV=test
@@ -52,9 +60,26 @@ cleanup() {
     remove_builder || failed=1
     if ((status)); then
         echo "Python $version rehearsal failed during $stage" >&2
+        if [[ -n "$(docker ps -aq --filter "name=^/$db$")" ]]; then
+            docker logs --tail 12 "$db" 2>&1 | awk -f "$repo/bin/redact-update-log.awk" >&2
+        fi
         if [[ -d artifacts/updates ]]; then
             for journal in artifacts/updates/update-*.log; do
-                [[ ! -f "$journal" ]] || tail -n 9 "$journal" >&2
+                [[ -f "$journal" ]] || continue
+                # The backend can emit hundreds of metrics after the failed
+                # command. Keep its original diagnostic in the test output.
+                awk '/status=command-started .*command=backend-startup-logs$/ {logs=1}
+                     /status=command-completed .*command=backend-startup-logs$/ {logs=0; next}
+                     !logs {print}' "$journal" | tail -n 18 >&2
+            done
+            docker ps -a --filter "label=com.docker.compose.project=$project" \
+                --format '{{.Names}} {{.Status}}' >&2
+            for service in code-executor browser-executor ssh-executor code-secrets browser-secrets; do
+                list=$(docker ps -aq --filter "label=com.docker.compose.project=$project" \
+                    --filter "label=com.docker.compose.service=$service" --filter status=exited)
+                for id in $list; do
+                    docker logs --tail 25 "$id" 2>&1 | awk -f "$repo/bin/redact-update-log.awk" >&2
+                done
             done
         fi
     fi
@@ -138,7 +163,12 @@ EOF
       galaris_net:
         aliases: [db-test]
     healthcheck:
+      # initdb starts a temporary socket-only server. Wait for the listener
+      # the application uses and allow a slow initial volume sync.
+      test: ["CMD", "pg_isready", "-q", "-h", "127.0.0.1", "-U", "testuser", "-d", "test_db"]
       interval: 1s
+      start_interval: 1s
+      start_period: 60s
 EOF
     fi
     cat <<EOF
@@ -180,10 +210,9 @@ previous=(docker compose "${files[@]}")
 note 'building the archived server'
 if [[ -z "${BUILDX_CONFIG:-}" ]]; then unset BUILDX_CONFIG; fi
 if [[ -z "${BUILDX_BUILDER:-}" ]]; then unset BUILDX_BUILDER; fi
-if run "${previous[@]}" build backend; then
-    :
-else
-    status=$?
+status=0
+run "${previous[@]}" build backend || status=$?
+if ((status)); then
     # A missing Docker overlay can survive --no-cache. Only this diagnostic
     # warrants one retry. Preserve the original output and never prune shared
     # layers, replace the operator's builder, or patch the archived Dockerfile.
@@ -214,6 +243,7 @@ for network in "$net" "$project-executor-net" "$project-egress"; do
     create_test_network "$network" --internal --label "$label"
 done
 docker volume create --label "$label" "$project-probe" >/dev/null
+note 'starting the disposable PostgreSQL server'
 if [[ "$mode" == embedded ]]; then
     run "${previous[@]}" up --no-deps -d --wait --wait-timeout 90 postgres
 else
@@ -363,8 +393,7 @@ mv project old-project
 cp -R "$repo/bin" bin
 cp "$repo"/{Makefile,compose.yaml,compose.postgres.yaml,compose.turn.yaml,compose.tools.yaml,compose.rust-only.yaml,compose.online.yaml} .
 for source in front browser-executor ssh-executor code-executor; do mv "$source" "old-$source"; done
-(cd "$repo" && git ls-files -co --exclude-standard -z -- docs project/decisions project/plans front browser-executor ssh-executor code-executor |
-    tar -c --null -T -) | tar -x
+cp -R "$repo"/{docs,project,front,browser-executor,ssh-executor,code-executor} .
 chmod -R a+rX docs project/decisions project/plans
 current=(docker compose -f compose.yaml -f compose.tools.yaml "${files[@]:2}")
 cat > compose.override.yaml <<EOF
@@ -387,14 +416,14 @@ mkdir candidate
 printf 'FROM %s\n' "$project-candidate" > candidate/Dockerfile
 cp .env original.env
 refuse() {
-    local expected=$1 status=0
+    local expected=$1 installed=${2-$old_id} status=0
     make update > "$site/refusal.log" 2>&1 || status=$?
     if (( !status )) || ! grep -Fq "$expected" "$site/refusal.log"; then
         tail -n 25 "$site/refusal.log" | awk -f "$repo/bin/redact-update-log.awk" >&2
         echo "Expected refusal: $expected" >&2
         return 1
     fi
-    test "$("${current[@]}" ps --all -q backend)" = "$old_id"
+    test "$("${current[@]}" ps --all -q backend)" = "$installed"
 }
 if [[ "$mode" == external ]]; then
     note 'rejecting migration of a live site without disrupting its session'
@@ -429,25 +458,33 @@ if [[ "$mode" == embedded ]]; then
     refuse 'Database target or encryption key mismatch'
     test "$(docker inspect --format '{{.State.Status}}' "$db")" = exited
     cp original.env .env
-    note 'resuming an interruption with both the stopped Python server and its inert Rust replacement'
-    # Delegate every operation to Docker except the exact removal at this
-    # boundary. The retry must reconcile the two real containers by identity.
+    # Only intercept removal of the identified old server. Simulate both a
+    # failed removal and a lost acknowledgment after Docker actually did it.
     mkdir interrupt
     cat > interrupt/docker <<'SH'
 #!/usr/bin/env bash
 if [[ "$#" == 2 && "$1" == rm && "$2" == "$PREVIOUS_SERVER" ]]; then
-    echo 'Injected interruption before retirement' >&2
+    if [[ "$INTERRUPT" == after ]]; then "$DOCKER_CLI" "$@" || exit $?; fi
+    echo "Injected interruption $INTERRUPT retirement" >&2
     exit 73
 fi
 exec "$DOCKER_CLI" "$@"
 SH
     chmod 700 interrupt/docker
-    DOCKER_CLI=$(command -v docker) PREVIOUS_SERVER="$old_id" PATH="$site/interrupt:$PATH" \
-        refuse 'Injected interruption before retirement'
-    [[ -d "artifacts/.dbadmin-pending/python-$old_id" ]]
-    grep -Eq 'stage=backend-reset .*exit_code=73 command=remove-previous-server' artifacts/updates/update-*.log
-    test "$(docker inspect --format '{{.State.Status}}' "$("${current[@]}" ps --all -q back)")" = created
-    verify_database work
+    remaining=$old_id
+    for moment in before after; do
+        note "resuming an interruption $moment removal of the Python server"
+        DOCKER_CLI=$(command -v docker) PREVIOUS_SERVER="$old_id" INTERRUPT=$moment PATH="$site/interrupt:$PATH" \
+            refuse "Injected interruption $moment retirement" "$remaining"
+        [[ -d "artifacts/.dbadmin-pending/python-$old_id" ]]
+        if [[ -n "$remaining" ]]; then
+            test "$(docker inspect --format '{{.State.Status}}' "$old_id")" = exited
+        fi
+        test "$(docker inspect --format '{{.State.Status}}' "$("${current[@]}" ps --all -q back)")" = created
+        verify_database work
+        remaining=
+    done
+    test "$(grep -h 'stage=backend-reset .*exit_code=73 command=remove-previous-server' artifacts/updates/update-*.log | wc -l)" = 2
 else
     note 'refusing an empty external database behind an unchanged connection'
     sql -d postgres <<'SQL'
@@ -481,8 +518,8 @@ SQL
         grep -Fq 'SQLSTATE 55P03' artifacts/updates/update-*.log
         verify_database "$table"
     )
+    test "$(docker inspect --format '{{.State.Status}}' "$old_id")" = exited
 fi
-[[ "$(docker inspect --format '{{.State.Status}}' "$old_id")" == exited ]]
 note 'running the direct offline source update'
 run make update
 check_rust() {

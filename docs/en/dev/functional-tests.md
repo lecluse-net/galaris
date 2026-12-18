@@ -1917,8 +1917,11 @@ For the Python sources, run `UPGRADE_FROM=0.3.1 make tests-upgrade` and
 `UPGRADE_FROM=9d41762d make tests-upgrade` (last Python `main`). These drills
 execute `make update` on disposable sites with embedded or external PostgreSQL.
 They compare historical work, identities, permissions and files and check the
-original session through the gateway. They cover refusal on a live site or with
-a different key and recovery from real DbAdmin lock contention.
+original session through the gateway. The Code and Browser executors must
+accept their original credentials after migration and replay. The drills
+check refusal on a live site, with a different key or with an empty external
+database. They exercise recovery from real DbAdmin lock contention and from
+an interruption immediately before or after removing the Python container.
 
 The historical upgrader tests document
 qualification of intermediate schemas, Memory separation and interruption after expansion.
