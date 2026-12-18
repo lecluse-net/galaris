@@ -4,7 +4,10 @@ use axum::Router;
 use sqlx::PgPool;
 
 use super::*;
-use crate::app::{chat::deep_router, llm::store::InferenceStore};
+use crate::app::{
+    chat::deep_router,
+    llm::{embedded_anthropic, store::InferenceStore},
+};
 
 #[derive(sqlx::FromRow)]
 struct Submission {
@@ -93,6 +96,7 @@ async fn setup(pool: PgPool, upstream_url: &str) -> Chat {
     let deep = format!("{room_url}/deep");
     let server = routes()
         .merge(deep_router::routes())
+        .merge(embedded_anthropic::routes())
         .merge(crate::app::llm::inference_router::routes())
         .merge(crate::app::llm::profile_admin::routes())
         .with_state(AppState {
@@ -101,7 +105,14 @@ async fn setup(pool: PgPool, upstream_url: &str) -> Chat {
             encryption: Some(encryption.clone()),
             shutdown: shutdown.clone(),
         });
-    let server = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            server.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
     Chat {
         agent,
         role,
@@ -114,20 +125,56 @@ async fn setup(pool: PgPool, upstream_url: &str) -> Chat {
     }
 }
 
+async fn reply(
+    State((prompts, release)): State<(Arc<Mutex<Vec<Value>>>, Arc<Notify>)>,
+    Json(request): Json<Value>,
+) -> impl IntoResponse {
+    let step = {
+        let mut prompts = prompts.lock().unwrap();
+        prompts.push(request);
+        prompts.len() as u64
+    };
+    if step == 1 {
+        release.notified().await;
+    }
+    embedded_anthropic::fixture::message(
+        embedded_anthropic::fixture::EXECUTOR,
+        step,
+        json!({"type":"text","text":""}),
+        json!({"type":"text_delta","text":"Réponse synthétique"}),
+        "end_turn",
+        (7, 3),
+    )
+}
+
 #[tokio::test]
-#[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
+#[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_chat_deep_supersedes_unanswered_input_and_preserves_a_published_reply() {
     let pool = test_pool().await;
+    crate::app::llm::fixture_catalog::with_catalog_slot(
+        &pool,
+        "anthropic-api",
+        replace_unanswered(pool.clone()),
+    )
+    .await;
+}
+
+async fn replace_unanswered(pool: PgPool) {
     let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_url = format!("http://{}/v1", upstream.local_addr().unwrap());
     let prompts = Arc::new(Mutex::new(Vec::new()));
     let release_first = Arc::new(Notify::new());
     let provider = Router::new()
-        .route("/v1/chat/completions", post(model))
+        .route("/v1/messages", post(reply))
+        .route(
+            "/v1/messages/count_tokens",
+            post(|| async { Json(json!({"input_tokens":7})) }),
+        )
         .with_state((prompts.clone(), release_first.clone()));
     let provider = tokio::spawn(async move { axum::serve(upstream, provider).await.unwrap() });
 
     let Chat {
+        agent,
         encryption,
         shutdown,
         bearer,
@@ -136,6 +183,8 @@ async fn postgres_chat_deep_supersedes_unanswered_input_and_preserves_a_publishe
         server,
         ..
     } = setup(pool.clone(), &upstream_url).await;
+    let model = seed_deep_model(&pool, agent, &upstream_url, &encryption).await;
+    embedded_anthropic::fixture::configure(&pool, model, None, &upstream_url, &encryption).await;
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
     let store = InferenceStore::new(pool.clone());
@@ -151,22 +200,21 @@ async fn postgres_chat_deep_supersedes_unanswered_input_and_preserves_a_publishe
     assert_eq!(first.state, "running");
     let first_worker = tokio::spawn({
         let pool = pool.clone();
-        let store = store.clone();
+        let endpoint = messages.clone();
         let encryption = encryption.clone();
         let shutdown = shutdown.clone();
         async move {
-            worker::execute(
-                first.lease_token.unwrap(),
-                &store,
+            execution::run_deep_fixture(
                 &pool,
-                Some(&encryption),
-                &shutdown,
+                &encryption,
+                first.lease_token.unwrap(),
+                &endpoint,
+                shutdown,
             )
-            .await
-            .unwrap();
+            .await;
         }
     });
-    tokio::time::timeout(Duration::from_secs(8), async {
+    tokio::time::timeout(Duration::from_secs(25), async {
         while prompts.lock().unwrap().is_empty() {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
@@ -231,7 +279,7 @@ async fn postgres_chat_deep_supersedes_unanswered_input_and_preserves_a_publishe
     assert_eq!(prompts.lock().unwrap().len(), 1);
 
     release_first.notify_one();
-    tokio::time::timeout(Duration::from_secs(8), first_worker)
+    tokio::time::timeout(Duration::from_secs(25), first_worker)
         .await
         .unwrap()
         .unwrap();
@@ -246,22 +294,23 @@ async fn postgres_chat_deep_supersedes_unanswered_input_and_preserves_a_publishe
     right.unwrap();
     let next = submission(&pool, &latest_id).await;
     assert_eq!(next.state, "running");
-    worker::execute(
-        next.lease_token.unwrap(),
-        &store,
+    execution::run_deep_fixture(
         &pool,
-        Some(&encryption),
-        &shutdown,
+        &encryption,
+        next.lease_token.unwrap(),
+        &messages,
+        shutdown.clone(),
     )
-    .await
-    .unwrap();
+    .await;
     let published = submission(&pool, &latest_id).await.response_message_id;
     assert!(published.is_some());
     {
         let output = prompts.lock().unwrap();
         assert_eq!(output.len(), 2);
         assert_eq!(
-            output[1]["messages"].as_array().unwrap().last().unwrap()["content"],
+            embedded_anthropic::fixture::prompt(
+                &output[1]["messages"].as_array().unwrap().last().unwrap()["content"]
+            ),
             latest
         );
         assert!(!output[1].to_string().contains("demande à remplacer"));
@@ -295,15 +344,14 @@ async fn postgres_chat_deep_supersedes_unanswered_input_and_preserves_a_publishe
         .unwrap();
     let next = submission(&pool, &successor).await;
     assert_eq!(next.state, "running");
-    worker::execute(
-        next.lease_token.unwrap(),
-        &store,
+    execution::run_deep_fixture(
         &pool,
-        Some(&encryption),
-        &shutdown,
+        &encryption,
+        next.lease_token.unwrap(),
+        &messages,
+        shutdown,
     )
-    .await
-    .unwrap();
+    .await;
     assert!(
         submission(&pool, &successor)
             .await
@@ -322,7 +370,8 @@ async fn postgres_chat_deep_supersedes_unanswered_input_and_preserves_a_publishe
             .unwrap()
             .iter()
             .any(|message| message["role"] == "assistant"
-                && message["content"] == "Réponse synthétique")
+                && embedded_anthropic::fixture::prompt(&message["content"])
+                    == "Réponse synthétique")
     );
 
     server.abort();

@@ -77,8 +77,13 @@ impl EmbeddedReceiptScope {
         // A resumed turn may share the same domain run and admission window.
         // The gateway owns its physical calls and keeps inference_attempt_id
         // null. The request event identifies their signed parent.
-        let rows: Vec<(Uuid, String)> = sqlx::query_as(
-            "SELECT c.id, c.status FROM public.llm_calls c
+        let rows: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
+            "SELECT c.id, c.status,
+                    CASE WHEN c.work_attempt_id IS NOT NULL AND c.status='completed'
+                              AND c.finish_reason='tool_use'
+                              AND c.tool_calls#>>'{0,status}' IN ('completed','rejected')
+                         THEN c.tool_calls#>>'{0,name}' END
+             FROM public.llm_calls c
              LEFT JOIN public.llm_call_events e ON e.call_id=c.id AND e.sequence=1
              WHERE agent_run_id = $1 AND agent_id = $2 AND llm_id = $3
                AND purpose = $4 AND correlation_ref = $5
@@ -105,7 +110,7 @@ impl EmbeddedReceiptScope {
         .await
         .map_err(|_| InferenceError::Storage)?;
 
-        let ids: Vec<_> = rows.iter().map(|(id, _)| *id).collect();
+        let ids: Vec<_> = rows.iter().map(|(id, ..)| *id).collect();
         let measurement = if ids.is_empty() {
             None
         } else {
@@ -125,10 +130,25 @@ impl EmbeddedReceiptScope {
 
 fn project(
     result: &mut AIResult,
-    rows: &[(Uuid, String)],
+    rows: &[(Uuid, String, Option<String>)],
     ids: Vec<Uuid>,
     measurement: Option<(f64, Usage)>,
 ) -> Result<(), InferenceError> {
+    // Work permits one tool per physical turn and never streams its private
+    // callback. Keep each settled name once, in first-use order, including
+    // effects committed before a later model failure. Deep has its own stream.
+    let mut names = Vec::new();
+    let mut count = 0;
+    for name in rows.iter().filter_map(|(_, _, name)| name.as_ref()) {
+        count += 1;
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    if count > 0 {
+        result.tools_used = names;
+        result.usage.tool_calls = count;
+    }
     if let Some((cost, mut usage)) = measurement {
         usage.tool_calls = result.usage.tool_calls;
         result.cost = cost;
@@ -136,8 +156,8 @@ fn project(
         result.metadata.insert("llm_call_ids".into(), json!(ids));
     }
     if result.success
-        && (!rows.iter().any(|(_, status)| status == "completed")
-            || rows.iter().any(|(_, status)| status == "running"))
+        && (!rows.iter().any(|(_, status, _)| status == "completed")
+            || rows.iter().any(|(_, status, _)| status == "running"))
     {
         return Err(InferenceError::Protocol(
             "Claude Agent completed without settled provider accounting.",
@@ -171,7 +191,10 @@ mod tests {
         let mut result = result();
         let failed = Uuid::new_v4();
         let successful = Uuid::new_v4();
-        let rows = [(failed, "failed".into()), (successful, "completed".into())];
+        let rows = [
+            (failed, "failed".into(), None),
+            (successful, "completed".into(), None),
+        ];
         result.usage.input_tokens = 999;
         result.usage.tool_calls = 2;
         project(
@@ -198,12 +221,34 @@ mod tests {
     }
 
     #[test]
+    fn work_keeps_settled_tools_when_the_final_model_request_fails() {
+        let mut result = result();
+        result.fail(InferenceError::Provider("Synthetic refusal"));
+        let rows = [
+            (Uuid::new_v4(), "completed".into(), Some("work_get".into())),
+            (
+                Uuid::new_v4(),
+                "completed".into(),
+                Some("work_update".into()),
+            ),
+            (Uuid::new_v4(), "completed".into(), Some("work_get".into())),
+            (Uuid::new_v4(), "failed".into(), None),
+        ];
+        let ids = rows.iter().map(|(id, ..)| *id).collect();
+        project(&mut result, &rows, ids, Some((0.0, Usage::default()))).unwrap();
+        assert_eq!(result.tools_used, ["work_get", "work_update"]);
+        assert_eq!(result.usage.tool_calls, 3);
+        assert!(result.messages.is_empty());
+        assert!(!result.success);
+    }
+
+    #[test]
     fn a_success_cannot_hide_missing_or_still_running_provider_calls() {
         let mut result = result();
         assert!(project(&mut result, &[], Vec::new(), None).is_err());
         let rows = [
-            (Uuid::new_v4(), "completed".into()),
-            (Uuid::new_v4(), "running".into()),
+            (Uuid::new_v4(), "completed".into(), None),
+            (Uuid::new_v4(), "running".into(), None),
         ];
         assert!(project(&mut result, &rows, Vec::new(), None).is_err());
         result.fail(InferenceError::Cancelled);

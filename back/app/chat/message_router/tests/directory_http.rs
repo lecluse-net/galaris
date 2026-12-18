@@ -1,4 +1,5 @@
 use super::*;
+mod deep;
 mod display;
 mod repository;
 mod approval;
@@ -111,7 +112,7 @@ async fn model_turn(State(fixture): State<Arc<Provider>>, Json(request): Json<Va
 }
 
 #[tokio::test]
-#[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
+#[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_chat_text_directory_rechecks_the_tool_before_delivery() {
     directory_journey(false).await;
 }
@@ -136,6 +137,18 @@ async fn directory_journey(approval_only: bool) {
             .unwrap(),
         "rust_test"
     );
+    if approval_only {
+        return exercise_directory(pool, true).await;
+    }
+    crate::app::llm::fixture_catalog::with_catalog_slot(
+        &pool,
+        "anthropic-api",
+        exercise_directory(pool.clone(), false),
+    )
+    .await;
+}
+
+async fn exercise_directory(pool: sqlx::PgPool, approval_only: bool) {
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
         .unwrap_or_else(|_| "synthetic legacy master passphrase 01".to_owned());
     let key = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
@@ -159,11 +172,19 @@ async fn directory_journey(approval_only: bool) {
         shutdown: shutdown.clone(),
     };
     let router = routes()
+        .merge(crate::app::llm::embedded_anthropic::routes())
         .merge(crate::app::chat::history_router::panel_routes())
         .merge(crate::app::llm::call_router::routes())
         .merge(crate::app::llm::run_usage::routes())
         .with_state(state.clone());
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
     let client = provider_transport().unwrap();
     let client = client.inner().unwrap();
     if approval_only {
@@ -182,6 +203,11 @@ async fn directory_journey(approval_only: bool) {
     });
     let router = Router::new()
         .route("/v1/chat/completions", post(model_turn))
+        .route("/v1/messages", post(deep::turn))
+        .route(
+            "/v1/messages/count_tokens",
+            post(|| async { Json(json!({"input_tokens":7})) }),
+        )
         .with_state(provider.clone());
     let model = tokio::spawn(async move { axum::serve(upstream, router).await.unwrap() });
     // The test runner mounts the disposable file store in the unit container.
@@ -218,6 +244,7 @@ async fn directory_journey(approval_only: bool) {
         VoiceStart,
     }
     use Scenario::*;
+    let mut deep_model = None;
     for scenario in [
         Read,
         Revoked,
@@ -443,7 +470,27 @@ async fn directory_journey(approval_only: bool) {
             };
             json!({"client_message_id":Uuid::new_v4(),"text":text,"expected_deep":false})
         } else if deep {
-            seed_deep_model(&pool, agent, &origin, &key).await;
+            if let Some(model) = deep_model {
+                sqlx::query(
+                    "UPDATE llm_profiles p SET text_standard_llm_id=$1 FROM agents a
+                             WHERE a.id=$2 AND p.id=a.profile_id",
+                )
+                .bind(model)
+                .bind(agent)
+                .execute(&pool)
+                .await
+                .unwrap();
+            } else {
+                let model = seed_deep_model(&pool, agent, &origin, &key).await;
+                crate::app::llm::embedded_anthropic::fixture::configure(
+                    &pool, model, None, &origin, &key,
+                )
+                .await;
+                deep_model = Some(model);
+            }
+            sqlx::query("INSERT INTO public.connection_function_state (connection_id,function_name,enabled,state)
+              VALUES ($1,'team_list',true,'enabled'),($1,'team_members',false,'disabled'),($1,'agent_list',false,'disabled')")
+                .bind(connection).execute(&pool).await.unwrap();
             json!({"client_message_id":Uuid::new_v4(),"text":"@deep List my teams.", "text_format":"composer"})
         } else {
             let text = if scenario == BadArguments {
@@ -477,6 +524,9 @@ async fn directory_journey(approval_only: bool) {
             let key = key.clone();
             let shutdown = shutdown.clone();
             tokio::spawn(async move {
+                if deep {
+                    return execution::run_deep_fixture(&pool, &key, id, &endpoint, shutdown).await;
+                }
                 worker::execute(
                     id,
                     &InferenceStore::new(pool.clone()),
@@ -488,16 +538,20 @@ async fn directory_journey(approval_only: bool) {
                 .unwrap()
             })
         };
-        let request = timeout(Duration::from_secs(8), requests.recv())
-            .await
-            .unwrap()
-            .unwrap();
+        let wait = Duration::from_secs(if deep { 25 } else { 8 });
+        let request = timeout(wait, requests.recv()).await.unwrap().unwrap();
         let tools = request["tools"].as_array().expect("native directory tools");
         assert_eq!(tools.iter().any(|t| t["function"]["name"] == "chat_screenshot"), screen);
         if let Some(tab) = &tab {
             tab.respond(&pool, round, scenario == Screenshot).await;
         }
-        if contact {
+        if deep {
+            assert_eq!(tools.len(), 1);
+            assert_eq!(
+                tools[0]["name"],
+                crate::app::services::team_directory::WIRE_NAME
+            );
+        } else if contact {
             assert!(tools.iter().any(|t| t["function"]["name"] == tool));
             assert!(!tools.iter().any(|t| matches!(
                 t["function"]["name"].as_str(),
@@ -522,7 +576,7 @@ async fn directory_journey(approval_only: bool) {
                 tools.iter().any(|t| t["function"]["name"] == "team_list"),
                 !hidden
             );
-            // Direct Chat and internal Deep share authorized directory reads.
+            // The ordinary Chat directory also offers an agent detail lookup.
             assert!(tools.iter().any(|t| t["function"]["name"] == "agent_get"));
             assert!(tools.iter().all(|t| matches!(
                 t["function"]["name"].as_str(),
@@ -535,14 +589,15 @@ async fn directory_journey(approval_only: bool) {
         // The same server always proposes team_list, even when it is hidden.
         // Chat must neither execute it nor create a pending authorization.
         if !hidden {
-            let continuation = timeout(Duration::from_secs(8), requests.recv())
-                .await
-                .unwrap()
-                .unwrap();
-            let output = continuation["messages"].as_array().unwrap().last().unwrap();
-            assert_eq!(output["role"], "tool");
-            assert_eq!(output["tool_call_id"], "call_directory");
-            let feedback = output["content"].as_str().unwrap();
+            let continuation = timeout(wait, requests.recv()).await.unwrap().unwrap();
+            let feedback = if deep {
+                deep::feedback(&continuation)
+            } else {
+                let output = continuation["messages"].as_array().unwrap().last().unwrap();
+                assert_eq!(output["role"], "tool");
+                assert_eq!(output["tool_call_id"], "call_directory");
+                output["content"].as_str().unwrap()
+            };
             assert!(!feedback.is_empty());
             if scenario == VoiceStart {
                 let session: Uuid = sqlx::query_scalar("SELECT id FROM voice_sessions WHERE created_by=$1 AND status='DIALING'")
@@ -656,10 +711,7 @@ async fn directory_journey(approval_only: bool) {
             }
             provider.release.notify_one();
         }
-        timeout(Duration::from_secs(8), task)
-            .await
-            .unwrap()
-            .unwrap();
+        timeout(wait, task).await.unwrap().unwrap();
         // The dashboard and the run accounting endpoint must agree with
         // the physical calls, including a locally rejected proposal.
         let api = base.strip_suffix("/chat/rooms").unwrap();
@@ -732,6 +784,9 @@ async fn directory_journey(approval_only: bool) {
             assert!(tools[0].get("result").is_none());
         }
         if deep {
+            let tool_id = tools[0]["id"].as_str().unwrap();
+            assert!(Uuid::parse_str(tool_id).is_ok());
+            assert!(!tools[0].to_string().contains(deep::CALL));
             let (_, reply, state, _) = deep_status(&pool, room, &body).await;
             let calls:i64=sqlx::query_scalar("SELECT count(*) FROM public.llm_calls WHERE deep_submission_id=$1 AND agent_run_id=$1 AND work_id IS NULL AND purpose='conversation.deep'").bind(round).fetch_one(&pool).await.unwrap();
             assert_eq!(calls, 2);

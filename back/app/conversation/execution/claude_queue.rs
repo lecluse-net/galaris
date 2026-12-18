@@ -147,7 +147,7 @@ async fn run_queue(
     while active.join_next().await.is_some() {}
 }
 
-async fn run_queued(
+pub(super) async fn run_queued(
     id: Uuid,
     is_resume: bool,
     store: &InferenceStore,

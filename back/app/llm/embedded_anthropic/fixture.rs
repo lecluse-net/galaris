@@ -2,6 +2,63 @@
 use axum::{http::header::CONTENT_TYPE, response::IntoResponse};
 use serde_json::{Value, json};
 
+/// Work uses the application's own loopback endpoint even when a test
+/// enters through a scheduler and does not otherwise serve an HTTP API.
+pub(crate) async fn gateway(
+    pool: &sqlx::PgPool,
+    key: &std::sync::Arc<crate::core::params::crypto::Encryption>,
+    shutdown: &tokio_util::sync::CancellationToken,
+) -> std::io::Result<tokio::task::JoinHandle<()>> {
+    let app = super::routes().with_state(crate::core::http::AppState {
+        pool: pool.clone(),
+        secure_cookies: false,
+        encryption: Some(key.clone()),
+        shutdown: shutdown.clone(),
+    });
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:8000").await?;
+    Ok(tokio::spawn(async move {
+        axum::serve(
+            socket,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    }))
+}
+
+pub(crate) async fn count_tokens() -> axum::Json<Value> {
+    axum::Json(json!({"input_tokens":7}))
+}
+
+pub(crate) fn answer(model: &str, step: usize, text: &str) -> axum::response::Response {
+    message(
+        model,
+        step as u64,
+        json!({"type":"text","text":""}),
+        json!({"type":"text_delta","text":text}),
+        "end_turn",
+        (7, 3),
+    )
+    .into_response()
+}
+
+pub(crate) fn propose(
+    model: &str,
+    step: usize,
+    name: &str,
+    arguments: Value,
+) -> axum::response::Response {
+    message(
+        model,
+        step as u64,
+        json!({"type":"tool_use","id":format!("toolu_{step}"),"name":name,"input":{}}),
+        json!({"type":"input_json_delta","partial_json":arguments.to_string()}),
+        "tool_use",
+        (7, 3),
+    )
+    .into_response()
+}
+
 pub(crate) fn message(
     model: &str,
     step: u64,

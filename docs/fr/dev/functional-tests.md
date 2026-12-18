@@ -41,6 +41,19 @@ travail en attente depuis Chat. La confirmation doit désigner ce travail et
 correspondre au message publié. Une confirmation altérée doit entraîner un
 conflit sans changer la révision.
 
+`make tests ARGS=postgres_chat_text_directory` rapproche le compteur d’usage
+des outils et le journal des appels, y compris si l’accès est retiré avant
+la publication. Les scénarios `postgres_agent_official_claude_deep_resumes`
+suivent la même proposition d’annuaire avant et après la décision humaine.
+Son identifiant public reste stable et la réponse tardive ne la compte pas
+deux fois. Ni les arguments ni le résultat privé ne figurent dans cette liste.
+
+`make tests ARGS=postgres_work_http_plan_` suit les étapes d’un plan jusqu’au
+compte rendu. Après un redémarrage du worker Work, un jalon déjà enregistré
+doit rester unique. Si le fournisseur refuse la requête suivante avec un
+code 422, l’étape doit échouer en conservant le jalon, le nom de l’outil et
+le coût engagé. Le journal doit contenir un seul appel refusé pour ce tour.
+
 Le filtre `make tests ARGS=postgres_work_http_explicit_exec` distingue deux
 parcours. Pour un nouveau Travail, Claude Agent doit utiliser le modèle de
 l’effort demandé ou le modèle standard de repli. Répéter le lancement doit

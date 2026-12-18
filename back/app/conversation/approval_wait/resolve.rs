@@ -218,6 +218,16 @@ async fn resolve_in(
             if updated.rows_affected() != 1 {
                 return Err(InferenceError::Forbidden);
             }
+            let call = pending
+                .call
+                .effect(pending.read, submission_id, pending.operation_id);
+            super::accounting::complete(
+                db,
+                encryption,
+                &call,
+                matches!(outcome, Resolution::Approved { .. }),
+            )
+            .await?;
         }
     }
 

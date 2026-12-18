@@ -31,6 +31,7 @@ use super::inference::{DeepClaim, DeepDriver, authorize_deep};
 type Tx<'a> = Transaction<'a, Postgres>;
 const MAX_SNAPSHOT_BYTES: usize = 1_048_576;
 
+pub(crate) mod accounting;
 #[cfg(test)]
 mod tests;
 
@@ -287,6 +288,7 @@ impl DeepTeamDirectory {
         if updated.rows_affected() != 1 {
             return Err(InferenceError::Forbidden);
         }
+        accounting::complete(db, &self.encryption, &call, outcome.succeeded()).await?;
         Ok(outcome)
     }
 }

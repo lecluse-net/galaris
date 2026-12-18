@@ -1697,3 +1697,5 @@ async fn deep_events(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::run_deep_fixture;

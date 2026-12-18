@@ -117,6 +117,15 @@ corriger le chemin. Si la transmission du reçu échoue après création du docu
 la révision reste enregistrée et une relance ne peut pas rejouer l'écriture.
 Deep garde ses autorisations propres.
 
+Pour un Work, le résultat énumère les outils dont l’appel a été traité,
+dans l’ordre de leur première utilisation. Le compteur inclut chaque appel,
+y compris les répétitions. Une erreur ultérieure du modèle conserve ces
+informations sans publier les arguments ni le contenu des reçus privés.
+La passerelle enregistre les refus HTTP 400 et 422 du fournisseur comme
+des requêtes invalides. Ce reçu interdit un nouvel envoi au fournisseur
+pour la même tentative signée, même si le SDK reformule la demande.
+Une tentative distincte conserve ses propres autorisations.
+
 ## Organisation du travail
 
 Dans un Travail direct autorisé, Claude peut solliciter une contribution
@@ -246,6 +255,12 @@ Pour un tour Deep ou une image reçue dans Chat, la façade commune ne publie la
 réponse qu’après les contrôles du domaine. L’aperçu en direct et le pilotage
 de Deep restent dans Chat. Une pièce jointe conserve l’URI du Service d’origine.
 Le consentement d’un contact externe ne donne aucun droit de lecture dans Chat.
+
+Pour les lectures d’annuaire de Claude Deep, le journal rattache chaque
+proposition à l’appel physique qui l’a produite. Le compteur la prend en
+compte une fois. Le reçu ou le refus met à jour son état sous le même
+identifiant opaque. Cette projection ne donne aucun droit d’exécution et ne
+contient ni identifiant fournisseur, ni arguments, ni contenu de l’annuaire.
 
 Pour un flux Deep continu, PostgreSQL conserve une seule référence de texte.
 Chaque lot passe par un contrôle d’accès avant son ajout au journal du run.

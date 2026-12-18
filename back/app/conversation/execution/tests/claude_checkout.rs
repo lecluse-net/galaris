@@ -137,6 +137,25 @@ async fn claude_checkout_with_ssh_receives_only_the_admitted_checkout() {
     );
     assert!(requests.lock().unwrap().is_empty());
 
+    // Only a published answer is a valid fork point. A later input
+    // supersedes any turn which still has no answer at the gateway.
+    gate.release.notify_one();
+    assert_eq!(
+        wait_deep_resolution(&pool, first_sub).await,
+        ("completed".into(), None)
+    );
+    gate.armed.store(true, Ordering::Release);
+    let (_, held_session, held) = admitted(
+        &pool,
+        send(Uuid::new_v4(), None, "@deep Pending checkout question.")
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(held_session, first_session);
+    tokio::time::timeout(Duration::from_secs(20), gate.entered.notified())
+        .await
+        .unwrap();
     let (_, resumed_session, resumed_sub) = admitted(
         &pool,
         send(Uuid::new_v4(), None, "@deep Continue the first checkout.")
@@ -151,8 +170,17 @@ async fn claude_checkout_with_ssh_receives_only_the_admitted_checkout() {
     );
     gate.release.notify_one();
     assert_eq!(
-        wait_deep_resolution(&pool, first_sub).await,
-        ("completed".into(), None)
+        wait_deep_resolution(&pool, held).await,
+        ("interrupted".into(), None)
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT response_message_id IS NULL FROM public.deep_submissions WHERE id=$1"
+        )
+        .bind(held)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
     );
     crate::app::conversation::deep_text_admission::pending_text::promote_ready(
         &pool,
@@ -297,6 +325,7 @@ async fn claude_checkout_with_ssh_receives_only_the_admitted_checkout() {
     let branch_history = wire[3]["messages"].to_string();
     assert!(branch_history.contains("Question for the first checkout"));
     assert!(branch_history.contains("Continue the fork"));
+    assert!(!branch_history.contains("Pending checkout question"));
     assert!(!branch_history.contains("Continue the first checkout"));
     assert!(!branch_history.contains("Question for the second checkout"));
 

@@ -39,6 +39,18 @@ from Chat. The acknowledgement must identify that Work and match the posted
 message. Changing the acknowledgement must return a conflict and leave the
 revision intact.
 
+`make tests ARGS=postgres_chat_text_directory` compares the tool usage count
+with the call journal, including revocation before delivery. The
+`postgres_agent_official_claude_deep_resumes` scenarios follow a directory
+proposal through a human decision. Its public ID stays stable and a late
+reply cannot count it twice. The tool list omits arguments and private results.
+
+`make tests ARGS=postgres_work_http_plan_` follows the steps of a plan through
+the final report. Restarting the Work worker must preserve a recorded milestone
+exactly once. If the provider rejects the next request with HTTP 422, the step
+must fail while retaining the milestone, tool name and incurred cost. The
+journal must show exactly one rejected call for that turn.
+
 Run `make tests ARGS=postgres_work_http_explicit_exec` to check two paths.
 For new Work, Claude Agent must use the model for the requested effort or
 the standard fallback. Repeating the launch must leave a single billed call.

@@ -26,7 +26,7 @@ use crate::{
 };
 
 use super::{
-    deep_tools::{valid_call_id, verify_list_prefix},
+    deep_tools::{accounting, valid_call_id, verify_list_prefix},
     execution::{claude_history::History, deep_event},
     inference::{DeepClaim, DeepDriver, authorize_deep, authorize_deep_parked},
 };
@@ -756,6 +756,7 @@ pub(super) async fn fail_waiting_approval(
     if updated.rows_affected() != 1 {
         return Err(InferenceError::Forbidden);
     }
+    accounting::reject_pending(db, original.submission_id).await?;
     deep_event(
         db,
         original.submission_id,

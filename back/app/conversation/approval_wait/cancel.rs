@@ -94,5 +94,6 @@ pub(crate) async fn cancel_waiting(
     if updated.rows_affected() != 1 {
         return Err(InferenceError::Forbidden);
     }
+    super::accounting::reject_pending(db, submission_id).await?;
     Ok(true)
 }

@@ -182,7 +182,7 @@ async fn postgres_chat_recipient_search_uses_contact_scope_and_current_channel_s
     let state = AppState {
         pool: pool.clone(),
         secure_cookies: false,
-        encryption: Some(encryption),
+        encryption: Some(encryption.clone()),
         shutdown: CancellationToken::new(),
     };
     let worker_handle = tokio::spawn(async move {
@@ -515,14 +515,19 @@ async fn postgres_chat_recipient_search_uses_contact_scope_and_current_channel_s
             "work", "exec", "plan", "standard", "high", "effort", "approve", "deep"
         ]}))
     );
-    assert_commands(
+    crate::app::llm::fixture_catalog::with_catalog_slot(
         &pool,
-        &client,
-        &commands,
-        &authorized,
-        room,
-        personal,
-        &stamp,
+        "anthropic-api",
+        assert_commands(
+            &pool,
+            &client,
+            &commands,
+            &authorized,
+            room,
+            personal,
+            &stamp,
+            &encryption,
+        ),
     )
     .await;
     // assert_commands ends with a non-internal driver and Deep enabled.
@@ -689,6 +694,7 @@ async fn assert_commands(
     room: Uuid,
     agent: i32,
     stamp: &str,
+    encryption: &Encryption,
 ) {
     let profile: i32 = sqlx::query_scalar(
         "INSERT INTO llm_profiles(code,label,created_at,updated_at)
@@ -733,6 +739,19 @@ async fn assert_commands(
         .execute(pool)
         .await
         .unwrap();
+    // A standard Chat model alone cannot start an embedded Deep session.
+    assert_eq!(
+        get(client, endpoint, owner).await,
+        (StatusCode::OK, json!({"commands": []}))
+    );
+    crate::app::llm::embedded_anthropic::fixture::configure(
+        pool,
+        model,
+        None,
+        "http://fixture.invalid/v1",
+        encryption,
+    )
+    .await;
     assert_eq!(
         get(client, endpoint, owner).await,
         (StatusCode::OK, json!({"commands": ["deep"]}))

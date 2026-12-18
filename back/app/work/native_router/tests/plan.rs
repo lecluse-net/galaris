@@ -1,33 +1,36 @@
 use std::sync::Mutex;
 
 use super::*;
+use crate::app::llm::{embedded_anthropic, fixture_catalog::with_catalog_slot};
+
+mod leaf;
 
 #[tokio::test]
-#[ignore = "requires the synchronized disposable Rust integration database"]
+#[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_work_http_plan_runs_one_leaf_and_synthesizes_the_parent() {
     planner_http(Scenario::Standard).await
 }
 
 #[tokio::test]
-#[ignore = "requires the synchronized disposable Rust integration database"]
+#[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_work_http_plan_inventory_expands_verified_items_in_order() {
     planner_http(Scenario::Inventory).await
 }
 
 #[tokio::test]
-#[ignore = "requires the synchronized disposable Rust integration database"]
+#[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_work_http_plan_inventory_retries_only_the_blocked_item() {
     planner_http(Scenario::Retry).await
 }
 
 #[tokio::test]
-#[ignore = "requires the synchronized disposable Rust integration database"]
+#[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_work_http_plan_inventory_closes_before_next_wave() {
     planner_http(Scenario::Closing).await
 }
 
 #[tokio::test]
-#[ignore = "requires the synchronized disposable Rust integration database"]
+#[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_work_http_plan_inventory_closes_unverified_discovery() {
     planner_http(Scenario::InvalidDiscovery).await
 }
@@ -53,13 +56,10 @@ async fn planner_http(scenario: Scenario) {
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();
-    assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT current_database()")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
-        "rust_test"
-    );
+    with_catalog_slot(&pool, "anthropic-api", exercise(pool.clone(), scenario)).await;
+}
+
+async fn exercise(pool: PgPool, scenario: Scenario) {
     let fixture = Uuid::new_v4().simple();
     let (owner, email) = user(&pool, &format!("plan-owner-{fixture}"), "en").await;
     let role = role(&pool, &format!("plan-edit-{fixture}")).await;
@@ -83,6 +83,11 @@ async fn planner_http(scenario: Scenario) {
     let observed = Arc::new(Mutex::new(Vec::new()));
     let provider_app = Router::new()
         .route("/v1/chat/completions", post(model))
+        .route("/v1/messages", post(leaf::serve))
+        .route(
+            "/v1/messages/count_tokens",
+            post(embedded_anthropic::fixture::count_tokens),
+        )
         .with_state((observed.clone(), scenario));
     let upstream = tokio::spawn(async move { axum::serve(listener, provider_app).await.unwrap() });
     let provider: i32 = sqlx::query_scalar(
@@ -90,7 +95,7 @@ async fn planner_http(scenario: Scenario) {
         VALUES($1,$2,2) RETURNING id",
     )
     .bind(format!("Synthetic plan {fixture}"))
-    .bind(upstream_url)
+    .bind(&upstream_url)
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -142,6 +147,8 @@ async fn planner_http(scenario: Scenario) {
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
         .unwrap_or_else(|_| "synthetic legacy master passphrase 01".to_owned());
     let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
+    embedded_anthropic::fixture::configure(&pool, models[1], None, &upstream_url, &encryption)
+        .await;
     let key = params::auth_key(&pool, &encryption).await.unwrap();
     // Each independent HTTP journey gets its own short-lived credential.
     let work_token = || token(owner, &email, role, &key);
@@ -152,10 +159,21 @@ async fn planner_http(scenario: Scenario) {
         encryption: Some(encryption.clone()),
         shutdown: shutdown.clone(),
     };
-    let http = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http = tokio::net::TcpListener::bind("127.0.0.1:8000")
+        .await
+        .unwrap();
     let base = format!("http://{}/api/work", http.local_addr().unwrap());
-    let server =
-        tokio::spawn(async move { axum::serve(http, routes().with_state(state)).await.unwrap() });
+    let app = routes()
+        .merge(embedded_anthropic::routes())
+        .with_state(state);
+    let server = tokio::spawn(async move {
+        axum::serve(
+            http,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
     let work_worker = tokio::spawn(native_text::serve(
         pool.clone(),
         Some(encryption.clone()),
@@ -685,66 +703,7 @@ async fn model(
     let above_limit = planning_messages.contains("Three-leaf fixture");
     let toolful = planning_messages.contains("Toolful leaf fixture");
     let tool = request["tools"][0]["function"]["name"].as_str();
-    let (delta, reason) = if request["tools"]
-        .as_array()
-        .is_some_and(|tools| tools.iter().any(|t| t["function"]["name"] == "file_create"))
-    {
-        assert_eq!(model, "fixture-plan-standard");
-        assert_eq!(request["tools"].as_array().unwrap().len(), 2);
-        let last = request["messages"].as_array().unwrap().last().unwrap();
-        if last["role"] == "user" {
-            let id = planning_messages
-                .split("collection_work galaris://work/")
-                .nth(1)
-                .unwrap()
-                .get(..36)
-                .unwrap();
-            let manifest = json!({"schema_version":"galaris.collection/v1","collection_work":format!("galaris://work/{id}"),
-                "complete":true,"item_count":3,"items":[
-                    {"key":"item-b","label":"First","inputs":{"name":"A & B"}},
-                    {"key":"item-a","label":"Second","inputs":{"name":"C"}},
-                    {"key":"item-c","label":"Third","inputs":{"name":"D"}}]});
-            let args = json!({"path":"data://","name":"Synthetic inventory","content":manifest.to_string()});
-            (
-                json!({"role":"assistant","tool_calls":[{"index":0,"id":"create_inventory","type":"function",
-                "function":{"name":"file_create","arguments":args.to_string()}}]}),
-                "tool_calls",
-            )
-        } else {
-            assert_eq!(last["role"], "tool");
-            let receipt: Value = serde_json::from_str(last["content"].as_str().unwrap()).unwrap();
-            assert!(receipt["uri"].as_str().unwrap().starts_with("data://"));
-            // An inventory can be valid but the model can return an unrelated URI.
-            let answer = if scenario == Scenario::InvalidDiscovery {
-                json!({"inventory_uri":format!("data://{}",Uuid::new_v4())})
-            } else {
-                json!({"inventory_uri":receipt["uri"]})
-            };
-            (
-                json!({"role":"assistant","content":answer.to_string()}),
-                "stop",
-            )
-        }
-    } else if tool == Some("team_list") {
-        assert_eq!(model, "fixture-plan-standard");
-        assert_eq!(request["tools"].as_array().unwrap().len(), 1);
-        let last = request["messages"].as_array().unwrap().last().unwrap();
-        if last["role"] == "user" {
-            (
-                json!({"role":"assistant","tool_calls":[{"index":0,"id":"read_directory","type":"function",
-                "function":{"name":"team_list","arguments":"{}"}}]}),
-                "tool_calls",
-            )
-        } else {
-            assert_eq!(last["role"], "tool");
-            assert_eq!(last["tool_call_id"], "read_directory");
-            assert!(last["content"].as_str().unwrap().contains("items"));
-            (
-                json!({"role":"assistant","content":"Synthetic directory results"}),
-                "stop",
-            )
-        }
-    } else if let Some(tool) = tool {
+    let (delta, reason) = if let Some(tool) = tool {
         let arguments = if model == "fixture-plan-low" {
             json!({"route":"PLAN","effort":"high","organization":"direct","language":"en"})
         } else if planning_messages.contains("Collection fixture.") {
@@ -823,47 +782,11 @@ async fn model(
             "tool_calls",
         )
     } else {
-        let last = request["messages"].as_array().unwrap().last().unwrap()["content"]
-            .as_str()
-            .unwrap();
-        let content = if model == "fixture-plan-standard"
-            && last.contains("Use the original synthetic method.")
-        {
-            "BLOCKED: Synthetic method unavailable."
-        } else if model == "fixture-plan-standard"
-            && matches!(scenario, Scenario::Retry | Scenario::Closing)
-            && planning_messages.contains("<collection_item>")
-            && planning_messages.contains("item-a")
-            && !observed.lock().unwrap().iter().any(|call| {
-                let text = call["messages"].to_string();
-                text.contains("<collection_item>") && text.contains("item-a")
-            })
-        {
-            "BLOCKED: Synthetic input unavailable."
-        } else if model == "fixture-plan-standard"
-            && scenario.closing()
-            && planning_messages.contains("Reconcile synthetic reports.")
-        {
-            if scenario == Scenario::InvalidDiscovery {
-                assert!(planning_messages.contains("Data inventory could not be verified"));
-                assert!(!planning_messages.contains("Synthetic leaf result"));
-            } else {
-                assert!(planning_messages.contains("Synthetic input unavailable."));
-                assert!(planning_messages.contains("Synthetic leaf result"));
-            }
-            assert!(!planning_messages.contains("inventory_uri"));
-            "Synthetic early report"
-        } else if model == "fixture-plan-standard" {
-            if planning_messages.contains("Reconcile synthetic reports.") {
-                assert!(planning_messages.matches("Synthetic leaf result").count() >= 3);
-                assert!(!planning_messages.contains("inventory_uri"));
-            }
-            "Synthetic leaf result"
-        } else {
-            assert_eq!(model, "fixture-plan-high");
-            "Synthetic plan final answer"
-        };
-        (json!({"role":"assistant","content":content}), "stop")
+        assert_eq!(model, "fixture-plan-high");
+        (
+            json!({"role":"assistant","content":"Synthetic plan final answer"}),
+            "stop",
+        )
     };
     let first = json!({"id":"plan_fixture","object":"chat.completion.chunk","created":1,
         "model":model,"choices":[{"index":0,"delta":delta,"finish_reason":null}]});

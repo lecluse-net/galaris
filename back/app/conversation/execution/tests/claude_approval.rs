@@ -487,6 +487,19 @@ async fn tool_uses(pool: &PgPool, deep: &DeepClaim) -> Value {
     .unwrap()
 }
 
+async fn public_tools(pool: &PgPool, deep: &DeepClaim) -> Vec<Value> {
+    sqlx::query_scalar(
+        "SELECT tool FROM public.llm_calls c
+         CROSS JOIN LATERAL jsonb_array_elements(c.tool_calls) WITH ORDINALITY AS tools(tool,pos)
+         WHERE c.deep_submission_id=$1 AND c.agent_run_id=$1
+         ORDER BY c.started_at,c.id,pos",
+    )
+    .bind(deep.submission_id)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
 struct BrowserFixture<'a> {
     pool: &'a PgPool,
     encryption: &'a Encryption,
@@ -661,6 +674,18 @@ async fn qualify(fixture: BrowserFixture<'_>, queue: &mut Queue) {
     .unwrap();
     assert!(reply.is_none());
     assert_eq!(uses, before_pause);
+    let mut tools = public_tools(pool, &deep).await;
+    assert_eq!(tools.len(), before_pause);
+    if prefix {
+        assert_eq!(tools[0]["name"], DirectoryRead::List.name());
+        assert_eq!(tools[0]["status"], "completed");
+    }
+    let proposal = tools.last().unwrap();
+    let public_id = Uuid::parse_str(proposal["id"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        proposal,
+        &json!({"id":public_id,"type":"function","name":probe.read.name(),"status":"pending"})
+    );
     let checkpoint = Checkpoint::read_encrypted(
         &sealed,
         encryption,
@@ -754,6 +779,8 @@ async fn qualify(fixture: BrowserFixture<'_>, queue: &mut Queue) {
         .await;
         directory_lock.take().unwrap().rollback().await.unwrap();
         remember::assert_cancelled_detail(client, &token, &review).await;
+        tools.last_mut().unwrap()["status"] = json!("rejected");
+        assert_eq!(public_tools(pool, &deep).await, tools);
         remember::assert_local_rule(pool, &room, connection, probe.read, true).await;
         return;
     }
@@ -780,6 +807,8 @@ async fn qualify(fixture: BrowserFixture<'_>, queue: &mut Queue) {
         mixed::revoke_list(pool, connection).await;
         queue.start();
         mixed::assert_revoked(pool, &deep, &probe, parked_traffic).await;
+        tools.last_mut().unwrap()["status"] = json!("rejected");
+        assert_eq!(public_tools(pool, &deep).await, tools);
         directory_lock.take().unwrap().rollback().await.unwrap();
         assert!(
             answer()
@@ -905,6 +934,8 @@ async fn qualify(fixture: BrowserFixture<'_>, queue: &mut Queue) {
     );
     let expected_operations = (1, 2, physical_before_pause + 1, 1);
     assert_eq!(operations(pool, &deep).await, expected_operations);
+    tools.last_mut().unwrap()["status"] = json!(if approved { "completed" } else { "rejected" });
+    assert_eq!(public_tools(pool, &deep).await, tools);
     let final_traffic = probe.traffic();
     assert_eq!(final_traffic.0, before_pause + 1);
     assert_eq!(tool_uses(pool, &deep).await, before_pause);
@@ -926,6 +957,7 @@ async fn qualify(fixture: BrowserFixture<'_>, queue: &mut Queue) {
     assert_eq!(probe.traffic(), final_traffic);
     assert_eq!(operations(pool, &deep).await, expected_operations);
     assert_eq!(decision(pool, &deep).await, finalized);
+    assert_eq!(public_tools(pool, &deep).await, tools);
     assert_eq!(tool_uses(pool, &deep).await, before_pause);
     if remember {
         remember::assert_decision(client, &token, &review, approved).await;

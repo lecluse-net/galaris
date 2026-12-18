@@ -110,6 +110,13 @@ document write lets the model correct the path. If receipt delivery fails
 after creation, the revision remains stored and a retry cannot replay the
 write. Deep keeps its own grants.
 
+For Work, the result lists settled tools in order of first use. The count
+includes every call, including repeated uses. A later model failure preserves
+this information without exposing arguments or private receipt contents.
+The gateway records upstream HTTP 400 and 422 responses as invalid requests.
+This receipt prevents another provider request for the same signed attempt,
+even when the SDK reformulates it. A separate attempt retains its own authority.
+
 ## Work organization
 
 In an authorized direct Work, Claude can request one text contribution with
@@ -231,6 +238,11 @@ For a Deep turn or an image received in Chat, the shared observer only
 publishes the answer after the domain checks have passed. Chat retains
 its own live Deep preview and steering controls. An attachment keeps the
 original Service URI. External contact consent grants no Chat read access.
+
+For Claude Deep directory reads, the journal attributes each proposal to
+the physical call that produced it. Usage counts it once. A receipt or
+refusal updates its status under the same opaque ID. This projection grants
+no execution rights and contains no provider ID, arguments or directory contents.
 
 PostgreSQL keeps one text reference per continuous Deep stream. Each batch
 passes an access check before it enters the run journal. An intervening

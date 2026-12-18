@@ -36,6 +36,9 @@ pub(crate) async fn check_gateway_attempt(
     let Some(attempt) = attempt else {
         return Ok(None);
     };
+    // The pinned SDK can submit a new request after a permanent 400/422,
+    // even with transport retries disabled. The settled rejection closes
+    // this signed attempt only. A new attempt keeps its own authority.
     let (run, input, active) = sqlx::query_as::<_, (Uuid, Option<Value>, bool)>(
         "SELECT i.id, CASE WHEN i.request ? 'run_file' THEN i.request END,
                 coalesce(i.status='running' AND i.generation=a.number AND a.status='running'
@@ -43,10 +46,18 @@ pub(crate) async fn check_gateway_attempt(
                   AND i.requester_user_id IS NOT DISTINCT FROM $2, false)
          FROM llm_inference_attempts a JOIN llm_inferences i ON i.id=a.inference_id
          WHERE a.id=$1
+           AND NOT EXISTS (
+               SELECT FROM llm_calls c
+               JOIN llm_call_events e ON e.call_id=c.id AND e.sequence=1
+               WHERE c.agent_run_id=$3 AND c.inference_attempt_id IS NULL
+                 AND c.status='failed' AND c.error='invalid_request'
+                 AND e.payload#>>'{producer,parent,attempt_id}'=a.id::text
+           )
          FOR SHARE OF i, a",
     )
     .bind(attempt)
     .bind(requester)
+    .bind(admission.run_id)
     .fetch_optional(db)
     .await?
     .ok_or(StoreError::LostLease)?;

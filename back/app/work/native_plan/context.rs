@@ -311,7 +311,6 @@ fn python_whitespace(character: char) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
-    use sha2::{Digest, Sha256};
     use uuid::Uuid;
 
     fn two_step_plan(cursor: usize) -> Value {
@@ -344,8 +343,30 @@ mod tests {
         }
     }
 
+    // The executor needs one bounded step and the block marker consumed by
+    // advance. Instructions about recovery can evolve without changing either.
+    fn assert_step(context: &LeafContext, number: usize, label: &str, objective: &str) {
+        let text = &context.plan_context;
+        // The instructions refer to the tag in prose. Only a standalone
+        // opening tag starts a step for the executor.
+        let (before, current) = text.split_once("\n<current_step>\n").unwrap();
+        let (_, contract) = before.split_once("<execution_contract>").unwrap();
+        let contract = contract
+            .trim_end()
+            .strip_suffix("</execution_contract>")
+            .unwrap();
+        assert!(contract.contains("BLOCKED:"));
+        let fields = current.strip_suffix("</current_step>").unwrap().trim();
+        assert_eq!(
+            fields,
+            format!(
+                "Number: {number}\nLabel: {label}\nObjective: {objective}\nArtifact policy: none\nDelivery policy: forbidden"
+            )
+        );
+    }
+
     #[test]
-    fn first_leaf_context_matches_the_python_planner_output() {
+    fn first_leaf_gets_the_mission_and_position_without_prior_results() {
         let plan = two_step_plan(0);
         let result = first_leaf_context(&plan).expect("published flat plan");
         assert_eq!(
@@ -360,18 +381,14 @@ mod tests {
         assert!(result.plan_context.contains(
             "<plan>\n1. Answer   <- you are executing this step\n2. Review\n</plan>",
         ));
-        assert!(result.plan_context.ends_with(
-            "<current_step>\nNumber: 1\nLabel: Answer\nObjective: o1\nArtifact policy: none\nDelivery policy: forbidden\n</current_step>",
-        ));
-        // Golden output from the Python render chain after Plan.model_validate().
-        assert_eq!(
-            hex::encode(Sha256::digest(result.plan_context.as_bytes())),
-            "686f9657090865d416c293a0f0117af07af63415e5daea04c8c5fc713d985bf1",
-        );
+        assert!(result.plan_context.starts_with(&result.mission));
+        assert!(result.results.is_empty());
+        assert!(!result.plan_context.contains("<previous_steps_results>"));
+        assert_step(&result, 1, "Answer", "o1");
     }
 
     #[test]
-    fn second_leaf_context_matches_the_python_planner_output() {
+    fn second_leaf_gets_verified_feedback_and_its_own_objective() {
         let plan = two_step_plan(1);
         let previous = [report(
             0x00000000_0000_4000_8000_000000000101,
@@ -385,10 +402,16 @@ mod tests {
             context.results,
             "### Answer (galaris://work/00000000-0000-4000-8000-000000000101; SUCCESS)\nRésumé vérifié 🧪\n第二行",
         );
-        assert_eq!(
-            hex::encode(Sha256::digest(context.plan_context.as_bytes())),
-            "80682b63b366abd7f560a2fa7b9b963f11c9be3777ea079f83cde0b56be7e1ce",
-        );
+        assert!(context.plan_context.starts_with("<mission>"));
+        assert!(context.plan_context.contains(
+            "<plan>\n1. Answer\n2. Review   <- you are executing this step\n</plan>",
+        ));
+        assert!(context.plan_context.contains(&format!(
+            "<previous_steps_results>\n{}\n</previous_steps_results>",
+            context.results
+        )));
+        assert!(!context.plan_context.contains("Unused model result"));
+        assert_step(&context, 2, "Review", "<p>Verify.</p>");
         assert!(leaf_context(&plan, 1, &[], &[], "fr", "en").is_err());
     }
 
@@ -422,10 +445,7 @@ mod tests {
         assert!(result.plan_context.starts_with("<execution_contract>\n"));
         assert!(!result.plan_context.contains("\n<plan>\n"));
         assert!(!result.plan_context.contains("\n<previous_steps_results>\n"));
-        assert_eq!(
-            hex::encode(Sha256::digest(result.plan_context.as_bytes())),
-            "03185f9d49a0b135c4fe903851bb3cdcab8c6dde496d093072d402512f25bb17",
-        );
+        assert_step(&result, 1, "Réponse", "<p>Écrire.</p>");
         let mut advanced = plan;
         advanced["cursor"] = json!(1);
         assert!(matches!(

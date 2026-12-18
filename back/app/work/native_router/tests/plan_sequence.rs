@@ -3,6 +3,9 @@ use std::sync::{Mutex, OnceLock};
 use tokio::{sync::Semaphore, task::JoinHandle};
 
 use super::*;
+use crate::app::llm::{embedded_anthropic, fixture_catalog::with_catalog_slot};
+
+mod executor;
 
 const FINAL_RESULT: &str = "Synthetic sequence final answer.";
 
@@ -121,15 +124,39 @@ struct Leaf {
 }
 
 #[tokio::test]
-#[ignore = "requires the synchronized disposable Rust integration database"]
+#[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_work_http_plan_sequence_runs_ordered_leaves() {
     for outcome in [Outcome::Success, Outcome::Grouped] {
-        successful_sequence(outcome).await;
+        exercise(outcome).await;
     }
 }
 
-async fn successful_sequence(outcome: Outcome) {
-    let mut fixture = Fixture::new(outcome).await;
+async fn exercise(outcome: Outcome) {
+    let pool = PgPoolOptions::new()
+        .max_connections(12)
+        .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(std::env::var("APP_ENV").as_deref(), Ok("test"));
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "rust_test"
+    );
+    let run = async {
+        let fixture = Fixture::new(pool.clone(), outcome).await;
+        if matches!(outcome, Outcome::Success | Outcome::Grouped) {
+            successful_sequence(fixture, outcome).await;
+        } else {
+            failed_sequence(fixture, outcome).await;
+        }
+    };
+    with_catalog_slot(&pool, "anthropic-api", run).await;
+}
+
+async fn successful_sequence(mut fixture: Fixture, outcome: Outcome) {
     let root = fixture.start().await;
     let child_ids @ [first, second, third, fourth] = fixture.while_first_runs(root).await;
     if outcome == Outcome::Grouped {
@@ -138,9 +165,13 @@ async fn successful_sequence(outcome: Outcome) {
             fixture.sequence.middle_started.acquire(),
         )
         .await
-        .expect("second group reached")
+        .expect("the last leaf started after the tracked revision")
         .unwrap()
         .forget();
+        let current = leaves(&fixture.sequence.pool, root).await;
+        assert_eq!(current[2].status, "SUCCESS");
+        assert_eq!(current[2].data["work_plan_revision"], 1);
+        assert_eq!(current[3].status, "EXEC");
         fixture.work_shutdown.cancel();
         (&mut fixture.work_worker).await.unwrap();
         fixture.sequence.release_middle.add_permits(1);
@@ -248,25 +279,24 @@ async fn successful_sequence(outcome: Outcome) {
 }
 
 #[tokio::test]
-#[ignore = "requires the synchronized disposable Rust integration database"]
+#[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_work_http_plan_sequence_failed_leaf_closes_unused_suffix() {
     for outcome in [
         Outcome::FailSecond,
         Outcome::FailAfterUpdate,
         Outcome::Closing,
     ] {
-        failed_sequence(outcome).await;
+        exercise(outcome).await;
     }
 }
 
 #[tokio::test]
-#[ignore = "requires the synchronized disposable Rust integration database"]
+#[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_work_http_plan_sequence_retries_failure_before_closing_report() {
-    failed_sequence(Outcome::RetryClosing).await;
+    exercise(Outcome::RetryClosing).await;
 }
 
-async fn failed_sequence(outcome: Outcome) {
-    let fixture = Fixture::new(outcome).await;
+async fn failed_sequence(fixture: Fixture, outcome: Outcome) {
     let updated = outcome.tracked().is_some();
     let closing = outcome.closing();
     let closing_cost = if closing { STEPS[3].cost } else { 0.0 };
@@ -309,7 +339,26 @@ async fn failed_sequence(outcome: Outcome) {
     );
     assert_cost(failed.cost, update_cost);
     if updated {
+        // The signed SDK turn ended on a permanent input error. A new
+        // generation must not be sent for this attempt, even by SDK fallback.
+        let failures: Vec<String> =
+            sqlx::query_scalar("SELECT error FROM llm_calls WHERE work_id=$1 AND status='failed'")
+                .bind(failed.id)
+                .fetch_all(&fixture.sequence.pool)
+                .await
+                .unwrap();
+        assert_eq!(failures, ["invalid_request"]);
         assert_eq!(failed.data["work_plan_revision"], 1);
+        let mut detail = failed.result.clone().unwrap();
+        crate::app::work::result_content::hydrate(
+            &mut fixture.sequence.pool.acquire().await.unwrap(),
+            failed.id,
+            &mut detail,
+        )
+        .await
+        .unwrap();
+        assert_eq!(detail["tools_used"], json!(["work_update"]));
+        assert_eq!(detail["usage"]["tool_calls"], 1);
         assert_eq!(
             failed.result.as_ref().unwrap()["failure"]["effects"],
             "possible"
@@ -451,20 +500,7 @@ fn assert_cost(actual: f64, expected: f64) {
 }
 
 impl Fixture {
-    async fn new(outcome: Outcome) -> Self {
-        let pool = PgPoolOptions::new()
-            .max_connections(12)
-            .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
-            .await
-            .unwrap();
-        assert_eq!(std::env::var("APP_ENV").as_deref(), Ok("test"));
-        assert_eq!(
-            sqlx::query_scalar::<_, String>("SELECT current_database()")
-                .fetch_one(&pool)
-                .await
-                .unwrap(),
-            "rust_test"
-        );
+    async fn new(pool: PgPool, outcome: Outcome) -> Self {
         let previous_max_leaves = sqlx::query_scalar::<_, Option<String>>(
             "SELECT value FROM public.params WHERE name='WORK_PLAN_MAX_LEAVES'",
         )
@@ -506,6 +542,11 @@ impl Fixture {
         let upstream_url = format!("http://{}/v1", listener.local_addr().unwrap());
         let upstream_app = Router::new()
             .route("/v1/chat/completions", post(model))
+            .route("/v1/messages", post(executor::serve))
+            .route(
+                "/v1/messages/count_tokens",
+                post(embedded_anthropic::fixture::count_tokens),
+            )
             .with_state(sequence.clone());
         let upstream =
             tokio::spawn(async move { axum::serve(listener, upstream_app).await.unwrap() });
@@ -537,6 +578,8 @@ impl Fixture {
         let master = std::env::var("ENCRYPTION_MASTER_KEY")
             .unwrap_or_else(|_| "synthetic legacy master passphrase 01".to_owned());
         let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
+        embedded_anthropic::fixture::configure(&pool, models.1, None, &upstream_url, &encryption)
+            .await;
         let signing_key = params::auth_key(&pool, &encryption).await.unwrap();
         let token = token(owner, &email, role, &signing_key);
         let shutdown = CancellationToken::new();
@@ -546,12 +589,20 @@ impl Fixture {
             encryption: Some(encryption.clone()),
             shutdown: shutdown.clone(),
         };
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:8000")
+            .await
+            .unwrap();
         let base = format!("http://{}/api/work", listener.local_addr().unwrap());
+        let app = routes()
+            .merge(embedded_anthropic::routes())
+            .with_state(state);
         let server = tokio::spawn(async move {
-            axum::serve(listener, routes().with_state(state))
-                .await
-                .unwrap()
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap()
         });
         let work_shutdown = shutdown.child_token();
         let work_worker = tokio::spawn(native_text::serve(
@@ -685,6 +736,7 @@ impl Fixture {
         self.work_worker.await.unwrap();
         self.inference_worker.await.unwrap();
         self.server.abort();
+        let _ = self.server.await;
         self.upstream.abort();
         if let Some(value) = self.previous_max_leaves {
             set_max_leaves(&self.sequence.pool, value.as_deref()).await;
@@ -810,7 +862,9 @@ async fn receipts(pool: &PgPool, work: &[Uuid]) -> Vec<Receipt> {
         "SELECT c.work_id,c.purpose,c.llm_id,c.status::text,i.status::text,
                 (a.result IS NOT NULL AND a.final_sequence IS NOT NULL)
          FROM public.llm_calls c
-         LEFT JOIN public.llm_inference_attempts a ON a.id=c.inference_attempt_id
+         LEFT JOIN public.llm_call_events e ON e.call_id=c.id AND e.sequence=1
+         LEFT JOIN public.llm_inference_attempts a ON a.id=COALESCE(
+             c.inference_attempt_id,(e.payload#>>'{producer,parent,attempt_id}')::uuid)
          LEFT JOIN public.llm_inferences i ON i.id=a.inference_id
          WHERE c.work_id=ANY($1)
          ORDER BY c.started_at,c.id",
@@ -839,7 +893,7 @@ fn assert_held(leaf: &Leaf) {
     assert_eq!((leaf.attempts, leaf.calls), (0, 0));
 }
 
-async fn assert_leaf_context(sequence: &Sequence, ordinal: usize, messages: &[Value]) {
+async fn assert_leaf_context(sequence: &Sequence, ordinal: usize, system: &str) {
     let root = *sequence.root.get().unwrap();
     let current = leaves(&sequence.pool, root).await;
     assert_eq!(current.len(), STEPS.len());
@@ -854,7 +908,6 @@ async fn assert_leaf_context(sequence: &Sequence, ordinal: usize, messages: &[Va
             assert_held(held);
         }
     }
-    let system = system_text(messages);
     if sequence.outcome.closing() && ordinal == 3 && current[3].attempts == 1 {
         assert_eq!(current[1].status, "ERROR");
         assert_eq!(current[2].data["plan_skipped"], true);
@@ -900,7 +953,9 @@ async fn assert_leaf_context(sequence: &Sequence, ordinal: usize, messages: &[Va
         // A preview on Work is not evidence that the final receipt is readable.
         let (run, attempt, receipt): (Uuid, Uuid, Value) = sqlx::query_as(
             "SELECT i.id, a.id, a.result FROM public.llm_calls c
-             JOIN public.llm_inference_attempts a ON a.id=c.inference_attempt_id
+             LEFT JOIN public.llm_call_events e ON e.call_id=c.id AND e.sequence=1
+             JOIN public.llm_inference_attempts a ON a.id=COALESCE(
+                 c.inference_attempt_id,(e.payload#>>'{producer,parent,attempt_id}')::uuid)
              JOIN public.llm_inferences i ON i.id=a.inference_id AND i.generation=a.number
              WHERE c.work_id=$1 AND c.status='completed' AND i.status='completed'
                AND i.request->>'purpose'='agent.exec' AND a.final_sequence IS NOT NULL
@@ -935,40 +990,6 @@ async fn model(
         "sequence-low" => Stage::Dispatch,
         "sequence-high" if request["tools"][0]["function"]["name"].is_string() => Stage::Planning,
         "sequence-high" => Stage::Synthesis,
-        "sequence-standard" if messages.last().unwrap()["role"] == "tool" => {
-            if messages.last().unwrap()["tool_call_id"] == "revision_read" {
-                let view: Value = serde_json::from_str(prompt).expect(prompt);
-                assert_eq!(view["progress"]["done"], 2);
-                assert_eq!(view["progress"]["total"], 4);
-                assert_eq!(view["progress"]["percent"], 50);
-                assert_eq!(view["progress"]["current"], STEPS[2].label);
-                assert_eq!(view["work_plan_revision"], 0);
-                assert!(view.get("lease_token").is_none());
-                Stage::Milestone
-            } else {
-                assert_eq!(messages.last().unwrap()["tool_call_id"], "revision_update");
-                assert!(prompt.contains("recorded"), "{prompt}");
-                Stage::Leaf(sequence.outcome.tracked().unwrap())
-            }
-        }
-        "sequence-standard"
-            if sequence
-                .outcome
-                .tracked()
-                .is_some_and(|i| prompt.contains(STEPS[i].objective)) =>
-        {
-            if sequence.outcome == Outcome::Grouped {
-                Stage::Inspect
-            } else {
-                Stage::Milestone
-            }
-        }
-        "sequence-standard" => Stage::Leaf(
-            STEPS
-                .iter()
-                .position(|step| prompt.contains(step.objective))
-                .expect(prompt),
-        ),
         _ => panic!("unrecognized synthetic stage for {model}: {prompt}"),
     };
     sequence.observed.lock().unwrap().push(stage);
@@ -1009,70 +1030,7 @@ async fn model(
                 },
             }),
         ),
-        Stage::Inspect => {
-            assert_tracking_tools(&request);
-            let current = leaves(&sequence.pool, *sequence.root.get().unwrap()).await;
-            let args = json!({"work_id":format!("galaris://work/{}",current[2].id)});
-            (
-                json!({"role":"assistant","tool_calls":[{"index":0,"id":"revision_read",
-                "type":"function","function":{"name":"work_get","arguments":args.to_string()}}]}),
-                "tool_calls",
-            )
-        }
-        Stage::Milestone => {
-            assert_leaf_context(&sequence, sequence.outcome.tracked().unwrap(), messages).await;
-            assert_tracking_tools(&request);
-            let args = json!({"plan":{"key":"revision","label":"Review draft","state":"done",
-                "observation":"Applied the synthetic corrections."}});
-            (
-                json!({"role":"assistant","tool_calls":[{"index":0,"id":"revision_update",
-                "type":"function","function":{"name":"work_update","arguments":args.to_string()}}]}),
-                "tool_calls",
-            )
-        }
-        Stage::Leaf(ordinal) => {
-            if sequence.outcome.tracked() == Some(ordinal) {
-                assert_tracking_tools(&request);
-            } else {
-                assert!(request["tools"].is_null() || request["tools"] == json!([]));
-            }
-            assert_leaf_context(&sequence, ordinal, messages).await;
-            if ordinal == 0 {
-                sequence.first_started.add_permits(1);
-                sequence.release_first.acquire().await.unwrap().forget();
-            }
-            if ordinal == 1
-                && (matches!(
-                    sequence.outcome,
-                    Outcome::FailSecond | Outcome::FailAfterUpdate | Outcome::Closing
-                ) || (sequence.outcome == Outcome::RetryClosing
-                    && sequence
-                        .observed
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .filter(|s| **s == Stage::Leaf(1))
-                        .count()
-                        == 1))
-            {
-                return (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    Json(json!({
-                        "error":{"message":"Synthetic review provider refusal"},
-                    })),
-                )
-                    .into_response();
-            }
-            assert!(ordinal < 2 || sequence.outcome != Outcome::FailSecond);
-            if ordinal == 2 && sequence.outcome == Outcome::Grouped {
-                sequence.middle_started.add_permits(1);
-                sequence.release_middle.acquire().await.unwrap().forget();
-            }
-            (
-                json!({"role":"assistant","content":STEPS[ordinal].result}),
-                "stop",
-            )
-        }
+        Stage::Inspect | Stage::Milestone | Stage::Leaf(_) => unreachable!(),
         Stage::Synthesis => {
             assert!(sequence.outcome != Outcome::FailSecond);
             let root = *sequence.root.get().unwrap();
@@ -1092,7 +1050,6 @@ async fn model(
     let first = json!({"id":"sequence_fixture","object":"chat.completion.chunk","created":1,
         "model":model,"choices":[{"index":0,"delta":delta,"finish_reason":null}]});
     let output_tokens = match stage {
-        Stage::Leaf(ordinal) => STEPS[ordinal].output_tokens,
         Stage::Synthesis => 2,
         _ => 3,
     };
@@ -1104,33 +1061,6 @@ async fn model(
         format!("data: {first}\n\ndata: {end}\n\ndata: [DONE]\n\n"),
     )
         .into_response()
-}
-
-fn system_text(messages: &[Value]) -> String {
-    messages
-        .iter()
-        .filter(|message| message["role"] == "system")
-        .flat_map(|message| match &message["content"] {
-            Value::String(text) => vec![text.as_str()],
-            Value::Array(parts) => parts
-                .iter()
-                .filter_map(|part| part["text"].as_str())
-                .collect(),
-            _ => Vec::new(),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn assert_tracking_tools(request: &Value) {
-    let mut names = request["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|tool| tool["function"]["name"].as_str().unwrap())
-        .collect::<Vec<_>>();
-    names.sort_unstable();
-    assert_eq!(names, ["work_get", "work_update"]);
 }
 
 fn tool_delta(request: &Value, arguments: Value) -> (Value, &'static str) {

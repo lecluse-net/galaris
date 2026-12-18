@@ -10,11 +10,11 @@ use futures_util::FutureExt;
 use sqlx::PgPool;
 
 /// Used by the serial `postgres_` suite on its disposable database only.
-pub(crate) async fn with_catalog_slot(
+pub(crate) async fn with_catalog_slot<T>(
     pool: &PgPool,
     code: &str,
-    exercise: impl Future<Output = ()>,
-) {
+    exercise: impl Future<Output = T>,
+) -> T {
     let database: String = sqlx::query_scalar("SELECT current_database()")
         .fetch_one(pool)
         .await
@@ -50,7 +50,5 @@ pub(crate) async fn with_catalog_slot(
             .unwrap();
     }
     tx.commit().await.unwrap();
-    if let Err(failure) = result {
-        resume_unwind(failure);
-    }
+    result.unwrap_or_else(|failure| resume_unwind(failure))
 }

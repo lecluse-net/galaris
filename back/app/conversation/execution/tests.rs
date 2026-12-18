@@ -977,6 +977,38 @@ impl Drop for Scratch {
     }
 }
 
+/// Execute only the submission admitted by this HTTP test. A global queue
+/// worker could also claim unrelated work left by earlier integration tests.
+pub(crate) async fn run_deep_fixture(
+    pool: &PgPool,
+    encryption: &Arc<Encryption>,
+    id: Uuid,
+    endpoint: &str,
+    shutdown: CancellationToken,
+) {
+    let root = Scratch::new();
+    let binary = std::env::var_os("GALARIS_TEST_CLAUDE_CLI").expect("set the bundled CLI path");
+    let executor = ClaudeExecution::configured(pool.clone(), encryption.clone()).with_test_runtime(
+        binary.into(),
+        root.path().to_owned(),
+        reqwest::Url::parse(endpoint)
+            .unwrap()
+            .join("/api/llm/anthropic")
+            .unwrap(),
+    );
+    claude_queue::run_queued(
+        id,
+        false,
+        &InferenceStore::new(pool.clone()),
+        pool,
+        encryption,
+        &executor,
+        shutdown,
+    )
+    .await
+    .unwrap();
+}
+
 async fn anthropic_model(
     State(calls): State<Arc<AtomicUsize>>,
     Json(request): Json<Value>,

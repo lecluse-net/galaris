@@ -196,12 +196,14 @@ async fn messages(
     let mut pending = PendingCall {
         store,
         call: Some(call),
+        tool_journal: tools
+            .requires_binding()
+            .then(|| (state.pool.clone(), encryption.clone(), live.origin)),
         receipt: Receipt::new(result, tools),
         pricing: model.pricing,
         started: Instant::now(),
         deadline: Instant::now() + Duration::from_secs(timeout_minutes * 60),
         next_keepalive: Instant::now() + KEEPALIVE,
-        console: origin.claims.work_tools.map(|_| (state.pool.clone(), encryption.clone())),
         shutdown: state.shutdown,
         settlement_cancelled: None,
     };
@@ -226,6 +228,13 @@ async fn messages(
                 InferenceError::Protocol(
                     "The Claude upstream replied with an unexpected transport.",
                 )
+            } else if matches!(
+                wire.status(),
+                StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+            ) {
+                // A permanent input rejection must not become a retryable 502
+                // at the SDK boundary. Never relay the provider's raw body.
+                InferenceError::InvalidRequest("The Claude upstream rejected the model request.")
             } else {
                 InferenceError::Provider("The Claude upstream rejected the model request.")
             };
@@ -511,7 +520,7 @@ fn stream_reply(mut upstream: reqwest::Response, mut pending: PendingCall) -> Re
 }
 
 struct PendingCall {
-    console: Option<(sqlx::PgPool, Encryption)>,
+    tool_journal: Option<(sqlx::PgPool, Encryption, InferenceOrigin)>,
     store: InferenceStore,
     call: Option<DetachedCall>,
     receipt: Receipt,
@@ -555,11 +564,34 @@ impl PendingCall {
 
     async fn finish(&mut self, cancelled: bool) -> Result<(), InferenceError> {
         let call = self.call.as_ref().ok_or(InferenceError::Storage)?;
-        if let Some((pool, key)) = self.console.take()
-            && self.receipt.result.success && !cancelled
+        if let Some((pool, key, origin)) = self.tool_journal.take()
+            && self.receipt.result.success
+            && !cancelled
             && self.receipt.finish_reason.as_deref() == Some("tool_use")
         {
-            crate::app::mcp::native::console::work::attest(&pool, &key, call.id(), &self.receipt.result.messages).await?;
+            let messages = &self.receipt.result.messages;
+            match origin {
+                InferenceOrigin::Work { .. } => {
+                    crate::app::mcp::native::console::work::attest(
+                        &pool,
+                        &key,
+                        call.id(),
+                        messages,
+                    )
+                    .await?;
+                }
+                InferenceOrigin::Deep { submission_id, .. } => {
+                    crate::app::conversation::deep_tools::accounting::propose(
+                        &pool,
+                        &key,
+                        call.id(),
+                        submission_id,
+                        messages,
+                    )
+                    .await?;
+                }
+                _ => return Err(InferenceError::Forbidden),
+            }
         }
         self.settlement_cancelled = Some(cancelled);
         let result = &mut self.receipt.result;
@@ -713,7 +745,10 @@ impl IntoResponse for GatewayError {
             Self::Capacity => "The admitted model currently has no available capacity.".into(),
         };
         let mut response = (status, Json(envelope(kind, &detail))).into_response();
-        if status == StatusCode::FORBIDDEN || status == StatusCode::TOO_MANY_REQUESTS {
+        if matches!(
+            status,
+            StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
+        ) {
             response
                 .headers_mut()
                 .insert("x-should-retry", HeaderValue::from_static("false"));
