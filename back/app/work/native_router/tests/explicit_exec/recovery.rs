@@ -1,6 +1,219 @@
 use super::*;
 use crate::app::agent::execution::{self, Context, wire};
 
+/// Let the normal inference worker finish the dispatcher. Stop only the
+/// reconciler until the pre-migration successor has been queued.
+pub(super) async fn queue_dispatch(
+    pool: &PgPool,
+    key: &Arc<Encryption>,
+    id: Uuid,
+    stop: &CancellationToken,
+    settle: &mut CancellationToken,
+    worker: &mut tokio::task::JoinHandle<()>,
+) {
+    settle.cancel();
+    (&mut *worker).await.unwrap();
+    assert!(
+        native_text::initial::claim(pool, id, Some(key))
+            .await
+            .unwrap()
+    );
+    native_text::historical::dispatched(pool, id).await;
+    *settle = stop.child_token();
+    *worker = tokio::spawn(native_text::serve(
+        pool.clone(),
+        Some(key.clone()),
+        settle.clone(),
+    ));
+}
+
+/// Retry a real failed, project-linked Rig execution. Start the Work scheduler
+/// only after each change of permissions has committed. The inference worker
+/// remains live throughout and would immediately use any admitted operation.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn project_retry(
+    pool: &PgPool,
+    client: &reqwest::Client,
+    base: &str,
+    key: &Arc<Encryption>,
+    provider: &Provider,
+    owner: &str,
+    reader: &str,
+    manager: &str,
+    role: i32,
+    task: i32,
+    work: Uuid,
+) {
+    let url = format!("{base}/{work}");
+    let read = || {
+        response(
+            client.get(format!("{url}/full")).bearer_auth(reader),
+            StatusCode::OK,
+        )
+    };
+    let retry = |actor: &str, item: &Value| {
+        client
+            .post(format!("{url}/retry"))
+            .bearer_auth(actor)
+            .json(&json!({"expected_revision":item["revision"]}))
+    };
+    let archive = async |archived: bool| {
+        sqlx::query("UPDATE project_tasks SET archived_at=CASE WHEN $2 THEN now() END WHERE id=$1")
+            .bind(task)
+            .bind(archived)
+            .execute(pool)
+            .await
+            .unwrap();
+    };
+    let write_access = async |allowed: bool| {
+        let changed = sqlx::query(
+            "UPDATE share_grants g SET can_write=$2 FROM projects p
+             JOIN project_tasks t ON t.project_id=p.id
+             WHERE t.id=$1 AND g.share_id=p.share_id AND g.user_id=t.owner_user_id",
+        )
+        .bind(task)
+        .bind(allowed)
+        .execute(pool)
+        .await
+        .unwrap();
+        assert_eq!(changed.rows_affected(), 1);
+    };
+    let settle = async || {
+        let stop = CancellationToken::new();
+        let worker = tokio::spawn(native_text::serve(
+            pool.clone(),
+            Some(key.clone()),
+            stop.clone(),
+        ));
+        let terminal = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let item = read().await;
+                if matches!(item["status"].as_str(), Some("SUCCESS" | "ERROR")) {
+                    break item;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the scheduler must settle each retry");
+        stop.cancel();
+        worker.await.unwrap();
+        terminal
+    };
+
+    provider.refuse.store(true, Ordering::SeqCst);
+    provider.release.add_permits(1);
+    native_text::historical::forced(pool, work).await;
+    let mut failed = settle().await;
+    assert_eq!(failed["status"], "ERROR", "{failed}");
+    let original = attempts(pool, work).await;
+    assert_eq!(original.len(), 2);
+    assert_eq!(original[1].status, "ERROR");
+    assert_eq!(physical_calls(pool, work).await, 1);
+
+    archive(true).await;
+    assert_eq!(
+        retry(owner, &failed).send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(read().await["revision"], failed["revision"]);
+    archive(false).await;
+
+    let set_privilege = async |code: &str, granted: bool| {
+        let sql = if granted {
+            "INSERT INTO role_privileges(role_id,privilege_id)
+             SELECT $1,id FROM privileges WHERE code=$2"
+        } else {
+            "DELETE FROM role_privileges WHERE role_id=$1
+             AND privilege_id=(SELECT id FROM privileges WHERE code=$2)"
+        };
+        let changed = sqlx::query(sql)
+            .bind(role)
+            .bind(code)
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(changed.rows_affected(), 1);
+    };
+    #[derive(Clone, Copy, PartialEq)]
+    enum Revocation {
+        Archive,
+        ReadOnly,
+        LegacyWithoutEdit,
+        Manager,
+    }
+    for denied in [
+        Revocation::Archive,
+        Revocation::ReadOnly,
+        Revocation::LegacyWithoutEdit,
+        Revocation::Manager,
+    ] {
+        // The project owner can edit the task but needs separate authority
+        // to restart a Work assigned to somebody else's agent.
+        let token = if denied == Revocation::Manager {
+            set_privilege("AGENT_MANAGE_ALL", true).await;
+            manager
+        } else {
+            owner
+        };
+        let queued = response(retry(token, &failed), StatusCode::OK).await;
+        assert_eq!(queued["status"], "DISPATCH");
+        match denied {
+            Revocation::LegacyWithoutEdit => {
+                // Tickets issued before role pinning lack a selected role.
+                let changed = sqlx::query(
+                    "UPDATE work SET data=data#-'{native_retry,role_id}' WHERE id=$1
+                       AND data#>'{native_retry,role_id}'=to_jsonb($2::integer)",
+                )
+                .bind(work)
+                .bind(role)
+                .execute(pool)
+                .await
+                .unwrap();
+                assert_eq!(changed.rows_affected(), 1);
+                set_privilege("WORK_EDIT", false).await;
+            }
+            Revocation::Manager => set_privilege("AGENT_MANAGE_ALL", false).await,
+            Revocation::ReadOnly => write_access(false).await,
+            Revocation::Archive => archive(true).await,
+        }
+        failed = settle().await;
+        assert_eq!(failed["status"], "ERROR", "{failed}");
+        assert_eq!(attempts(pool, work).await, original);
+        assert_eq!(physical_calls(pool, work).await, 1);
+        match denied {
+            Revocation::LegacyWithoutEdit => set_privilege("WORK_EDIT", true).await,
+            Revocation::Manager => {
+                assert_eq!(
+                    retry(manager, &failed).send().await.unwrap().status(),
+                    StatusCode::NOT_FOUND
+                );
+            }
+            Revocation::ReadOnly => {
+                assert_eq!(
+                    retry(owner, &failed).send().await.unwrap().status(),
+                    StatusCode::FORBIDDEN
+                );
+                assert_eq!(read().await["revision"], failed["revision"]);
+                write_access(true).await;
+            }
+            Revocation::Archive => archive(false).await,
+        }
+    }
+
+    // Prove the same historical receipt was otherwise eligible for retry.
+    response(retry(owner, &failed), StatusCode::OK).await;
+    provider.release.add_permits(1);
+    let done = settle().await;
+    assert_eq!(done["status"], "SUCCESS", "{done}");
+    assert_eq!(done["execution_result"]["result"], ANSWER);
+    let after = attempts(pool, work).await;
+    assert_eq!(after.len(), 3);
+    assert_eq!(after[..2], original);
+    assert_eq!(after[2].data["native_retry_of"], json!(original[1].id));
+    assert_eq!(physical_calls(pool, work).await, 2);
+}
+
 pub(super) async fn read_only_controls(editor: &Context<'_>, viewer: &Context<'_>, run: Uuid) {
     let editable = approval_checks::snapshot(editor, run).await;
     let visible = approval_checks::snapshot(viewer, run).await;
@@ -172,7 +385,10 @@ pub(super) async fn exercise(
     .unwrap();
     assert_eq!(outcome["status"], "SUCCESS", "{outcome}");
     assert_eq!(outcome["execution_result"]["result"], ANSWER);
-    assert_eq!(attempts(pool, work).await.len(), 2);
+    let history = attempts(pool, work).await;
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[1].data["native_text"]["claim"]["driver"], "internal");
+    check_terminal_events(pool, &history[1], &outcome["execution_result"]).await;
     let replacement: Uuid = sqlx::query_scalar(
         "SELECT second.id FROM public.llm_calls first
          JOIN public.llm_calls second ON second.inference_attempt_id=first.inference_attempt_id
@@ -200,6 +416,17 @@ pub(super) async fn exercise(
     assert_eq!(physical_calls(pool, work).await, 2);
 }
 
+pub(super) enum PausedTurn {
+    Project {
+        task: i32,
+        agent: i32,
+        editor: i32,
+        fallback: i32,
+    },
+    Text,
+    Dispatched,
+}
+
 pub(super) async fn pause_active(
     pool: &PgPool,
     client: &reqwest::Client,
@@ -207,9 +434,10 @@ pub(super) async fn pause_active(
     owner: &str,
     provider: &Provider,
     work: Uuid,
-    text_only: bool,
-    dispatched: bool,
+    kind: PausedTurn,
 ) {
+    let text_only = matches!(kind, PausedTurn::Text);
+    let dispatched = matches!(kind, PausedTurn::Dispatched);
     let url = format!("{base}/{work}");
     let command = |action: &str| {
         response(
@@ -235,7 +463,9 @@ pub(super) async fn pause_active(
                     )
                     .await;
                     assert_ne!(value["status"], "ERROR", "{value}");
-                    if value["status"] == expected {
+                    if value["status"] == expected
+                        && (expected != "DISPATCH" || value["paused"] == true)
+                    {
                         break value;
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -269,6 +499,64 @@ pub(super) async fn pause_active(
     let before = attempts(pool, work).await;
     assert_eq!(before[1].status, "CANCELLED");
     assert_eq!(before[1].data["native_text_only"] == true, text_only);
+    if let PausedTurn::Project {
+        task,
+        agent,
+        editor,
+        fallback,
+    } = kind
+    {
+        sqlx::query("UPDATE project_tasks SET archived_at=now() WHERE id=$1")
+            .bind(task)
+            .execute(pool)
+            .await
+            .unwrap();
+        let denied = client
+            .post(format!("{url}/resume"))
+            .bearer_auth(owner)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        let held = wait_status("DISPATCH").await;
+        assert_eq!(held["revision"], paused["revision"]);
+        assert_eq!(held["paused"], true);
+        assert_eq!(attempts(pool, work).await, before);
+        assert_eq!(physical_calls(pool, work).await, 1);
+        sqlx::query("UPDATE project_tasks SET archived_at=NULL WHERE id=$1")
+            .bind(task)
+            .execute(pool)
+            .await
+            .unwrap();
+
+        // The resume was authorized, but capacity is not yet available.
+        // Moving the project grant to another assignment must not let the
+        // worker silently switch roles. The same pause can be lifted later.
+        let move_grant = async |from: i32, to: i32| {
+            let changed = sqlx::query(
+                "UPDATE role_privileges SET role_id=$2 WHERE role_id=$1
+                 AND privilege_id=(SELECT id FROM privileges WHERE code='PROJECT_EDIT')",
+            )
+            .bind(from)
+            .bind(to)
+            .execute(pool)
+            .await
+            .unwrap();
+            assert_eq!(changed.rows_affected(), 1);
+        };
+        let mut capacity = pool.begin().await.unwrap();
+        native_text::occupy_agent_slot(&mut capacity, agent).await;
+        let accepted = command("resume").await;
+        assert_eq!(accepted["paused"], false);
+        move_grant(editor, fallback).await;
+        capacity.rollback().await.unwrap();
+        let blocked = wait_status("DISPATCH").await;
+        assert!(blocked["revision"].as_i64().unwrap() > accepted["revision"].as_i64().unwrap());
+        assert_eq!(blocked["dispatch_result"], paused["dispatch_result"]);
+        assert_eq!(attempts(pool, work).await, before);
+        assert_eq!(physical_calls(pool, work).await, 1);
+        move_grant(fallback, editor).await;
+    }
     if dispatched {
         // A manual resume may release an agent's hold along with the user's.
         sqlx::query("UPDATE public.work SET data=jsonb_set(data,'{pause_reasons}',$2) WHERE id=$1")

@@ -212,6 +212,14 @@ receipt confirms that a new attempt was queued. Open the Work to check the
 execution result. Repeating the request does not queue a duplicate. An
 `unchanged` receipt explains what prevented a restart, such as a pending
 clarification or an action whose result remains uncertain.
+
+To resume a historical Rig execution linked to a project task, check that the task
+is active and that your role lets you edit both the work item and the task.
+If you lose that access after requesting a resume, the work item returns to its
+paused state before another model call starts. Once access is restored, resume
+the same work item again. A retry of a failed execution remains in error if
+access is missing when the retry is due to start.
+
 An unavailable optional addition, such as a conditional document note, does not fail the main
 reply. The agent explains its omission in the report; it is excluded from applicable milestones
 in progress without being declared completed. Write permissions are still required.

@@ -1,7 +1,9 @@
-# Migration Python → Rust · point de reprise du 17 décembre 2026
+# Migration Python → Rust · point de reprise du 18 décembre 2026
 
-Le retrait de `back-python/` est présent dans le checkout local. Le serveur Rust
-assure l’API et les traitements de fond. Les exécuteurs isolés, les clients de
+Le service Compose `back` assure l’API et les traitements de fond en Rust.
+Pour une installation encore nommée `rust-backend`, suivre la
+[procédure de bascule](INSTALL.md#updating-a-stopped-installation).
+Les exécuteurs isolés, les clients de
 test et les outils autonomes ont un cycle de vie distinct. La
 [décision 0343](project/decisions/0343-retire-python-server.md) détaille les
 contrôles de remplacement et les parcours encore à qualifier.
@@ -36,11 +38,52 @@ la tentative en échec et enregistre le résultat visible. Une attente de
 clarification reste bloquée avec son motif. Le [contrôle des reçus](back/app/conversation/inference/postgres_tests.rs)
 vérifie aussi le changement de révision et la révocation des droits. Ces
 reproductions synthétiques ne permettent pas d’attribuer l’incident initial.
+Un ancien point de reprise incompatible reste intact et le Chat renvoie
+`unchanged` avec un motif. Le passage à un harnais externe pouvait placer
+une relance en file avant son refus par le planificateur. Le serveur vérifie
+désormais l’affectation dès la demande et à nouveau au moment de l’exécution.
+Le planificateur vérifie aussi le rôle sélectionné pour la relance HTTP.
+La révocation de ce rôle doit empêcher tout nouvel appel au modèle.
+
+**Travaux demandés depuis le Chat.** Sept tests HTTP sur base jetable
+couvrent les [consignes et remplacements](back/app/conversation/work_command/tests/http/plain.rs)
+et la [délégation](back/app/conversation/work_command/tests/http/plain/delegation.rs).
+Après la décision de Rig, Claude peut demander une contribution. Le serveur
+enregistre le reçu, le Travail enfant et l’attente dans la même transaction.
+Le planificateur reprend la synthèse sans outils avec les droits courants.
+Le retrait d’une équipe ou d’un compte pendant le traitement empêche la
+publication. Une ancienne décision compatible retrouve sa notification
+unique, un reçu portant le mauvais bail est refusé.
+Les [commandes explicites](back/app/conversation/work_command/tests/http.rs)
+passent par le protocole Anthropic local pour la préparation Rig et le CLI
+Claude. Les deux niveaux d’effort, la correction d’un objectif invalide, le
+passage à OpenAI Messages et l’arrêt en cours de préparation sont couverts.
+
+**Exécution directe et reprise.** Les [scénarios HTTP EXEC](back/app/work/native_router/tests/explicit_exec.rs)
+séparent désormais les nouvelles demandes Claude des tentatives Rig déjà
+en file. L’ancien test attendait HTTP 201 pour un `EXEC high` avec un
+fournisseur incompatible. Le refus HTTP 409 avant tout appel reste attendu
+dans ce cas. Le test des nouveaux départs utilise le CLI Claude épinglé
+et un fournisseur Anthropic simulé pour vérifier les deux efforts, le
+repli, la facturation et la relance. Les [données historiques synthétiques](back/app/work/native_text/runtime/historical.rs)
+permettent de tester la reprise avec les workers Rust actuels, sans rouvrir
+la création de nouvelles exécutions agentiques Rig.
+
+Les quatre tests HTTP d’exécution directe, de reprise Rig, de délégation et
+de relance liée à un projet sont passés ensemble sur PostgreSQL 17 jetable
+en profil Rust `local`. Les trois lancements Claude (standard, high et repli)
+ont chacun produit un seul appel facturé. Le scénario de relance simule une
+réponse tronquée jusqu’à la fin de la tentative, puis vérifie la réussite
+après reprise. Le test Rig verrouille désormais le Travail avant sa tentative
+pour éviter qu’un verrou concurrent fasse ignorer la ligne au démarrage.
 
 **Création de document.** Dans le [scénario Claude Agent](back/app/work/native_router/tests/claude/documents.rs),
 `file_create` refuse une URI de dossier, puis le modèle corrige son appel vers
 `document://` avec le même brouillon. Une seule création est persistée, avec
 et sans demande d’accord. Seul l’appel valide peut solliciter l’opérateur.
+Si le reçu est intercepté avant de parvenir au fournisseur, l’écriture et son
+journal restent consultables. L’API refuse la relance avec HTTP 409 sans créer
+de seconde révision.
 
 **Routes du serveur unique.** Les tests HTTP des Travaux, de la génération
 de compétences, des dépôts de code et des notifications Web Push utilisent
@@ -50,16 +93,16 @@ d’un ticket copié ou d’un état incompatible. Un rejeu de génération cons
 les droits historiques, une nouvelle demande autorise seulement `file_create`.
 Voir les [contrôles retirés](project/decisions/0343-retire-python-server.md#verification-and-retired-checks).
 
-**Suite.** Vérifier le traitement d’un reçu perdu après écriture, les anciens
-checkpoints et les changements de harnais. Les chiffres ci-dessous restent
-ceux du dernier relevé comparatif. Son générateur a été retiré avec le serveur Python.
+**Périmètre du relevé.** Les chiffres ci-dessous sont ceux du dernier relevé
+comparatif. Son générateur a été retiré avec le serveur Python. Les parcours
+vérifiés depuis figurent ci-dessus et dans le [bilan des reprises](project/plans/migration-progressive-rust.md#reprise-des-travaux-et-erreurs-doutils).
 
 ## Inventaire historique du 13 décembre 2026
 
 - HEAD : `7d9bea80`. Empreinte des entrées locales : `41f78ee60474992ad762c5168a7e47d8d0d0617be423cfc6f67e5a48352cdeff`.
 - [Rapport statique](rust-migration-status.md) · [Plan et preuves de réception](project/plans/migration-progressive-rust.md)
 
-**53 des 76 modules déclarés restent à réceptionner.** Les 23 autres sont reçus, ainsi que `core.websocket` hors liste. Rust reçoit déjà le trafic HTTP et WebSocket. La réception porte sur les fonctionnalités, les droits, les données et les effets durables observés par les consommateurs.
+**Au 13 décembre, 53 des 76 modules déclarés restaient à réceptionner.** Les 23 autres étaient reçus, ainsi que `core.websocket` hors liste. Rust recevait déjà le trafic HTTP et WebSocket. La réception porte sur les fonctionnalités, les droits, les données et les effets durables observés par les consommateurs.
 
 | Situation des modules déclarés | Nombre | Travail restant |
 |---|---:|---|
@@ -111,8 +154,9 @@ Pour chaque ligne, vérifier le parcours de référence depuis son consommateur,
 ### Contrôles prioritaires transversaux
 
 - [ ] **Mise à niveau et restauration.** Sur une installation synthétique issue de Python, faire converger Rust deux fois. Comparer les données, fichiers, droits révoqués, secrets historiques, actions et jeux de référence. Restaurer et rouvrir les ressources via le proxy. Vérifier les diagnostics après un échec.
-- [ ] **Anciens travaux interrompus.** Reprendre une tentative avec son état sauvegardé, ses brouillons et ses reçus. Rendre explicite toute incompatibilité après changement de harnais.
-- [ ] **Erreurs MCP.** Distinguer un refus avant écriture d’un effet dont le reçu a été perdu. Autoriser la correction du premier et empêcher le doublon dans le second. Rejouer avec Claude Agent et le harnais interne.
+- [x] **Incompatibilité de reprise.** Refus motivé depuis le Chat pour un ancien point de reprise, HTTP 409 après changement de harnais et révision conservée.
+- [x] **Création de document sous Claude Agent.** Refus corrigible avant écriture et interruption du reçu après écriture avec et sans approbation.
+- [x] **Reprise des anciennes tentatives Rig avec outils.** Le test `postgres_work_http_explicit_exec_reopens_historical_rig_turns` a réussi sur PostgreSQL jetable. Les 17 scénarios d’outils couvrent notamment les accords, les révocations et la reprise après écriture. Une perte de bail ne duplique pas le contact. Un lot hors budget est refusé avant la première écriture.
 - [x] **Relance depuis Chat.** Pause, échec relançable sans effet, attente, double appel et redémarrage couverts par [le scénario HTTP](back/app/conversation/work_command/tests/http/resume.rs). Les tentatives historiques avec effets et changements de harnais restent suivies séparément dans le [plan](project/plans/migration-progressive-rust.md#reprise-des-travaux-et-erreurs-doutils).
 - [ ] **Processus externes.** Vérifier lancement, révocation, annulation et retour tardif ou répété. Conserver un seul effet et un résultat terminal immuable.
 - [ ] **Médias et canaux.** Rejouer réception, traitement différé et livraison après interruption. Contrôler les droits au moment de l’effet, la conservation de la ressource et l’absence de doublon.

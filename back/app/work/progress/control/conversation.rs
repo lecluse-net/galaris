@@ -11,13 +11,6 @@ pub(crate) struct ConversationControl {
     pub(crate) op: WorkControl,
 }
 
-fn launch_error(err: LaunchError) -> InferenceError {
-    match err {
-        LaunchError::Storage(_) => InferenceError::Storage,
-        _ => UNAVAILABLE,
-    }
-}
-
 impl ConversationControl {
     pub(crate) async fn authorized(&self, db: &mut Tx<'_>) -> Result<(), InferenceError> {
         if authorize::lock_any(db, self.requester, None, &["WORK_EDIT"])
@@ -92,6 +85,7 @@ impl ConversationControl {
                     user: self.requester,
                     global: false,
                 },
+                None,
                 id,
                 root.revision,
             )

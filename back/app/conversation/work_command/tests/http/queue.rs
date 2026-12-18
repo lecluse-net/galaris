@@ -38,7 +38,7 @@ struct QueuedWork {
 }
 
 #[tokio::test]
-#[ignore = "requires the synchronized disposable Rust integration database"]
+#[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_chat_http_work_queues_at_capacity_and_reuses_the_acknowledged_root() {
     let pool = PgPoolOptions::new()
         .max_connections(12)
@@ -61,9 +61,13 @@ async fn postgres_chat_http_work_queues_at_capacity_and_reuses_the_acknowledged_
             .unwrap();
     sqlx::query("INSERT INTO public.params(name,value) VALUES($1,'1') ON CONFLICT(name) DO UPDATE SET value=EXCLUDED.value")
         .bind(CAPACITY).execute(&pool).await.unwrap();
-    let outcome = std::panic::AssertUnwindSafe(qualify_queue(pool.clone()))
-        .catch_unwind()
-        .await;
+    let outcome = std::panic::AssertUnwindSafe(
+        crate::app::llm::fixture_catalog::with_catalog_slot(
+            &pool, "anthropic-api", qualify_queue(pool.clone()),
+        ),
+    )
+    .catch_unwind()
+    .await;
     if let Some(value) = former_cap {
         sqlx::query("UPDATE public.params SET value=$2 WHERE name=$1")
             .bind(CAPACITY)
@@ -92,7 +96,12 @@ async fn qualify_queue(pool: sqlx::PgPool) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_url = format!("http://{}/v1", listener.local_addr().unwrap());
     let upstream = Router::new()
-        .route("/v1/chat/completions", post(model))
+        .route("/v1/chat/completions", post(dispatch))
+        .route("/v1/messages", post(model))
+        .route(
+            "/v1/messages/count_tokens",
+            post(|| async { Json(json!({"input_tokens":7})) }),
+        )
         .with_state(provider.clone());
     let upstream = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
     let source = Source::seed(&pool, &upstream_url).await;
@@ -133,6 +142,7 @@ async fn qualify_queue(pool: sqlx::PgPool) {
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
         .unwrap_or_else(|_| "synthetic legacy master passphrase 01".to_owned());
     let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
+    anthropic::configure(&pool, source.model, None, &upstream_url, &encryption).await;
     let key = params::auth_key(&pool, &encryption).await.unwrap();
     let sender = token(
         source.requester,
@@ -150,14 +160,22 @@ async fn qualify_queue(pool: sqlx::PgPool) {
         encryption: Some(encryption.clone()),
         shutdown: shutdown.clone(),
     };
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let chat = format!("{base}/api/chat/rooms/{}/messages", source.room);
     let work_items_url = format!("{base}/api/work");
     let app = message_router::routes()
         .merge(native_router::routes())
+        .merge(embedded_anthropic::routes())
         .with_state(state);
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
     let worker_handle = tokio::spawn(native_text::serve(
         pool.clone(),
         Some(encryption.clone()),
@@ -687,60 +705,62 @@ async fn response(request: reqwest::RequestBuilder, expected: StatusCode) -> Val
 
 async fn model(
     State(provider): State<Arc<Provider>>,
+    headers: axum::http::HeaderMap,
     Json(request): Json<Value>,
 ) -> impl IntoResponse {
-    let model = request["model"].as_str().unwrap();
-    let prompt = request["messages"].as_array().unwrap().last().unwrap()["content"]
-        .as_str()
-        .unwrap();
-    let tool = &request["tools"][0]["function"]["name"];
-    let (phase, fields) = if model == DISPATCH_MODEL {
-        assert_eq!(tool, "final_result");
+    assert_eq!(headers["x-api-key"], anthropic::SECRET);
+    assert_eq!(request["model"], anthropic::EXECUTOR);
+    let prompt = request["messages"].to_string();
+    let phase = if request["tools"][0]["name"] == "final_result" {
         assert!(prompt.contains(WAITING), "{prompt}");
-        (
-            Phase::Dispatch,
-            Some(
-                json!({"route":"EXEC","effort":"standard","organization":"direct","language":"en"}),
-            ),
-        )
-    } else if tool == "final_result" {
-        assert_eq!(model, MODEL);
-        assert!(prompt.contains(WAITING), "{prompt}");
-        (
-            Phase::Prepare,
-            Some(
-                json!({"label":PREPARED_LABEL,"objective":format!("<p>{PREPARED_CONTEXT}</p>"),"write_targets":[]}),
-            ),
-        )
+        Phase::Prepare
+    } else if prompt.contains(BLOCKER) {
+        Phase::Occupier
     } else {
-        assert_eq!(model, MODEL);
-        if prompt.contains(BLOCKER) {
-            // The slot occupier runs as the owner with a Chat account.
-            (Phase::Occupier, None)
-        } else {
-            // The team requester must not inherit the owner's tools.
-            assert!(request["tools"].is_null() || request["tools"] == json!([]));
-            assert!(
-                prompt.contains(WAITING) && prompt.contains(PREPARED_CONTEXT),
-                "{prompt}"
-            );
-            (Phase::Execute, None)
-        }
+        // The team requester must not inherit the owner's tools.
+        assert!(request["tools"].is_null() || request["tools"] == json!([]));
+        assert!(prompt.contains(WAITING) && prompt.contains(PREPARED_CONTEXT), "{prompt}");
+        Phase::Execute
     };
-    provider.calls.lock().unwrap().push(phase);
+    let step = {
+        let mut calls = provider.calls.lock().unwrap();
+        calls.push(phase);
+        calls.len() as u64
+    };
     if phase == Phase::Occupier {
         provider.occupied.add_permits(1);
         provider.release.acquire().await.unwrap().forget();
     }
-    let (delta, reason) = if let Some(fields) = fields {
+    let (block, delta, reason) = if phase == Phase::Prepare {
+        let fields = json!({"label":PREPARED_LABEL,"objective":format!("<p>{PREPARED_CONTEXT}</p>"),"write_targets":[]});
         (
-            json!({"role":"assistant","tool_calls":[{"index":0,"id":"queued_work_fixture","type":"function",
-               "function":{"name":"final_result","arguments":fields.to_string()}}]}),
-            "tool_calls",
+            json!({"type":"tool_use","id":"queued_work_fixture","name":"final_result","input":{}}),
+            json!({"type":"input_json_delta","partial_json":fields.to_string()}),
+            "tool_use",
         )
     } else {
-        (json!({"role":"assistant","content":ANSWER}), "stop")
+        (
+            json!({"type":"text","text":""}),
+            json!({"type":"text_delta","text":ANSWER}),
+            "end_turn",
+        )
     };
+    anthropic::message(anthropic::EXECUTOR, step, block, delta, reason, (7, 3))
+}
+
+async fn dispatch(
+    State(provider): State<Arc<Provider>>,
+    Json(request): Json<Value>,
+) -> impl IntoResponse {
+    let model = request["model"].as_str().unwrap();
+    assert_eq!(model, DISPATCH_MODEL);
+    assert_eq!(request["tools"][0]["function"]["name"], "final_result");
+    assert!(request["messages"].to_string().contains(WAITING));
+    provider.calls.lock().unwrap().push(Phase::Dispatch);
+    let fields = json!({"route":"EXEC","effort":"standard","organization":"direct","language":"en"});
+    let delta = json!({"role":"assistant","tool_calls":[{"index":0,"id":"queued_dispatch","type":"function",
+        "function":{"name":"final_result","arguments":fields.to_string()}}]});
+    let reason = "tool_calls";
     let chunk = json!({"id":"queued_chat_work_fixture","object":"chat.completion.chunk","created":1,
         "model":model,"choices":[{"index":0,"delta":delta,"finish_reason":null}]});
     let end = json!({"id":"queued_chat_work_fixture","object":"chat.completion.chunk","created":1,

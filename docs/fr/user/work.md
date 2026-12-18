@@ -236,6 +236,14 @@ Le reçu `resumed` signale la levée de la pause et `retried` la mise en file d�
 nouvelle tentative. Consultez le Travail pour voir le résultat de l’exécution.
 Un second appel ne crée pas de doublon. Le reçu `unchanged` en indique le motif,
 par exemple une clarification attendue ou une action dont le résultat reste incertain.
+
+Pour reprendre une ancienne exécution Rig liée à une tâche de projet, vérifiez que
+la tâche est active et que votre rôle permet de modifier le travail et la tâche.
+Si vous perdez cet accès après avoir demandé la reprise, le travail revient en pause
+avant tout nouvel appel au modèle. Une fois l’accès rétabli, demandez à nouveau
+la reprise sur le même travail. Une relance après échec reste en erreur si cet accès
+manque au moment du départ.
+
 Un complément facultatif indisponible, par exemple une note documentaire conditionnelle,
 ne fait pas échouer la réponse principale. L'agent explique son omission dans le bilan ;
 ce complément est exclu des jalons applicables dans la progression, sans être déclaré réalisé.

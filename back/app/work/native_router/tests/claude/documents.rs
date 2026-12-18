@@ -1,6 +1,7 @@
 //! The model can correct a refusal that happened before any write. The
 //! accepted turn is audited independently of the final natural language reply.
 use super::*;
+use axum::{extract::Request, middleware::Next, response::Response};
 use std::sync::Mutex;
 
 const TITLE: &str = "Synthetic shell report";
@@ -11,6 +12,62 @@ const BODY: &str = "<p>The synthetic shell is striped.</p>";
 async fn postgres_work_official_claude_corrects_document_collection_before_a_single_creation() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     run_forced_claude_work("standard", Journey::Documents).await;
+}
+
+// Interrupt the SDK's next inference at the loopback gateway, after the tool
+// has committed but before the provider can see the creation receipt.
+pub(super) fn gateway(slot: Arc<Mutex<String>>) -> Router<AppState> {
+    embedded_anthropic::routes().layer(axum::middleware::from_fn_with_state(slot, intercept))
+}
+
+async fn intercept(
+    State(slot): State<Arc<Mutex<String>>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let mut state: Value = serde_json::from_str(&slot.lock().unwrap()).unwrap();
+    if request.uri().path().ends_with("/messages")
+        && state["interrupt"] == true
+        && state["step"] == 2
+    {
+        let body = axum::body::to_bytes(request.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let request: Value = serde_json::from_slice(&body).unwrap();
+        state["uri"] = creation_uri(tool_result(&request, 1));
+        *slot.lock().unwrap() = state.to_string();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"type":"error","error":{
+                "type":"invalid_request_error","message":"Synthetic interruption after creation"
+            }})),
+        )
+            .into_response();
+    }
+    next.run(request).await
+}
+
+fn tool_result(request: &Value, turn: u64) -> &str {
+    let last = request["messages"].as_array().unwrap().last().unwrap();
+    let reply = last["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|block| block["type"] == "tool_result")
+        .unwrap();
+    assert_eq!(reply["tool_use_id"], format!("toolu_cmd_{turn}"));
+    assert_eq!(reply["is_error"].as_bool().unwrap_or(false), turn == 0);
+    reply["content"]
+        .as_str()
+        .or_else(|| reply["content"][0]["text"].as_str())
+        .unwrap()
+}
+
+fn creation_uri(content: &str) -> Value {
+    let receipt: Value = serde_json::from_str(content).expect("File creation receipt");
+    assert_eq!(receipt["state"], "created");
+    assert_eq!(receipt["revision"], 1);
+    receipt["uri"].clone()
 }
 
 pub(super) async fn serve(
@@ -30,29 +87,14 @@ pub(super) async fn serve(
             args(&format!("document://folders/{}/", Uuid::new_v4())),
         )
     } else {
-        let last = request["messages"].as_array().unwrap().last().unwrap();
-        let reply = last["content"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|block| block["type"] == "tool_result")
-            .unwrap();
-        assert_eq!(reply["tool_use_id"], format!("toolu_cmd_{}", step - 1));
-        let content = reply["content"]
-            .as_str()
-            .or_else(|| reply["content"][0]["text"].as_str())
-            .unwrap();
+        let content = tool_result(&request, step - 1);
         match step {
             1 => {
-                assert_eq!(reply["is_error"], true);
                 state["correction"] = json!(content);
                 ("file_create", args("document://"))
             }
             2 => {
-                let receipt: Value = serde_json::from_str(content).expect("File creation receipt");
-                assert_eq!(receipt["state"], "created");
-                assert_eq!(receipt["revision"], 1);
-                state["uri"] = receipt["uri"].clone();
+                state["uri"] = creation_uri(content);
                 ("", json!({}))
             }
             _ => panic!("Unexpected replay after a document was created"),
@@ -80,11 +122,11 @@ pub(super) async fn journey(
     .await
     .unwrap();
     let approvals = base.replace("/work", "/services/action-authorizations");
-    for ask in [true, false] {
+    for (ask, interrupt) in [(true, false), (false, false), (true, true), (false, true)] {
         sqlx::query("INSERT INTO connection_function_state(connection_id,function_name,enabled,state)
           VALUES($1,'file_create',true,$2) ON CONFLICT(connection_id,capability_kind,function_name) DO UPDATE SET state=EXCLUDED.state")
             .bind(account).bind(if ask {"ask"} else {"enabled"}).execute(pool).await.unwrap();
-        *slot.lock().unwrap() = json!({"step":0}).to_string();
+        *slot.lock().unwrap() = json!({"step":0,"interrupt":interrupt}).to_string();
         let work = launch(
             client,
             base,
@@ -101,7 +143,7 @@ pub(super) async fn journey(
                 JOIN document_revisions r ON r.document_id=d.id WHERE r.work_id=$1 AND d.owner_agent_id=$2")
                 .bind(work).bind(agent).fetch_all(pool).await.unwrap()
         };
-        tokio::time::timeout(Duration::from_secs(40), async {
+        let terminal = tokio::time::timeout(Duration::from_secs(40), async {
             loop {
                 let full = response(
                     client.get(format!("{base}/{work}/full")).bearer_auth(token),
@@ -109,8 +151,9 @@ pub(super) async fn journey(
                 )
                 .await;
                 if matches!(full["status"].as_str(), Some("SUCCESS" | "ERROR")) {
-                    assert_eq!(full["status"], "SUCCESS", "state={} {full}", state());
-                    break;
+                    let expected = if interrupt { "ERROR" } else { "SUCCESS" };
+                    assert_eq!(full["status"], expected, "state={} {full}", state());
+                    break full;
                 }
                 let list = response(
                     client
@@ -151,13 +194,33 @@ pub(super) async fn journey(
         })
         .await
         .unwrap_or_else(|_| panic!("Document not settled, state={}", state()));
-        assert_eq!(state()["step"], 3);
+        assert_eq!(state()["step"], if interrupt { 2 } else { 3 });
         assert_eq!(approval.is_some(), ask);
         let revisions = docs().await;
         assert_eq!(revisions.len(), 1);
         assert_eq!(revisions[0].1, TITLE);
         assert_eq!(revisions[0].2, BODY);
         assert_eq!(state()["uri"], format!("document://{}", revisions[0].0));
+        if interrupt {
+            let revision = terminal["revision"].as_i64().unwrap();
+            response(
+                client
+                    .post(format!("{base}/{work}/retry"))
+                    .bearer_auth(token)
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(json!({"expected_revision":revision}).to_string()),
+                StatusCode::CONFLICT,
+            )
+            .await;
+            let unchanged = response(
+                client.get(format!("{base}/{work}/full")).bearer_auth(token),
+                StatusCode::OK,
+            )
+            .await;
+            assert_eq!(unchanged["revision"], revision);
+            assert_eq!(unchanged["status"], "ERROR");
+            assert_eq!(docs().await, revisions);
+        }
         let effects: Value = sqlx::query_scalar(
             "SELECT data#>'{native_tools,effects}' FROM work_attempts
             WHERE work_id=$1 AND data ? 'native_tools'",

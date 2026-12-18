@@ -112,21 +112,26 @@ Une modification des droits ou du compte invalide l'autorisation en cours.
 
 Le moteur commun à Rig et Claude traite les appels et conserve les reçus chiffrés.
 Lorsqu'une approbation est requise, Claude attend la réponse sans maintenir de
-transaction ouverte. La délégation et les questions qui rendent la main à
-l'ordonnanceur restent hors de ce catalogue. Deep garde ses autorisations propres.
+transaction ouverte. Un refus de création avant écriture permet au modèle de
+corriger le chemin. Si la transmission du reçu échoue après création du document,
+la révision reste enregistrée et une relance ne peut pas rejouer l'écriture.
+Deep garde ses autorisations propres.
 
 ## Organisation du travail
 
-Seul `messenger_send_message_to_user(..., wait_for_reply=True)` demande une attente immédiate
-`waiting_for_children` après l'admission du collègue. Le défaut `False` et `work_run` permettent
-de poursuivre le travail indépendant et de solliciter d'autres contributions avant l'attente
-en fin de tour. Les deux harnais embarqués terminent le lot d’outils avant toute nouvelle
-inférence. Pour Claude, la passerelle relit le checkpoint de la tentative avant d’admettre
-l’appel modèle suivant. Un worker de remplacement peut appliquer l’attente enregistrée sans
-relancer le SDK. Les harnais externes compatibles bloquent les nouveaux départs, conservent les reçus
-des appels engagés puis ferment l’inférence. Un effet incertain conserve sa réconciliation.
-Work applique ensuite sa suspension et reprend une fois avec les résultats durables,
-y compris lorsque le collègue a répondu avant la suspension. Voir [0260](../../../../project/decisions/0260-peer-wait-at-tool-boundary.md).
+Dans un Travail direct autorisé, Claude peut solliciter une contribution
+textuelle avec `work_run` ou `messenger_send_message_to_user` vers un collègue
+interne avec `wait_for_reply=true`. Seules des lectures de l'annuaire peuvent
+précéder cette délégation. Le serveur enregistre ensemble le Travail enfant,
+le reçu et l'attente du parent. L'ordonnanceur reprend ensuite la synthèse
+avec Rig, sans outils ni redémarrage du SDK Claude. Il vérifie les droits
+courants avant la livraison du résultat.
+
+Les harnais externes compatibles bloquent les nouveaux départs lors de l'attente,
+conservent les reçus des appels engagés puis ferment l'inférence. Un effet
+incertain conserve sa procédure de réconciliation. Voir
+[0260](../../../../project/decisions/0260-peer-wait-at-tool-boundary.md) et
+[0335](../../../../project/decisions/0335-unified-rust-agent-inference.md).
 
 Pour un travail, le Dispatcher choisit `direct`, `tracked` ou `clarify` dans son inférence
 de routage existante. Une action simple reste directe. Une mission longue ou complexe
@@ -195,16 +200,18 @@ pour l’orchestration ; leur driver déclare si une reprise ou un amendement es
 Une réponse d’annulation distingue demande reçue et arrêt confirmé. Voir
 [0100](../../../../project/decisions/0100-harness-capability-and-recovery-contract.md).
 
-Un réessai explicite est négocié via `DriverCheckpointRetryPolicy`. Un checkpoint retourné
-conserve son driver et son identité runtime ; `None` demande une nouvelle opération d'inférence.
-Les harnais réseau gérés choisissent toujours une nouvelle opération : la façade archive le
-checkpoint précédent, efface l'identité active et les approbations périmées, et conserve la
-Travail et l'historique des tentatives. Le driver révoque l'ancienne autorité et confirme l'arrêt
-ou l'absence de l'acteur avant d'émettre une nouvelle autorité et de soumettre les mêmes
-objectif et paramètres. Des observations d'outils précédentes, bornées, renseignent la nouvelle
-inférence sur les effets existants. Le harnais interne conserve son journal d'effets.
-La récupération automatique observe toujours l'acteur existant, y compris avec les anciens
-checkpoints `interrupted` ; elle ne soumet jamais un run de remplacement.
+Pour une exécution Claude directe en échec sans effet, la relance vérifie
+que le harnais embarqué est toujours affecté à l'agent. Le planificateur
+vérifie à nouveau le harnais, le modèle et les droits avant d'ouvrir une
+nouvelle tentative du même Travail. Un ancien point de reprise incompatible
+reste dans l'historique. Dans ce cas, `work_resume` renvoie `unchanged` avec
+un motif et ne programme aucune tentative.
+
+Une relance explicite du harnais externe OpenAI Messages nécessite notamment
+la confirmation de l'arrêt de l'exécution précédente et la révocation de
+son autorisation. Elle crée une nouvelle identité d'exécution et conserve
+l'historique des tentatives. La reprise automatique continue d'observer
+l'exécution existante.
 Voir [0214](../../../../project/decisions/0214-explicit-task-retry-fresh-inference.md).
 
 ## Reprendre l’observation d’une exécution v1

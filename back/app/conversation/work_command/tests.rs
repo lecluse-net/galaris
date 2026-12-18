@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+use crate::{app::llm::embedded_anthropic, core::params::crypto::Encryption};
 
 use super::{
     WorkReceipt,
@@ -237,7 +238,7 @@ struct JournalMessage {
 }
 
 #[tokio::test]
-#[ignore = "requires the synchronized disposable Rust integration database"]
+#[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_chat_prepared_work_admission_replays_acknowledgement_and_terminal_notification() {
     let pool = PgPoolOptions::new()
         .max_connections(12)
@@ -252,17 +253,53 @@ async fn postgres_chat_prepared_work_admission_replays_acknowledgement_and_termi
             .unwrap(),
         "rust_test"
     );
+    crate::app::llm::fixture_catalog::with_catalog_slot(
+        &pool,
+        "anthropic-api",
+        prepared_work(pool.clone()),
+    )
+    .await;
+}
+
+async fn prepared_work(pool: PgPool) {
     let wire = Arc::new(AtomicUsize::new(0));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_url = format!("http://{}/v1", listener.local_addr().unwrap());
     let provider = Router::new()
-        .route("/v1/chat/completions", post(model))
+        .route("/v1/messages", post(model))
+        .route(
+            "/v1/messages/count_tokens",
+            post(|| async { Json(json!({"input_tokens":7})) }),
+        )
         .with_state(wire.clone());
     let provider = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
     let source = Source::seed(&pool, &upstream_url).await;
     let message = source.staged_input(&pool).await;
     let store = InferenceStore::new(pool.clone());
     let shutdown = CancellationToken::new();
+    let master = std::env::var("ENCRYPTION_MASTER_KEY").unwrap();
+    let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
+    sqlx::query("UPDATE llm_providers SET catalog_code='anthropic-api',api_key=$2 WHERE id=$1")
+        .bind(source.provider)
+        .bind(encryption.encrypt(embedded_anthropic::fixture::SECRET))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let gateway = embedded_anthropic::routes().with_state(crate::core::http::AppState {
+        pool: pool.clone(),
+        secure_cookies: false,
+        encryption: Some(encryption.clone()),
+        shutdown: shutdown.clone(),
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await.unwrap();
+    let gateway = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            gateway.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
     let (round, preparation_id, source_lease) =
         reserve_preparation(&pool, &store, &source, message).await;
 
@@ -299,7 +336,7 @@ async fn postgres_chat_prepared_work_admission_replays_acknowledgement_and_termi
         .unwrap()
         .unwrap();
     assert!(matches!(
-        settle_prepared_in(&mut tx, &store, &target, preparation_id, None).await,
+        settle_prepared_in(&mut tx, &store, &target, preparation_id, Some(&encryption)).await,
         Err(InferenceError::Forbidden)
     ));
     assert_eq!(
@@ -343,7 +380,7 @@ async fn postgres_chat_prepared_work_admission_replays_acknowledgement_and_termi
     sqlx::query("UPDATE public.conversation_round_messages SET message_id=$2 WHERE round_id=$1 AND role='input'")
         .bind(round).bind(different_input).execute(&mut *tx).await.unwrap();
     assert!(matches!(
-        settle_prepared_in(&mut tx, &store, &target, preparation_id, None).await,
+        settle_prepared_in(&mut tx, &store, &target, preparation_id, Some(&encryption)).await,
         Err(InferenceError::Forbidden)
     ));
     tx.rollback().await.unwrap();
@@ -356,7 +393,7 @@ async fn postgres_chat_prepared_work_admission_replays_acknowledgement_and_termi
         .unwrap();
     assert!(expire_source(&mut tx, round, source_lease, completed, -1).await);
     assert!(matches!(
-        settle_prepared_in(&mut tx, &store, &target, preparation_id, None).await,
+        settle_prepared_in(&mut tx, &store, &target, preparation_id, Some(&encryption)).await,
         Err(InferenceError::Forbidden)
     ));
     tx.rollback().await.unwrap();
@@ -391,7 +428,7 @@ async fn postgres_chat_prepared_work_admission_replays_acknowledgement_and_termi
     .await
     .unwrap();
     assert!(matches!(
-        settle_prepared_in(&mut tx, &store, &target, preparation_id, None).await,
+        settle_prepared_in(&mut tx, &store, &target, preparation_id, Some(&encryption)).await,
         Err(InferenceError::Forbidden)
     ));
     tx.rollback().await.unwrap();
@@ -414,14 +451,14 @@ async fn postgres_chat_prepared_work_admission_replays_acknowledgement_and_termi
         .await
         .unwrap();
     assert!(matches!(
-        settle_prepared_in(&mut tx, &store, &target, preparation_id, None).await,
+        settle_prepared_in(&mut tx, &store, &target, preparation_id, Some(&encryption)).await,
         Err(InferenceError::Forbidden)
     ));
     tx.rollback().await.unwrap();
 
     let (accepted, repeated) = tokio::join!(
-        settle(&pool, &store, &source, preparation_id),
-        settle(&pool, &store, &source, preparation_id),
+        settle(&pool, &store, &source, preparation_id, &encryption),
+        settle(&pool, &store, &source, preparation_id, &encryption),
     );
     assert_eq!(repeated, accepted);
     assert!(terminal(&pool, accepted.link_id).await.is_none());
@@ -460,8 +497,16 @@ async fn postgres_chat_prepared_work_admission_replays_acknowledgement_and_termi
         "accepted" | "sent"
     ));
 
-    let worker_handle = tokio::spawn(native_text::serve(pool.clone(), None, shutdown.clone()));
-    let inference = tokio::spawn(worker::serve(pool.clone(), None, shutdown.clone()));
+    let worker_handle = tokio::spawn(native_text::serve(
+        pool.clone(),
+        Some(encryption.clone()),
+        shutdown.clone(),
+    ));
+    let inference = tokio::spawn(worker::serve(
+        pool.clone(),
+        Some(encryption.clone()),
+        shutdown.clone(),
+    ));
     let final_work = tokio::time::timeout(Duration::from_secs(25), async {
         loop {
             let current = work(&pool, accepted.work_id).await;
@@ -498,7 +543,7 @@ async fn postgres_chat_prepared_work_admission_replays_acknowledgement_and_termi
     assert_ne!(terminal_id, accepted.acknowledgement_id);
     assert_eq!(repeated, Some(terminal_id));
     assert_eq!(
-        settle(&pool, &store, &source, preparation_id).await,
+        settle(&pool, &store, &source, preparation_id, &encryption).await,
         accepted
     );
 
@@ -596,6 +641,7 @@ async fn postgres_chat_prepared_work_admission_replays_acknowledgement_and_termi
     shutdown.cancel();
     inference.await.unwrap();
     worker_handle.await.unwrap();
+    gateway.abort();
     provider.abort();
 }
 
@@ -757,13 +803,19 @@ async fn expire_source(
     .unwrap()
 }
 
-async fn settle(pool: &PgPool, store: &InferenceStore, source: &Source, id: Uuid) -> WorkReceipt {
+async fn settle(
+    pool: &PgPool,
+    store: &InferenceStore,
+    source: &Source,
+    id: Uuid,
+    encryption: &Encryption,
+) -> WorkReceipt {
     let mut tx = pool.begin().await.unwrap();
     let target = journal::lock_target(&mut tx, source.room, source.requester)
         .await
         .unwrap()
         .unwrap();
-    let receipt = settle_prepared_in(&mut tx, store, &target, id, None)
+    let receipt = settle_prepared_in(&mut tx, store, &target, id, Some(encryption))
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -802,23 +854,23 @@ fn close_cost(actual: f64, expected: f64) -> bool {
 
 async fn model(
     State(wire): State<Arc<AtomicUsize>>,
+    headers: axum::http::HeaderMap,
     Json(request): Json<Value>,
 ) -> impl IntoResponse {
+    assert_eq!(headers["x-api-key"], embedded_anthropic::fixture::SECRET);
     assert_eq!(request["model"], MODEL);
     assert!(request["tools"].is_null() || request["tools"] == json!([]));
     let messages = request["messages"].as_array().unwrap();
-    let prompt = messages.last().unwrap()["content"].as_str().unwrap();
+    let prompt = embedded_anthropic::fixture::prompt(&messages.last().unwrap()["content"]);
     assert!(prompt.contains(SOURCE_TEXT), "{prompt}");
     assert!(prompt.contains(PREPARED_CONTEXT));
-    wire.fetch_add(1, Ordering::SeqCst);
-    let delta = json!({"role":"assistant","content":ANSWER});
-    let chunk = json!({"id":"chat_work_fixture","object":"chat.completion.chunk","created":1,
-        "model":MODEL,"choices":[{"index":0,"delta":delta,"finish_reason":null}]});
-    let end = json!({"id":"chat_work_fixture","object":"chat.completion.chunk","created":1,
-        "model":MODEL,"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],
-        "usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}});
-    (
-        [(CONTENT_TYPE, "text/event-stream")],
-        format!("data: {chunk}\n\ndata: {end}\n\ndata: [DONE]\n\n"),
+    let step = wire.fetch_add(1, Ordering::SeqCst);
+    embedded_anthropic::fixture::message(
+        MODEL,
+        step as u64,
+        json!({"type":"text","text":""}),
+        json!({"type":"text_delta","text":ANSWER}),
+        "end_turn",
+        (7, 3),
     )
 }

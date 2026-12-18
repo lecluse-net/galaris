@@ -1,31 +1,12 @@
 //! Chat and dispatch use the low-cost Rig provider. The admitted EXEC model
 //! is served over the Anthropic protocol through the real loopback gateway.
 use super::*;
-use crate::app::llm::embedded_anthropic::fixture::message;
+use crate::app::llm::embedded_anthropic::fixture::{
+    self as wire, EXECUTOR, PLANNER, SECRET, message,
+};
 use axum::http::HeaderMap;
 
-// Rig derives the required output limit from its model catalogue when
-// the child or the synthesis runs as a text-only turn.
-const EXECUTOR: &str = "claude-sonnet-4-6";
-const SECRET: &str = "synthetic-chat-work-provider";
-
-pub(super) async fn configure(pool: &PgPool, source: &Source, endpoint: &str, key: &Encryption) {
-    let rows = sqlx::query(
-        "WITH executor AS (
-            INSERT INTO public.llm_providers(name,catalog_code,base_url,api_key,max_concurrent_calls)
-            VALUES($1,'anthropic-api',$2,$3,2) RETURNING id
-         ) UPDATE public.llms SET llm_provider_id=executor.id,llm_name=$5 FROM executor WHERE llms.id=$4",
-    )
-    .bind(format!("Synthetic Chat executor {}", source.room))
-    .bind(endpoint)
-    .bind(key.encrypt(SECRET))
-    .bind(source.model)
-    .bind(EXECUTOR)
-    .execute(pool).await.unwrap();
-    assert_eq!(rows.rows_affected(), 1);
-}
-
-pub(super) fn assert_objective(prompt: &str, held: bool) {
+fn assert_objective(prompt: &str, held: bool) {
     if prompt.contains(REPLACE_DEMAND) {
         assert!(!prompt.contains(EXTRA));
     } else if prompt.contains(SUBMIT_DEMAND) {
@@ -41,7 +22,9 @@ pub(super) async fn reply(
     Json(request): Json<Value>,
 ) -> impl IntoResponse {
     assert_eq!(headers.get("x-api-key").unwrap(), SECRET);
-    assert_eq!(request["model"], EXECUTOR);
+    let model = request["model"].as_str().unwrap();
+    assert!(matches!(model, EXECUTOR | PLANNER));
+    let structured = request["tools"][0]["name"] == "final_result";
     assert_eq!(request["stream"], true);
     let last = &request["messages"].as_array().unwrap().last().unwrap()["content"];
     let result = last
@@ -54,15 +37,7 @@ pub(super) async fn reply(
             .or_else(|| result["content"][0]["text"].as_str())
             .expect("directory result")
     } else {
-        last.as_str()
-            .or_else(|| {
-                last.as_array()?
-                    .iter()
-                    .rev()
-                    .filter_map(|b| b["text"].as_str())
-                    .find(|t| !t.starts_with("<system-reminder>"))
-            })
-            .expect("Work objective")
+        wire::prompt(last)
     };
     let peer = *fixture.peer.lock().unwrap();
     let (phase, fields) = if let Some(peer) = peer {
@@ -73,9 +48,63 @@ pub(super) async fn reply(
             .filter_map(|tool| tool["name"].as_str()?.strip_prefix("mcp__galaris__"))
             .collect::<Vec<_>>();
         delegation::answer(&tools, prompt, result.is_some(), peer)
+    } else if model == PLANNER && structured {
+        assert!(prompt.contains(PLANNED_DEMAND), "{prompt}");
+        let mut plan = json!({
+            "brief":{"objective":format!("<p>{PLANNED_DEMAND}")},
+            "steps":[{"label":LEAF_LABEL,"objective":format!("<p><em>{LEAF_DEMAND}"),
+                      "requirement_ids":["demand"],"effort":"high","organization":"tracked","tools":[],"steps":[],
+                      "item_count":1,"item_work":"substantial","collection":null}],
+        });
+        if prompt.contains(clarification::DETAIL) {
+            if prompt.contains(clarification::PLAN_ANSWER) {
+                assert!(prompt.contains("amendment-2"));
+                plan["steps"][0]["requirement_ids"] = json!(["demand", "amendment-2"]);
+            } else if !prompt.contains("answer\":null") {
+                plan = json!({"clarification_questions":["Which coastline?"],"steps":[]});
+            }
+        }
+        (Phase::Plan, Some(plan))
+    } else if model == PLANNER && prompt.contains(LEAF_DEMAND) && !prompt.contains(LEAF_RESULT) {
+        assert!(request.to_string().contains("work_update"));
+        (Phase::Leaf, None)
+    } else if model == PLANNER {
+        assert_eq!(request["temperature"], 0.2);
+        assert!(request["tools"].is_null() || request["tools"] == json!([]));
+        assert!(
+            prompt.contains(LEAF_LABEL) && prompt.contains(LEAF_RESULT),
+            "{prompt}"
+        );
+        (Phase::Synthesize, None)
+    } else if structured {
+        assert_eq!(model, EXECUTOR);
+        (
+            Phase::Prepare,
+            Some(
+                json!({"label":PREPARED_LABEL,"objective":format!("<p><strong>{PREPARED_CONTEXT}"),"write_targets":[]}),
+            ),
+        )
     } else {
-        assert_objective(prompt, fixture.held);
-        (Phase::Execute, None)
+        assert_eq!(model, EXECUTOR);
+        assert!(
+            request["tools"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .all(|tool| tool["name"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with("mcp__galaris__")))
+        );
+        if prompt.contains(LEAF_DEMAND) {
+            (Phase::Leaf, None)
+        } else {
+            assert_objective(prompt, fixture.held);
+            if prompt.contains(clarification::DEMAND) {
+                assert!(prompt.contains(clarification::FIRST_ANSWER));
+                assert!(prompt.contains(clarification::FINAL_ANSWER));
+            }
+            (Phase::Execute, None)
+        }
     };
     let step = {
         let mut calls = fixture.calls.lock().unwrap();
@@ -88,23 +117,25 @@ pub(super) async fn reply(
     }
     let (block, delta, reason) = if let Some(fields) = fields {
         let tool = match phase {
-            Phase::Directory => "agent_list",
+            Phase::Plan | Phase::Prepare => "final_result",
+            Phase::Directory => "mcp__galaris__agent_list",
             Phase::Delegate if peer.is_some_and(|(_, _, dialogue)| dialogue) => {
-                "messenger_send_message_to_user"
+                "mcp__galaris__messenger_send_message_to_user"
             }
-            Phase::Delegate => "work_run",
+            Phase::Delegate => "mcp__galaris__work_run",
             _ => panic!("unexpected tool in {phase:?}"),
         };
         (
-            json!({"type":"tool_use","id":format!("toolu_work_{step}"),"name":format!("mcp__galaris__{tool}"),"input":{}}),
+            json!({"type":"tool_use","id":format!("toolu_work_{step}"),"name":tool,"input":{}}),
             json!({"type":"input_json_delta","partial_json":fields.to_string()}),
             "tool_use",
         )
     } else {
-        let text = if phase == Phase::Peer {
-            delegation::CONTRIBUTION
-        } else {
-            ANSWER
+        let text = match phase {
+            Phase::Peer => delegation::CONTRIBUTION,
+            Phase::Leaf => LEAF_RESULT,
+            Phase::Synthesize => SYNTHESIS,
+            _ => ANSWER,
         };
         (
             json!({"type":"text","text":""}),
@@ -112,7 +143,8 @@ pub(super) async fn reply(
             "end_turn",
         )
     };
-    message(EXECUTOR, step, block, delta, reason, (7, 3))
+    let output = if phase == Phase::Synthesize { 2 } else { 3 };
+    message(model, step, block, delta, reason, (7, output))
 }
 
 /// Publication can be replayed after the driver handoff. The stored

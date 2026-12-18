@@ -2286,7 +2286,7 @@ proxy partagé.
 ### Reprise des travaux et erreurs d’outils
 
 Les deux signalements ci-dessous ont fait l’objet de reproductions sur données
-synthétiques. Le bilan du 17 décembre 2026 figure à la suite des hypothèses
+synthétiques. Le bilan des 17 et 18 décembre 2026 figure à la suite des hypothèses
 initiales.
 
 - **Refus de validation MCP pris pour un effet incertain — cause confirmée.**
@@ -2326,10 +2326,30 @@ simulés.
   Après perte de bail pendant une écriture, l’effet distant subsiste une seule
   fois et le serveur refuse la relance automatique.
 
-**À poursuivre.** Rejouer la perte réelle d’un reçu de création de document
-après écriture et les changements de harnais. Vérifier la préservation des
-anciens brouillons, checkpoints et reçus avec le chemin de compatibilité Rust,
-ainsi que la motivation d’une reprise impossible.
+**Complément du 18 décembre 2026.** Les parcours précédents ont été étendus
+aux interruptions et aux changements de harnais.
+
+- La passerelle de test intercepte le reçu de création après l’écriture et
+  avant sa transmission au fournisseur. Avec ou sans approbation, une seule
+  révision subsiste avec le contenu initial. Le journal conserve le refus et
+  la création. Une relance reçoit HTTP 409. Cette coupure ne simule pas la
+  destruction du journal chiffré.
+- Une tentative Claude portant un ancien point de reprise interne reste
+  intacte. Deux demandes depuis le Chat donnent `unchanged` avec un motif.
+  Les [brouillons de la file historique](../../back/app/work/native_router/tests/legacy_handoff.rs)
+  conservent leur protection contre les tickets copiés et les reprises ambiguës.
+- Après réaffectation à OpenAI Messages, l’API acceptait une relance Claude
+  sans effet et passait le Travail en `DISPATCH` avant le contrôle du
+  planificateur. Le [contrôle d’admission](../../back/app/work/native_text/retry.rs)
+  vérifie maintenant l’affectation avant d’émettre le ticket. Le planificateur
+  répète le contrôle pour couvrir un changement ultérieur. L’API doit refuser
+  la relance avec HTTP 409 et le Chat doit expliquer que rien n’a été relancé.
+  Le retour au harnais initial permet de reprendre depuis la révision conservée.
+- Avec deux rôles autorisés, retirer celui de la demande après l’admission
+  permettait encore une troisième tentative et quatre appels au fournisseur
+  synthétique. Le ticket de relance HTTP conserve désormais le rôle sélectionné.
+  Le planificateur recontrôle ce rôle avant la capacité et la réservation.
+  Les anciens tickets sans rôle restent lisibles.
 
 ## Parité du domaine Documents
 

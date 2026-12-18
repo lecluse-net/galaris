@@ -14,6 +14,8 @@ struct Candidate {
     agent_id: i32,
     owner: i32,
     requester: Option<i32>,
+    project_task_id: Option<i32>,
+    previous_status: Option<String>,
     objective: Option<String>,
     objective_media_type: String,
     effort: Option<String>,
@@ -39,6 +41,8 @@ struct Candidate {
 struct Ticket {
     previous_attempt: Uuid,
     requested_by: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    role_id: Option<i32>,
 }
 
 async fn lock(
@@ -48,7 +52,8 @@ async fn lock(
 ) -> Result<Option<Candidate>, LaunchError> {
     let mut candidate = sqlx::query_as::<_, Candidate>(
         r#"SELECT t.revision,t.status::text,t.agent_id,a.user_id AS owner,t.requester_user_id AS requester,
-                  t.objective,t.objective_media_type,
+                  t.objective,t.objective_media_type,t.project_task_id,
+                  previous.status::text AS previous_status,
                   CASE WHEN previous.dispatched THEN t.effort ELSE t.forced_effort END AS effort,
                   previous.dispatched IS TRUE AS dispatched,t.reasoning_effort_override,
                   t.cost,t.data,t.attempt_count AS count,previous.id AS previous,
@@ -82,7 +87,8 @@ async fn lock(
                    ),false) AS compatible
            FROM public.work t JOIN public.agents a ON a.id=t.agent_id AND a.deleted_at IS NULL
            LEFT JOIN LATERAL (
-                SELECT p.id, i.id AS inference, NOT (p.data ? 'native_exec_forced') AS dispatched,
+                SELECT p.id, i.id AS inference, p.status,
+                    NOT (p.data ? 'native_exec_forced') AS dispatched,
                     p.data ? 'native_chat_work_link' AS chat,
                     i.authority->'manual_driver'='true'::jsonb AS claude,
                     (p.data->'native_text_only'='true'::jsonb
@@ -264,6 +270,7 @@ impl Candidate {
 pub(in crate::app::work) async fn enqueue(
     tx: &mut Tx<'_>,
     scope: Scope,
+    role_id: Option<i32>,
     id: Uuid,
     expected_revision: i32,
 ) -> Result<(), LaunchError> {
@@ -274,6 +281,12 @@ pub(in crate::app::work) async fn enqueue(
         return Err(LaunchError::Conflict);
     }
     let (previous, _, _, _) = work.execution(tx, id).await?;
+    if let Some(task) = work.project_task_id {
+        initial::authorize_project(tx, scope.user, role_id, task).await?;
+    }
+    // Refuse a known harness mismatch before consuming the failed revision.
+    // The scheduler checks again because assignments can change after enqueue.
+    catalog::embedded_agent(tx, work.agent_id).await?;
     sqlx::query(
         "UPDATE public.work SET status='DISPATCH',paused=false,cancel_requested=false,
              lease_owner=$2,execution_result=NULL,feedback=NULL,last_error=NULL,
@@ -288,9 +301,75 @@ pub(in crate::app::work) async fn enqueue(
     .bind(sqlx::types::Json(Ticket {
         previous_attempt: previous,
         requested_by: scope.user,
+        role_id,
     }))
     .execute(&mut **tx)
     .await?;
+    Ok(())
+}
+
+/// The caller holds the Work lock and is releasing the last manual hold.
+/// A parked execution has only the identity of the actor who paused it.
+/// An already accepted retry of a failure keeps its original authorization.
+pub(in crate::app::work) async fn prepare_resume(
+    tx: &mut Tx<'_>,
+    id: Uuid,
+    user: i32,
+    role_id: Option<i32>,
+) -> Result<(), LaunchError> {
+    let Some((task, parked)) = sqlx::query_as::<_, (Option<i32>, Option<Value>)>(
+        "SELECT w.project_task_id, CASE WHEN p.status='CANCELLED' THEN w.data->'native_retry' END
+         FROM public.work w JOIN public.work_attempts p
+           ON p.work_id=w.id AND p.attempt_number=w.attempt_count
+         WHERE w.id=$1 AND w.status='DISPATCH' AND w.paused AND w.lease_token IS NULL
+           AND w.lease_owner=$2 AND p.worker_id=$2 AND p.phase='DISPATCH'
+           AND p.finished_at IS NOT NULL AND w.data#>'{native_retry,previous_attempt}'=to_jsonb(p.id)
+           AND (p.status='ERROR' OR (p.status='CANCELLED' AND p.data ? 'native_pause_by'))",
+    )
+    .bind(id)
+    .bind(WORKER)
+    .fetch_optional(&mut **tx)
+    .await?
+    else {
+        return Ok(());
+    };
+    if let Some(task) = task {
+        initial::authorize_project(tx, user, role_id, task).await?;
+    }
+    if let Some(parked) = parked {
+        let mut ticket: Ticket =
+            serde_json::from_value(parked).map_err(|_| LaunchError::Unsupported)?;
+        ticket.requested_by = user;
+        ticket.role_id = role_id;
+        sqlx::query("UPDATE public.work SET data=jsonb_set(data,'{native_retry}',$2) WHERE id=$1")
+            .bind(id)
+            .bind(sqlx::types::Json(ticket))
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn authorize_restart(
+    tx: &mut Tx<'_>,
+    work: &Candidate,
+    ticket: &Ticket,
+) -> Result<(), LaunchError> {
+    // Chat and pre-migration tickets may have no selected role. A manual
+    // request still requires edit authority, unlike an automatic Rig wait.
+    let manual = matches!(work.previous_status.as_deref(), Some("ERROR" | "CANCELLED"));
+    let user = ticket.requested_by;
+    let role = ticket.role_id;
+    if (manual || work.claude || role.is_some())
+        && (!authorize::lock_any(tx, user, role, &["WORK_EDIT"]).await?
+            || (user != work.owner
+                && !authorize::lock_any(tx, user, role, &["AGENT_MANAGE_ALL"]).await?))
+    {
+        return Err(LaunchError::Forbidden);
+    }
+    if manual && let Some(task) = work.project_task_id {
+        initial::authorize_project(tx, user, role, task).await?;
+    }
     Ok(())
 }
 
@@ -381,6 +460,24 @@ async fn reserve(
     let (previous, effort, objective, data) = work.execution(tx, id).await?;
     if ticket.previous_attempt != previous {
         return Err(LaunchError::Unsupported);
+    }
+    // Reject revocation before capacity checks. A cancelled attempt cannot
+    // be retried as a failure. Restore its hold so it can be resumed later.
+    match authorize_restart(tx, &work, &ticket).await {
+        Err(LaunchError::Forbidden) if work.previous_status.as_deref() == Some("CANCELLED") => {
+            sqlx::query(
+                "UPDATE public.work SET paused=true, next_attempt_at=NULL,
+                    data=jsonb_set(data,'{pause_reasons}',jsonb_build_array('user'::text)),
+                    updated_at=clock_timestamp(),revision=revision+1 WHERE id=$1",
+            )
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+            crate::app::llm::store::profile_controls::work_changed(tx, id).await?;
+            crate::core::websocket::notify(tx, "task.update", None, json!({"id":id})).await?;
+            return Ok(());
+        }
+        result => result?,
     }
     if work.chat
         && !crate::app::work::inference::valid_chat_work_source_in(tx, id, previous).await?
@@ -478,13 +575,6 @@ async fn reserve(
     let number = work.count.checked_add(1).ok_or(LaunchError::Unsupported)?;
     let mut admission = tx.begin().await?;
     let result = async {
-        if work.claude
-            && (!authorize::lock_any(&mut admission, ticket.requested_by, None, &["WORK_EDIT"]).await?
-                || (ticket.requested_by != work.owner
-                    && !authorize::lock_any(&mut admission, ticket.requested_by, None, &["AGENT_MANAGE_ALL"]).await?))
-        {
-            return Err(LaunchError::Forbidden);
-        }
         persist_execution(
             &mut admission,
             &run,

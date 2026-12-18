@@ -152,8 +152,12 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
         crate::core::user::Actor::authenticate(&state, &axum::http::HeaderMap::new(), &bearer)
             .await
             .unwrap();
+    let gateway = match journey {
+        Journey::Documents => documents::gateway(slot.clone()),
+        _ => embedded_anthropic::routes(),
+    };
     let server = routes()
-        .merge(embedded_anthropic::routes())
+        .merge(gateway)
         .merge(crate::app::services::authorization_read_router::routes())
         .with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8000")

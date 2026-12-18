@@ -12,13 +12,31 @@ fn compact_checkpoint(value: &Value, field: &str) {
     assert_eq!(token.strip_prefix(&prefix).unwrap().len(), 64);
 }
 mod external;
+mod delegation;
+mod direct;
 mod choice;
 mod files;
 mod browser;
-#[derive(Clone,Copy,PartialEq)]
-enum Extra{None,Choice,Files,Browser}
 mod recovery;
 mod summary;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Journey {
+    Direct,
+    Delegation { dispatched: bool },
+    Choice,
+    Files,
+    Browser,
+    Summary(Uuid),
+    RigHistory,
+    ProjectRetry,
+}
+
+impl Journey {
+    fn uses_claude(self) -> bool {
+        matches!(self, Self::Direct | Self::Delegation { .. } | Self::Files)
+    }
+}
 
 const STANDARD: &str = "fixture-exec-standard";
 const HIGH: &str = "fixture-exec-high";
@@ -78,20 +96,33 @@ async fn expect_notice(listener: &mut sqlx::postgres::PgListener, name: &str, wo
 }
 
 #[tokio::test]
-#[ignore = "requires the synchronized disposable Rust integration database"]
+#[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_work_http_explicit_exec_uses_its_effort_and_keeps_one_durable_call() {
-    explicit_journey(None,None,Extra::None).await
+    explicit_journey(Journey::Direct).await
 }
 
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_work_http_explicit_exec_reopens_historical_rig_turns() {
+    explicit_journey(Journey::RigHistory).await
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_work_http_project_retry_rechecks_authority_before_the_next_call() {
+    explicit_journey(Journey::ProjectRetry).await
+}
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_work_http_internal_delegation_waits_for_one_proven_contribution() {
     for dispatched in [false, true] {
-        explicit_journey(Some(dispatched), None,Extra::None).await;
+        explicit_journey(Journey::Delegation { dispatched }).await;
     }
 }
 
-async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Extra) {
+async fn explicit_journey(journey: Journey) {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let pool = PgPoolOptions::new()
         .max_connections(12)
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
@@ -105,6 +136,15 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
             .unwrap(),
         "rust_test"
     );
+    let exercise = Box::pin(exercise_journey(pool.clone(), journey));
+    if journey.uses_claude() {
+        crate::app::llm::fixture_catalog::with_catalog_slot(&pool, "anthropic-api", exercise).await;
+    } else {
+        exercise.await;
+    }
+}
+
+async fn exercise_journey(pool: PgPool, journey: Journey) {
     let key = Uuid::new_v4().simple().to_string();
     let key = &key[..24];
     let (owner, email) = user(&pool, &format!("exec-owner-{key}"), "en").await;
@@ -136,16 +176,34 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_url = format!("http://{}/v1", listener.local_addr().unwrap());
-    let slot=Arc::new(Mutex::new(String::new()));
-    let upstream_app = if extra==Extra::Browser {Router::new().route("/v1/chat/completions",post(browser::serve)).with_state((pool.clone(),slot.clone()))}else if extra==Extra::Files {Router::new().route("/v1/chat/completions",post(files::serve)).with_state(slot.clone())}else if extra==Extra::Choice {Router::new().route("/v1/chat/completions",post(choice::serve)).with_state(slot.clone())}else if let Some(room) = room {
+    let slot = Arc::new(Mutex::new(String::new()));
+    let upstream_app = if journey == Journey::Browser {
+        Router::new()
+            .route("/v1/chat/completions", post(browser::serve))
+            .with_state((pool.clone(), slot.clone()))
+    } else if journey == Journey::Files {
+        Router::new()
+            .route("/v1/messages", post(files::serve))
+            .with_state(slot.clone())
+    } else if journey == Journey::Choice {
+        Router::new()
+            .route("/v1/chat/completions", post(choice::serve))
+            .with_state(slot.clone())
+    } else if let Journey::Summary(room) = journey {
         Router::new()
             .route("/v1/chat/completions", post(summary::serve))
             .with_state((provider.clone(), room, slot.clone()))
     } else {
+        let messages = if matches!(journey, Journey::Delegation { .. }) {
+            post(delegation::serve)
+        } else {
+            post(direct::serve)
+        };
         Router::new()
             .route("/v1/chat/completions", post(model))
+            .route("/v1/messages", messages)
             .with_state(provider.clone())
-    };
+    }.route("/v1/messages/count_tokens", post(|| async { Json(json!({"input_tokens":7})) }));
     let upstream = tokio::spawn(async move { axum::serve(listener, upstream_app).await.unwrap() });
     let [standard_provider, high_provider] = [
         seed_provider(
@@ -200,6 +258,13 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
         .unwrap_or_else(|_| "synthetic legacy master passphrase 01".to_owned());
     let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
+    if matches!(journey, Journey::Delegation { .. }) {
+        crate::app::llm::embedded_anthropic::fixture::configure(
+            &pool, standard, None, &upstream_url, &encryption,
+        ).await;
+    } else if journey.uses_claude() {
+        direct::configure(&pool, high_provider, standard, &encryption).await;
+    }
     let signing_key = params::auth_key(&pool, &encryption).await.unwrap();
     let other_token = token(other, &other_email, editor, &signing_key);
     let owner_token = token(owner, &email, editor, &signing_key);
@@ -223,7 +288,8 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
     let read_only = crate::app::agent::execution::Context {
         pool: &pool, actor: &viewer, key: Some(&encryption),
     };
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = if journey.uses_claude() { 8000 } else { 0 };
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
     let base = format!("http://{}/api/work", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         axum::serve(
@@ -231,7 +297,9 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
             routes()
                 .merge(crate::app::services::authorization_read_router::routes())
                 .merge(crate::app::chat::message_router::routes())
-                .with_state(state),
+                .merge(crate::app::llm::embedded_anthropic::routes())
+                .with_state(state)
+                .into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .await
         .unwrap()
@@ -251,32 +319,23 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
     let (mut stop, mut settle, mut work_worker, mut inference_worker) = start_workers();
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
-    if extra==Extra::Browser{
-        Box::pin(browser::journey(&pool,client,&base,agent,owner,&owner_token,slot)).await;
-        shutdown.cancel();work_worker.await.unwrap();inference_worker.await.unwrap();server.abort();upstream.abort();return;
-    }
-    if extra==Extra::Files{
-        Box::pin(files::journey(&pool,client,&base,agent,owner,editor,&owner_token,slot)).await;
-        shutdown.cancel();work_worker.await.unwrap();inference_worker.await.unwrap();server.abort();upstream.abort();return;
-    }
-    if extra==Extra::Choice {
-        Box::pin(choice::journey(&pool,client,&base,agent,owner,editor,&owner_token,&email,&signing_key,slot)).await;
-        shutdown.cancel();
-        work_worker.await.unwrap();inference_worker.await.unwrap();server.abort();upstream.abort();return;
-    }
-    if let Some(room) = room {
-        Box::pin(summary::journey(
-            &pool,
-            &provider,
-            &base,
-            &owner_token,
-            agent,
-            owner,
-            room,
-            &encryption,
-            slot,
-        ))
-        .await;
+    let tool_journey: Option<futures_util::future::LocalBoxFuture<'_, ()>> = match journey {
+        Journey::Browser => Some(Box::pin(browser::journey(
+            &pool, client, &base, agent, owner, &owner_token, slot,
+        ))),
+        Journey::Files => Some(Box::pin(files::journey(
+            &pool, client, &base, agent, owner, editor, &owner_token, slot,
+        ))),
+        Journey::Choice => Some(Box::pin(choice::journey(
+            &pool, client, &base, agent, owner, editor, &owner_token, &email, &signing_key, slot,
+        ))),
+        Journey::Summary(room) => Some(Box::pin(summary::journey(
+            &pool, &provider, &base, &owner_token, agent, owner, room, &encryption, slot,
+        ))),
+        Journey::Direct | Journey::RigHistory | Journey::ProjectRetry | Journey::Delegation { .. } => None,
+    };
+    if let Some(exercise) = tool_journey {
+        exercise.await;
         shutdown.cancel();
         work_worker.await.unwrap();
         inference_worker.await.unwrap();
@@ -284,7 +343,7 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
         upstream.abort();
         return;
     }
-    if let Some(dispatched) = delegation {
+    if let Journey::Delegation { dispatched } = journey {
         if dispatched {
             let dispatcher =
                 seed_model(&pool, standard_provider, key, "fixture-work-dispatch-model").await;
@@ -309,6 +368,8 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
         crate::app::skill::disable_shared_for_test(&pool, peer)
             .await
             .unwrap();
+        sqlx::query("INSERT INTO services(code,label,description,connection_schema) VALUES('work','Work','','{}') ON CONFLICT(code) DO NOTHING")
+            .execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO connections(agent_id,service_id,active) SELECT $1,id,true FROM services WHERE code='work'")
             .bind(agent).execute(&pool).await.unwrap();
         let team: i32 =
@@ -349,7 +410,7 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
             )
             .await;
             let started = || async {
-                tokio::time::timeout(Duration::from_secs(15), provider.started.acquire())
+                tokio::time::timeout(Duration::from_secs(40), provider.started.acquire())
                     .await
                     .unwrap()
                     .unwrap()
@@ -428,7 +489,7 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
            VALUES (gen_random_uuid(),'project') RETURNING id
          ), workspace AS (
            INSERT INTO public.projects(label,owner_user_id,share_id)
-           SELECT 'Synthetic project',$1,id FROM project_policy RETURNING id
+           SELECT 'Synthetic project',$2,id FROM project_policy RETURNING id
          )
          INSERT INTO public.project_tasks(title,owner_user_id,share_id,status_id,tracker_id,project_id)
          SELECT 'Synthetic launch',$1,p.id,s.id,t.id,w.id FROM policy p CROSS JOIN workspace w
@@ -436,6 +497,7 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
          WHERE s.is_default AND t.is_default RETURNING id",
     )
     .bind(owner)
+    .bind(if journey == Journey::ProjectRetry { other } else { owner })
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -449,6 +511,32 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
                 "project_task_uri":project.map(|id|format!("galaris://task/{id}")),
             }).to_string())
     };
+    if journey == Journey::ProjectRetry {
+        settle.cancel();
+        work_worker.await.unwrap();
+        // The agent owner edits this task through a revocable project grant.
+        sqlx::query(
+            "INSERT INTO share_grants(id,share_id,user_id,can_write)
+             SELECT gen_random_uuid(),p.share_id,$2,true FROM project_tasks t
+             JOIN projects p ON p.id=t.project_id WHERE t.id=$1",
+        )
+        .bind(task)
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let draft = response(submit(None, Some(task)), StatusCode::CREATED).await;
+        let work = serde_json::from_value(draft["id"].clone()).unwrap();
+        Box::pin(recovery::project_retry(
+            &pool, client, &base, &encryption, &provider, &owner_token, &reader_token,
+            &other_token, editor, task, work,
+        )).await;
+        shutdown.cancel();
+        inference_worker.await.unwrap();
+        server.abort();
+        upstream.abort();
+        return;
+    }
     let create = |effort: Option<&str>| submit(effort, None);
     assert_eq!(
         create(Some("unsupported")).send().await.unwrap().status(),
@@ -457,6 +545,7 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
     let route_only = response(create(None), StatusCode::CREATED).await;
     assert_eq!(route_only["forced_route"], "EXEC");
     assert!(route_only["forced_effort"].is_null());
+    if journey == Journey::Direct {
     let private_draft = response(create(Some("high")), StatusCode::CREATED).await;
     let private_work: Uuid = serde_json::from_value(private_draft["id"].clone()).unwrap();
     let private_url = format!("{base}/{private_work}/run");
@@ -652,33 +741,8 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
         assert_eq!(result["result"], ANSWER);
         assert_eq!(result["metadata"]["model_id"], selected);
         assert_eq!(result["metadata"]["model_fallback_used"], fallback);
-        let producer = &result["metadata"]["producer"];
-        assert_eq!(producer["level"], "agent_call");
-        assert_eq!(
-            producer["call_id"],
-            execution.data["native_text"]["claim"]["run_id"]
-        );
-        let attempt_id: Uuid = serde_json::from_value(producer["attempt_id"].clone()).unwrap();
-        let inference_id: Uuid =
-            serde_json::from_value(execution.data["native_text"]["inference_id"].clone()).unwrap();
-        let store = crate::app::llm::store::InferenceStore::new(pool.clone());
-        let observed = store
-            .read_events(inference_id, attempt_id, 0, 100)
-            .await
-            .unwrap();
-        let last = observed.events.last().unwrap();
-        assert_eq!(result["metadata"]["sequence"], last.sequence);
-        for event in &observed.events {
-            assert_eq!(json!(event.producer), *producer);
-        }
-        assert!(
-            store
-                .read_events(inference_id, attempt_id, last.sequence, 100)
-                .await
-                .unwrap()
-                .events
-                .is_empty()
-        );
+        assert_eq!(execution.data["native_text"]["claim"]["driver"], "claude_embedded");
+        check_terminal_events(&pool, execution, result).await;
         for cost in [&outcome["cost"], &result["cost"]] {
             assert!(
                 (cost.as_f64().unwrap() - 0.013).abs() < 1e-9,
@@ -775,9 +839,19 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
     provider.refuse.store(true, Ordering::SeqCst);
     provider.release.add_permits(1);
     let failed = wait("ERROR").await;
+    provider.refuse.store(false, Ordering::SeqCst);
     let historical = attempts(&pool, work).await;
     assert_eq!(historical.len(), 2);
     assert_eq!(historical[1].status, "ERROR");
+    let failed_calls = physical_calls(&pool, work).await;
+    assert!(failed_calls > 0);
+    assert_eq!(provider.models.lock().unwrap().len(), 3 + failed_calls as usize);
+    let failed_receipts = receipts(&pool, work).await;
+    assert_eq!(failed_receipts.len(), failed_calls as usize);
+    assert!(failed_receipts.iter().all(|receipt|
+        !receipt.complete && receipt.attempt == historical[1].id
+            && receipt.lease == historical[1].lease_token
+    ));
     let failed_run = historical[1].data["native_text"]["inference_id"].clone();
     let failed_revision = &failed["revision"];
     assert_eq!(
@@ -822,6 +896,7 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
                 user: owner,
                 global: false
             },
+            Some(editor),
             work,
             failed_revision.as_i64().unwrap() as i32
         )
@@ -961,7 +1036,7 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
     .await
     .expect("retry remained deferred while the owner's only slot was in use");
     assert_eq!(attempts(&pool, work).await, historical);
-    assert_eq!(physical_calls(&pool, work).await, 1);
+    assert_eq!(physical_calls(&pool, work).await, failed_calls);
     let held = response(
         client
             .post(format!("{url}/pause"))
@@ -1016,8 +1091,12 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
     provider.release.add_permits(1);
     let resumed = wait("SUCCESS").await;
     assert_eq!(resumed["execution_result"]["result"], ANSWER);
-    assert_eq!(receipts(&pool, work).await.len(), 2);
-    assert_eq!(physical_calls(&pool, work).await, 2);
+    let settled = receipts(&pool, work).await;
+    assert_eq!(settled.len(), failed_receipts.len() + 1);
+    assert_eq!(settled.iter().filter(|receipt| receipt.complete).count(), 1);
+    assert!(settled.iter().any(|receipt| receipt.complete
+        && receipt.attempt == restarted[2].id && receipt.lease == restarted[2].lease_token));
+    assert_eq!(physical_calls(&pool, work).await, failed_calls + 1);
     sqlx::query(
         "UPDATE public.params SET value=$1 WHERE name='WORK_SCHEDULER_MAX_CONCURRENCY_PER_USER'",
     )
@@ -1034,7 +1113,17 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
         StatusCode::CONFLICT
     );
 
-    let recovery_work = response(create(Some("standard")), StatusCode::CREATED).await;
+    } else {
+    // The OpenAI-compatible provider can still serve queued Rig operations.
+    // It must not be used to admit a new agentic EXEC.
+    assert_eq!(
+        create(Some("high")).send().await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    assert!(provider.models.lock().unwrap().is_empty());
+    let recovery_work = response(create(None), StatusCode::CREATED).await;
+    let recovery_id = serde_json::from_value(recovery_work["id"].clone()).unwrap();
+    native_text::historical::forced(&pool, recovery_id).await;
     recovery::exercise(
         &pool,
         client,
@@ -1043,17 +1132,19 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
         &reader_token,
         &other_token,
         &provider,
-        serde_json::from_value(recovery_work["id"].clone()).unwrap(),
+        recovery_id,
     )
     .await;
-    let pause_work = response(create(Some("standard")), StatusCode::CREATED).await;
+    let pause_work = response(submit(None, Some(task)), StatusCode::CREATED).await;
     let decided = response(create(None), StatusCode::CREATED).await;
-    for (paused, text_only, dispatched) in [
-        (&pause_work, false, false),
-        (&route_only, true, false),
-        (&decided, false, true),
+    for (paused, kind) in [
+        (&pause_work, recovery::PausedTurn::Project { task, agent, editor, fallback: reader }),
+        (&route_only, recovery::PausedTurn::Text),
+        (&decided, recovery::PausedTurn::Dispatched),
     ] {
-        if dispatched {
+        let id = serde_json::from_value(paused["id"].clone()).unwrap();
+        provider.release.forget_permits(usize::MAX);
+        if matches!(kind, recovery::PausedTurn::Dispatched) {
             let dispatcher =
                 seed_model(&pool, standard_provider, key, "fixture-work-dispatch-model").await;
             sqlx::query("UPDATE public.llm_profiles SET text_low_llm_id=$2 WHERE id=$1")
@@ -1062,6 +1153,9 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
                 .execute(&pool)
                 .await
                 .unwrap();
+            recovery::queue_dispatch(&pool, &encryption, id, &stop, &mut settle, &mut work_worker).await;
+        } else if matches!(kind, recovery::PausedTurn::Project { .. }) {
+            native_text::historical::forced(&pool, id).await;
         }
         recovery::pause_active(
             &pool,
@@ -1069,9 +1163,8 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
             &base,
             &owner_token,
             &provider,
-            serde_json::from_value(paused["id"].clone()).unwrap(),
-            text_only,
-            dispatched,
+            id,
+            kind,
         )
         .await;
     }
@@ -1221,15 +1314,16 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
             sqlx::query("DELETE FROM public.connection_function_state WHERE connection_id=$1 AND function_name='team_list'")
                 .bind(service).execute(&pool).await.unwrap();
         }
-        let draft = response(
-            create((!dispatched).then_some("standard")),
-            StatusCode::CREATED,
-        )
-        .await;
+        let draft = response(create(None), StatusCode::CREATED).await;
         let work: Uuid = serde_json::from_value(draft["id"].clone()).unwrap();
         let url = format!("{base}/{work}");
         provider.started.forget_permits(usize::MAX);
         provider.release.forget_permits(usize::MAX);
+        if dispatched {
+            recovery::queue_dispatch(&pool, &encryption, work, &stop, &mut settle, &mut work_worker).await;
+        } else {
+            native_text::historical::forced(&pool, work).await;
+        }
         response(
             client.post(format!("{url}/run")).bearer_auth(&owner_token),
             StatusCode::OK,
@@ -1652,8 +1746,8 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
                 )
                 .await;
                 panic!(
-                    "No replacement generation after settled tool: {}",
-                    body["last_error"]
+                    "No replacement generation after settled tool, status {}, feedback {}",
+                    body["status"], body["feedback"]
                 );
             }
             let resumed = attempts(&pool, work).await;
@@ -1943,8 +2037,9 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
     // The full proposal must fit before the first tool is dispatched. A
     // partially approved batch would leave an extra contact behind.
     let before_limit = contact_count().await;
-    let limited = response(create(Some("standard")), StatusCode::CREATED).await;
+    let limited = response(create(None), StatusCode::CREATED).await;
     let id: Uuid = serde_json::from_value(limited["id"].clone()).unwrap();
+    native_text::historical::forced(&pool, id).await;
     let url = format!("{base}/{id}");
     response(
         client.post(format!("{url}/run")).bearer_auth(&owner_token),
@@ -1977,11 +2072,59 @@ async fn explicit_journey(delegation: Option<bool>, room: Option<Uuid>,extra:Ext
     );
     assert_eq!(physical_calls(&pool, id).await, 1);
     assert_eq!(contact_count().await, before_limit);
+    }
     shutdown.cancel();
     work_worker.await.unwrap();
     inference_worker.await.unwrap();
     server.abort();
     upstream.abort();
+}
+
+async fn check_terminal_events(pool: &PgPool, execution: &Attempt, result: &Value) {
+    use crate::app::llm::store::{EventData, InferenceStore};
+
+    let producer = &result["metadata"]["producer"];
+    let claim = &execution.data["native_text"]["claim"];
+    assert_eq!(producer["level"], "agent_call");
+    assert_eq!(producer["call_id"], claim["run_id"]);
+    let attempt = serde_json::from_value(producer["attempt_id"].clone()).unwrap();
+    let inference =
+        serde_json::from_value(execution.data["native_text"]["inference_id"].clone()).unwrap();
+    let store = InferenceStore::new(pool.clone());
+    let batch = store.read_events(inference, attempt, 0, 100).await.unwrap();
+    let (last, messages) = batch.events.split_last().expect("terminal event");
+    for event in &batch.events {
+        assert_eq!(json!(event.producer), *producer);
+    }
+    assert!(
+        messages
+            .iter()
+            .all(|event| matches!(event.data, EventData::Message { .. }))
+    );
+    let EventData::Result { result: stored } = &last.data else {
+        panic!("the final inference event must carry the result");
+    };
+    assert_eq!(stored["result"], result["result"]);
+    assert_eq!(stored["metadata"]["producer"], *producer);
+    assert_eq!(
+        stored["metadata"]["sequence"],
+        result["metadata"]["sequence"]
+    );
+    if claim["driver"] == "internal" {
+        assert_eq!(result["metadata"]["sequence"], last.sequence);
+    } else {
+        // Claude stamps the live SDK stream. Its private deltas are not
+        // replayed as inference events. Resume at the durable cursor.
+        assert_eq!(claim["driver"], "claude_embedded");
+        assert!(messages.is_empty());
+        assert_eq!(last.sequence, 1);
+        assert!(result["metadata"]["sequence"].as_u64().unwrap() > 1);
+    }
+    let tail = store
+        .read_events(inference, attempt, last.sequence, 100)
+        .await
+        .unwrap();
+    assert!(tail.events.is_empty());
 }
 
 fn assert_dispatch(work: &Value, effort: &str) {
@@ -2015,7 +2158,11 @@ async fn receipts(pool: &PgPool, work: Uuid) -> Vec<Receipt> {
                 (i.authority#>>'{origin_claim,lease_token}')::uuid AS lease
          FROM public.llm_inferences i
          LEFT JOIN public.llm_inference_attempts a ON a.inference_id=i.id
-         LEFT JOIN public.llm_calls c ON c.inference_attempt_id=a.id AND c.work_id=$1
+         LEFT JOIN public.llm_calls c ON c.work_id=$1 AND (
+             c.inference_attempt_id=a.id OR (
+                i.authority->>'manual_driver'='true' AND c.inference_attempt_id IS NULL
+                AND c.work_attempt_id=(i.authority#>>'{origin_claim,claim,attempt_id}')::uuid
+                AND c.agent_run_id=(i.request->>'run_id')::uuid))
          WHERE i.authority->>'source_kind'='work' AND i.authority->>'source_id'=$1::text",
     ).bind(work).fetch_all(pool).await.unwrap()
 }
@@ -2066,27 +2213,7 @@ async fn model(
             .any(|tool| tool["function"]["name"] == "contact_create")
     });
     let invalid = provider.invalid_arguments.load(Ordering::SeqCst);
-    let prompt = request["messages"].as_array().unwrap().last().unwrap()["content"]
-        .as_str()
-        .unwrap_or_default();
-    let peer = prompt.split_once("Delegate to ").map(|(_, tail)| {
-        tail.split_whitespace()
-            .next()
-            .unwrap()
-            .parse::<i32>()
-            .unwrap()
-    });
-    if peer.is_some() && (request["tools"].is_null() || request["tools"] == json!([])) {
-        assert!(prompt.contains("Delegated results"));
-        assert!(prompt.contains(ANSWER_BODY));
-        assert!(request["tools"].is_null() || request["tools"] == json!([]));
-    }
-    let (name, arguments) = if let Some(target) = peer {
-        (
-            "work_run",
-            json!({"agent_id":target,"label":"Synthetic contribution","objective":"<p>Answer the synthetic explicit work.</p>"}),
-        )
-    } else if invalid {
+    let (name, arguments) = if invalid {
         ("team_list", json!({"not_in_schema":true}))
     } else if mutation {
         (

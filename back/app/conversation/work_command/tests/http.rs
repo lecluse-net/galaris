@@ -16,7 +16,7 @@ use crate::{
     app::{
         chat::{history_router, message_router},
         conversation::work_notifications,
-        llm::rig::provider_transport,
+        llm::{embedded_anthropic::fixture as anthropic, rig::provider_transport},
     },
     core::{
         http::AppState,
@@ -54,8 +54,9 @@ struct Delivery {
 }
 
 #[tokio::test]
-#[ignore = "requires the synchronized disposable Rust integration database"]
+#[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_chat_http_explicit_work_accepts_literal_and_hidden_controls_once() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let pool = PgPoolOptions::new()
         .max_connections(12)
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
@@ -69,6 +70,12 @@ async fn postgres_chat_http_explicit_work_accepts_literal_and_hidden_controls_on
             .unwrap(),
         "rust_test"
     );
+    crate::app::llm::fixture_catalog::with_catalog_slot(
+        &pool, "anthropic-api", explicit_chat(pool.clone()),
+    ).await;
+}
+
+async fn explicit_chat(pool: PgPool) {
     let provider = Arc::new(Provider {
         started: Semaphore::new(0),
         release: Semaphore::new(0),
@@ -78,7 +85,8 @@ async fn postgres_chat_http_explicit_work_accepts_literal_and_hidden_controls_on
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_url = format!("http://{}/v1", listener.local_addr().unwrap());
     let upstream = Router::new()
-        .route("/v1/chat/completions", post(model))
+        .route("/v1/messages", post(explicit_model))
+        .route("/v1/messages/count_tokens", post(|| async { Json(json!({"input_tokens":7})) }))
         .route("/v1/external/galaris/capabilities", axum::routing::get(|| async {
             Json(json!({"authorization_protocol":"galaris.runtime-authorization/v1","resumable_runs":true}))
         }))
@@ -90,13 +98,6 @@ async fn postgres_chat_http_explicit_work_accepts_literal_and_hidden_controls_on
         .with_state(provider.clone());
     let upstream = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
     let source = Source::seed(&pool, &upstream_url).await;
-    // The local Ollama-compatible mock accepts explicit reasoning effort.
-    // Rig correctly rejects it for the generic gateway used by other fixtures.
-    sqlx::query("UPDATE public.llm_providers SET provider_type='ollama' WHERE id=$1")
-        .bind(source.provider)
-        .execute(&pool)
-        .await
-        .unwrap();
     let read_role: i32 =
         sqlx::query_scalar("INSERT INTO public.roles(code) VALUES($1) RETURNING id")
             .bind(format!("chat-work-viewer-{}", source.room.simple()))
@@ -114,6 +115,7 @@ async fn postgres_chat_http_explicit_work_accepts_literal_and_hidden_controls_on
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
         .unwrap_or_else(|_| "synthetic legacy master passphrase 01".to_owned());
     let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
+    anthropic::configure(&pool, source.model, None, &upstream_url, &encryption).await;
     let key = params::auth_key(&pool, &encryption).await.unwrap();
     let sender = token(
         source.requester,
@@ -131,7 +133,7 @@ async fn postgres_chat_http_explicit_work_accepts_literal_and_hidden_controls_on
         encryption: Some(encryption.clone()),
         shutdown: shutdown.clone(),
     };
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await.unwrap();
     let endpoint = format!(
         "http://{}/api/chat/rooms/{}/messages",
         listener.local_addr().unwrap(),
@@ -139,8 +141,12 @@ async fn postgres_chat_http_explicit_work_accepts_literal_and_hidden_controls_on
     );
     let app = message_router::routes()
         .merge(history_router::routes())
+        .merge(crate::app::llm::embedded_anthropic::routes())
         .with_state(state);
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+            .await.unwrap()
+    });
     let worker_handle = tokio::spawn(native_text::serve(
         pool.clone(),
         Some(encryption.clone()),
@@ -426,37 +432,17 @@ async fn postgres_chat_http_explicit_work_accepts_literal_and_hidden_controls_on
         [
             None,
             None,
-            None,
+            // The pinned Claude client supplies its own default for the first execution.
+            Some("high".to_owned()),
             Some("medium".to_owned()),
             Some("medium".to_owned()),
         ]
     );
     // The operator changes the executor while the user's Chat remains open.
-    // Preparation still uses the configured local model, execution does not.
+    // Preparation still uses the standard model, execution moves to the external harness.
     crate::app::mcp::system::ensure_system_token(&pool, source.agent, &encryption)
         .await.unwrap();
-    let catalogue = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO public.harnesses(id,name,provider_code,driver_code,enabled,model,base_url)
-        VALUES($1,$2,'openai_messages','openai_messages',true,'synthetic-external',$3)",
-    )
-    .bind(catalogue)
-    .bind(format!("Synthetic {catalogue}"))
-    .bind(format!("{upstream_url}/external"))
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "UPDATE public.agents SET agent_driver='openai_messages',work_harness_id=$2 WHERE id=$1",
-    )
-    .bind(source.agent)
-    .bind(catalogue)
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query("INSERT INTO public.agent_harnesses(id,agent_id,harness_id,provider_code,lifecycle_status,capabilities)
-        VALUES($1,$2,$3,'openai_messages','ready','[\"execute\"]')")
-        .bind(Uuid::new_v4()).bind(source.agent).bind(catalogue).execute(&pool).await.unwrap();
+    assign_external_executor(&pool, source.agent, &upstream_url).await;
     let payload = json!({
         "client_message_id":Uuid::new_v4(),"text":format!("@work {SOURCE_TEXT}"),
         "text_format":"composer","expected_deep":false,"language":"en",
@@ -549,6 +535,31 @@ async fn postgres_chat_http_explicit_work_accepts_literal_and_hidden_controls_on
     upstream.abort();
 }
 
+async fn assign_external_executor(pool: &PgPool, agent: i32, upstream_url: &str) {
+    let catalogue = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.harnesses(id,name,provider_code,driver_code,enabled,model,base_url)
+        VALUES($1,$2,'openai_messages','openai_messages',true,'synthetic-external',$3)",
+    )
+    .bind(catalogue)
+    .bind(format!("Synthetic {catalogue}"))
+    .bind(format!("{upstream_url}/external"))
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE public.agents SET agent_driver='openai_messages',work_harness_id=$2 WHERE id=$1",
+    )
+    .bind(agent)
+    .bind(catalogue)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO public.agent_harnesses(id,agent_id,harness_id,provider_code,lifecycle_status,capabilities)
+        VALUES($1,$2,$3,'openai_messages','ready','[\"execute\"]')")
+        .bind(Uuid::new_v4()).bind(agent).bind(catalogue).execute(pool).await.unwrap();
+}
+
 async fn external(
     State(provider): State<Arc<Provider>>,
     headers: axum::http::HeaderMap,
@@ -602,26 +613,27 @@ async fn send(
     (code, response.json().await.unwrap())
 }
 
-async fn model(
+async fn explicit_model(
     State(provider): State<Arc<Provider>>,
+    headers: axum::http::HeaderMap,
     Json(request): Json<Value>,
 ) -> impl IntoResponse {
-    assert_eq!(request["model"], MODEL);
-    provider
-        .reasoning
-        .lock()
-        .unwrap()
-        .push(request["reasoning_effort"].as_str().map(str::to_owned));
-    let system_and_user = request["messages"].to_string();
-    assert!(system_and_user.contains(SOURCE_TEXT), "{system_and_user}");
-    let (delta, reason) = if request["tools"][0]["function"]["name"] == "final_result" {
-        assert_eq!(request["temperature"], 0.0);
+    assert_eq!(headers.get("x-api-key").unwrap(), anthropic::SECRET);
+    assert_eq!(request["model"], anthropic::EXECUTOR);
+    assert!(request["messages"].to_string().contains(SOURCE_TEXT));
+    provider.reasoning.lock().unwrap().push(
+        request["output_config"]["effort"]
+            .as_str()
+            .map(str::to_owned),
+    );
+    let (block, delta, reason) = if request["tools"][0]["name"] == "final_result" {
         assert_eq!(request["tools"].as_array().unwrap().len(), 1);
         let feedback = request["messages"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|message| message["role"] == "tool");
+            .flat_map(|m| m["content"].as_array().into_iter().flatten())
+            .find(|b| b["type"] == "tool_result");
         let first = {
             let mut observed = provider.calls.lock().unwrap();
             let first = observed.is_empty();
@@ -633,8 +645,12 @@ async fn model(
             first
         };
         if let Some(feedback) = feedback {
-            assert_eq!(feedback["tool_call_id"], "chat_work_objective");
-            assert!(feedback["content"].to_string().contains("resource references"));
+            assert_eq!(feedback["tool_use_id"], "chat_work_objective");
+            assert!(
+                feedback["content"]
+                    .to_string()
+                    .contains("resource references")
+            );
         } else {
             provider.started.add_permits(1);
             provider.release.acquire().await.unwrap().forget();
@@ -645,27 +661,49 @@ async fn model(
         } else {
             format!("<p>{PREPARED_CONTEXT}</p>")
         };
-        let tool_call_id = if feedback.is_some() {
+        let id = if feedback.is_some() {
             "chat_work_objective_corrected"
         } else {
             "chat_work_objective"
         };
         let fields = json!({"label":PREPARED_LABEL,"objective":context,"write_targets":[]});
         (
-            json!({"role":"assistant","tool_calls":[{"index":0,"id":tool_call_id,"type":"function",
-            "function":{"name":"final_result","arguments":fields.to_string()}}]}),
-            "tool_calls",
+            json!({"type":"tool_use","id":id,"name":"final_result","input":{}}),
+            json!({"type":"input_json_delta","partial_json":fields.to_string()}),
+            "tool_use",
         )
     } else {
-        assert!(request["tools"].is_null() || request["tools"] == json!([]));
-        assert!(system_and_user.contains(PREPARED_CONTEXT));
+        assert!(request["messages"].to_string().contains(PREPARED_CONTEXT));
         provider.calls.lock().unwrap().push(Stage::Execution);
-        (json!({"role":"assistant","content":ANSWER}), "stop")
+        (
+            json!({"type":"text","text":""}),
+            json!({"type":"text_delta","text":ANSWER}),
+            "end_turn",
+        )
     };
+    let step = provider.calls.lock().unwrap().len() as u64;
+    anthropic::message(anthropic::EXECUTOR, step, block, delta, reason, (7, 3))
+}
+
+// The stop test holds the first preparation until the cancellation is durable.
+async fn model(
+    State(provider): State<Arc<Provider>>,
+    Json(request): Json<Value>,
+) -> impl IntoResponse {
+    assert_eq!(request["model"], MODEL);
+    assert_eq!(request["temperature"], 0.0);
+    assert!(request["messages"].to_string().contains(SOURCE_TEXT));
+    assert_eq!(request["tools"][0]["function"]["name"], "final_result");
+    provider.calls.lock().unwrap().push(Stage::Preparation);
+    provider.started.add_permits(1);
+    provider.release.acquire().await.unwrap().forget();
+    let fields = json!({"label":PREPARED_LABEL,"objective":format!("<p>{PREPARED_CONTEXT}</p>"),"write_targets":[]});
+    let delta = json!({"role":"assistant","tool_calls":[{"index":0,"id":"chat_work_objective",
+        "type":"function","function":{"name":"final_result","arguments":fields.to_string()}}]});
     let chunk = json!({"id":"chat_http_work_fixture","object":"chat.completion.chunk","created":1,
         "model":MODEL,"choices":[{"index":0,"delta":delta,"finish_reason":null}]});
     let end = json!({"id":"chat_http_work_fixture","object":"chat.completion.chunk","created":1,
-        "model":MODEL,"choices":[{"index":0,"delta":{},"finish_reason":reason}],
+        "model":MODEL,"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],
         "usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}});
     (
         [(CONTENT_TYPE, "text/event-stream")],

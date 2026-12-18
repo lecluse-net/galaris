@@ -1,11 +1,11 @@
 use super::*;
 use axum::{response::Html, routing::get};
+use tokio::time::Instant;
 
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL, browser-executor and a disposable shared browser credential"]
 async fn postgres_work_http_browser_session_is_private_and_released() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    explicit_journey(None, None, Extra::Browser).await;
+    explicit_journey(Journey::Browser).await;
 }
 
 pub(super) async fn serve(
@@ -209,38 +209,78 @@ pub(super) async fn journey(
         .route("/second",get(||async{Html("<title>Second</title><h1>Second</h1>")}));
     let web = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let draft=response(client.post(base).bearer_auth(token).header(CONTENT_TYPE,"application/json").header("X-Editorial-Profile-Version","1")
-        .body(json!({"label":"Garden","objective":"<p>Inspect the garden.</p>","agent_id":agent,"forced_route":"EXEC","forced_effort":"standard"}).to_string()), StatusCode::CREATED).await;
+        .body(json!({"label":"Garden","objective":"<p>Inspect the garden.</p>","agent_id":agent,"forced_route":"EXEC"}).to_string()), StatusCode::CREATED).await;
     let work: Uuid = serde_json::from_value(draft["id"].clone()).unwrap();
     *slot.lock().unwrap() =
         json!({"step":0,"work":work,"agent":agent,"connection":connection}).to_string();
+    native_text::historical::forced(pool, work).await;
     response(
         client.post(format!("{base}/{work}/run")).bearer_auth(token),
         StatusCode::OK,
     )
     .await;
+    let approvals = base.replace("/work", "/services/action-authorizations");
+    let current_step = || {
+        serde_json::from_str::<Value>(&slot.lock().unwrap()).unwrap()["step"]
+            .as_u64()
+            .unwrap()
+    };
+    let read = || {
+        response(
+            client.get(format!("{base}/{work}/full")).bearer_auth(token),
+            StatusCode::OK,
+        )
+    };
+    let terminal = |full: &Value| {
+        matches!(
+            full["status"].as_str(),
+            Some("SUCCESS" | "ERROR" | "CANCELLED")
+        )
+    };
     for step in [1, 2, 3, 4, 5, 11] {
-        let approvals = base.replace("/work", "/services/action-authorizations");
-        let id = tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                let list = response(
+        // The last two approvals span six calls, including a full-page
+        // screenshot. Bound inactivity per operation, as the browser does.
+        let mut observed = current_step();
+        let budget = Duration::from_secs(40);
+        let mut deadline = Instant::now() + budget;
+        let mut check_status = Instant::now() + Duration::from_secs(1);
+        let id = loop {
+            let pending = async {
+                if Instant::now() >= check_status {
+                    let full = read().await;
+                    assert!(
+                        !terminal(&full),
+                        "Work ended before browser approval {step} at step {observed}, status {}, feedback {}",
+                        full["status"],
+                        full["feedback"]
+                    );
+                    check_status = Instant::now() + Duration::from_secs(1);
+                }
+                response(
                     client
                         .get(format!("{approvals}?agent_id={agent}&status=pending"))
                         .bearer_auth(token),
                     StatusCode::OK,
                 )
-                .await;
-                if let Some(id) = list["items"][0]["id"].as_str() {
-                    break id.to_owned();
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                .await
+            };
+            let list = tokio::time::timeout_at(deadline, pending)
+                .await
+                .unwrap_or_else(|_| {
+                    panic!("No progress waiting for browser approval {step} at step {observed}")
+                });
+            if let Some(id) = list["items"][0]["id"].as_str() {
+                break id.to_owned();
             }
-        })
-        .await
-        .expect("Missing browser approval");
-        assert_eq!(
-            serde_json::from_str::<Value>(&slot.lock().unwrap()).unwrap()["step"],
-            step
-        );
+            let current = current_step();
+            assert!(current <= step, "Skipped browser approval at step {step}");
+            if current > observed {
+                observed = current;
+                deadline = Instant::now() + budget;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        assert_eq!(current_step(), step);
         let accepted = response(
             client
                 .post(format!("{approvals}/{id}/answer"))
@@ -254,15 +294,8 @@ pub(super) async fn journey(
     }
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
-            let full = response(
-                client.get(format!("{base}/{work}/full")).bearer_auth(token),
-                StatusCode::OK,
-            )
-            .await;
-            if matches!(
-                full["status"].as_str(),
-                Some("SUCCESS" | "ERROR" | "CANCELLED")
-            ) {
+            let full = read().await;
+            if terminal(&full) {
                 assert_eq!(full["status"], "SUCCESS", "{} {full}", slot.lock().unwrap());
                 break;
             }

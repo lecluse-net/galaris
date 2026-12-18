@@ -98,10 +98,27 @@ async fn postgres_chat_http_work_resume_survives_restart_without_duplicate_attem
     api.post(work, "run").await;
     let failure = api.terminal(work).await;
     assert_eq!(failure["status"], "ERROR", "{failure}");
+    let archived = api.create(source.agent).await;
+    api.post(archived, "run").await;
+    assert_eq!(api.terminal(archived).await["status"], "ERROR");
     let failed_calls = fixture.executions.load(Ordering::SeqCst);
     assert!(failed_calls > 0);
     standby.cancel();
     work_worker.await.unwrap();
+    // Same failure, but this historical attempt also carries a checkpoint
+    // from a different driver. A fresh Chat request must leave it intact.
+    let checkpoint = json!({"driver_code":"internal","runtime_run_id":"synthetic-legacy-run",
+        "status":"interrupted","data":{"effects":[]}});
+    let archived_attempt: Value = sqlx::query_scalar(
+        "UPDATE work_attempts AS a SET data=data||jsonb_build_object('agent_checkpoint',$2::jsonb)
+         WHERE work_id=$1 AND status='ERROR' AND data#>>'{native_text,claim,driver}'='claude_embedded'
+         RETURNING to_jsonb(a)",
+    )
+    .bind(archived)
+    .bind(checkpoint)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let original = sqlx::query_scalar::<_,Value>(
         "SELECT to_jsonb(a) FROM work_attempts a WHERE a.work_id=$1 AND a.status='ERROR' AND a.finished_at IS NOT NULL")
         .bind(work).fetch_one(&pool).await.unwrap();
@@ -110,6 +127,98 @@ async fn postgres_chat_http_work_resume_survives_restart_without_duplicate_attem
         Some(key.clone()),
         shutdown.clone(),
     ));
+    api.resume(archived, "unchanged", "TERMINAL").await;
+    let untouched = sqlx::query_scalar::<_, Value>(
+        "SELECT to_jsonb(a) FROM work_attempts a JOIN work w ON w.id=a.work_id
+         WHERE w.id=$1 AND w.status='ERROR' AND NOT (w.data ? 'native_retry')
+         AND a.attempt_number=w.attempt_count",
+    )
+    .bind(archived)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(untouched, archived_attempt);
+    // A changed harness cannot take over a failed embedded run, even when
+    // the attempt has no checkpoint or tool effects. Preserve the revision
+    // so the owner can still retry after restoring the original assignment.
+    assign_external_executor(&pool, source.agent, &url).await;
+    let refused = api
+        .http
+        .post(format!("{BASE}/{work}/retry"))
+        .bearer_auth(&sender)
+        .header(CONTENT_TYPE, "application/json")
+        .body(json!({"expected_revision":failure["revision"]}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        refused.status(),
+        StatusCode::CONFLICT,
+        "{}",
+        refused.text().await.unwrap()
+    );
+    api.resume(work, "unchanged", "TERMINAL").await;
+    assert_eq!(api.terminal(work).await["revision"], failure["revision"]);
+    sqlx::query(
+        "DELETE FROM agent_harnesses WHERE agent_id=$1 AND provider_code='openai_messages'",
+    )
+    .bind(source.agent)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE agents SET agent_driver='internal',work_harness_id=NULL WHERE id=$1")
+        .bind(source.agent)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // The operator's default role still has WORK_EDIT, but the selected
+    // role is revoked between accepting the retry and starting the worker.
+    let temporary: i32 = sqlx::query_scalar("INSERT INTO roles(code) VALUES($1) RETURNING id")
+        .bind(format!("retry-{}", source.room.simple()))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO role_privileges(role_id,privilege_id) SELECT $1,id FROM privileges WHERE code='WORK_EDIT'")
+        .bind(temporary).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO assignments(user_id,role_id,is_default) VALUES($1,$2,false)")
+        .bind(source.requester)
+        .bind(temporary)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let alternate = token(
+        source.requester,
+        temporary,
+        "requester",
+        source.room,
+        &params::auth_key(&pool, &key).await.unwrap(),
+    );
+    let queued = api
+        .http
+        .post(format!("{BASE}/{work}/retry"))
+        .bearer_auth(alternate)
+        .header(CONTENT_TYPE, "application/json")
+        .body(json!({"expected_revision":failure["revision"]}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(queued.status(), StatusCode::OK);
+    sqlx::query("DELETE FROM assignments WHERE user_id=$1 AND role_id=$2")
+        .bind(source.requester)
+        .bind(temporary)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let restart = CancellationToken::new();
+    let reservation = tokio::spawn(native_text::serve(
+        pool.clone(),
+        Some(key.clone()),
+        restart.clone(),
+    ));
+    assert_eq!(api.terminal(work).await["status"], "ERROR");
+    restart.cancel();
+    reservation.await.unwrap();
+    assert_eq!(fixture.executions.load(Ordering::SeqCst), failed_calls);
     // Repeat the request with a fresh observed revision while the scheduler
     // is offline. At most one durable ticket may be created.
     api.resume(work, "retried", "QUEUED").await;
@@ -282,6 +391,13 @@ impl Client<'_> {
         assert_eq!(received.len(), 2, "{received:?}");
         assert_eq!(received[0]["action"], action, "{received:?}");
         assert_eq!(received[0]["operational_state"], state);
+        if action == "unchanged" {
+            assert!(
+                received[0]["reason"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty())
+            );
+        }
         assert_eq!(received[1]["action"], "unchanged");
         assert_eq!(received[1]["revision"], received[0]["revision"]);
         assert!(

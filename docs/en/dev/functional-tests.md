@@ -18,17 +18,67 @@ Claude CLI executes the Work. The scenarios cover amendments while waiting,
 replacement and a single contribution. Revoking access before the peer
 replies or during synthesis must block delivery. The
 `postgres_chat_http_plain_work_peer_message` filter checks both messaging
-accounts as well.
+accounts as well. Replaying a notice must return the original message,
+including for an earlier routing decision. A receipt for another lease
+is rejected. The `postgres_work_http_internal_delegation` filter checks
+delegation via the Work API with and without a dispatcher.
 
 Run `make tests ARGS=postgres_chat_http_work_resume` to follow a Work from
 a Rig Chat round to its Claude Agent result. The test repeats the request
 after a failure and after a pause, restarts the worker and checks that only
 one new attempt runs. A pending clarification must remain on hold with a
-visible explanation.
+visible explanation. Chat must explain the refusal to resume an incompatible
+historical checkpoint and preserve the original attempt. After a harness
+change the API must reject the retry without changing the Work revision.
+Restoring the original harness allows a retry of the effect-free failure.
+An API retry keeps the selected role. Revoking it before the worker restarts
+must prevent further calls even if another role still allows retries.
+
+Run `make tests ARGS=postgres_work_http_explicit_exec` to check two paths.
+For new Work, Claude Agent must use the model for the requested effort or
+the standard fallback. Repeating the launch must leave a single billed call.
+Creation must reject an incompatible provider. For historical Rig attempts,
+the tests start from synthetic queue entries. Resuming after a pause or an
+expired lease must preserve the routing decision and avoid creating a second
+contact. Archiving the project task during a pause must block a resume without
+changing the revision. If another role takes over the task edit privilege before
+execution, the work item must return to a paused state. The same work item can
+resume once the privilege is restored.
+
+Run `make tests ARGS=postgres_work_http_run_uses_the_native_worker` to check
+that a tool receipt arriving after lease expiry prevents a second execution.
+
+Run `make tests ARGS=postgres_work_http_project_retry` to retry a failed Rig
+Work linked to a project task over HTTP. An archived task must return HTTP 403
+without changing the revision. Archiving the task, changing the project share
+to read-only or revoking retry permission after acceptance must leave the
+attempts and call count unchanged, even for an older ticket without a selected
+role. A project owner who retries work assigned to another user’s agent must
+retain permission to manage that agent. Retrying after access is restored must
+add exactly one call.
+
+Run `make tests ARGS=postgres_work_http_file_copy_requires` to check transfers
+with the pinned Claude client. The private Chat must receive the current work
+item’s file contents. The client must be unable to send another work item’s
+file. The same test covers image reading and voice message delivery.
+
+Run `make tests ARGS=postgres_work_http_browser_session_is_private` to exercise
+a historical work item with Chromium on an isolated site. The test requires
+all six approvals and tracks progress between requests. It checks that the
+agent owns the screenshot, another agent cannot reuse the session, and the
+browser releases the session when the work ends.
+
+Run `make tests ARGS=postgres_chat_http_explicit_work` to check explicit Chat
+commands, objective correction, requested effort and single result delivery.
+Rig prepares the objective and Claude Agent runs the Work. The test switches
+to OpenAI Messages and checks that replacing the assignment during preparation
+prevents execution.
 
 Run `make tests ARGS=postgres_work_official_claude_corrects_document` to
 submit a folder URI, then `document://` with the same draft. With or without
 approval, expect one explicit rejection, one document and one revision.
+The test also interrupts receipt delivery at the gateway after the write.
+The API must reject a retry with HTTP 409 and preserve the document revision.
 The `make tests ARGS=postgres_agent_work_claude_reads_the_settled_turn`
 scenario queues a lease check behind a tool and checks that the terminal
 result can be read again without another model call.

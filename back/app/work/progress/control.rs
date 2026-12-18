@@ -29,6 +29,13 @@ fn storage(_: sqlx::Error) -> InferenceError {
     InferenceError::Storage
 }
 
+fn launch_error(err: LaunchError) -> InferenceError {
+    match err {
+        LaunchError::Storage(_) => InferenceError::Storage,
+        _ => UNAVAILABLE,
+    }
+}
+
 pub(crate) async fn actor(
     db: &mut Tx<'_>,
     claim: &WorkClaim,
@@ -135,7 +142,12 @@ async fn hold(
     if pause {
         reasons.push(key.into())
     } else {
-        reasons.retain(|name| !matches_hold(name))
+        reasons.retain(|name| !matches_hold(name));
+        if reasons.is_empty() && row.status == "DISPATCH" {
+            crate::app::work::native_text::retry::prepare_resume(db, row.id, user, None)
+                .await
+                .map_err(launch_error)?;
+        }
     }
     sqlx::query("UPDATE public.work SET paused=$2,revision=revision+1,updated_by=$3,updated_at=clock_timestamp(),
        next_attempt_at=CASE WHEN NOT $2 AND status='DISPATCH' AND (data ? 'native_retry' OR data ? 'native_dispatch_wait') THEN clock_timestamp() ELSE next_attempt_at END,

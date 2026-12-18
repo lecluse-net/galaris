@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_work_http_chat_choice_requires_the_exact_human_reply() {
-    explicit_journey(None, None, Extra::Choice).await
+    explicit_journey(Journey::Choice).await
 }
 
 pub(super) async fn serve(
@@ -65,8 +65,9 @@ pub(super) async fn journey(
         .bind(owner).bind(&family).bind(Uuid::new_v4().simple().to_string()).execute(pool).await.unwrap();
     let bearer=encode(&Header::default(),&json!({"sub":email,"user_id":owner,"role_id":editor,"exp":Utc::now().timestamp()+120,"session_family":family}),&EncodingKey::from_secret(signing.as_bytes())).unwrap();
     let draft=response(client.post(base).bearer_auth(token).header(CONTENT_TYPE,"application/json").header("X-Editorial-Profile-Version","1")
-        .body(json!({"label":"Synthetic directory","objective":"<p>List teams.</p>","agent_id":agent,"forced_route":"EXEC","forced_effort":"standard"}).to_string()), StatusCode::CREATED).await;
-    let work = draft["id"].as_str().unwrap();
+        .body(json!({"label":"Synthetic directory","objective":"<p>List teams.</p>","agent_id":agent,"forced_route":"EXEC"}).to_string()), StatusCode::CREATED).await;
+    let work: Uuid = serde_json::from_value(draft["id"].clone()).unwrap();
+    native_text::historical::forced(pool, work).await;
     response(
         client.post(format!("{base}/{work}/run")).bearer_auth(token),
         StatusCode::OK,
@@ -117,7 +118,7 @@ pub(super) async fn journey(
                 JOIN work w ON w.id=$2 JOIN conversation_rounds r ON r.room_id=i.room_id::uuid
                 WHERE a.id=$1 AND a.status='completed' AND a.decision_source='human' AND w.status='SUCCESS'
                 AND i.status='RESOLVED' AND i.resolution->>'option_id'='allow' AND r.status='SUCCEEDED' AND r.delivery_state='DELIVERED'")
-                .bind(id).bind(Uuid::parse_str(work).unwrap()).fetch_one(pool).await.unwrap();
+                .bind(id).bind(work).fetch_one(pool).await.unwrap();
             if complete{break}
             tokio::time::sleep(Duration::from_millis(100)).await;
         }

@@ -105,23 +105,26 @@ and checks each previous result. A change in permissions or account invalidates
 the current grant.
 
 Rig and Claude share tool execution and encrypted receipts. Claude waits for a
-required approval without holding a transaction open. Delegation and questions
-that return control to the scheduler stay outside this catalogue. Deep keeps its
-own grants.
+required approval without holding a transaction open. A rejection before a
+document write lets the model correct the path. If receipt delivery fails
+after creation, the revision remains stored and a retry cannot replay the
+write. Deep keeps its own grants.
 
 ## Work organization
 
-Only `messenger_send_message_to_user(..., wait_for_reply=True)` requests an immediate
-`waiting_for_children` yield after colleague admission. The default `False` and `work_run`
-allow independent work and more contributions before the end-of-turn wait.
-Both embedded harnesses finish the tool batch before another model request. For Claude,
-the gateway checks the attempt's checkpoint before admitting the next model call. A
-replacement worker can apply the recorded wait without restarting the SDK. Managed network
-runtimes block new actions, retain engaged calls' receipts and close the inference. Uncertain
-effects retain their reconciliation path. Work then suspends
-and resumes once with durable results, including replies received before suspension.
-Managed images must be refreshed to consume this signal. See
-[0260](../../../../project/decisions/0260-peer-wait-at-tool-boundary.md).
+In an authorized direct Work, Claude can request one text contribution with
+`work_run` or by calling `messenger_send_message_to_user` for an internal
+colleague with `wait_for_reply=true`. Only directory reads may precede
+delegation. The server records the child Work, the receipt and the parent's
+wait in one transaction. The scheduler resumes synthesis with Rig, without
+tools or restarting the Claude SDK. It checks current permissions before
+delivering the result.
+
+Managed network runtimes block new actions on suspension, retain receipts
+for calls in progress and close the inference. Uncertain effects retain their
+reconciliation path. See
+[0260](../../../../project/decisions/0260-peer-wait-at-tool-boundary.md) and
+[0335](../../../../project/decisions/0335-unified-rust-agent-inference.md).
 
 For a work item, the Dispatcher selects `direct`, `tracked` or `clarify` in its existing routing
 inference. Simple actions stay direct. Long or complex work prepares its method and retains
@@ -185,15 +188,16 @@ their driver decides whether recovery or objective amendment is safe. Cancellati
 receipts distinguish a request from a confirmed stop. See
 [0100](../../../../project/decisions/0100-harness-capability-and-recovery-contract.md).
 
-An explicit retry is negotiated through `DriverCheckpointRetryPolicy`. A returned checkpoint
-keeps its driver and runtime identity; `None` requests a new inference operation. Managed
-network harnesses always choose a new operation: the facade archives the previous checkpoint,
-clears the active identity and stale approvals, and preserves the work item and attempt history.
-The driver revokes the old authority and confirms the actor is stopped or absent before
-issuing fresh authority and submitting the same objective and parameters. Bounded previous
-tool observations inform the new inference about existing effects. The internal harness
-keeps its effect journal. Automatic recovery remains observation of the existing actor,
-including older checkpoints marked `interrupted`; it never submits a replacement run.
+For a failed direct Claude execution with no effects, retry checks that the
+agent still uses the embedded harness. The scheduler checks the harness,
+model and permissions again before starting a new attempt on the same Work.
+An incompatible historical checkpoint stays in the attempt history. In that
+case, `work_resume` returns `unchanged` with a reason and queues no attempt.
+
+An explicit retry on the external OpenAI Messages harness requires a confirmed
+stop and revocation of the previous grant, among other checks. It creates a new
+run identity and keeps the attempt history. Automatic recovery continues to
+observe the existing run.
 See [0214](../../../../project/decisions/0214-explicit-task-retry-fresh-inference.md).
 
 ## Resuming observation of a v1 execution

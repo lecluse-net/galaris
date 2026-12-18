@@ -4,7 +4,7 @@ const PROGRESS: &str = "The synthetic preference is saved.";
 #[tokio::test]
 #[ignore = "requires synchronized disposable Rust integration database"]
 async fn postgres_work_http_memory_summary_rechecks_private_chat_and_journals_calls() {
-    explicit_journey(None, Some(Uuid::new_v4()), Extra::None).await;
+    explicit_journey(Journey::Summary(Uuid::new_v4())).await;
 }
 
 pub(super) async fn journey(
@@ -59,8 +59,9 @@ pub(super) async fn journey(
     for revoke in [true, false] {
         let created=response(client.post(base).bearer_auth(token).header(CONTENT_TYPE,"application/json")
             .header("X-Editorial-Profile-Version","1").json(&json!({"label":"Remember a preference","agent_id":agent,
-            "objective":"<p>Please explicitly retain the preference from our private chat.</p>","forced_route":"EXEC","forced_effort":"standard"})),StatusCode::CREATED).await;
+            "objective":"<p>Please explicitly retain the preference from our private chat.</p>","forced_route":"EXEC"})),StatusCode::CREATED).await;
         let work: Uuid = serde_json::from_value(created["id"].clone()).unwrap();
+        native_text::historical::forced(pool, work).await;
         response(
             client.post(format!("{base}/{work}/run")).bearer_auth(token),
             StatusCode::OK,
@@ -224,8 +225,9 @@ async fn console_status(pool: &PgPool, base: &str, token: &str, agent: i32, key:
     for revoke in [false, true] {
         let created=response(client.post(base).bearer_auth(token).header(CONTENT_TYPE,"application/json")
             .header("X-Editorial-Profile-Version","1").json(&json!({"label":CONSOLE_STATUS,"agent_id":agent,
-            "objective":format!("<p>{CONSOLE_STATUS}</p>"),"forced_route":"EXEC","forced_effort":"standard"})),StatusCode::CREATED).await;
+            "objective":format!("<p>{CONSOLE_STATUS}</p>"),"forced_route":"EXEC"})),StatusCode::CREATED).await;
         let work: Uuid = serde_json::from_value(created["id"].clone()).unwrap();
+        native_text::historical::forced(pool, work).await;
         response(
             client.post(format!("{base}/{work}/run")).bearer_auth(token),
             StatusCode::OK,
@@ -336,7 +338,7 @@ async fn mail_reads(
         }
         let created=response(client.post(base).bearer_auth(token).header(CONTENT_TYPE,"application/json")
             .header("X-Editorial-Profile-Version","1").json(&json!({"label":objective,"agent_id":agent,
-            "objective":format!("<p>{objective}</p>"),"forced_route":"EXEC","forced_effort":"standard"})),StatusCode::CREATED).await;
+            "objective":format!("<p>{objective}</p>"),"forced_route":"EXEC"})),StatusCode::CREATED).await;
         let work: Uuid = serde_json::from_value(created["id"].clone()).unwrap();
         if smtp.is_some() {
             let mut tx = pool.begin().await.unwrap();
@@ -352,6 +354,7 @@ async fn mail_reads(
             tx.commit().await.unwrap();
             *attachment.lock().unwrap() = item["uri"].as_str().unwrap().to_string();
         }
+        native_text::historical::forced(pool, work).await;
         response(
             client.post(format!("{base}/{work}/run")).bearer_auth(token),
             StatusCode::OK,

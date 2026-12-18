@@ -39,6 +39,8 @@ use super::{
 };
 
 mod deferred;
+#[cfg(test)]
+pub(in crate::app::work) mod historical;
 pub(super) mod clarification;
 mod pause;
 

@@ -132,13 +132,9 @@ async fn serve_journey(journey: Journey) {
             .unwrap(),
         "rust_test"
     );
-    if matches!(journey, Journey::Direct) {
-        exercise_journey(pool, journey).await;
-    } else {
-        crate::app::llm::fixture_catalog::with_catalog_slot(
-            &pool, "anthropic-api", exercise_journey(pool.clone(), journey),
-        ).await;
-    }
+    crate::app::llm::fixture_catalog::with_catalog_slot(
+        &pool, "anthropic-api", exercise_journey(pool.clone(), journey),
+    ).await;
 }
 
 async fn exercise_journey(pool: PgPool, journey: Journey) {
@@ -190,9 +186,9 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
         .unwrap_or_else(|_| "synthetic legacy master passphrase 01".to_owned());
     let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
-    if !matches!(journey, Journey::Direct) {
-        executor::configure(&pool, &source, &upstream_url, &encryption).await;
-    }
+    crate::app::llm::embedded_anthropic::fixture::configure(
+        &pool, source.model, Some(high), &upstream_url, &encryption,
+    ).await;
     let key = params::auth_key(&pool, &encryption).await.unwrap();
     let sender = token(
         source.requester,
@@ -429,7 +425,10 @@ async fn direct_work(
         let calls: Vec<(String, Option<Uuid>, i32, f64, bool)> = sqlx::query_as(
             "SELECT c.purpose,c.work_id,c.llm_id,c.cost,
                     c.status='completed' AND a.result IS NOT NULL AND a.final_sequence IS NOT NULL
-             FROM public.llm_calls c JOIN public.llm_inference_attempts a ON a.id=c.inference_attempt_id
+             FROM public.llm_calls c
+             LEFT JOIN public.llm_call_events e ON c.inference_attempt_id IS NULL AND e.call_id=c.id AND e.sequence=1
+             LEFT JOIN public.llm_inference_attempts a ON a.id=coalesce(c.inference_attempt_id,
+                 CASE WHEN c.purpose='agent.exec' THEN (e.payload#>>'{producer,parent,attempt_id}')::uuid END)
              WHERE c.conversation_round_id=$1 OR c.work_id=ANY($2) ORDER BY c.started_at,c.id",
         )
         .bind(outcome.round)
@@ -1008,7 +1007,6 @@ async fn model(
         .as_str()
         .unwrap();
     let tool = &request["tools"][0]["function"];
-    let peer = *fixture.peer.lock().unwrap();
     let (phase, fields) = if model == LOW_MODEL
         && request["tools"]
             .as_array()
@@ -1151,12 +1149,8 @@ async fn model(
                 )
             }
         }
-    } else if model == MODEL && peer.is_some() {
-        let tools = request["tools"].as_array().into_iter().flatten()
-            .filter_map(|tool| tool["function"]["name"].as_str()).collect::<Vec<_>>();
-        let last = request["messages"].as_array().unwrap().last().unwrap();
-        delegation::answer(&tools, prompt, last["tool_call_id"] == "peers", peer.unwrap())
-    } else if model == LOW_MODEL {
+    } else {
+        assert_eq!(model, LOW_MODEL);
         assert_eq!(tool["name"], "final_result");
         assert!(
             tool["parameters"]["required"]
@@ -1192,66 +1186,9 @@ async fn model(
             decision["organization"] = json!("tracked");
         }
         (Phase::Dispatch, Some(decision))
-    } else if model == PLANNER_MODEL && tool["name"] == "final_result" {
-        assert!(prompt.contains(PLANNED_DEMAND), "{prompt}");
-        let mut plan = json!({
-            "brief":{"objective":format!("<p>{PLANNED_DEMAND}")},
-            "steps":[{"label":LEAF_LABEL,"objective":format!("<p><em>{LEAF_DEMAND}"),
-                      "requirement_ids":["demand"],"effort":"high","organization":"tracked","tools":[],"steps":[],
-                      "item_count":1,"item_work":"substantial","collection":null}],
-        });
-        if prompt.contains(clarification::DETAIL) {
-            if prompt.contains(clarification::PLAN_ANSWER) {
-                assert!(prompt.contains("amendment-2"));
-                plan["steps"][0]["requirement_ids"] = json!(["demand", "amendment-2"]);
-            } else if !prompt.contains("answer\":null") {
-                plan = json!({"clarification_questions":["Which coastline?"],"steps":[]});
-            }
-        }
-        (Phase::Plan, Some(plan))
-    } else if model == PLANNER_MODEL
-        && prompt.contains(LEAF_DEMAND)
-        && !prompt.contains(LEAF_RESULT)
-    {
-        assert!(request["messages"].to_string().contains("work_update"));
-        (Phase::Leaf, None)
-    } else if model == PLANNER_MODEL {
-        assert_eq!(request["temperature"], 0.2);
-        assert!(request["tools"].is_null() || request["tools"] == json!([]));
-        assert!(
-            prompt.contains(LEAF_LABEL) && prompt.contains(LEAF_RESULT),
-            "{prompt}"
-        );
-        (Phase::Synthesize, None)
-    } else if tool["name"] == "final_result" {
-        assert_eq!(model, MODEL);
-        (
-            Phase::Prepare,
-            Some(
-                json!({"label":PREPARED_LABEL,"objective":format!("<p><strong>{PREPARED_CONTEXT}"),"write_targets":[]}),
-            ),
-        )
-    } else {
-        assert_eq!(model, MODEL);
-        if !prompt.contains(REPLACE_DEMAND) && !prompt.contains(SUBMIT_DEMAND) {
-            assert!(request["tools"].is_null() || request["tools"] == json!([]));
-        }
-        if prompt.contains(LEAF_DEMAND) {
-            (Phase::Leaf, None)
-        } else {
-            executor::assert_objective(prompt, fixture.held);
-            if prompt.contains(clarification::DEMAND) {
-                assert!(prompt.contains(clarification::FIRST_ANSWER));
-                assert!(prompt.contains(clarification::FINAL_ANSWER));
-            }
-            (Phase::Execute, None)
-        }
     };
     fixture.calls.lock().unwrap().push(phase);
-    if phase == Phase::Dispatch
-        || phase == Phase::Peer
-        || (phase == Phase::Execute && peer.is_some())
-    {
+    if phase == Phase::Dispatch {
         fixture.started.add_permits(1);
         fixture.release.acquire().await.unwrap().forget();
     }
@@ -1262,15 +1199,11 @@ async fn model(
             | Phase::Amend
             | Phase::InspectLatest
             | Phase::Replace
-            | Phase::Delegate
-            | Phase::Directory
     ) {
         let id = match request["messages"].as_array().unwrap().last().unwrap()["tool_call_id"]
             .as_str()
         {
             None if phase == Phase::InspectLatest => "latest",
-            None if phase == Phase::Directory => "peers",
-            Some("peers") if phase == Phase::Delegate => "child",
             None if phase == Phase::Inspect && prompt.contains(HELD_DEMAND) => "held_read",
             Some("held_read") => "held_amend",
             None if phase == Phase::Inspect => "previous",
@@ -1286,11 +1219,7 @@ async fn model(
             Some("amend") => "repeat",
             other => panic!("unexpected call {other:?}"),
         };
-        let name = if phase == Phase::Directory {
-            "agent_list"
-        } else if phase == Phase::Delegate && peer.is_some_and(|(_, _, dialogue)| dialogue) {
-            "messenger_send_message_to_user"
-        } else if phase == Phase::InspectLatest {
+        let name = if phase == Phase::InspectLatest {
             "work_list"
         } else if phase == Phase::Inspect {
             "work_get"
@@ -1309,18 +1238,12 @@ async fn model(
             "tool_calls",
         )
     } else {
-        let text = match phase {
-            Phase::Confirm => "The synthetic Work has been queued.",
-            Phase::Peer => delegation::CONTRIBUTION,
-            Phase::Leaf => LEAF_RESULT,
-            Phase::Synthesize => SYNTHESIS,
-            _ => ANSWER,
-        };
-        (json!({"role":"assistant","content":text}), "stop")
+        assert_eq!(phase, Phase::Confirm);
+        (json!({"role":"assistant","content":"The synthetic Work has been queued."}), "stop")
     };
     let chunk = json!({"id":"plain_chat_work_fixture","object":"chat.completion.chunk","created":1,
         "model":model,"choices":[{"index":0,"delta":delta,"finish_reason":null}]});
-    let output_tokens = if phase == Phase::Synthesize { 2 } else { 3 };
+    let output_tokens = 3;
     let end = json!({"id":"plain_chat_work_fixture","object":"chat.completion.chunk","created":1,
         "model":model,"choices":[{"index":0,"delta":{},"finish_reason":reason}],
         "usage":{"prompt_tokens":7,"completion_tokens":output_tokens,"total_tokens":7+output_tokens}});

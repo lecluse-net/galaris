@@ -43,6 +43,8 @@ pub(crate) mod openai;
 pub(crate) mod input;
 pub(super) mod retry;
 mod runtime;
+#[cfg(test)]
+pub(super) use runtime::historical;
 pub(crate) use runtime::clarification::answer as answer_clarification;
 pub(crate) use runtime::clarification::clarification_reminder_role;
 pub(super) use runtime::clarification::planner::ask as ask_plan_question;
@@ -229,7 +231,7 @@ pub(super) async fn launch_draft_in(
     let mut draft = read_draft(&mut tx, work_id, actor_id, manage_all, scheduled).await?;
     if draft.status == "DISPATCH"
         && draft.owned_native
-        && let Some(inference) = native_control::release_dispatch(tx, work_id, actor_id).await?
+        && let Some(inference) = native_control::release_dispatch(tx, work_id, actor_id, role_id).await?
     {
         return Ok(inference);
     }
@@ -1492,6 +1494,8 @@ enum ExecutionStart<'a> {
     },
     #[cfg(test)]
     Legacy,
+    #[cfg(test)]
+    LegacyDispatched,
 }
 
 async fn persist_execution(
@@ -1558,6 +1562,11 @@ async fn persist_execution(
         }
         #[cfg(test)]
         ExecutionStart::Legacy => (1, json!({})),
+        #[cfg(test)]
+        ExecutionStart::LegacyDispatched => {
+            identity["execution_inference_id"] = json!(run.inference_id);
+            (2, json!({"organization":"direct"}))
+        }
     };
     attempt_metadata["agent_run"] = identity.clone();
     sqlx::query(

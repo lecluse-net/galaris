@@ -976,10 +976,7 @@ async fn executor_reply(
     assert_eq!(request["model"], "fixture-work-model");
     assert_eq!(request["stream"], true);
     let content = &request["messages"].as_array().unwrap().last().unwrap()["content"];
-    let prompt = content.as_str().or_else(|| {
-        content.as_array()?.iter().rev().filter_map(|b| b["text"].as_str())
-            .find(|t| !t.starts_with("<system-reminder>"))
-    }).expect("Work prompt");
+    let prompt = crate::app::llm::embedded_anthropic::fixture::prompt(content);
     if prompt.contains("Synthetic API") {
         assert!(!prompt.contains("galaris_process_context"));
         assert!(

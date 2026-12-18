@@ -19,18 +19,70 @@ vérifient les consignes modifiées en attente, les remplacements et le résulta
 unique d’une délégation. Une révocation avant la réponse du collègue ou
 pendant la synthèse doit empêcher la livraison. Le filtre
 `postgres_chat_http_plain_work_peer_message` contrôle également les deux
-comptes de messagerie.
+comptes de messagerie. Le rejeu d’une notification doit retrouver le même
+message, y compris pour un ancien routage. Un reçu portant un autre bail
+est refusé. Le filtre `postgres_work_http_internal_delegation` suit aussi
+la délégation lancée depuis l’API Travaux avec et sans répartiteur.
 
 Le filtre `make tests ARGS=postgres_chat_http_work_resume` part du Chat avec
 Rig et suit le même Travail jusqu’au résultat de Claude Agent. Le scénario
 répète les demandes après un échec et une pause, redémarre le worker et
 vérifie l’unicité de la nouvelle tentative. Il couvre aussi une clarification
-qui reste en attente avec un motif visible.
+qui reste en attente avec un motif visible. Un ancien point de reprise
+incompatible doit rester intact et le Chat doit expliquer le refus. Si
+l’agent change de harnais, l’API doit refuser la relance sans modifier la
+révision. Le retour au harnais initial permet de relancer l’échec sans effet.
+Une relance acceptée par l’API conserve le rôle sélectionné. S’il est retiré
+avant le redémarrage du worker, aucun appel supplémentaire ne doit partir,
+même si un autre rôle de l’utilisateur autorise toujours la relance.
+
+Le filtre `make tests ARGS=postgres_work_http_explicit_exec` distingue deux
+parcours. Pour un nouveau Travail, Claude Agent doit utiliser le modèle de
+l’effort demandé ou le modèle standard de repli. Répéter le lancement doit
+conserver un seul appel facturé. Un fournisseur incompatible doit être refusé
+dès la création. Pour les anciennes tentatives Rig, les tests repartent de
+la file avec des données synthétiques. Après une pause ou une perte de bail,
+la reprise doit conserver la décision et éviter de créer deux fois un contact.
+Archiver une tâche pendant une pause doit bloquer la reprise sans changer
+la révision. Si le droit de modifier la tâche passe à un autre rôle avant le
+départ, le travail doit revenir en pause. Le même travail peut reprendre
+une fois le droit rétabli.
+
+Avec `make tests ARGS=postgres_work_http_run_uses_the_native_worker`, un reçu
+d’outil arrivé après expiration du bail interdit une nouvelle exécution.
+
+`make tests ARGS=postgres_work_http_project_retry` relance par HTTP un
+Travail Rig en échec lié à une tâche de projet. Une tâche déjà archivée
+entraîne un refus HTTP 403 sans changer la révision. Si la tâche est archivée,
+le partage réduit à la lecture ou le droit de relancer retiré après acceptation,
+le planificateur ne doit ajouter ni tentative ni appel, même pour un ancien
+ticket sans rôle. Le propriétaire du projet doit aussi conserver le droit de
+gérer l’agent d’un autre utilisateur s’il relance son travail. Une fois les
+droits rétablis, la relance ajoute un seul appel.
+
+`make tests ARGS=postgres_work_http_file_copy_requires` vérifie le transfert
+avec le client Claude épinglé. Le fichier transmis au Chat privé doit contenir
+les données du travail courant. Le client ne doit pas pouvoir envoyer le fichier
+d’un autre travail. Le parcours couvre aussi la lecture d’image et l’envoi vocal.
+
+Avec `make tests ARGS=postgres_work_http_browser_session_is_private`, un
+travail historique utilise Chromium sur un site isolé. Le test exige les six
+accords attendus et suit chaque opération entre deux demandes. Il vérifie que
+la capture appartient à l’agent, qu’un autre agent ne peut pas réutiliser la
+session et que le navigateur la ferme à la fin du travail.
+
+Le filtre `make tests ARGS=postgres_chat_http_explicit_work` vérifie les
+commandes explicites du Chat, la correction de l’objectif, les efforts demandés
+et la livraison unique du résultat. Rig prépare l’objectif, puis Claude Agent
+exécute le Travail. Le scénario bascule ensuite vers OpenAI Messages et vérifie
+le refus si l’affectation change en cours de préparation.
 
 Le filtre `make tests ARGS=postgres_work_official_claude_corrects_document`
 fait proposer à Claude Agent une URI de dossier invalide, puis `document://`
 avec le même brouillon. Avec ou sans accord, on attend un refus explicite,
-une seule création et une seule révision. Le test
+une seule création et une seule révision. Le scénario interrompt aussi la
+transmission du reçu à la passerelle après écriture. L’API doit alors refuser
+la relance avec HTTP 409 et conserver la révision du document. Le test
 `make tests ARGS=postgres_agent_work_claude_reads_the_settled_turn` place
 un contrôle de bail en attente derrière un outil et vérifie que le résultat
 terminal reste accessible sans nouvel appel au modèle.

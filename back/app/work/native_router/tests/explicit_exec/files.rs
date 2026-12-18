@@ -3,54 +3,72 @@ mod media;
 mod voice;
 
 #[tokio::test]
-#[ignore = "requires synchronized disposable Rust integration database"]
+#[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_work_http_file_copy_requires_this_work_and_private_chat() {
-    explicit_journey(None, None, Extra::Files).await;
+    explicit_journey(Journey::Files).await;
 }
 
 pub(super) async fn serve(
     State(slot): State<Arc<Mutex<String>>>,
+    headers: HeaderMap,
     Json(request): Json<Value>,
 ) -> impl IntoResponse {
-    let model = &request["model"];
+    use crate::app::llm::embedded_anthropic::fixture;
+
+    assert_eq!(headers.get("x-api-key").unwrap(), fixture::SECRET);
+    assert_eq!(request["model"], STANDARD);
+    assert_eq!(request["stream"], true);
     let job: Value = serde_json::from_str(&slot.lock().unwrap()).unwrap();
     let name = job["name"].as_str().unwrap();
+    let tool = format!("mcp__galaris__{name}");
     assert!(
         request["tools"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|t| t["function"]["name"] == name),
-        "{name}"
+            .any(|t| t["name"] == tool),
+        "missing {name}"
     );
     let last = request["messages"].as_array().unwrap().last().unwrap();
-    let continued = last["role"] == "tool";
-    let delta = if continued && name == "image_read" {
-        assert!(last["content"].as_str().unwrap().contains("A blue tile."));
-        json!({"role":"assistant","content":ANSWER_BODY})
-    } else if continued && name == "messenger_send_audio_message" {
-        let receipt: Value = serde_json::from_str(last["content"].as_str().unwrap()).unwrap();
-        assert_eq!(receipt["name"], "voice-message.mp3");
-        assert!(receipt["uri"].as_str().unwrap().starts_with("chat://"));
-        json!({"role":"assistant","content":ANSWER_BODY})
-    } else if continued {
-        let receipt: Value = serde_json::from_str(last["content"].as_str().unwrap()).unwrap();
-        assert_eq!(receipt["source_uri"], job["uri"]);
-        assert!(receipt["uri"].as_str().unwrap().starts_with("chat://"));
-        json!({"role":"assistant","content":ANSWER_BODY})
-    } else {
-        json!({"role":"assistant","tool_calls":[{"index":0,"id":"copy","type":"function","function":{"name":name,"arguments":job["args"].to_string()}}]})
+    let reply = last["content"]
+        .as_array()
+        .and_then(|blocks| blocks.iter().find(|block| block["type"] == "tool_result"));
+    let Some(reply) = reply else {
+        return fixture::message(
+            STANDARD,
+            1,
+            json!({"type":"tool_use","id":"toolu_copy","name":tool,"input":{}}),
+            json!({"type":"input_json_delta","partial_json":job["args"].to_string()}),
+            "tool_use",
+            (7, 3),
+        )
+        .into_response();
     };
-    let chunk = json!({"id":"files","object":"chat.completion.chunk","created":1,"model":model,
-        "choices":[{"index":0,"delta":delta,"finish_reason":null}]});
-    let end = json!({"id":"files","object":"chat.completion.chunk","created":1,"model":model,
-        "choices":[{"index":0,"delta":{},"finish_reason":if continued{"stop"}else{"tool_calls"}}],
-        "usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}});
-    (
-        [(CONTENT_TYPE, "text/event-stream")],
-        format!("data: {chunk}\n\ndata: {end}\n\ndata: [DONE]\n\n"),
+    assert_eq!(reply["tool_use_id"], "toolu_copy");
+    let content = reply["content"]
+        .as_str()
+        .or_else(|| reply["content"][0]["text"].as_str())
+        .expect("tool receipt");
+    if name == "image_read" {
+        assert!(content.contains("A blue tile."), "{content}");
+    } else {
+        let receipt: Value = serde_json::from_str(content).unwrap();
+        if name == "messenger_send_audio_message" {
+            assert_eq!(receipt["name"], "voice-message.mp3");
+        } else {
+            assert_eq!(receipt["source_uri"], job["uri"]);
+        }
+        assert!(receipt["uri"].as_str().unwrap().starts_with("chat://"));
+    }
+    fixture::message(
+        STANDARD,
+        2,
+        json!({"type":"text","text":""}),
+        json!({"type":"text_delta","text":ANSWER_BODY}),
+        "end_turn",
+        (7, 3),
     )
-        .into_response()
+    .into_response()
 }
 
 pub(super) async fn journey(

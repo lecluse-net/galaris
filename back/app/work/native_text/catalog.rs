@@ -59,10 +59,7 @@ pub(super) async fn dispatch_targets(
     tx: &mut Transaction<'_, Postgres>,
     agent_id: i32,
 ) -> Result<DispatchTargets, LaunchError> {
-    let agent = load_agent_for(false, tx, agent_id).await?;
-    if agent.agent_driver != "internal" {
-        return Err(LaunchError::Unsupported);
-    }
+    let agent = embedded_agent(tx, agent_id).await?;
     let profile = effective_profile_id(tx, agent.profile_id).await?;
     sqlx::query_as(
         "SELECT id AS profile,decision_llm_id AS decision,text_low_llm_id AS low,
@@ -176,10 +173,7 @@ pub(in crate::app::work) async fn resolve_target(
     encryption: Option<&Encryption>,
     driver: WorkDriver,
 ) -> Result<Target, LaunchError> {
-    let agent = load_agent_for(false, tx, agent_id).await?;
-    if agent.agent_driver != "internal" {
-        return Err(LaunchError::Unsupported);
-    }
+    let agent = embedded_agent(tx, agent_id).await?;
     let default_parallelism = match driver {
         WorkDriver::Internal => None,
         WorkDriver::ClaudeEmbedded if encryption.is_some() => Some(1_i64),
@@ -234,10 +228,7 @@ pub(in crate::app::work) async fn resolve_dispatch(
     requester: i32,
     encryption: Option<&Encryption>,
 ) -> Result<Option<DispatchModel>, LaunchError> {
-    let agent = load_agent_for(false, tx, agent_id).await?;
-    if agent.agent_driver != "internal" {
-        return Err(LaunchError::Unsupported);
-    }
+    let agent = embedded_agent(tx, agent_id).await?;
     let profile = effective_profile_id(tx, agent.profile_id).await?;
     if let Some((binding, model_code)) =
         resolve_work_dispatch_decision_in(tx, encryption, profile, requester).await?
@@ -349,13 +340,21 @@ async fn load_internal_high(
     agent_id: i32,
     requester: i32,
 ) -> Result<(Model, ExecutionPolicy), LaunchError> {
+    let agent = embedded_agent(tx, agent_id).await?;
+    let policy = load_policy(tx, &agent.agent_driver).await?;
+    let model = load_model(tx, agent.profile_id, requester, Tier::Planner).await?;
+    Ok((model, policy))
+}
+
+pub(super) async fn embedded_agent(
+    tx: &mut Transaction<'_, Postgres>,
+    agent_id: i32,
+) -> Result<AgentProfile, LaunchError> {
     let agent = load_agent_for(false, tx, agent_id).await?;
     if agent.agent_driver != "internal" {
         return Err(LaunchError::Unsupported);
     }
-    let policy = load_policy(tx, &agent.agent_driver).await?;
-    let model = load_model(tx, agent.profile_id, requester, Tier::Planner).await?;
-    Ok((model, policy))
+    Ok(agent)
 }
 
 pub(super) async fn load_agent_for(

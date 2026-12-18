@@ -144,7 +144,14 @@ async fn postgres_agent_origin_permissions_and_leases() -> Result<(), Box<dyn st
     let authority = authorize_round(&mut transaction, &round).await?;
     assert_eq!(authority.requester_user_id, Some(requester));
     assert_eq!(authority.room_id, room);
-    assert_directory_boundaries(&mut transaction, &round, requester, room, service).await?;
+    Box::pin(assert_directory_boundaries(
+        &mut transaction,
+        &round,
+        requester,
+        room,
+        service,
+    ))
+    .await?;
     assert_eq!(authority.request_limit, round.request_limit);
     assert_eq!(
         authority.correlation_ref,
@@ -678,7 +685,13 @@ async fn assert_directory_boundaries(
     native::verify_receipt(&mut probe, &ctx, permit, &call, &value).await?;
     Box::pin(pending::check(&mut probe,&ctx,&call,round.agent_id,requester,room)).await?;
     sources::check(&mut probe, &ctx, &call, round.agent_id, requester).await?;
-    crate::app::calendar::mcp::tests::check(&mut probe, &ctx, round.agent_id, &encryption).await?;
+    Box::pin(crate::app::calendar::mcp::tests::check(
+        &mut probe,
+        &ctx,
+        round.agent_id,
+        &encryption,
+    ))
+    .await?;
     // Agent discovery needs no management grant. Team membership for
     // another managed agent needs both delegation and the manager's rights.
     {

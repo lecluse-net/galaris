@@ -58,6 +58,11 @@ pub(in crate::app::work) async fn verify(
             .bind(prior).bind(id).bind(n).bind(if dispatched{"DISPATCH"}else{"CREATE"})
             .bind(&metadata).bind(message).execute(&mut *tx).await.unwrap();
         for sql in [
+            // A receipt can arrive after the expired lease was requeued.
+            // The new scheduler must still refuse to start another execution.
+            "INSERT INTO public.service_work_mcp_receipts(id,work_id,agent_id,operation_uuid,tool_name)
+             SELECT gen_random_uuid(),id,agent_id,gen_random_uuid(),'file_create'
+             FROM public.work WHERE id=$1",
             "UPDATE public.work SET data=data-'native_initial' WHERE id=$1",
             "UPDATE public.work SET paused=true WHERE id=$1",
             "UPDATE public.work SET next_attempt_at=now()+interval '1 hour' WHERE id=$1",

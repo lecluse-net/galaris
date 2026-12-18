@@ -526,7 +526,7 @@ async fn retry(
         .await
         .map_err(|error| map_error(error, &headers))?
     {
-        native_text::retry::enqueue(&mut tx, scope, work_id, command.expected_revision)
+        native_text::retry::enqueue(&mut tx, scope, actor.role_id, work_id, command.expected_revision)
             .await
             .map_err(|error| map_error(error, &headers))?;
     }

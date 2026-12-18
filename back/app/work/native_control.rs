@@ -104,7 +104,7 @@ pub(crate) async fn control_execution(
         "pause" => hold_waiting(tx, scope, id).await,
         "resume" if paused => {
             prepare_human_resume(tx, scope, id).await?;
-            if release_dispatch(tx, id, user).await? != Some(inference) {
+            if release_dispatch(tx, id, user, actor.role_id).await? != Some(inference) {
                 return Err(LaunchError::Conflict);
             }
             Ok(())
@@ -273,6 +273,7 @@ pub(super) async fn release_dispatch(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
     user: i32,
+    role_id: Option<i32>,
 ) -> Result<Option<Uuid>, LaunchError> {
     if let Some(inference) = waiting_hold(tx, id, user, false).await? {
         return Ok(Some(inference));
@@ -295,6 +296,9 @@ pub(super) async fn release_dispatch(
     .fetch_optional(&mut **tx)
     .await?;
     if let Some((_, paused)) = inference {
+        if paused {
+            super::native_text::retry::prepare_resume(tx, id, user, role_id).await?;
+        }
         sqlx::query("UPDATE public.work SET paused=false,data=data-'pause_reasons',next_attempt_at=clock_timestamp(),
              updated_by=$2,updated_at=clock_timestamp(),revision=revision+CASE WHEN paused THEN 1 ELSE 0 END WHERE id=$1")
             .bind(id).bind(user).execute(&mut **tx).await?;

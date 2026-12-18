@@ -2450,7 +2450,24 @@ async fn dispatch(
     encryption: Option<&Encryption>,
     record_access: bool,
 ) -> Result<Outcome, InferenceError> {
-    let (definition, permit) = admit(tx, context, binding, call).await?;
+    // Keep permission checks off the large dispatch frame. Receipt replay
+    // can otherwise exhaust the local worker stack while binding a recipient.
+    let admitted = admit(tx, context, binding, call).await?;
+    Box::pin(dispatch_admitted(
+        tx, context, binding, call, encryption, record_access, admitted,
+    ))
+    .await
+}
+
+async fn dispatch_admitted(
+    tx: &mut Tx<'_>,
+    context: &Context,
+    binding: &Binding,
+    call: &EffectCall,
+    encryption: Option<&Encryption>,
+    record_access: bool,
+    (definition, permit): (Definition, Permit),
+) -> Result<Outcome, InferenceError> {
     let invalid = || Outcome::Rejected(Value::String(INVALID_TOOL_ARGUMENTS.into()));
     if call
         .arguments
