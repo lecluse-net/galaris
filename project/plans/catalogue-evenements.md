@@ -1,6 +1,6 @@
 # Catalogue des événements de Galaris
 
-Statut `design` · 17 décembre 2026 · [Inventaire CSV](catalogue-evenements.csv) · [Disponibilité par identifiant](couverture-evenements.csv) · [Règles dans Dream](../../docs/fr/admin/README.md)
+Statut `partial` · 17 décembre 2026 · [Inventaire CSV](catalogue-evenements.csv) · [Disponibilité par identifiant](couverture-evenements.csv) · [Règles dans Dream](../../docs/fr/admin/README.md)
 
 Les 763 entrées décrivent des situations qui peuvent survenir dans Galaris.
 Un événement peut correspondre à un dépôt de fichier, à un changement de
@@ -14,6 +14,22 @@ restent soumis à une condition technique, 110 sont écartés avec un motif et
 donne les sources raccordées, les niveaux compatibles et le contrôle ou le
 motif pour chaque identifiant. Les filtres et actions du catalogue initial
 sont des propositions. Le serveur indique les choix réellement disponibles.
+
+## Actions proposées par Dream
+
+Une même action peut servir à de nombreux événements. Sur le registre de
+développement du 17 décembre, les 298 types configurables se répartissent
+en quatre groupes. Le [catalogue du serveur](../../back/app/dream/events/api.rs)
+décrit les actions compatibles avec chaque niveau.
+
+| Types | Ce qu’une règle peut faire |
+|---:|---|
+| 283 | Réveiller Dream immédiatement ou demander une actualisation différée du suivi. Le réveil laisse le planificateur vérifier ses conditions. |
+| 11 | Revalider les fichiers pour les sessions d’un destinataire humain. Selon le type, Dream propose aussi le réveil ou le suivi. Seul `file.access_gained` propose le classement, le résumé et la miniature d’un PDF pour un lecteur humain autorisé. |
+| 3 | Réveiller Dream immédiatement à l’ouverture d’un créneau, à l’arrivée d’un candidat ou à l’échéance d’une reprise. |
+| 1 | Actualiser le suivi en priorité haute après admission d’un mail sur la connexion choisie. Le journal Mail conserve la responsabilité de l’admission. |
+
+## Répartition par domaine
 
 | Domaine | Types recensés | Configurables | Périmètre |
 |---|---:|---:|---|

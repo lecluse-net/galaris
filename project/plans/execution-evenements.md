@@ -419,6 +419,12 @@ planifiée. Le reçu était alors en attente après deux essais, sans bail actif
 Le test a avancé son échéance. Le troisième essai a épuisé le budget et livré
 un seul échec. La lecture de PostgreSQL confirme l’état final et la libération
 du bail. Chaque livraison de suivi a réussi au premier essai.
+Après retrait des règles, la recherche par reçu retrouve les huit livraisons
+dans l’ordre de l’historique, avec leurs actions et leur source d’origine.
+Le filtre des livraisons en erreur est vide, car l’échec porte sur le
+traitement source. Les parcours Samba et WebDAV de cette même recette ont
+vérifié la reprise de page, l’annulation, la réponse tardive et la liste
+incomplète sur l’image serveur `562de6b7c138`.
 
 **Émissions après validation.** Les 34 premiers [scénarios Rust](../../back/tests/events-producers.sh)
 ont réussi séparément sur PostgreSQL jetable. Le binaire de test consigne
@@ -438,6 +444,17 @@ Les 16 scénarios de `--events-consumers` ont également réussi. Certaines
 commandes figurent dans les deux suites.
 
 ### État du catalogue
+
+**Bilan des contrôles métier.** Sur l’image du dernier pilote, les 40 scénarios
+Rust ont confirmé les 116 quantités attendues pour 110 types distincts. Dans
+le Chat, par exemple, les deux comptes ont changé leur libellé. Seul le compte
+lié a changé l’affichage du dernier message, que le membre natif masquait déjà.
+Les 16 parcours HTTP couvrent 102 types, dont 16 communs aux deux séries.
+Le tableau répartit les 196 types distincts entre les deux séries en ne
+comptant chacun qu’une fois. Les 16 scénarios de consommation et le contrôle
+SQL des droits hérités ont également réussi. Les journaux locaux sont
+`artifacts/events/qualified-producers.log`, `artifacts/events/trace-commands.log`
+et `artifacts/events/final-consumers.log`.
 
 | Vague | A | B | C | D | E | F | G | H | Total |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -640,6 +657,15 @@ modification est arrivée sur le pair en 18 ms. Après révocation, Chromium a
 fermé les aperçus en 384 ms en local, 199 ms à la reconnexion et 60 327 ms sur
 le pair privé de notification, sans téléchargement.
 
+Le [test de charge](../../back/tests/events.mjs) génère 6 000 demandes
+d’actualisation du tableau de bord Dream sur un seul projet fictif. Il modifie
+un droit d’écriture, le retire, puis attribue et retire le partage 30 fois,
+d’abord à 99 comptes synthétiques, puis à 100. Chaque changement de droit
+pour un compte crée une demande. Les 2 999 attributions ont la priorité haute,
+les 3 000 retraits la priorité normale et la modification initiale la priorité
+basse. L’action `refresh_dream` émet un signal interne. Ce scénario n’envoie
+aucun message ou fichier à un destinataire externe.
+
 | Priorité | Livraisons réussies | Actualisations | Délai médian depuis l’admission (ms) | p95 (ms) | Fin depuis la reprise (ms) |
 |---|---:|---:|---:|---:|---:|
 | Haute | 2 999 | 6 | 9 128 | 13 049 | 12 178 |
@@ -660,6 +686,38 @@ aucune expiration. La purge a retiré 501 reçus en 464 ms. Le relevé
 `artifacts/events/galaris-rust-tests-3254618.jsonl` et le journal
 `artifacts/events/current-pilot-298.log` sont locaux. Cette image précède
 le contrôle complémentaire du droit de configuration et la recherche par reçu.
+
+**Contrôle des accès sur l’application assemblée.** Un compte ayant conservé
+`DREAM_EDIT` après retrait de `DREAM_CONFIG_ACCESS` pouvait publier une nouvelle
+version bien que la lecture lui soit déjà refusée. Le contrôle précédent
+vérifiait la consultation seule sans le droit d’édition. Après correction,
+les deux commandes ont renvoyé 403 et le registre est resté vide. Le
+[parcours Rust](../../back/app/dream/receipts/tests/event_rules.rs) vérifie
+aussi la suspension, la réactivation et la relance sans droit de configuration.
+
+Dans Chromium, un second compte synthétique a retiré `AGENT_MANAGE_ALL` au
+premier via l’administration des rôles. Le refus sur le reçu laissait les
+anciennes règles visibles. Le [scénario de composant](../../front/browser-tests/dream-events.spec.mjs)
+contrôle désormais le refus sur le reçu et celui sur ses livraisons.
+Avec l’interface `3ee44679e429` et le serveur `562de6b7c138`, Codex a observé
+trois réponses 403 sur la synthèse, la liste et le détail. Les données chargées
+ont disparu et le même reçu s’est rouvert après rétablissement du droit puis
+nouvelle lecture. La consultation sur mobile a aussi distingué la branche
+sélectionnée de sa voisine et retrouvé les deux depuis leur occurrence.
+Les journaux locaux sont `artifacts/events/permission-corrected.log`,
+`artifacts/events/latest-ui-live-access.log` et `artifacts/events/trace-files-298.log`.
+
+**Nouvel essai avec la recherche par reçu.** Sur le serveur `562de6b7c138`,
+les 17 tests Rust et le parcours à deux serveurs ont réussi. Les 280 commandes
+de partage ont conservé les mêmes nombres de requêtes SQL. Le lot de 6 000
+demandes fictives a de nouveau produit 13 signaux internes, en 12 643 ms
+après la reprise. La première modification est arrivée sur le pair en 25 ms.
+Chromium a fermé les aperçus en 203 ms localement, 176 ms à la reconnexion
+et 60 062 ms après perte de la notification sur le pair, sans téléchargement.
+Après restauration, la purge a retiré 501 reçus en deux lots en 367 ms,
+vérification comprise. Les mesures du poste partagé sont consignées dans
+`artifacts/events/galaris-rust-tests-3623473.jsonl` et
+`artifacts/events/final-pilot-trace.log`.
 
 **Retour arrière.** La suspension et la réactivation ont conservé les identités
 et priorités initiales. Une erreur de livraison a annulé l’effet local, puis

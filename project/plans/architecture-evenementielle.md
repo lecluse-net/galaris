@@ -204,7 +204,7 @@ Les pilotes précédents font partie des volumes ci-dessous. Le découpage utili
 
 ### 8 — Exploitation durable et retrait des anciens chemins
 
-- [ ] Suivre débit, âge maximal, délais médian et p95, reprises, doublons, baux expirés, résultats incertains, volume disque et erreurs par branche différée et par priorité. Mesurer séparément le délai et les erreurs des appels directs par compteurs en mémoire. Comparer file vide, accumulation et rattrapage à charge identique.
+- [x] Suivre le débit, l’âge maximal, les délais médian et p95, les reprises, les baux expirés et les erreurs par branche et priorité. Mesurer le disque pour les quatre tables, les doublons à l’admission et les délais et erreurs des appels directs en mémoire. [Comparer les trois états de charge](execution-evenements.md#qualification-locale-du-17-décembre-2026). Un envoi incertain reste visible dans le journal Mail, seul habilité à le réconcilier.
 - [x] Purger par lots les données expirées en préservant les reçus nécessaires à la déduplication et les versions encore utilisées. Tester restauration, saturation, redémarrage et coexistence de versions pendant mise à jour.
 - [x] Documenter les procédures d’arrêt, reprise, réconciliation externe et reconstruction des projections. Retirer les anciens déclencheurs seulement après comparaison et essai de retour arrière.
 

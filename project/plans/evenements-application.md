@@ -1,6 +1,12 @@
 # Événements de l’application et actualisation des vues
 
-Statut `design` · 15 décembre 2026. Complément au [graphe de traitements Dream](declencheurs-evenementiels-et-dream.md).
+Statut `partial` · 17 décembre 2026. Complément au [graphe de traitements Dream](declencheurs-evenementiels-et-dream.md).
+
+La [qualification du pilote](execution-evenements.md#qualification-locale-du-17-décembre-2026)
+couvre notamment la relecture des fichiers partagés dans deux onglets, à la
+reconnexion et sur un second serveur. Les autres vues conservent leurs propres
+notifications. Le [contrat installé](../decisions/0341-dream-event-delivery.md)
+précise les garanties disponibles et les limites des transactions empruntées.
 
 Le [plan de mise en œuvre](architecture-evenementielle.md) organise ces garanties en lots, avec leurs dépendances, les preuves attendues et la procédure de retour arrière.
 

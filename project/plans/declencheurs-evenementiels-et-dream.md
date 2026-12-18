@@ -11,7 +11,13 @@ Le [plan de mise en œuvre](architecture-evenementielle.md#quatre-niveaux-de-lan
 
 Le [catalogue transversal et le contrat de livraison](evenements-application.md) détaillent le périmètre, la frontière des triggers SQL, la file durable, le scheduler et les critères de réception. Le parcours Fichiers et partage ouvre la qualification du socle avant le pilote des règles configurables.
 
-Dream devient le **gestionnaire des règles et des traitements différés**. Les domaines sources confirment les faits, par exemple un mail admis, un Document révisé ou un fichier déposé. Dans Dream, un graphe configure les branchements entre ces événements et les traitements disponibles. Le tableau de bord et l’historique existants devront être étendus pour suivre le traitement associé à chaque branchement différé. Les Travaux pourront consommer les faits qui concernent leurs attentes. [Plan Travaux](travaux-et-fusion-des-objectifs.md)
+Dream gère les règles et les traitements différés. Les domaines sources confirment
+les faits, par exemple un mail admis, un Document révisé ou un fichier déposé.
+Dans Dream, le graphe relie ces événements aux actions disponibles. Depuis une
+règle, une occurrence ou un reçu, l’administrateur peut retrouver chaque livraison
+différée, consulter ses paramètres d’origine et relancer une action en erreur.
+L’utilisation d’une preuve pour reprendre une attente relève du
+[plan Travaux](travaux-et-fusion-des-objectifs.md).
 
 ## Ordre proposé
 

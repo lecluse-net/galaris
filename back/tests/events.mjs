@@ -977,7 +977,17 @@ async function expiredLease() {
       await request('dream/receipts/' + id, undefined, { actor: witness, status: 403 })
       if (mode === 'terminal') {
         await publish([])
-        console.log('Verified Dream lease recovery, retry and exhaustion through committed deliveries.')
+        // The source failed, but all monitoring actions succeeded. Retiring
+        // the rules must preserve the complete trace across the three attempts.
+        const path = 'dream/events/trace?receipt_id=' + id
+        const trace = await request(path)
+        assert.equal(trace.total, expected.length)
+        assert.deepEqual(trace.items.map(row => row.id), rows.map(row => row.id))
+        for (const row of trace.items) {
+          assert.deepEqual(row.original, { source: 'dream', actions: ['refresh_dream'], connection_id: null })
+        }
+        assert.equal((await request(path + '&errors_only=true')).total, 0)
+        console.log('Verified Dream lease recovery, retry, exhaustion and the retained trace after rule removal.')
       }
       return
     }
