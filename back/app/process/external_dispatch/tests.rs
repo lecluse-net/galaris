@@ -1,5 +1,5 @@
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
@@ -19,6 +19,12 @@ use super::*;
 mod file_revocation;
 mod retry;
 
+#[derive(Default)]
+struct StartResponse {
+    callback: Option<Value>,
+    missing_receipt: bool,
+}
+
 #[derive(Clone, Default)]
 struct Provider {
     discoveries: Arc<AtomicUsize>,
@@ -26,6 +32,7 @@ struct Provider {
     pause: Arc<AtomicBool>,
     paused: Arc<Notify>,
     release: Arc<Notify>,
+    next_start: Arc<Mutex<StartResponse>>,
     workflow: String,
 }
 
@@ -52,7 +59,8 @@ async fn webhook(
     headers: HeaderMap,
     Json(input): Json<Value>,
 ) -> Json<Value> {
-    let order = provider.starts.fetch_add(1, Ordering::SeqCst);
+    provider.starts.fetch_add(1, Ordering::SeqCst);
+    let response = std::mem::take(&mut *provider.next_start.lock().unwrap());
     assert_eq!(input, json!({"count":1}));
     assert!(headers.get("x-n8n-api-key").is_none());
     let run = headers["x-galaris-run-id"].to_str().unwrap();
@@ -64,21 +72,21 @@ async fn webhook(
     );
     assert!(!headers["idempotency-key"].is_empty());
     let secret = headers["x-galaris-callback-token"].to_str().unwrap();
-    if order == 2 {
+    if let Some(event) = response.callback {
         reqwest::Client::builder()
             .no_proxy()
             .build()
             .unwrap()
             .post(headers["x-galaris-callback-url"].to_str().unwrap())
             .bearer_auth(secret)
-            .json(&json!({"event_id":"early","status":"waiting","output":{"progress":42}}))
+            .json(&event)
             .send()
             .await
             .unwrap()
             .error_for_status()
             .unwrap();
     }
-    if order != 1 {
+    if !response.missing_receipt {
         Json(
             json!({"executionId":format!("execution-{run}"),"diagnostic":format!("synthetic-dispatch-key {secret}")}),
         )
@@ -121,6 +129,77 @@ async fn outcome(pool: &PgPool, id: Uuid) -> (String, String, i32) {
     .fetch_one(pool)
     .await
     .unwrap()
+}
+
+// Deliver the callback through the real HTTP router before the synthetic
+// provider returns from its POST. A late start reply must never reopen a run.
+async fn terminal_before_start_reply(
+    state: &AppState,
+    provider: &Provider,
+    callback: &str,
+    original: Uuid,
+) {
+    let pool = &state.pool;
+    for status in ["success", "error", "cancelled"] {
+        for missing_receipt in [false, true] {
+            let (run, job) = duplicate(pool, original, json!({})).await;
+            let remote = format!("callback-execution-{run}");
+            let output = json!({"result":status,"run":run});
+            let error =
+                (status == "error").then(|| json!({"code":"provider","message":"Synthetic error"}));
+            *provider.next_start.lock().unwrap() = StartResponse {
+                callback: Some(json!({
+                    "event_id":"terminal","status":status,"engine_run_id":remote,
+                    "output":output,"error":error
+                })),
+                missing_receipt,
+            };
+            let before = provider.starts.load(Ordering::SeqCst);
+            assert!(dispatch(state, callback, job).await.unwrap());
+            assert!(!dispatch(state, callback, job).await.unwrap());
+            assert_eq!(provider.starts.load(Ordering::SeqCst), before + 1);
+            assert_eq!(outcome(pool, run).await, (status.into(), "done".into(), 1));
+            let saved: (String, Value, Option<String>, Option<String>) = sqlx::query_as(
+                "SELECT engine_run_id,output,error_code,error_message FROM process_runs WHERE id=$1",
+            )
+            .bind(run)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                saved,
+                (
+                    remote,
+                    output,
+                    (status == "error").then(|| "provider".into()),
+                    (status == "error").then(|| "Synthetic error".into()),
+                ),
+                "terminal callback {status}, missing receipt {missing_receipt}"
+            );
+            let events: Vec<String> = sqlx::query_scalar(
+                "SELECT event_type FROM process_run_events
+                 WHERE run_id=$1 AND source='galaris' AND payload->>'status_preserved'=$2",
+            )
+            .bind(run)
+            .bind(status)
+            .fetch_all(pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                events,
+                [if missing_receipt {
+                    "engine.start.failed"
+                } else {
+                    "engine.start.accepted"
+                }]
+            );
+            sqlx::query("DELETE FROM process_runs WHERE id=$1")
+                .bind(run)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+    }
 }
 
 pub(in crate::app::process) async fn verify(
@@ -196,6 +275,7 @@ pub(in crate::app::process) async fn verify(
         assert_eq!(provider.starts.load(Ordering::SeqCst),1);
 
         let (lost,job)=duplicate(pool,run,json!({})).await;
+        provider.next_start.lock().unwrap().missing_receipt = true;
         assert!(start(job).await.unwrap());
         assert_eq!(outcome(pool,lost).await,("unknown".into(),"failed".into(),1));
         assert!(!start(job).await.unwrap());
@@ -210,6 +290,8 @@ pub(in crate::app::process) async fn verify(
         assert_eq!(settled["status"],"success");
 
         let (early,job)=duplicate(pool,run,json!({})).await;
+        provider.next_start.lock().unwrap().callback =
+            Some(json!({"event_id":"early","status":"waiting","output":{"progress":42}}));
         assert!(start(job).await.unwrap());
         assert_eq!(outcome(pool,early).await,("waiting".into(),"done".into(),1));
         let (remote,progress):(String,Value)=sqlx::query_as(
@@ -275,6 +357,7 @@ pub(in crate::app::process) async fn verify(
         let settled=client.post(format!("{base}/runs/{run}/refresh")).bearer_auth(token)
             .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
         assert_eq!(settled["status"],"success");
+        terminal_before_start_reply(state, &provider, callback, run).await;
         #[cfg(target_os = "linux")]
         file_revocation::verify(state,&provider,agent,workflow,base,token).await;
         retry::verify(state,&provider,owner,(base,token),rotated,cancelled).await;

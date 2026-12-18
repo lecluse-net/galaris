@@ -809,24 +809,27 @@ async fn registered_process_tool_does_not_close_open_dictionaries() {
     }
 }
 
-#[tokio::test]
-async fn responses_apply_schema_and_disable_storage() {
-    let answer = r#"{"answer":"ok"}"#;
+fn responses_text_stream(model: &str, answer: &str) -> String {
     let item = json!({"type":"message","id":"msg_synthetic","role":"assistant","status":"completed",
         "content":[{"type":"output_text","text":answer,"annotations":[]}]
     });
-    let fixture = event_stream(vec![
+    event_stream(vec![
         json!({"type":"response.output_item.added","output_index":0,"item":{
             "type":"message","id":"msg_synthetic","role":"assistant","content":[]
         }}),
         json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":answer}),
         json!({"type":"response.output_item.done","output_index":0,"item":item}),
         json!({"type":"response.completed","response":{
-            "id":"resp_synthetic","object":"response","model":"gpt-4.1-mini",
+            "id":"resp_synthetic","object":"response","model":model,
             "status":"completed","output":[item],
             "usage":{"input_tokens":9,"output_tokens":4,"total_tokens":13}
         }}),
-    ]);
+    ])
+}
+
+#[tokio::test]
+async fn responses_apply_schema_and_disable_storage() {
+    let fixture = responses_text_stream("gpt-4.1-mini", r#"{"answer":"ok"}"#);
     let mut provider = sse_provider(fixture).await;
     let mut input = request();
     input.output = Output::Json {

@@ -12,11 +12,9 @@ pub(super) async fn exercise(
     session: &str,
     approvals: &str,
 ) -> Result<(), sqlx::Error> {
-    let Some(root) = crate::core::storage::configured_file_root()
+    let root = crate::core::storage::configured_file_root()
         .filter(|r| r.starts_with(std::env::temp_dir()))
-    else {
-        return Ok(());
-    };
+        .expect("MCP PDF conversion requires the isolated test file store");
     let store:Uuid=sqlx::query_scalar("INSERT INTO public.file_stores(id,code) VALUES(gen_random_uuid(),'disk') ON CONFLICT(code) DO UPDATE SET code=excluded.code RETURNING id").fetch_one(pool).await?;
     std::fs::create_dir_all(&root)?;
     if !root.join(".store-uuid").exists() {

@@ -124,6 +124,14 @@ tests-rust: ## Test the Rust backend with an independent, disposable PostgreSQL 
 	@bash -c 'source "$$0"' bin/test-back-rust.sh "$$ARGS"
 .PHONY: tests-rust
 
+tests-rust-quick: ## Check Rust suite selection and critical regressions on disposable PostgreSQL
+	@bash -c 'source "$$0"' bin/test-back-rust.sh --quick
+.PHONY: tests-rust-quick
+
+tests-rust-coverage: ## Measure Rust line coverage for quick checks, ARGS=--main or a test filter
+	@bash -c 'source "$$0"' bin/test-back-rust.sh --coverage "$$ARGS"
+.PHONY: tests-rust-coverage
+
 tests-rust-dbadmin: ## Test Rust DbAdmin and its integration with the backend on disposable PostgreSQL
 	@bash -o pipefail -c 'source "$$0" --dbadmin 2>&1 | awk -f bin/bound-rust-test-output.awk' bin/test-back-rust.sh
 .PHONY: tests-rust-dbadmin

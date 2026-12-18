@@ -11,7 +11,7 @@ tests remain authoritative for behavior.
 
 - 77 declared backend modules;
 - 39 declared frontend modules;
-- 605 backend dependency edges;
+- 607 backend dependency edges;
 - 240 frontend dependency edges;
 - 386 edges between `app`/`bridge` domains;
 - 100 directly bidirectional domain pairs;
@@ -250,7 +250,7 @@ tests remain authoritative for behavior.
 | `app.conversation` | `app.document` | `back/app/conversation/process_notifications/outputs.rs` |
 | `app.conversation` | `app.file_share` | `back/app/conversation/process_notifications/outputs.rs` |
 | `app.conversation` | `app.goal` | `back/app/conversation/external_text_admission.rs` |
-| `app.conversation` | `app.harness` | `back/app/conversation/activity.rs`, `back/app/conversation/deep_text_admission/canonical_history.rs`, `back/app/conversation/deep_tools.rs`, `back/app/conversation/execution/claude.rs`, `back/app/conversation/execution/claude_history.rs`, `back/app/conversation/execution/claude_queue.rs`, `back/app/conversation/execution/directory.rs`, `back/app/conversation/execution/external_deep.rs`, `back/app/conversation/inference/postgres_tests/pending.rs` |
+| `app.conversation` | `app.harness` | `back/app/conversation/activity.rs`, `back/app/conversation/deep_text_admission/canonical_history.rs`, `back/app/conversation/deep_tools.rs`, `back/app/conversation/deep_tools/accounting.rs`, `back/app/conversation/execution/claude.rs`, `back/app/conversation/execution/claude_history.rs`, `back/app/conversation/execution/claude_queue.rs`, `back/app/conversation/execution/directory.rs`, `back/app/conversation/execution/external_deep.rs`, `back/app/conversation/inference/postgres_tests/pending.rs` |
 | `app.conversation` | `app.harnesses` | `back/app/conversation/deep_text_admission.rs`, `back/app/conversation/work_command/admission.rs`, `back/app/conversation/work_command/preparation.rs` |
 | `app.conversation` | `app.incident` | `back/app/conversation/execution/incident.rs` |
 | `app.conversation` | `app.llm` | `back/app/conversation/activity.rs`, `back/app/conversation/approval_wait.rs`, `back/app/conversation/deep_control.rs`, `back/app/conversation/deep_text_admission.rs`, `back/app/conversation/deep_text_admission/pending_text.rs`, `back/app/conversation/deep_text_admission/pending_text/redirect.rs`, `back/app/conversation/execution.rs`, `back/app/conversation/execution/directory.rs`, `back/app/conversation/execution/projection.rs`, `back/app/conversation/round_control.rs`, `back/app/conversation/text_admission.rs` |
@@ -400,7 +400,7 @@ tests remain authoritative for behavior.
 | `app.llm` | `app.agent` | `back/app/llm/analysis_read/analyze.rs`, `back/app/llm/chat_proxy.rs`, `back/app/llm/chat_proxy/responses.rs`, `back/app/llm/chat_proxy/responses/compact.rs`, `back/app/llm/chat_proxy/stream.rs`, `back/app/llm/chat_speech/message.rs`, `back/app/llm/contact.rs`, `back/app/llm/decision_router.rs`, `back/app/llm/document_summary.rs`, `back/app/llm/inference_router.rs`, `back/app/llm/process.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/store/journal/decision.rs`, `back/app/llm/worker.rs` |
 | `app.llm` | `app.chat` | `back/app/llm/worker/tools/screenshot.rs` |
 | `app.llm` | `app.contact` | `back/app/llm/worker/tools/summary.rs` |
-| `app.llm` | `app.conversation` | `back/app/llm/store/profile_controls.rs` |
+| `app.llm` | `app.conversation` | `back/app/llm/embedded_anthropic/gateway.rs`, `back/app/llm/store/profile_controls.rs` |
 | `app.llm` | `app.dream` | `back/app/llm/decision_execution.rs`, `back/app/llm/store/journal/decision.rs`, `back/app/llm/worker.rs` |
 | `app.llm` | `app.file_share` | `back/app/llm/analysis_read.rs` |
 | `app.llm` | `app.goal` | `back/app/llm/store.rs` |
@@ -446,7 +446,7 @@ tests remain authoritative for behavior.
 | `app.llm` | `core.dbadmin` | `back/app/llm/mod.rs`, `back/app/llm/models.rs`, `back/app/llm/provider_catalog_index.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/provider_seed.rs` |
 | `app.llm` | `core.events` | `back/app/llm/profile_admin.rs`, `back/app/llm/provider_admin.rs` |
 | `app.llm` | `core.health` | `back/app/llm/worker.rs` |
-| `app.llm` | `core.http` | `back/app/llm/call_router.rs`, `back/app/llm/chat_proxy/anthropic.rs`, `back/app/llm/chat_proxy/stream.rs`, `back/app/llm/configured_models.rs`, `back/app/llm/document_summary.rs`, `back/app/llm/personal_preferences.rs`, `back/app/llm/profile_admin.rs`, `back/app/llm/provider_admin.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/provider_resources.rs`, `back/app/llm/provider_router.rs`, `back/app/llm/provider_router/quota.rs`, `back/app/llm/provider_specialized.rs`, `back/app/llm/store.rs`, `back/app/llm/worker/tools/media.rs` |
+| `app.llm` | `core.http` | `back/app/llm/call_router.rs`, `back/app/llm/chat_proxy/anthropic.rs`, `back/app/llm/chat_proxy/stream.rs`, `back/app/llm/configured_models.rs`, `back/app/llm/document_summary.rs`, `back/app/llm/embedded_anthropic/fixture.rs`, `back/app/llm/personal_preferences.rs`, `back/app/llm/profile_admin.rs`, `back/app/llm/provider_admin.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/provider_resources.rs`, `back/app/llm/provider_router.rs`, `back/app/llm/provider_router/quota.rs`, `back/app/llm/provider_specialized.rs`, `back/app/llm/store.rs`, `back/app/llm/worker/tools/media.rs` |
 | `app.llm` | `core.params` | `back/app/llm/call_reconciliation.rs`, `back/app/llm/chat_proxy/image.rs`, `back/app/llm/configured_embeddings.rs`, `back/app/llm/contact.rs`, `back/app/llm/decision_execution.rs`, `back/app/llm/embedded_anthropic.rs`, `back/app/llm/embedded_anthropic/fixture.rs`, `back/app/llm/embedded_anthropic/postgres_tests/deep_pause.rs`, `back/app/llm/embedded_anthropic/postgres_tests/deep_pause/ask.rs`, `back/app/llm/embedding_router.rs`, `back/app/llm/model_admission.rs`, `back/app/llm/model_admission/decision.rs`, `back/app/llm/model_admission/embedding.rs`, `back/app/llm/model_admission/personal_audio.rs`, `back/app/llm/model_admission/specialist.rs`, `back/app/llm/model_admission/specialist/avatar.rs`, `back/app/llm/model_admission/specialist/transcript.rs`, `back/app/llm/trace_retention.rs` |
 | `app.llm` | `core.storage` | `back/app/llm/analysis_read.rs`, `back/app/llm/analysis_read/analyze/preparation.rs`, `back/app/llm/chat_proxy/image.rs`, `back/app/llm/store/files/disk.rs` |
 | `app.llm` | `core.websocket` | `back/app/llm/store.rs` |
@@ -522,7 +522,7 @@ tests remain authoritative for behavior.
 | `app.messenger` | `core.editorial` | `back/app/messenger/native_history/delivery.rs`, `back/app/messenger/native_history/summary.rs`, `back/app/messenger/native_recipients.rs` |
 | `app.messenger` | `core.events` | `back/app/messenger/native_preferences.rs` |
 | `app.messenger` | `core.http` | `back/app/messenger/archived_accounts.rs`, `back/app/messenger/download.rs`, `back/app/messenger/native_history/talk.rs`, `back/app/messenger/requests.rs`, `back/app/messenger/unread.rs` |
-| `app.messenger` | `core.params` | `back/app/messenger/archived_accounts.rs`, `back/app/messenger/mod.rs`, `back/app/messenger/setup_status.rs` |
+| `app.messenger` | `core.params` | `back/app/messenger/archived_accounts.rs`, `back/app/messenger/mod.rs`, `back/app/messenger/native_input/recovery.rs`, `back/app/messenger/setup_status.rs` |
 | `app.messenger` | `core.storage` | `back/app/messenger/native_history/delivery/files.rs`, `back/app/messenger/native_resources/files.rs` |
 | `app.messenger` | `core.user` | `back/app/messenger/native_history.rs`, `back/app/messenger/native_room_list.rs` |
 | `app.messenger` | `core.websocket` | `back/app/messenger/mod.rs`, `back/app/messenger/native_history/topics.rs`, `back/app/messenger/native_preferences.rs`, `back/app/messenger/native_read_marker.rs`, `back/app/messenger/native_recipients.rs` |
@@ -744,6 +744,8 @@ tests remain authoritative for behavior.
 | `core.authorize` | `core.events` | `back/core/authorize/catalogue_admin.rs` |
 | `core.authorize` | `core.params` | `back/core/authorize/accessors.rs` |
 | `core.authorize` | `core.user` | `back/core/authorize/mod.rs` |
+| `core.dbadmin` | `core.backup_validation` | `back/core/dbadmin/volume/python.rs` |
+| `core.dbadmin` | `core.params` | `back/core/dbadmin/volume.rs` |
 | `core.dbadmin` | `core.settings` | `back/core/dbadmin/driver/postgresql/connection.rs` |
 | `core.params` | `core.dbadmin` | `back/core/params/mod.rs`, `back/core/params/models.rs` |
 | `core.params` | `core.events` | `back/core/params/routes.rs` |

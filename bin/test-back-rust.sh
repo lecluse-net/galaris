@@ -6,6 +6,15 @@ set -Eeuo pipefail
 
 cd "$(dirname "$0")/.."
 scope="${1:-}"
+export RUST_TEST_COVERAGE=0
+coverage_filter=""
+coverage_dir=""
+if [[ "$scope" == --coverage ]]; then
+    export RUST_TEST_COVERAGE=1
+    scope=--quick
+    coverage_filter="${2:-}"
+    shift
+fi
 events_files_only=false
 events_admin_only=false
 events_commands_only=false
@@ -23,9 +32,10 @@ if [[ "$scope" == --events-files ]]; then
 fi
 filter=""
 usage() {
-    printf 'Usage: %s [TEST_FILTER|--events|--events-files|--events-admin|--events-consumers|--events-producers|--events-commands|--agentic|--agent-browser|--process-python|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade]\n' "$0" >&2
+    printf 'Usage: %s [TEST_FILTER|--quick|--coverage [--main|TEST_FILTER]|--events|--events-files|--events-admin|--events-consumers|--events-producers|--events-commands|--agentic|--agent-browser|--process-python|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade]\n' "$0" >&2
     exit 2
 }
+[[ -z "$coverage_filter" || "$coverage_filter" == --main || "$coverage_filter" =~ ^[[:alnum:]_:]+$ ]] || usage
 playwright=()
 if [[ "$scope" == --agent-browser && "${2:-}" == --playwright ]]; then
     playwright=("${@:3}")
@@ -33,7 +43,7 @@ else
     (($# <= 1)) || usage
 fi
 case "$scope" in
-    ""|--events|--events-consumers|--events-producers|--agentic|--agent-browser|--process-python|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade) ;;
+    ""|--quick|--events|--events-consumers|--events-producers|--agentic|--agent-browser|--process-python|--work|--project|--memory|--calendar|--dbadmin|--auth|--auth-http|--checkout|--document|--console-admin|--upgrade) ;;
     *)
         [[ "$scope" =~ ^[[:alnum:]_:]+$ ]] || usage
         filter=$scope
@@ -69,6 +79,10 @@ remove_project_images() {
 
 cleanup() {
     local status=$?
+    if (( status != 0 )) && [[ -n "$coverage_dir" ]]; then
+        # A failed selection has no report. Keep any actual diagnostic files.
+        rmdir --ignore-fail-on-non-empty "$coverage_dir" || true
+    fi
     if ((status != 0)); then
         local diagnostic_services=(backend postgres)
         if [[ "$scope" == "--process-python" ]]; then diagnostic_services+=(python-peer); fi
@@ -98,29 +112,34 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 network_options=()
-if [[ "$scope" == "--process-python" || "$scope" == "--filter" || "$scope" == --events* || "$scope" == "--agent-browser" || "$scope" == --auth* || "$scope" == "--checkout" || "$scope" == "--console-admin" || "$scope" == "--upgrade" ]]; then network_options+=(--internal); fi
-if network_error=$(docker network create "${network_options[@]}" "$GALARIS_RUST_TEST_NETWORK" 2>&1); then
-    network_created=true
-elif [[ "$network_error" == *'address pools have been fully subnetted'* ]]; then
-    for ((attempt=0; attempt<128; attempt++)); do
-        subnet_slot=$((($$ + attempt) % 128))
-        subnet="10.253.$((240 + subnet_slot / 16)).$((16 * (subnet_slot % 16)))/28"
-        if network_error=$(docker network create "${network_options[@]}" --subnet "$subnet" "$GALARIS_RUST_TEST_NETWORK" 2>&1); then
-            network_created=true
-            break
-        elif [[ "$network_error" != *'Pool overlaps'* && "$network_error" != *'overlaps with other one'* ]]; then
-            break
-        fi
-    done
-fi
-if [[ "$network_created" != true ]]; then
-    echo "$network_error" >&2
-    exit 1
-fi
+if [[ "$scope" == "--process-python" || "$scope" == "--filter" || "$scope" == "--quick" || "$scope" == --events* || "$scope" == "--agent-browser" || "$scope" == --auth* || "$scope" == "--checkout" || "$scope" == "--console-admin" || "$scope" == "--upgrade" ]]; then network_options+=(--internal); fi
+source bin/test-network.sh
+create_test_network "$GALARIS_RUST_TEST_NETWORK" "${network_options[@]}"
+network_created=true
 
 database() {
     "${compose[@]}" exec -T postgres psql -XAt -v ON_ERROR_STOP=1 -U rust_test -d rust_test "$@"
 }
+# In-process suites use the server already built alongside their test binary.
+# They need neither the deployed editor bundles nor a running HTTP service.
+start_unit_database() {
+    "${compose[@]}" build unit
+    "${compose[@]}" up --detach --wait --wait-timeout 60 postgres
+    "${compose[@]}" run --rm --no-deps -e APP_ENV=test -e POSTGRES_HOST=postgres \
+        -e POSTGRES_DB=rust_test -e POSTGRES_USER=rust_test -e 'POSTGRES_PASSWORD=synthetic@rust:test/only' \
+        unit /build/galaris-backend dbadmin synchronize --mode test >/dev/null
+}
+prepare_dbadmin_databases() (
+    source back/tests/rust-suites.sh
+    create_test_database() {
+        database -c "CREATE DATABASE $POSTGRES_DB" >/dev/null
+    }
+    if [[ "$scope" == --quick && "$coverage_filter" != --main && -z "${1:-}" ]]; then
+        dbadmin_tests create_test_database "$recovery_test"
+    else
+        dbadmin_tests create_test_database "${1:-}"
+    fi
+)
 dbadmin() {
     "${compose[@]}" exec -T backend galaris-backend dbadmin "$@"
 }
@@ -157,10 +176,16 @@ fi
 agent_database_tests() {
     local browser_test=app::work::native_router::tests::explicit_exec::browser::postgres_work_http_browser_session_is_private_and_released
     local options=()
+    if [[ -z "$scope" || "$scope" == --agentic || "$scope" == --quick || "$scope" == --filter ]]; then
+        compose+=(-f compose.rust-media-tests.yaml)
+    fi
+    if [[ "$scope" == --quick && "$RUST_TEST_COVERAGE" == 1 ]]; then
+        options+=(-v "$coverage_dir:/reports" -e RUST_TEST_COVERAGE=1)
+    fi
     if [[ "$scope" == --events-producers ]]; then
         options+=(-v "$PWD/back/tests/events-producers.sh:/events-producers.sh:ro")
     fi
-    if [[ -z "$scope" || "$scope" == --work || "$scope" == --agentic ||
+    if [[ -z "$scope" || "$scope" == --work || "$scope" == --agentic || "$coverage_filter" == --main ||
           ( "$scope" == --filter && "$browser_test" == *"$filter"* ) ]]; then
         compose+=(-f compose.rust-browser-tests.yaml)
         "${compose[@]}" up --build --detach --wait --wait-timeout 60 browser-executor
@@ -170,160 +195,147 @@ agent_database_tests() {
         -e APP_ENV=test -e POSTGRES_HOST=postgres -e POSTGRES_DB=rust_test -e POSTGRES_USER=rust_test \
         -e 'POSTGRES_PASSWORD=synthetic@rust:test/only' \
         -e 'GALARIS_INFERENCE_TEST_DATABASE_URL=postgres://rust_test:synthetic%40rust%3Atest%2Fonly@postgres:5432/rust_test' \
-        unit sh -ec '
-            required_test() {
-                result=$(cargo test --release --locked --offline --bin galaris-backend \
-                    "$1" -- --exact --ignored) || {
-                    status=$?
-                    printf "%s\n" "$result"
-                    return "$status"
-                }
-                printf "%s\n" "$result"
-                if ! printf "%s\n" "$result" | grep -q "^test result: ok\. 1 passed; 0 failed; 0 ignored;"; then
-                    printf "Expected one executed PostgreSQL test for %s\n" "$1" >&2
-                    return 1
+        unit bash -eo pipefail -c '
+            source /build/rust-suites.sh
+            if [ "$1" = "--quick" ]; then
+                if [ "${RUST_TEST_COVERAGE:-0}" = 1 ]; then
+                    export LLVM_PROFILE_FILE="$TMPDIR/rust-%m.profraw"
+                    # The instrumented, unoptimized DbAdmin convergence future
+                    # exceeds the default libtest stack. Leave release unchanged.
+                    export RUST_MIN_STACK=8388608
                 fi
-            }
+                if [ "$4" != --main ]; then
+                    quick_tests "$4"
+                    if [ "${RUST_TEST_COVERAGE:-0}" = 1 ]; then
+                        bash /build/coverage.sh "${4:-quick}"
+                    fi
+                    exit 0
+                fi
+                # The main measurement uses the same media, PostgreSQL and
+                # dedicated DbAdmin selection as the release harness below.
+                check_ignored_inventory
+                ordinary_tests
+            fi
+            if [ "$1" = "--agentic" ]; then check_ignored_inventory; fi
+            if [ -z "$1" ] || [ "$1" = "--agentic" ] || [ "$4" = --main ]; then media_store_test; fi
             if [ "$1" = "--events-producers" ]; then
-                exec sh -e /events-producers.sh
+                exec bash /events-producers.sh
             fi
             if [ "$1" = "--console-admin" ]; then
-                required_test app::console::bound::command::tests::embedded_ssh_console_preserves_command_identity
+                required_test "$console_test"
                 exit 0
             fi
             if [ "$1" = "--events-consumers" ]; then
-                required_test app::project::tests::postgres_project_tasks
-                required_test app::document::manager_projection::tests::postgres_document_archive_revokes_only_derived_access_and_preserves_history
-                required_test app::calendar::sync::tests::postgres_calendar_sync_preserves_pending_revisions_and_rejects_stale_leases
-                required_test bridge::mail::administration::tests::postgres_web_editor_discovers_mailboxes_for_exact_managed_account_only
-                required_test app::chat::interaction_router::tests::mail::postgres_chat_mail_approval_reviews_once_and_preserves_uncertain_delivery
-                required_test app::chat::message_router::tests::draft_http::postgres_chat_draft_coexistence_keeps_python_snapshots_private_and_serializes_saves
-                required_test app::chat::message_router::tests::postgres_chat_text_post_reserves_one_inference_and_journals_its_reply
-                required_test app::process::external_callback::tests::postgres_process_callback_serializes_redelivery_and_preserves_terminal_projection
-                required_test app::process::run_router::tests::control::events::postgres_process_run_events_serialize_replays_and_protect_armed_waits
-                required_test app::process::signal_deliveries::tests::postgres_process_signal_delivery_preserves_scope_deadline_order_and_one_receipt
-                required_test app::goal::terminal::tests::postgres_goal_terminal_reconciles_exact_work_once_and_never_fakes_a_declared_judge
-                required_test app::agent::edit::tests::postgres_agent_edit_http_keeps_omissions_and_rolls_back_manager_and_memberships
-                required_test app::agent::team_membership::tests::postgres_agent_team_membership_http_preserves_roles_projection_and_audit
-                required_test app::skill::router::tests::postgres_skill_ownership_replays_receipts_and_revokes_earlier_owners_and_grants
-                required_test core::user::session_reads::postgres_auth_session_reads_recheck_credentials
-                required_test app::plugin::provider_tests::postgres_coexist_plugin_mutations_keep_samples_and_signed_selection_separate
+                postgres_cases "${event_consumer_cases[@]}"
                 exit 0
             fi
             if [ "$1" = "--events" ]; then
-                cargo test --release --locked --offline event_launch_
-                required_test core::storage::disk::staging::postgres_staged_upload_preserves_uncertain_commits_and_prior_links
-                required_test app::file_share::downloads::tests::postgres_managed_file_download_keeps_owner_scope_and_streams_existing_bytes
-                required_test app::file_share::indexing::known::tests::postgres_file_index_known_refresh_preserves_chat_identity_and_rejects_stale_rebinding
-                required_test app::file_share::indexing::repair::tests::postgres_file_index_repair_preserves_identity_and_fences_old_observations
-                required_test app::file_share::indexing::tests::postgres_file_index_http_scopes_progress_cancellation_and_retries
-                required_test app::dream::scheduler::tests::postgres_dream_scheduler_pauses_reclaims_and_projects_once
-                required_test app::dream::scheduler::publisher::tests::postgres_dream_publisher_fences_replacements_and_counts_replayable_work
-                required_test bridge::mail::journal::tests::postgres_mail_journal_projects_scoped_receipts_review_and_work_without_provider
-                required_test app::dream::receipts::tests::postgres_dream_receipts_http_filters_previews_and_live_grants
-                required_test core::websocket::tests::postgres_websocket_long_work_projection_uses_a_bounded_notice_and_live_room_scope
-                required_test app::goal::calendar::tests::postgres_goal_recurrence_projects_and_recovers_exact_durable_passage
+                test_batch event_launch_
+                postgres_cases \
+                    core::storage::disk::staging::postgres_staged_upload_preserves_uncertain_commits_and_prior_links \
+                    app::file_share::downloads::tests::postgres_managed_file_download_keeps_owner_scope_and_streams_existing_bytes \
+                    app::file_share::indexing::known::tests::postgres_file_index_known_refresh_preserves_chat_identity_and_rejects_stale_rebinding \
+                    app::file_share::indexing::repair::tests::postgres_file_index_repair_preserves_identity_and_fences_old_observations \
+                    app::file_share::indexing::tests::postgres_file_index_http_scopes_progress_cancellation_and_retries \
+                    app::dream::scheduler::tests::postgres_dream_scheduler_pauses_reclaims_and_projects_once \
+                    app::dream::scheduler::publisher::tests::postgres_dream_publisher_fences_replacements_and_counts_replayable_work \
+                    bridge::mail::journal::tests::postgres_mail_journal_projects_scoped_receipts_review_and_work_without_provider \
+                    app::dream::receipts::tests::postgres_dream_receipts_http_filters_previews_and_live_grants \
+                    core::websocket::tests::postgres_websocket_long_work_projection_uses_a_bounded_notice_and_live_room_scope \
+                    app::goal::calendar::tests::postgres_goal_recurrence_projects_and_recovers_exact_durable_passage
                 exit 0
             fi
             if [ "$1" = "--filter" ]; then
-                result=$(cargo test --release --locked --offline --bin galaris-backend \
-                    "$4" -- --include-ignored --test-threads=1) || {
-                    status=$?
-                    printf "%s\n" "$result"
-                    exit "$status"
-                }
-                printf "%s\n" "$result"
-                if ! printf "%s\n" "$result" | grep -Eq "^test result: ok\. [1-9][0-9]* passed;"; then
-                    printf "No Rust test executed for %s\n" "$4" >&2
-                    exit 1
-                fi
+                filtered_tests "$4"
                 exit 0
             fi
             if [ "$1" = "--project" ]; then
-                cargo test --release --locked --offline app::project::
-                required_test app::project::tests::postgres_project_tasks
+                test_batch app::project:: --include-ignored --test-threads=1
                 exit 0
             fi
             if [ "$1" = "--work" ]; then
-                cargo test --release --locked --offline app::work::
-                exec cargo test --release --locked --offline app::work:: -- --ignored --test-threads=1
+                test_batch app::work::
+                echo "Work SSH interactions use make tests-rust-checkout."
+                test_batch app::work:: --ignored --skip ::work_console_with_ssh --test-threads=1
+                exit 0
             fi
             if [ "$1" = "--memory" ]; then
                 export TZ=Europe/Paris
-                cargo test --release --locked --offline --bin galaris-backend -- \
-                    app::memory::browse:: app::memory::router:: app::memory::indexing:: --test-threads=1
-                required_test app::memory::browse::semantic::tests::postgres_complete_current_semantic_candidates
-                required_test app::memory::router::tests::hybrid::postgres_memory_browse_hybrid_rechecks_authorization_after_embedding
-                exec cargo test --release --locked --offline --bin galaris-backend \
-                    app::memory::router:: -- --ignored --test-threads=1 \
+                test_batch app::memory::cleanup_journal:: --ignored --test-threads=1
+                test_batch app::memory::browse:: app::memory::router:: app::memory::indexing:: --test-threads=1
+                postgres_cases \
+                    app::memory::browse::semantic::tests::postgres_complete_current_semantic_candidates \
+                    app::memory::router::tests::hybrid::postgres_memory_browse_hybrid_rechecks_authorization_after_embedding
+                test_batch app::memory::browse:: app::memory::router:: app::memory::indexing:: --ignored --test-threads=1 \
+                    --skip app::memory::browse::semantic::tests::postgres_complete_current_semantic_candidates \
                     --skip app::memory::router::tests::hybrid::postgres_memory_browse_hybrid_rechecks_authorization_after_embedding
+                exit 0
             fi
             if [ "$1" = "--auth" ]; then
-                required_test core::user::session_reads::postgres_auth_session_reads_recheck_credentials
-                required_test core::authorize::access_observer_tests::postgres_role_access_hook_observes_committed_changes_without_reversing_them
-                required_test core::team::tests::postgres_team_management_preserves_membership_authorization_projection_and_audits
-                required_test app::agent::preparation::tests::postgres_agent_preparation_http_limits_catalogues_and_manager_scope
-                required_test app::agent::management_read::tests::postgres_agent_management_http_separates_owner_dialogue_and_live_role_scope
-                required_test app::agent::team_membership::tests::postgres_agent_team_membership_http_preserves_roles_projection_and_audit
-                required_test app::agent::avatar::tests::postgres_agent_avatar_http_checks_live_scope_and_preserves_revisions
-                required_test app::agent::avatar::tests::generation_tests::postgres_public_portrait_generation_admits_journals_and_guards_publication
-                required_test app::agent::creation::tests::postgres_agent_creation_http_is_scoped_and_atomic
-                required_test app::agent::edit::tests::postgres_agent_edit_http_keeps_omissions_and_rolls_back_manager_and_memberships
-                required_test app::agent::archive::tests::postgres_agent_archive_http_releases_code_and_revokes_derived_access_atomically
-                required_test app::llm::model_admission::tests::postgres_codex_rechecks_confirmation_owner_and_credential_before_permit
-                required_test app::llm::model_admission::tests::postgres_capped_requester_and_provider_limits_are_enforced_before_physical_admission
-                required_test app::llm::call_router::tests::postgres_running_calls_http_keeps_live_scope_filters_and_private_traces
-                required_test core::params::routes::tests::postgres_params_http_preserves_legacy_secrets_and_enforces_domain_grants
-                required_test app::lab::routes::tests::postgres_lab_judge_repeatability_checks_live_rights_and_reads_only_historical_evidence
-                required_test app::lab::routes::tests::postgres_lab_work_follows_agent_ownership_without_copying_work
-                required_test app::lab::routes::tests::postgres_lab_datasets_isolate_mechanisms_and_retain_run_evidence
+                postgres_cases \
+                    core::user::session_reads::postgres_auth_session_reads_recheck_credentials \
+                    core::authorize::access_observer_tests::postgres_role_access_hook_observes_committed_changes_without_reversing_them \
+                    core::team::tests::postgres_team_management_preserves_membership_authorization_projection_and_audits \
+                    app::agent::preparation::tests::postgres_agent_preparation_http_limits_catalogues_and_manager_scope \
+                    app::agent::management_read::tests::postgres_agent_management_http_separates_owner_dialogue_and_live_role_scope \
+                    app::agent::team_membership::tests::postgres_agent_team_membership_http_preserves_roles_projection_and_audit \
+                    app::agent::avatar::tests::postgres_agent_avatar_http_checks_live_scope_and_preserves_revisions \
+                    app::agent::avatar::tests::generation_tests::postgres_public_portrait_generation_admits_journals_and_guards_publication \
+                    app::agent::creation::tests::postgres_agent_creation_http_is_scoped_and_atomic \
+                    app::agent::edit::tests::postgres_agent_edit_http_keeps_omissions_and_rolls_back_manager_and_memberships \
+                    app::agent::archive::tests::postgres_agent_archive_http_releases_code_and_revokes_derived_access_atomically \
+                    app::llm::model_admission::tests::postgres_codex_rechecks_confirmation_owner_and_credential_before_permit \
+                    app::llm::model_admission::tests::postgres_capped_requester_and_provider_limits_are_enforced_before_physical_admission \
+                    app::llm::call_router::tests::postgres_running_calls_http_keeps_live_scope_filters_and_private_traces \
+                    core::params::routes::tests::postgres_params_http_preserves_legacy_secrets_and_enforces_domain_grants \
+                    app::lab::routes::tests::postgres_lab_judge_repeatability_checks_live_rights_and_reads_only_historical_evidence \
+                    app::lab::routes::tests::postgres_lab_work_follows_agent_ownership_without_copying_work \
+                    app::lab::routes::tests::postgres_lab_datasets_isolate_mechanisms_and_retain_run_evidence
                 exit 0
             fi
             if [ "$1" = "--calendar" ]; then
-                cargo test --release --locked --offline app::calendar::
-                cargo test --release --locked --offline bridge::calendar::
-                cargo test --release --locked --offline app::connection::calendar_oauth::
-                cargo test --release --locked --offline app::process::execution_plan::
-                cargo test --release --locked --offline postgres_services_calendar_ -- --ignored --test-threads=1
-                cargo test --release --locked --offline postgres_calendar_sync_preserves -- --ignored --test-threads=1
-                exec cargo test --release --locked --offline postgres_services_and_connections_http_ -- --ignored --test-threads=1
+                test_batch app::calendar::
+                test_batch bridge::calendar::
+                test_batch app::connection::calendar_oauth::
+                test_batch app::process::execution_plan::
+                test_batch postgres_services_calendar_ --ignored --test-threads=1
+                test_batch ::postgres_calendar_ --ignored --test-threads=1
+                test_batch postgres_services_and_connections_http_ --ignored --test-threads=1
+                exit 0
             fi
             if [ "$1" = "--agentic" ]; then
-                cargo test --release --locked --offline
-                cargo test --release --locked --offline \
-                    official_cli_ -- --ignored --test-threads=1
+                test_batch
+                test_batch ::official_cli_ --ignored --test-threads=1
             fi
             if [ "$1" != "--dbadmin" ]; then
                 # Only this disposable test container trusts the signed provider fixture.
                 printf "%s\n" "0.2.0" > /opt/galaris-version
                 export PLUGIN_TRUSTED_PUBLISHERS="$2" PLUGIN_EXECUTABLE_PUBLISHERS="$3"
-                cargo test --release --locked --offline postgres_ -- --ignored --test-threads=1
+                test_batch ::postgres_ --ignored --test-threads=1
+            else
+                # The CLI exercises above alter rust_test. Keep this ordinary
+                # PostgreSQL scenario on the same fresh schema as the main suite.
+                postgres_cases core::dbadmin::internal_secrets::tests::postgres_dbadmin_internal_secrets_preserve_identity_and_reject_bad_preferences
             fi
             if [ "$1" != "--agentic" ]; then
-                POSTGRES_DB=dbadmin_model_objects_test ENCRYPTION_MASTER_KEY="synthetic legacy master passphrase 01" \
-                    required_test core::dbadmin::model_objects_tests::declared_objects_converge_on_postgresql
-                POSTGRES_DB=dbadmin_contraction_test ENCRYPTION_MASTER_KEY="synthetic legacy master passphrase 01" \
-                    required_test core::dbadmin::contraction_tests::requires_backfill_and_exact_contraction_scope
-                POSTGRES_DB=dbadmin_definition_test \
-                    required_test core::dbadmin::ddl::definition_changes::tests::named_definitions_schedule_before_expand
-                POSTGRES_DB=dbadmin_dataset_order_test ENCRYPTION_MASTER_KEY="synthetic legacy master passphrase 01" \
-                    required_test core::dbadmin::dataset_schedule::tests::named_datasets_order_and_isolate_failures
-                POSTGRES_DB=dbadmin_dataset_recovery_test ENCRYPTION_MASTER_KEY="synthetic legacy master passphrase 01" \
-                    required_test core::dbadmin::dataset_schedule::recovery_tests::degraded_dataset_resumes_without_rewriting_independent_rows
+                dbadmin_tests required_test
             fi
+            if [ "$4" = --main ]; then bash /build/coverage.sh main; fi
         ' _ "$scope" '{"synthetic":"ee45ecb9aca01a0abd83ef56dd985c8c874e6e7f4aebcedf20bd8d88c2a0add7"}' '["synthetic"]' "$filter"
 }
 
 checkout_database_test() {
-    "${compose[@]}" build checkout
     local ssh_filter
-    for ssh_filter in work_console_with_ssh claude_checkout_with_ssh; do
+    # The Code room test exercises an unavailable console in the main suite.
+    # Run its successful open and preview path against a fresh SFTP repository.
+    for ssh_filter in work_console_with_ssh claude_checkout_with_ssh \
+        app::code::repositories::tests::postgres_code_http_room_history_and_direct_reads_recheck_access; do
         "${compose[@]}" run --rm --no-deps \
             -e APP_ENV=test -e POSTGRES_HOST=postgres -e POSTGRES_DB=rust_test -e POSTGRES_USER=rust_test \
             -e 'POSTGRES_PASSWORD=synthetic@rust:test/only' \
             -e 'GALARIS_INFERENCE_TEST_DATABASE_URL=postgres://rust_test:synthetic%40rust%3Atest%2Fonly@postgres:5432/rust_test' \
             -e GALARIS_TEST_SFTP_FILTER="$ssh_filter" \
-            checkout sh /build/console-sftp-fixture.sh --disposable-docker-build --release --locked --offline
+            checkout bash /build/console-sftp-fixture.sh --disposable-docker-build
     done
 }
 
@@ -392,7 +404,9 @@ if [[ "$scope" == "--events" ]]; then
 fi
 
 if [[ "$scope" == "--checkout" ]]; then
-    "${compose[@]}" build backend
+    # Resolve the server and test sources in the same build. A second build
+    # after database setup could pick up a different revision of the checkout.
+    "${compose[@]}" build backend checkout
     "${compose[@]}" up --detach --wait --wait-timeout 60 postgres
     "${compose[@]}" run --rm --no-deps backend dbadmin synchronize --mode test
     checkout_database_test
@@ -437,24 +451,18 @@ fi
 
 if [[ "$scope" == --auth* ]]; then
     compose+=(-f compose.rust-auth-tests.yaml)
-    "${compose[@]}" build backend auth-client smtp
+    auth_services=(backend auth-client smtp)
+    if [[ "$scope" == --auth ]]; then auth_services+=(unit); fi
+    "${compose[@]}" build "${auth_services[@]}"
     "${compose[@]}" up --detach --wait --wait-timeout 60 postgres smtp
     if [[ "$scope" == --auth ]]; then
-        "${compose[@]}" build unit
         # First signup must run without other accounts, independent of the two HTTP fixtures below.
         database -c 'CREATE DATABASE rust_account_observer' >/dev/null
         "${compose[@]}" run --rm --no-deps -e POSTGRES_HOST=postgres -e POSTGRES_DB=rust_account_observer \
             backend dbadmin synchronize --mode test >/dev/null
         "${compose[@]}" run --rm --no-deps -e APP_ENV=test \
             -e 'GALARIS_ACCOUNT_OBSERVER_TEST_DATABASE_URL=postgres://rust_test:synthetic%40rust%3Atest%2Fonly@postgres:5432/rust_account_observer' \
-            unit sh -ec '
-                result=$(cargo test --release --locked --offline "$1" -- --exact --ignored --test-threads=1) || {
-                    printf "%s\n" "$result"
-                    exit 1
-                }
-                printf "%s\n" "$result"
-                printf "%s\n" "$result" | grep -q "^test result: ok\. 1 passed; 0 failed;"
-            ' sh core::user::accounts::tests::account_lifecycle_observer_sees_only_committed_changes
+            unit bash -eo pipefail -c 'source /build/rust-suites.sh; required_test "$account_test"'
     fi
     database -c 'CREATE DATABASE rust_cutover' >/dev/null
     "${compose[@]}" run --rm --no-deps rust-cutover dbadmin synchronize --mode test >/dev/null
@@ -463,14 +471,42 @@ if [[ "$scope" == --auth* ]]; then
     source back/tests/auth.sh
     source back/tests/auth_cutover.sh
     "${compose[@]}" run --rm --no-deps -T auth-client realtime.py
-    if [[ "$scope" == --auth ]]; then agent_database_tests; fi
+    if [[ "$scope" == --auth ]]; then
+        # The HTTP probes are finished. A live worker would race the observer
+        # checks and hold connections to the disposable test database.
+        "${compose[@]}" stop backend
+        agent_database_tests
+    fi
     exit 0
 fi
 
-"${compose[@]}" build unit backend
+if [[ "$scope" == --quick ]]; then
+    compose+=(-f compose.rust-quick.yaml)
+    start_unit_database
+    if [[ -z "$coverage_filter" || "$coverage_filter" == --main ]]; then
+        prepare_dbadmin_databases
+        database < back/tests/dbadmin/file-access.sql >/dev/null
+        echo "Verified effective access through overlapping teams and independent file owners."
+    else
+        prepare_dbadmin_databases "$coverage_filter"
+    fi
+    if [[ "$RUST_TEST_COVERAGE" == 1 ]]; then
+        filter="$coverage_filter"
+        mkdir -p "$PWD/artifacts/rust-coverage"
+        coverage_dir=$(mktemp -d "$PWD/artifacts/rust-coverage/$(date -u +%Y%m%dT%H%M%SZ)-$$-XXXXXXXX")
+    fi
+    agent_database_tests
+    if [[ "$RUST_TEST_COVERAGE" == 1 ]]; then
+        test -s "$coverage_dir/domains.csv"
+        test -s "$coverage_dir/lines.lcov"
+        echo "Rust line coverage for ${filter:-quick}: $coverage_dir"
+    fi
+    exit 0
+fi
+
 if [[ "$scope" == "--filter" || "$scope" == "--events-consumers" || "$scope" == "--events-producers" || "$scope" == "--agentic" || "$scope" == "--work" || "$scope" == "--project" || "$scope" == "--memory" || "$scope" == "--calendar" ]]; then
-    "${compose[@]}" up --detach --wait --wait-timeout 60 postgres
-    "${compose[@]}" run --rm --no-deps backend dbadmin synchronize --mode test
+    start_unit_database
+    if [[ "$scope" == --filter ]]; then prepare_dbadmin_databases "$filter"; fi
     if [[ "$scope" == --events-consumers ]]; then
         database < back/tests/dbadmin/file-access.sql >/dev/null
         echo "Verified effective access through overlapping teams and independent file owners."
@@ -478,8 +514,9 @@ if [[ "$scope" == "--filter" || "$scope" == "--events-consumers" || "$scope" == 
     agent_database_tests
     exit 0
 fi
+"${compose[@]}" build unit backend
 if [[ "$scope" == "--dbadmin" ]]; then
-    "${compose[@]}" run --rm --no-deps unit cargo test --release --locked --offline core::dbadmin::
+    "${compose[@]}" run --rm --no-deps unit bash -eo pipefail -c 'source /build/rust-suites.sh; test_batch core::dbadmin::'
 else
     "${compose[@]}" run --rm --no-deps unit
 fi
@@ -4261,12 +4298,8 @@ database -c "UPDATE public.users SET hashed_password = 'synthetic' WHERE email =
 test "$(database -c "SELECT attnotnull FROM pg_attribute WHERE attrelid = 'public.users'::regclass AND attname = 'hashed_password'")" = t
 echo 'PostgreSQL convergence, parameter key preservation, and core access checks passed.'
 
-database -c 'CREATE DATABASE dbadmin_model_objects_test' >/dev/null
-database -c 'CREATE DATABASE dbadmin_contraction_test' >/dev/null
-database -c 'CREATE DATABASE dbadmin_definition_test' >/dev/null
-database -c 'CREATE DATABASE dbadmin_dataset_order_test' >/dev/null
-database -c 'CREATE DATABASE dbadmin_dataset_recovery_test' >/dev/null
-# These tests drive the queue explicitly against the same disposable database.
+prepare_dbadmin_databases
+# The PostgreSQL suite owns its isolated databases and drives each queue itself.
 "${compose[@]}" stop backend
 agent_database_tests
 exit 0

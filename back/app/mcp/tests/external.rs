@@ -11,11 +11,14 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+mod timeout;
+
 #[derive(Clone)]
 struct Upstream {
     calls: Arc<AtomicUsize>,
     pool: PgPool,
     connection: i32,
+    hold_ack: Option<CancellationToken>,
 }
 
 async fn upstream(
@@ -70,6 +73,9 @@ async fn upstream(
         "tools/call" => {
             assert_eq!(data["params"]["name"], "write");
             state.calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(gate) = &state.hold_ack {
+                gate.cancelled().await;
+            }
             let label = &data["params"]["arguments"]["label"];
             if label == "interrupt" {
                 return StatusCode::BAD_GATEWAY.into_response();
@@ -96,6 +102,27 @@ async fn upstream(
     ([("mcp-session-id", "synthetic-session")], Json(frame)).into_response()
 }
 
+async fn connector(
+    pool: &PgPool,
+    agent: i32,
+    address: std::net::SocketAddr,
+) -> Result<(String, i32, i32), sqlx::Error> {
+    let code = format!("remote{}", Uuid::new_v4().simple());
+    let protocol = json!({"type":"http","url":format!("http://{address}/rpc?workspace=${{connection:workspace}}"),"headers":{"X-Account":"org/${connection:workspace}"},"auth":{"type":"bearer","token_static":"synthetic-upstream"}});
+    let service: i32 = sqlx::query_scalar(
+        "INSERT INTO public.services(code,label,description,connection_schema,mcp_config)
+        VALUES ($1,'Test connector','','{\"params\":{\"workspace\":{\"type\":\"string\"}}}',$2) RETURNING id",
+    )
+    .bind(&code)
+    .bind(protocol)
+    .fetch_one(pool)
+    .await?;
+    let connection:i32=sqlx::query_scalar("INSERT INTO public.connections(agent_id,service_id,active) VALUES($1,$2,true) RETURNING id")
+        .bind(agent).bind(service).fetch_one(pool).await?;
+    sqlx::query("INSERT INTO public.connection_params(connection_id,param_name,param_value) VALUES($1,'workspace','blue')").bind(connection).execute(pool).await?;
+    Ok((code, service, connection))
+}
+
 pub(super) async fn exercise(
     pool: &PgPool,
     client: &Client,
@@ -108,19 +135,7 @@ pub(super) async fn exercise(
 ) -> Result<(), sqlx::Error> {
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = socket.local_addr().unwrap();
-    let code = format!("remote{}", Uuid::new_v4().simple());
-    let protocol = json!({"type":"http","url":format!("http://{}/rpc?workspace=${{connection:workspace}}",socket.local_addr().unwrap()),"headers":{"X-Account":"org/${connection:workspace}"},"auth":{"type":"bearer","token_static":"synthetic-upstream"}});
-    let service: i32 = sqlx::query_scalar(
-        "INSERT INTO public.services(code,label,description,connection_schema,mcp_config)
-        VALUES ($1,'Test connector','','{\"params\":{\"workspace\":{\"type\":\"string\"}}}',$2) RETURNING id",
-    )
-    .bind(&code)
-    .bind(protocol)
-    .fetch_one(pool)
-    .await?;
-    let connection:i32=sqlx::query_scalar("INSERT INTO public.connections(agent_id,service_id,active) VALUES($1,$2,true) RETURNING id")
-        .bind(agent).bind(service).fetch_one(pool).await?;
-    sqlx::query("INSERT INTO public.connection_params(connection_id,param_name,param_value) VALUES($1,'workspace','blue')").bind(connection).execute(pool).await?;
+    let (code, service, connection) = connector(pool, agent, address).await?;
     sqlx::query(
         "INSERT INTO public.connection_function_state(connection_id,function_name,enabled,state)
         VALUES($1,'private',false,'disabled')",
@@ -136,6 +151,7 @@ pub(super) async fn exercise(
         calls: calls.clone(),
         pool: pool.clone(),
         connection,
+        hold_ack: None,
     };
     let rotations = Arc::new(AtomicUsize::new(0));
     let rotated = rotations.clone();

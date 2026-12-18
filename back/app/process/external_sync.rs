@@ -318,10 +318,12 @@ pub(super) async fn verify(
             StatusCode::FORBIDDEN
         );
     }
+    let before_discovery = calls.load(Ordering::SeqCst);
     let (a, b) = tokio::join!(
         post(&workflow, &execution, owner),
         post(&workflow, &execution, owner)
     );
+    assert_eq!(calls.load(Ordering::SeqCst), before_discovery + 2);
     let first = a
         .unwrap()
         .error_for_status()
@@ -347,13 +349,22 @@ pub(super) async fn verify(
     );
     assert!(first.get("callback_token").is_none());
     assert!(first.get("raw_snapshot").is_none());
-    let saved:(String,String,Value)=sqlx::query_as(
-        "SELECT correlation_id,callback_token,raw_snapshot FROM public.process_runs WHERE engine_code='n8n' AND engine_run_id=$1"
-    ).bind(&execution).fetch_one(pool).await.unwrap();
-    assert_eq!(saved.0, format!("n8n:{workflow}:{execution}"));
-    assert_eq!(saved.1.len(), 56);
-    assert!(!saved.2.to_string().contains("redact-this"));
-    assert!(!saved.2.to_string().contains("synthetic-engine-key"));
+    let saved: Vec<(Uuid, String, String, Value)> = sqlx::query_as(
+        "SELECT id,correlation_id,callback_token,raw_snapshot FROM public.process_runs
+         WHERE engine_code='n8n' AND engine_run_id=$1",
+    )
+    .bind(&execution)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let [(id, correlation, token, snapshot)] = saved.as_slice() else {
+        panic!("concurrent discovery must persist exactly one run")
+    };
+    assert_eq!(first["id"], json!(id));
+    assert_eq!(correlation, &format!("n8n:{workflow}:{execution}"));
+    assert_eq!(token.len(), 56);
+    assert!(!snapshot.to_string().contains("redact-this"));
+    assert!(!snapshot.to_string().contains("synthetic-engine-key"));
     let before = calls.load(Ordering::SeqCst);
     assert_eq!(
         post(&other, &execution, owner).await.unwrap().status(),

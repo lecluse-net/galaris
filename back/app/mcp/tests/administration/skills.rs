@@ -99,11 +99,11 @@ pub(super) async fn exercise(
             .fetch_one(pool)
             .await?;
     assert_eq!(stored, ("Updated".into(), false, 3));
-    // Exercise disk effects only with an explicitly isolated synthetic library.
-    if let Some(root) = std::env::var_os("GALARIS_SKILLS_ROOT")
-        .map(std::path::PathBuf::from)
-        .filter(|p| p.starts_with(std::env::temp_dir()))
     {
+        let root = std::env::var_os("GALARIS_SKILLS_ROOT")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.starts_with(std::env::temp_dir()))
+            .expect("MCP skill transfers require the isolated test library");
         let code = format!("private-{}", Uuid::new_v4().simple());
         let target = format!("shared-{}", Uuid::new_v4().simple());
         let private = root.join(".personal").join(agent.to_string()).join(&code);

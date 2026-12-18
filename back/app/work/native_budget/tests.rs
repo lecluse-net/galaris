@@ -26,10 +26,9 @@ async fn postgres_work_budget_counts_archived_usage_and_only_unexpired_phase_res
                 600,0,0,0,0,now(),now(),now(),now(),0.2)")
         .bind(Uuid::new_v4()).bind(root).execute(&mut *tx).await?;
     for (name, value) in [
-        (params::WORK_ROOT_MAX_TOKENS, "1000"),
         (params::WORK_ROOT_RESERVE_TOKENS, "300"),
-        (params::WORK_ROOT_MAX_COST, "0.6"),
         (params::WORK_ROOT_RESERVE_COST, "0.3"),
+        (params::WORK_ROOT_MAX_SECONDS, "0"),
     ] {
         sqlx::query("UPDATE public.params SET value=$2 WHERE name=$1")
             .bind(name)
@@ -37,33 +36,58 @@ async fn postgres_work_budget_counts_archived_usage_and_only_unexpired_phase_res
             .execute(&mut *tx)
             .await?;
     }
-    let budget = inspect(&mut tx, continuation).await.unwrap();
-    assert_eq!(budget.scope, "work_tree");
-    assert_eq!(budget.recorded_tokens, 600);
-    assert_eq!(budget.recorded_cost, 0.2);
-    assert_eq!(budget.active_phases, 1);
-    assert_eq!(budget.reserved_tokens, 300);
-    assert_eq!(budget.remaining_tokens, Some(100));
-    assert!((budget.remaining_cost.unwrap() - 0.1).abs() < 0.00001);
-    assert!(!budget.provider_hard_cap);
-    assert!(matches!(
-        admit(&mut tx, continuation).await,
-        Err(LaunchError::Inference(InferenceError::BudgetExhausted))
-    ));
-    // Replacing the same phase must not double-count its old lease.
-    assert!(admit(&mut tx, child).await.is_ok());
-    sqlx::query("UPDATE public.work SET lease_expires_at=now()-interval '1 second' WHERE id=$1")
+    // Each limit must independently reject an additional lease. Otherwise a
+    // working monetary cap can conceal a missing token reservation (or vice versa).
+    for (tokens, cost) in [(1000, 0.0), (0, 0.6), (1000, 0.6)] {
+        for (name, value) in [
+            (params::WORK_ROOT_MAX_TOKENS, tokens.to_string()),
+            (params::WORK_ROOT_MAX_COST, cost.to_string()),
+        ] {
+            sqlx::query("UPDATE public.params SET value=$2 WHERE name=$1")
+                .bind(name)
+                .bind(value)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query("UPDATE public.work SET lease_expires_at=now()+interval '1 hour' WHERE id=$1")
+            .bind(child)
+            .execute(&mut *tx)
+            .await?;
+        let budget = inspect(&mut tx, continuation).await.unwrap();
+        assert_eq!(budget.scope, "work_tree");
+        assert_eq!(budget.recorded_tokens, 600);
+        assert_eq!(budget.recorded_cost, 0.2);
+        assert_eq!(budget.active_phases, 1);
+        assert_eq!(budget.reserved_tokens, if tokens > 0 { 300 } else { 0 });
+        assert_eq!(budget.remaining_tokens, (tokens > 0).then_some(100));
+        assert_eq!(budget.reserved_cost, if cost > 0.0 { 0.3 } else { 0.0 });
+        if cost > 0.0 {
+            assert!((budget.remaining_cost.unwrap() - 0.1).abs() < 0.00001);
+        } else {
+            assert_eq!(budget.remaining_cost, None);
+        }
+        assert!(!budget.provider_hard_cap);
+        assert!(
+            matches!(
+                admit(&mut tx, continuation).await,
+                Err(LaunchError::Inference(InferenceError::BudgetExhausted))
+            ),
+            "additional lease admitted with token limit {tokens} and cost limit {cost}"
+        );
+        // Replacing the same phase must not double-count its old lease.
+        assert!(admit(&mut tx, child).await.is_ok());
+        sqlx::query(
+            "UPDATE public.work SET lease_expires_at=now()-interval '1 second' WHERE id=$1",
+        )
         .bind(child)
         .execute(&mut *tx)
         .await?;
-    assert!(admit(&mut tx, continuation).await.is_ok());
-    assert_eq!(
-        inspect(&mut tx, continuation)
-            .await
-            .unwrap()
-            .reserved_tokens,
-        0
-    );
+        assert!(admit(&mut tx, continuation).await.is_ok());
+        let released = inspect(&mut tx, continuation).await.unwrap();
+        assert_eq!(released.active_phases, 0);
+        assert_eq!(released.reserved_tokens, 0);
+        assert_eq!(released.reserved_cost, 0.0);
+    }
     sqlx::query("UPDATE public.params SET value='3600' WHERE name=$1")
         .bind(params::WORK_ROOT_MAX_SECONDS)
         .execute(&mut *tx)

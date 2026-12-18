@@ -1,0 +1,11 @@
+services:
+    unit:
+        build:
+            target: quick-tests
+            additional_contexts:
+                project_docs: ./project
+            args:
+                SERVER_PROFILE: local
+                CARGO_INCREMENTAL: ${CARGO_INCREMENTAL:-1}
+                RUST_TEST_BUILD_JOBS: ${RUST_TEST_BUILD_JOBS:-}
+                RUST_TEST_COVERAGE: ${RUST_TEST_COVERAGE:-0}

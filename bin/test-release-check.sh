@@ -165,10 +165,14 @@ quality_gate=$(awk '
   script { exit }
 ' "$release_test_source/.github/workflows/quality.yml")
 test -n "$quality_gate"
-quality_results=$(jq -n '{static:{result:"success"}, "dependency-review":{result:"skipped"}} +
+quality_results=$(jq -n '{static:{result:"success"}, "backend-quick":{result:"success"}, "dependency-review":{result:"skipped"}} +
   (["providers","backend-tests","frontend-components","chat-e2e","restore"] |
     map({key:.,value:{result:"skipped"}}) | from_entries)')
 FULL=false EVENT=push RESULTS="$quality_results" bash -euc "$quality_gate" > "$case_root/output" 2>&1
+for change in 'del(."backend-quick")' '."backend-quick".result = "skipped"' '."backend-quick".result = "failure"'; do
+  quality_backend=$(jq "$change" <<< "$quality_results")
+  if FULL=false EVENT=push RESULTS="$quality_backend" bash -euc "$quality_gate" > "$case_root/output" 2>&1; then exit 1; fi
+done
 if FULL=true EVENT=workflow_dispatch RESULTS="$quality_results" bash -euc "$quality_gate" > "$case_root/output" 2>&1; then exit 1; fi
 if FULL=false EVENT=pull_request RESULTS="$quality_results" bash -euc "$quality_gate" > "$case_root/output" 2>&1; then exit 1; fi
 quality_failed=$(jq '.static.result = "failure"' <<< "$quality_results")
@@ -181,7 +185,7 @@ quality_full=$(jq 'with_entries(.value.result = "success")' <<< "$quality_result
 FULL=true EVENT=workflow_dispatch RESULTS="$quality_full" bash -euc "$quality_gate" > "$case_root/output" 2>&1
 quality_failed=$(jq '."chat-e2e".result = "failure"' <<< "$quality_full")
 if FULL=true EVENT=workflow_dispatch RESULTS="$quality_failed" bash -euc "$quality_gate" > "$case_root/output" 2>&1; then exit 1; fi
-echo 'PASS: quick Quality permits only omitted full suites; requested full suites and static failures stay honest'
+echo 'PASS: quick Quality requires Rust regressions and static checks, full Quality requires every requested suite'
 
 green
 jq '.[0].workflow_runs[0] |= (.status = "in_progress" | .conclusion = null)' \

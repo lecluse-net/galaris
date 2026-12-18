@@ -64,6 +64,7 @@ services:
             # Rust image's TMPDIR, including when filtered by test name.
             GALARIS_FILE_ROOT: /build/scratch/galaris-file-fixtures
             GALARIS_THUMBNAIL_ROOT: /build/scratch/galaris-file-fixtures/thumbnails
+            GALARIS_SKILLS_ROOT: /build/scratch/galaris-skill-fixtures
         tmpfs:
             - /run/galaris-claude/workspaces:size=256m,mode=0700,nosuid,nodev,noexec
             - /data/runs:size=128m,mode=0700,nosuid,nodev,noexec
@@ -79,6 +80,7 @@ services:
                 service_catalog_source: ./back/assets/service_catalog
             target: console-tests
         environment:
+            ENCRYPTION_MASTER_KEY: *isolated_rust_master_key
             GALARIS_FILE_ROOT: /run/galaris-file-fixtures
         tmpfs:
             - /run/galaris-claude/workspaces:size=256m,mode=0700,nosuid,nodev,noexec

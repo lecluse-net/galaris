@@ -1,38 +1,50 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Run in the disposable Rust test container. Each case must execute exactly
 # once. Count only facts from successful transactions of that case.
-set -eu
+set -euo pipefail
+source /build/rust-suites.sh
 export GALARIS_TEST_EVENT_PRODUCERS=1
 export GALARIS_THUMBNAIL_ROOT="${GALARIS_FILE_ROOT:?}/thumbnails"
-mkdir -p "$GALARIS_THUMBNAIL_ROOT"
-failed=0
+# DbAdmin must bind the empty store before a scenario writes any thumbnails.
+inventory=$(rust_tests --ignored --list)
+declare -a producer_cases=()
+declare -A expected_counts=()
 check() {
-    name="postgres_$1"
+    local name="postgres_$1" selector
     shift
     if [ "$#" -eq 0 ]; then
         printf 'Missing event counts for %s\n' "$name" >&2
         exit 1
     fi
-    if ! result=$(cargo test --release --locked --offline --bin galaris-backend "$name" \
-        -- --ignored --show-output --test-threads=1 2>&1) ||
-        ! printf '%s\n' "$result" | grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;'; then
+    selector=$(awk -v name="$name" '$2 == "test" && $1 ~ ("::" name ":$") { sub(/:$/, "", $1); print $1 }' <<< "$inventory")
+    if [[ -z "$selector" || "$selector" == *$'\n'* ]]; then
+        printf 'Expected exactly one ignored event producer for %s\n' "$name" >&2
+        exit 1
+    fi
+    producer_cases+=("$selector")
+    expected_counts[$selector]="$*"
+}
+
+verify_producer() {
+    local mode=$1 selector=$2 name=${2##*::} result counts expected failed=0
+    local -a expectations
+    read -r -a expectations <<< "${expected_counts[$selector]}"
+    if ! result=$(checked_tests 1 "$mode" --exact "$selector" --show-output --test-threads=1 2>&1); then
         printf 'Failed scenario %s\n' "$name" >&2
         printf '%s\n' "$result" | tail -40 >&2
-        failed=1
-        return
+        return 1
     fi
     counts=$(printf '%s\n' "$result" | awk '/^confirmed-event / {n[$2]++} END {for (k in n) print k "=" n[k]}' | sort)
     printf 'Producer %s %s\n' "$name" "$(printf '%s' "$counts" | tr '\n' ' ')"
-    for expected in "$@"; do
+    for expected in "${expectations[@]}"; do
         if ! printf '%s\n' "$counts" | grep -Fxq "$expected"; then
             printf 'Mismatch in %s, expected %s\n' "$name" "$expected" >&2
             failed=1
         fi
     done
+    return "$failed"
 }
 
-# The Calendar dispatcher scans all due rows. Exercise its Process admission
-# before any other case can leave a synthetic reminder in the shared database.
 check services_calendar_starts_linked_process_once_and_checks_live_authority \
     calendar.action.submitted=2 calendar.action.failed=1
 check team_management_preserves_membership_authorization_projection_and_audits team.archived=1 \
@@ -107,4 +119,4 @@ check skill_private_packages_preserve_scope_filter_and_revision_on_reopen skill.
 check voice_browser_serializes_starts_and_observes_live_revocation voice.ended=1 voice.failed=2 \
     voice.started=3
 check voice_listener_requires_opt_in_and_deduplicates_an_incoming_room voice.started=1 voice.ended=1
-exit "$failed"
+isolated_postgres_cases verify_producer "${producer_cases[@]}"

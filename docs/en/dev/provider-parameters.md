@@ -147,13 +147,13 @@ It checks transmitted parameters and preserved content. LLM and Goal suites cove
 workflows; internal model tests also protect against valid settings being removed by the SDK.
 These tests require no paid requests.
 
-The composition matrix lets the installed SDK construct requests: Chat and Responses,
-automatic/none/high/max effort, and tool/prompted JSON/text output. It requires correction of
-invalid structured output and preservation of resource URIs. The database admission workflow
-checks persisted work items, redelivery without duplication, and no Work on failure.
-`make tests-providers` writes `artifacts/provider-contracts.xml`; CI and `make validate`
-require it to pass. A mutation indexed in `project/regressions.json` verifies that removing
-SDK adaptation actually makes the suite fail.
+`make tests-providers` exercises Rust inference with synthetic providers. The automatic
+`make tests-rust-quick` check exercises the inference facade and the Rig driver.
+For DeepSeek v4 it requires rejection of a forced tool with reasoning before dispatch
+and checks the transmitted schema when reasoning is disabled. With prompted JSON,
+it checks that reasoning stays enabled and that a string in place of a boolean is
+rejected. Work creation and scheduling have separate scenarios. The registry in
+`project/regressions.json` records this limit.
 
 When adding a provider or model family, check endpoint documentation, add its policy and an
 outgoing request scenario. Actual router or NIM capabilities can vary by model and deployment:

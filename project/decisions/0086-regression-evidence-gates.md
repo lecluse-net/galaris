@@ -38,3 +38,18 @@ capacités du fournisseur réel.
 Les rapports conservent échecs, ignores, durées, branches et mutations. Les répétitions
 servent à diagnostiquer l'instabilité ; elles n'effacent aucun échec. Aucun objectif de
 nombre de tests ni promesse d'absence absolue de régression n'est introduit.
+
+## Application au serveur Rust du 18 décembre 2026
+
+GitHub et GitLab exigent le contrôle rapide Rust dans leur configuration de qualité.
+Chaque entrée du registre désigne un scénario Rust dans `test` et, si nécessaire, des
+scénarios complémentaires dans `additional_tests`. Chaque nom complet doit être unique
+et correspondre à un test exécuté exactement une fois dans la sélection rapide.
+Le champ facultatif `rust_scope` documente la partie du contrat historique effectivement
+exercée. Les identifiants de mutations Python restent des références historiques.
+Les suites complètes avec leurs dépendances dédiées conservent un déclenchement explicite.
+
+La mesure LLVM est volontaire et porte sur les lignes du programme serveur atteintes par
+le binaire de tests pour une sélection donnée. Les lignes réservées aux tests sont exclues
+du calcul. Un seuil Rust exige une mesure de référence reproductible sur le même périmètre.
+Les anciens seuils Python ne sont pas transposés.

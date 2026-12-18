@@ -5,9 +5,9 @@ use crate::{
     core::{
         database,
         dbadmin::{
-            DbAdminError, Settings, model, models,
+            DbAdminError, DiagnosticPolicy, ResultSummary, Settings, latest_summary, model, models,
             module_actions::{ModuleAction, Phase, Requirement},
-            synchronize_modules,
+            persist_run, synchronize_modules,
         },
     },
     modules::Module,
@@ -292,6 +292,50 @@ async fn assert_existing_default_is_staged(pool: &PgPool, settings: &Settings) {
     assert_eq!(receipt, ("after_expand".into(), "applied".into(), 1));
 }
 
+async fn assert_latest(pool: &PgPool, result: &ResultSummary) {
+    let summary: serde_json::Value =
+        serde_json::from_str(&latest_summary(pool).await.unwrap().unwrap()).unwrap();
+    assert_eq!(summary["run_id"], result.run_id);
+    assert_eq!(summary["verdict"], result.verdict);
+    assert_eq!(summary["summary"]["issues"], result.issues.len());
+    assert!(summary["finished_at"].is_string());
+}
+
+// Exercise the journal boundary with more diagnostics than an operator can
+// retrieve. The summary still counts every issue, including omitted details.
+async fn assert_bounded_journal(pool: &PgPool, mut result: ResultSummary) {
+    let id = uuid::Uuid::new_v4();
+    result.run_id = id.to_string();
+    let message = "Synthetic diagnostic ".repeat(220);
+    for index in 0..101 {
+        result.issue(
+            "dataset",
+            Some(format!("synthetic.{index}")),
+            false,
+            &message,
+            DiagnosticPolicy::new(""),
+        );
+    }
+    let mut db = pool.acquire().await.unwrap();
+    let started: String = sqlx::query_scalar("SELECT clock_timestamp()::text")
+        .fetch_one(&mut *db)
+        .await
+        .unwrap();
+    persist_run(&mut db, id, &started, "fixture", "target", &result)
+        .await
+        .unwrap();
+    drop(db);
+    assert_latest(pool, &result).await;
+    let details: (i64, i32) = sqlx::query_as(
+        "SELECT count(*),max(char_length(message)) FROM public.dbadmin_issues WHERE run_id=$1",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(details, (100, 4_000));
+}
+
 #[tokio::test]
 #[ignore = "requires an empty disposable PostgreSQL database named dbadmin_dataset_recovery_test"]
 async fn degraded_dataset_resumes_without_rewriting_independent_rows() {
@@ -328,6 +372,7 @@ async fn degraded_dataset_resumes_without_rewriting_independent_rows() {
         .await
         .unwrap();
     assert_eq!(degraded.verdict, "degraded", "{:?}", degraded.issues);
+    assert_latest(&pool, &degraded).await;
     let initial = rows(&pool).await;
     assert_eq!(
         (initial[0].1.as_str(), initial[1].1.as_str()),
@@ -361,6 +406,7 @@ async fn degraded_dataset_resumes_without_rewriting_independent_rows() {
         .unwrap()
     );
 
+    assert_bounded_journal(&pool, degraded).await;
     sqlx::query("UPDATE public.dbadmin_dataset_recovery_control SET ready=true")
         .execute(&pool)
         .await
@@ -369,6 +415,7 @@ async fn degraded_dataset_resumes_without_rewriting_independent_rows() {
         .await
         .unwrap();
     assert_eq!(converged.verdict, "converged", "{:?}", converged.issues);
+    assert_latest(&pool, &converged).await;
     assert!(converged.schema_changed && converged.required_columns.is_empty());
     let recovered = rows(&pool).await;
     assert_eq!(recovered[0], initial[0]);

@@ -1,7 +1,7 @@
 # Dedicated shell runner with Docker/Compose, Make, Bash, Git and jq.
 # Runtime toolchains remain inside Docker. Do not run this on the production host.
 workflow:
-  rules:
+  rules: &quality_sources
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
@@ -31,6 +31,13 @@ static:
   stage: verify
   script: ["bash bin/check-static.sh"]
 
+backend-quick:
+  stage: verify
+  # Jobs without rules omit merge requests, even when the pipeline admits them.
+  rules: *quality_sources
+  timeout: 90m
+  script: ["make tests-rust-quick"]
+
 providers:
   extends: .full-functional
   stage: verify
@@ -44,6 +51,7 @@ backend:
     - make tests-rust
     - make tests-process-python
     - make tests-rust-work tests-rust-document
+    - make tests-rust-auth tests-rust-checkout tests-rust-console-admin
 
 components:
   extends: .full-functional
@@ -99,6 +107,15 @@ images:
     when: always
     expire_in: 30 days
     paths: [artifacts/security/]
+
+python-upgrade:
+  timeout: 120m
+  extends: .full-functional
+  stage: verify
+  parallel:
+    matrix:
+      - UPGRADE_FROM: ["0.3.1", "9d41762d8cc78cb75245a167d01ed1d617f13703"]
+  script: ["make tests-upgrade"]
 
 recovery:
   timeout: 120m

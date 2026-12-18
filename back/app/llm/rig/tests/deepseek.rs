@@ -143,7 +143,12 @@ async fn deepseek_v4_forced_output_requires_disabled_thinking() {
         name: "final_result".into(),
         schema: json!({"type":"object","properties":{"decision":{"type":"boolean"}},"required":["decision"]}),
     };
-    assert!(client.validate_request(&input).is_err());
+    assert!(matches!(
+        client.validate_request(&input),
+        Err(InferenceError::InvalidRequest(_))
+    ));
+    assert!(!InferenceFacade::run(&client, input.clone()).await.success);
+    assert!(provider.requests.try_recv().is_err());
     input
         .parameters
         .additional
@@ -153,4 +158,43 @@ async fn deepseek_v4_forced_output_requires_disabled_thinking() {
     let sent = provider.requests.try_recv().unwrap();
     assert_eq!(sent.body["reasoning"]["effort"], "none");
     assert_eq!(sent.body["tools"][0]["name"], "final_result");
+    assert_eq!(
+        sent.body["tools"][0]["parameters"]["required"],
+        json!(["decision"])
+    );
+
+    // Prompted output must preserve reasoning without injecting a required tool.
+    // The local validator must still reject a string in place of a boolean.
+    const MODEL: &str = "deepseek-v4-pro";
+    for (answer, accepted) in [
+        (r#"{"decision":"true"}"#, false),
+        (r#"{"decision":true}"#, true),
+    ] {
+        let mut provider = sse_provider(responses_text_stream(MODEL, answer)).await;
+        let client = driver(&provider, protocol, MODEL);
+        let mut input = request();
+        input.output = Output::Registered {
+            spec: StructuredOutputSpec::specification(
+                "galaris.process.binary-answer/v1",
+                StructuredMode::Prompted,
+                Default::default(),
+            )
+            .unwrap(),
+        };
+        input
+            .parameters
+            .additional
+            .insert("reasoning_effort".into(), json!("high"));
+        let result = InferenceFacade::run(&client, input).await;
+        let sent = provider.requests.try_recv().unwrap();
+        assert_eq!(sent.path, "/v1/responses");
+        assert_eq!(sent.body["reasoning"]["effort"], "high");
+        assert!(sent.body.get("tool_choice").is_none());
+        assert_eq!(result.success, accepted);
+        assert_eq!(
+            result.structured_output,
+            accepted.then(|| json!({"decision":true}))
+        );
+        assert!(provider.requests.try_recv().is_err());
+    }
 }

@@ -26,6 +26,7 @@ RUN --network=none --mount=type=cache,id=galaris-check-${TARGETARCH},target=/bui
 
 FROM builder AS release
 ARG CARGO_BUILD_JOBS
+ARG CARGO_INCREMENTAL
 ARG SERVER_PROFILE=release
 ARG TARGETARCH
 # Cargo uses mtimes. Recheck the root even when switching to older sources.
@@ -91,11 +92,38 @@ COPY bpmn-schemas/ ./
 COPY bpmn-schemas.sha256 ./
 RUN --network=none sha256sum --check --strict bpmn-schemas.sha256
 
+# Reuse the local server's dependencies for the required PostgreSQL checks.
+# Cargo reports the precise test executable even with older builds in the cache.
+FROM release AS quick-tests
+ARG RUST_TEST_COVERAGE=0
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg poppler-utils jq libxml2-utils postgresql-client \
+    && rm -rf /var/lib/apt/lists/*
+RUN if [ "$RUST_TEST_COVERAGE" = 1 ]; then rustup component add llvm-tools-preview; fi
+COPY tests/build-rust-tests.sh ./
+ARG RUST_TEST_BUILD_JOBS
+RUN --network=none --mount=type=cache,id=galaris-${SERVER_PROFILE}-${TARGETARCH},target=/build/local-cache,sharing=locked \
+    test "$SERVER_PROFILE" = local && \
+    CARGO_BUILD_JOBS=${RUST_TEST_BUILD_JOBS:-${CARGO_BUILD_JOBS:-}} bash ./build-rust-tests.sh local
+COPY --from=dbadmin-reference /build-dbadmin/reference.json /opt/galaris-dbadmin.json
+COPY --from=dbadmin-reference /build-dbadmin/reference.sha256 /opt/galaris-dbadmin.sha256
+COPY --from=skills_source . /opt/galaris/skills
+COPY --from=service_catalog_source . /opt/galaris/service-catalog
+COPY --from=bpmn-schemas /opt/galaris-bpmn/ /opt/galaris-bpmn/
+COPY tests/rust-suites.sh tests/coverage.sh tests/coverage-lines.awk ./
+COPY tests/check-rust-suites.sh ./
+RUN --network=none bash ./check-rust-suites.sh
+# Keep the selectors with the source snapshot even during a long local build.
+COPY --from=project_docs regressions.json /regressions.json
+# The terminal Goal scenario delegates Work to the actual CLI and a loopback model.
+COPY --from=claude-package /package/claude /usr/local/bin/claude
+ENV GALARIS_TEST_CLAUDE_CLI=/usr/local/bin/claude
+
 FROM release AS tests
 COPY --from=dbadmin-reference /build-dbadmin/reference.json /opt/galaris-dbadmin.json
 COPY --from=dbadmin-reference /build-dbadmin/reference.sha256 /opt/galaris-dbadmin.sha256
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg poppler-utils smbclient libxml2-utils \
+    && apt-get install -y --no-install-recommends ffmpeg poppler-utils smbclient libxml2-utils jq postgresql-client \
         libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-draw fonts-liberation fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=claude-package /package/claude /usr/local/bin/claude
@@ -103,8 +131,10 @@ ENV GALARIS_TEST_CLAUDE_CLI=/usr/local/bin/claude
 COPY --from=skills_source . /opt/galaris/skills
 COPY --from=service_catalog_source . /opt/galaris/service-catalog
 COPY --from=bpmn-schemas /opt/galaris-bpmn/ /opt/galaris-bpmn/
-RUN cargo test --release --locked --offline --no-run --jobs "$(bash cargo-jobs.sh)"
-CMD ["sh", "-ec", "cargo test --release --locked --offline && cargo test --release --locked --offline official_cli_ -- --ignored --test-threads=1"]
+COPY tests/build-rust-tests.sh ./
+RUN --network=none bash ./build-rust-tests.sh release
+COPY tests/rust-suites.sh ./
+CMD ["bash", "-eo", "pipefail", "-c", "source ./rust-suites.sh; check_ignored_inventory; test_batch; test_batch ::official_cli_ --ignored --test-threads=1"]
 
 # Pin the remote packages for both supported architectures. No need to
 # execute code-server or the remote helper inside its own runtime image.
@@ -123,7 +153,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=console-bundle /bundle/ /opt/galaris-exec/
 COPY tests/console-sftp-fixture.sh /build/console-sftp-fixture.sh
-RUN --network=none sh /build/console-sftp-fixture.sh --disposable-docker-build --release --locked --offline
+RUN --network=none bash /build/console-sftp-fixture.sh --disposable-docker-build
 
 FROM --platform=linux/amd64 ghcr.io/coder/code-server:4.144.0@sha256:b9e8056bb74bd0c4f90284c7559eddeccd38400cfedc28e64c9d3ca50fef1f83 AS console-editor-amd64
 FROM --platform=linux/arm64 ghcr.io/coder/code-server:4.144.0@sha256:b9e8056bb74bd0c4f90284c7559eddeccd38400cfedc28e64c9d3ca50fef1f83 AS console-editor-arm64

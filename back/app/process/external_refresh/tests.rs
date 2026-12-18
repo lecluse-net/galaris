@@ -26,6 +26,7 @@ use crate::{
 struct Provider {
     pool: PgPool,
     calls: Arc<AtomicUsize>,
+    discovery: Arc<tokio::sync::Barrier>,
     agent: i32,
     outsider: i32,
 }
@@ -49,6 +50,17 @@ async fn execution(
     .fetch_optional(&provider.pool)
     .await
     .unwrap();
+    if execution.starts_with("import-") {
+        // Hold both discoveries at the external boundary. Without this
+        // rendezvous the second request may just read the committed winner.
+        assert!(
+            workflow.is_none(),
+            "a settled import must use the local run"
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), provider.discovery.wait())
+            .await
+            .expect("both importers must observe the missing run before either can write");
+    }
     let workflow = workflow.unwrap_or_else(|| execution.split_once('-').unwrap().1.to_owned());
     if execution.starts_with("mismatch-") {
         return Json(
@@ -205,6 +217,7 @@ async fn exercise(scenario: Scenario) {
         .route("/api/v1/executions/{execution}", get(execution))
         .with_state(Provider {
             pool: pool.clone(),
+            discovery: Arc::new(tokio::sync::Barrier::new(2)),
             calls: calls.clone(),
             agent,
             outsider: outsider.0,

@@ -87,6 +87,12 @@ Run toolchains in containers. Backend tests and E2E workflows create their own d
 | Need | Command | Evidence |
 |---|---|---|
 | Targeted backend | `make tests ARGS=messenger` | Rust tests matching the filter |
+| Memory library | `make tests-rust-memory` | Search, filters, permissions, agenda and cleanup recovery |
+| Calendar and connections | `make tests-rust-calendar` | Directory access, providers and synchronization |
+| DbAdmin | `make tests-rust-dbadmin` | Convergence, internal secret preservation and dataset recovery |
+| Backend regressions | `make tests-rust-quick` | Inventory of ignored tests and critical CI scenarios |
+| Rust line coverage | `make tests-rust-coverage` | LLVM measurements for quick checks by domain and file |
+| Main Rust suite coverage | `make tests-rust-coverage ARGS=--main` | The Rust tests selected by `make tests`, including Chromium and dedicated DbAdmin databases |
 | Agent inference | `make tests-rust-agent` | Synthetic providers, Chat and Work |
 | Backend | `make tests` | Rust server with disposable PostgreSQL |
 | Types, frontend units and translations | `make typecheck` | cargo check, vue-tsc, fast Node tests and catalog consistency |
@@ -107,12 +113,11 @@ are `*.spec.mjs`, collected by their mandatory Make target and CI job rather tha
 
 - **Unit:** execute the function, complete TypeScript module or real store; replace only
   necessary dependencies. Check outputs, state, requests and forbidden side effects.
-- **Database:** `db` and `client` fixtures share an outer transaction with savepoints.
-  An application `commit()` does not imply an independent commit. `committed_database`
-  supplies independent connections and real commits for locking and visibility tests.
-- **HTTP:** a direct service call does not prove router authorization. Test denied requests
-  as well as success. The ordinary ASGI client does not replace full startup, lifespan
-  and workers exercised by E2E workflows.
+- **PostgreSQL**. Use a SQLx transaction and roll it back at the end of a local rule test.
+  To exercise concurrency and recovery, commit the writes, open another connection and
+  read the durable state in the disposable database.
+- **HTTP**. Exercise both denials and successes through the Axum router. If a worker
+  controls the outcome, check its startup and the effect it produces.
 - **Browser component:** mount real Vue, Quasar, Pinia, i18n and services. Fixtures replace
   HTTP responses rather than application functions. An unexpected API request fails the
   test. Exercise keyboard input, dismissal, permissions, delayed requests, revisions and
@@ -139,9 +144,78 @@ remain separate from deterministic tests of its forms, authorization and publica
 
 ## Coverage and regressions
 
-Python coverage thresholds, mutation tests and historical JUnit evidence no longer measure the current server. Verify Rust behavior with an isolated database. Historical browser tests and migration checks build their reference image from Git.
+Automatic CI runs `make tests-rust-quick` with the Rust `local` profile.
+It runs the ordinary tests in the compiled harness, exercises the pinned Claude CLI
+against a loopback provider and checks selected scenarios on disposable PostgreSQL.
+These checks cover the scenarios in `project/regressions.json`,
+event consumers, resource access, Memory journal recovery and refused writes on an actual
+read-only mount. A local MCP server withholds acknowledgement after a write. After the
+timeout and a router restart, the same operation must retain its unknown outcome and
+the write count must remain one. The selection also checks Deep recovery after an
+interruption, Process cancellation under current privileges and redaction of private
+data in Work error messages. A WebDAV preview opens the first HTTP client in its
+process. It checks access, the current file version and refusal to serve replaced
+bytes. When recovery is refused because the key is missing, a second authorized
+worker must be able to reclaim the work immediately, even if the first connection
+is slow to return to the pool. The suite exercises a Chat disconnect over HTTP
+and interrupts a read transaction as it opens. With one PostgreSQL connection
+available, the next reader must be able to set its isolation level and read the
+stream again. The MCP access test requires a disposable skills library and file
+store. It checks transfers after approval, PDF conversion and authorization of
+paid generation using a simulated provider.
+The `rust_scope` fields identify limits of the evidence. Historical
+mutations and old Python thresholds no longer measure the Rust server.
+
+On fresh GitHub runners, the quick job disables incremental compilation with
+`CARGO_INCREMENTAL=0` and limits compilation of the test binary to one job with
+`RUST_TEST_BUILD_JOBS=1`. Server dependencies still build in parallel.
+Local development keeps its build cache. The runner reports
+peak memory for build steps when the container provides it. If the compiler is killed,
+check the memory limit, available swap and container memory events.
+
+For PostgreSQL batches the runner prepares a template database with DbAdmin.
+Each `postgres_` scenario in the batch runs in a separate process on a fresh copy.
+This isolation also applies to event producers and consumers.
+The runner reports failures and preserves the initial conditions for subsequent
+tests. The authentication suite stops the server after the HTTP probes so that
+background jobs cannot publish events during observer tests. DbAdmin checks
+retain their dedicated databases.
+
+The runner checks the compiled inventory of ignored tests against the suites that prepare
+their dependencies. Give ordinary PostgreSQL tests a `postgres_` prefix. Register special
+requirements in `back/tests/rust-suites.sh` and verify the corresponding target.
+`make tests-rust-project` covers directory permissions. `make tests-rust-checkout` supplies
+OpenSSH for the Work console and Code repositories. The same Code scenario checks
+denial when the console is unavailable in the main suite, then opening and preview
+with the disposable SFTP server in the dedicated suite. It counts only once in the
+inventory. Full CI also runs `make tests-rust-auth` and
+`make tests-rust-console-admin`. The journal benchmark remains opt-in.
+Each required test must run exactly once.
+
+Run `make tests-rust-coverage` to measure automatic CI scenarios. The `ARGS=--main`
+option covers the Rust tests of the main suite using the instrumented local profile,
+including the private browser and the five dedicated DbAdmin databases. The release
+runner's standalone HTTP and SQL probes remain in `make tests`.
+To isolate one rule, try `make tests-rust-coverage ARGS=postgres_work_budget_`.
+A DbAdmin filter prepares each dedicated database it needs. Browser coverage requires
+`ARGS=--main`. First signup and OpenSSH retain their separate targets. After a successful
+run, open `domains.csv` and `lines.lcov` in the reported directory under
+`artifacts/rust-coverage/`. The `scope` column identifies the quick checks (`quick`),
+main suite (`main`) or selected filter.
+
+The denominator includes instrumentable lines from the server compiled without tests,
+including files with zero hits. The numerator counts matching lines executed by the test
+binary. Server database setup, standalone SQL scripts, dependencies and test-only functions
+are excluded. Compare identical selections. The result describes line coverage for the
+specified selection. Branch coverage, the complete suite and real provider behavior need
+separate evidence.
 
 ## Model and bridge qualification
+
+The pinned Claude CLI communicates with a synthetic local provider. Scenarios check
+outgoing requests and durable effects, including after a provider rejection. Consult
+[provider parameters](provider-parameters.md) for model contracts. External qualification
+remains specific to the version and account exercised.
 
 ## GitLab activation
 

@@ -3,7 +3,7 @@ use sqlx::postgres::PgPoolOptions;
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
-async fn topic_reads_are_bounded_by_live_function_policy_and_the_exact_account() {
+async fn postgres_topic_reads_are_bounded_by_live_function_policy_and_the_exact_account() {
     let pool = PgPoolOptions::new()
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await

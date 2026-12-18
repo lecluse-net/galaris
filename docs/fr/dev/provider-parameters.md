@@ -152,13 +152,13 @@ Elle vérifie les paramètres envoyés et le contenu préservé. Les suites LLM 
 les parcours métier ; les tests du modèle interne protègent aussi contre la suppression de
 paramètres valides par le SDK. Aucune requête payante n’est nécessaire pour ces tests.
 
-La matrice de composition fait construire les requêtes par le SDK installé : protocoles Chat
-et Responses, efforts automatique/none/high/max, sorties outil/JSON demandé/texte. Elle exige
-la correction d'une réponse structurée invalide et la conservation des URI. Le parcours DB
-d'admission vérifie le travail persistée, la redelivery sans doublon et l'absence de travail lors
-d'un échec. `make tests-providers` publie `artifacts/provider-contracts.xml` ; les CI et
-`make validate` exigent son succès. Une mutation indexée dans `project/regressions.json`
-vérifie que retirer l'adaptation SDK fait effectivement échouer la suite.
+`make tests-providers` exerce l’inférence Rust avec des fournisseurs simulés. Le contrôle
+automatique `make tests-rust-quick` passe par la façade d’inférence et le pilote Rig.
+Avec DeepSeek v4, il exige le refus avant envoi d’un outil imposé avec raisonnement et
+vérifie le schéma envoyé quand le raisonnement est désactivé. En mode JSON demandé dans
+le prompt, il vérifie que le raisonnement reste activé et qu’une chaîne de caractères
+est refusée à la place d’un booléen. La création et la planification d’un Travail
+relèvent de scénarios distincts. Le registre `project/regressions.json` décrit cette limite.
 
 Lors d’un ajout de provider ou d’une nouvelle famille, vérifier la documentation de l’endpoint,
 ajouter sa politique et un scénario de requête sortante. Les possibilités réelles d’un routeur

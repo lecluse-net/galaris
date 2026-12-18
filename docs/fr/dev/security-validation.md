@@ -202,10 +202,12 @@ instance distincte, avec les mêmes clés, le dump et les volumes cohérents, pu
 vérifier une connexion et un téléchargement de pièce jointe.
 
 `UPGRADE_FROM=référence make tests-upgrade` et `UPGRADE_SOURCE=chemin make tests-upgrade`
-construisent l’ancien backend avec son propre Dockerfile, ses dépendances verrouillées et
-ses sources embarquées. La CI choisit le dernier tag sémantique présent parmi les ancêtres
-du parent du candidat, plutôt que le simple commit précédent. Le même environnement historique sert à créer les données et à
-vérifier le retour arrière ; il ne réutilise pas les dépendances du candidat. Une image
+construisent le serveur Rust précédent avec son Dockerfile et ses dépendances
+verrouillées. Pour les deux versions Python, utilisez `UPGRADE_FROM=0.3.1`
+ou `UPGRADE_FROM=9d41762d` avec `make tests-upgrade`. La CI fonctionnelle
+complète conserve ces deux références. GitHub teste aussi le dernier tag
+sémantique parmi les ancêtres du parent du candidat. GitLab teste son parent.
+Le serveur historique crée les données et vérifie le retour arrière. Une image
 historique immuable fournie par `UPGRADE_PREVIOUS_RUST_IMAGE` reste réutilisée telle quelle.
 `make tests-release-check` protège cette séparation, l’arrêt sur échec de construction et
 la conservation des images fournies. La répétition complète utilise toujours une base et

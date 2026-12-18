@@ -92,6 +92,12 @@ créent leurs propres bases PostgreSQL.
 | Besoin | Commande | Preuve apportée |
 |---|---|---|
 | Backend ciblé | `make tests ARGS=messenger` | Tests Rust correspondant au filtre |
+| Bibliothèque Memory | `make tests-rust-memory` | Recherche, filtres, autorisations, agenda et reprise du nettoyage |
+| Agenda et connexions | `make tests-rust-calendar` | Droits du répertoire, fournisseurs et synchronisation |
+| DbAdmin | `make tests-rust-dbadmin` | Convergence, conservation des secrets internes et reprise des jeux de données |
+| Régressions du backend | `make tests-rust-quick` | Inventaire des tests ignorés par défaut et scénarios critiques de la CI |
+| Couverture des lignes Rust | `make tests-rust-coverage` | Parcours rapides instrumentés avec LLVM, par domaine et par fichier |
+| Couverture du lot principal Rust | `make tests-rust-coverage ARGS=--main` | Même sélection de tests Rust que `make tests`, y compris Chromium et les bases DbAdmin dédiées |
 | Inférence des agents | `make tests-rust-agent` | Requêtes avec fournisseurs simulés, Chat et Work |
 | Backend | `make tests` | Serveur Rust avec PostgreSQL éphémère |
 | Typage, unités frontend et catalogues | `make typecheck` | cargo check, vue-tsc, tests Node rapides, cohérence i18n |
@@ -112,13 +118,11 @@ Make et leur job CI sont obligatoires, ils ne sont pas collectés par Node.
 
 - **Unité** : exécuter la fonction, le module TypeScript complet ou le store réel. Substituer
   les frontières nécessaires, puis vérifier sortie, état, requête et absence d'effet interdit.
-- **Intégration DB** : les fixtures `db` et `client` utilisent transaction externe et
-  savepoints ; un `commit()` applicatif ne signifie pas un commit indépendant. La fixture
-  `committed_database` fournit des connexions indépendantes et de vrais commits pour tester
-  verrous, visibilité et concurrence. Conserver ces deux modèles d'isolation.
-- **HTTP** : un appel direct de service ne valide pas le RBAC du router. Tester les refus
-  aussi bien que les succès. Le client ASGI ordinaire ne remplace pas un démarrage avec
-  lifespan et workers, exercé sur les parcours E2E.
+- **PostgreSQL**. Utiliser une transaction SQLx annulée en fin de test pour une règle locale.
+  Pour la concurrence et la reprise, valider les écritures, ouvrir une autre connexion et
+  relire l’état durable dans la base jetable.
+- **HTTP**. Exercer les refus et les succès via le routeur Axum. Quand le résultat dépend
+  d’un worker, vérifier également son démarrage et l’effet qu’il produit.
 - **Composant navigateur** : monter le vrai composant avec Vue, Quasar, Pinia, i18n et les
   services réels. Les fixtures remplacent les réponses HTTP, pas les fonctions testées.
   Une requête API non prévue fait échouer le test. Tester clavier, fermeture, droits,
@@ -149,9 +153,82 @@ tests déterministes de ses formulaires, autorisations et publications.
 
 ## Couverture et régressions
 
-Les seuils Python, les tests de mutation et les preuves JUnit du registre historique ne mesurent plus le serveur actuel. Vérifier les garanties en Rust avec une base isolée. Les tests navigateur historiques et les tests de migration construisent leur image de référence depuis Git.
+La CI automatique exécute `make tests-rust-quick` avec le profil Rust `local`.
+Elle lance les tests ordinaires du binaire, ceux du client Claude épinglé face à
+un fournisseur local et une sélection sur PostgreSQL jetable. Elle couvre le registre
+`project/regressions.json`, les consommateurs d’événements, les droits sur les ressources,
+la reprise du journal mémoire et le refus d’écriture sur un montage réellement en lecture
+seule. Un serveur MCP local retient l’accusé de réception après une écriture. Après
+expiration du délai et redémarrage du routeur, une nouvelle demande portant le même
+identifiant doit préserver le résultat incertain et le compteur d’écritures à un.
+La sélection vérifie aussi la reprise d’une commande Deep après interruption,
+l’annulation d’un Process selon les droits actuels et le masquage des données
+privées dans les messages d’erreur d’un Work. Une prévisualisation WebDAV ouvre
+le premier client HTTP du processus. Elle vérifie les droits, la version du fichier
+et le refus de servir des octets remplacés. Après un refus de reprise faute de clé,
+un second exécuteur autorisé doit pouvoir récupérer le travail immédiatement,
+même si la première connexion tarde à rejoindre le pool.
+La déconnexion d’un client Chat est testée en HTTP et lors de l’ouverture d’une
+transaction de lecture. Avec une seule connexion PostgreSQL disponible, le lecteur
+suivant doit pouvoir choisir son niveau d’isolation et relire le flux.
+Le test des droits MCP exige une bibliothèque de compétences et un espace de
+fichiers jetables. Il vérifie le transfert après approbation, la conversion PDF
+et l’autorisation d’une génération payante avec un fournisseur simulé.
+Les champs `rust_scope` précisent les limites de la preuve actuelle. Les mutations
+historiques et les anciens seuils Python ne mesurent plus le serveur Rust.
+
+Sur les machines GitHub neuves, le contrôle rapide désactive la compilation
+incrémentale avec `CARGO_INCREMENTAL=0` et limite la compilation du binaire de
+tests à une tâche avec `RUST_TEST_BUILD_JOBS=1`. Les dépendances du serveur
+restent compilées en parallèle. En développement, le profil local conserve son
+cache. Le lanceur affiche le pic mémoire des étapes de compilation
+lorsque le conteneur le fournit. Si le compilateur est arrêté, vérifier la limite
+mémoire, l’espace d’échange disponible et les événements de mémoire du conteneur.
+
+Lors des lots PostgreSQL, le lanceur prépare une base de référence avec DbAdmin.
+Chaque scénario `postgres_` du lot s’exécute dans son propre processus sur une
+copie vierge. Cette isolation vaut aussi pour les producteurs et consommateurs
+d’événements. Un échec est signalé et les scénarios suivants gardent leur état
+initial. La suite d’authentification arrête le serveur après les sondes HTTP
+pour que ses tâches de fond ne publient aucun événement pendant les tests
+d’observation. Les contrôles DbAdmin conservent leurs bases dédiées.
+
+Le lanceur compare les tests ignorés du binaire compilé aux suites qui préparent leurs
+dépendances. Un nouveau test PostgreSQL ordinaire porte le préfixe `postgres_`.
+Pour un prérequis particulier, enregistrer la sélection dans `back/tests/rust-suites.sh`
+et vérifier la cible correspondante. `make tests-rust-project` inclut les droits sur le
+répertoire. `make tests-rust-checkout` fournit OpenSSH pour la console Work et les
+dépôts Code. Le même scénario Code vérifie le refus lorsque la console est injoignable
+dans le lot principal, puis l’ouverture et l’aperçu avec le serveur SFTP jetable
+dans le lot dédié. Ce scénario ne compte qu’une fois dans l’inventaire. La CI complète
+ajoute aussi `make tests-rust-auth` et `make tests-rust-console-admin`. Le benchmark du
+journal reste volontaire. Un test attendu doit s’exécuter exactement une fois.
+
+Pour mesurer les parcours de la CI automatique, lancer `make tests-rust-coverage`.
+L’option `ARGS=--main` étend la mesure aux tests Rust du lot principal avec le profil
+local instrumenté, y compris le navigateur privé et les cinq bases DbAdmin. Les sondes
+HTTP et SQL exécutées hors du binaire par `make tests` restent distinctes de la mesure.
+Pour isoler une règle, utiliser par exemple `make tests-rust-coverage ARGS=postgres_work_budget_`.
+Un filtre DbAdmin prépare chaque base dédiée requise. Le parcours avec navigateur
+requiert `ARGS=--main`. Les suites de première inscription et OpenSSH restent distinctes.
+Après succès, ouvrir `domains.csv` et `lines.lcov` dans le répertoire indiqué sous
+`artifacts/rust-coverage/`. La colonne `scope` identifie la sélection rapide (`quick`),
+le lot principal (`main`) ou le filtre choisi.
+
+Le dénominateur contient les lignes instrumentables du serveur compilé hors tests,
+y compris les fichiers à zéro passage. Le numérateur compte les lignes correspondantes
+exécutées par le binaire de tests. La préparation de la base par le serveur, les scripts SQL
+seuls, les dépendances et les fonctions propres aux tests sont exclus. Comparer des sélections
+identiques. Ce taux porte sur les lignes de la sélection indiquée. Il ne donne ni la couverture
+des branches, ni celle de toutes les suites, ni une garantie sur un fournisseur réel.
 
 ## Qualification des modèles et des bridges
+
+Le client Claude épinglé communique avec un fournisseur local simulé. Les scénarios
+vérifient les requêtes sortantes et les effets durables, notamment après un refus du
+fournisseur. Consulter les [paramètres des fournisseurs](provider-parameters.md) pour
+les contrats des modèles. Une qualification externe reste liée à la version et au
+compte réellement testés.
 
 ## Activation sur GitLab
 

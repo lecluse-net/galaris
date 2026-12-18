@@ -1240,7 +1240,11 @@ contrôle le contenu trouvé et la révocation des droits.
 
 ## Collecter les échecs avant une livraison
 
-La CI automatique exécute les contrôles rapides. Les suites fonctionnelles complètes
+La CI automatique exécute `make tests-rust-quick`. Ce contrôle exerce notamment
+la réservation des jetons et du coût séparément, les réponses de démarrage tardives
+après un callback terminal et la reprise de données après une interruption.
+Le [guide des tests](testing.md) explique comment mesurer ces parcours avec LLVM.
+Les suites fonctionnelles complètes
 se lancent explicitement avec **Quality → Run workflow → full** sur GitHub, ou
 `FULL_FUNCTIONAL=true` dans une pipeline GitLab manuelle. Les composants et parcours
 assemblés utilisent `--max-failures=0` pour conserver tous les échecs d'un même candidat.
@@ -3009,8 +3013,12 @@ révision et reprise conservées sans recréer cette référence.
 La [campagne du 12 septembre](../../../project/audits/2026-09-12-functional-regressions.md)
 renforce les admissions et reprises de Process, la facturation et la livraison des médias,
 la publication des évaluations, les sessions, les limites de ressources et la synchronisation
-DbAdmin. Les défauts reproduits sont reliés à leurs scénarios et à des mutations exécutables
-dans `project/regressions.json`.
+DbAdmin. Le registre `project/regressions.json` associe ces incidents aux tests Rust
+actuels et conserve le nom des mutations de la campagne historique.
+Pour n8n, le fournisseur simulé attend que les deux demandes d’import aient observé
+l’absence de l’exécution avant de répondre. Les deux réponses doivent désigner le
+même enregistrement PostgreSQL. Un nouvel appel doit le relire localement et refuser
+l’association à un autre workflow.
 
 Les chargements différés sont également vérifiés par `select-lifecycle.spec.mjs`
 (fermeture/réouverture, réponses tardives, sélection enregistrée et révocation) et

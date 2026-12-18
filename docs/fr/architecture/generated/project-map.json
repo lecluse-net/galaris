@@ -817,6 +817,7 @@
           "back/app/conversation/activity.rs",
           "back/app/conversation/deep_text_admission/canonical_history.rs",
           "back/app/conversation/deep_tools.rs",
+          "back/app/conversation/deep_tools/accounting.rs",
           "back/app/conversation/execution/claude.rs",
           "back/app/conversation/execution/claude_history.rs",
           "back/app/conversation/execution/claude_queue.rs",
@@ -2168,6 +2169,7 @@
       },
       {
         "files": [
+          "back/app/llm/embedded_anthropic/gateway.rs",
           "back/app/llm/store/profile_controls.rs"
         ],
         "source": "app.llm",
@@ -2596,6 +2598,7 @@
           "back/app/llm/chat_proxy/stream.rs",
           "back/app/llm/configured_models.rs",
           "back/app/llm/document_summary.rs",
+          "back/app/llm/embedded_anthropic/fixture.rs",
           "back/app/llm/personal_preferences.rs",
           "back/app/llm/profile_admin.rs",
           "back/app/llm/provider_admin.rs",
@@ -3308,6 +3311,7 @@
         "files": [
           "back/app/messenger/archived_accounts.rs",
           "back/app/messenger/mod.rs",
+          "back/app/messenger/native_input/recovery.rs",
           "back/app/messenger/setup_status.rs"
         ],
         "source": "app.messenger",
@@ -5258,6 +5262,20 @@
         ],
         "source": "core.authorize",
         "target": "core.user"
+      },
+      {
+        "files": [
+          "back/core/dbadmin/volume/python.rs"
+        ],
+        "source": "core.dbadmin",
+        "target": "core.backup_validation"
+      },
+      {
+        "files": [
+          "back/core/dbadmin/volume.rs"
+        ],
+        "source": "core.dbadmin",
+        "target": "core.params"
       },
       {
         "files": [

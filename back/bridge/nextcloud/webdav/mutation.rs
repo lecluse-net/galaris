@@ -82,7 +82,6 @@ mod tests {
     use axum::{Router, http::HeaderMap};
     #[tokio::test]
     async fn rename_requires_a_strong_version_and_refuses_to_replace_a_sibling() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let expected = format!("{origin}/remote.php/dav/files/demo/Reports/June%20Notes.txt");

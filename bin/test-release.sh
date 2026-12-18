@@ -10,7 +10,7 @@ qualification=(docker run --rm --pull never --network none --read-only --user "$
   -v "$RELEASE_DIR:/evidence" "$candidate_rust_id" release)
 "${qualification[@]}" check-upgrade /evidence
 RESTORE_TEST_IMAGE="$candidate_rust_id" bash bin/test-restore.sh
-browser_sources=(bin/test-back-rust.sh compose.release-agent.yaml compose.rust-agent.yaml
+browser_sources=(bin/test-back-rust.sh bin/test-network.sh compose.release-agent.yaml compose.rust-agent.yaml
   back/tests/agent/*.mjs back/tests/agent/*.sql e2e/*.mjs e2e/specs/*.mjs
   front/core/util/sanitizeHtml.ts front/core/util/resourceUri.ts)
 bash bin/test-e2e.sh

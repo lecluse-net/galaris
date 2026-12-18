@@ -107,6 +107,12 @@ impl WebDav {
             "files",
             login.as_str(),
         ]);
+        // A live catalogue lookup may be the first HTTP client in this process.
+        // Use the server's Rustls provider without replacing an installed one.
+        if rustls::crypto::CryptoProvider::get_default().is_none() {
+            #[allow(deprecated)]
+            let _ = rustls::crypto::ring::default_provider().install_default();
+        }
         let client = Client::builder()
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(10))

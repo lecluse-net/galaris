@@ -1,0 +1,18 @@
+services:
+    unit:
+        # A chmod cannot simulate EROFS. Bind two aliases of one disposable
+        # store, separate from the files created by the other database tests.
+        environment:
+            GALARIS_FILE_TEST_WRITABLE_ROOT: /build/scratch/media-store
+            GALARIS_FILE_TEST_READ_ONLY_ROOT: /build/scratch/media-store-ro
+        volumes:
+            - media_store:/build/scratch/media-store
+            - media_store:/build/scratch/media-store-ro:ro
+
+volumes:
+    media_store:
+        driver: local
+        driver_opts:
+            type: tmpfs
+            device: tmpfs
+            o: size=32m,mode=0700,nosuid,nodev,noexec

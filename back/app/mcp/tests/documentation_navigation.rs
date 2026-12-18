@@ -365,13 +365,7 @@ async fn postgres_mcp_documentation_navigation_checks_both_grants_and_refreshes_
     policy(&pool, catalogue, "documentation_catalog", "enabled").await?;
     let discover = output(call("file_list", json!({"uri": ROOT})).await);
     for kind in [
-        "calendar",
-        "contact",
-        "code",
-        "project_task",
-        "topic",
-        "voice",
-        "text",
+        "calendar", "contact", "code", "project", "task", "topic", "voice", "text",
     ] {
         let uri = format!("galaris://{kind}/");
         assert!(
@@ -385,6 +379,18 @@ async fn postgres_mcp_documentation_navigation_checks_both_grants_and_refreshes_
         assert_eq!(info["is_collection"], true);
         assert_eq!(info["entry_name"], kind);
     }
+    // Older links still resolve, while discovery advertises only the canonical URI.
+    let legacy = "galaris://project_task/";
+    assert!(
+        discover["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["uri"] != legacy)
+    );
+    let resolved = output(call("file_info", json!({"uri":legacy})).await);
+    assert_eq!(resolved["uri"], "galaris://task/");
+    assert_eq!(resolved["is_collection"], true);
     assert_eq!(discover["entries"][0]["uri"], "galaris://agent/");
     assert_eq!(discover["entries"][1]["uri"], DOCS);
     assert_eq!(discover["entries"][2]["uri"], "galaris://goal/");

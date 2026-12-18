@@ -1094,7 +1094,10 @@ checks the matching content and loss of access.
 
 ## Collect failures before a release
 
-Automatic CI runs quick checks. Complete functional suites require **Quality → Run workflow
+Automatic CI runs `make tests-rust-quick`. It checks token and cost reservations separately,
+late start responses after terminal callbacks, and data recovery after an interruption.
+The [testing guide](testing.md) explains how to measure these journeys with LLVM.
+Complete functional suites require **Quality → Run workflow
 → full** on GitHub or `FULL_FUNCTIONAL=true` in a manually started GitLab pipeline.
 Component suites and assembled journeys use `--max-failures=0` to retain all failures
 from the same candidate. The three browsers remain isolated, with one pass per browser
@@ -2785,7 +2788,11 @@ preserved revisions and recovery without recreating that reference.
 The [12 September campaign](../../../project/audits/2026-09-12-functional-regressions.md)
 strengthens Process admission and recovery, media billing and delivery, evaluation
 publication, sessions, resource limits and DbAdmin synchronization. Reproduced defects
-are linked to behavioral scenarios and executable mutations in `project/regressions.json`.
+are linked to current Rust tests in `project/regressions.json`, which retains the names
+of mutations from the historical campaign.
+For n8n, the synthetic provider waits for both import requests to observe the missing
+execution before responding. Both responses must identify the same PostgreSQL row.
+A repeat request must reuse the local record and a different workflow must be rejected.
 
 Deferred loading is also covered by `select-lifecycle.spec.mjs` (close/reopen, late responses,
 saved selections and permission revocation) and `e2e/specs/deferred-tabs.spec.mjs`

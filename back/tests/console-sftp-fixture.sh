@@ -1,8 +1,8 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Runs only in the disposable console-tests build or test container.
-set -eu
+set -euo pipefail
 test "${1:-}" = --disposable-docker-build
-shift
+source /build/rust-suites.sh
 umask 077
 root=$(mktemp -d "${TMPDIR:?}/console-sftp.XXXXXXXX")
 pid=
@@ -92,15 +92,19 @@ until ssh-keyscan -T 1 -t ed25519 -p "$port" 127.0.0.1 >/dev/null 2>&1; do
 done
 export GALARIS_TEST_SFTP_FIXTURE="$root"
 run_console_tests() {
+    if [[ "${GALARIS_TEST_SFTP_FILTER:-}" == *::postgres_* ]]; then
+        postgres_cases "$GALARIS_TEST_SFTP_FILTER"
+        return
+    fi
     if [ -n "${GALARIS_TEST_SFTP_FILTER:-}" ]; then
-        cargo test "$@" "$GALARIS_TEST_SFTP_FILTER" -- --include-ignored --test-threads=1
+        test_batch "$GALARIS_TEST_SFTP_FILTER" --ignored --test-threads=1
         return
     fi
     # The build has no database. The PostgreSQL runner owns the postgres_* tests.
-    cargo test "$@" app::console:: -- --test-threads=1 &&
-        cargo test "$@" official_ssh_ -- --ignored --test-threads=1
+    test_batch app::console:: --test-threads=1 &&
+        test_batch ::official_ssh_ --ignored --test-threads=1
 }
-if ! run_console_tests "$@"; then
+if ! run_console_tests; then
     cat "$root/ssh.log" >&2
     exit 1
 fi
