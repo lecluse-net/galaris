@@ -94,11 +94,28 @@ See the [database administration guide](docs/en/dev/dbadmin.md) for details.
 
 ## Migration checks
 
-Direct upgrades require an existing standalone Rust installation. For an older
-layout, first finish pending jobs, back up the database, files and encryption
-keys, and migrate with an intermediate release supporting that layout. Keep
-the same environment, mounts and Compose project. Startup refuses mixed or
-incomplete deployments.
+### Python 0.3.1 or Python main to Rust
+
+Source installations from `0.3.1` and the Python `main` revision `9d41762d`
+can move directly to the new sources during a planned outage.
+
+1. Finish active work. Verify a consistent backup of PostgreSQL, the full data
+   volume, any separate file store and the original keys. Retain the old images
+   and configuration for rollback.
+2. Run `make stop` with the previous version. Keep the stopped containers.
+   Preserve the checkout directory, Compose project, `APP_ENV`, database settings,
+   encryption key and mounts. Leave the `backend` volume override in place.
+3. Select the new sources and run `make update`. From the old Git checkout,
+   `make update VERSION=<reference>` can perform both steps once the target
+   contains this migration. Use the source path for this transition.
+4. If convergence fails, review `artifacts/updates/` and retry `make update`
+   from the same sources. Keep the stopped containers and pending marker.
+   For rollback, restore the original database and files together before
+   starting Python.
+
+A live Python site, missing storage or an ambiguous installation blocks
+migration. Other historical layouts still require a compatible intermediate
+release. Avoid starting new work until you have checked the migrated site.
 
 Check login, a Chat reply after reloading the page and the outcome of a representative
 job before resuming normal activity. Some older workflows still need qualification.

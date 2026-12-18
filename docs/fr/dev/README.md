@@ -135,7 +135,10 @@ natif vérifie sa révision. L’API Rust expose `/api/work`. La reprise
 d’une tentative Python dans le planificateur Rust reste à qualifier.
 
 Sur un projet neuf, `make start` initialise des volumes ou dossiers vides et une
-base vide. Les mises à jour directes exigent une installation Rust autonome. Pour une installation plus ancienne, terminez les travaux, sauvegardez la base, les fichiers et les clés, puis migrez avec une version intermédiaire compatible. Conservez le projet Compose, les montages et `APP_ENV`.
+base vide. Pour migrer les sources Python de `0.3.1` ou de `main` (`9d41762d`),
+suivez la [procédure hors ligne](../admin/installation.md). Après sauvegarde et
+`make stop`, conservez les conteneurs et utilisez `make update` avec les nouvelles
+sources. Les autres dispositions historiques nécessitent une version compatible.
 
 Pour reconstruire depuis les sources, utilisez `make update`. Ajoutez
 `VERSION=<référence>` pour sélectionner une révision compatible. Conservez

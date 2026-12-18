@@ -95,10 +95,16 @@ fn mount<'a>(container: &'a Value, target: &str) -> Check<(&'a str, &'a str, &'a
     }
 }
 
-fn storage(base: &Value, reference: &Value, rust: &Value, ssh: &Value) -> Check<(String, String)> {
-    let volumes = &reference["volumes"];
-    let root = one(volumes, "target", "/data")?;
-    let (kind, source, sub) = mount(ssh, "/data")?;
+/// Validate a stopped service's real mount against the effective Compose model.
+/// Used before offline migrations as well as coordinated backups.
+pub(crate) fn checked_mount<'a>(
+    base: &Value,
+    service: &Value,
+    container: &'a Value,
+    target: &str,
+) -> Check<(&'a str, &'a str, &'a str)> {
+    let root = one(&service["volumes"], "target", target)?;
+    let (kind, source, sub) = mount(container, target)?;
     let selected = text(&root["source"])?;
     let expected = if kind == "bind" {
         selected
@@ -112,6 +118,12 @@ fn storage(base: &Value, reference: &Value, rust: &Value, ssh: &Value) -> Check<
     {
         return Err("Installed data root differs from configuration");
     }
+    Ok((kind, source, sub))
+}
+
+fn storage(base: &Value, reference: &Value, rust: &Value, ssh: &Value) -> Check<(String, String)> {
+    let volumes = &reference["volumes"];
+    let (kind, source, sub) = checked_mount(base, reference, ssh, "/data")?;
     let mut separate_files = false;
     for volume in volumes.as_array().ok_or("Missing configured mounts")? {
         match text(&volume["target"])? {
@@ -173,6 +185,41 @@ fn storage(base: &Value, reference: &Value, rust: &Value, ssh: &Value) -> Check<
     Ok((spec, path.to_owned()))
 }
 
+pub(crate) fn check_database_target(
+    installed: &Value,
+    reference: &Value,
+    runtime: &Value,
+) -> Check<()> {
+    let env = installed["Config"]["Env"]
+        .as_array()
+        .ok_or("Missing installed environment")?;
+    for key in [
+        "POSTGRES_HOST",
+        "POSTGRES_PORT",
+        "POSTGRES_DB",
+        "POSTGRES_USER",
+        "POSTGRES_PASSWORD",
+        "ENCRYPTION_MASTER_KEY",
+    ] {
+        let mut values = env
+            .iter()
+            .filter_map(|s| s.as_str()?.split_once('='))
+            .filter(|(k, _)| *k == key);
+        let (_, v) = values
+            .next()
+            .ok_or("Missing database or encryption setting")?;
+        if v.is_empty()
+            || values.next().is_some()
+            || reference["environment"][key] != v
+            || runtime["environment"][key] != v
+            || (key == "POSTGRES_DB" && (v.contains('=') || v.contains("://")))
+        {
+            return Err("Database target or encryption key mismatch");
+        }
+    }
+    Ok(())
+}
+
 fn installation(input: &Value, directory: &str, project: &str) -> Check<[String; 4]> {
     let [base, live, inspected] = input.as_array().ok_or("Missing configuration")?.as_slice()
     else {
@@ -212,33 +259,7 @@ fn installation(input: &Value, directory: &str, project: &str) -> Check<[String;
     }
     let reference = &base["services"]["backend"];
     let runtime = &live["services"]["back"];
-    let env = rust["Config"]["Env"]
-        .as_array()
-        .ok_or("Missing installed environment")?;
-    for key in [
-        "POSTGRES_HOST",
-        "POSTGRES_PORT",
-        "POSTGRES_DB",
-        "POSTGRES_USER",
-        "POSTGRES_PASSWORD",
-        "ENCRYPTION_MASTER_KEY",
-    ] {
-        let mut values = env
-            .iter()
-            .filter_map(|s| s.as_str()?.split_once('='))
-            .filter(|(k, _)| *k == key);
-        let (_, v) = values
-            .next()
-            .ok_or("Missing database or encryption setting")?;
-        if v.is_empty()
-            || values.next().is_some()
-            || reference["environment"][key] != v
-            || runtime["environment"][key] != v
-            || (key == "POSTGRES_DB" && (v.contains('=') || v.contains("://")))
-        {
-            return Err("Database target or encryption key mismatch");
-        }
-    }
+    check_database_target(rust, reference, runtime)?;
     let network = text(&live["networks"]["galaris_net"]["name"])?;
     let installed = &rust["NetworkSettings"]["Networks"][network];
     if !identifier(network) || !installed.is_object() {

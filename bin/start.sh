@@ -37,6 +37,9 @@ if (( ${#labels[@]} == 0 )); then
     done
     exit 12
 fi
+if [[ -n "${labels[backend]+present}" && -d "$update_dbadmin_pending" ]]; then
+    refuse_start 'Resume the interrupted Python migration with make update from the same sources'
+fi
 if [[ "${labels[back]:-}" != rust-only-v1 || "${labels[frontend]:-}" != rust-only-v1 ||
       -n "${labels[backend]+present}" ]]; then
     refuse_start 'Incomplete, mixed or unsupported application deployment'

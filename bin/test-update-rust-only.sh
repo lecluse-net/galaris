@@ -128,6 +128,16 @@ failure=symlink run_update GIT_UPDATE=0 VERSION=missing
 check_start
 target=_update-backend run_update
 check_start
+TEST_PYTHON_SERVER=yes TEST_APPLICATION_STATE=running refuse_selection GIT_UPDATE=0
+grep -q 'make stop' "$sandbox/output.log"
+TEST_PYTHON_SERVER=yes TEST_FRONTEND_STATE=running refuse_selection GIT_UPDATE=0
+grep -q 'make stop' "$sandbox/output.log"
+TEST_PYTHON_SERVER=active-worker refuse_selection GIT_UPDATE=0
+grep -q 'make stop' "$sandbox/output.log"
+for layout in missing-front duplicate mixed; do
+    TEST_PYTHON_SERVER=$layout refuse_selection GIT_UPDATE=0
+    grep -Eq 'Mixed server installations|Expected one stopped Python backend and frontend' "$sandbox/output.log"
+done
 TEST_PREVIOUS_SERVER=yes TEST_APPLICATION_STATE=running refuse_selection GIT_UPDATE=0
 TEST_PREVIOUS_SERVER=yes run_update GIT_UPDATE=0
 check_start

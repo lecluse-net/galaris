@@ -41,11 +41,13 @@ if [[ -n "${UPGRADE_EVIDENCE_DIR:-}" ]]; then
   echo 'Release qualification requires UPGRADE_PREVIOUS_RUST_IMAGE.' >&2
   exit 2
 fi
-project="galaris-upgrade-previous-$$"
-upgrade_root=$(mktemp -d "${TMPDIR:-/tmp}/galaris-upgrade.XXXXXX")
+project=
+export TMPDIR=${TMPDIR:-"$HOME/.codex/tmp/assistant"}
+mkdir -p "$TMPDIR"
+upgrade_root=$(mktemp -d "$TMPDIR/galaris-upgrade.XXXXXX")
 cleanup() {
   local result=$?
-  if docker image inspect "$project-dbadmin" >/dev/null 2>&1; then
+  if [[ -n "$project" ]] && docker image inspect "$project-dbadmin" >/dev/null 2>&1; then
     docker image rm --no-prune "$project-dbadmin" || { if ((result == 0)); then result=1; fi; }
   fi
   rm -rf "$upgrade_root"
@@ -57,15 +59,36 @@ trap 'exit 143' TERM
 if [[ -n "${UPGRADE_SOURCE:-}" ]]; then
   previous_source=$(realpath "$UPGRADE_SOURCE")
 else
-  previous_ref=$(git rev-parse --verify "${UPGRADE_FROM:?Set UPGRADE_FROM or UPGRADE_PREVIOUS_RUST_IMAGE}^{commit}")
+  ref=${UPGRADE_FROM:?Set UPGRADE_FROM or UPGRADE_PREVIOUS_RUST_IMAGE}
+  if [[ "$ref" == main ]] && ! git show-ref --verify --quiet refs/heads/main; then
+    ref=refs/remotes/origin/main
+  fi
+  previous_ref=$(git rev-parse --verify --end-of-options "$ref^{commit}")
   git archive "$previous_ref" | tar -x -C "$upgrade_root"
   previous_source=$upgrade_root
+  # Never execute a retired server against operator configuration. These two
+  # archived source fixtures are independent of immutable release evidence.
+  case "$previous_ref" in
+    57185cde3413abe9dfdb4cfd33a6071b80cdb188) python_version=0.3.1 ;;
+    9d41762d8cc78cb75245a167d01ed1d617f13703) python_version=main ;;
+    *) python_version= ;;
+  esac
+  if [[ -n "$python_version" ]]; then
+    env -i HOME="$HOME" PATH="$PATH" TMPDIR="$TMPDIR" \
+      BUILDX_CONFIG="${BUILDX_CONFIG:-}" BUILDX_BUILDER="${BUILDX_BUILDER:-}" \
+      RUST_TEST_PROFILE="${RUST_TEST_PROFILE:-release}" \
+      UPGRADE_CANDIDATE_RUST_IMAGE="${UPGRADE_CANDIDATE_RUST_IMAGE:-}" \
+      bash bin/test-upgrade-python.sh "$previous_source" "$python_version" "$previous_ref"
+    exit
+  fi
 fi
 if [[ ! -f "$previous_source/back/Cargo.toml" || ! -f "$previous_source/compose.rust-only.yaml" ||
       ! -f "$previous_source/compose.test-dbadmin.yaml" ]]; then
   echo 'The previous source must provide a standalone Rust server and its DbAdmin build.' >&2
   exit 2
 fi
+suffix=${upgrade_root##*.}
+project="galaris-upgrade-previous-$$-${suffix,,}"
 docker compose --env-file /dev/null -p "$project" -f "$previous_source/compose.test-dbadmin.yaml" build dbadmin
 previous_id=$(docker image inspect --format '{{.Id}}' "$project-dbadmin")
 [[ "$previous_id" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 2

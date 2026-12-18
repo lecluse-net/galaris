@@ -122,6 +122,7 @@ update_check_fence() {
 }
 
 update_converge_application() {
+    local -a dependency_args=()
     update_stage backend-stop
     # Persist the fence before stopping anything. A failed or interrupted update
     # leaves the old containers stopped so restore can inspect their metadata.
@@ -134,16 +135,28 @@ update_converge_application() {
     update_journal_command compose-stop docker compose "$@" stop frontend back || return
     update_stage rust-schema
     echo 'Synchronizing the PostgreSQL schema and reference data with Rust DbAdmin...'
-    # This starts only the database dependency (if embedded), with no published ports.
-    update_journal_command rust-dbadmin-synchronize docker compose "$@" run \
+    if [[ "${python_upgrade:-false}" == true ]]; then
+        # The verified database is already running. Do not recreate it or
+        # start newly built dependencies during historical convergence.
+        dependency_args=(--no-deps)
+    fi
+    update_journal_command rust-dbadmin-synchronize docker compose "$@" run "${dependency_args[@]}" \
         --rm -T --interactive=false --pull never --entrypoint /usr/local/bin/galaris-backend \
         back dbadmin synchronize || return
+    if [[ "${python_upgrade:-false}" == true ]]; then
+        update_journal_command verify-internal-secrets docker compose "$@" run --no-deps --rm -T \
+            --pull never --entrypoint /usr/local/bin/galaris-backend back dbadmin verify-internal-secrets || return
+    fi
     update_stage backend-reset
-    if [[ -n "${previous_server:-}" ]]; then
+    if [[ "${python_upgrade:-false}" == true ]]; then
+        python_replace_server "$@" || return
+    elif [[ -n "${previous_server:-}" ]]; then
         update_journal_command remove-previous-server docker rm "$previous_server" || return
     fi
     update_journal_command edge-reset "${online_stack[@]}" rm --stop --force edge browser-executor || return
-    update_journal_command compose-reset docker compose "$@" rm --force frontend back || return
+    if [[ "${python_upgrade:-false}" != true ]]; then
+        update_journal_command compose-reset docker compose "$@" rm --force frontend back || return
+    fi
     update_journal_command dbadmin-unfence rmdir -- "$update_dbadmin_pending"
 }
 

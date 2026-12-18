@@ -4,9 +4,9 @@ set -euo pipefail
 echo 'Preparing application data directory permissions...'
 owner=(--user 0:0)
 options=()
-if [[ "${1:-}" == --runs-only ]]; then
-    # During source upgrades, only create the private run directory, as the
-    # existing application user. Never repair unrelated or absent stores here.
+if [[ "${1:-}" == --runs-only || "${1:-}" == --from-python ]]; then
+    # Existing sites prepare new directories as their installed data owner.
+    # A Python source must already have the original volume marker and files.
     owner=()
     options=("$1")
     shift

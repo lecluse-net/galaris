@@ -206,10 +206,22 @@ online_running() {
     local -a inventory=(docker compose "$@")
     if [[ -s "$online_overlay" ]]; then inventory+=(-f compose.online.yaml -f "$online_overlay"); fi
     "${inventory[@]}" ps --all --no-trunc --format json |
-        jq -ser '[.[] | if type == "array" then .[] else . end |
+        jq -ser '[.[] | if type == "array" then .[] else . end] as $inventory |
+            [$inventory[] |
             select(.Service == "frontend" or .Service == "back" or .Service == "rust-backend" or
                    .Service == "backend" or .Service == "edge")] |
-            if any(.Service=="rust-backend") then
+            if any(.Service=="backend") then
+                if any(.Service=="back" or .Service=="rust-backend" or .Service=="edge") then
+                    error("Mixed server installations")
+                elif any(.State!="exited") or
+                     ($inventory | any((.Service=="ssh-executor" or .Service=="code-executor" or
+                         .Service=="browser-executor") and .State!="exited")) then
+                    error("Python migration requires a verified backup and make stop before make update. The running site has not been stopped.")
+                elif length==2 and (map(.Service) | sort)==["backend","frontend"] then
+                    map(select(.Service=="backend"))[0].ID |
+                    if test("^[a-f0-9]{64}$") then "python " + . else error("Invalid Python container identity") end
+                else error("Expected one stopped Python backend and frontend") end
+            elif any(.Service=="rust-backend") then
                 if any(.Service=="back" or .Service=="backend") then error("Mixed server installations")
                 elif all(.State == "exited" or .State == "created") then
                     map(select(.Service=="rust-backend")) |
@@ -222,9 +234,10 @@ online_running() {
 }
 
 online_require_stopped() {
-    local state
+    local state expected=stopped
     state=$(online_running "$@") || return
-    [[ "$state" == "stopped${previous_server:+ $previous_server}" ]] ||
+    if [[ "${python_upgrade:-false}" == true ]]; then expected=python; fi
+    [[ "$state" == "$expected${previous_server:+ $previous_server}" ]] ||
         online_fail 'Application traffic resumed or the installation changed. Refusing offline convergence.'
 }
 
@@ -240,11 +253,13 @@ online_before_update() {
     }
     application_state=${application_state##*$'\n'}
     previous_server=
-    if [[ "$application_state" =~ ^stopped\ ([a-f0-9]{64})$ ]]; then
-        previous_server=${BASH_REMATCH[1]}
+    python_upgrade=false
+    if [[ "$application_state" =~ ^(stopped|python)\ ([a-f0-9]{64})$ ]]; then
+        previous_server=${BASH_REMATCH[2]}
+        if [[ "${BASH_REMATCH[1]}" == python ]]; then python_upgrade=true; fi
         application_state=stopped
         if [[ -e "$pending" || -n "${RELEASE_DIR:-}" ]]; then
-            online_fail 'The service rename requires an offline source update without a pending handover.'
+            online_fail 'The previous server requires an offline source update without a pending handover.'
             return
         fi
     fi

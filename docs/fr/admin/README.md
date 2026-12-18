@@ -1195,11 +1195,11 @@ automatiquement aux logs du processus principal du conteneur.
 
 ### Évolutions après 0.3.0
 
-Avant de migrer une installation historique, conservez une sauvegarde vérifiée
-et contrôlez la compatibilité des versions intermédiaires. Le parcours actuel
-`make update` depuis les sources demande un service `back` déjà installé.
-Ces points concernent aussi les changements encore en développement ; ils ne désignent
-pas une nouvelle version publiée.
+Depuis les sources Python de `0.3.1` ou de `main` (`9d41762d`), suivez le
+[parcours de migration hors ligne](installation.md) avec une sauvegarde vérifiée.
+Gardez les conteneurs arrêtés après `make stop` pour permettre à `make update`
+de vérifier l’installation d’origine. Les évolutions ci-dessous incluent des
+changements encore en développement.
 
 - Les anciennes connexions Mail et Calendrier deviennent des Services fournisseurs
   personnalisés, en conservant paramètres et historique. Le [catalogue](../user/services.md)

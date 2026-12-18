@@ -1887,6 +1887,14 @@ Text document are rejected without content loss.
 `make tests-upgrade` populates the previous binary with a Text document, permissions and
 an attachment, plus a Dataset and its revision. It checks APIs and access denials after
 Rust convergence, repeated synchronization and restoration with the previous binary.
+
+For the Python sources, run `UPGRADE_FROM=0.3.1 make tests-upgrade` and
+`UPGRADE_FROM=9d41762d make tests-upgrade` (last Python `main`). These drills
+execute `make update` on disposable sites with embedded or external PostgreSQL.
+They compare historical work, identities, permissions and files and check the
+original session through the gateway. They cover refusal on a live site or with
+a different key and recovery from real DbAdmin lock contention.
+
 The historical upgrader tests document
 qualification of intermediate schemas, Memory separation and interruption after expansion.
 The archived `test_typed_document_upgrade.py` covered retention of a binary file referenced by a revision.

@@ -132,7 +132,10 @@ agent scope. Edits to native drafts check the Work revision. The Rust server exp
 `/api/work`. Resuming a Python attempt in the Rust scheduler still needs qualification.
 
 On a new project, `make start` initializes empty storage and an empty database.
-Direct upgrades require a standalone Rust installation. For older layouts, finish pending jobs, back up the database, files and keys, then migrate with a compatible intermediate release. Preserve the Compose project, mounts and `APP_ENV`.
+For Python sources from `0.3.1` or `main` (`9d41762d`), follow the
+[offline procedure](../admin/installation.md). After backup and `make stop`, keep
+the containers and run `make update` with the new sources. Other historical layouts
+require a compatible intermediate release.
 
 Run `make update` to rebuild from source. Add `VERSION=<reference>` to select
 a compatible revision. Keep the Compose project, mounts and keys. If setup

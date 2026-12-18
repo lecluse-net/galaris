@@ -6,6 +6,16 @@ Refuse ambiguous inventory and incompatible live changes. Never fall back
 to stopping an active installation. Run convergence only when the operator
 has already stopped the application.
 
+Source installations from Python 0.3.1 and the last Python main revision
+(9d41762d) enter the same offline path after an explicit stop. Verify the
+stopped source containers, original mounts, owner, database and encrypted
+signing identity before migration. Keep the previous server stopped until
+native convergence succeeds, credentials pass validation and its stopped
+Rust replacement exists. Bind interruption recovery to the previous container
+under the DbAdmin fence. Refuse ambiguous layouts and live Python transitions.
+Exercise both historical sources through `make tests-upgrade` independently
+of immutable Rust release qualification.
+
 Keep a stable nginx process on the frontend's published ports. In development
 keep the existing Vite server on these ports and route its API requests through
 nginx. Start a temporary second Rust instance and, outside development, a

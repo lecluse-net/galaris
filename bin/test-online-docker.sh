@@ -3,6 +3,17 @@
 # additionally uses Docker, nginx and PostgreSQL for real traffic.
 case " $* " in
     *" ps --all --format json "*|*" ps --all --no-trunc --format json "*)
+        if [[ -n "${TEST_PYTHON_SERVER:-}" ]]; then
+            printf '{"Service":"backend","State":"%s","ID":"%064d"}\n' "${TEST_APPLICATION_STATE:-exited}" 8
+            case "$TEST_PYTHON_SERVER" in
+                missing-front) exit 0 ;;
+                duplicate) printf '{"Service":"backend","State":"exited","ID":"%064d"}\n' 7 ;;
+                mixed) echo '{"Service":"back","State":"created"}' ;;
+                active-worker) echo '{"Service":"code-executor","State":"running"}' ;;
+            esac
+            printf '{"Service":"frontend","State":"%s"}\n' "${TEST_FRONTEND_STATE:-exited}"
+            exit 0
+        fi
         if [[ "${TEST_PREVIOUS_SERVER:-}" == yes ]]; then
             printf '{"Service":"rust-backend","State":"%s","ID":"%064d"}\n' "${TEST_APPLICATION_STATE:-exited}" 9
             exit 0

@@ -2068,6 +2068,15 @@ Les collisions avec un document Texte indépendant sont refusées sans perte de 
 `make tests-upgrade` peuple l'ancien binaire avec un document Texte, ses droits et sa pièce
 jointe, ainsi qu'un Dataset et sa révision. Il vérifie les API et refus d'accès après
 convergence Rust, une seconde synchronisation et la restauration avec l'ancien binaire.
+
+Pour les sources Python, lancez `UPGRADE_FROM=0.3.1 make tests-upgrade` et
+`UPGRADE_FROM=9d41762d make tests-upgrade` (dernier `main` Python). Ces essais
+exécutent `make update` sur des installations jetables avec PostgreSQL intégré
+ou externe. Ils comparent le travail historique, les identités, les droits et
+les fichiers, puis contrôlent la session d’origine à travers la passerelle.
+Ils vérifient le refus sur site actif et avec une clé différente, ainsi que
+la reprise après contention du verrou DbAdmin.
+
 La qualification des schémas intermédiaires, de la séparation Memory et des interruptions
 après expansion reste documentée dans les essais de l'ancien moteur.
 Le test archivé `test_typed_document_upgrade.py` vérifiait la rétention d'un fichier binaire référencé
