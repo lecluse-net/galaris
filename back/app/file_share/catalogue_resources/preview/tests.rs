@@ -104,7 +104,7 @@ async fn postgres_file_catalogue_validates_live_content_and_rejects_replaced_byt
         .await
         .unwrap();
     assert!(
-        graph_descriptor_matches(&state, &actor, agent, item, entry, &uri, &version(&meta)).await
+        indexed_descriptor(&state, &actor, agent, item, entry, &uri, &version(&meta)).await.is_some()
     );
     // A plausible but stale index version must not survive the live DAV probe.
     let mut stale = meta.clone();
@@ -116,7 +116,7 @@ async fn postgres_file_catalogue_validates_live_content_and_rejects_replaced_byt
         .execute(&pool)
         .await
         .unwrap();
-    assert!(!graph_descriptor_matches(&state, &actor, agent, item, entry, &uri, &stale).await);
+    assert!(indexed_descriptor(&state, &actor, agent, item, entry, &uri, &stale).await.is_none());
     sqlx::query(
         "UPDATE public.file_catalog_entries SET source_version=fingerprint_version WHERE id=$1",
     )

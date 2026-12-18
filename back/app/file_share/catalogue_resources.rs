@@ -20,9 +20,7 @@ pub(super) use preview::indexed_descriptor;
 #[cfg(target_os = "linux")]
 pub(crate) use preview::cache as thumbnail_cache;
 #[cfg(target_os = "linux")]
-pub(crate) use preview::{
-    catalogue_thumbnail, graph_descriptor_matches, publish_thumbnail, render_thumbnail,
-};
+pub(crate) use preview::{catalogue_thumbnail, publish_thumbnail, render_thumbnail};
 pub(super) fn routes() -> Router<AppState> {
     let routes = Router::new().route("/api/file-share/items/{item_id}/resources", get(list));
     #[cfg(target_os = "linux")]

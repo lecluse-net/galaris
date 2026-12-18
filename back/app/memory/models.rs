@@ -374,6 +374,8 @@ const MEMORY_GRAPH_POSITIONS: Model = Model {
         C::required("node_key", "uuid"),
         C::required("x", "float"),
         C::required("y", "float"),
+        C::optional("z", "float"),
+        C::optional("layout_version", "integer"),
     ],
     constraints: &["PRIMARY KEY (id)", "UNIQUE (view_id, node_key)"],
     foreign_keys: &["FOREIGN KEY (view_id) REFERENCES memory_graph_views (id) ON DELETE CASCADE"],

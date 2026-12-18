@@ -18,8 +18,8 @@ expand_adjacent AS (
     SELECT l.id, l.source_item_id, l.target_item_id, l.relation_type, l.confidence, l.suggested,
            CASE WHEN l.source_item_id = f.focus THEN l.target_item_id ELSE l.source_item_id END AS neighbor
     FROM expand_focus f
-    JOIN public.memory_links l ON l.source_item_id = f.focus OR l.target_item_id = f.focus
-    WHERE f.is_item AND l.deleted_at IS NULL AND (NOT f.children OR
+    JOIN graph_links l ON l.source_item_id = f.focus OR l.target_item_id = f.focus
+    WHERE f.is_item AND (NOT f.children OR
         (l.source_item_id = f.focus AND l.relation_type = 'parent_of' AND NOT l.suggested))
     UNION ALL
     SELECT e.id, e.context_node_id, e.item_id, e.relation_type, 1::float8, false, e.item_id

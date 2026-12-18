@@ -232,6 +232,19 @@
           <q-tooltip>{{ t('memory.graph.freshnessHint') }}</q-tooltip>
         </div>
         <GraphViewControls class="memory-graph__view-controls">
+          <q-btn flat round dense color="primary" icon="density_medium" :aria-label="t('memory.graph.density')">
+            <q-tooltip>{{ t('memory.graph.density') }}</q-tooltip>
+            <q-menu>
+              <q-list>
+                <q-item-label header>{{ t('memory.graph.density') }}</q-item-label>
+                <q-item v-for="mode in densityModes" :key="mode" v-close-popup clickable
+                  :active="density === mode" @click="setDensity(mode)">
+                  <q-item-section>{{ t(`memory.graph.densityModes.${mode}`) }}</q-item-section>
+                  <q-item-section side><q-icon v-if="mode === density" name="check" color="primary" /></q-item-section>
+                </q-item>
+              </q-list>
+            </q-menu>
+          </q-btn>
           <q-btn outline round dense color="primary" icon="add" :aria-label="t('memory.graph.zoomIn')" @click="zoomBy(1.25)">
             <q-tooltip>{{ t('memory.graph.zoomIn') }}</q-tooltip>
           </q-btn>
@@ -276,9 +289,6 @@
           :aria-label="t('memory.graph.canvas3dLabel')"
           :aria-description="t('memory.graph.navigation3d')"
         />
-        <div v-if="!threeUnavailable && !graphBusy" class="memory-graph__navigation-hint">
-          {{ t('memory.graph.navigation3d') }}
-        </div>
 
         <div v-if="!threeUnavailable && !graphBusy && visibleNodes.length === 0" class="memory-graph__empty">
           <q-icon name="hub" size="48px" color="grey-5" />
@@ -314,6 +324,9 @@
         </q-dialog>
       </div>
     </div>
+    <div v-if="agentId !== null && !threeUnavailable && !graphBusy" class="memory-graph__navigation-hint">
+      {{ t('memory.graph.navigation3d') }}
+    </div>
   </q-card>
 </template>
 
@@ -344,12 +357,13 @@ import { onThumbnailReady } from '@/core/util'
 import { GraphStatePersistence, type GraphPreferences, type GraphContext } from '../graphState'
 import type { MemoryGraphScene, Graph3dCamera, Graph3dPreview } from '../graph3dScene'
 import type { Graph3dLayoutResult, GraphPoint3d } from '../graph3dLayout'
+import type { GraphDensity } from '../graphRegions'
+import { serverLayout } from '../graphGeometry'
 import { graphNodeLevel } from '../graph3dHierarchy'
 import { Graph3dChildren } from '../graph3dChildren'
 import { graphHiddenItems } from '../graphVisibility'
 import { reconcileGraph } from '../graphRefresh'
 import type {
-  CatalogueResource,
   MemoryGraphCursor,
   MemoryGraphEdge,
   MemoryGraphEntityKind,
@@ -373,6 +387,13 @@ const {
 const emit = defineEmits<{
   open: [id: string, node: MemoryGraphNode, relations: MemoryGraphRelation[]]
 }>()
+
+const densityModes = ['sparse', 'auto', 'dense'] as const
+const density = ref<GraphDensity>('auto')
+function setDensity(value: GraphDensity): void {
+  density.value = value
+  threeScene?.setDensity(value)
+}
 
 const ROOT_PAGE_SIZE = 500
 const AUTO_REFRESH_INTERVAL = 5 * 60_000
@@ -448,29 +469,15 @@ let resizeObserver: ResizeObserver | null = null
 let previousBodyOverflow: string | null = null
 let loadGeneration = 0
 let rootController: AbortController | null = null
-let thumbnailFrame: number | null = null
-let thumbnailPaintTimer: ReturnType<typeof setTimeout> | null = null
 const thumbnailBudget = clientThumbnailBudget()
 const thumbnailKeys = new Map<string, string>()
-const thumbnailResources = new Map<string, CatalogueResource>()
-const thumbnails = new GraphThumbnails(
-  (node, signal, generate) => agentId === null ? Promise.resolve(null)
-    : memoryService.graphFileThumbnail(node, agentId, signal, generate, thumbnailResources),
-  missing => {
-    scheduleThumbnailPaint()
-    if (missing) scheduleThumbnails()
-  },
-  thumbnailBudget * 2,
-  thumbnailBudget >= 1024 ? 24 : thumbnailBudget >= 256 ? 12 : thumbnailBudget >= 96 ? 8 : 4,
-)
+const thumbnails = new GraphThumbnails(scheduleThumbnails, thumbnailBudget * 2)
 const unsubscribeThumbnailReady = onThumbnailReady(ready => {
   if (ready.agentId !== agentId) return
-  for (const node of nodes.value.values()) {
-    if (((node.node_kind === 'file' || node.node_kind === 'document') && node.id === ready.itemId)
-      || (node.node_kind === 'attachment' && node.resource_uri === ready.resourceUri)) {
-      thumbnails.accept({ node, key: thumbnailKey(node) }, ready.blob)
-    }
-  }
+  const node = ready.itemId ? nodes.value.get(ready.itemId)
+    : ready.resourceUri && [...nodes.value.values()].find(node =>
+        node.node_kind === 'attachment' && node.resource_uri === ready.resourceUri)
+  if (node) thumbnails.accept(thumbnailKey(node), ready.blob)
 })
 
 const visibleNodes = computed(() => (
@@ -500,7 +507,7 @@ const branches = computed(() => {
 })
 const branchByAnchor = computed(() => new Map(branches.value.map(branch => [branch.anchorId, branch])))
 const layoutSignature = computed(() => JSON.stringify({
-  nodes: visibleNodes.value.map(node => [node.id, node.entity_kind, node.resource_uri, node.relation_count]),
+  nodes: visibleNodes.value.map(node => [node.id, node.entity_kind, node.resource_scheme ?? node.resource_uri, node.resource_root, node.relation_count]),
   edges: visibleEdges.value.map(edge => [edge.id, edge.source_item_id, edge.target_item_id, edge.relation_type, edge.suggested]),
 }))
 const collapsedMemberIds = computed(() => new Set(branches.value
@@ -640,8 +647,7 @@ function nodeRoleLabel(node: MemoryGraphNode): string {
 
 function nodeResourceKind(node: MemoryGraphNode): BrowserResourceKind | null {
   if (node.node_kind !== 'file' && node.node_kind !== 'attachment') return null
-  const resource = thumbnailResources.get(`${node.id}:${node.updated_at ?? node.activity_at}`)
-  return browserResourceKind(resource?.media_type ?? node.resource_media_type ?? '', resource?.name ?? node.title)
+  return browserResourceKind(node.resource_media_type ?? '', node.title)
 }
 
 function isAudioNode(node: MemoryGraphNode): boolean {
@@ -726,7 +732,6 @@ function nodePaintStyle(node: MemoryGraphNode, selected: boolean, palette: CSSSt
   const hideBorder = ['folder', 'directory', 'file', 'attachment'].includes(node.entity_kind)
   return {
     color: palette.getPropertyValue(`--solaire-${roleAccent(node.entity_kind)}-accent`).trim(),
-    opacity: selected ? 1 : MIN_NODE_OPACITY + freshness(node) * (1 - MIN_NODE_OPACITY),
     borderColor: geometric ? palette.getPropertyValue(`--solaire-${roleAccent(node.entity_kind)}-dark`).trim()
       : selected || isStructuralNode(node) ? ($q.dark.isActive ? '#ffffff' : '#263238')
         : node.source_managed ? '#90caf9' : 'rgba(255, 255, 255, 0.9)',
@@ -746,7 +751,7 @@ function edgePaintStyle(edge: MemoryGraphEdge, overviewMode: boolean, opacitySca
 
 function activityTimestamp(node: MemoryGraphNode): number {
   const timestamp = Date.parse(node.activity_at)
-  return Number.isFinite(timestamp) ? timestamp : Date.parse(node.created_at)
+  return Number.isFinite(timestamp) ? timestamp : Date.parse(node.created_at ?? '')
 }
 
 function freshness(node: MemoryGraphNode): number {
@@ -782,18 +787,6 @@ function scheduleThumbnails(): void {
   registerThumbnailTimeout(updateThreeThumbnails, 120)
 }
 
-function scheduleThumbnailPaint(): void {
-  if (thumbnailFrame !== null || thumbnailPaintTimer !== null) return
-  thumbnailPaintTimer = setTimeout(() => {
-    thumbnailPaintTimer = null
-    thumbnailFrame = requestAnimationFrame(paintThumbnails)
-  }, 80)
-}
-
-function paintThumbnails(): void {
-  thumbnailFrame = null
-  paintThreeThumbnails()
-}
 
 function mergeNodes(incoming: MemoryGraphNode[]): string[] {
   let next = nodes.value
@@ -906,6 +899,25 @@ function renderGraph(): void {
   void renderGraph3d()
 }
 
+function clearGraphData(): void {
+  thumbnails.clear()
+  threeScene?.setPreviews(new Map())
+  threeScene?.setData([], [], [], false, { nodes: [], edges: [], representatives: new Map() })
+  spatialHiddenCount.value = 0
+  cancelThreeLayout?.()
+  threeLayout = null
+  threeLayoutKey = []
+  threePoints.clear()
+  spatialGroupedCount.value = 0
+  threeHasMap.value = false
+  threeRenderGeneration++
+  thumbnailKeys.clear()
+  removeThumbnailTimeout()
+  nodes.value = new Map()
+  edges.value = new Map()
+  edgesTruncated.value = false
+}
+
 async function loadInitial(options: { preserveView?: boolean } = {}): Promise<void> {
   const preserveView = options.preserveView === true
   const preservedSelection = preserveView ? selectedNodeId.value : null
@@ -924,24 +936,8 @@ async function loadInitial(options: { preserveView?: boolean } = {}): Promise<vo
   threeChildren = null
   const controller = new AbortController()
   rootController = controller
-  thumbnails.clear()
-  threeScene?.setPreviews(new Map())
-  threeScene?.setData([], [], [], false, { nodes: [], edges: [], representatives: new Map() })
-  spatialHiddenCount.value = 0
-  cancelThreeLayout?.()
-  threeLayout = null
-  threeLayoutKey = []
-  threePoints.clear()
-  spatialGroupedCount.value = 0
-  threeHasMap.value = false
-  threeRenderGeneration++
-  thumbnailResources.clear()
-  thumbnailKeys.clear()
-  removeThumbnailTimeout()
-  nodes.value = new Map()
-  edges.value = new Map()
+  clearGraphData()
   selectedNodeId.value = preservedSelection
-  edgesTruncated.value = false
   error.value = null
   if (!preserveView) chartReady.value = agentId === null
   if (!preserveView) {
@@ -981,8 +977,14 @@ async function loadInitial(options: { preserveView?: boolean } = {}): Promise<vo
           return memoryService.saveGraphState(context, patch)
         },
       }
-      const current = new GraphStatePersistence(context, transport, positions => {
+      const current = new GraphStatePersistence(context, transport, (positions, reset) => {
         if (persistence !== current) return
+        // A retried reset must also reload the committed server geometry.
+        if (reset && !Object.keys(positions).length && nodes.value.values().next().value?.position_3d) {
+          threeHasMap.value = false
+          void loadInitial()
+          return
+        }
         for (const [key, point] of Object.entries(positions)) if (nodes.value.has(key)) branchLayout.positions.set(key, point)
       }, failure => { if (persistence === current) viewStateError.value = failure })
       persistence = current
@@ -998,8 +1000,8 @@ async function loadInitial(options: { preserveView?: boolean } = {}): Promise<vo
     let cursor: MemoryGraphCursor | null = null
     let loadNextPage = true
     const restoredResources = Object.entries(resourceBranches)
-    const savedThreeCamera = restoredResources.length ? threeCamera : null
-    if (savedThreeCamera) threeCamera = null
+    const savedThreeCamera = threeCamera
+    threeCamera = null
     const context = { agentId, query, topicItemId, contactItemId }
     const regions = new Graph3dChildren(
       (itemId, cursor, signal) => memoryService.expandGraphNode({ ...context, itemId, cursor, signal,
@@ -1021,6 +1023,8 @@ async function loadInitial(options: { preserveView?: boolean } = {}): Promise<vo
       },
     )
     threeChildren = regions
+    let batch: MemoryGraphPage | null = null
+    let lastPaint = 0
     while (loadNextPage) {
       const page = await memoryService.listGraphRoots({
         ...context,
@@ -1029,22 +1033,33 @@ async function loadInitial(options: { preserveView?: boolean } = {}): Promise<vo
         orderBy: 'hierarchy',
         deferResourceFiles: true,
         cursor,
-        includeMatchingRoots: true,
+        // Cross-page links arrive when the second endpoint becomes visible.
+        includeMatchingRoots: cursor !== null,
         includeSavedPositions: true,
         signal: controller.signal,
       })
       if (generation !== loadGeneration) return
-      mergeRootPage(page)
       loadNextPage = page.has_more && page.next_cursor !== null
       cursor = page.next_cursor
+      // Paint the first page immediately. Coalesce fast subsequent geometry
+      // pages so we do not rebuild all marker and link buffers every 500 nodes.
+      if (batch) {
+        batch.nodes.push(...page.nodes)
+        batch.edges.push(...page.edges)
+        batch.edges_truncated ||= page.edges_truncated
+        if (page.positions) Object.assign(batch.positions ??= {}, page.positions)
+      } else batch = page
+      if (loadNextPage && nodes.value.size && page.nodes[0]?.position_3d && batch.nodes.length < 4000
+        && performance.now() - lastPaint < 300) continue
+      mergeRootPage(batch)
+      batch = null
       {
         await nextTick()
         await initializeRenderer()
         if (generation !== loadGeneration) return
         await renderGraph3d()
         if (generation !== loadGeneration) return
-        // Yield for the first visible frame before fetching the next page.
-        // Only one placement worker runs at a time; retain reached positions.
+        lastPaint = performance.now()
         await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
       }
     }
@@ -1054,9 +1069,9 @@ async function loadInitial(options: { preserveView?: boolean } = {}): Promise<vo
         await regions.load(id, `restore-${page}`)
       }
     }
-    if (savedThreeCamera && generation === loadGeneration) {
+    if (savedThreeCamera && generation === loadGeneration && threeScene?.isOverview) {
       threeCamera = savedThreeCamera
-      threeScene?.restore(savedThreeCamera)
+      threeScene.restore(savedThreeCamera)
     }
     if (selectedNodeId.value !== null && !nodes.value.has(selectedNodeId.value)) {
       selectedNodeId.value = null
@@ -1066,6 +1081,10 @@ async function loadInitial(options: { preserveView?: boolean } = {}): Promise<vo
     renderGraph()
   } catch (caught) {
     if (generation === loadGeneration) {
+      if (isAxiosError(caught) && [401, 403].includes(caught.response?.status ?? 0)) {
+        clearGraphData()
+        closeInspector(false)
+      }
       error.value = caught
       layoutPending.value = false
       chartReady.value = true
@@ -1172,7 +1191,6 @@ async function refreshLatestRoots(force = false): Promise<void> {
     const next = reconcileGraph(current, baseline, snapshot, truncated)
     for (const id of current.nodes.keys()) if (!next.nodes.has(id)) {
       threeChildren?.forget(id)
-      thumbnailResources.delete(id)
     }
     for (const [id, pages] of regions) threeChildren?.reconcile(id, visited[id]!, null, pages)
     resourceBranches = threeChildren?.expanded ?? {}
@@ -1236,6 +1254,13 @@ async function resetPositions(): Promise<void> {
   const current = persistence
   removeSaveTimeout()
   current.resetPositions({ hidden_entity_kinds: [...hiddenEntityKinds.value], resource_branches: { ...resourceBranches } })
+  if (nodes.value.values().next().value?.position_3d) {
+    layoutPending.value = true
+    await current.flush()
+    if (persistence !== current) return
+    layoutPending.value = false
+    return
+  }
   branchLayout.clear()
   filteredLayout.clear()
   threePoints.clear()
@@ -1308,14 +1333,15 @@ async function renderGraph3d(fit = false, preserveView = false): Promise<void> {
   const instance = threeScene
   if (!instance) return
   const generation = ++threeRenderGeneration
-  const key = [layoutSignature.value, hiddenEntityKinds.value]
+  const prepared = persistence?.restoresPositions === false ? null : serverLayout(visibleNodes.value, generation)
+  const key = [prepared ? visibleNodes.value : layoutSignature.value, hiddenEntityKinds.value]
   if (key.some((value, index) => value !== threeLayoutKey[index])) {
     const reorganize = key[1] !== threeLayoutKey[1]
     cancelThreeLayout?.()
     threeLayoutKey = key
     layoutPending.value = visibleNodes.value.length > 0
     const layout = hiddenEntityKinds.value.size ? filteredLayout : branchLayout
-    threeLayout = new Promise<Graph3dLayoutResult | null>(resolve => {
+    threeLayout = prepared ? Promise.resolve(prepared) : new Promise<Graph3dLayoutResult | null>(resolve => {
       const worker = new Worker(new URL('../graph3d.worker.ts', import.meta.url), { type: 'module' })
       threeWorker = worker
       const finish = (result: Graph3dLayoutResult | null): void => {
@@ -1354,24 +1380,37 @@ async function renderGraph3d(fit = false, preserveView = false): Promise<void> {
   const members = new Map(branches.value.filter(branch => !expandedBranches.value.has(branch.anchorId))
     .map(branch => [branch.anchorId, branch.memberIds.length]))
   const palette = getComputedStyle(threeElement.value!)
+  const paints = new Map<string, ReturnType<typeof nodePaintStyle>>()
   const markers = renderedNodes.value.flatMap(node => {
     const point = threePoints.get(node.id)
     if (!point) return []
     const grouped = members.get(node.id) ?? 0
-    const paint = nodePaintStyle(node, false, palette)
+    const key = `${node.entity_kind}:${node.source_managed}`
+    if (!paints.has(key)) {
+      paints.set(key, nodePaintStyle(node, false, palette))
+      paints.set(key + ':selected', nodePaintStyle(node, true, palette))
+    }
     return [{ id: node.id, title: node.title, point, grouped, hiddenMass: hiddenItems.value.mass.get(node.id) ?? 0,
-      ...paint, selectedBorderColor: nodePaintStyle(node, true, palette).borderColor,
+      ...paints.get(key)!, opacity: MIN_NODE_OPACITY + freshness(node) * (1 - MIN_NODE_OPACITY),
+      selectedBorderColor: paints.get(key + ':selected')!.borderColor,
       symbol: nodeSymbol(node), size: nodeBaseSymbolSize(node),
       shape: node.entity_kind === 'memory' ? 0 : node.entity_kind === 'topic' ? 1 : 2,
       priority: node.id === selectedNodeId.value ? 100 : grouped ? 30 : graphNodeLevel(node) === 0 ? 40
         : isStructuralNode(node) ? 10 : graphNodeLevel(node) === 1 ? 8 : 0 }]
   })
+  instance.setDensity(density.value)
   instance.setTheme($q.dark.isActive ? solaire.gray.light : solaire.gray.dark)
   const edgeOpacityScale = Math.min(1, Math.sqrt(200 / Math.max(1, renderedEdges.value.length)))
   const curvatures = parallelEdgeCurvatures()
+  const edgeStyles = new Map<string, ReturnType<typeof edgePaintStyle>>()
   instance.setData(markers, renderedEdges.value.map(edge => {
-    const detail = edgePaintStyle(edge, false, edgeOpacityScale, palette)
-    const overview = edgePaintStyle(edge, true, edgeOpacityScale, palette)
+    const key = `${edge.relation_type}:${edge.confidence}:${edge.suggested}`
+    if (!edgeStyles.has(key)) {
+      edgeStyles.set(key, edgePaintStyle(edge, false, edgeOpacityScale, palette))
+      edgeStyles.set(key + ':overview', edgePaintStyle(edge, true, edgeOpacityScale, palette))
+    }
+    const detail = edgeStyles.get(key)!
+    const overview = edgeStyles.get(key + ':overview')!
     return { source: edge.source_item_id, target: edge.target_item_id, ...detail, type: edge.relation_type,
       width: detail.width * 1.25, curvature: curvatures.get(edge.id) ?? 0.22,
       overviewStyle: { width: overview.width * 2.25, opacity: overview.opacity }, suggested: edge.suggested }
@@ -1384,7 +1423,7 @@ async function renderGraph3d(fit = false, preserveView = false): Promise<void> {
   instance.setSelected(selectedNodeId.value)
   layoutPending.value = false
   chartReady.value = true
-  if (!hiddenEntityKinds.value.size) {
+  if (!prepared && !hiddenEntityKinds.value.size) {
     stagePositions()
     scheduleViewSave()
   }
@@ -1424,21 +1463,17 @@ function updateThreeThumbnails(): void {
       || (node.node_kind !== 'file' && node.node_kind !== 'attachment' && node.node_kind !== 'document')) continue
     if (point.x < 0 || point.x > viewportSize.width || point.y < 0 || point.y > viewportSize.height) continue
     const key = thumbnailKey(node)
-    if (thumbnails.unavailable(key)) continue
+    if (!thumbnails.url(key)) continue
     candidates.push({ node, key, distance: selectedNodeId.value === id ? -1
       : Math.hypot(point.x - viewportSize.width / 2, point.y - viewportSize.height / 2) })
   }
   thumbnailKeys.clear()
   const wanted = candidates.sort((a, b) => a.distance - b.distance).slice(0, thumbnailBudget)
   for (const candidate of wanted) thumbnailKeys.set(candidate.node.id, candidate.key)
-  thumbnails.update(wanted)
   paintThreeThumbnails()
 }
 
 function paintThreeThumbnails(): void {
-  // Resource metadata may resolve after placement; replace its glyph without
-  // changing positions, the camera, node sizes or the thumbnail lifecycle.
-  threeScene?.setSymbols(new Map(renderedNodes.value.map(node => [node.id, nodeSymbol(node)])))
   const previews = new Map<string, Graph3dPreview>()
   for (const [id, key] of thumbnailKeys) {
     const url = thumbnails.url(key)
@@ -1546,9 +1581,6 @@ onUnmounted(() => {
   removeSaveTimeout()
   unsubscribeThumbnailReady()
   thumbnails.clear()
-  thumbnailResources.clear()
-  if (thumbnailPaintTimer !== null) clearTimeout(thumbnailPaintTimer)
-  if (thumbnailFrame !== null) cancelAnimationFrame(thumbnailFrame)
   websocket.offEvent('memory', 'invalidate', invalidateAccess)
   for (const action of ['update', 'delete', 'invalidate']) websocket.offEvent('document', action, invalidateAccess)
   websocket.offConnect(onGraphReconnect)
@@ -1789,11 +1821,8 @@ onUnmounted(() => {
 }
 
 .memory-graph__navigation-hint {
-  position: absolute;
-  bottom: 8px;
-  left: 12px;
-  right: 12px;
-  pointer-events: none;
+  flex: none;
+  padding: 6px 12px;
   font-size: 11px;
   color: var(--solaire-gray-accent);
 }

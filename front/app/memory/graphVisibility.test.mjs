@@ -80,6 +80,11 @@ test('hidden parent cycles and offscreen spatial groups can still reach a confir
     [edge('a', 'visible'), edge('group', 'visible')], new Set(['visible']), new Map([['a', 'group'], ['b', 'group']]))
   assert.equal(spatial.mass.get('visible'), 2)
   assert.equal(spatial.hiddenCount, 2)
+  const compact = [node('visible'), { id: 'group', virtual: true, population: 2 }]
+  assert.deepEqual(graphHiddenItems(compact, [edge('group', 'visible')], new Set(['visible'])), spatial)
+  const overview = graphHiddenItems(compact, [], new Set(['visible', 'group']))
+  assert.equal(overview.hiddenCount, 2)
+  assert.equal(overview.mass.get('group'), 2)
 })
 
 test('large folded populations preserve all mass and grow monotonically up to exactly four times the normal diameter', () => {

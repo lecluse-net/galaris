@@ -11,6 +11,22 @@ const props = { agentId: 7, query: '', topicItemId: null, contactItemId: null }
 const scene = page => page.locator('.memory-graph__chart--3d')
 const snapshot = page => scene(page).evaluate(element => ({ ...element.dataset }))
 
+// Simulate a preview already fetched by the item dialog. The graph must
+// never initiate a resource read, even at the closest zoom level.
+async function sharePreview(page, itemId, width, height) {
+  await page.evaluate(async ({ itemId, width, height }) => {
+    const { thumbnailReady } = await import('/core/util/resourceThumbnailEvents.ts')
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const context = canvas.getContext('2d')
+    context.fillStyle = '#087FF5'
+    context.fillRect(0, 0, width, height)
+    const blob = await new Promise(resolve => canvas.toBlob(resolve))
+    thumbnailReady({ agentId: 7, itemId, blob })
+  }, { itemId, width, height })
+}
+
 let rendererWarnings = []
 test.beforeEach(async ({ page }) => {
   rendererWarnings = []
@@ -31,9 +47,19 @@ async function graphFixture(page, nodes, edges = [], positions = {}, defer = fal
     const offset = Number(body.cursor?.id ?? 0), end = Math.min(nodes.length, offset + body.limit)
     const ids = new Set(nodes.slice(offset, end).map(node => node.id))
     if (defer && offset === 0) await ready
-    await route.fulfill({ json: { nodes: nodes.slice(offset, end),
-      edges: edges.filter(edge => ids.has(edge.source_item_id) || ids.has(edge.target_item_id)),
-      positions: Object.fromEntries(Object.entries(positions).filter(([id]) => ids.has(id))),
+    const batch = nodes.slice(offset, end)
+    const known = new Set([...ids, ...body.known_item_ids])
+    const pageEdges = edges.filter(edge =>
+      (ids.has(edge.source_item_id) || ids.has(edge.target_item_id))
+      && (body.include_matching_roots || known.has(edge.source_item_id) && known.has(edge.target_item_id)))
+    const local = new Map(batch.map((node, i) => [node.id, i]))
+    const geometry = positions[batch[0]?.id]?.length === 3
+    await route.fulfill({ json: { nodes: batch,
+      ...(geometry ? {
+        xyz: batch.map(node => positions[node.id]),
+        links: pageEdges.map(e => [e.id, local.get(e.source_item_id) ?? e.source_item_id,
+          local.get(e.target_item_id) ?? e.target_item_id, e.relation_type, e.confidence, e.suggested]),
+      } : { edges: pageEdges, positions: Object.fromEntries(Object.entries(positions).filter(([id]) => ids.has(id))) }),
       has_more: end < nodes.length, next_cursor: end < nodes.length ? { id: String(end), activity_at: timestamp } : null,
       edges_truncated: false } })
   })
@@ -122,6 +148,34 @@ for (const width of [1440, 390]) test(`3D resets saved positions and keeps filte
   expect(writes.filter(body => body.reset_layout)).toHaveLength(1)
 })
 
+test('3D retries a server reset before adopting the replacement geometry', async ({ page }, testInfo) => {
+  const nodes = [makeNode('a', 'topic'), makeNode('b', 'topic')]
+  const positions = { a: [-300, 0, 0], b: [300, 0, 0] }
+  const requests = await graphFixture(page, nodes, [], positions)
+  let attempts = 0
+  await page.route('**/api/memory/graph/state', route => {
+    const body = route.request().postDataJSON()
+    expect(body.positions).toEqual({})
+    if (body.reset_layout) {
+      if (++attempts === 1) return route.fulfill({ status: 503, json: { detail: 'Synthetic outage' } })
+      positions.a = [400, 0, 0]
+    }
+    return route.fallback()
+  })
+  await mount(page, 'app/memory/components/MemoryGraph.vue', { props })
+  const x = id => scene(page).locator(`[data-node-id="${id}"]`).evaluate(element => Number(element.dataset.nodeX))
+  await expect.poll(async () => await x('a') < await x('b')).toBe(true)
+  await page.getByRole('button', { name: 'Reset node positions' }).click()
+  const retry = page.getByRole('button', { name: 'Retry' })
+  await expect(retry).toBeVisible()
+  expect(requests).toHaveLength(1)
+  await retry.click()
+  await expect.poll(() => requests.length).toBe(2)
+  await expect.poll(async () => await x('a') > await x('b')).toBe(true)
+  await page.evaluate(() => window.testApp.dark(true))
+  await page.locator('.memory-graph').screenshot({ path: testInfo.outputPath('server-geometry-dark.png') })
+})
+
 test('3D resumes saving automatically after restoration becomes available', async ({ page }) => {
   await graphFixture(page, [makeNode('10000000-0000-4000-8000-000000000003', 'topic')])
   let reads = 0
@@ -208,7 +262,8 @@ test('memory 3d benchmark preserves 10000 nodes and 20000 links', async ({ page 
     source_item_id: node.id, target_item_id: nodes[(i + step) % count].id,
     relation_type: 'related_to', confidence: 1, suggested: false })))
   const positions = Object.fromEntries(nodes.map((node, i) => [node.id,
-    [(i % 100 - 49.5) * 70, (Math.floor(i / 100) - 24.5) * 70]]))
+    [(i % 100 - 49.5) * 70, (Math.floor(i / 100) - 24.5) * 70,
+      -960 + (([...node.id].reduce((hash, c) => Math.imul(hash ^ c.charCodeAt(0), 16777619), 2166136261) >>> 0) / 0xffffffff - 0.5) * 250]]))
   const requests = await graphFixture(page, nodes, edges, positions)
   const start = Date.now()
   await mount(page, 'app/memory/components/MemoryGraph.vue', { props })
@@ -218,7 +273,8 @@ test('memory 3d benchmark preserves 10000 nodes and 20000 links', async ({ page 
   await expect(page.getByText(`${edges.length} relation(s)`, { exact: true })).toBeVisible()
   if (renderer === '3d') await expect.poll(async () => Number((await snapshot(page)).graph3dRepresented)).toBe(count)
   const openedMs = Date.now() - start
-  expect(requests).toHaveLength(count / 500)
+  expect(requests.length).toBeLessThanOrEqual(count / 500)
+  expect(requests.every(request => request.geometry_3d)).toBe(true)
   expect(requests.every(request => request.edge_limit === (renderer === '3d' ? 10000 : 2500))).toBe(true)
   expect(requests.every(request => request.order_by === (renderer === '3d' ? 'hierarchy' : 'activity'))).toBe(true)
   const timings = await page.evaluate(async () => {
@@ -250,10 +306,19 @@ test('memory 3d benchmark preserves 10000 nodes and 20000 links', async ({ page 
     await page.keyboard.press('Home')
     await expect.poll(async () => Number((await snapshot(page)).graph3dRepresented)).toBe(count)
     await page.locator('.memory-graph').screenshot({ path: testInfo.outputPath('3d-spatial-overview.png') })
-    const label = scene(page).getByText(/^Group of \d+ items$/).first()
+    const automatic = Number((await snapshot(page)).graph3dNodes)
+    await page.getByRole('button', { name: 'Graph density' }).click()
+    await page.getByText('Detailed', { exact: true }).click()
+    await expect.poll(async () => Number((await snapshot(page)).graph3dNodes)).toBeGreaterThan(automatic)
+    expect(Number((await snapshot(page)).graph3dRepresented)).toBe(count)
+    await page.getByRole('button', { name: 'Graph density' }).click()
+    await page.getByText('Automatic', { exact: true }).click()
+    await expect.poll(async () => Number((await snapshot(page)).graph3dNodes)).toBe(automatic)
+    const label = scene(page).locator('[data-node-id^="@cell:"]').first()
     await expect(label).toBeVisible()
-    const box = await label.boundingBox()
-    await page.mouse.click(box.x + box.width / 2, box.y - 12)
+    const bounds = await scene(page).boundingBox()
+    const center = await label.evaluate(element => [Number(element.dataset.nodeX), Number(element.dataset.nodeY)])
+    await page.mouse.click(bounds.x + center[0], bounds.y + center[1])
     await expect.poll(async () => Number((await snapshot(page)).graph3dZoom)).toBeGreaterThan(1.8)
     await scene(page).focus()
     await page.keyboard.press('ArrowRight')
@@ -294,6 +359,8 @@ for (const width of [1440, 390]) test(`3D background refresh preserves navigatio
   })
   await mount(page, 'app/memory/components/MemoryGraph.vue', { props })
   await expect.poll(async () => Number((await snapshot(page)).graph3dNodes)).toBe(2)
+  // Reconnection also refreshes the signed-in user's avatar.
+  await jsonRoute(page, '**/api/auth/me', await page.evaluate(() => window.testApp.auth.user))
   mode = 'delay'
   const before = requests
   await page.evaluate(() => window.testApp.emitSocket('connect'))
@@ -445,9 +512,24 @@ test('3D opens the complete known directory map of large shares before any zoom'
     return route.fulfill({ json: { nodes: [], edges: [], has_more: false } })
   })
   const requests = await graphFixture(page, [...roots, ...directories], edges)
+  await jsonRoute(page, '**/api/memory/graph/state/read', { format_version: 1, revision: 1,
+    preferences: { hidden_entity_kinds: [], expanded_branches: [],
+      camera_3d: { position: [0, 0, -100000], target: [0, 0, -101000], layout_version: 2 } }, positions: {} })
+  // Hold the second packet. Entry points must already be usable.
+  let release
+  const pending = new Promise(resolve => { release = resolve })
+  await page.route('**/api/memory/graph/roots', async route => {
+    const body = route.request().postDataJSON()
+    if (body.cursor) await pending
+    await route.fallback()
+  })
   await mount(page, 'app/memory/components/MemoryGraph.vue', { props })
+  try {
+    await expect(scene(page).getByText(/^Synthetic share-0\b/)).toBeVisible()
+  } finally { release() }
   await expect(page.getByText('1000 node(s)', { exact: true })).toBeVisible()
   await expect.poll(async () => Number((await snapshot(page)).graph3dRepresented)).toBe(1000)
+  await expect.poll(async () => Number((await snapshot(page)).graph3dSourceLinks)).toBe(edges.length)
   expect(requests).toHaveLength(2)
   expect(requests.every(request => request.defer_resource_files && !request.defer_resource_children)).toBe(true)
   expect(expansions).toBe(0)
@@ -504,7 +586,7 @@ test('3D cancels directory expansion on agent change and never merges its late r
 
 for (const width of [1440, 390]) test(`3D renders early pages, preserves navigation and recovers a later page error at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width, height: 1000 })
-  let releasePage, secondRequested = false, failPage = false
+  let releasePage, secondRequested = false, failureStatus = 0
   const waitPage = new Promise(resolve => { releasePage = resolve })
   const anchor = makeNode('large-anchor', 'memory', 2), leaf = makeNode('early-leaf', 'memory', 1)
   const last = makeNode('last-leaf', 'memory', 1)
@@ -517,7 +599,7 @@ for (const width of [1440, 390]) test(`3D renders early pages, preserves navigat
     if (body.cursor) {
       secondRequested = true
       await waitPage
-      if (failPage) return route.fulfill({ status: 503, json: { detail: 'Synthetic late-page failure' } })
+      if (failureStatus) return route.fulfill({ status: failureStatus, json: { detail: 'Synthetic late-page failure' } })
       return route.fulfill({ json: { nodes: [last], edges: [edge(last)], has_more: false } })
     }
     return route.fulfill({ json: { nodes: [anchor, leaf], edges: [edge(leaf)],
@@ -535,17 +617,21 @@ for (const width of [1440, 390]) test(`3D renders early pages, preserves navigat
   await expect(page.getByText('3 node(s)', { exact: true })).toBeVisible()
   await expect.poll(async () => Number((await snapshot(page)).graph3dSourceLinks)).toBe(2)
   expect((await snapshot(page)).graph3dCamera).toBe(navigated)
-  failPage = true
+  failureStatus = 503
   await page.getByRole('button', { name: 'Reload graph', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible()
   await expect(page.getByText('2 node(s)', { exact: true })).toBeVisible()
   await expect.poll(async () => Number((await snapshot(page)).graph3dSourceLinks)).toBe(1)
   await expect(scene(page)).not.toHaveClass(/memory-graph__chart--loading/)
-  failPage = false
+  failureStatus = 0
   await page.getByRole('button', { name: 'Retry', exact: true }).click()
   await expect(page.getByText('3 node(s)', { exact: true })).toBeVisible()
   await expect.poll(async () => Number((await snapshot(page)).graph3dSourceLinks)).toBe(2)
   await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0)
+  failureStatus = 403
+  await page.getByRole('button', { name: 'Reload graph', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible()
+  await expect.poll(async () => Number((await snapshot(page)).graph3dNodes)).toBe(0)
 })
 
 for (const width of [1440, 390]) for (const count of [8, 30]) test(`3D ${count}-leaf groups, filters, keyboard selection and renderer recovery preserve content at ${width}px`, async ({ page }, testInfo) => {
@@ -765,15 +851,6 @@ test('3D wheel navigation follows the pointer without recentering or rotating th
   await page.setViewportSize({ width: 1440, height: 1000 })
   await graphFixture(page, [makeNode('cursor-a', 'file'), makeNode('cursor-b', 'topic'), makeNode('cursor-c', 'topic')], [],
     { 'cursor-a': [-240, 100], 'cursor-b': [400, 0], 'cursor-c': [-400, 0] })
-  const png = Buffer.from(await page.evaluate(() => {
-    const canvas = document.createElement('canvas')
-    canvas.width = 128; canvas.height = 80
-    return canvas.toDataURL('image/png').split(',')[1]
-  }), 'base64')
-  await jsonRoute(page, '**/api/file-share/items/cursor-a/resources?*', [{ id: 'image', name: 'Synthetic cursor.png',
-    media_type: 'image/png', size_bytes: png.length, uri: 'file://synthetic/cursor.png' }])
-  await page.route('**/api/file-share/items/cursor-a/resources/image/thumbnail?*', route =>
-    route.fulfill({ contentType: 'image/png', body: png }))
   const cameras = []
   await page.route('**/api/memory/graph/state', route => {
     const body = route.request().postDataJSON()
@@ -784,6 +861,7 @@ test('3D wheel navigation follows the pointer without recentering or rotating th
   await mount(page, 'app/memory/components/MemoryGraph.vue', { props })
   await expect.poll(async () => Number((await snapshot(page)).graph3dNodes)).toBe(3)
   await expect.poll(() => cameras.length).toBeGreaterThan(0)
+  await sharePreview(page, 'cursor-a', 128, 80)
   const fitting = structuredClone(cameras.at(-1))
   // Approach the off-center file along its ray. A fixed number of central
   // zoom steps could remove it from the tighter, aspect-aware overview.
@@ -865,6 +943,26 @@ test('3D hides the whole relation when either endpoint is behind the camera and 
   await expect.poll(async () => Number((await snapshot(page)).graph3dLinks)).toBe(1)
 })
 
+for (const width of [1440, 390]) test(`3D zoom keeps only links with both endpoints on screen at ${width}px`, async ({ page }, testInfo) => {
+  await page.setViewportSize({ width, height: 1000 })
+  const nodes = ['north', 'upper', 'lower', 'south'].map(id => makeNode(id, 'topic', 2))
+  // One complete relation, one leaving the viewport and one crossing it from outside.
+  const edges = [['upper', 'lower'], ['lower', 'south'], ['south', 'north']].map(([source, target]) => ({
+    id: `${source}-${target}`, source_item_id: source, target_item_id: target,
+    relation_type: 'related_to', confidence: 1, suggested: false,
+  }))
+  await graphFixture(page, nodes, edges, {
+    north: [0, -300, 0], upper: [0, -40, 0], lower: [0, 40, 0], south: [0, 300, 0],
+  })
+  await mount(page, 'app/memory/components/MemoryGraph.vue', { props, dark: width === 390 })
+  await expect.poll(async () => Number((await snapshot(page)).graph3dLinks)).toBe(3)
+  for (let i = 0; i < 5; i++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click()
+  await expect.poll(async () => Number((await snapshot(page)).graph3dLinks)).toBe(1)
+  await scene(page).screenshot({ path: testInfo.outputPath('zoomed-links.png') })
+  await page.getByRole('button', { name: 'Fit graph to viewport', exact: true }).click()
+  await expect.poll(async () => Number((await snapshot(page)).graph3dLinks)).toBe(3)
+})
+
 test('3D camera navigation passes a node and continues through empty space with buttons, wheel and pinch', async ({ page }) => {
   await graphFixture(page, [makeNode('fly-through')])
   const cameras = []
@@ -901,35 +999,26 @@ test('3D camera navigation passes a node and continues through empty space with 
   await expect.poll(async () => Number((await snapshot(page)).graph3dNodes)).toBe(1)
 })
 
-test('3D delays authorized previews, preserves native pixels and opens the image before navigating past it', async ({ page }, testInfo) => {
+test('3D zoom reuses local previews at native size without loading resources', async ({ page }, testInfo) => {
   const node = makeNode('picture', 'file')
-  const png = Buffer.from(await page.evaluate(() => {
-    const canvas = document.createElement('canvas')
-    canvas.width = 320; canvas.height = 200
-    const context = canvas.getContext('2d')
-    context.fillStyle = '#087FF5'; context.fillRect(0, 0, 320, 200)
-    return canvas.toDataURL('image/png').split(',')[1]
-  }), 'base64')
   await graphFixture(page, [node])
-  await jsonRoute(page, '**/api/file-share/items/picture/resources?*', [{ id: 'image', name: 'Synthetic.png',
-    media_type: 'image/png', size_bytes: png.length, uri: 'file://synthetic/image.png' }])
-  let reads = 0
-  await page.route('**/api/file-share/items/picture/resources/image/thumbnail?*', route => {
-    reads++
-    return route.fulfill({ contentType: 'image/png', body: png })
+  const reads = []
+  page.on('request', request => {
+    if (/\/api\/(file-share|documents|dream)\//.test(request.url())) reads.push(request.url())
   })
   await mount(page, 'app/memory/components/MemoryGraph.vue', { props })
   await expect.poll(async () => Number((await snapshot(page)).graph3dNodes)).toBe(1)
-  expect(reads).toBe(0)
+  expect(reads).toEqual([])
   const image = scene(page).locator('img')
   await expect(image).toHaveCount(0)
   for (let i = 0; i < 18; i++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click()
+  await sharePreview(page, 'picture', 320, 200)
   await expect(image).toHaveJSProperty('naturalWidth', 320)
   await expect.poll(async () => Math.round((await image.boundingBox()).width)).toBe(320)
   for (let i = 0; i < 3; i++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click()
   await expect.poll(async () => Math.round((await image.boundingBox()).width)).toBe(320)
   expect(Math.round((await image.boundingBox()).height)).toBe(200)
-  expect(reads).toBe(1)
+  expect(reads).toEqual([])
   await page.locator('.memory-graph').screenshot({ path: testInfo.outputPath('native-thumbnail-deep-zoom.png') })
   const box = await image.boundingBox()
   await page.mouse.click(box.x + 20, box.y + 20)

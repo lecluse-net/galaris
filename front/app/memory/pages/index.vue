@@ -580,6 +580,12 @@ function scheduleSearch(): void {
   void searchSafely(true)
 }
 
+watch(activeTab, tab => {
+  if (store.setListVisible(tab === 'list')) void searchSafely()
+}, { flush: 'sync' })
+store.setListVisible(true)
+onBeforeUnmount(() => { store.setListVisible(false) })
+
 let filterOptionsVersion = 0
 onBeforeUnmount(() => { filterOptionsVersion += 1 })
 async function loadFilterOptions(agentId: number | null): Promise<void> {

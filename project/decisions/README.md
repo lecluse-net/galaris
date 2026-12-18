@@ -491,3 +491,4 @@ nouvelle décision plutôt que réécrite silencieusement si le choix change.
 - [0293 — Goal tracking references and continuity synthesis](0293-goal-tracking-reference-and-synthesis.md)
 - [0339 — Effective sharing access](0339-effective-sharing-access.md)
 - [0340 — Agent execution control and durable text replay](0340-agent-execution-journal.md)
+- [0344 — Persistent geometry for private memory graphs](0344-memory-graph-geometry.md)

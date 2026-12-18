@@ -7,6 +7,20 @@ const state = (revision = 0) => ({ format_version: 1, revision, preferences: {
   hidden_entity_kinds: [], expanded_branches: [], camera: null,
 }, positions: {} })
 
+test('an earlier 3D camera does not discard personal anchors and filters', async () => {
+  const view = state(4)
+  view.preferences.hidden_entity_kinds = ['file']
+  view.preferences.camera_3d = { position: [1, 2, 3], target: [0, 0, 0], layout_version: 1 }
+  const controller = new GraphStatePersistence(context, {
+    readGraphState: async () => view,
+    saveGraphState: async () => assert.fail('Loading a valid earlier camera must not reset positions'),
+  }, () => {}, assert.ifError)
+  const preferences = await controller.load()
+  assert.equal(controller.restoresPositions, true)
+  assert.deepEqual(preferences.hidden_entity_kinds, ['file'])
+  await controller.flush()
+})
+
 test('saves only new positions in bounded batches and independent preference fields', async () => {
   const calls = []
   const saved = []

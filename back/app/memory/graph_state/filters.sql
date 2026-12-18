@@ -5,6 +5,16 @@ WHERE (m.valid_from IS NULL OR m.valid_from <= statement_timestamp())
       ) ELSE m.owner_agent_id=$1 OR (m.source_managed AND m.owner_agent_id IS NULL AND m.owner_user_id IS NULL)
       END
   AND m.managed_source_kind IS DISTINCT FROM 'agent'
+  -- An incomplete evidence projection is not a graph node. Inspect only
+  -- persisted Memory provenance, without opening any referenced source.
+  AND (NOT (m.metadata ?| ARRAY['evidence_validator','source_evidence'])
+       OR EXISTS (SELECT FROM public.memory_sources s WHERE s.item_id=m.id))
+  AND NOT EXISTS (
+      SELECT FROM public.memory_sources s WHERE s.item_id=m.id
+        AND s.metadata ?| ARRAY['evidence_validator','source_evidence']
+        AND CASE WHEN jsonb_typeof(s.metadata->'source_evidence')='array'
+                 THEN jsonb_array_length(s.metadata->'source_evidence')=0 ELSE true END
+  )
   AND (m.node_kind <> 'document' OR EXISTS (
       SELECT FROM public.documents d WHERE d.id = m.id AND d.deleted_at IS NULL
         AND d.document_format NOT IN ('data','dataset','process')

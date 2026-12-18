@@ -6,7 +6,7 @@ export class Graph3dGlyphs {
   readonly texture: CanvasTexture
   private readonly canvas = document.createElement('canvas')
   private readonly context: CanvasRenderingContext2D
-  private readonly entries = new Map<string, { index: number; colored: number }>()
+  private readonly entries = new Map<string, { index: number; colored: number; ready: boolean }>()
   private readonly pending = new Set<HTMLImageElement>()
   private disposed = false
 
@@ -19,11 +19,11 @@ export class Graph3dGlyphs {
     this.texture.generateMipmaps = false
   }
 
-  get(symbol: string): { index: number; colored: number } {
+  get(symbol: string): { index: number; colored: number } | null {
     const existing = this.entries.get(symbol)
-    if (existing) return existing
+    if (existing) return existing.ready ? existing : null
     if (this.entries.size >= 64) throw new Error('Memory graph glyph atlas capacity exceeded')
-    const entry = { index: this.entries.size, colored: Number(symbol.startsWith('image://')) }
+    const entry = { index: this.entries.size, colored: Number(symbol.startsWith('image://')), ready: false }
     this.entries.set(symbol, entry)
     const image = new Image()
     this.pending.add(image)
@@ -31,6 +31,7 @@ export class Graph3dGlyphs {
       this.pending.delete(image)
       if (this.disposed) return
       this.context.drawImage(image, entry.index % 8 * 128, Math.floor(entry.index / 8) * 128, 128, 128)
+      entry.ready = true
       this.texture.needsUpdate = true
       this.repaint()
     }
@@ -43,12 +44,14 @@ export class Graph3dGlyphs {
       this.context.strokeStyle = '#ffffff'
       this.context.lineWidth = 6
       this.context.strokeRect(x + 28, y + 12, 72, 104)
+      entry.colored = 0
+      entry.ready = true
       this.texture.needsUpdate = true
       this.repaint()
     }
     if (entry.colored) image.src = symbol.slice('image://'.length)
     else image.src = this.pathImage(symbol.slice('path://'.length))
-    return entry
+    return null
   }
 
   private pathImage(data: string): string {

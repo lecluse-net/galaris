@@ -582,7 +582,7 @@ test('graph errors can be retried and late branches cannot cross an agent change
   await expect(graph).toHaveAttribute('aria-description', 'Synthetic recovered memory')
 })
 
-test('opening memory selects an agent and loads its results and filters only once', async ({ page }) => {
+test('opening memory loads the list once and defers graph filter changes until returning', async ({ page }) => {
   const { item } = await memoryItemFixtures(page)
   const requests = { filters: 0, results: 0 }
   await page.route('**/api/memory/filter-options?*', route => {
@@ -599,6 +599,18 @@ test('opening memory selects an agent and loads its results and filters only onc
   await mount(page, 'app/memory/pages/index.vue', { privileges: ['MEMORY_ACCESS'] })
   await expect(page.getByText('Current memory', { exact: true }).first()).toBeVisible()
   expect(requests).toEqual({ filters: 2, results: 2 })
+  const queries = []
+  await page.route('**/api/memory/graph/roots', route => {
+    queries.push(route.request().postDataJSON().query)
+    return route.fulfill({ json: { nodes: [], edges: [], has_more: false } })
+  })
+  await page.getByRole('tab', { name: 'Graph', exact: true }).click()
+  await page.getByPlaceholder('Search titles, keywords, and content').fill('Synthetic graph query')
+  await expect.poll(() => queries.at(-1)).toBe('Synthetic graph query')
+  expect(requests.results).toBe(2)
+  await page.getByRole('tab', { name: 'List', exact: true }).click()
+  await expect.poll(() => requests.results).toBe(3)
+  await expect(page.getByText('Current memory', { exact: true }).first()).toBeVisible()
 })
 
 test.describe('Galaris global calendar with a different browser timezone', () => {

@@ -158,17 +158,152 @@ async fn postgres_memory_graph_roots_http() -> Result<(), Box<dyn std::error::Er
     assert_eq!(two["edges"][0]["source_item_id"], json!(first));
     assert_eq!(two["positions"], json!({}));
     assert!(!two.to_string().contains(&hidden.to_string()));
+    // The preview and first full page do not request links to later pages.
+    // Expanding the page must keep the preview's anchor and add local links.
+    let geometry = json!({"agent_id":f.agent,"query":query,"geometry_3d":true,
+        "order_by":"hierarchy","defer_resource_files":true,"include_matching_roots":true,"limit":2});
+    let mut local = geometry.clone();
+    local["include_matching_roots"] = json!(false);
+    local["limit"] = json!(1);
+    let (a, b) = tokio::join!(read(local.clone()), read(local.clone()));
+    let preview = a?;
+    assert_eq!(preview, b?);
+    assert_eq!(preview["links"], json!([]));
+    assert_eq!(preview["has_more"], true);
+    local["limit"] = json!(2);
+    let first_page = read(local).await?;
+    assert_eq!(first_page["xyz"][0], preview["xyz"][0]);
+    assert_eq!(first_page["links"].as_array().unwrap().len(), 1);
+    assert!(!first_page.to_string().contains(&hidden.to_string()));
+    assert_eq!(first_page["xyz"][0][0], 4.0);
+    assert_eq!(first_page["xyz"][0][1], 7.0);
+    let z = first_page["xyz"][0][2].as_f64().unwrap();
+    assert!(first_page["xyz"][1][2].as_f64().unwrap() < z);
+    assert!(
+        first_page["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e[1] == 0 && e[2] == 1 && e[3] == "parent_of")
+    );
+    let mut next_page = geometry.clone();
+    next_page["cursor"] = first_page["next_cursor"].clone();
+    let remaining = read(next_page).await?;
+    assert_eq!(remaining["nodes"][0]["id"], json!(last));
+    assert_eq!(remaining["links"][0][1], json!(first));
+    assert_eq!(remaining["links"][0][2], 0);
+    assert_eq!(remaining["links"][0][3], "mentions");
+    assert_eq!(read(geometry.clone()).await?["xyz"], first_page["xyz"]);
+    let stored: Vec<(Uuid, f64, i32)> = sqlx::query_as(
+        "SELECT node_key,z,layout_version FROM public.memory_graph_positions p
+         JOIN public.memory_graph_views v ON v.id=p.view_id WHERE v.agent_id=$1 AND v.user_id=$2",
+    )
+    .bind(f.agent)
+    .bind(f.user)
+    .fetch_all(&f.pool)
+    .await?;
+    assert_eq!(stored.len(), 3);
+    assert!(stored.contains(&(first, z, 1)));
+    assert_eq!(
+        read(json!({"agent_id":f.agent,"geometry_3d":true,"query":"unmatchedsynthetic"})).await?["xyz"],
+        json!([])
+    );
+    // Neither a cached position nor an unmanaged item bypasses a new source
+    // requirement. Check both the on-page item and a cross-page link.
+    sqlx::query(
+        "UPDATE public.memory_items SET metadata=jsonb_build_object('evidence_validator','conversation')
+         WHERE id=$1",
+    )
+    .bind(next)
+    .execute(&f.pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO public.memory_sources(id,item_id,source_kind,source_ref,metadata)
+         VALUES(gen_random_uuid(),$1,'synthetic','synthetic:unverified',
+                jsonb_build_object('evidence_validator','conversation'))",
+    )
+    .bind(last)
+    .execute(&f.pool)
+    .await?;
+    let restricted = read(geometry.clone()).await?;
+    assert_eq!(restricted["nodes"].as_array().unwrap().len(), 1);
+    assert_eq!(restricted["nodes"][0]["id"], json!(first));
+    assert_eq!(restricted["xyz"], json!([first_page["xyz"][0]]));
+    assert_eq!(restricted["links"], json!([]));
     sqlx::query("DELETE FROM public.role_privileges WHERE role_id=$1")
         .bind(f.role)
         .execute(&f.pool)
         .await?;
     assert_eq!(
-        post("roots", json!({"agent_id":f.agent}))
-            .send()
-            .await?
-            .status(),
+        post("roots", geometry).send().await?.status(),
         StatusCode::FORBIDDEN
     );
+    f.server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL"]
+async fn postgres_memory_graph_offline_batches() -> Result<(), Box<dyn std::error::Error>> {
+    let f = fixture().await?;
+    let query = format!("offline{}", Uuid::new_v4().simple());
+    // Only the memory projection exists. No service, connection, catalogue or
+    // file is available to answer a resource request.
+    let mut tx = f.pool.begin().await?;
+    let directory: Uuid = sqlx::query_scalar(
+        "WITH projected AS (
+            INSERT INTO public.memory_items(id,owner_agent_id,resource_id,title,content_hash,node_kind,
+                source_managed,managed_source_kind,managed_source_ref,deletion_protected,primary_url)
+            SELECT key,$1,key::text,$2,repeat('0',64),CASE WHEN i=0 THEN 'directory' ELSE 'file' END,
+                true,'file_catalogue',key::text,true,
+                CASE WHEN i=0 THEN 'offline://' ELSE 'offline://private-path/'||i END
+            FROM (SELECT i,gen_random_uuid() AS key FROM generate_series(0,501) i) batch
+            RETURNING id,node_kind,primary_url
+        ), locations AS (
+            INSERT INTO public.memory_urls(id,memory_node_id,url)
+            SELECT gen_random_uuid(),id,primary_url FROM projected
+        ), links AS (
+            INSERT INTO public.memory_links(id,source_item_id,target_item_id,relation_type)
+            SELECT gen_random_uuid(),root.id,child.id,'parent_of' FROM projected root,projected child
+            WHERE root.node_kind='directory' AND child.node_kind='file'
+        ) SELECT id FROM projected WHERE node_kind='directory'",
+    )
+    .bind(f.agent)
+    .bind(&query)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let post = |endpoint: &str, body: Value| {
+        f.client.post(format!("{}/{endpoint}", f.url)).bearer_auth(&f.token).json(&body).send()
+    };
+    let roots: Value = post("roots", json!({"agent_id":f.agent,"query":query,
+        "defer_resource_files":true,"geometry_3d":true})).await?.error_for_status()?.json().await?;
+    assert_eq!(roots["nodes"].as_array().unwrap().len(), 1);
+    assert_eq!(roots["nodes"][0]["id"], json!(directory));
+    assert_eq!(roots["nodes"][0]["children_count"], 501);
+    assert_eq!(roots["nodes"][0]["resource_root"], true);
+    let mut body = json!({"agent_id":f.agent,"query":query,"item_id":directory,
+        "limit":500,"children_only":true});
+    let legacy: Value = post("expand", body.clone()).await?.error_for_status()?.json().await?;
+    body["geometry_3d"] = json!(true);
+    let first: Value = post("expand", body.clone()).await?.error_for_status()?.json().await?;
+    assert_eq!(first["nodes"].as_array().unwrap().len(), 501);
+    assert_eq!(first["links"].as_array().unwrap().len(), 500);
+    assert_eq!(first["xyz"][0], roots["xyz"][0]);
+    assert!(!first.to_string().contains("private-path"));
+    assert!(first["nodes"][1].get("created_at").is_none());
+    assert!(first.to_string().len() < legacy.to_string().len());
+    body["cursor"] = first["next_cursor"].clone();
+    let last: Value = post("expand", body).await?.error_for_status()?.json().await?;
+    assert_eq!(last["nodes"].as_array().unwrap().len(), 2);
+    assert_eq!(last["has_more"], false);
+    assert!(first["nodes"].as_array().unwrap().iter().all(|n| n["id"] != last["nodes"][1]["id"]));
+    let branches = json!({(directory.to_string()):1});
+    post("state", json!({"agent_id":f.agent,"query":query,"expected_revision":0,
+        "preferences":{"resource_branches":branches}})).await?.error_for_status()?;
+    let restored: Value = post("state/read", json!({"agent_id":f.agent,"query":query}))
+        .await?.error_for_status()?.json().await?;
+    assert_eq!(restored["preferences"]["resource_branches"], branches);
     f.server.abort();
     Ok(())
 }

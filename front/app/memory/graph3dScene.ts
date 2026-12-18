@@ -5,6 +5,7 @@ import {
 } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { GraphPoint3d } from './graph3dLayout'
+import { graphFrontier, graphRegions, type GraphRegion, type GraphDensity } from './graphRegions'
 import { fitGraph3d } from './graph3dCamera'
 import { graphHiddenDiameter, graphHiddenItems, type GraphHiddenItems } from './graphVisibility'
 import type { MemoryGraphNode, MemoryGraphEdge } from './types'
@@ -35,11 +36,8 @@ export interface Graph3dCamera { position: [number, number, number]; target: [nu
 export interface Graph3dProjection { id: string; x: number; y: number; depth: number; size: number; near: boolean }
 export interface Graph3dPreview { url: string; aspect: number; nativeSize: number }
 interface SpatialCell {
-  key: string
   bounds: Box3
-  markers: Graph3dMarker[]
   displayed: Graph3dMarker[]
-  groups: Graph3dMarker[][]
 }
 interface Graph3dRepresentation {
   nodes: readonly MemoryGraphNode[]
@@ -61,13 +59,11 @@ interface MarkerPaint {
   selectedBorder: [number, number, number, number]
 }
 interface LinkPaint {
-  source: GraphPoint3d
-  target: GraphPoint3d
+  source: string
+  target: string
   curvature: number
-  width: number
   attributes: Record<string, number[]>
   chunks: number
-  visibleMask: number
 }
 
 /** Owns one WebGL context; no per-node Mesh, Vue component or raycast. Scene
@@ -101,6 +97,10 @@ export class MemoryGraphScene {
   private readonly frustum = new Frustum()
   private readonly clipMatrix = new Matrix4()
   private cells: SpatialCell[] = []
+  private regions: GraphRegion[] = []
+  private density: GraphDensity = 'auto'
+  private detailStep = -1
+  private readonly neighbors = new Set<string>()
   private foldedCells = new Set<string>()
   private readonly openedCells = new Set<string>()
   private readonly proxyCells = new Map<string, string>()
@@ -134,6 +134,7 @@ export class MemoryGraphScene {
   private navigationDepth: number | null = null
   private navigating = false
   private overview = true
+  private checkRestoredView = false
   private selected: string | null = null
   private previews = new Map<string, Graph3dPreview>()
   private ink = '#222222'
@@ -144,7 +145,7 @@ export class MemoryGraphScene {
   private readonly hiddenTitle: (title: string, count: number, compact?: boolean) => string
   private representation: Graph3dRepresentation = { nodes: [], edges: [], representatives: new Map() }
   private representatives = new Map<string, string>()
-  private virtualNodes: { id: string; virtual: boolean }[] = []
+  private visibilityNodes: Parameters<typeof graphHiddenItems>[0] = []
   private hiddenItems: GraphHiddenItems = { mass: new Map(), count: new Map(), hiddenCount: 0, unloadedCount: 0 }
   private visibilityDirty = true
   private displayedIds = new Set<string>()
@@ -213,6 +214,7 @@ export class MemoryGraphScene {
     this.resize()
   }
 
+  get isOverview(): boolean { return this.overview }
   get zoom(): number {
     if (this.controls.target.distanceTo(this.center) < 0.001
       && Math.abs(this.camera.position.distanceTo(this.center) - this.fitDistance) < this.fitDistance / 100_000) return 1
@@ -234,6 +236,7 @@ export class MemoryGraphScene {
     this.renderer.domElement.title = ''
     this.representation = representation
     this.visibilityDirty = true
+    if (!markers.length) this.openedCells.clear()
     this.markers = [...markers].sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id))
     this.byId = new Map(markers.map(marker => [marker.id, marker]))
     this.sourceLinks = links
@@ -245,39 +248,9 @@ export class MemoryGraphScene {
       this.overlay.replaceChildren(); this.elements.clear(); this.images.clear()
       this.renderer.clear()
     }
-    const cells = new Map<string, SpatialCell>()
-    const directories = new Map(representation.nodes.filter(node => node.entity_kind === 'directory')
-      .map(node => [node.id, node.resource_uri?.split('://')[0] ?? '']))
-    const directoryBounds = new Box3()
-    let directoryCount = 0
-    for (const marker of this.markers) if (directories.has(marker.id) && marker.priority < 10) {
-      directoryBounds.expandByPoint(this.projected.set(marker.point.x, marker.point.y, marker.point.z))
-      directoryCount++
-    }
-    const extent = directoryBounds.getSize(new Vector3())
-    // Dense directory maps need an overview at the scale of each share. Their
-    // nodes are already loaded; approaching these groups only changes rendering.
-    const directoryCellSize = directoryCount >= 80 ? Math.max(500, extent.x / 2, extent.y / 2, extent.z / 2) : 500
-    for (const marker of this.markers) {
-      const directory = directories.has(marker.id) && marker.priority < 10
-      const size = directory ? directoryCellSize : 500
-      const p = marker.point, key = `${directory ? `directory:${directories.get(marker.id)}:` : ''}${Math.floor(p.x / size)},${Math.floor(p.y / size)},${Math.floor(p.z / size)}`
-      let cell = cells.get(key)
-      if (!cell) { cell = { key, bounds: new Box3(), markers: [], displayed: [], groups: [] }; cells.set(key, cell) }
-      cell.markers.push(marker)
-      cell.bounds.expandByPoint(this.projected.set(p.x, p.y, p.z))
-    }
-    this.cells = [...cells.values()]
-    for (const cell of this.cells) {
-      const groups = new Map<string, Graph3dMarker[]>()
-      for (const marker of cell.markers) if (marker.priority < 10 && !marker.grouped) {
-        const key = `${marker.color}:${marker.shape}`
-        if (!groups.has(key)) groups.set(key, [])
-        groups.get(key)!.push(marker)
-      }
-      cell.groups = [...groups.values()].filter(group => group.length >= (
-        directoryCount >= 80 && cell.key.startsWith('directory:') ? 2 : 8))
-    }
+    this.regions = graphRegions(this.markers, representation.nodes)
+    this.cells = []
+    this.detailStep = -1
     if (markers.length > this.capacity) {
       this.capacity = 2 ** Math.ceil(Math.log2(Math.max(16, markers.length)))
       for (const [name, components] of [['center', 3], ['tint', 3], ['appearance', 3], ['border', 4], ['glyph', 2], ['borderWidth', 1]] as const) {
@@ -302,7 +275,19 @@ export class MemoryGraphScene {
     this.ink = ink
     this.schedule()
   }
-  setSelected(id: string | null): void { this.selected = id; this.schedule() }
+  setSelected(id: string | null): void {
+    if (this.selected === id) return
+    this.selected = id
+    this.frontierDirty = true
+    this.schedule()
+  }
+  setDensity(density: GraphDensity): void {
+    if (this.density === density) return
+    this.density = density
+    this.openedCells.clear()
+    this.frontierDirty = true
+    this.schedule()
+  }
   setPreviews(previews: Map<string, Graph3dPreview>): void { this.previews = previews; this.schedule() }
   setSymbols(symbols: ReadonlyMap<string, string>): void {
     let changed = false
@@ -325,7 +310,9 @@ export class MemoryGraphScene {
       this.frameFit(direction)
       return
     }
-    this.controls.update(); this.schedule()
+    this.controls.update()
+    this.checkRestoredView = true
+    this.schedule()
   }
   fit(): void {
     this.frameFit(new Vector3(0, 0.15, 1).normalize())
@@ -335,10 +322,10 @@ export class MemoryGraphScene {
     if (!this.fitDirty && direction.distanceToSquared(this.fitDirection) < 1e-12) return
     let diameter = 0
     for (const marker of this.markers) diameter = Math.max(diameter, graphHiddenDiameter(marker.size, marker.hiddenMass))
-    for (const cell of this.cells) for (const group of cell.groups) {
-      const base = group.reduce((sum, marker) => sum + marker.size, 0) / group.length
-      const mass = group.length + group.reduce((sum, marker) => sum + marker.hiddenMass, 0)
-      diameter = Math.max(diameter, graphHiddenDiameter(base, mass))
+    for (const { markers: group, key } of this.regions) {
+      if (key === '@anchors' || group.length < 24) continue
+      const base = group.reduce((sum, marker) => Math.max(sum, marker.size), 0)
+      diameter = Math.max(diameter, graphHiddenDiameter(base, group.length))
     }
     const result = fitGraph3d(this.fitPoints, this.width, this.height, direction, diameter * 1.1 * 1.12 / 2 + 4)
     this.center.set(result.center.x, result.center.y, result.center.z)
@@ -354,6 +341,8 @@ export class MemoryGraphScene {
     this.updateFit(direction)
     this.overview = true
     this.openedCells.clear()
+    this.frontierDirty = true
+    if (this.selected && this.proxyCells.has(this.selected)) this.selected = null
     this.controls.target.copy(this.center)
     this.camera.position.copy(this.center).addScaledVector(direction, this.fitDistance)
     this.controls.update(); this.schedule()
@@ -409,6 +398,7 @@ export class MemoryGraphScene {
     this.width = Math.max(1, rect.width); this.height = Math.max(1, rect.height)
     this.camera.aspect = this.width / this.height
     this.fitDirty = true
+    this.frontierDirty = true
     const direction = this.camera.position.clone().sub(this.controls.target).normalize()
     this.updateFit(direction)
     this.renderer.setSize(this.width, this.height)
@@ -425,6 +415,7 @@ export class MemoryGraphScene {
     if (!value) this.schedule()
   }
   private changed = (): void => {
+    this.checkRestoredView = false
     this.cameraChanged = true
     // Panning the fitted overview stays centered. Free navigation beyond the
     // graph must not be mistaken for an overview just because it is far away.
@@ -486,19 +477,31 @@ export class MemoryGraphScene {
         tints?.setXYZ(count, ...paint.fill)
         const selected = marker.id === this.selected
         const shape = marker.symbol === 'circle' ? 0 : marker.symbol === 'diamond' ? 1 : marker.symbol === 'roundRect' ? 2 : 3
-        appearances?.setXYZ(count, selected ? size * 1.12 : size, shape, selected ? 1 : marker.opacity)
+        const opacity = selected || this.neighbors.has(marker.id) ? 1
+          : marker.opacity * (this.selected && this.displayById.has(this.selected) ? 0.32 : 1)
+        const glyph = shape === 3 ? this.glyphs.get(marker.symbol) : null
+        // Anchor links with a circle while the icon is loading.
+        appearances?.setXYZ(count, selected ? size * 1.12 : size, shape === 3 && !glyph ? 0 : shape, opacity)
         borders?.setXYZW(count, ...(selected ? paint.selectedBorder : paint.border))
         borderWidths?.setX(count, selected && marker.borderWidth > 0 ? 4 : marker.borderWidth)
-        const glyph = shape === 3 ? this.glyphs.get(marker.symbol) : null
         glyphs?.setXY(count, glyph?.index ?? 0, glyph?.colored ?? 0)
         count++
         represented += 1 + (this.proxyCells.has(marker.id) ? marker.grouped : 0)
       }
     }
+    // A saved camera can point beyond the current graph. Only recover on
+    // restoration, so users can still navigate freely through empty space.
+    if (this.checkRestoredView) {
+      this.checkRestoredView = false
+      if (this.markers.length && ![...this.projections.values()].some(point => this.inViewport(point))) {
+        this.fit()
+        return
+      }
+    }
     if (this.visibilityDirty || this.projections.size !== this.displayedIds.size
       || [...this.projections.keys()].some(id => !this.displayedIds.has(id))) {
       const displayed = new Set(this.projections.keys())
-      const hidden = graphHiddenItems([...this.representation.nodes, ...this.virtualNodes],
+      const hidden = graphHiddenItems(this.visibilityNodes,
         this.representationEdges, displayed, this.representatives)
       const now = performance.now()
       const animate = !window.matchMedia('(prefers-reduced-motion: reduce)').matches && displayed.size <= 500
@@ -574,19 +577,12 @@ export class MemoryGraphScene {
   }
 
   private updateFrontier(): void {
-    const folded = new Set<string>()
-    const matrix = this.camera.matrixWorldInverse.elements
-    for (const cell of this.cells) {
-      if (!cell.groups.length || this.openedCells.has(cell.key) || this.selected !== null && cell.markers.some(marker => marker.id === this.selected)) continue
-      const center = cell.bounds.getCenter(this.projected)
-      const depth = -(matrix[2]! * center.x + matrix[6]! * center.y + matrix[10]! * center.z + matrix[14]!)
-      if (depth <= this.camera.near) continue
-      const width = Math.max(cell.bounds.max.x - cell.bounds.min.x, cell.bounds.max.y - cell.bounds.min.y,
-        cell.bounds.max.z - cell.bounds.min.z)
-      const pixels = width * this.height / (2 * Math.tan(this.camera.fov * Math.PI / 360) * depth)
-      const detailThreshold = Math.max(72, Math.sqrt(Math.max(...cell.groups.map(group => group.length))) * 32)
-      if (pixels < detailThreshold * (this.foldedCells.has(cell.key) ? 1.35 : 1)) folded.add(cell.key)
-    }
+    const step = Math.min(40, Math.floor(Math.log2(this.zoom) * 2))
+    if (!this.frontierDirty && this.detailStep === step) return
+    this.detailStep = step
+    const scale = this.height * 2 ** (step / 2) / (2 * Math.tan(this.camera.fov * Math.PI / 360) * this.fitDistance)
+    const frontier = graphFrontier(this.regions, scale, this.density, this.openedCells, this.selected)
+    const folded = new Set(frontier.filter(item => item.folded).map(item => item.region.key))
     if (!this.frontierDirty && folded.size === this.foldedCells.size && [...folded].every(key => this.foldedCells.has(key))) return
     this.frontierDirty = false
     this.cameraChanged = true
@@ -594,47 +590,70 @@ export class MemoryGraphScene {
     this.displayById = new Map(this.byId)
     this.representatives = new Map(this.representation.representatives)
     this.representationEdges = this.representation.edges
-    this.virtualNodes = []
+    this.visibilityNodes = this.representation.nodes
     this.visibilityDirty = true
     this.proxyCells.clear()
     this.spatialGrouped = 0
     const representatives = new Map<string, string>()
-    for (const cell of this.cells) {
-      cell.displayed = [...cell.markers]
-      if (!folded.has(cell.key)) continue
-      const hidden = new Set<string>()
-      for (const group of cell.groups) {
-        const first = group[0]!, id = `@cell:${cell.key}:${first.shape}:${first.color}`
-        const point = { x: 0, y: 0, z: 0 }
-        for (const member of group) {
-          hidden.add(member.id); representatives.set(member.id, id); this.representatives.set(member.id, id)
-          point.x += member.point.x; point.y += member.point.y; point.z += member.point.z
-        }
-        point.x /= group.length; point.y /= group.length; point.z /= group.length
-        const marker = { ...first, id, point, title: this.groupTitle(group.length), grouped: group.length - 1, priority: 30,
-          size: group.reduce((sum, member) => sum + member.size, 0) / group.length }
-        this.virtualNodes.push({ id, virtual: true })
-        this.displayById.set(id, marker); this.proxyCells.set(id, cell.key)
-        cell.displayed.push(marker)
-        this.spatialGrouped += group.length - 1
+    const virtualNodes: { id: string; virtual: true; population?: number }[] = []
+    this.cells = frontier.map(({ region, folded }) => {
+      const bounds = new Box3()
+      const group = region.markers
+      if (!folded) {
+        for (const { point } of group) bounds.expandByPoint(this.projected.set(point.x, point.y, point.z))
+        return { bounds, displayed: group }
       }
-      cell.displayed = cell.displayed.filter(marker => !hidden.has(marker.id))
-    }
-    if (this.virtualNodes.length) {
-      const virtual = new Set(this.virtualNodes.map(node => node.id))
+      const id = `@cell:${region.key}`
+      const point = { x: 0, y: 0, z: 0 }
+      let size = 0
+      for (const member of group) {
+        representatives.set(member.id, id)
+        point.x += member.point.x; point.y += member.point.y; point.z += member.point.z
+        size += member.size
+      }
+      point.x /= group.length; point.y /= group.length; point.z /= group.length
+      bounds.expandByPoint(this.projected.set(point.x, point.y, point.z))
+      const marker = { ...group[0]!, id, point, title: this.groupTitle(group.length), grouped: group.length - 1,
+        priority: 30, size: size / group.length }
+      virtualNodes.push({ id, virtual: true })
+      this.displayById.set(id, marker)
+      this.proxyCells.set(id, region.key)
+      this.spatialGrouped += group.length - 1
+      return { bounds, displayed: [marker] }
+    })
+    if (virtualNodes.length) {
+      // With no filters, folded semantic leaves or unloaded children, a region
+      // can carry its members' weight directly. Traverse the reduced graph when
+      // panning, instead of rebuilding thousands of identical one-hop routes.
+      const compact = this.representation.nodes.length === this.markers.length
+        && !this.representation.nodes.some(node => node.children_count)
+      if (compact) {
+        for (const node of virtualNodes) node.population = this.displayById.get(node.id)!.grouped + 1
+        this.visibilityNodes = [...this.representation.nodes.filter(node => !representatives.has(node.id)), ...virtualNodes]
+      } else {
+        this.visibilityNodes = [...this.representation.nodes, ...virtualNodes]
+        for (const [member, group] of representatives) this.representatives.set(member, group)
+      }
       const representativeFor = (id: string): string => {
-        const seen = new Set<string>()
-        while (this.representatives.has(id) && !seen.has(id)) {
-          seen.add(id); id = this.representatives.get(id)!
-        }
-        return id
+        const anchor = this.representation.representatives.get(id) ?? id
+        return representatives.get(anchor) ?? anchor
       }
-      const virtualEdges = this.representation.edges.flatMap(edge => {
+      const projected: MemoryGraphEdge[] = []
+      const seen = new Set<string>()
+      for (const edge of this.representation.edges) {
+        if (edge.suggested) continue
         const source = representativeFor(edge.source_item_id), target = representativeFor(edge.target_item_id)
-        return source !== target && (virtual.has(source) || virtual.has(target))
-          ? [{ ...edge, source_item_id: source, target_item_id: target }] : []
-      })
-      this.representationEdges = [...this.representation.edges, ...virtualEdges]
+        if (source === target) continue
+        if (source === edge.source_item_id && target === edge.target_item_id) {
+          if (compact) projected.push(edge)
+          continue
+        }
+        const key = `${source}:${target}:${edge.relation_type === 'parent_of'}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        projected.push({ ...edge, source_item_id: source, target_item_id: target })
+      }
+      this.representationEdges = compact ? projected : [...this.representation.edges, ...projected]
     }
     this.rebuildLinks(representatives)
   }
@@ -642,7 +661,9 @@ export class MemoryGraphScene {
   private rebuildLinks(representatives: ReadonlyMap<string, string>): void {
     this.linkPaints = []
     this.linkBuffersDirty = true
-    const pairs = new Set<string>()
+    this.neighbors.clear()
+    const focus = this.selected && this.displayById.has(this.selected) ? this.selected : null
+    const pairs = new Map<string, { paint: LinkPaint; count: number }>()
     for (const edge of this.sourceLinks) {
       const source = this.displayById.get(representatives.get(edge.source) ?? edge.source)
       const target = this.displayById.get(representatives.get(edge.target) ?? edge.target)
@@ -650,79 +671,55 @@ export class MemoryGraphScene {
       // Aggregate only equal type/direction/status. Internal links remain in
       // sourceLinks and reappear when their spatial cell unfolds.
       const key = JSON.stringify([source.id, target.id, edge.type, edge.suggested])
-      if (pairs.has(key)) continue
-      pairs.add(key)
+      const prior = pairs.get(key)
+      if (prior) {
+        prior.count++
+        continue
+      }
+      const active = source.id === focus || target.id === focus
+      if (active) this.neighbors.add(source.id === focus ? target.id : source.id)
+      const opacity = (value: number): number => active ? Math.max(value, 0.85) : focus ? value * 0.18 : value
       this.colors.set(edge.color)
       const start = [source.point.x, source.point.y, source.point.z]
       const end = [target.point.x, target.point.y, target.point.z]
-      this.linkPaints.push({ source: source.point, target: target.point, curvature: edge.curvature,
-        width: Math.max(edge.width, edge.overviewStyle.width), chunks: 0, visibleMask: 0,
+      this.linkPaints.push({ source: source.id, target: target.id, curvature: edge.curvature, chunks: 0,
         attributes: { startHigh: start.map(Math.fround), startLow: start.map(value => value - Math.fround(value)),
           endHigh: end.map(Math.fround), endLow: end.map(value => value - Math.fround(value)),
           tint: [this.colors.r, this.colors.g, this.colors.b], suggestion: [Number(edge.suggested)], curvature: [edge.curvature],
-          appearance: [edge.overviewStyle.width, edge.width, edge.overviewStyle.opacity, edge.opacity] } })
+          appearance: [edge.overviewStyle.width, edge.width, opacity(edge.overviewStyle.opacity), opacity(edge.opacity)] } })
+      pairs.set(key, { paint: this.linkPaints.at(-1)!, count: 1 })
     }
+    for (const { paint, count } of pairs.values()) if (count > 1) {
+      const scale = Math.min(3, 1 + Math.log2(count) / 3)
+      const style = paint.attributes.appearance!
+      for (let i = 0; i < 2; i++) style[i] = style[i]! * scale
+      for (let i = 2; i < 4; i++) style[i] = Math.min(1, style[i]! * scale)
+    }
+  }
+
+  private inViewport(point: Graph3dProjection | undefined): point is Graph3dProjection {
+    // Projections include a margin for partial markers and previews. Only the
+    // actual viewport can anchor a link or validate a restored camera.
+    return !!point && point.x >= 0 && point.x <= this.width && point.y >= 0 && point.y <= this.height
   }
 
   private paintLinks(): void {
     let count = 0
     this.visibleLinks = 0
-    const matrix = this.camera.matrixWorldInverse.elements, origin = this.camera.position
-    const near = this.camera.near
-    const scale = this.height / (2 * Math.tan(this.camera.fov * Math.PI / 360))
-    const limit = Math.max(this.width, this.height) * 2
     for (const link of this.linkPaints) {
-      const sx = link.source.x - origin.x, sy = link.source.y - origin.y, sz = link.source.z - origin.z
-      const tx = link.target.x - origin.x, ty = link.target.y - origin.y, tz = link.target.z - origin.z
-      let ax = matrix[0]! * sx + matrix[4]! * sy + matrix[8]! * sz
-      let ay = matrix[1]! * sx + matrix[5]! * sy + matrix[9]! * sz
-      let az = matrix[2]! * sx + matrix[6]! * sy + matrix[10]! * sz
-      let bx = matrix[0]! * tx + matrix[4]! * ty + matrix[8]! * tz
-      let by = matrix[1]! * tx + matrix[5]! * ty + matrix[9]! * tz
-      let bz = matrix[2]! * tx + matrix[6]! * ty + matrix[10]! * tz
-      let chunks = 0, visibleMask = 0
-      // A relation disappears as soon as either endpoint passes behind the
-      // camera. Clipping a half-link onto the near plane creates giant streaks.
-      if (az < -near && bz < -near) {
-        ax *= scale / -az; ay *= scale / -az
-        bx *= scale / -bz; by *= scale / -bz
-        const length = Math.max(Math.hypot(bx - ax, by - ay), 0.0001)
-        const bend = Math.max(-limit, Math.min(limit, link.curvature * length))
-        // The entire quadratic lies within its control-point bounds. Cull only
-        // when that envelope cannot touch the viewport (including its stroke).
-        const cx = (ax + bx) / 2 - (by - ay) / length * bend
-        const cy = (ay + by) / 2 + (bx - ax) / length * bend
-        const halfWidth = this.width / 2 + link.width + 1, halfHeight = this.height / 2 + link.width + 1
-        if (Math.max(ax, bx, cx) >= -halfWidth && Math.min(ax, bx, cx) <= halfWidth
-          && Math.max(ay, by, cy) >= -halfHeight && Math.min(ay, by, cy) <= halfHeight) {
-          // The quadratic's chord error is abs(bend) / (2 * segments^2).
-          // Target subpixel error (0.75 CSS px), rather than oversampling long,
-          // nearly straight links. Four-segment steps and hysteresis limit churn.
-          const needed = Math.min(64, Math.max(4, Math.sqrt(Math.abs(bend) / 1.5)))
-          chunks = Math.ceil(needed / 4)
-          if (chunks < link.chunks && needed > (link.chunks - 1) * 4 - 1) chunks = link.chunks
-          // A long relation crossing the camera can have enormous projected
-          // endpoints. Submit only chunks whose curve envelope touches the
-          // viewport, rather than drawing all of its offscreen subdivisions.
-          const dx = bx - ax, dy = by - ay
-          const nx = -dy / length, ny = dx / length
-          for (let chunk = 0; chunk < chunks; chunk++) {
-            const start = chunk / chunks, end = (chunk + 1) / chunks
-            const startBend = 2 * bend * start * (1 - start), endBend = 2 * bend * end * (1 - end)
-            const startX = ax + dx * start + nx * startBend, startY = ay + dy * start + ny * startBend
-            const endX = ax + dx * end + nx * endBend, endY = ay + dy * end + ny * endBend
-            const controlX = startX + (dx + nx * 2 * bend * (1 - 2 * start)) / (2 * chunks)
-            const controlY = startY + (dy + ny * 2 * bend * (1 - 2 * start)) / (2 * chunks)
-            if (Math.max(startX, endX, controlX) < -halfWidth || Math.min(startX, endX, controlX) > halfWidth
-              || Math.max(startY, endY, controlY) < -halfHeight || Math.min(startY, endY, controlY) > halfHeight) continue
-            visibleMask |= 1 << chunk
-            count++
-          }
-        }
+      const source = this.projections.get(link.source), target = this.projections.get(link.target)
+      let chunks = 0
+      if (this.inViewport(source) && this.inViewport(target)) {
+        const length = Math.hypot(target.x - source.x, target.y - source.y)
+        // The quadratic's chord error is at most abs(bend) / (2 * segments^2).
+        // Target 0.75 CSS px, with four-segment steps and hysteresis.
+        const needed = Math.min(64, Math.max(4, Math.sqrt(Math.abs(link.curvature * length) / 1.5)))
+        chunks = Math.ceil(needed / 4)
+        if (chunks < link.chunks && needed > (link.chunks - 1) * 4 - 1) chunks = link.chunks
+        count += chunks
+        this.visibleLinks++
       }
       if (chunks !== link.chunks) { link.chunks = chunks; this.linkBuffersDirty = true }
-      if (visibleMask !== link.visibleMask) { link.visibleMask = visibleMask; this.linkBuffersDirty = true }
-      if (visibleMask) this.visibleLinks++
     }
     if (!this.linkBuffersDirty) return
     if (count > this.linkCapacity) {
@@ -740,7 +737,6 @@ export class MemoryGraphScene {
       for (const link of this.linkPaints) {
         const values = link.attributes[name]
         for (let chunk = 0; chunk < link.chunks; chunk++) {
-          if (!(link.visibleMask & (1 << chunk))) continue
           if (name === 'curveRange') attribute.setXY(index, chunk / link.chunks, 1 / link.chunks)
           else attribute.array.set(values!, index * attribute.itemSize)
           index++
@@ -756,6 +752,8 @@ export class MemoryGraphScene {
     const cell = this.proxyCells.get(id)
     if (cell) {
       this.openedCells.add(cell)
+      this.frontierDirty = true
+      this.selected = null
       this.focus(id)
     } else this.onSelect(id)
   }
@@ -805,14 +803,17 @@ export class MemoryGraphScene {
           this.imageBounds.set(marker.id, { w, h })
         } else imageSize = 0
       }
-      const alwaysLabel = representsHidden(point.id)
-      if (!alwaysLabel && ordinaryLabels >= (this.zoom < 1.8 ? 12 : 80)) continue
+      const alwaysLabel = point.id === this.selected || representsHidden(point.id) && this.projections.size <= 24
+        || marker.priority >= 40 && !this.proxyCells.has(marker.id)
+      if (!alwaysLabel && aliveLabels.size >= Math.min(80, Math.max(12, this.width * this.height / 15000))) continue
+      if (!alwaysLabel && !representsHidden(point.id) && ordinaryLabels >= (this.zoom < 1.8 ? 12 : 60)) continue
       if (!alwaysLabel && !point.near && marker.priority < 8 && !marker.grouped && marker.id !== this.selected) continue
-      const title = marker.title
+      const badge = this.proxyCells.has(marker.id) && marker.symbol === 'circle' && point.size >= 32
+      const title = badge ? String(marker.grouped + 1) : marker.title
       const w = Math.min(180, this.width - 8, title.length * 7 + 8), h = 20
       const x = Math.max(w / 2 + 4, Math.min(this.width - w / 2 - 4, point.x))
       const offset = Math.max(point.size, imageSize) / 2 + h / 2 + 4
-      const desiredY = point.y + offset + h / 2 <= this.height ? point.y + offset : point.y - offset
+      const desiredY = badge ? point.y : point.y + offset + h / 2 <= this.height ? point.y + offset : point.y - offset
       const y = alwaysLabel ? Math.max(h / 2, Math.min(this.height - h / 2, desiredY)) : desiredY
       if (y - h / 2 < 0 || y + h / 2 > this.height || !alwaysLabel && intersects(x, y, w, h)) continue
       let label = this.elements.get(marker.id)
@@ -823,11 +824,14 @@ export class MemoryGraphScene {
         this.elements.set(marker.id, label); this.overlay.append(label)
       }
       label.textContent = title
+      label.setAttribute('aria-label', marker.title)
+      label.style.fontWeight = badge ? '700' : ''
+      label.style.background = badge ? 'rgba(255,255,255,0.93)' : ''
       label.dataset.nodeId = marker.id
       label.dataset.nodeX = String(point.x)
       label.dataset.nodeY = String(point.y)
       label.title = this.markerTitle(marker)
-      Object.assign(label.style, { left: `${x}px`, top: `${y}px`, maxWidth: `${w}px`, color: this.ink })
+      Object.assign(label.style, { left: `${x}px`, top: `${y}px`, maxWidth: `${w}px`, color: badge ? marker.borderColor : this.ink })
       occupied.push({ x, y, w, h }); aliveLabels.add(marker.id)
       if (!alwaysLabel) ordinaryLabels++
     }
@@ -977,6 +981,7 @@ export class MemoryGraphScene {
       const index = this.selected ? ids.indexOf(this.selected) : -1
       const step = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1
       this.selected = ids[(index + step + ids.length) % ids.length]!
+      this.frontierDirty = true
       const marker = this.displayById.get(this.selected)
       this.host.setAttribute('aria-description', marker ? this.markerTitle(marker) : '')
       this.schedule()
@@ -1002,6 +1007,7 @@ export class MemoryGraphScene {
     this.renderer.domElement.remove(); this.overlay.remove()
     this.markers = []; this.byId.clear(); this.projections.clear(); this.buckets.clear(); this.previews.clear()
     this.cells = []; this.fitPoints = []
+    this.regions = []
     this.displayById.clear(); this.proxyCells.clear(); this.openedCells.clear(); this.foldedCells.clear(); this.sourceLinks = []; this.linkPaints = []
     this.elements.clear(); this.images.clear()
     this.imageBounds.clear()

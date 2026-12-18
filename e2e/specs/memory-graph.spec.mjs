@@ -24,7 +24,7 @@ for (const width of [1440, 390]) test(`exclusive memory branches remain accessib
   for (let index = 0; index < 9; index++) {
     const response = await request.post('/api/memory/items', { headers, data: {
       owner_agent_id: fixture.agent_id, title: `Synthetic branch ${index}`,
-      payload: { text: `Synthetic preserved content ${index}` },
+      media_type: 'text/html', payload: { text: `<p>Synthetic preserved content ${index}</p>` },
     } })
     expect(response.ok(), await response.text()).toBeTruthy()
     items.push(await response.json())
@@ -132,6 +132,18 @@ for (const width of [1440, 390]) test(`exclusive memory branches remain accessib
   await expect.poll(async () => (await savedView()).preferences.hidden_entity_kinds).toEqual(['contact'])
   await expect.poll(async () => Object.keys(await savedPositions()).length).toBeGreaterThanOrEqual(items.length)
   const positions = await savedPositions()
+  const geometry = async () => {
+    const response = await request.post('/api/memory/graph/roots', { headers,
+      data: { ...context, geometry_3d: true, limit: 500, order_by: 'hierarchy' } })
+    expect(response.ok(), await response.text()).toBeTruthy()
+    const { nodes, xyz } = await response.json()
+    return Object.fromEntries(nodes.map((node, i) => [node.id, xyz[i]]))
+  }
+  const points = await geometry()
+  for (const { id } of items) {
+    expect(points[id].slice(0, 2)).toEqual(positions[id])
+    expect(Number.isFinite(points[id][2])).toBe(true)
+  }
   expect((await savedView()).preferences).toMatchObject({ expanded_branches: [] })
   expect((await savedView()).preferences.camera_3d).toMatchObject({ position: expect.any(Array), target: expect.any(Array) })
   await errors.settle()
@@ -140,6 +152,7 @@ for (const width of [1440, 390]) test(`exclusive memory branches remain accessib
   await expect(grouped).toBeVisible()
   await expect(page.getByRole('button', { name: 'Afficher les nœuds « Contact » et leurs relations', exact: true })).toBeVisible()
   expect(await savedPositions()).toEqual(positions)
+  expect(await geometry()).toEqual(points)
   await page.getByRole('button', { name: 'Afficher les nœuds « Contact » et leurs relations', exact: true }).click()
   await page.getByRole('tab', { name: 'Liste', exact: true }).click()
   await page.getByText(items[1].title, { exact: true }).first().click()

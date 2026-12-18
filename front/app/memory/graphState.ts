@@ -54,7 +54,9 @@ function compatibleState(state: GraphState): boolean {
   if (preferences.resource_branches !== undefined && (!record(preferences.resource_branches)
     || !Object.values(preferences.resource_branches).every(pages => Number.isSafeInteger(pages) && pages >= 1 && pages <= 10_000))) return false
   const camera = preferences.camera_3d
-  if (camera != null && (!record(camera) || camera.layout_version !== 2 || !vector(camera.position, 3) || !vector(camera.target, 3))) return false
+  // Earlier cameras use automatic framing. Their XY anchors and filters are still valid.
+  if (camera != null && (!record(camera) || ![1, 2].includes(camera.layout_version ?? 1)
+    || !vector(camera.position, 3) || !vector(camera.target, 3))) return false
   return record(state.positions) && Object.values(state.positions).every(point => record(point)
     && typeof point.x === 'number' && typeof point.y === 'number' && Number.isFinite(point.x) && Number.isFinite(point.y)
     && Math.abs(point.x) <= 1e15 && Math.abs(point.y) <= 1e15)
@@ -74,13 +76,13 @@ export class GraphStatePersistence {
   private acceptSavedPositions = true
   readonly context: GraphContext
   private readonly transport: Transport
-  private readonly onSaved: (positions: Record<string, GraphPoint>) => void
+  private readonly onSaved: (positions: Record<string, GraphPoint>, reset: boolean) => void
   private readonly onError: (error: unknown | null) => void
 
   constructor(
     context: GraphContext,
     transport: Transport,
-    onSaved: (positions: Record<string, GraphPoint>) => void,
+    onSaved: (positions: Record<string, GraphPoint>, reset: boolean) => void,
     onError: (error: unknown | null) => void,
   ) {
     this.context = { ...context }
@@ -165,7 +167,7 @@ export class GraphStatePersistence {
         if (generation !== this.layoutGeneration) continue
         this.resetLayout = false
         for (const [key] of batch) this.saved.add(key)
-        this.onSaved(result.positions)
+        this.onSaved(result.positions, patch.reset_layout === true)
         this.onError(null)
       } catch (error) {
         if (generation !== this.layoutGeneration) continue

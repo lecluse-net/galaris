@@ -12,7 +12,7 @@ export interface GraphHiddenItems {
  * Parentage and folded branches take precedence over other confirmed relations.
  * Multi-source traversal stops at displayed nodes and handles hidden chains/cycles. */
 export function graphHiddenItems(
-  nodes: readonly (Pick<MemoryGraphNode, 'id' | 'children_count'> & { virtual?: boolean })[],
+  nodes: readonly (Pick<MemoryGraphNode, 'id' | 'children_count'> & { virtual?: boolean; population?: number })[],
   edges: readonly Pick<MemoryGraphEdge, 'source_item_id' | 'target_item_id' | 'relation_type' | 'suggested'>[],
   displayed: ReadonlySet<string>,
   representatives: ReadonlyMap<string, string> = new Map(),
@@ -84,7 +84,7 @@ export function graphHiddenItems(
   let hiddenCount = 0, unloadedCount = 0
   for (const node of nodes) {
     const missing = Math.max(0, (node.children_count ?? 0) - (children.get(node.id)?.size ?? 0))
-    const hidden = node.virtual || displayed.has(node.id) ? 0 : 1
+    const hidden = node.virtual ? (node.population ?? 0) : displayed.has(node.id) ? 0 : 1
     unloadedCount += missing; hiddenCount += hidden + missing
     const targets = recipients.get(node.id)
     if (!targets?.size || !hidden && !missing) continue

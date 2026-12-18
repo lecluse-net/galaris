@@ -265,21 +265,24 @@ export interface MemoryGraphCursor {
 }
 
 export interface MemoryGraphNode {
+  position_3d?: [number, number, number]
   resource_media_type?: string | null
+  resource_scheme?: string | null
+  resource_root?: boolean | null
   resource_uri?: string | null
   id: string
   node_kind: MemoryNodeKind | 'conversation'
   entity_kind: MemoryGraphEntityKind
-  owner_agent_id: number | null
+  owner_agent_id?: number | null
   title: string
   visibility: MemoryVisibility
   source_managed: boolean
   access_count: number
-  last_accessed_at: string | null
-  created_at: string
-  updated_at: string | null
+  last_accessed_at?: string | null
+  created_at?: string
+  updated_at?: string | null
   activity_at: string
-  has_relations: boolean
+  has_relations?: boolean
   relation_count: number
   children_count?: number
 }

@@ -32,6 +32,21 @@ export function useMemoryState({ detailsOnly = false } = {}) {
   let detailRequest = 0
   let detailSelection: { id: string; revision?: number } | null = null
   let searchRequest = 0
+  let browseController: AbortController | null = null
+  let listVisible = true
+  let refreshPending = false
+
+  function setListVisible(visible: boolean): boolean {
+    listVisible = visible
+    if (!visible && loading.value) {
+      searchRequest++
+      browseController?.abort()
+      loading.value = false
+      refreshPending = true
+    }
+    return visible && refreshPending
+  }
+
   const links = ref<MemoryLink[]>([])
   const findings = ref<MemoryFinding[]>([])
   const selectedAgentId = ref<number | null>(null)
@@ -75,7 +90,16 @@ export function useMemoryState({ detailsOnly = false } = {}) {
       if (request === searchRequest && selectedAgentId.value === agentId) findings.value = rows
       return
     }
+    // The graph owns its own query. Coalesce filter changes and socket
+    // invalidations until the list is visible again.
+    if (!listVisible) {
+      refreshPending = true
+      if (options.resetPage) page.value = 1
+      return
+    }
+    refreshPending = false
     const request = ++searchRequest
+    browseController?.abort()
     const agentId = selectedAgentId.value
     const previousPage = page.value
     const previousRowsPerPage = rowsPerPage.value
@@ -103,7 +127,9 @@ export function useMemoryState({ detailsOnly = false } = {}) {
     recallTruncated.value = false
     degradationReason.value = null
     try {
+      browseController = new AbortController()
       const params = {
+        signal: browseController.signal,
         hybrid: true,
         temporal: { ...temporal.value },
         agentId,
@@ -145,7 +171,10 @@ export function useMemoryState({ detailsOnly = false } = {}) {
       error.value = caught
       throw caught
     } finally {
-      if (request === searchRequest) loading.value = false
+      if (request === searchRequest) {
+        loading.value = false
+        browseController = null
+      }
     }
   }
 
@@ -153,6 +182,7 @@ export function useMemoryState({ detailsOnly = false } = {}) {
     recallTruncated.value = false
     degradationReason.value = null
     searchRequest++
+    browseController?.abort()
     detailRequest++
     detailSelection = null
     hits.value = []
@@ -197,6 +227,7 @@ export function useMemoryState({ detailsOnly = false } = {}) {
   websocket.onEvent('document', 'delete', retireDocumentReference)
   websocket.onConnect(refreshAccess)
   onScopeDispose(() => {
+    browseController?.abort()
     websocket.offEvent('memory', 'invalidate', refreshAccess)
     websocket.offEvent('document', 'update', refreshDocumentReferences)
     websocket.offEvent('document', 'delete', retireDocumentReference)
@@ -381,6 +412,7 @@ export function useMemoryState({ detailsOnly = false } = {}) {
     sortBy,
     sortDescending,
     search,
+    setListVisible,
     openItem,
     findingsFor,
     resolveFinding,

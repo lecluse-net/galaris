@@ -3,9 +3,9 @@
 mod tests;
 
 use axum::{
-    Extension, Json, Router,
+    Json, Router,
     extract::{State, rejection::JsonRejection},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     routing::post,
 };
 use serde::{Deserialize, Serialize};
@@ -13,12 +13,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::graph_roots::{self, Cursor};
-use crate::{
-    app::documentation::Snapshots,
-    core::{
-        http::{ApiError, AppState},
-        user::Actor,
-    },
+use crate::core::{
+    http::{ApiError, AppState},
+    user::Actor,
 };
 
 pub(super) fn routes() -> Router<AppState> {
@@ -33,6 +30,8 @@ struct Expand {
     children_only: bool,
     #[serde(default)]
     include_saved_positions: bool,
+    #[serde(default)]
+    geometry_3d: bool,
     #[serde(default)]
     query: String,
     topic_item_id: Option<Uuid>,
@@ -51,8 +50,6 @@ fn page_size() -> i32 {
 async fn expand(
     State(state): State<AppState>,
     actor: Actor,
-    headers: HeaderMap,
-    docs: Option<Extension<Snapshots>>,
     input: Result<Json<Expand>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let invalid = || ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid graph expansion.");
@@ -74,8 +71,6 @@ async fn expand(
     graph_roots::page(
         state,
         actor,
-        headers,
-        docs,
         json!(input),
         include_str!("graph_expand/selection.sql"),
         Some(input.item_id),

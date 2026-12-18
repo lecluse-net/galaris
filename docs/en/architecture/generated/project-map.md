@@ -313,7 +313,7 @@ tests remain authoritative for behavior.
 | `app.file_share` | `app.browser` | `back/app/file_share/catalogue_resources/preview/render.rs` |
 | `app.file_share` | `app.connection` | `back/app/file_share/connected.rs`, `back/app/file_share/console_browser/mail.rs`, `back/app/file_share/indexing/start.rs` |
 | `app.file_share` | `app.console` | `back/app/file_share/catalogue_probe.rs`, `back/app/file_share/console_browser.rs`, `back/app/file_share/console_browser/content.rs`, `back/app/file_share/console_proof.rs`, `back/app/file_share/discovery.rs`, `back/app/file_share/media_console.rs` |
-| `app.file_share` | `app.document` | `back/app/file_share/console_browser.rs`, `back/app/file_share/console_browser/documents.rs`, `back/app/file_share/downloads.rs`, `back/app/file_share/index_graph.rs`, `back/app/file_share/managed/passages.rs` |
+| `app.file_share` | `app.document` | `back/app/file_share/console_browser.rs`, `back/app/file_share/console_browser/documents.rs`, `back/app/file_share/downloads.rs`, `back/app/file_share/managed/passages.rs` |
 | `app.file_share` | `app.documentation` | `back/app/file_share/media_admission.rs` |
 | `app.file_share` | `app.dream` | `back/app/file_share/console_browser.rs`, `back/app/file_share/downloads.rs`, `back/app/file_share/indexing.rs`, `back/app/file_share/uploads.rs` |
 | `app.file_share` | `app.harness` | `back/app/file_share/directory_search.rs`, `back/app/file_share/managed/passages.rs`, `back/app/file_share/pdf.rs` |
@@ -484,8 +484,8 @@ tests remain authoritative for behavior.
 | `app.mcp` | `core.websocket` | `back/app/mcp/native/display.rs` |
 | `app.memory` | `app.agent` | `back/app/memory/acquisition/extraction.rs` |
 | `app.memory` | `app.contact` | `back/app/memory/browse.rs`, `back/app/memory/file_search.rs`, `back/app/memory/finding_router/merge.rs`, `back/app/memory/item_router.rs`, `back/app/memory/items.rs` |
-| `app.memory` | `app.document` | `back/app/memory/acquisition.rs`, `back/app/memory/browse.rs`, `back/app/memory/browse/semantic.rs`, `back/app/memory/file_search.rs`, `back/app/memory/indexing.rs`, `back/app/memory/item_router.rs`, `back/app/memory/items.rs`, `back/app/memory/library_state.rs` |
-| `app.memory` | `app.documentation` | `back/app/memory/browse.rs`, `back/app/memory/graph_expand.rs`, `back/app/memory/item_router.rs`, `back/app/memory/item_router/forget.rs`, `back/app/memory/link_router.rs`, `back/app/memory/router.rs` |
+| `app.memory` | `app.document` | `back/app/memory/acquisition.rs`, `back/app/memory/browse.rs`, `back/app/memory/browse/semantic.rs`, `back/app/memory/file_search.rs`, `back/app/memory/graph_roots.rs`, `back/app/memory/graph_state.rs`, `back/app/memory/indexing.rs`, `back/app/memory/item_router.rs`, `back/app/memory/items.rs`, `back/app/memory/library_state.rs` |
+| `app.memory` | `app.documentation` | `back/app/memory/browse.rs`, `back/app/memory/item_router.rs`, `back/app/memory/item_router/forget.rs`, `back/app/memory/link_router.rs`, `back/app/memory/router.rs` |
 | `app.memory` | `app.file_share` | `back/app/memory/browse/semantic.rs`, `back/app/memory/graph_resources.rs`, `back/app/memory/router/indexed.rs` |
 | `app.memory` | `app.goal` | `back/app/memory/projection/sources.rs` |
 | `app.memory` | `app.llm` | `back/app/memory/acquisition/enqueue.rs`, `back/app/memory/acquisition/extraction.rs`, `back/app/memory/file_search.rs`, `back/app/memory/indexing.rs`, `back/app/memory/items.rs`, `back/app/memory/library_state.rs`, `back/app/memory/link_reconciliation/topic_maintenance.rs` |
@@ -497,7 +497,7 @@ tests remain authoritative for behavior.
 | `app.memory` | `core.dbadmin` | `back/app/memory/cleanup_journal.rs`, `back/app/memory/models.rs`, `back/app/memory/reference_integrity.rs` |
 | `app.memory` | `core.editorial` | `back/app/memory/acquisition/capture.rs`, `back/app/memory/acquisition/consolidation.rs`, `back/app/memory/acquisition/fact.rs`, `back/app/memory/catalogue_projection.rs`, `back/app/memory/contact_projection.rs`, `back/app/memory/deduplication.rs`, `back/app/memory/indexing/chunks.rs`, `back/app/memory/link_router/input.rs`, `back/app/memory/media_analysis.rs`, `back/app/memory/projection/sources.rs`, `back/app/memory/projection/sources/render.rs`, `back/app/memory/router/indexed.rs` |
 | `app.memory` | `core.events` | `back/app/memory/item_router.rs`, `back/app/memory/item_router/forget.rs` |
-| `app.memory` | `core.http` | `back/app/memory/items.rs`, `back/app/memory/mod.rs` |
+| `app.memory` | `core.http` | `back/app/memory/graph_roots/geometry.rs`, `back/app/memory/items.rs`, `back/app/memory/mod.rs` |
 | `app.memory` | `core.params` | `back/app/memory/acquisition/enqueue.rs`, `back/app/memory/acquisition/worker.rs`, `back/app/memory/browse/agenda.rs`, `back/app/memory/browse/semantic.rs`, `back/app/memory/browse/upcoming.rs`, `back/app/memory/indexing.rs`, `back/app/memory/items.rs`, `back/app/memory/lab_recall.rs`, `back/app/memory/link_reconciliation/topic_maintenance.rs`, `back/app/memory/rebuild.rs` |
 | `app.memory` | `core.storage` | `back/app/memory/cleanup_runtime.rs`, `back/app/memory/finding_router/files.rs`, `back/app/memory/items.rs`, `back/app/memory/legacy_cleanup.rs`, `back/app/memory/managed_cleanup.rs` |
 | `app.memory` | `core.user` | `back/app/memory/realtime.rs` |
@@ -1640,7 +1640,7 @@ No cyclic component detected.
 | GET | `/api/dream/memory/{item_id}/actions` | `app.dream` | `super::actions::available` | `back/app/dream/receipts.rs:36` |
 | GET | `/api/file-share/items/{item_id}/resources/{entry_id}/content` | `app.file_share` | `content` | `back/app/file_share/catalogue_resources/preview.rs:29` |
 | GET | `/api/file-share/items/{item_id}/resources/{entry_id}/thumbnail` | `app.file_share` | `thumbnail` | `back/app/file_share/catalogue_resources/preview.rs:33` |
-| GET | `/api/file-share/items/{item_id}/resources` | `app.file_share` | `list` | `back/app/file_share/catalogue_resources.rs:27` |
+| GET | `/api/file-share/items/{item_id}/resources` | `app.file_share` | `list` | `back/app/file_share/catalogue_resources.rs:25` |
 | PATCH | `/api/file-share/browser/entry` | `app.file_share` | `rename` | `back/app/file_share/console_browser.rs:144` |
 | DELETE | `/api/file-share/browser/entry` | `app.file_share` | `remove` | `back/app/file_share/console_browser.rs:144` |
 | GET | `/api/file-share/browser/entries` | `app.file_share` | `entries` | `back/app/file_share/console_browser.rs:152` |
@@ -1840,10 +1840,10 @@ No cyclic component detected.
 | POST | `/api/memory/browse` | `app.memory` | `browse` | `back/app/memory/browse.rs:52` |
 | POST | `/api/memory/findings/{finding_id}/dismiss` | `app.memory` | `dismiss` | `back/app/memory/finding_router.rs:23` |
 | POST | `/api/memory/findings/{finding_id}/apply` | `app.memory` | `apply::handle` | `back/app/memory/finding_router.rs:27` |
-| POST | `/api/memory/graph/expand` | `app.memory` | `expand` | `back/app/memory/graph_expand.rs:25` |
-| POST | `/api/memory/graph/roots` | `app.memory` | `roots` | `back/app/memory/graph_roots.rs:30` |
-| POST | `/api/memory/graph/state/read` | `app.memory` | `read` | `back/app/memory/graph_state.rs:32` |
-| POST | `/api/memory/graph/state` | `app.memory` | `write` | `back/app/memory/graph_state.rs:33` |
+| POST | `/api/memory/graph/expand` | `app.memory` | `expand` | `back/app/memory/graph_expand.rs:22` |
+| POST | `/api/memory/graph/roots` | `app.memory` | `roots` | `back/app/memory/graph_roots.rs:31` |
+| POST | `/api/memory/graph/state/read` | `app.memory` | `read` | `back/app/memory/graph_state.rs:31` |
+| POST | `/api/memory/graph/state` | `app.memory` | `write` | `back/app/memory/graph_state.rs:32` |
 | POST | `/api/memory/items` | `app.memory` | `create` | `back/app/memory/item_router.rs:39` |
 | PUT | `/api/memory/items/{id}` | `app.memory` | `replace` | `back/app/memory/item_router.rs:40` |
 | GET | `/api/memory/items/{id}/revisions` | `app.memory` | `history` | `back/app/memory/item_router.rs:45` |
@@ -2325,15 +2325,15 @@ No cyclic component detected.
 | `memory_embedding_manifests` | `MEMORY_EMBEDDING_MANIFESTS` | `app.memory` | `back/app/memory/models.rs:297` |
 | `memory_findings` | `MEMORY_FINDINGS` | `app.memory` | `back/app/memory/models.rs:319` |
 | `memory_graph_positions` | `MEMORY_GRAPH_POSITIONS` | `app.memory` | `back/app/memory/models.rs:369` |
-| `memory_graph_views` | `MEMORY_GRAPH_VIEWS` | `app.memory` | `back/app/memory/models.rs:383` |
-| `memory_items` | `MEMORY_ITEMS` | `app.memory` | `back/app/memory/models.rs:408` |
-| `memory_links` | `MEMORY_LINKS` | `app.memory` | `back/app/memory/models.rs:508` |
-| `memory_revisions` | `MEMORY_REVISIONS` | `app.memory` | `back/app/memory/models.rs:555` |
-| `memory_sources` | `MEMORY_SOURCES` | `app.memory` | `back/app/memory/models.rs:600` |
-| `memory_topic_contact_items` | `MEMORY_TOPIC_CONTACT_ITEMS` | `app.memory` | `back/app/memory/models.rs:635` |
-| `memory_topic_contact_scopes` | `MEMORY_TOPIC_CONTACT_SCOPES` | `app.memory` | `back/app/memory/models.rs:660` |
-| `memory_urls` | `MEMORY_URLS` | `app.memory` | `back/app/memory/models.rs:695` |
-| `memory_usages` | `MEMORY_USAGES` | `app.memory` | `back/app/memory/models.rs:713` |
+| `memory_graph_views` | `MEMORY_GRAPH_VIEWS` | `app.memory` | `back/app/memory/models.rs:385` |
+| `memory_items` | `MEMORY_ITEMS` | `app.memory` | `back/app/memory/models.rs:410` |
+| `memory_links` | `MEMORY_LINKS` | `app.memory` | `back/app/memory/models.rs:510` |
+| `memory_revisions` | `MEMORY_REVISIONS` | `app.memory` | `back/app/memory/models.rs:557` |
+| `memory_sources` | `MEMORY_SOURCES` | `app.memory` | `back/app/memory/models.rs:602` |
+| `memory_topic_contact_items` | `MEMORY_TOPIC_CONTACT_ITEMS` | `app.memory` | `back/app/memory/models.rs:637` |
+| `memory_topic_contact_scopes` | `MEMORY_TOPIC_CONTACT_SCOPES` | `app.memory` | `back/app/memory/models.rs:662` |
+| `memory_urls` | `MEMORY_URLS` | `app.memory` | `back/app/memory/models.rs:697` |
+| `memory_usages` | `MEMORY_USAGES` | `app.memory` | `back/app/memory/models.rs:715` |
 | `messenger_files` | `MESSENGER_FILES` | `app.messenger` | `back/app/messenger/models.rs:15` |
 | `messenger_interactions` | `MESSENGER_INTERACTIONS` | `app.messenger` | `back/app/messenger/models.rs:49` |
 | `messenger_listener_state` | `MESSENGER_LISTENER_STATE` | `app.messenger` | `back/app/messenger/models.rs:96` |

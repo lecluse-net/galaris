@@ -728,11 +728,13 @@ a retry of the 3D scene, preserving current data and filters.
 Opening loads all known authorized directories with File Share roots, topics and contacts,
 in pages of at most 500 nodes and 10,000 edges, without a global cap. `defer_resource_files`
 defers only their files, loaded on approach in pages of at most 500 with two concurrent
-requests. Moving away stops subsequent pages; a context change cancels reads. This projection
-does not recursively traverse the provider: it reads the acquired catalogue. Links to deferred
-children wait for their loading.
+requests. Moving away stops subsequent pages. A context change cancels reads. One SQL query
+per batch reads nodes, links, counts and saved 3D positions. Navigation and restoration use
+the agent's local data. Only explicitly opening a resource can contact its service.
+The graph reuses previews received in the detail view.
 
-Layout preparation runs in a worker. Personal coordinates survive paging, zoom, unfolding
+The server computes missing positions. A worker handles legacy responses without 3D
+coordinates. Personal coordinates survive paging, zoom, unfolding
 and detail closing. The graph uses shared GPU buffers, instanced markers and ribbons,
 a spatial index and a bounded atlas. Only visible markers are drawn; a link disappears if
 either endpoint is behind the camera. Ordinary titles avoid collisions and thumbnails remain
@@ -751,7 +753,7 @@ and restores the overview at maximum retreat. Pinching, buttons and keyboard ret
 navigation capabilities. Framing uses rendered markers, depth and viewport dimensions,
 including mobile viewports.
 
-Every thirty seconds while the view is visible and after reconnection, root and visited-directory
+Every five minutes while the view is visible and after reconnection, root and visited-directory
 inventories are reread in the background. Only confirmed differences are merged; pages received
 during that read remain retained. A failure leaves the partial map usable; camera, positions,
 filters and branches survive. Explicit access invalidation or a session change removes

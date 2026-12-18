@@ -1,8 +1,9 @@
+import { graphPage, type GraphResponse } from '../graphGeometry'
 import { api } from '@/core/api'
-import { attachmentReference, browserResourceKind } from '@/core/util/facade'
+import { attachmentReference } from '@/core/util/facade'
 import { thumbnailReady } from '@/core/util/facade'
 import type { GraphContext, GraphState, GraphStatePatch } from '../graphState'
-import type { CatalogueResource, MemoryItem, MemoryItemCreate, MemoryItemDetail, MemoryItemUpdate, MemoryGraphCursor, MemoryFinding, MemoryGraphPage, MemoryGraphNode, MemoryFilterOptions, MemoryLink, MemoryNodeKind, MemoryRevision, MemoryRankedItem, MemoryRelationType, MemorySearchPage, MemorySortField } from '../types'
+import type { CatalogueResource, MemoryItem, MemoryItemCreate, MemoryItemDetail, MemoryItemUpdate, MemoryGraphCursor, MemoryFinding, MemoryGraphPage, MemoryFilterOptions, MemoryLink, MemoryNodeKind, MemoryRevision, MemoryRankedItem, MemoryRelationType, MemorySearchPage, MemorySortField } from '../types'
 import { documentService } from '@/app/document/facade'
 
 export type MemoryDreamAction = 'describe' | 'read_document' | 'thumbnail' | 'findings' | 'structure'
@@ -61,30 +62,6 @@ async runDreamAction(id: string, agentId: number, action: MemoryDreamAction, nod
     return response.data
   },
 
-async graphFileThumbnail(node: MemoryGraphNode, agentId: number, signal: AbortSignal, generate = false,
-    resourceCache?: Map<string, CatalogueResource>): Promise<Blob | null> {
-    if (node.node_kind === 'document') return generate ? documentService.documentThumbnail(node.id, agentId, signal) : null
-    if (node.node_kind === 'attachment') {
-      const reference = attachmentReference(node.resource_uri ?? '')
-      return reference ? documentService.documentAttachmentThumbnailBlob(reference[0], reference[1], agentId, signal, !generate) : null
-    }
-    if (node.node_kind !== 'file') return null
-    const resourceKey = `${node.id}:${node.updated_at ?? node.activity_at}`
-    let resource = resourceCache?.get(resourceKey)
-    if (!resource) {
-      resource = (await this.fileResources(node.id, agentId, signal, 1))[0]
-      if (resource && !signal.aborted && resourceCache) {
-        if (resourceCache.size >= 3000) {
-          const oldest = resourceCache.keys().next().value
-          if (oldest !== undefined) resourceCache.delete(oldest)
-        }
-        resourceCache.set(resourceKey, resource)
-      }
-    }
-    if (!resource || browserResourceKind(resource.media_type, resource.name) === 'audio') return null
-    return this.fileResourceThumbnail(node.id, resource.id, agentId, signal, !generate)
-  },
-
 async fileResources(itemId: string, agentId: number, signal?: AbortSignal, limit = 500): Promise<CatalogueResource[]> {
     return (await api.get<CatalogueResource[]>(`/file-share/items/${itemId}/resources`, { params: { agent_id: agentId, limit }, signal })).data
   },
@@ -104,6 +81,7 @@ async temporalDefaults(): Promise<{ timezone: string; lookahead_hours: number }>
   },
 
 async browse(params: {
+    signal?: AbortSignal
     hybrid?: boolean
     temporal?: import('../types').MemoryTemporalFilter | null
     agentId: number
@@ -130,7 +108,7 @@ async browse(params: {
       sort_desc: params.sortDescending ?? true,
       filter_topic_item_id: params.topicItemId ?? null,
       filter_contact_item_id: params.contactItemId ?? null,
-    })
+    }, { signal: params.signal })
     return response.data
   },
 
@@ -213,7 +191,8 @@ async listGraphRoots(params: {
     includeSavedPositions?: boolean
     signal?: AbortSignal
   }): Promise<MemoryGraphPage> {
-    const response = await api.post<MemoryGraphPage>('/memory/graph/roots', {
+    const response = await api.post<GraphResponse>('/memory/graph/roots', {
+      geometry_3d: true,
       agent_id: params.agentId,
       query: params.query ?? '',
       topic_item_id: params.topicItemId ?? null,
@@ -228,18 +207,19 @@ async listGraphRoots(params: {
       include_matching_roots: params.includeMatchingRoots ?? false,
       include_saved_positions: params.includeSavedPositions ?? false,
     }, { signal: params.signal })
-    return response.data
+    return graphPage(response.data)
   },
 
 async expandGraphNode(params: {
     agentId: number; itemId: string; query: string; topicItemId: string | null; contactItemId: string | null
     cursor?: MemoryGraphCursor | null; childrenOnly?: boolean; limit?: number; signal?: AbortSignal
   }): Promise<MemoryGraphPage> {
-    return (await api.post<MemoryGraphPage>('/memory/graph/expand', {
+    return graphPage((await api.post<GraphResponse>('/memory/graph/expand', {
+      geometry_3d: true,
       agent_id: params.agentId, item_id: params.itemId, query: params.query,
       topic_item_id: params.topicItemId, contact_item_id: params.contactItemId,
       limit: params.limit ?? 100, cursor: params.cursor ?? null, children_only: params.childrenOnly ?? false, include_saved_positions: true,
-    }, { signal: params.signal })).data
+    }, { signal: params.signal })).data)
   },
 
 async createItem(data: MemoryItemCreate): Promise<MemoryItem> {

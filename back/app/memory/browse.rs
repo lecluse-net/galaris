@@ -688,7 +688,7 @@ pub(super) async fn authorize_items(
     Ok(db)
 }
 
-/// Graph traversal requires the same live source proofs as a library page.
+/// Agenda entries still require the same live source proofs as a library page.
 pub(super) async fn graph_nodes(
     state: &AppState,
     actor: &Actor,

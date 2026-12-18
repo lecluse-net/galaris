@@ -49,6 +49,8 @@ export default {
       },
       graph: {
         title: 'Graphe de mémoire',
+        density: 'Densité du graphe',
+        densityModes: { sparse: 'Épurée', auto: 'Automatique', dense: 'Détaillée' },
         spatialGroup: 'Groupe de {count} éléments',
         canvas3dLabel: 'Carte 3D interactive de la mémoire',
         navigation3d: 'Clic : ouvrir · glisser un nœud : tourner · glisser le fond : déplacer · clic droit : déplacer · molette : zoom vers le pointeur · pincement : avancer/reculer · flèches : sélectionner · Entrée : ouvrir · Début : tout centrer',
@@ -386,6 +388,8 @@ export default {
       },
       graph: {
         title: 'Memory graph',
+        density: 'Graph density',
+        densityModes: { sparse: 'Sparse', auto: 'Automatic', dense: 'Detailed' },
         spatialGroup: 'Group of {count} items',
         canvas3dLabel: 'Interactive 3D memory map',
         navigation3d: 'Click: open · drag node: orbit · drag background: pan · right drag: pan · wheel: zoom toward pointer · pinch: move forward/back · arrows: select · Enter: open · Home: center all',
@@ -717,6 +721,8 @@ export default {
         hiddenBadge: '+ {count}',
         hiddenHint: '隐藏项目会增大其可见代表，直径最大为原来的四倍，标签始终显示。其权重在关联代表之间分配，并在项目重新出现时减小。',
         canvas3dLabel: '交互式三维记忆地图',
+        density: '图谱密度',
+        densityModes: { sparse: '简洁', auto: '自动', dense: '详细' },
         spatialGroup: '{count} 个项目的分组',
         navigation3d: '单击：打开 · 拖动节点：旋转 · 拖动背景：平移 · 右键拖动：平移 · 滚轮：朝指针缩放 · 双指：前进/后退 · 方向键：选择 · 回车：打开 · Home：居中全部',
         webglUnavailable: '3D 图谱不可用。请检查浏览器是否支持 WebGL，然后重试。',

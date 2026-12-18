@@ -104,18 +104,22 @@ export const linkVertexShader = `
     float hidden = max(step(-cameraNear, a.z), step(-cameraNear, b.z));
     vec4 ac = projectionMatrix * vec4(a, 1.0);
     vec4 bc = projectionMatrix * vec4(b, 1.0);
-    vec2 delta = (bc.xy / max(bc.w, cameraNear) - ac.xy / max(ac.w, cameraNear)) * viewport * 0.5;
+    vec2 start = ac.xy / max(ac.w, cameraNear);
+    vec2 end = bc.xy / max(bc.w, cameraNear);
+    vec2 delta = (end - start) * viewport * 0.5;
     float lengthPx = max(length(delta), 0.0001);
     vec2 normal = vec2(-delta.y, delta.x) / lengthPx;
-    // Match the 2D quadratic control point in screen space. Bound its offset
-    // when an endpoint lies far outside the view.
-    float limit = max(viewport.x, viewport.y) * 2.0;
-    float bend = clamp(curvature * lengthPx, -limit, limit);
+    // Keep the control point inside the viewport so the curve cannot leave
+    // the frame and re-enter between two visible markers.
+    vec2 direction = normal * sign(curvature);
+    vec2 room = (1.0 - sign(direction) * (start + end) * 0.5) * viewport * 0.5;
+    vec2 limits = room / max(abs(direction), vec2(0.0001));
+    float bend = sign(curvature) * min(abs(curvature) * lengthPx, max(0.0, min(limits.x, limits.y)));
     float t = curveRange.x + position.x * curveRange.y;
     vec2 tangent = delta + normal * (2.0 * bend * (1.0 - 2.0 * t));
     vec2 side = vec2(-tangent.y, tangent.x) / max(length(tangent), 0.0001);
     float width = mix(appearance.x, appearance.y, detailed);
-    vec2 screen = mix(ac.xy / max(ac.w, cameraNear), bc.xy / max(bc.w, cameraNear), t);
+    vec2 screen = mix(start, end, t);
     vec2 offset = normal * (2.0 * bend * t * (1.0 - t)) + side * position.y * (width + 1.0);
     // Screen-space interpolation also keeps widths and dashes uniform between
     // endpoints at different depths; their depth still participates in clipping.

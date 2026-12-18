@@ -725,10 +725,16 @@ and interlocutor below. In **List**, the target date and its apply button comple
 filters. The fields rearrange on smaller screens.
 
 In **Graph**, memories load without a time range filter or a global node cap.
-All known directories load when opening the graph, in pages. Zooming reveals their files;
-you no longer need to discover subdirectories one at a time.
-In overview, dense maps spatially group directories within each share. Approaching or
-opening a group reveals the already loaded directories.
+Directories stored in memory appear in batches of up to 500 nodes. Zooming reveals
+indexed files. Navigation never contacts remote services. A moved or deleted file
+may therefore remain visible until the next synchronization. Opening the resource
+checks its availability and access permissions.
+In the overview, nearby nodes of the same kind form groups in dense areas. Directories
+stay separate by share. Zoom in or open a group to reveal its contents.
+Use **Graph density** next to the zoom controls to choose **Sparse** for fewer symbols
+or **Detailed** for more. The initial setting is **Automatic**. Thicker links between
+groups can represent several relationships of the same kind, direction and status.
+Selecting a node highlights its neighborhood.
 Below the graph header, the legend groups node kinds, relationships, then age markers
 and zoom and fullscreen controls.
 Node size and opacity follow a linear scale of last activity relative to the oldest and
@@ -739,8 +745,9 @@ representatives, up to four times their normal diameter. Their weight is shared 
 nearest linked representatives and follows hidden parents; known children that have not loaded
 yet also contribute. The hidden-item count remains visible even if some have no representative.
 Their reappearance removes that weight without moving nodes.
-The graph is exclusively 3D. Captions of representatives with hidden items always remain
-visible, even when distant or overlapping. If WebGL is unavailable, a message offers a retry.
+The graph is exclusively 3D. Dense views limit the number of labels.
+Hover over a symbol or select it with the arrow keys to read its title. If WebGL is
+unavailable, a message offers a retry.
 Auto refresh applies additions, updates and deletions in the background every five minutes
 while the tab is visible. It preserves the camera, positions, filters and open branches,
 including after reconnection. Previously loaded directories are also refreshed. A temporary
@@ -752,9 +759,9 @@ avoid overlaps, including at maximum zoom; hovering or selecting reveals them.
 Memories with exactly the same relationships to topics, contacts or other structural
 anchors are grouped with a count. Only visible nodes are drawn. Minimum zoom fits the entire
 graph to the window and always centers it after panning; zoom can reach one million times
-this framing. Previews grow later, depending on neighbor spacing, up to their actual pixel
-dimensions. Hiding a kind reorganizes and frames the remaining items; showing all kinds
-restores the saved positions.
+this framing. The graph reuses thumbnails already received when viewing item details.
+Previews grow later, depending on neighbor spacing, up to their actual pixel
+dimensions. Hiding a kind reframes the remaining nodes while keeping their 3D positions.
 Root directories keep their titles visible even when zoomed out. Memory stores the Service's
 label as their title, falling back to its scheme, such as `nextcloud://`, when no label exists.
 Synchronization repairs old “.” and “/” titles while preserving valid custom titles.
@@ -828,9 +835,10 @@ reruns rendering even when an image is already cached; failures preserve the pre
 
 The graph folds branches with at least eight exclusive leaves into an anchor and a count.
 Zoom in or click the group to see its items, then zoom out to fold
-them. Shared nodes remain visible. Up to 600 loaded items, the first placement is animated.
-Positions are then saved in the background, including hidden and folded nodes. Reopening
-restores known nodes to their places and positions newcomers around existing anchors.
+them. Shared nodes retain their relationships. The server computes and saves 3D
+positions the first time each page loads, retaining existing horizontal and vertical
+coordinates. Hidden and folded nodes keep their places. Subsequent visits reuse those
+coordinates and the server positions newcomers near known anchors.
 Each user keeps their own positions, hidden kinds, open branches and camera for each
 agent and search/Topic/contact context. New nodes of a hidden kind stay hidden.
 Invalid or incompatible saved state is automatically discarded: positions are rebuilt and
@@ -841,7 +849,7 @@ the current context, rebuilds the automatic layout and fits the view. Node kind 
 remain active; the new layout is saved for subsequent visits.
 Zooming, unfolding and closing node details preserve positions. Zooming out also simplifies links and titles.
 Large maps place items near their anchors before settling and load all pages matching the filters.
-Spatial loading and subgroups remain the next steps
+Server-side regional loading is described
 in the [multi-level memory graph plan](../../../project/plans/graphe-memoire-multiechelle.md) (in French), with `partial` status.
 
 ## Preferences, monitoring and account

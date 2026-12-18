@@ -790,10 +790,16 @@ et l'interlocuteur juste dessous. Dans **Liste**, la date cible et son bouton d'
 complètent ces filtres. Les champs se réorganisent sur les petits écrans.
 
 Dans **Graphe**, les souvenirs se chargent sans filtre de période ni plafond global de nœuds.
-Tous les répertoires connus sont chargés dès l'ouverture, par pages. Le zoom révèle les
-fichiers de ces répertoires ; il n'est plus nécessaire de découvrir les sous-répertoires un à un.
-En vue d'ensemble, les cartes denses regroupent spatialement les répertoires de chaque
-partage. Approcher ou ouvrir un groupe révèle les répertoires déjà chargés.
+Les répertoires enregistrés en mémoire s’affichent par lots de 500 nœuds au maximum.
+Le zoom révèle les fichiers déjà indexés. La navigation ne contacte aucun service distant.
+Un fichier déplacé ou supprimé peut donc rester visible jusqu’à la prochaine synchronisation.
+L’ouverture de la ressource vérifie sa disponibilité et les droits d’accès.
+En vue d’ensemble, les nœuds proches de même nature se regroupent dans les zones denses.
+Les répertoires restent séparés par partage. Zoomez ou ouvrez un groupe pour en voir le détail.
+Dans **Densité du graphe**, à côté du zoom, choisissez **Épurée** pour réduire le nombre
+de symboles ou **Détaillée** pour en voir davantage. **Automatique** est le réglage initial.
+Les liens plus épais entre groupes peuvent représenter plusieurs relations de même type,
+de même sens et de même statut. La sélection met en évidence le voisinage du nœud.
 Sous l'en-tête du graphe, la légende regroupe les types de nœuds, les relations,
 puis les repères d'ancienneté et les commandes de zoom et de plein écran.
 La taille et l'opacité des nœuds suivent une échelle relative linéaire de dernière activité,
@@ -805,8 +811,9 @@ représentants visibles, jusqu'à quatre fois leur diamètre normal. Leur poids 
 les représentants liés les plus proches et remonte les parents masqués ; les enfants connus
 mais encore non chargés contribuent aussi. Le compteur d'éléments masqués reste visible même
 si certains n'ont aucun représentant. Leur réapparition retire ce poids sans déplacer les nœuds.
-Le graphe est uniquement en 3D. Le texte des représentants d'éléments masqués reste toujours
-visible, même de loin et en cas de chevauchement. Si WebGL est indisponible, un message permet de réessayer.
+Le graphe est uniquement en 3D. Dans les vues denses, le nombre de libellés est limité.
+Survolez un symbole ou sélectionnez-le avec les flèches pour en lire le titre.
+Si WebGL est indisponible, un message permet de réessayer.
 L'actualisation automatique applique les ajouts, modifications et suppressions en arrière-plan,
 toutes les cinq minutes quand l'onglet est visible. Elle conserve la caméra, les positions,
 les filtres et les branches ouvertes, y compris après reconnexion. Les dossiers déjà chargés
@@ -819,10 +826,10 @@ zoomer davantage écarte leurs positions sans les agrandir. Les autres titres re
 Les souvenirs ayant exactement les mêmes relations avec des sujets, contacts ou autres
 ancres structurantes sont regroupés avec un compteur. Seuls les nœuds visibles sont dessinés.
 Le dézoom minimal correspond au graphe entier ajusté à la fenêtre, toujours centré après
-déplacement ; le zoom peut atteindre un million de fois ce cadrage. Les aperçus grandissent
+déplacement ; le zoom peut atteindre un million de fois ce cadrage. Le graphe réutilise
+les miniatures déjà reçues lors de la consultation des fiches. Ces aperçus grandissent
 plus tard, selon l'espace entre voisins, jusqu'à la taille réelle en pixels de la miniature.
-Masquer une nature réorganise et recadre les éléments restants ; réafficher toutes les natures
-restaure les positions enregistrées.
+Masquer une nature recadre la vue en conservant les coordonnées 3D des autres éléments.
 Les répertoires racines gardent leur titre visible même en vue éloignée. La mémoire enregistre
 le libellé du Service comme titre, ou son schéma sans libellé, par exemple `nextcloud://`.
 Les anciens titres « . » et « / » sont corrigés lors de la synchronisation ; les titres
@@ -903,10 +910,11 @@ une action. Un échec peut être retenté et une modification concurrente préva
 
 Le graphe replie les branches d'au moins huit feuilles exclusives avec un compteur. Zoomez,
 cliquez sur le groupe pour voir les éléments, puis dézoomez
-pour les replier. Les nœuds partagés restent visibles. Jusqu'à 600 items chargés, le premier
-placement est animé. Les positions sont ensuite enregistrées en arrière-plan, y compris
-celles des nœuds masqués ou repliés. À la réouverture, les nœuds connus retrouvent leur
-place et les nouveaux se placent autour des ancres existantes. Chaque utilisateur conserve
+pour les replier. Les nœuds partagés conservent leurs relations.
+Le serveur calcule et enregistre les coordonnées 3D à la première lecture de chaque page,
+en reprenant les positions horizontales et verticales déjà enregistrées. Les nœuds masqués
+ou repliés gardent leur place. Les ouvertures suivantes réutilisent ces coordonnées et le
+serveur place les nouveaux nœuds près des ancres connues. Chaque utilisateur conserve
 ses propres positions, natures masquées, branches ouvertes et cadrage, pour chaque agent
 et contexte de recherche/Topic/contact. Les nouveaux nœuds d'une nature masquée restent
 masqués. Un état enregistré invalide ou incompatible est automatiquement abandonné : le
@@ -919,8 +927,8 @@ recadre la vue. Les filtres de types restent actifs ; le nouveau placement est e
 pour les prochaines ouvertures.
 Le zoom, le dépliage et la fermeture du détail conservent les positions. Le dézoom allège
 aussi les liens et les titres. Les grandes cartes placent les éléments près de leurs ancres
-avant stabilisation, en chargeant toutes les pages correspondant aux filtres. Le chargement spatial
-et les sous-groupes sont les étapes restantes du
+avant stabilisation, en chargeant toutes les pages correspondant aux filtres.
+Le chargement par région côté serveur reste décrit dans le
 [plan de graphe mémoire à plusieurs niveaux de détail](../../../project/plans/graphe-memoire-multiechelle.md), au statut `partial`.
 
 ## Préférences, supervision et compte

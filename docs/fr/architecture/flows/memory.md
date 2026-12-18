@@ -774,12 +774,14 @@ contexte WebGL affiche une erreur avec réessai de la scène 3D, en conservant d
 L’ouverture charge tous les répertoires connus et autorisés, avec les racines File Share,
 sujets et contacts, par pages de 500 nœuds et 10 000 liens au maximum, sans plafond global.
 `defer_resource_files` diffère seulement leurs fichiers, chargés à l’approche par pages de
-500 au maximum avec deux requêtes concurrentes. S’éloigner arrête les pages suivantes ;
-changer de contexte annule les lectures. Cette projection ne parcourt pas récursivement le
-provider : elle consulte le catalogue déjà acquis. Les liens vers des enfants différés
-attendent leur chargement.
+500 au maximum avec deux requêtes concurrentes. S’éloigner arrête les pages suivantes.
+Changer de contexte annule les lectures. Une requête SQL par lot lit les nœuds, les liens,
+les compteurs et les positions 3D enregistrées. La navigation et la reprise utilisent les
+données locales de l’agent. Seule l’ouverture explicite d’une ressource peut contacter
+son service. Le graphe réutilise les miniatures reçues dans la fiche.
 
-Le placement se prépare dans un worker. Les coordonnées personnelles survivent aux pages,
+Le serveur calcule les positions manquantes. Un worker gère les anciennes réponses sans
+coordonnées 3D. Les coordonnées personnelles survivent aux pages,
 au zoom, au dépliage et à la fermeture du détail. Le graphe utilise des buffers GPU partagés,
 des marqueurs et rubans instanciés, un index spatial et un atlas borné. Seuls les marqueurs
 visibles sont dessinés ; un lien disparaît si une extrémité est derrière la caméra. Les titres
@@ -799,7 +801,7 @@ permet de traverser un nœud et retrouve la vue d’ensemble au recul maximal. P
 boutons et clavier conservent les mêmes possibilités de navigation. Le cadrage utilise les
 marqueurs rendus, la profondeur et le viewport, y compris sur mobile.
 
-Toutes les trente secondes lorsque la vue est visible et après reconnexion, l’inventaire
+Toutes les cinq minutes lorsque la vue est visible et après reconnexion, l’inventaire
 des racines et répertoires parcourus est relu en arrière-plan. Seules les différences confirmées
 sont fusionnées ; les pages arrivées pendant cette lecture restent conservées. Une panne laisse
 la carte partielle utilisable ; la caméra, les positions, les filtres et les branches survivent.

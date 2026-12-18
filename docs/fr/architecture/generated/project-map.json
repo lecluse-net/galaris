@@ -1401,7 +1401,6 @@
           "back/app/file_share/console_browser.rs",
           "back/app/file_share/console_browser/documents.rs",
           "back/app/file_share/downloads.rs",
-          "back/app/file_share/index_graph.rs",
           "back/app/file_share/managed/passages.rs"
         ],
         "source": "app.file_share",
@@ -2962,6 +2961,8 @@
           "back/app/memory/browse.rs",
           "back/app/memory/browse/semantic.rs",
           "back/app/memory/file_search.rs",
+          "back/app/memory/graph_roots.rs",
+          "back/app/memory/graph_state.rs",
           "back/app/memory/indexing.rs",
           "back/app/memory/item_router.rs",
           "back/app/memory/items.rs",
@@ -2973,7 +2974,6 @@
       {
         "files": [
           "back/app/memory/browse.rs",
-          "back/app/memory/graph_expand.rs",
           "back/app/memory/item_router.rs",
           "back/app/memory/item_router/forget.rs",
           "back/app/memory/link_router.rs",
@@ -3085,6 +3085,7 @@
       },
       {
         "files": [
+          "back/app/memory/graph_roots/geometry.rs",
           "back/app/memory/items.rs",
           "back/app/memory/mod.rs"
         ],
@@ -10006,63 +10007,63 @@
       {
         "constant": "MEMORY_GRAPH_VIEWS",
         "file": "back/app/memory/models.rs",
-        "line": 383,
+        "line": 385,
         "module": "app.memory",
         "table": "memory_graph_views"
       },
       {
         "constant": "MEMORY_ITEMS",
         "file": "back/app/memory/models.rs",
-        "line": 408,
+        "line": 410,
         "module": "app.memory",
         "table": "memory_items"
       },
       {
         "constant": "MEMORY_LINKS",
         "file": "back/app/memory/models.rs",
-        "line": 508,
+        "line": 510,
         "module": "app.memory",
         "table": "memory_links"
       },
       {
         "constant": "MEMORY_REVISIONS",
         "file": "back/app/memory/models.rs",
-        "line": 555,
+        "line": 557,
         "module": "app.memory",
         "table": "memory_revisions"
       },
       {
         "constant": "MEMORY_SOURCES",
         "file": "back/app/memory/models.rs",
-        "line": 600,
+        "line": 602,
         "module": "app.memory",
         "table": "memory_sources"
       },
       {
         "constant": "MEMORY_TOPIC_CONTACT_ITEMS",
         "file": "back/app/memory/models.rs",
-        "line": 635,
+        "line": 637,
         "module": "app.memory",
         "table": "memory_topic_contact_items"
       },
       {
         "constant": "MEMORY_TOPIC_CONTACT_SCOPES",
         "file": "back/app/memory/models.rs",
-        "line": 660,
+        "line": 662,
         "module": "app.memory",
         "table": "memory_topic_contact_scopes"
       },
       {
         "constant": "MEMORY_URLS",
         "file": "back/app/memory/models.rs",
-        "line": 695,
+        "line": 697,
         "module": "app.memory",
         "table": "memory_urls"
       },
       {
         "constant": "MEMORY_USAGES",
         "file": "back/app/memory/models.rs",
-        "line": 713,
+        "line": 715,
         "module": "app.memory",
         "table": "memory_usages"
       },
@@ -15971,7 +15972,7 @@
         "declared_path": "/api/file-share/items/{item_id}/resources",
         "file": "back/app/file_share/catalogue_resources.rs",
         "handler": "list",
-        "line": 27,
+        "line": 25,
         "method": "GET",
         "module": "app.file_share"
       },
@@ -17571,7 +17572,7 @@
         "declared_path": "/api/memory/graph/expand",
         "file": "back/app/memory/graph_expand.rs",
         "handler": "expand",
-        "line": 25,
+        "line": 22,
         "method": "POST",
         "module": "app.memory"
       },
@@ -17579,7 +17580,7 @@
         "declared_path": "/api/memory/graph/roots",
         "file": "back/app/memory/graph_roots.rs",
         "handler": "roots",
-        "line": 30,
+        "line": 31,
         "method": "POST",
         "module": "app.memory"
       },
@@ -17587,7 +17588,7 @@
         "declared_path": "/api/memory/graph/state/read",
         "file": "back/app/memory/graph_state.rs",
         "handler": "read",
-        "line": 32,
+        "line": 31,
         "method": "POST",
         "module": "app.memory"
       },
@@ -17595,7 +17596,7 @@
         "declared_path": "/api/memory/graph/state",
         "file": "back/app/memory/graph_state.rs",
         "handler": "write",
-        "line": 33,
+        "line": 32,
         "method": "POST",
         "module": "app.memory"
       },

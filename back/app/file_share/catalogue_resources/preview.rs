@@ -441,22 +441,6 @@ pub(crate) fn publish_thumbnail(path: &std::path::Path, data: &[u8]) -> std::io:
 #[cfg(test)]
 mod tests;
 
-/// Resolve live metadata only. The caller rechecks the index and binding
-/// in its final graph snapshot after the provider request.
-pub(crate) async fn graph_descriptor_matches(
-    state: &AppState,
-    actor: &Actor,
-    agent: i32,
-    item: Uuid,
-    entry: Uuid,
-    uri: &str,
-    fingerprint: &str,
-) -> bool {
-    indexed_descriptor(state, actor, agent, item, entry, uri, fingerprint)
-        .await
-        .is_some()
-}
-
 pub(in crate::app::file_share) async fn indexed_descriptor(
     state: &AppState,
     actor: &Actor,
