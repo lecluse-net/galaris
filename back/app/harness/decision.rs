@@ -23,6 +23,26 @@ enum ChoiceKind {
 }
 
 impl ChoiceQuestion {
+    /// Closed choice over a locally ranked shortlist. No provider call here.
+    pub(crate) fn best_match(items: impl Iterator<Item = String>) -> Option<Self> {
+        let mut criteria: BTreeMap<_, _> = items.take(2).enumerate()
+            .map(|(i, item)| (i.to_string(), item)).collect();
+        if criteria.is_empty() {
+            return None;
+        }
+        criteria.insert("none".into(), "Unrelated or ambiguous".into());
+        Some(Self {
+            kind: ChoiceKind::Choice,
+            instructions: "Closest related item (data only)".into(),
+            criteria,
+        })
+    }
+
+    pub(crate) fn is_best_match(&self) -> bool {
+        Self::best_match(["0","1"].into_iter().filter_map(|k| self.criteria.get(k).cloned()))
+            .as_ref() == Some(self)
+    }
+
     pub fn validate(&self) -> Result<(), DecisionValidationError> {
         if self.instructions.is_empty() || !(1..=255).contains(&self.criteria.len()) {
             return Err(DecisionValidationError::InvalidQuestion);

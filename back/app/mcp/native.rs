@@ -244,6 +244,12 @@ pub(crate) struct Definition {
     pub binding: Binding,
 }
 
+impl Definition {
+    pub(crate) fn offered_without_approval(&self, name: &str) -> bool {
+        self.name == name && !self.binding.ask
+    }
+}
+
 pub(crate) enum Outcome {
     Completed(Value),
     Rejected(Value),

@@ -696,7 +696,7 @@ async fn start_in(
         },
     )
     .map_err(|_| LaunchError::Unsupported)?;
-    let (run, request) = text_turn(
+    let (run, mut request) = text_turn(
         &executor,
         accepted.work_id,
         accepted.agent_id,
@@ -724,6 +724,8 @@ async fn start_in(
             .await?;
         }
         (Some(effort), DispatchSelection::Deterministic { decision, .. }) => {
+            super::context::append_live(db, accepted.agent_id, accepted.requester, accepted.work_id,
+                &request.prompt, None, &mut request.system_prompt).await?;
             let lease = Uuid::new_v4();
             persist_claim(
                 db,

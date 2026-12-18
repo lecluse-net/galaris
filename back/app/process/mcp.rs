@@ -308,3 +308,27 @@ async fn metrics(
     result["calculated_at"] = json!(instant.to_rfc3339_opts(chrono::SecondsFormat::Micros, false));
     Ok(result)
 }
+
+/// Prefer live runs over a new launch. The query never projects variables,
+/// input dossiers, answers or process bodies.
+pub(crate) const DISPATCH_RUNS: &str = "
+    SELECT 'run','galaris://processes/runs/'||r.id,left(d.label,48),r.status,false
+    FROM src JOIN process_runs r ON r.launcher_agent_id=$1 AND r.requester_user_id=$2
+    JOIN process_definitions d ON d.id=r.process_id AND d.deleted_at IS NULL AND d.code IS NOT NULL
+    JOIN share_configs c ON c.id=d.share_id AND c.deleted_at IS NULL AND c.resource_kind='process'
+    WHERE r.deleted_at IS NULL AND r.engine_code='galaris' AND r.status IN ('waiting','running','queued')
+      AND EXISTS (SELECT FROM share_effective_access e WHERE e.share_id=c.id AND e.agent_id=$1)
+      AND (src.room IS NULL OR EXISTS (SELECT FROM conversation_process_links l
+         JOIN conversation_rounds b ON b.id=l.round_id WHERE l.process_run_id=r.id AND b.room_id=src.room AND b.requester_user_id=$2))
+    ORDER BY (r.status='waiting') DESC,r.created_at DESC,r.id LIMIT 4";
+
+pub(crate) const DISPATCH_DEFINITIONS: &str = "
+    SELECT 'workflow',d.engine_process_id,left(d.label,48),'',false
+    FROM src JOIN process_definitions d ON d.agent_id=$1
+    JOIN services s ON s.id=d.service_id AND s.code='galaris'
+    WHERE d.deleted_at IS NULL AND NOT d.archived AND d.code IS NOT NULL
+      AND length(d.engine_process_id) BETWEEN 1 AND 64
+      AND NOT starts_with(d.engine_process_id,'agent_admin:')
+      AND NOT starts_with(d.engine_process_id,'service_admin:')
+      AND EXISTS (SELECT FROM share_effective_access e WHERE e.share_id=d.share_id AND e.agent_id=$1)
+    ORDER BY d.id DESC LIMIT 8";

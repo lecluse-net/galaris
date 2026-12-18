@@ -967,6 +967,10 @@ pub(super) fn dispatch_projection(
     if dispatch.decision_questions.is_some() {
         projection["decision_inference"]["provider_decision"] = json!(result.structured_output);
     }
+    if !dispatch.hints.is_empty() {
+        projection["related"] = dispatch.hints.selected(dispatch.decision_questions.as_ref(),
+            result.structured_output.as_ref().unwrap_or(&Value::Null));
+    }
     (Some(projection), error)
 }
 
@@ -1194,6 +1198,12 @@ async fn handoff_dispatch(
     }
     if projected["decision"]["organization"]=="tracked" {
         request.system_prompt.push_str(super::TRACKED_GUIDANCE);
+    }
+    if let Some(user) = work.requester_user_id
+        && projected.get("related").is_some()
+    {
+        super::context::append_live(tx, work.agent_id, user, work.work_id, &request.prompt,
+            projected.get("related"), &mut request.system_prompt).await.map_err(storage)?;
     }
     let chat_link = work.chat_link()?;
     if claim.work_id != work.work_id
@@ -1671,6 +1681,7 @@ mod tests {
             claim: current,
             base_cost: 0.25,
             dispatch: Some(NativeDispatch {
+                hints: Default::default(),
                 contact_infos: Vec::new(),
                 targets: None,
                 choices: choices.choices().to_vec(),

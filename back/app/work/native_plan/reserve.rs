@@ -37,6 +37,7 @@ pub(in crate::app::work) struct PlanningLease {
 
 #[derive(FromRow)]
 struct PendingPlan {
+    related: Option<Value>,
     agent_id: i32,
     requester: i32,
     label: String,
@@ -135,7 +136,7 @@ async fn reserve_locked(
     encryption: Option<&Encryption>,
 ) -> Result<PlanningEvidence, PlanPublishError> {
     let pending = sqlx::query_as::<_, PendingPlan>(
-        "SELECT t.agent_id,t.requester_user_id AS requester,t.label,t.objective,
+        "SELECT t.agent_id,t.requester_user_id AS requester,t.label,t.objective,t.dispatch_result->'related' AS related,
                 t.objective_media_type AS media_type,t.reasoning_effort_override AS reasoning_override,
                 t.data,a.data->'agent_run' AS attempt_identity,
                 COALESCE(a.data ?| ARRAY['native_chat_work_link','native_chat_work_role_id'],false) AS chat_linked
@@ -257,6 +258,10 @@ async fn reserve_locked(
         base,
     })?;
     let catalogue = crate::app::mcp::native::plan_catalogue(tx, pending.agent_id).await?;
+    crate::app::work::native_text::context::append_live(
+        tx, pending.agent_id, pending.requester, lease.work_id, &planning_objective,
+        pending.related.as_ref(), &mut system_prompt,
+    ).await?;
     if !catalogue.is_empty() {
         let names = catalogue
             .keys()

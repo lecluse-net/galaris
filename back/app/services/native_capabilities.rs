@@ -2083,3 +2083,39 @@ pub(crate) async fn memory_tool_account(
 
 mod files;
 pub(crate) use files::FileChange;
+
+/// Resolve the read-only Work prompt contributions in one round trip. An
+/// ambiguous account or an approval requirement never grants a preview.
+pub(crate) async fn dispatch_reads(
+    tx: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    requester: i32,
+) -> Result<Vec<String>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (String, String, Option<State>, Option<State>, Option<String>)>(
+        "WITH accounts AS (
+            SELECT s.code,s.id AS service,c.id,count(*) OVER (PARTITION BY s.id) AS n
+            FROM services s JOIN connections c ON c.service_id=s.id AND c.active
+            JOIN agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+            JOIN users u ON u.id=a.user_id AND u.is_active
+            WHERE a.id=$1 AND u.id=$2 AND s.code IN ('work','project','process','topic')
+         )
+         SELECT a.code,f.name,
+           coalesce(l.state,case l.enabled when true then 'enabled' when false then 'disabled' end)::text,
+           coalesce(g.state,case g.enabled when true then 'enabled' when false then 'disabled' end)::text,
+           p.param_value
+         FROM accounts a JOIN (VALUES ('work','work_get'),('project','project_list'),
+           ('process','process_prepare'),('process','process_pending'),('topic','topic_list')) f(code,name)
+           ON f.code=a.code AND a.n=1
+         LEFT JOIN connection_function_state l ON l.connection_id=a.id AND l.capability_kind='tool' AND l.function_name=f.name
+         LEFT JOIN service_function_state g ON g.service_id=a.service AND g.capability_kind='tool' AND g.function_name=f.name
+         LEFT JOIN connection_params p ON p.connection_id=a.id AND p.param_name='services.management_scope'"
+    ).bind(agent).bind(requester).fetch_all(&mut **tx).await?;
+    Ok(rows.into_iter().filter_map(|(code, name, local, global, scope)| {
+        if code == "work" && !matches!(scope.as_deref(), None | Some("personal" | "team" | "all")) {
+            return None;
+        }
+        let tool = for_configuration(&code, false).find(|t| t.name == name)?;
+        (capabilities::project(tool.capability(), local, global, 0).effective_state == State::Enabled)
+            .then_some(name)
+    }).collect())
+}

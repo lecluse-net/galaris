@@ -31,6 +31,7 @@ pub(super) mod catalog;
 pub(crate) mod chat_admission;
 pub(crate) mod delegation;
 mod decision;
+pub(crate) mod context;
 mod external;
 pub(super) mod initial;
 #[path = "legacy_dispatch.rs"]
@@ -110,6 +111,8 @@ struct NativeDispatch {
     language: Language,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     decision_questions: Option<DecisionQuestions>,
+    #[serde(default, skip_serializing_if = "context::Hints::is_empty")]
+    hints: context::Hints,
     executor: InferenceRequest,
     #[serde(default)]
     private_executor: bool,
@@ -584,6 +587,10 @@ pub(super) async fn launch_draft_in(
         return Ok(inference_id);
     }
     let requested = forced_exec.ok_or(LaunchError::Unsupported)?;
+    if scheduled.is_none() && !service_skill {
+        context::append_live(tx, draft.agent_id, requester, work_id, &request.prompt, None,
+            &mut request.system_prompt).await?;
+    }
     let decision = decision
         .filter(|decision| {
             decision.choice.route == Route::Exec
@@ -635,6 +642,9 @@ async fn reserve_dispatch_in(
     executor: InferenceRequest,
     start: DispatchStart<'_>,
 ) -> Result<Uuid, LaunchError> {
+    let hints = context::for_work(tx, executor_run.claim.agent_id, start.requester,
+        executor_run.claim.work_id, &executor.prompt).await?;
+    let mut executor = executor;
     let Some(model) = catalog::resolve_dispatch(
         tx,
         executor_run.claim.agent_id,
@@ -643,6 +653,7 @@ async fn reserve_dispatch_in(
     )
     .await?
     else {
+        hints.append(&mut executor.system_prompt);
         let Some(&choice) = start.choices.choices().first() else {
             return Err(LaunchError::Unsupported);
         };
@@ -708,11 +719,16 @@ async fn reserve_dispatch_in(
         Language::Fr => "fr",
         Language::Zh => "zh",
     };
-    let decision_questions = model
+    let mut decision_questions = model
         .decision
         .as_ref()
         .map(|_| decision::questions(start.choices.choices()))
         .transpose()?;
+    let mut system_prompt = dispatch_prompt(&start.choices, language);
+    hints.describe(&mut system_prompt, decision_questions.is_some());
+    if let Some(questions) = &mut decision_questions {
+        hints.questions(questions);
+    }
     let output = match &decision_questions {
         Some(questions) => Output::Decision {
             questions: questions.clone(),
@@ -724,7 +740,7 @@ async fn reserve_dispatch_in(
         run_id: claim.run_id,
         llm_id: claim.model_id,
         prompt: executor.prompt.clone(),
-        system_prompt: dispatch_prompt(&start.choices, language),
+        system_prompt,
         history: Vec::new(),
         parameters: ModelParameters {
             temperature: Some(0.0),
@@ -750,6 +766,7 @@ async fn reserve_dispatch_in(
             choices: start.choices.choices().to_vec(),
             language: start.language,
             decision_questions,
+            hints,
             executor,
             private_executor: true,
             // The dispatcher itself uses Rig. Freeze the agentic successor

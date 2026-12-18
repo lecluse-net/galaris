@@ -228,3 +228,16 @@ pub(crate) async fn verify_result(
     .map_err(|_| InferenceError::Storage)?;
     allowed.then_some(()).ok_or(InferenceError::Forbidden)
 }
+
+/// Only direct, joint grants qualify for a prompt hint. The full inherited
+/// tree remains available via the ordinary journalled project_list call.
+pub(crate) const DISPATCH_TASKS: &str = "
+    SELECT 'task', 'galaris://task/'||t.id, left(t.title,48), s.code, t.id IS NOT DISTINCT FROM src.task
+    FROM src JOIN project_tasks t ON (t.id=src.task OR (NOT src.chat AND t.owner_agent_id=$1))
+    JOIN project_task_status s ON s.id=t.status_id
+    LEFT JOIN projects p ON p.id=t.project_id
+    WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND (s.code<>'CLOSED' OR t.id=src.task)
+      AND (t.project_id IS NULL OR (p.id IS NOT NULL AND p.deleted_at IS NULL))
+      AND EXISTS (SELECT FROM share_effective_access e WHERE e.share_id=coalesce(p.share_id,t.share_id) AND e.agent_id=$1)
+      AND EXISTS (SELECT FROM share_effective_access e WHERE e.share_id=coalesce(p.share_id,t.share_id) AND e.user_id=$2)
+    ORDER BY 5 DESC,t.due_date,t.id LIMIT 4";

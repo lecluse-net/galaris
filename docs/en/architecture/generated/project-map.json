@@ -4517,6 +4517,7 @@
         "source": "app.work",
         "target": "app.harnesses"
       },
+          "back/app/work/native_text/context.rs",
       {
         "files": [
           "back/app/work/execution.rs",

@@ -1198,10 +1198,16 @@ async fn admit_call(
         }
     };
     if let (Some(catalogue), Some(agent)) = (catalogue, scope.agent_id) {
-        let prompt =
+        let mut prompt =
             native_skills::project(catalogue, &mut transaction, agent, &request.system_prompt)
                 .await
                 .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
+        if next_call.is_none() && let Some(turn) = &scope.tools {
+            let hints = turn.message_context(&mut transaction, &request.prompt).await?;
+            if !hints.is_empty() {
+                hints.append(prompt.get_or_insert_with(|| request.system_prompt.clone()));
+            }
+        }
         if let Some(prompt) = &prompt {
             store
                 .record_effective_system_prompt_in(&mut transaction, &claim.lease, call_id, prompt)

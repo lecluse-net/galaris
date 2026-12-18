@@ -183,6 +183,17 @@ impl Turn {
         Ok(Some(turn))
     }
 
+    pub(super) async fn message_context(
+        &self, tx: &mut Tx<'_>, input: &str,
+    ) -> Result<work::native_text::context::Hints, sqlx::Error> {
+        use work::native_text::context::{Prepare, immediate};
+        let Context::Conversation { claim, requester } = &self.context else {
+            return Ok(Default::default());
+        };
+        immediate(tx, Prepare::Message(claim.round_id), claim.agent_id, *requester, input,
+            |name| self.definitions.iter().any(|d| d.offered_without_approval(name))).await
+    }
+
     pub(super) fn contains_receipts(&self) -> bool {
         !self.chain.reads.is_empty() || !self.chain.sensitive.is_empty()
     }

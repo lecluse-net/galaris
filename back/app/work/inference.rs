@@ -172,8 +172,7 @@ impl WorkClaim {
                             if spec.contract == "galaris.dispatcher.active/v5"
                                 && spec.mode == StructuredMode::Tool && spec.resolve().is_ok())
                             || matches!(&request.output, Output::Decision { questions }
-                                if questions.len() == 3 && ["dispatch", "language", "organization"]
-                                    .into_iter().all(|key| questions.contains_key(key))
+                                if super::native_text::context::valid(questions)
                                     && crate::app::harness::decision::validate_questions(questions).is_ok()))
                         && !has_output_correction(request)
                 }
