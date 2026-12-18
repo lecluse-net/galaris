@@ -21,7 +21,8 @@ const registrationErrors: Partial<Record<number, LocalMcpState['error']>> = {
   422: 'mcpInvalidName',
 }
 type SavedShare = { relay: string; token: string; fingerprint: string; enabled: boolean; summary: LocalMcpSummary }
-type Preferences = { imported: string[]; servers: Record<string, Record<string, SavedShare>> }
+type Credential = { relay: string; token: string }
+type Preferences = { imported: string[]; servers: Record<string, Record<string, SavedShare>>; vnc?: Record<string, Credential> }
 type Link = { abort: AbortController; status: LocalMcpState['entries'][number]['status'] }
 
 function isShare(value: SavedShare | undefined): value is SavedShare {
@@ -62,6 +63,7 @@ export class DesktopMcpRelay {
   private error: LocalMcpState['error'] = ''
   private operations: Promise<void> = Promise.resolve()
   private revoked = new Set<string>()
+  private desktop?: AbortController
 
   constructor(directory: string, private readonly changed: (state: LocalMcpState) => void) {
     this.file = path.join(directory, 'desktop-mcp.json')
@@ -79,6 +81,7 @@ export class DesktopMcpRelay {
       if (parsed && Array.isArray(parsed.imported) && parsed.servers && typeof parsed.servers === 'object') {
         this.preferences = { imported: parsed.imported.filter(item => typeof item === 'string' && path.isAbsolute(item)).slice(0, maxImports),
           servers: parsed.servers }
+        if (parsed.vnc && typeof parsed.vnc === 'object') this.preferences.vnc = parsed.vnc
         for (const shares of Object.values(parsed.servers)) {
           for (const share of Object.values(shares ?? {})) {
             // A share created with a tool selection needs explicit activation to share the whole MCP.
@@ -142,7 +145,43 @@ export class DesktopMcpRelay {
   }
 
   stop(): void {
+    this.desktop?.abort()
     for (const id of this.running.keys()) void this.stopLink(id, this.share(id))
+  }
+
+  // Only the credential survives a restart. No discovery, saved switch or
+  // renderer IPC can start a desktop control session.
+  async shareDesktop(grant: AbortController, getAccess: (origin: string) => Promise<string | null>,
+    handler: Pick<LocalMcpSessions, 'handle'> & { readonly ended: boolean }): Promise<LocalMcpState['error']> {
+    const server = this.server
+    const signal = grant.signal
+    if (!server || this.desktop || signal.aborted) return 'mcpSignIn'
+    this.desktop = grant
+    signal.addEventListener('abort', () => { if (this.desktop === grant) this.desktop = undefined }, { once: true })
+    let error: LocalMcpState['error'] = 'mcpServerError'
+    await this.serial(async () => {
+      const access = await getAccess(server)
+      if (!access || signal.aborted || server !== this.server) { error = 'mcpSignIn'; return }
+      const credentials = this.preferences.vnc ??= {}
+      const credential = credentials[server] ??= { relay: randomUUID(), token: randomBytes(32).toString('base64url') }
+      if (!uuidPattern.test(credential.relay) || !keyPattern.test(credential.token)) { error = 'mcpSaveError'; return }
+      try { await this.save() } catch { error = 'mcpSaveError'; return }
+      const { relay, token } = credential
+      const response = await post(server + route, token, AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+        JSON.stringify({ relay, label: 'vnc' }), access)
+      await response.body?.cancel()
+      if (signal.aborted || server !== this.server) return
+      if (!response.ok) { error = registrationErrors[response.status] ?? 'mcpServerError'; return }
+      const url = server + route + '/' + relay
+      signal.addEventListener('abort', () => {
+        void post(url + '/poll?offline=true', token, AbortSignal.timeout(3000))
+          .then(reply => reply.body?.cancel()).catch(() => {})
+      }, { once: true })
+      error = ''
+      void this.run(undefined, credential, { abort: grant, status: 'mcpConnecting' }, url, handler)
+        .finally(() => grant.abort())
+    }).catch(() => { error = 'mcpServerError' })
+    return error
   }
 
   private async stopLink(id: string, saved: SavedShare | undefined): Promise<void> {
@@ -257,18 +296,19 @@ export class DesktopMcpRelay {
         || this.running.has(id) || this.revoked.has(id)) continue
       const link = { abort: new AbortController(), status: 'mcpConnecting' } as Link
       this.running.set(id, link)
-      void this.run(entry, saved, link, this.server + route + '/' + saved.relay)
+      void this.run(id, saved, link, this.server + route + '/' + saved.relay,
+        new LocalMcpSessions(entry.options, link.abort.signal))
     }
     this.publish()
   }
 
-  private async run(entry: LocalMcp, saved: SavedShare, link: Link, url: string): Promise<void> {
+  private async run(id: string | undefined, saved: Credential, link: Link, url: string,
+    sessions: Pick<LocalMcpSessions, 'handle'> & { readonly ended?: boolean }): Promise<void> {
     const signal = link.abort.signal
-    const sessions = new LocalMcpSessions(entry.options, signal)
     const active = new Set<Promise<void>>()
     let failures = 0
     const update = (status: Link['status']) => {
-      if (!signal.aborted && link.status !== status) { link.status = status; this.publish() }
+      if (id && !signal.aborted && link.status !== status) { link.status = status; this.publish() }
     }
     while (!signal.aborted) {
       if (active.size >= 4) await Promise.race(active)
@@ -279,8 +319,9 @@ export class DesktopMcpRelay {
         if (response.status === 403 || response.status === 404) {
           await response.body?.cancel()
           if (signal.aborted) break
-          this.running.delete(entry.summary.id)
-          this.revoked.add(entry.summary.id)
+          if (!id) break
+          this.running.delete(id)
+          this.revoked.add(id)
           link.abort.abort()
           this.publish()
           break
@@ -290,11 +331,15 @@ export class DesktopMcpRelay {
         failures = 0
         update('mcpOnline')
         if (delivery && uuidPattern.test(delivery.request) && uuidPattern.test(delivery.session) && !signal.aborted) {
-          const task = sessions.handle(delivery).then(reply => this.reply(url, saved.token, delivery.request, reply, signal))
-            .catch(() => {}).finally(() => active.delete(task))
+          const task = sessions.handle(delivery).then(async reply => {
+            await this.reply(url, saved.token, delivery.request, reply, signal)
+            if (sessions.ended) link.abort.abort()
+          })
+            .catch(() => { if (!id) link.abort.abort() }).finally(() => active.delete(task))
           active.add(task)
         }
       } catch {
+        if (!id) break
         failures++
         update('mcpOffline')
         await delay(Math.min(15_000, 1000 * 2 ** Math.min(4, failures)), signal)
@@ -308,5 +353,6 @@ export class DesktopMcpRelay {
     if (Buffer.byteLength(data) > maxMessage) data = JSON.stringify({ request, response: { error: { code: -32000, message: 'MCP response is too large' } } })
     const result = await post(url + '/complete', token, AbortSignal.any([signal, AbortSignal.timeout(4000)]), data)
     await result.body?.cancel()
+    if (!result.ok) throw new Error('Desktop completion rejected')
   }
 }

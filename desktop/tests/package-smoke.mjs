@@ -9,7 +9,7 @@ const profile = await mkdtemp(path.join(tmpdir(), 'galaris-packaged-'))
 let client
 try {
   client = await electron.launch({
-    executablePath: path.resolve('release/linux-unpacked/galaris-desktop'),
+    executablePath: path.resolve(process.argv[2] ?? 'release/linux-unpacked/galaris-desktop'),
     args: ['--no-sandbox', '--lang=en-US', `--user-data-dir=${profile}`],
     env: { ...process.env, LANG: 'en_US.UTF-8', XDG_CONFIG_HOME: profile }
   })

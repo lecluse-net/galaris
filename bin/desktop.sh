@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 operation=${1:-test}
-case "$operation" in install|test|build|package|package-windows) ;; *) echo 'Usage: desktop.sh install|test|build|package|package-windows' >&2; exit 2 ;; esac
+case "$operation" in install|test|build|package|package-deb|package-windows) ;; *) echo 'Usage: desktop.sh install|test|build|package|package-deb|package-windows' >&2; exit 2 ;; esac
 mkdir -p artifacts/desktop
 image=galaris-desktop-tooling:local
 if [[ "$operation" == install ]]; then
@@ -29,6 +29,17 @@ case "$operation" in
   package)
     "${run[@]}" "$image" npm run package -- --linux --x64
     "${run[@]}" "$image" xvfb-run -a node tests/package-smoke.mjs
+    ;;
+  package-deb)
+    # Keep local Ubuntu builds separate from the release installers.
+    "${run[@]}" -e HOME=/home/node -e TMPDIR=/home/node/.codex/tmp/assistant \
+      -e ELECTRON_BUILDER_CACHE=/home/node/.cache/electron-builder "$image" sh -ec '
+        mkdir -p "$TMPDIR"
+        out=/workspace/artifacts/desktop/deb
+        npm run package -- --linux deb --x64 --config.directories.output="$out" \
+          --config.electronDist=/workspace/desktop/node_modules/electron/dist
+        xvfb-run -a node tests/package-smoke.mjs "$out/linux-unpacked/galaris-desktop"
+      '
     ;;
   package-windows)
     "${run[@]}" "$image" npm run build

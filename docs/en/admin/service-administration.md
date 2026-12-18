@@ -540,7 +540,7 @@ Successive local choices are saved in order; a failure is reported and triggers 
 Saving policies does not wait for remote MCP discovery.
 Each native function declares its software default. `chat_round_get`, `voice_turn_get`,
 `chat_screenshot`, `browser_open`, and `browser_navigate` default to **Ask**. Approval for
-`chat_screenshot` comes before choosing what to share and consenting on the originating desktop.
+`chat_screenshot` in this mode still applies when VNC sharing removes the local prompt.
 Stopping a work item (`work_cancel`, formerly `work_stop`) defaults to **Enabled**.
 `work_run` defaults to **Enabled** for connections that inherit the software default. One setting
 covers Chat submission and delegation. Explicit function policies and the Work scope still apply.

@@ -15,7 +15,11 @@ version stable `desktop-X.Y.Z` la plus élevée et choisir le fichier adapté à
 La publication marquée **Latest** correspond au serveur et ne fournit pas d’installateurs Desktop.
 
 - **Windows :** lancer `Galaris-<version>-x64.exe`, puis ouvrir Galaris depuis le menu Démarrer.
-- **Linux, recommandé :** placer `Galaris-<version>-x86_64.AppImage` dans un dossier personnel
+- **Ubuntu avec AppArmor :** installez `Galaris-<version>-amd64.deb` et lancez Galaris
+  depuis le menu des applications. Le paquet fournit le profil nécessaire au bac à sable
+  de Chromium. Si vous voyez « No usable sandbox » ou « SUID sandbox helper » en lançant
+  une copie autonome, utilisez le paquet installé et gardez le bac à sable activé.
+- **Linux avec AppImage :** placer `Galaris-<version>-x86_64.AppImage` dans un dossier personnel
   accessible en écriture, autoriser son exécution dans les propriétés du fichier et l’ouvrir.
   Selon la distribution, le support FUSE des AppImages peut être nécessaire.
 - **Debian/Ubuntu :** `Galaris-<version>-amd64.deb` est une alternative intégrée au système.
@@ -75,6 +79,24 @@ détectée par **Découvrir** suspend le partage jusqu’à une nouvelle approba
 Désactiver le partage conserve le Service et les réglages de Connexion.
 Supprimer le Service dans Galaris révoque le relais côté serveur.
 
+## Autoriser des captures à la demande
+
+Une fois connecté, cochez **Galaris → VNC · Autoriser les captures sans confirmation**.
+Sous Linux Wayland, choisissez l’écran ou la fenêtre dans le sélecteur du système.
+Sous Windows et Linux X11, le partage utilise l’écran principal. Tout ce qui apparaît
+sur la source partagée peut être visible, y compris les notifications.
+
+Le compte doit pouvoir modifier les Services pour enregistrer le relais `vnc`.
+Dans **Services et connexions**, attribuez la connexion et les droits des outils aux
+agents concernés. Tant que le partage est actif, le serveur peut demander plusieurs
+captures sans nouvelle validation sur le poste, y compris depuis le Chat. Le client
+envoie une image par demande. Cette option ne donne pas accès au clavier ni à la souris.
+
+La coche dans **☰ → Galaris** indique que le partage est actif. Décochez l’option
+pour l’arrêter. En cas d’échec, rouvrez ce menu pour connaître la raison et réessayer.
+L’arrêt de la source depuis le système, un changement de serveur ou un redémarrage
+du client désactivent aussi le partage.
+
 ## Montrer une partie de son écran à un agent
 
 Dans une discussion lancée depuis le client desktop, l’agent peut demander une
@@ -82,7 +104,7 @@ capture avec `chat_screenshot`, un outil du Service **Chat**. La demande s’ouv
 sur le poste et dans la session qui a envoyé le message. L’outil est réservé
 aux tours de discussion textuels du Chat interne.
 
-Choisir un écran ou une fenêtre, prendre la capture et vérifier son aperçu. Seul
+Lorsque le partage VNC est désactivé, choisir un écran ou une fenêtre, prendre la capture et vérifier son aperçu. Seul
 le bouton **Envoyer la capture** téléverse l’image vers le serveur Galaris.
 **Refuser** ou fermer la fenêtre annule l’envoi. Chaque demande nécessite une
 nouvelle décision. Galaris enregistre l’image comme fichier privé de l’agent

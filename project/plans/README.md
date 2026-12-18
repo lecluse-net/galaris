@@ -114,7 +114,7 @@ se vérifie lors d’autres séances.
 | [migration-progressive-rust.md](migration-progressive-rust.md) | `in-progress` | Backend Rust indépendant, convergence DbAdmin depuis les modèles des modules et qualification Docker de la bascule. |
 | [persistance-agentique-async-native.md](persistance-agentique-async-native.md) | `design` | Retrait progressif de Greenlet, pilote du journal d’inférence à huit flux et contrats réutilisables pour le portage Rust. |
 | [supervision-execution-llm.md](supervision-execution-llm.md) | `design` | Pilote petit/gros exécuteur, vérification métier indépendante, attente fournisseur, parcours persistant, puis supervision et escalade expérimentales. |
-| [controle-distant-vnc.md](controle-distant-vnc.md) | `design` | Connexion VNC, captures MCP, simulation clavier/souris, sessions isolées et reprise humaine ; client RFB et compatibilité OS/serveurs à qualifier. |
+| [controle-distant-vnc.md](controle-distant-vnc.md) | `in-progress` | Captures JPEG à la demande depuis le menu Desktop. Vérifier la réception par le modèle sous Wayland, puis raccorder RFB et les entrées souris/clavier. |
 | [consolidation-parametrique-lora.md](consolidation-parametrique-lora.md) | `design` | Gain à mesurer, corpus gouverné, trainer/serving à qualifier, invalidation et promotion dépendant des gardes du Lab. |
 | [cible.md](cible.md) | `design` | Distribution publique, gouvernance d'effets, releases d'agents, autonomie événementielle, collaboration, interopérabilité, flotte et écosystème. |
 

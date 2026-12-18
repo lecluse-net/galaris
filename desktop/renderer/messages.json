@@ -1,5 +1,8 @@
 {
   "en": {
+    "vncTitle": "VNC · Allow screen captures without prompting",
+    "vncStarting": "VNC · Cancel sharing setup…",
+    "vncUnavailable": "Screen sharing unavailable. Select a source and try again.",
     "screenTitle": "Share a screenshot",
     "screenRequested": "{agent} is asking to see part of your screen.",
     "screenDisclosure": "If you send the image, Galaris saves it as a private file so the agent can attach it to a message.",
@@ -66,6 +69,9 @@
     "updateFailed": "The desktop update failed. You can continue working and try again later."
   },
   "fr": {
+    "vncTitle": "VNC · Autoriser les captures sans confirmation",
+    "vncStarting": "VNC · Annuler le démarrage du partage…",
+    "vncUnavailable": "Partage indisponible. Sélectionnez une source et réessayez.",
     "screenTitle": "Partager une capture d’écran",
     "screenRequested": "{agent} demande à voir une partie de ton écran.",
     "screenDisclosure": "Si tu envoies l’image, Galaris l’enregistre comme fichier privé pour que l’agent puisse la joindre à un message.",
@@ -132,6 +138,9 @@
     "updateFailed": "La mise à jour du client a échoué. Vous pouvez continuer à travailler et réessayer plus tard."
   },
   "zh": {
+    "vncTitle": "VNC · 允许直接截屏，无需逐次确认",
+    "vncStarting": "VNC · 取消启动共享…",
+    "vncUnavailable": "无法共享屏幕。请在 Wayland 系统对话框中选择来源。",
     "screenTitle": "共享屏幕截图",
     "screenRequested": "{agent} 请求查看你的部分屏幕。",
     "screenDisclosure": "如果你发送图片，Galaris 会将其保存为私有文件，以便智能体将其作为消息附件。",

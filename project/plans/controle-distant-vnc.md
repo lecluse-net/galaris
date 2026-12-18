@@ -1,11 +1,82 @@
 # Intégration VNC pour le contrôle des PC distants
 
-- Statut : `design`
+- Statut : `in-progress`
 - Date : 2026-10-11.
 - Périmètre proposé : contrôle par les agents et contrôle manuel dans Galaris.
-- Première cible : un PC avec un serveur VNC accessible depuis l'infrastructure Galaris ; système et serveur à préciser lors du prototype.
+- Première cible retenue le 18 décembre 2026 : le bureau du poste qui exécute Galaris
+  Desktop, sous Windows et Linux. Le client Desktop doit intégrer le serveur VNC.
 
-## Résultat recherché
+## Reprise du 18 décembre 2026
+
+**Le prototype permet l’observation sur demande. Le pilotage par le modèle reste à connecter.**
+Les modifications sont dans le checkout courant, sans commit. Préserver les autres
+travaux en cours et les nouveaux fichiers de `desktop/src/vnc/`, `desktop/renderer/vnc.ts`
+et `desktop/tests/vnc.test.ts`.
+
+### Comportement à conserver
+
+- Toute l’interface de partage reste dans **☰ → Galaris → VNC · Autoriser les captures
+  sans confirmation**. La coche indique le partage actif. L’arrêt et les erreurs sont
+  dans ce menu, sans fenêtre flottante. Le partage est désactivé au démarrage.
+- Sous Wayland, le portail système sélectionne une source au début du partage.
+  Une vue locale isolée et détachée conserve la piste vidéo. Le serveur peut demander
+  plusieurs captures sans nouvelle confirmation locale tant que le partage est actif.
+  L’arrêt rétablit la confirmation pour les captures ponctuelles du Chat.
+- Desktop produit un JPEG par demande, avec ses dimensions, et le transmet via
+  le relais MCP HTTPS. Le serveur ne reçoit pas de vidéo continue. Le code Rust
+  de `back/app/services/external_mcp/{dispatch,http}.rs` vérifie le contexte du relais
+  et valide le JPEG. Le reçu persistant exclut l’image. Vérifier la version du serveur
+  effectivement lancée avant tout essai de bout en bout.
+
+### Vérifications effectuées
+
+- La compilation locale Desktop 0.4.0 a été installée avec le paquet Debian et relancée
+  sous Ubuntu Wayland avec le bac à sable Chromium actif. Le bundle installé correspond
+  au paquet testé. Pour reconstruire, utiliser `bash bin/desktop.sh package-deb` puis
+  suivre le [guide Desktop](../../docs/fr/dev/desktop.md). Le profil AppArmor du paquet
+  s’applique à l’exécutable installé. Le lancement direct depuis `linux-unpacked/` a échoué.
+- `make tests-desktop` a réussi avec 23 tests unitaires et 19 scénarios Electron.
+  Le scénario VNC de `desktop/tests/client.spec.ts` vérifie l’annulation, la reprise,
+  deux images MCP et une image Chat sans fenêtre supplémentaire, puis l’arrêt.
+  Le portail Wayland et le serveur sont simulés sous Xvfb. Le démarrage réel sous
+  Wayland ne prouve donc pas la capture sur ce poste ni la réception par le modèle.
+  Le test du paquet et `make docs-prepare` ont également réussi.
+
+### Prochaine étape vérifiable
+
+1. Sur une source synthétique sous Wayland, vérifier le relais avec le serveur Rust
+   de développement et un agent autorisé. Suivre `vnc_open`, `vnc_screenshot` et
+   `vnc_close` jusqu’à la requête multimodale effective. Vérifier que le modèle voit
+   le JPEG et peut localiser une cible. Distinguer ce parcours de `chat_screenshot`,
+   qui renvoie une URI de fichier. Vérifier séparément MCP et les harnais internes.
+2. Raccorder le serveur RFB intégré et le client agentique. Dans
+   `desktop/src/vnc/sharing.ts`, `DesktopTools` est en lecture seule. Les contrats
+   de `tools.ts` et les événements de `input.ts` existent, mais aucun pilote natif
+   ne déplace la souris ni ne tape au clavier. Le choix du moteur et des dépendances
+   structurelles reste ouvert. Prévoir les autorisations du système pour les entrées.
+3. Mapper les pixels du JPEG vers la source sélectionnée en tenant compte du
+   redimensionnement, de l’échelle et de l’origine de l’écran. Invalider les anciennes
+   coordonnées si la géométrie change. Tester sur un éditeur synthétique en demandant
+   au modèle de cliquer une cible, de saisir un texte puis d’observer une nouvelle image.
+
+## Adaptation du prototype à Galaris Desktop
+
+Le parcours prioritaire est celui d’un agent multimodal autorisé à piloter le poste.
+Le prototype vise en priorité Linux Wayland, ainsi que Windows et Linux X11.
+Le menu active le partage d’une source locale. Sous Wayland, le portail système
+sélectionne cette source au démarrage du partage. Les hypothèses historiques
+ci-dessous concernant un serveur VNC préinstallé, un exécuteur distant et le backend
+Python sont à réexaminer pour cette cible.
+
+Le [relais MCP Desktop](../decisions/0323-desktop-mcp-relay.md) fournit le canal
+HTTPS sortant. Le serveur Rust contrôle les appels et résout la connexion. Le moteur
+RFB envisagé sur le poste transmet les images et les entrées entre serveur local et
+client agentique, sans port entrant. Le partage exige une activation locale temporaire.
+Pendant le partage, la [capture du Chat](../decisions/0324-chat-desktop-screenshot.md)
+réutilise la source choisie sans nouvelle confirmation locale. Les droits restent
+contrôlés par le serveur.
+
+## Résultat recherché dans la conception initiale
 
 Depuis Galaris, ouvrir une session sur un PC distant, voir son bureau, prendre une capture
 d'écran, saisir du texte par événements clavier, utiliser des raccourcis et contrôler
@@ -13,9 +84,8 @@ la souris : déplacement, clic simple/double/droit, défilement et glisser-dépo
 Les agents disposent des mêmes opérations via MCP. Un humain peut observer puis reprendre
 le contrôle ; un seul acteur émet les entrées à un instant donné.
 
-Le PC distant doit déjà disposer d'un serveur VNC autorisant ces opérations. Galaris devient
-un client VNC ; l'installation et la configuration du serveur distant font partie du guide
-d'utilisation. Un accès au bureau physique, aux écrans verrouillés ou aux invites système
+Le scénario initial supposait un serveur VNC installé séparément sur le PC distant.
+Un accès au bureau physique, aux écrans verrouillés ou aux invites système
 dépend du serveur et de l'OS : aucune compatibilité universelle n'est présumée.
 
 Le premier parcours de réception utilise un bureau et un éditeur de texte synthétiques :

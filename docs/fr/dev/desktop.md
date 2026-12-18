@@ -15,6 +15,7 @@ bash bin/desktop.sh install     # créer/actualiser package-lock.json dans Docke
 bash bin/desktop.sh build    # types stricts et builds du lanceur/main/preload
 make tests-desktop    # build, règles unitaires, parcours Electron sous Xvfb
 bash bin/desktop.sh package  # AppImage et .deb x64 dans desktop/release/
+bash bin/desktop.sh package-deb  # paquet local x64 dans artifacts/desktop/deb/
 bash bin/desktop.sh package-windows # installateur Windows x64 non signé, Docker/Wine
 ```
 
@@ -22,6 +23,13 @@ Ces commandes n’utilisent pas la stack applicative ni ses secrets. Les dépend
 conservées dans un volume Docker identifié par le verrou. Les diagnostics et captures
 synthétiques sont sous `artifacts/desktop/`. Les tests désactivent le sandbox Chromium
 uniquement dans leur conteneur isolé ; le client livré conserve `sandbox: true`.
+
+Pour tester le code local sous Ubuntu avec AppArmor, fermez Galaris et installez
+le fichier `.deb` que vient de produire `package-deb`. Il remplace la version installée,
+même si le numéro de version est identique. Ouvrez ensuite Galaris depuis le menu
+des applications ou lancez `galaris-desktop --ozone-platform=wayland` dans votre session
+Wayland. Le profil AppArmor du paquet s’applique à `/opt/Galaris/galaris-desktop`.
+Un lancement direct depuis `linux-unpacked/` peut échouer avant le chargement de l’application.
 
 Le lanceur réutilise les composants natifs Quasar de la référence graphique et la palette
 Solaire partagée. Il suit le thème du système et propose les catalogues en/fr/zh selon sa
@@ -108,7 +116,7 @@ une famille de session web active. Si un tour fusionne des messages de provenanc
 différentes, le catalogue n’expose pas `chat_screenshot`. La garde de l’outil relit
 la session et les droits de la discussion avant la demande, puis pendant l’attente.
 
-Seule la fenêtre locale d’autorisation reçoit la permission Electron de capture
+Hors partage VNC, seule la fenêtre locale d’autorisation reçoit la permission Electron de capture
 après sélection et geste utilisateur. Elle en extrait une image JPEG bornée et
 arrête immédiatement la piste. La prévisualisation reste locale jusqu’à la
 confirmation. La réponse chiffrée en transit dans PostgreSQL est supprimée à la
@@ -117,6 +125,17 @@ enregistre les octets dans le stockage de fichiers gérés du serveur. L’outil
 l’URI canonique `file://<uuid>`, le nom et le type MIME. L’agent peut joindre le fichier
 en utilisant cette URI. La fermeture de l’onglet, la déconnexion et l’expiration
 invalident les demandes en cours.
+
+## Captures pendant le partage VNC
+
+Le menu natif regroupe l’activation, l’état, les erreurs et l’arrêt. Une vue locale
+isolée (`WebContentsView` sans preload), détachée de toute fenêtre, conserve une
+seule piste vidéo sans audio, sélectionnée via le portail PipeWire sous Wayland.
+Chaque demande autorisée utilise la piste en cours. Les contrôles serveur et le
+stockage du Chat restent applicables. Le relais HTTPS expose aussi `vnc_open`,
+`vnc_status`, `vnc_screenshot` et `vnc_close` via le point d’entrée MCP de l’agent.
+Il renvoie un bloc image JPEG borné, absent du reçu persistant. La fermeture d’une
+session agent libère sa réservation. Seul le poste peut activer le partage.
 
 ## Distribution et mises à jour
 

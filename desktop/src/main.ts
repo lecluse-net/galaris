@@ -13,6 +13,7 @@ import { writeFailure } from './diagnostics.ts'
 import { DesktopMcpRelay } from './mcpRelay.ts'
 import { ChatScreenChannel } from './chatScreen.ts'
 import { ScreenPrompt } from './screenPrompt.ts'
+import { DesktopSharing, type SharingError } from './vnc/sharing.ts'
 
 const launcherURL = 'galaris-desktop://launcher/index.html'
 protocol.registerSchemesAsPrivileged([{ scheme: 'galaris-desktop', privileges: { standard: true, secure: true } }])
@@ -33,6 +34,7 @@ let updates: ReturnType<typeof configureUpdates>
 let interval: NodeJS.Timeout | undefined
 let relay: DesktopMcpRelay
 let chatScreen: ChatScreenChannel
+const sharing = new DesktopSharing()
 
 function t(key: keyof typeof messages.en, parameters: Record<string, string> = {}): string {
   let value: string = messages[state?.locale ?? 'en'][key]
@@ -188,10 +190,12 @@ async function connect(input: unknown): Promise<void> {
     candidate = undefined
     state.server = origin
     relay.activate(origin)
+    buildMenu()
     state.connecting = false
     window.on('closed', () => {
       if (remote !== win) return
       remote = undefined
+      buildMenu()
       if (quitting) { setImmediate(() => app.quit()); return }
       if (!installing && (launcher.isDestroyed() || !launcher.isVisible())) app.quit()
     })
@@ -212,11 +216,22 @@ async function connect(input: unknown): Promise<void> {
   }
 }
 
-function buildMenu(): void {
+function toggleSharing(): void {
+  if (sharing.enabled) { sharing.stop(); return }
+  if (!remote || quitting || installing || state.connecting) { buildMenu(); return }
+  void sharing.start(remote.window, remote.origin, relay, getWorkspaceAccess,
+    session.fromPartition('vnc'), buildMenu)
+}
+
+function buildMenu(error: SharingError = ''): void {
+  const connected = Boolean(remote && !remote.window.isDestroyed())
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: t('appMenu'), submenu: [
       { label: t('changeServer'), accelerator: 'CmdOrCtrl+,', click: () => showSettings('server') },
       { label: t('mcpTitle'), click: () => showSettings('mcp') },
+      { id: 'vnc', type: 'checkbox', enabled: connected, checked: sharing.active,
+        label: t(sharing.enabled && !sharing.active ? 'vncStarting' : 'vncTitle'), click: toggleSharing },
+      ...(connected && error ? [{ id: 'vnc-error', label: t(error), enabled: false }] : []),
       { label: t('check'), click: () => { showSettings('server'); void updates.check() } },
       { type: 'separator' }, { label: t('quit'), accelerator: 'CmdOrCtrl+Q', click: () => app.quit() }
     ] },
@@ -247,19 +262,22 @@ async function start(): Promise<void> {
   }
   const localSession = session.fromPartition('launcher')
   const root = path.resolve(__dirname, '../dist')
-  localSession.protocol.handle('galaris-desktop', request => {
+  const localFile = (request: Request) => {
     const url = new URL(request.url)
     const file = path.resolve(root, `.${decodeURIComponent(url.pathname)}`)
     if (url.host !== 'launcher' || !file.startsWith(`${root}${path.sep}`)) return new Response(null, { status: 404 })
     return net.fetch(pathToFileURL(file).href)
-  })
+  }
+  localSession.protocol.handle('galaris-desktop', localFile)
+  session.fromPartition('vnc').protocol.handle('galaris-desktop', localFile)
   launcher = new BrowserWindow({
     width: 720, height: 720, minWidth: 420, minHeight: 520, show: false, title: 'Galaris',
     webPreferences: { ...remotePreferences, session: localSession, preload: path.join(__dirname, 'preload.cjs') }
   })
   const screenPrompt = new ScreenPrompt(localSession, path.join(__dirname, 'preload.cjs'), locale, t('screenTitle'))
   chatScreen = new ChatScreenChannel((request, signal) => remote
-    ? screenPrompt.open(remote.window, request, signal, t('screenTitle')) : Promise.resolve(null))
+    ? sharing.chatCapture(remote.origin, signal) ?? screenPrompt.open(remote.window, request, signal, t('screenTitle'))
+    : Promise.resolve(null))
   relay = new DesktopMcpRelay(app.getPath('userData'), value => {
     if (!launcher.isDestroyed()) launcher.webContents.send('desktop:mcp-changed', value)
   })
@@ -403,6 +421,7 @@ else {
     win.show(); win.focus()
   })
   app.on('before-quit', event => {
+    sharing.stop()
     if (remote && !remote.window.isDestroyed()) {
       event.preventDefault()
       if (!quitting) void quitWorkspace(remote)

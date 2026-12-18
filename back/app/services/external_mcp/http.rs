@@ -264,6 +264,7 @@ impl Session {
         account: &Account,
         name: &str,
         args: &Value,
+        desktop_owner: Option<&str>,
     ) -> Option<Value> {
         match account.kind {
             Kind::Prompt => {
@@ -288,13 +289,18 @@ impl Session {
             }
             Kind::Tool => (),
         }
-        let result = self
-            .exchange(
-                "tools/call",
-                Some(10),
-                json!({"name":name,"arguments":args}),
-            )
-            .await?;
+        let mut params = json!({"name":name,"arguments":args});
+        if let Some(owner) = desktop_owner {
+            params["_meta"] = json!({"galaris.desktop/v1":owner});
+        }
+        let result = self.exchange("tools/call", Some(10), params).await?;
+        let is_error = result.get("isError").map_or(Some(false), Value::as_bool)?;
+        if desktop_owner.is_some() && name == "screenshot" && !is_error {
+            let session = args["session_id"].as_str()?.to_owned();
+            return tokio::task::spawn_blocking(move || desktop_frame(&result, &session))
+                .await
+                .ok()?;
+        }
         let mut blocks = vec![];
         for item in result["content"].as_array()? {
             if item["type"] != "text" {
@@ -302,11 +308,86 @@ impl Session {
             }
             blocks.push(json!({"type":"text","text":item["text"].as_str()?}));
         }
-        let mut data = json!({"isError":result.get("isError").map_or(Some(false),Value::as_bool)?,"content":blocks});
+        let mut data = json!({"isError":is_error,"content":blocks});
         if result["structuredContent"].is_object() {
             data["structuredContent"] = result["structuredContent"].clone();
         }
         Some(data)
+    }
+}
+
+fn desktop_frame(result: &Value, session: &str) -> Option<Value> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use image::{ImageFormat, ImageReader};
+    let [metadata, image] = result["content"].as_array()?.as_slice() else {
+        return None;
+    };
+    if metadata["type"] != "text" || image["type"] != "image" || image["mimeType"] != "image/jpeg" {
+        return None;
+    }
+    let text = metadata["text"].as_str()?;
+    let info: Value = serde_json::from_str(text).ok()?;
+    let data = image["data"].as_str()?;
+    if info["session_id"] != session
+        || info["geometry_generation"].as_u64()? == 0
+        || info["frame"].as_u64()? == 0
+        || data.len() > 500_000
+    {
+        return None;
+    }
+    let bytes = STANDARD.decode(data).ok()?;
+    let reader = || ImageReader::with_format(std::io::Cursor::new(&bytes), ImageFormat::Jpeg);
+    let (width, height) = reader().into_dimensions().ok()?;
+    if !matches!((width, height), (1..=1600, 1..=1200))
+        || info["width"] != width
+        || info["height"] != height
+        || !bytes.ends_with(&[0xff, 0xd9])
+    {
+        return None;
+    }
+    reader().decode().ok()?;
+    Some(json!({"isError":false,"content":[
+        {"type":"text","text":text},
+        {"type":"image","mimeType":"image/jpeg","data":data}
+    ]}))
+}
+
+#[test]
+fn desktop_frames_require_a_complete_bounded_jpeg() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let session = Uuid::new_v4().to_string();
+    for (width, allowed) in [(12, true), (1601, false)] {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(width, 10)
+            .write_to(&mut bytes, image::ImageFormat::Jpeg)
+            .unwrap();
+        let data = STANDARD.encode(bytes.get_ref());
+        let mut info = json!({"session_id":session,"width":width,"height":10,
+            "geometry_generation":2,"frame":3,"uri":null});
+        let mut reply = json!({"isError":false,"content":[
+            {"type":"text","text":info.to_string()},
+            {"type":"image","mimeType":"image/jpeg","data":data}
+        ]});
+        if !allowed {
+            assert!(desktop_frame(&reply, &session).is_none());
+            continue;
+        }
+        assert_eq!(desktop_frame(&reply, &session).as_ref(), Some(&reply));
+        assert!(desktop_frame(&reply, "another-session").is_none());
+        for (field, invalid) in [("width", 13), ("height", 9), ("geometry_generation", 0)] {
+            let saved = info[field].take();
+            info[field] = json!(invalid);
+            reply["content"][0]["text"] = json!(info.to_string());
+            assert!(desktop_frame(&reply, &session).is_none());
+            info[field] = saved;
+        }
+        reply["content"][0]["text"] = json!(info.to_string());
+        for invalid in [vec![0xff, 0xd8, 0xff], vec![0; 375_001]] {
+            reply["content"][1]["data"] = json!(STANDARD.encode(invalid));
+            assert!(desktop_frame(&reply, &session).is_none());
+        }
+        reply["content"].as_array_mut().unwrap().pop();
+        assert!(desktop_frame(&reply, &session).is_none());
     }
 }
 

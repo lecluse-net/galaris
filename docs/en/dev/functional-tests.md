@@ -3778,6 +3778,7 @@ isolated previews, clipboard, microphone permission with a simulated device and 
 return with same-tab state preserved. The real updater rejects corrupted bytes before
 succeeding on retry; local diagnostics cover causes, secret redaction, rotation and write
 failures.
+The VNC scenario checks successive captures, automatic Chat capture during sharing and the return to manual consent after disabling it.
 The desktop MCP journey discovers a synthetic Codex configuration, verifies explicit
 sharing, calls a real `stdio` MCP, and pauses the relay when the configuration changes.
 `app/services/tests/test_desktop_relay.py` covers RBAC registration, credential isolation,

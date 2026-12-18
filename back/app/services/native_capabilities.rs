@@ -163,7 +163,7 @@ pub(crate) async fn voice_tools_enabled(
 
 pub(crate) const SCREENSHOT: Tool = Tool {
     name: "chat_screenshot",
-    description: "Ask the current Desktop participant to share one screenshot. Explain why. The human chooses a screen or window and approves each upload. Use the returned file:// URI to attach it. Call this tool alone.",
+    description: "Ask the current Desktop participant to share one screenshot. Explain why. Desktop uses the active shared source or asks the participant to select and approve a screenshot. Use the returned file:// URI to attach it. Call this tool alone.",
     default: State::Ask,
     conversation: true,
 };

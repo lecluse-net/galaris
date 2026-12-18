@@ -14,6 +14,7 @@ pub(crate) struct Ticket {
     local: String,
     args: Value,
     proof: String,
+    desktop_owner: Option<String>,
 }
 pub(crate) async fn admit(
     tx: &mut Tx<'_>,
@@ -109,7 +110,19 @@ pub(crate) async fn admit(
         }
         request
     };
+    // Desktop MCP exchanges are short lived. Bind the longer VNC session to
+    // this principal and current account without exposing either identifier.
+    let desktop_owner = (account.kind == Kind::Tool
+        && account.code == "vnc"
+        && account.headers.contains_key("x-desktop-mcp-service")
+        && super::super::management_read::desktop_url(&json!({"url":account.url.as_str()})))
+        .then(|| hex::encode(key.authenticate(
+            b"galaris-desktop-vnc/v1:",
+            json!([account.agent, token, account.connection, account.service,
+                account.identity, account.version, account.permissions]).to_string().as_bytes(),
+        )));
     Ok(Admission::Dispatch(Ticket {
+        desktop_owner,
         request,
         account,
         client: session,
@@ -122,7 +135,7 @@ pub(crate) async fn admit(
 impl Ticket {
     pub(crate) async fn send(&mut self) -> Option<Value> {
         self.client
-            .invoke(&self.account, &self.local, &self.args)
+            .invoke(&self.account, &self.local, &self.args, self.desktop_owner.as_deref())
             .await
     }
     pub(crate) async fn finish(
@@ -137,7 +150,13 @@ impl Ticket {
         {
             return Ok(None);
         }
-        let receipt = key.encrypt(&json!({"proof":self.proof,"response":response}).to_string());
+        // Never archive desktop pixels or replay an old frame as a fresh observation.
+        let saved = if self.desktop_owner.is_some() && self.local == "screenshot" {
+            json!({"isError":true,"content":[{"type":"text","text":"Frame expired. Request a new screenshot."}]})
+        } else {
+            response.clone()
+        };
+        let receipt = key.encrypt(&json!({"proof":self.proof,"response":saved}).to_string());
         let recorded=sqlx::query("UPDATE public.service_action_authorizations SET status='completed',encrypted_receipt=$2,
             finished_at=clock_timestamp() WHERE id=$1 AND status='outcome_unknown' AND dispatch_expected
             AND dispatch_claimed_at IS NOT NULL AND encrypted_receipt IS NULL")

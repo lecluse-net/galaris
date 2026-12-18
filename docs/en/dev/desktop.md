@@ -15,6 +15,7 @@ bash bin/desktop.sh install     # create/update package-lock.json in Docker
 bash bin/desktop.sh build    # strict types and launcher/main/preload builds
 make tests-desktop    # build, unit rules, Electron journeys under Xvfb
 bash bin/desktop.sh package  # x64 AppImage and .deb in desktop/release/
+bash bin/desktop.sh package-deb  # local x64 package in artifacts/desktop/deb/
 bash bin/desktop.sh package-windows # unsigned x64 Windows installer, Docker/Wine
 ```
 
@@ -22,6 +23,13 @@ These commands do not use the application stack or its secrets. Dependencies are
 in a Docker volume identified by the lock. Synthetic diagnostics and screenshots live
 under `artifacts/desktop/`. Tests disable the Chromium sandbox only inside their isolated
 container; the shipped client retains `sandbox: true`.
+
+To test local changes on Ubuntu with AppArmor, close Galaris and install the
+`.deb` just built by `package-deb`. This replaces the installed client even if
+the version number is unchanged. Open Galaris from the applications menu or run
+`galaris-desktop --ozone-platform=wayland` in your Wayland session. The package's
+AppArmor profile applies to `/opt/Galaris/galaris-desktop`. Launching from
+`linux-unpacked/` can fail before the application loads.
 
 The launcher reuses native Quasar components from the graphic reference and the shared
 Solaire palette. It follows the system theme and selects en/fr/zh catalogs from the system
@@ -101,7 +109,7 @@ account and an active web session family. The turn catalog hides
 `chat_screenshot` when a turn merges messages from different origins. The tool
 checks the live session and conversation access before and during the request.
 
-Only the local consent window can obtain Electron display capture permission,
+Outside VNC sharing, only the local consent window can obtain Electron display capture permission,
 after a selection and user gesture. It extracts one bounded JPEG and immediately
 stops the track. The preview stays local until confirmation. The temporary
 encrypted reply in PostgreSQL is removed after consumption or expiry. After
@@ -109,6 +117,17 @@ validating the current turn, the Chat Service saves the image in the server's
 managed file storage. The tool returns the canonical `file://<uuid>` URI, file
 name, and MIME type. The agent can attach the file using this URI. Closing the
 tab, disconnecting, and expiry invalidate pending requests.
+
+## Screenshots during VNC sharing
+
+The native menu contains the sharing switch, status and errors. An isolated local
+`WebContentsView` with no preload stays detached from all windows and keeps one
+video track without audio, selected through the PipeWire portal on Wayland.
+Each authorized request uses the live track. Server checks and Chat storage
+still apply. The HTTPS relay also exposes `vnc_open`, `vnc_status`,
+`vnc_screenshot` and `vnc_close` through the agent MCP endpoint.
+It returns a bounded JPEG image block excluded from the persisted receipt.
+Closing an agent session releases its reservation. Only the device can start sharing.
 
 ## Distribution and updates
 

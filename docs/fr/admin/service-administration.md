@@ -576,7 +576,7 @@ Les choix locaux successifs sont enregistrés dans l’ordre ; un échec est sig
 une relecture des règles. Leur sauvegarde n’attend pas une découverte MCP distante.
 Chaque fonction native déclare son défaut logiciel. `chat_round_get`, `voice_turn_get`,
 `chat_screenshot`, `browser_open` et `browser_navigate` sont **Sur demande**. L’autorisation
-de `chat_screenshot` précède la sélection et le consentement de partage sur le poste d’origine.
+de `chat_screenshot` reste requise dans ce mode, même si le partage VNC dispense de confirmation locale.
 L’arrêt d’un travail (`work_cancel`, anciennement `work_stop`) est **Actif** par défaut.
 `work_run` est **Actif** par défaut pour une connexion qui hérite du défaut logiciel. Le même
 réglage couvre la soumission dans le Chat et la délégation. Une règle de fonction explicite et

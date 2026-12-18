@@ -4051,6 +4051,7 @@ téléchargement, aperçu isolé, presse-papiers, permission micro avec périph�
 retour OAuth avec conservation du state du même onglet. Le moteur réel de mise à jour
 refuse des octets corrompus avant de réussir au réessai ; les diagnostics locaux couvrent
 la cause, la suppression des secrets, la rotation et l’échec d’écriture.
+Le scénario VNC vérifie deux captures successives, la capture automatique du Chat pendant le partage et le retour à la confirmation après désactivation.
 Le parcours MCP desktop découvre une configuration Codex synthétique, vérifie le
 partage explicite, appelle un vrai MCP `stdio` et suspend le relais après un changement
 de configuration. `app/services/tests/test_desktop_relay.py` couvre l’inscription RBAC,

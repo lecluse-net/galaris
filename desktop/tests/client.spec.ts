@@ -238,6 +238,94 @@ test('desktop Chat asks locally and uploads a single image only after confirmati
   expect(state.results).toHaveLength(2)
 })
 
+test('VNC menu shares one screen stream across server requests and restores manual Chat consent on stop', async () => {
+  const state: NonNullable<typeof relay> = { id: '', token: '', registrations: 0, polls: 0, stopped: false, jobs: [], replies: new Map() }
+  relay = state
+  const chat = { room: randomUUID(), key: '', requests: [], results: [] as Buffer[] }
+  screen = chat
+  const remote = await openServer(await launch())
+  await remote.evaluate(() => localStorage.setItem('access_token', 'synthetic.test.token'))
+  // Xvfb has no Wayland portal. Model cancellation, then a single source while
+  // retaining the actual Chromium display stream and JPEG encoder.
+  await client!.evaluate(({ desktopCapturer }) => {
+    if (process.platform !== 'linux') return
+    process.env.XDG_SESSION_TYPE = 'wayland'
+    const sources = desktopCapturer.getSources.bind(desktopCapturer)
+    let selections = 0
+    desktopCapturer.getSources = async options => {
+      if (!options.types.includes('window') || ++selections !== 2) return []
+      return (await sources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } })).slice(0, 1)
+    }
+  })
+  const checked = () => client!.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('vnc')!.checked)
+  const toggle = () => client!.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('vnc')!.click())
+  expect(await checked()).toBe(false)
+  const windows = () => client!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map(win => win.id).sort())
+  const before = await windows()
+  const failed = () => client!.evaluate(({ Menu }) => Boolean(Menu.getApplicationMenu()!.getMenuItemById('vnc-error')))
+  if (process.platform === 'linux') {
+    await toggle()
+    await expect.poll(failed).toBe(true)
+    expect(await checked()).toBe(false)
+    expect(await windows()).toEqual(before)
+    expect(state.registrations).toBe(0)
+  }
+  await toggle()
+  await expect.poll(() => state.polls).toBeGreaterThan(0)
+  expect(await failed()).toBe(false)
+  expect(await windows()).toEqual(before)
+  expect(await checked()).toBe(true)
+  const invoke = async (name: string, args: object) => {
+    const request = randomUUID()
+    state.jobs.push({ request, session: randomUUID(), message: { method: 'tools/call',
+      params: { name, arguments: args, _meta: { 'galaris.desktop/v1': 'a'.repeat(64) } } } })
+    await expect.poll(() => state.replies.has(request)).toBe(true)
+    const { result } = state.replies.get(request) as { result: { isError: boolean; content: { text: string; data: string }[] } }
+    expect(result.isError).toBe(false)
+    return result.content
+  }
+  const { session_id, geometry_generation } = JSON.parse((await invoke('open', {}))[0]!.text)
+  for (let i = 0; i < 2; i++) {
+    const [info, image] = await invoke('screenshot', { session_id })
+    const metadata = JSON.parse(info!.text)
+    expect(metadata).toMatchObject({ session_id, geometry_generation, frame: i + 1, uri: null })
+    expect(Buffer.from(image!.data, 'base64').subarray(0, 3).toString('hex')).toBe('ffd8ff')
+    const size = await client!.evaluate(({ nativeImage }, data) =>
+      nativeImage.createFromBuffer(Buffer.from(data, 'base64')).getSize(), image!.data)
+    expect(size.width).toBeGreaterThan(0)
+    expect(size.height).toBeGreaterThan(0)
+    expect(metadata).toMatchObject(size)
+    expect(metadata.source_width).toBeGreaterThanOrEqual(size.width)
+    expect(metadata.source_height).toBeGreaterThanOrEqual(size.height)
+  }
+  await invoke('close', { session_id })
+  const ask = () => remote.evaluate(async room => (await fetch('/api/chat/rooms/' + room + '/messages', {
+    method: 'POST', headers: { Authorization: 'Bearer synthetic.test.token' }, body: '{}'
+  })).status, chat.room)
+  expect(await ask()).toBe(201)
+  await expect.poll(() => chat.results[0]?.subarray(0, 3).toString('hex')).toBe('ffd8ff')
+  await toggle()
+  await expect.poll(checked).toBe(false)
+  await expect.poll(() => state.stopped).toBe(true)
+  expect(await windows()).toEqual(before)
+  const prompt = client!.waitForEvent('window', page => page.url().endsWith('?screenshot'))
+  expect(await ask()).toBe(201)
+  await expect((await prompt).getByText('Synthetic Agent is asking to see part of your screen.')).toBeVisible()
+  expect(chat.results).toHaveLength(1)
+})
+
+test('system suspension stops screen sharing and clears the menu grant', async () => {
+  const state: NonNullable<typeof relay> = { id: '', token: '', registrations: 0, polls: 0, stopped: false, jobs: [], replies: new Map() }
+  relay = state
+  const remote = await openServer(await launch())
+  await remote.evaluate(() => localStorage.setItem('access_token', 'synthetic.test.token'))
+  await client!.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('vnc')!.click())
+  await expect.poll(() => state.polls).toBeGreaterThan(0)
+  await client!.evaluate(({ powerMonitor }) => { powerMonitor.emit('suspend') })
+  await expect.poll(() => state.stopped).toBe(true)
+  expect(await client!.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('vnc')!.checked)).toBe(false)
+})
+
 test('shares a local MCP directly from its switch and resumes no partial share automatically', async () => {
   const fixture = path.join(profile, 'inventory.cjs')
   const config = path.join(profile, 'config.toml')

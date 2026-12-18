@@ -342,7 +342,7 @@ fn public_messenger(source: &Value) -> Result<Value, Error> {
     Ok(result)
 }
 
-fn desktop_url(mcp: &Value) -> bool {
+pub(super) fn desktop_url(mcp: &Value) -> bool {
     let id = mcp["url"]
         .as_str()
         .and_then(|url| url.strip_prefix("http://127.0.0.1:8000/api/services/desktop-mcp/"))

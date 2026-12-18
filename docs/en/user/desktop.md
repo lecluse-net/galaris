@@ -15,7 +15,11 @@ stable `desktop-X.Y.Z` release and choose the file for your x64 system. The repo
 **Latest** release is for the server and does not provide Desktop installers.
 
 - **Windows:** run `Galaris-<version>-x64.exe`, then open Galaris from the Start menu.
-- **Linux, recommended:** place `Galaris-<version>-x86_64.AppImage` in a writable personal
+- **Ubuntu with AppArmor:** install `Galaris-<version>-amd64.deb` and start Galaris
+  from the applications menu. The package supplies the profile for the Chromium sandbox.
+  If a standalone copy reports “No usable sandbox” or “SUID sandbox helper”, use the
+  installed package and keep the sandbox enabled.
+- **Linux with AppImage:** place `Galaris-<version>-x86_64.AppImage` in a writable personal
   directory, enable execution in the file properties, and open it.
   Depending on your distribution, AppImage FUSE support may be needed.
 - **Debian/Ubuntu:** `Galaris-<version>-amd64.deb` is an alternative integrated with the system.
@@ -75,6 +79,24 @@ change detected by **Discover** pauses sharing until you approve it again.
 Turning off sharing keeps the Service and Connection settings. Deleting the
 Service in Galaris revokes its relay on the server.
 
+## Allow screenshots on demand
+
+After connecting, check **Galaris → VNC · Allow screen captures without prompting**.
+On Linux Wayland, select a screen or window in the system picker. Windows and Linux X11
+share the primary display. Anything visible on the shared source can appear in screenshots,
+including notifications.
+
+Your account needs permission to edit Services to register the `vnc` relay.
+In **Services and connections**, assign the connection and tool permissions to the
+intended agents. While sharing is active the server can request screenshots repeatedly,
+including from Chat, without a new prompt on the device. Desktop sends one image per
+request. This option does not enable keyboard or mouse control.
+
+The check mark in **☰ → Galaris** indicates that sharing is active. Uncheck the
+option to stop sharing. If sharing fails, reopen the menu to see the error and retry.
+Stopping the source in the operating system, switching servers or restarting Desktop
+also ends sharing.
+
 ## Show an agent part of your screen
 
 In a discussion started from the desktop client, the agent can request a screenshot
@@ -82,7 +104,7 @@ with `chat_screenshot`, a tool in the **Chat** Service. The request opens on the
 device and in the session that sent the message. The tool is available during text
 turns in internal Chat.
 
-Choose a screen or window, take a screenshot, and review the preview. The
+When VNC sharing is off, choose a screen or window, take a screenshot, and review the preview. The
 **Send screenshot** button uploads the image to the Galaris server.
 **Decline** or closing the window cancels the upload. Each request requires a new
 decision. Galaris saves the image as a private managed file for the agent and returns

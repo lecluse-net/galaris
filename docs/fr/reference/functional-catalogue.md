@@ -5570,7 +5570,7 @@ fonctions explicitement. Pour Messenger, la connexion de transport détermine le
 | `process_start_conversation` | `process` | Lancer un processus affecté et le rattacher à la conversation sans attendre sa fin. |
 | `process_prepare` | `process` | Préparer les entrées vérifiées d’un Process affecté dans un dossier durable propre au participant ; recueillir les informations manquantes sans démarrer ses activités. |
 | `document_show` | `document` | Demander l’ouverture d’un document lisible dans le salon texte interne courant de l’agent, après contrôle des droits et de la fraîcheur ; ne partage rien et ne s’exécute pas dans un travail. |
-| `chat_screenshot` | `chat` | Demander une capture au client desktop à l’origine du tour texte et recevoir son URI privée après confirmation. |
+| `chat_screenshot` | `chat` | Demander une capture au client desktop à l’origine du tour texte et recevoir son URI privée après confirmation ou pendant un partage VNC actif. |
 | `chat_round_get` | `chat` | Inspection administrative complète d’un round : messages, tentatives, travaux créées/amendées, processus, résultat et appels. |
 
 ### Conversation : code et activités humaines

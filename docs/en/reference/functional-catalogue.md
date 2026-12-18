@@ -4424,7 +4424,7 @@ selects the concrete Service.
 | `process_start_conversation` | `process` | Start an assigned Process linked to the conversation without awaiting completion. |
 | `process_prepare` | `process` | Prepare verified inputs for an assigned Process in a participant-scoped durable dossier, collecting missing information without starting activities. |
 | `document_show` | `document` | Request opening of a readable document in the current internal text room after rights/freshness checks; no sharing or Work invocation. |
-| `chat_screenshot` | `chat` | Request a screenshot from the desktop that sent the text turn and receive a private file URI after confirmation. |
+| `chat_screenshot` | `chat` | Request a screenshot from the desktop that sent the text turn and receive a private file URI after confirmation or during active VNC sharing. |
 | `chat_round_get` | `chat` | Full administrative round dossier: messages, attempts, created/amended work items, Processes, result and calls. |
 
 ### Conversation: code and human activities
