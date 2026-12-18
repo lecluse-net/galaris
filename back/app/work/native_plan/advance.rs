@@ -621,7 +621,7 @@ async fn validate_leaf_receipt(
     {
         return Err(PlanPublishError::Conflict);
     }
-    let error = (!result.success).then(|| failure_message(&result));
+    let error = (!result.success).then(|| failure_message(&result, leaf.lease_token));
     let expected_feedback = error.as_deref().or_else(|| {
         let text = result.result.trim();
         (!text.is_empty()).then_some(text)

@@ -239,6 +239,33 @@ async fn qualify_queue(pool: sqlx::PgPool) {
     assert_eq!(visible_work["revision"], queue.revision);
     assert_eq!(visible_work["topic_id"], json!(topic));
     let pause = format!("{work_items_url}/{}/pause", queue.id);
+    // The preparation is file-backed, but the acknowledgement is generated
+    // by Chat. A different message cannot authorize a hold on this Work.
+    let acknowledgement: String =
+        sqlx::query_scalar("SELECT text FROM messenger_messages WHERE id=$1")
+            .bind(queue.acknowledgement)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query("UPDATE messenger_messages SET text='Unrelated acknowledgement' WHERE id=$1")
+        .bind(queue.acknowledgement)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        send(client, &pause, &work_owner, &json!({})).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        queued(&pool, message).await.unwrap().revision,
+        queue.revision
+    );
+    sqlx::query("UPDATE messenger_messages SET text=$2 WHERE id=$1")
+        .bind(queue.acknowledgement)
+        .bind(acknowledgement)
+        .execute(&pool)
+        .await
+        .unwrap();
     let (status, held) = send(client, &pause, &work_owner, &json!({})).await;
     assert_eq!(status, StatusCode::OK, "{held}");
     assert_eq!(held["paused"], true);

@@ -172,8 +172,33 @@ async fn postgres_work_legacy_recovery_only_requeues_signed_pre_admission_claims
     ).bind(expired).fetch_one(pool).await?;
     assert_eq!((status, retry, attempts), ("DISPATCH".into(), true, 2));
     let orphan = f.seed(false).await?;
-    assert!(!recover(pool, orphan, None).await?);
-    assert!(recover(pool, orphan, key).await?);
+    let mut owner = pool.begin().await?;
+    sqlx::query("SELECT id FROM public.work WHERE id=$1 FOR UPDATE")
+        .bind(orphan)
+        .fetch_one(&mut *owner)
+        .await?;
+    assert!(!tokio::time::timeout(Duration::from_secs(5), recover(pool, orphan, key)).await??);
+    owner.rollback().await?;
+
+    // Hold the first connection outside the pool. A refusal must have released
+    // the Work lock before a second worker tries to claim it with a valid key.
+    let release = CancellationToken::new();
+    let gate = release.clone();
+    let first = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_release(move |_, _| {
+            let gate = gate.clone();
+            Box::pin(async move {
+                gate.cancelled().await;
+                Ok(true)
+            })
+        })
+        .connect_lazy_with((*pool.connect_options()).clone());
+    assert!(!recover(&first, orphan, None).await?);
+    let reclaimed = tokio::time::timeout(Duration::from_secs(5), recover(pool, orphan, key)).await;
+    release.cancel();
+    first.close().await;
+    assert!(reclaimed??);
     assert!(!recover(pool, orphan, key).await?);
     let uncertain = f.seed(true).await?;
     for set in [

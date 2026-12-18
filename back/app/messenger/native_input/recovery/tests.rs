@@ -10,12 +10,18 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
     let pool = crate::core::database::pool(&settings.database);
     let mut db = pool.begin().await?;
     let store = InferenceStore::new(pool);
+    let key = Encryption::from_master_key(settings.encryption_master_key.as_deref(), false)
+        .expect("disposable test key");
     let target = super::super::tests::fixture(&mut db).await?;
     let code = format!("recovery-{}", Uuid::new_v4().simple());
+    // The test transaction restores the catalogue entry on rollback.
+    sqlx::query("UPDATE llm_providers SET catalog_code=NULL WHERE catalog_code='anthropic-api'")
+        .execute(&mut *db)
+        .await?;
     sqlx::query(
         "WITH provider AS (
-            INSERT INTO public.llm_providers(name,base_url)
-            VALUES($1,'https://synthetic.invalid/v1') RETURNING id
+            INSERT INTO public.llm_providers(name,base_url,catalog_code,api_key)
+            VALUES($1,'https://synthetic.invalid/v1','anthropic-api',$3) RETURNING id
         ), model AS (
             INSERT INTO public.llms(llm_provider_id,code,llm_name,label)
             SELECT id,$1,'synthetic-model','Synthetic Chat' FROM provider RETURNING id
@@ -27,6 +33,7 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
     )
     .bind(&code)
     .bind(target.agent_id)
+    .bind(key.encrypt("synthetic-recovery-provider"))
     .execute(&mut *db)
     .await?;
     sqlx::query(
@@ -58,7 +65,7 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
     .bind(id)
     .execute(&mut *db)
     .await?;
-    assert!(!recover(&mut db, &store, id).await?);
+    assert!(!recover(&mut db, &store, id, None).await?);
     let denied: (String, String) =
         sqlx::query_as("SELECT status,last_error FROM public.messenger_messages WHERE id=$1")
             .bind(id)
@@ -87,7 +94,7 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
             .bind(json!({(column):value}))
             .execute(&mut *modified)
             .await?;
-        assert!(!recover(&mut modified, &store, id).await?);
+        assert!(!recover(&mut modified, &store, id, Some(&key)).await?);
         modified.rollback().await?;
     }
     let mut old = db.begin().await?;
@@ -97,7 +104,7 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
     .bind(id)
     .execute(&mut *old)
     .await?;
-    assert!(recover(&mut old, &store, id).await?);
+    assert!(recover(&mut old, &store, id, Some(&key)).await?);
     let archived: bool = sqlx::query_scalar(
         "SELECT status='admitted' AND last_error IS NULL AND
         metadata#>>'{inbound_admission,disposition}'='dream_only' AND NOT EXISTS
@@ -117,31 +124,48 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
     ] {
         let mut branch = db.begin().await?;
         if enabled {
-            sqlx::query("INSERT INTO public.deep_room_modes(room_id,enabled) VALUES($1,true)
-                         ON CONFLICT(room_id) DO UPDATE SET enabled=true")
-                .bind(target.room_id)
-                .execute(&mut *branch)
-                .await?;
-        }
-        sqlx::query("UPDATE public.messenger_messages SET text=$2,
-            metadata=metadata || jsonb_build_object('chat_expected_deep',$3::bool) WHERE id=$1")
-            .bind(id)
-            .bind(text)
-            .bind(enabled)
+            sqlx::query(
+                "INSERT INTO public.deep_room_modes(room_id,enabled) VALUES($1,true)
+                         ON CONFLICT(room_id) DO UPDATE SET enabled=true",
+            )
+            .bind(target.room_id)
             .execute(&mut *branch)
             .await?;
-        assert!(recover(&mut branch, &store, id).await?);
+        }
+        sqlx::query(
+            "UPDATE public.messenger_messages SET text=$2,
+            metadata=metadata || jsonb_build_object('chat_expected_deep',$3::bool) WHERE id=$1",
+        )
+        .bind(id)
+        .bind(text)
+        .bind(enabled)
+        .execute(&mut *branch)
+        .await?;
+        // Recovery must remain retryable without a key, without falling
+        // back to a normal reply or leaving a partially admitted session.
+        assert!(!recover(&mut branch, &store, id, None).await?);
+        let deferred: bool = sqlx::query_scalar(
+            "SELECT status='failed' AND last_error='UnsupportedAdmission'
+             AND NOT EXISTS (SELECT FROM deep_submissions WHERE message_id=$1)
+             AND NOT EXISTS (SELECT FROM conversation_round_messages WHERE message_id=$1)
+             FROM messenger_messages WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&mut *branch)
+        .await?;
+        assert!(deferred);
+        assert!(recover(&mut branch, &store, id, Some(&key)).await?);
         sqlx::query("UPDATE public.messenger_messages SET status='failed' WHERE id=$1")
             .bind(id)
             .execute(&mut *branch)
             .await?;
-        assert!(recover(&mut branch, &store, id).await?);
-        let requests: Vec<String> = sqlx::query_scalar(
-            "SELECT i.request->>'prompt' FROM public.deep_submissions d
+        assert!(recover(&mut branch, &store, id, Some(&key)).await?);
+        let requests: Vec<(Uuid, Value)> = sqlx::query_as(
+            "SELECT i.id,i.request FROM public.deep_submissions d
              JOIN public.deep_sessions s ON s.id=d.session_id
              JOIN public.llm_inferences i ON i.request->>'run_id'=d.id::text
              WHERE d.message_id=$1 AND s.room_id=$2 AND s.requester_user_id=$3 AND s.agent_id=$4
-             AND i.request->>'purpose'='conversation.deep'",
+             AND i.request->>'purpose'='conversation.deep' AND s.driver_code='claude_embedded'",
         )
         .bind(id)
         .bind(target.room_id)
@@ -149,7 +173,12 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
         .bind(target.agent_id)
         .fetch_all(&mut *branch)
         .await?;
-        assert_eq!(requests, ["Synthetic deep request"]);
+        assert_eq!(requests.len(), 1);
+        let (run, input) = requests.into_iter().next().unwrap();
+        let request = crate::app::llm::store::hydrate_input(run, input)
+            .await
+            .unwrap();
+        assert_eq!(request["prompt"], "Synthetic deep request");
         assert!(deep::mode_enabled(&mut branch, target.room_id).await?);
         branch.rollback().await?;
     }
@@ -182,11 +211,11 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
         .bind(newer)
         .execute(&mut *delayed)
         .await?;
-    assert!(!recover(&mut delayed, &store, id).await?);
+    assert!(!recover(&mut delayed, &store, id, Some(&key)).await?);
     assert!(!deep::mode_enabled(&mut delayed, target.room_id).await?);
     delayed.rollback().await?;
-    assert!(recover(&mut toggle, &store, id).await?);
-    assert!(!recover(&mut toggle, &store, id).await?);
+    assert!(recover(&mut toggle, &store, id, Some(&key)).await?);
+    assert!(!recover(&mut toggle, &store, id, Some(&key)).await?);
     assert!(deep::mode_enabled(&mut toggle, target.room_id).await?);
     let state: String = sqlx::query_scalar(
         "SELECT state FROM public.deep_submissions WHERE message_id=$1 AND session_id IS NULL",
@@ -196,17 +225,17 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
     .await?;
     assert_eq!(state, "toggle");
     toggle.rollback().await?;
-    assert!(recover(&mut db, &store, id).await?);
-    assert!(!recover(&mut db, &store, id).await?);
+    assert!(recover(&mut db, &store, id, None).await?);
+    assert!(!recover(&mut db, &store, id, None).await?);
     // A prior admission with only the final journal update missing must not
     // invoke the scheduler a second time.
     sqlx::query("UPDATE public.messenger_messages SET status='received' WHERE id=$1")
         .bind(id)
         .execute(&mut *db)
         .await?;
-    assert!(recover(&mut db, &store, id).await?);
-    let rounds: Vec<(String, String)> = sqlx::query_as(
-        "SELECT r.language,i.request->>'prompt' FROM public.messenger_messages m
+    assert!(recover(&mut db, &store, id, None).await?);
+    let rounds: Vec<(String, Uuid, Value)> = sqlx::query_as(
+        "SELECT r.language,i.id,i.request FROM public.messenger_messages m
          JOIN public.conversation_round_messages l ON l.message_id=m.id AND l.role='input'
          JOIN public.conversation_rounds r ON r.id=l.round_id
          JOIN public.llm_inferences i ON i.request->>'run_id'=r.id::text
@@ -215,7 +244,13 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
     .bind(id)
     .fetch_all(&mut *db)
     .await?;
-    assert_eq!(rounds, vec![("fr".into(), input.text.into())]);
+    assert_eq!(rounds.len(), 1);
+    let (language, run, stored) = rounds.into_iter().next().unwrap();
+    assert_eq!(language, "fr");
+    let request = crate::app::llm::store::hydrate_input(run, stored)
+        .await
+        .unwrap();
+    assert_eq!(request["prompt"], input.text);
     db.rollback().await?;
     Ok(())
 }

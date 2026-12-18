@@ -37,7 +37,56 @@ pub(crate) struct AgentRunFailure<'a> {
     pub private_inputs: &'a [&'a str],
 }
 
+fn lease_proofs(lease: Uuid) -> [String; 4] {
+    let full = lease.to_string();
+    let compact = lease.simple().to_string();
+    [
+        full.to_ascii_uppercase(),
+        compact.to_ascii_uppercase(),
+        full,
+        compact,
+    ]
+}
+
+fn masked_preview<'a>(error: &str, private: impl Iterator<Item = &'a str>) -> (String, bool) {
+    // Keep only complete lines when capped, so the cutoff cannot expose
+    // a partial quoted credential. Mask known origin-private strings too.
+    let truncated = error.len() > DIAGNOSTIC_LIMIT;
+    let preview = if !truncated {
+        error
+    } else {
+        error.as_bytes()[..DIAGNOSTIC_LIMIT]
+            .iter()
+            .rposition(|&byte| byte == b'\n')
+            .and_then(|end| error.get(..end))
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or("Agent run failed (diagnostic exceeded capture limit)")
+    };
+    let mut preview = preview.to_owned();
+    for value in private {
+        if value.len() < MASK.len() && preview.contains(value) {
+            preview = MASK.into();
+            break;
+        }
+        preview = preview.replace(value, MASK);
+    }
+    (preview, truncated)
+}
+
 impl AgentRunFailure<'_> {
+    /// Apply the incident protections before an owner copies a failure to
+    /// a visible Work summary, even if incident capture is unavailable.
+    pub(crate) fn public_message(error: &str, lease: Uuid, private_inputs: &[&str]) -> String {
+        let ownership = lease_proofs(lease);
+        let private = ownership
+            .iter()
+            .map(String::as_str)
+            .chain(private_inputs.iter().copied())
+            .filter(|value| !value.trim().is_empty());
+        let (preview, _) = masked_preview(error, private);
+        super::sanitizer::clean_text(&preview)
+    }
+
     pub(crate) async fn capture(self, db: &mut PgConnection) {
         let run = self.run_id;
         let (attempt_id, attempt_qualified, work, work_attempt, deep_session) = match self.origin {
@@ -56,16 +105,10 @@ impl AgentRunFailure<'_> {
         } else {
             format!("agent-run:{run}:terminal")
         };
-        let lease = self.lease.to_string();
-        let compact_lease = self.lease.simple().to_string();
-        let ownership_proof = [
-            lease.as_str(),
-            compact_lease.as_str(),
-            &lease.to_ascii_uppercase(),
-            &compact_lease.to_ascii_uppercase(),
-        ];
+        let ownership_proof = lease_proofs(self.lease);
         let private = ownership_proof
-            .into_iter()
+            .iter()
+            .map(String::as_str)
             .chain(self.private_inputs.iter().copied())
             .filter(|value| !value.trim().is_empty());
         let error = self
@@ -81,27 +124,7 @@ impl AgentRunFailure<'_> {
                     && !private.clone().any(|value| name.contains(value))
             })
             .unwrap_or("AgentRunError");
-        // Keep only complete lines when capped, so the cutoff cannot expose
-        // a partial quoted credential. Mask known origin-private strings too.
-        let truncated = error.len() > DIAGNOSTIC_LIMIT;
-        let preview = if !truncated {
-            error
-        } else {
-            error.as_bytes()[..DIAGNOSTIC_LIMIT]
-                .iter()
-                .rposition(|&byte| byte == b'\n')
-                .and_then(|end| error.get(..end))
-                .filter(|text| !text.trim().is_empty())
-                .unwrap_or("Agent run failed (diagnostic exceeded capture limit)")
-        };
-        let mut preview = preview.to_owned();
-        for value in private {
-            if value.len() < MASK.len() && preview.contains(value) {
-                preview = MASK.into();
-                break;
-            }
-            preview = preview.replace(value, MASK);
-        }
+        let (preview, truncated) = masked_preview(error, private);
         let mut request = json!({
             "run_id": run,
             "attempt_id": attempt_id,

@@ -162,8 +162,13 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         storage_routes(&pool, &settings, &runtime).await?;
     // Internal chat has no remote listener to redeliver interrupted admissions.
     let admissions_pool = pool.clone();
+    let admissions_key = encryption.clone();
     let reconcile = async move {
-        let recovered = app::messenger::native_input::reconcile_internal_admissions(&admissions_pool).await?;
+        let recovered = app::messenger::native_input::reconcile_internal_admissions(
+            &admissions_pool,
+            admissions_key.as_deref(),
+        )
+        .await?;
         if recovered > 0 {
             tracing::info!(recovered, "Recovered internal chat admissions");
         }

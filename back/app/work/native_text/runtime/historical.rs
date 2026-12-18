@@ -125,7 +125,8 @@ pub(in crate::app::work) async fn dispatched(pool: &PgPool, id: Uuid) {
         .unwrap();
     run.restore_dispatch(&mut tx, id).await.unwrap();
     let dispatch = run.dispatch.as_ref().unwrap();
-    let (projection, error) = dispatch_projection(&run, dispatch, &result, None, false);
+    let (projection, error) =
+        dispatch_projection(&run, dispatch, &result, work.lease_token, None, false);
     assert_eq!(error, None);
     let mut projection = projection.unwrap();
     assert_eq!(projection["decision"]["effort"], "standard");

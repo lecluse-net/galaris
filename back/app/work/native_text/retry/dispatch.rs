@@ -55,7 +55,7 @@ pub(super) async fn recheck(
         return Err(LaunchError::Forbidden);
     }
     let (Some(mut projection), None) =
-        runtime::dispatch_projection(&run, decision, &result, None, false)
+        runtime::dispatch_projection(&run, decision, &result, dispatch.lease, None, false)
     else {
         return Err(LaunchError::Forbidden);
     };

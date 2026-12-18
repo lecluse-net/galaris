@@ -34,6 +34,11 @@ Restoring the original harness allows a retry of the effect-free failure.
 An API retry keeps the selected role. Revoking it before the worker restarts
 must prevent further calls even if another role still allows retries.
 
+`make tests ARGS=postgres_chat_http_work_queues` checks control of queued Work
+from Chat. The acknowledgement must identify that Work and match the posted
+message. Changing the acknowledgement must return a conflict and leave the
+revision intact.
+
 Run `make tests ARGS=postgres_work_http_explicit_exec` to check two paths.
 For new Work, Claude Agent must use the model for the requested effort or
 the standard fallback. Repeating the launch must leave a single billed call.

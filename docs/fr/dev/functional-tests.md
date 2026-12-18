@@ -36,6 +36,11 @@ Une relance acceptée par l’API conserve le rôle sélectionné. S’il est re
 avant le redémarrage du worker, aucun appel supplémentaire ne doit partir,
 même si un autre rôle de l’utilisateur autorise toujours la relance.
 
+`make tests ARGS=postgres_chat_http_work_queues` vérifie le contrôle d’un
+travail en attente depuis Chat. La confirmation doit désigner ce travail et
+correspondre au message publié. Une confirmation altérée doit entraîner un
+conflit sans changer la révision.
+
 Le filtre `make tests ARGS=postgres_work_http_explicit_exec` distingue deux
 parcours. Pour un nouveau Travail, Claude Agent doit utiliser le modèle de
 l’effort demandé ou le modèle standard de repli. Répéter le lancement doit

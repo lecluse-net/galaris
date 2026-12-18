@@ -364,7 +364,15 @@ async fn reconcile(
                     } else {
                         DISPATCH_EXPIRED
                     };
-                    dispatch_projection(&run, dispatch, result, Some(reason), work.chat_work).0
+                    dispatch_projection(
+                        &run,
+                        dispatch,
+                        result,
+                        work.lease_token,
+                        Some(reason),
+                        work.chat_work,
+                    )
+                    .0
                 });
                 let total_cost = run.base_cost + result.cost;
                 (projection, result.cost, total_cost)
@@ -711,6 +719,7 @@ async fn settle_dispatch(
         run,
         dispatch,
         result,
+        work.lease_token,
         (!lease_active).then_some(DISPATCH_EXPIRED),
         work.chat_work,
     );
@@ -879,6 +888,7 @@ pub(super) fn dispatch_projection(
     run: &NativeRun,
     dispatch: &NativeDispatch,
     result: &AIResult,
+    lease: Uuid,
     cannot_handoff: Option<&str>,
     chat_work: bool,
 ) -> (Option<Value>, Option<String>) {
@@ -899,7 +909,7 @@ pub(super) fn dispatch_projection(
         let error = if result.success {
             "Native Work dispatch did not return a valid decision.".into()
         } else {
-            failure_message(result)
+            failure_message(result, lease)
         };
         return (None, Some(error));
     };
@@ -1303,7 +1313,7 @@ async fn complete(
     if !total_cost.is_finite() || result.cost < 0.0 {
         return Err(InferenceError::Storage);
     }
-    let error = (!result.success).then(|| failure_message(result));
+    let error = (!result.success).then(|| failure_message(result, work.lease_token));
     let feedback = error.as_deref().or_else(|| {
         let response = result.result.trim();
         (!response.is_empty()).then_some(response)
@@ -1582,12 +1592,13 @@ pub(in crate::app::work) fn execution_result(
     Ok(payload)
 }
 
-pub(in crate::app::work) fn failure_message(result: &AIResult) -> String {
-    result
+pub(in crate::app::work) fn failure_message(result: &AIResult, lease: Uuid) -> String {
+    let error = result
         .metadata
         .get("error")
         .and_then(Value::as_str)
-        .unwrap_or("Native Work execution failed.")
+        .unwrap_or("Native Work execution failed.");
+    AgentRunFailure::public_message(error, lease, &[&result.prompt, &result.system_prompt])
         .chars()
         .take(4000)
         .collect()
@@ -1701,6 +1712,7 @@ mod tests {
     #[test]
     fn work_dispatch_handoff_only_accepts_a_live_permitted_execution() {
         let (run, request) = dispatch_fixture(17);
+        let lease = Uuid::new_v4();
         let mut result = AIResult::new(&request);
         result.cost = 0.125;
         let dispatch = run.dispatch.as_ref().unwrap();
@@ -1716,7 +1728,8 @@ mod tests {
                 "route":route, "effort":effort, "organization":organization,
                 "language":"en", "clarification_questions":questions,
             }));
-            let (projection, error) = dispatch_projection(&run, dispatch, &result, None, false);
+            let (projection, error) =
+                dispatch_projection(&run, dispatch, &result, lease, None, false);
             assert_eq!(error.is_none(), allowed, "{route}/{effort}/{organization}");
             let projection = projection.expect("valid decision");
             assert_eq!(projection["decision"]["language"], "fr");
@@ -1729,20 +1742,41 @@ mod tests {
         result.structured_output =
             Some(json!({"route":"EXEC","effort":"standard","organization":"direct"}));
         assert_eq!(
-            dispatch_projection(&run, dispatch, &result, Some(DISPATCH_EXPIRED), false)
-                .1
-                .as_deref(),
+            dispatch_projection(
+                &run,
+                dispatch,
+                &result,
+                lease,
+                Some(DISPATCH_EXPIRED),
+                false
+            )
+            .1
+            .as_deref(),
             Some(DISPATCH_EXPIRED)
         );
         result.fail(InferenceError::Provider(
             "Synthetic decision provider failed.",
         ));
-        let (projection, error) = dispatch_projection(&run, dispatch, &result, None, false);
+        let (projection, error) = dispatch_projection(&run, dispatch, &result, lease, None, false);
         assert!(projection.is_none());
         assert_eq!(
             error.as_deref(),
             Some("Synthetic decision provider failed.")
         );
+        result.metadata.insert(
+            "error".into(),
+            json!(format!(
+                "Refused. token='synthetic-decision' {} {}",
+                request.prompt,
+                lease.simple()
+            )),
+        );
+        let (_, error) = dispatch_projection(&run, dispatch, &result, lease, None, false);
+        let safe = error.unwrap();
+        assert!(safe.contains("[REDACTED]"));
+        assert!(!safe.contains("synthetic-decision"));
+        assert!(!safe.contains(&request.prompt));
+        assert!(!safe.contains(&lease.simple().to_string()));
     }
 
     #[tokio::test]

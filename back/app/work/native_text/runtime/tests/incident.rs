@@ -117,9 +117,9 @@ async fn postgres_work_terminal_incident_is_redacted_once_and_subordinate_to_wor
                 .is_none()
         );
 
-        let terminal: (String, String, bool, f64, Value) = sqlx::query_as(
+        let terminal: (String, String, bool, f64, Value, String, String, String) = sqlx::query_as(
             "SELECT w.status::text,a.status,w.lease_token IS NULL AND a.finished_at IS NOT NULL,
-                    w.cost,w.execution_result
+                    w.cost,w.execution_result,w.last_error,w.feedback,a.error
              FROM public.work w JOIN public.work_attempts a ON a.work_id=w.id
              WHERE w.id=$1 AND a.id=$2",
         )
@@ -132,7 +132,23 @@ async fn postgres_work_terminal_incident_is_redacted_once_and_subordinate_to_wor
             ("ERROR", "ERROR", true, 0.375),
         );
         assert_eq!(terminal.4["metadata"]["inference_status"], json!(state));
-        assert_eq!(terminal.4["metadata"]["error"], result.metadata["error"]);
+        // SQL retains the state and a private reference. Only the original
+        // Work can expand the provider failure for its authorized reader.
+        let mut detail = terminal.4;
+        assert!(detail["metadata"].get("error").is_none());
+        let messages = [&terminal.5, &terminal.6, &terminal.7];
+        for message in messages {
+            assert_eq!(detail["failure"]["message"], message.as_str());
+            assert!(!message.contains("work-fixture-secret"));
+            assert!(!message.contains(&request.prompt));
+            assert!(!message.contains(&work_lease.to_string()));
+        }
+        assert!(!detail.to_string().contains("work-fixture-secret"));
+        assert!(detail["native_failure"]["body"].is_object());
+        let mut db = pool.acquire().await?;
+        crate::app::work::result_content::hydrate(&mut db, run.claim.work_id, &mut detail).await?;
+        drop(db);
+        assert_eq!(detail["metadata"]["error"], result.metadata["error"]);
 
         let events: Vec<(String, String, String, Uuid, Uuid, Value)> = sqlx::query_as(
             "SELECT i.idempotency_key,i.category,i.error_message,i.work_id,i.work_attempt_id,t.payload

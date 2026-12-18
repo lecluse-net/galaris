@@ -341,7 +341,18 @@ pub(super) const QUEUED_CHAT_LINK: &str = r#"
          AND ack.messenger_user_id=input.sender_messenger_user_id
          AND ack.remote_message_id='standalone-round:' || r.id::text
          AND ack.metadata->'conversation_round_id'=to_jsonb(r.id)
-         AND CASE WHEN i.request ? 'run_file' THEN
+         -- The model prepares the objective. The command handler writes
+         -- its own acknowledgement and binds it to the newly created Work.
+         AND CASE WHEN i.request ? 'run_file' AND prepared.worker_id='rust-native-chat-work-objective'
+              AND i.request->>'purpose'='conversation.work_objective'
+              AND NOT (r.execution_result ? 'native_result') THEN
+               r.execution_result->'success'='true'::jsonb
+               AND r.execution_result->'tools_used'='["work_run"]'::jsonb
+               AND r.execution_result#>>'{messages,0,tool_name}'='work_run'
+               AND r.execution_result#>'{messages,0,success}'='true'::jsonb
+               AND r.execution_result#>>'{messages,0,content}'='Work admission completed: created=True, work=galaris://work/'||t.id::text
+               AND ack.text=r.execution_result->>'result'
+             WHEN i.request ? 'run_file' THEN
                r.execution_result#>'{native_result,inference}'=to_jsonb(i.id)
                AND r.execution_result#>'{native_result,attempt}'=to_jsonb(settled.id)
                AND r.execution_result#>'{native_result,digest}'=settled.result->'run_file'

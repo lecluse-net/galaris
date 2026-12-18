@@ -143,6 +143,13 @@ async fn authorized(
     .is_some())
 }
 
+// Dropping the transaction only queues ROLLBACK. Release the locks before
+// another worker can retry with SKIP LOCKED on a different connection.
+async fn defer_recovery(tx: Tx<'_>) -> Result<bool, sqlx::Error> {
+    tx.rollback().await?;
+    Ok(false)
+}
+
 async fn recover(pool: &PgPool, id: Uuid, key: Option<&Encryption>) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let Some(w)=sqlx::query_as::<_,Candidate>(&format!(
@@ -170,9 +177,11 @@ async fn recover(pool: &PgPool, id: Uuid, key: Option<&Encryption>) -> Result<bo
             AND w.dispatch_result->'contact_infos'='[]'::jsonb
             AND w.dispatch_result->>'prompt'='' AND w.dispatch_result->'messages'='[]'::jsonb,false) AS dispatched
          FROM public.work w WHERE w.id=$1 AND {PENDING} FOR UPDATE SKIP LOCKED"
-    )).bind(id).fetch_optional(&mut *tx).await? else{return Ok(false)};
+    )).bind(id).fetch_optional(&mut *tx).await? else {
+        return defer_recovery(tx).await;
+    };
     if !w.cost.is_finite() || w.cost < 0.0 {
-        return Ok(false);
+        return defer_recovery(tx).await;
     }
     let attempts=sqlx::query_as::<_,Attempt>(
         "SELECT a.id,a.phase,a.data,
@@ -187,19 +196,19 @@ async fn recover(pool: &PgPool, id: Uuid, key: Option<&Encryption>) -> Result<bo
     let claim = attempts.first().filter(|a| a.current_claim);
     if w.status == "SUCCESS" {
         let Some(current) = claim else {
-            return Ok(false);
+            return defer_recovery(tx).await;
         };
         let base = match current.data.as_ref().and_then(|d| d.get("base_cost")) {
             None | Some(Value::Null) => 0.0,
             Some(value) => {
                 let Some(cost) = value.as_f64().or_else(|| value.as_str()?.parse().ok()) else {
-                    return Ok(false);
+                    return defer_recovery(tx).await;
                 };
                 cost
             }
         };
         if !base.is_finite() || base < 0.0 {
-            return Ok(false);
+            return defer_recovery(tx).await;
         }
         // A late pause or cancellation cannot invalidate a committed result.
         // Preserve the scheduler's wait evidence without rescheduling the Work.
@@ -232,7 +241,7 @@ async fn recover(pool: &PgPool, id: Uuid, key: Option<&Encryption>) -> Result<bo
         return Ok(true);
     } else {
         if !w.direct || w.attempt_count != attempts.len() as i32 || !attempts.iter().all(pristine) {
-            return Ok(false);
+            return defer_recovery(tx).await;
         }
         let prior = match (w.lease_token, claim) {
             (None, None) => attempts.as_slice(),
@@ -246,7 +255,7 @@ async fn recover(pool: &PgPool, id: Uuid, key: Option<&Encryption>) -> Result<bo
             {
                 &attempts[1..]
             }
-            _ => return Ok(false),
+            _ => return defer_recovery(tx).await,
         };
         let valid = match w.status.as_str() {
             "CREATE" => prior.is_empty(),
@@ -254,7 +263,7 @@ async fn recover(pool: &PgPool, id: Uuid, key: Option<&Encryption>) -> Result<bo
             _ => false,
         };
         if !valid || !authorized(&mut tx, id, &w, key).await? || !no_effect(&mut tx, id).await? {
-            return Ok(false);
+            return defer_recovery(tx).await;
         }
         let lang = w
             .data

@@ -9,9 +9,13 @@ use crate::app::{
     },
     llm::store::InferenceStore,
 };
+use crate::core::params::crypto::Encryption;
 use sqlx::{Acquire, PgPool};
 
-pub(crate) async fn reconcile_internal_admissions(pool: &PgPool) -> Result<usize, sqlx::Error> {
+pub(crate) async fn reconcile_internal_admissions(
+    pool: &PgPool,
+    encryption: Option<&Encryption>,
+) -> Result<usize, sqlx::Error> {
     let pending = sqlx::query_scalar::<_, Uuid>(
         "SELECT id FROM public.messenger_messages WHERE platform='internal' AND direction='inbound'
          AND status IN ('received','failed') AND deleted_at IS NULL
@@ -23,16 +27,21 @@ pub(crate) async fn reconcile_internal_admissions(pool: &PgPool) -> Result<usize
     let mut count = 0;
     for id in pending {
         let mut db = pool.begin().await?;
-        let recovered = recover(&mut db, &store, id).await?;
+        let recovered = recover(&mut db, &store, id, encryption).await?;
         db.commit().await?;
         count += usize::from(recovered);
     }
     Ok(count)
 }
 
-async fn recover(db: &mut Tx<'_>, store: &InferenceStore, id: Uuid) -> Result<bool, sqlx::Error> {
+async fn recover(
+    db: &mut Tx<'_>,
+    store: &InferenceStore,
+    id: Uuid,
+    encryption: Option<&Encryption>,
+) -> Result<bool, sqlx::Error> {
     let mut attempt = db.begin().await?;
-    match retry(&mut attempt, store, id).await {
+    match retry(&mut attempt, store, id, encryption).await {
         Ok(recovered) => {
             attempt.commit().await?;
             Ok(recovered)
@@ -65,7 +74,12 @@ async fn recover(db: &mut Tx<'_>, store: &InferenceStore, id: Uuid) -> Result<bo
     }
 }
 
-async fn retry(db: &mut Tx<'_>, store: &InferenceStore, id: Uuid) -> Result<bool, TextRejection> {
+async fn retry(
+    db: &mut Tx<'_>,
+    store: &InferenceStore,
+    id: Uuid,
+    encryption: Option<&Encryption>,
+) -> Result<bool, TextRejection> {
     // Follow the normal writer's room-before-input ordering. Recheck all
     // mutable values after waiting for the lock, including the terminal status.
     let room=sqlx::query_scalar::<_,Uuid>(
@@ -177,13 +191,14 @@ async fn retry(db: &mut Tx<'_>, store: &InferenceStore, id: Uuid) -> Result<bool
     let mode = deep::mode(db, room, &text, expected, false).await?;
     // Never reinterpret a previously normalized standard message, or move a
     // pending input to a different runtime after an operator changed drivers.
-    // Only the internal text driver can resume without a live credential.
+    // The internal assignment uses embedded Claude for Deep. A prior session
+    // with a different driver must not be migrated by a startup retry.
     if !matches!(mode, deep::Mode::Standard) {
         let internal: bool = sqlx::query_scalar(
             "SELECT agent_driver='internal'
                 AND NOT EXISTS (
                     SELECT FROM public.deep_sessions s WHERE s.room_id=$2 AND s.closed_at IS NULL
-                      AND (s.driver_code<>'internal' OR s.agent_id<>$1 OR s.requester_user_id<>$3
+                      AND (s.driver_code<>'claude_embedded' OR s.agent_id<>$1 OR s.requester_user_id<>$3
                            OR s.workspace_bound OR s.workspace_id IS NOT NULL))
                 AND NOT EXISTS (
                     SELECT FROM public.deep_submissions d
@@ -207,7 +222,7 @@ async fn retry(db: &mut Tx<'_>, store: &InferenceStore, id: Uuid) -> Result<bool
         // A bare toggle has no safe direction without the composer's
         // confirmed setting. mode() already checked it against the room.
         deep::Mode::Toggle { enabled } if expected.is_some() && reply.is_none() => {
-            deep::toggle(db, &target, id, enabled, language, None).await?;
+            deep::toggle(db, &target, id, enabled, language, encryption).await?;
             return Ok(true);
         }
         // A leading @deep explicitly names the route. Otherwise require
@@ -254,7 +269,8 @@ async fn retry(db: &mut Tx<'_>, store: &InferenceStore, id: Uuid) -> Result<bool
         image_uri: None,
     };
     if matches!(mode, deep::Mode::Deep { .. }) {
-        deep::admit_for_requester_role(db, store, &target, turn, None, None, Some(role)).await?;
+        deep::admit_for_requester_role(db, store, &target, turn, encryption, None, Some(role))
+            .await?;
     } else {
         let plan = text_admission::prepare(db, store, &target, language).await?;
         text_admission::admit(db, store, &target, plan, turn).await?;
