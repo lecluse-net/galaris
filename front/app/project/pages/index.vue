@@ -27,8 +27,9 @@
         </q-tabs>
         <q-btn v-if="catalog && !writable.length && access.hasPrivilege(privileges.PROJECT_EDIT)" color="primary" icon="add"
           :label="t('project.newProject')" @click="editing = 0" />
-        <q-btn v-if="canCreate" color="primary" icon="add_circle_outline" :disable="!catalog"
-          :flat="$q.screen.lt.md" :round="$q.screen.lt.md" :label="$q.screen.lt.md ? undefined : t('project.newTask')"
+        <q-btn v-if="canCreate && $q.screen.lt.md" flat round color="primary" icon="add_circle_outline" :disable="!catalog"
+          :aria-label="t('project.newTask')" aria-haspopup="dialog" @click="startCreation" />
+        <q-btn v-else-if="canCreate" color="primary" icon="add_circle_outline" :disable="!catalog" :label="t('project.newTask')"
           :aria-label="t('project.newTask')" aria-haspopup="dialog" @click="startCreation" />
       </div>
     </div>
@@ -47,7 +48,7 @@
       </q-banner>
       <q-card flat bordered role="group" aria-labelledby="task-filters-title" class="q-mt-sm q-pa-md">
         <div class="row items-center">
-          <q-btn v-if="$q.screen.lt.md" id="task-filters-title" flat no-caps align="left" class="col"
+          <q-btn v-if="$q.screen.lt.md" id="task-filters-title" color="primary" no-caps align="left" class="col"
             icon="filter_list" :label="t('project.filters')" :icon-right="filtersOpen ? 'expand_less' : 'expand_more'"
             :aria-expanded="filtersOpen" aria-controls="task-filters" @click="filtersOpen = !filtersOpen" />
           <template v-else>
