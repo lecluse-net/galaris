@@ -399,26 +399,32 @@ pub(super) async fn read(
     Ok(row)
 }
 
-async fn lock_provider(connection: &mut PgConnection, id: i32) -> Result<(), ApiError> {
-    sqlx::query_scalar::<_, i32>(
-        "SELECT id FROM public.llm_providers WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
+async fn lock_provider(connection: &mut PgConnection, id: i32) -> Result<String, ApiError> {
+    sqlx::query_scalar(
+        "SELECT provider_type FROM public.llm_providers WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
     )
     .bind(id)
     .fetch_optional(connection)
     .await?
-    .ok_or_else(|| provider_admin::not_found(id))?;
-    Ok(())
+    .ok_or_else(|| provider_admin::not_found(id))
 }
 
-fn validate_signed_model(model: &Map<String, Value>) -> Result<(), ApiError> {
+fn validate_provider_model(
+    model: &Map<String, Value>,
+    provider_type: &str,
+    signed: bool,
+) -> Result<(), ApiError> {
+    let (capability, error) = match (signed, provider_type) {
+        (true, _) => ("chat", "This signed provider declares Chat models only"),
+        (false, "decision") => ("decision", "This provider accepts decision models only"),
+        _ => return Ok(()),
+    };
     if model.get("resource_type") != Some(&json!("model"))
-        || model.get("primary_capability") != Some(&json!("chat"))
-        || model.get("service_capabilities") != Some(&json!(["chat"]))
+        || model.get("primary_capability") != Some(&json!(capability))
+        || model.get("service_capabilities") != Some(&json!([capability]))
         || model.get("is_subscription") == Some(&Value::Bool(true))
     {
-        return Err(provider_admin::invalid(
-            "This signed provider declares Chat models only",
-        ));
+        return Err(provider_admin::invalid(error));
     }
     Ok(())
 }
@@ -458,7 +464,7 @@ pub(super) async fn create(
     patch.apply(&mut model, true)?;
     let mut tx = state.pool.begin().await?;
     if let Some(code) = provider.signed_code() {
-        validate_signed_model(&model)?;
+        validate_provider_model(&model, &provider.provider_type, true)?;
         provider_signed::lock_writer(&mut tx, actor, headers, EDIT).await?;
         let current: (String, String) = sqlx::query_as(
             "SELECT provider_type,base_url FROM public.llm_providers WHERE id=$1 AND catalog_code=$2 AND deleted_at IS NULL FOR SHARE",
@@ -474,7 +480,8 @@ pub(super) async fn create(
         }
     } else {
         actor.lock_grant(&mut tx, headers, EDIT).await?;
-        lock_provider(&mut tx, provider_id).await?;
+        let kind = lock_provider(&mut tx, provider_id).await?;
+        validate_provider_model(&model, &kind, false)?;
     }
     let fields = selection("l");
     let values = MODELS.join(", ");
@@ -522,18 +529,17 @@ pub(super) async fn update(
         .ok_or_else(ApiError::internal)?;
     let target_provider: i32 = patch.llm_provider_id.unwrap_or(provider_before_lock);
     patch.apply(&mut model, false)?;
-    let catalog_code: Option<String> = sqlx::query_scalar(
-        "SELECT catalog_code FROM public.llm_providers WHERE id=$1 AND deleted_at IS NULL",
+    let provider: Option<(Option<String>, String)> = sqlx::query_as(
+        "SELECT catalog_code,provider_type FROM public.llm_providers WHERE id=$1 AND deleted_at IS NULL",
     )
     .bind(target_provider)
     .fetch_optional(&mut *tx)
-    .await?
-    .flatten();
-    if catalog_code
-        .as_deref()
-        .is_some_and(provider_signed::is_signed_code)
-    {
-        validate_signed_model(&model)?;
+    .await?;
+    if let Some((catalog_code, provider_type)) = provider {
+        let signed = catalog_code
+            .as_deref()
+            .is_some_and(provider_signed::is_signed_code);
+        validate_provider_model(&model, &provider_type, signed)?;
     }
     let assign = MODELS
         .iter()

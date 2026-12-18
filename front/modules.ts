@@ -37,4 +37,5 @@ export const modules = [
     'bridge/one_bot',
     'bridge/n8n',
     'bridge/ollama',
+    'bridge/systemone',
 ]

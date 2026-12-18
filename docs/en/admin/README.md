@@ -650,6 +650,33 @@ An empty usage remains empty in the selected profile. A personal profile never b
 from the current profile. The absence of an executor or conversation model prevents the relevant
 path; it is never masked by an implicitly selected model.
 
+<a id="decision-model"></a>
+### Choose a decision model
+
+In **Configure → Providers & models → Providers**, open the connection to the host
+running the model. Galaris sends the context and the available choices to this host
+for evaluation.
+
+| Hosting | Configuration |
+|---|---|
+| Jev through OpenRouter | Keep your existing OpenRouter connection and key. Select **Decision** in the resources panel. |
+| Jev through [TypeSafe](https://api.typesafe.ai/redoc) | Create a **New custom provider** of type **Decision** with the URL `https://api.typesafe.ai` and your TypeSafe key. Choose an identifier from the account catalog, such as `jev-latest` if available. |
+| [Laya](https://github.com/NandhaKishorM/laya/blob/main/docs/http-api.md) or another System One model | Create a **Decision** connection with a name of your choice, a URL reachable from the Galaris server and a key if required. The URL can include a proxy prefix, `/v1` or `/v1/systemone`. |
+| [Laya through Ollama](https://ollama.com/library/laya) | Open your existing Ollama instance. Select **Decision** to see models that advertise this capability. |
+
+Add the resource you want. If the server publishes no catalog, use **Identifier
+missing from the list** with the name accepted by the host, such as `multilingual`
+on a Laya server that offers it. For a **Decision** connection, **Test decision**
+sends a sample question with two choices. This may incur a charge. The test uses
+the first configured decision model on that connection, then the first catalog
+entry if none is configured. Without either, the server must accept a request
+without a model identifier and supply a default. The availability check in the
+model list only checks the catalog. If the server publishes none, use **Test
+decision** on the connection.
+
+In **Models in use**, open the profile and select the resource under **Decision
+model**. The other profile assignments stay unchanged.
+
 ### AI Lab Model
 
 Select the **Lab** usage under **Providers & Models → Usages**. The model must have the

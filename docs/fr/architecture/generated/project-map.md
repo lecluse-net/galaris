@@ -9,11 +9,11 @@ tests restent l’autorité sur le comportement.
 
 ## Résumé
 
-- 76 modules backend déclarés ;
-- 38 modules frontend déclarés ;
-- 604 arêtes de dépendance backend ;
+- 77 modules backend déclarés ;
+- 39 modules frontend déclarés ;
+- 605 arêtes de dépendance backend ;
 - 240 arêtes de dépendance frontend ;
-- 385 arêtes entre domaines `app`/`bridge` ;
+- 386 arêtes entre domaines `app`/`bridge` ;
 - 100 paires de domaines directement bidirectionnelles ;
 - 1 composantes fortement connexes ;
 - 0 paires frontend directement bidirectionnelles ;
@@ -80,7 +80,8 @@ tests restent l’autorité sur le comportement.
 | `bridge.samba` | bridge | non | oui | `client.rs`, `mod.rs` |
 | `bridge.telegram` | bridge | non | oui | `inbound.rs`, `live.rs`, `mod.rs`, `outbound.rs`, `polling.rs` |
 | `bridge.whatsapp` | bridge | non | oui | `archive.rs`, `mod.rs`, `receive.rs`, `response.rs`, `verification.rs` |
-| `bridge.openrouter` | bridge | non | oui | `decisions.rs`, `generation.rs`, `mod.rs`, `native_image.rs` |
+| `bridge.openrouter` | bridge | non | oui | `generation.rs`, `mod.rs`, `native_image.rs` |
+| `bridge.systemone` | bridge | non | oui | `decision_tests.rs`, `mod.rs` |
 | `bridge.mammouth` | bridge | non | oui | `mod.rs` |
 | `bridge.openai` | bridge | non | oui | `mod.rs`, `native_image.rs`, `realtime.rs` |
 | `bridge.anthropic` | bridge | non | oui | `mod.rs` |
@@ -145,6 +146,7 @@ tests restent l’autorité sur le comportement.
 | `bridge/one_bot` | oui | `i18n.ts` | 0 |
 | `bridge/n8n` | oui | `components`, `i18n.ts`, `services` | 0 |
 | `bridge/ollama` | oui | `i18n.ts` | 0 |
+| `bridge/systemone` | oui | `i18n.ts` | 0 |
 
 ## Dépendances backend inter-modules
 
@@ -402,7 +404,7 @@ tests restent l’autorité sur le comportement.
 | `app.llm` | `app.dream` | `back/app/llm/decision_execution.rs`, `back/app/llm/store/journal/decision.rs`, `back/app/llm/worker.rs` |
 | `app.llm` | `app.file_share` | `back/app/llm/analysis_read.rs` |
 | `app.llm` | `app.goal` | `back/app/llm/store.rs` |
-| `app.llm` | `app.harness` | `back/app/llm/analysis_read/analyze.rs`, `back/app/llm/analysis_read/analyze/evidence.rs`, `back/app/llm/audio_transport.rs`, `back/app/llm/call_read/inspection.rs`, `back/app/llm/chat_dictation.rs`, `back/app/llm/chat_proxy.rs`, `back/app/llm/chat_proxy/client_tools.rs`, `back/app/llm/chat_speech.rs`, `back/app/llm/configured_embeddings.rs`, `back/app/llm/decision_execution.rs`, `back/app/llm/decision_router.rs`, `back/app/llm/document_summary.rs`, `back/app/llm/embedded_anthropic/image.rs`, `back/app/llm/embedded_limit.rs`, `back/app/llm/embedded_receipts.rs`, `back/app/llm/embedding.rs`, `back/app/llm/embedding_router.rs`, `back/app/llm/inference_router.rs`, `back/app/llm/model_admission/decision.rs`, `back/app/llm/model_admission/personal_audio.rs`, `back/app/llm/model_admission/specialist.rs`, `back/app/llm/model_admission/specialist/avatar.rs`, `back/app/llm/process.rs`, `back/app/llm/profile_selection.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/rig.rs`, `back/app/llm/rig/generation_capacity.rs`, `back/app/llm/rig/image.rs`, `back/app/llm/rig/partial_usage.rs`, `back/app/llm/rig/retry_history.rs`, `back/app/llm/rig/structured_tools.rs`, `back/app/llm/run_usage.rs`, `back/app/llm/speech_transport.rs`, `back/app/llm/store.rs`, `back/app/llm/store/journal.rs`, `back/app/llm/store/journal/content.rs`, `back/app/llm/store/journal/gateway.rs`, `back/app/llm/store/journal/personal_audio.rs`, `back/app/llm/store/journal/specialist/avatar.rs`, `back/app/llm/store/stream.rs`, `back/app/llm/worker.rs`, `back/app/llm/worker/chat_journal.rs`, `back/app/llm/worker/tools.rs`, `back/app/llm/worker/tools/recovery.rs` |
+| `app.llm` | `app.harness` | `back/app/llm/analysis_read/analyze.rs`, `back/app/llm/analysis_read/analyze/evidence.rs`, `back/app/llm/audio_transport.rs`, `back/app/llm/call_read/inspection.rs`, `back/app/llm/chat_dictation.rs`, `back/app/llm/chat_proxy.rs`, `back/app/llm/chat_proxy/client_tools.rs`, `back/app/llm/chat_speech.rs`, `back/app/llm/configured_embeddings.rs`, `back/app/llm/decision_execution.rs`, `back/app/llm/decision_router.rs`, `back/app/llm/document_summary.rs`, `back/app/llm/embedded_anthropic/image.rs`, `back/app/llm/embedded_limit.rs`, `back/app/llm/embedded_receipts.rs`, `back/app/llm/embedding.rs`, `back/app/llm/embedding_router.rs`, `back/app/llm/inference_router.rs`, `back/app/llm/model_admission/decision.rs`, `back/app/llm/model_admission/personal_audio.rs`, `back/app/llm/model_admission/specialist.rs`, `back/app/llm/model_admission/specialist/avatar.rs`, `back/app/llm/process.rs`, `back/app/llm/profile_selection.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/provider_resources.rs`, `back/app/llm/rig.rs`, `back/app/llm/rig/generation_capacity.rs`, `back/app/llm/rig/image.rs`, `back/app/llm/rig/partial_usage.rs`, `back/app/llm/rig/retry_history.rs`, `back/app/llm/rig/structured_tools.rs`, `back/app/llm/run_usage.rs`, `back/app/llm/speech_transport.rs`, `back/app/llm/store.rs`, `back/app/llm/store/journal.rs`, `back/app/llm/store/journal/content.rs`, `back/app/llm/store/journal/gateway.rs`, `back/app/llm/store/journal/personal_audio.rs`, `back/app/llm/store/journal/specialist/avatar.rs`, `back/app/llm/store/stream.rs`, `back/app/llm/worker.rs`, `back/app/llm/worker/chat_journal.rs`, `back/app/llm/worker/tools.rs`, `back/app/llm/worker/tools/recovery.rs` |
 | `app.llm` | `app.harnesses` | `back/app/llm/store/managed.rs` |
 | `app.llm` | `app.image` | `back/app/llm/analysis_read/analyze/preparation.rs` |
 | `app.llm` | `app.incident` | `back/app/llm/store/journal/incident.rs`, `back/app/llm/worker/tools/incident.rs` |
@@ -434,9 +436,10 @@ tests restent l’autorité sur le comportement.
 | `app.llm` | `bridge.nvidia` | `back/app/llm/provider_catalog.rs`, `back/app/llm/provider_resources.rs` |
 | `app.llm` | `bridge.ollama` | `back/app/llm/rig.rs` |
 | `app.llm` | `bridge.openai` | `back/app/llm/model_admission.rs`, `back/app/llm/provider_admin/personal.rs`, `back/app/llm/provider_catalog.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/provider_resources.rs`, `back/app/llm/provider_router.rs`, `back/app/llm/provider_specialized.rs`, `back/app/llm/rig.rs` |
-| `app.llm` | `bridge.openrouter` | `back/app/llm/decision_execution.rs`, `back/app/llm/model_admission/decision.rs`, `back/app/llm/provider_catalog.rs`, `back/app/llm/provider_seed.rs` |
+| `app.llm` | `bridge.openrouter` | `back/app/llm/provider_catalog.rs`, `back/app/llm/provider_seed.rs` |
 | `app.llm` | `bridge.perplexity` | `back/app/llm/model_admission/embedding.rs`, `back/app/llm/provider_catalog.rs`, `back/app/llm/provider_resources.rs` |
 | `app.llm` | `bridge.sunoapi` | `back/app/llm/provider_catalog.rs`, `back/app/llm/provider_specialized.rs` |
+| `app.llm` | `bridge.systemone` | `back/app/llm/decision_execution.rs`, `back/app/llm/model_admission/decision.rs`, `back/app/llm/provider_resources.rs` |
 | `app.llm` | `bridge.together` | `back/app/llm/provider_catalog.rs` |
 | `app.llm` | `bridge.xai` | `back/app/llm/provider_catalog.rs`, `back/app/llm/provider_resources.rs`, `back/app/llm/rig.rs`, `back/app/llm/rig/compact_wire.rs` |
 | `app.llm` | `core.authorize` | `back/app/llm/analysis_read.rs`, `back/app/llm/embedding_router.rs`, `back/app/llm/profile_selection.rs` |
@@ -724,7 +727,6 @@ tests restent l’autorité sur le comportement.
 | `bridge.openai` | `app.llm` | `back/bridge/openai/codex/catalog.rs`, `back/bridge/openai/mod.rs` |
 | `bridge.openai` | `core.params` | `back/bridge/openai/codex/oauth.rs` |
 | `bridge.openai_messages` | `app.harness` | `back/bridge/openai_messages/mod.rs`, `back/bridge/openai_messages/trace.rs` |
-| `bridge.openrouter` | `app.harness` | `back/bridge/openrouter/decisions.rs` |
 | `bridge.openrouter` | `app.image` | `back/bridge/openrouter/native_image.rs` |
 | `bridge.openrouter` | `app.llm` | `back/bridge/openrouter/mod.rs` |
 | `bridge.openrouter` | `app.multimedia` | `back/bridge/openrouter/generation.rs` |
@@ -732,6 +734,7 @@ tests restent l’autorité sur le comportement.
 | `bridge.samba` | `core.storage` | `back/bridge/samba/client.rs` |
 | `bridge.sunoapi` | `app.llm` | `back/bridge/sunoapi/mod.rs` |
 | `bridge.sunoapi` | `app.multimedia` | `back/bridge/sunoapi/generation.rs` |
+| `bridge.systemone` | `app.harness` | `back/bridge/systemone/mod.rs` |
 | `bridge.telegram` | `app.messenger` | `back/bridge/telegram/inbound.rs`, `back/bridge/telegram/live.rs`, `back/bridge/telegram/live/response.rs` |
 | `bridge.together` | `app.llm` | `back/bridge/together/mod.rs` |
 | `bridge.whatsapp` | `app.connection` | `back/bridge/whatsapp/verification.rs` |
@@ -1009,7 +1012,7 @@ tests restent l’autorité sur le comportement.
 
 | Module | Nombre | Dépendances |
 |---|---:|---|
-| `app.llm` | 44 | `app.agent`, `app.chat`, `app.contact`, `app.conversation`, `app.dream`, `app.file_share`, `app.goal`, `app.harness`, `app.harnesses`, `app.image`, `app.incident`, `app.lab`, `app.mcp`, `app.memory`, `app.messenger`, `app.plugin`, `app.process`, `app.realtime`, `app.services`, `app.skill`, `app.work`, `bridge.anthropic`, `bridge.azure_speech`, `bridge.byteplus`, `bridge.cerebras`, `bridge.cohere`, `bridge.deepseek`, `bridge.elevenlabs`, `bridge.fireworks`, `bridge.google`, `bridge.groq`, `bridge.huggingface`, `bridge.mail`, `bridge.mammouth`, `bridge.mistral`, `bridge.models_dev`, `bridge.nvidia`, `bridge.ollama`, `bridge.openai`, `bridge.openrouter`, `bridge.perplexity`, `bridge.sunoapi`, `bridge.together`, `bridge.xai` |
+| `app.llm` | 45 | `app.agent`, `app.chat`, `app.contact`, `app.conversation`, `app.dream`, `app.file_share`, `app.goal`, `app.harness`, `app.harnesses`, `app.image`, `app.incident`, `app.lab`, `app.mcp`, `app.memory`, `app.messenger`, `app.plugin`, `app.process`, `app.realtime`, `app.services`, `app.skill`, `app.work`, `bridge.anthropic`, `bridge.azure_speech`, `bridge.byteplus`, `bridge.cerebras`, `bridge.cohere`, `bridge.deepseek`, `bridge.elevenlabs`, `bridge.fireworks`, `bridge.google`, `bridge.groq`, `bridge.huggingface`, `bridge.mail`, `bridge.mammouth`, `bridge.mistral`, `bridge.models_dev`, `bridge.nvidia`, `bridge.ollama`, `bridge.openai`, `bridge.openrouter`, `bridge.perplexity`, `bridge.sunoapi`, `bridge.systemone`, `bridge.together`, `bridge.xai` |
 | `app.mcp` | 26 | `app.agent`, `app.browser`, `app.calendar`, `app.chat`, `app.code`, `app.connection`, `app.console`, `app.conversation`, `app.dispatch`, `app.document`, `app.documentation`, `app.file_share`, `app.goal`, `app.harness`, `app.lab`, `app.llm`, `app.memory`, `app.messenger`, `app.multimedia`, `app.process`, `app.services`, `app.skill`, `app.topic`, `app.voice`, `app.work`, `bridge.mail` |
 | `app.services` | 26 | `app.agent`, `app.browser`, `app.calendar`, `app.connection`, `app.console`, `app.conversation`, `app.dispatch`, `app.document`, `app.goal`, `app.harness`, `app.harnesses`, `app.image`, `app.incident`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.plugin`, `app.process`, `app.skill`, `app.topic`, `app.voice`, `app.work`, `bridge.mail` |
 | `app.file_share` | 19 | `app.audio`, `app.browser`, `app.connection`, `app.console`, `app.document`, `app.documentation`, `app.dream`, `app.harness`, `app.image`, `app.llm`, `app.memory`, `app.messenger`, `app.plugin`, `app.process`, `app.services`, `bridge.affine`, `bridge.mail`, `bridge.nextcloud`, `bridge.samba` |
@@ -1033,11 +1036,11 @@ tests restent l’autorité sur le comportement.
 | `app.skill` | 5 | `app.agent`, `app.connection`, `app.harness`, `app.services`, `app.work` |
 | `bridge.mail` | 5 | `app.connection`, `app.contact`, `app.document`, `app.messenger`, `app.services` |
 | `app.harnesses` | 4 | `app.llm`, `app.mcp`, `app.work`, `bridge.openai_messages` |
-| `bridge.openrouter` | 4 | `app.harness`, `app.image`, `app.llm`, `app.multimedia` |
 | `app.contact` | 3 | `app.harness`, `app.memory`, `app.services` |
 | `app.topic` | 3 | `app.document`, `app.harness`, `app.memory` |
 | `bridge.claude_agent` | 3 | `app.harness`, `app.llm`, `app.services` |
 | `bridge.openai` | 3 | `app.harness`, `app.image`, `app.llm` |
+| `bridge.openrouter` | 3 | `app.image`, `app.llm`, `app.multimedia` |
 | `app.browser` | 2 | `app.connection`, `app.file_share` |
 | `app.code` | 2 | `app.console`, `app.harness` |
 | `app.console` | 2 | `app.connection`, `app.llm` |
@@ -1070,6 +1073,7 @@ tests restent l’autorité sur le comportement.
 | `bridge.nvidia` | 1 | `app.llm` |
 | `bridge.openai_messages` | 1 | `app.harness` |
 | `bridge.perplexity` | 1 | `app.llm` |
+| `bridge.systemone` | 1 | `app.harness` |
 | `bridge.telegram` | 1 | `app.messenger` |
 | `bridge.together` | 1 | `app.llm` |
 | `bridge.xai` | 1 | `app.llm` |
@@ -1079,7 +1083,7 @@ tests restent l’autorité sur le comportement.
 | Module | Nombre | Dépendants |
 |---|---:|---|
 | `app.llm` | 39 | `app.agent`, `app.connection`, `app.console`, `app.conversation`, `app.dream`, `app.file_share`, `app.harnesses`, `app.image`, `app.lab`, `app.mcp`, `app.memory`, `app.multimedia`, `app.process`, `app.realtime`, `app.services`, `app.voice`, `app.work`, `bridge.anthropic`, `bridge.azure_speech`, `bridge.byteplus`, `bridge.cerebras`, `bridge.claude_agent`, `bridge.cohere`, `bridge.deepseek`, `bridge.elevenlabs`, `bridge.fireworks`, `bridge.google`, `bridge.groq`, `bridge.huggingface`, `bridge.mammouth`, `bridge.mistral`, `bridge.models_dev`, `bridge.nvidia`, `bridge.openai`, `bridge.openrouter`, `bridge.perplexity`, `bridge.sunoapi`, `bridge.together`, `bridge.xai` |
-| `app.harness` | 26 | `app.agent`, `app.chat`, `app.code`, `app.contact`, `app.conversation`, `app.document`, `app.file_share`, `app.goal`, `app.image`, `app.incident`, `app.lab`, `app.llm`, `app.mcp`, `app.messenger`, `app.multimedia`, `app.process`, `app.project`, `app.services`, `app.skill`, `app.topic`, `app.voice`, `app.work`, `bridge.claude_agent`, `bridge.openai`, `bridge.openai_messages`, `bridge.openrouter` |
+| `app.harness` | 26 | `app.agent`, `app.chat`, `app.code`, `app.contact`, `app.conversation`, `app.document`, `app.file_share`, `app.goal`, `app.image`, `app.incident`, `app.lab`, `app.llm`, `app.mcp`, `app.messenger`, `app.multimedia`, `app.process`, `app.project`, `app.services`, `app.skill`, `app.topic`, `app.voice`, `app.work`, `bridge.claude_agent`, `bridge.openai`, `bridge.openai_messages`, `bridge.systemone` |
 | `app.services` | 20 | `app.agent`, `app.calendar`, `app.chat`, `app.connection`, `app.contact`, `app.conversation`, `app.file_share`, `app.goal`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.multimedia`, `app.plugin`, `app.process`, `app.project`, `app.skill`, `app.work`, `bridge.claude_agent`, `bridge.mail` |
 | `app.messenger` | 19 | `app.chat`, `app.connection`, `app.conversation`, `app.file_share`, `app.goal`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.process`, `app.services`, `app.voice`, `app.work`, `bridge.mail`, `bridge.matrix`, `bridge.nextcloud`, `bridge.one_bot`, `bridge.telegram`, `bridge.whatsapp` |
 | `app.document` | 16 | `app.agent`, `app.chat`, `app.conversation`, `app.dataset`, `app.dream`, `app.file_share`, `app.goal`, `app.lab`, `app.mcp`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.topic`, `app.work`, `bridge.mail` |
@@ -1146,6 +1150,7 @@ tests restent l’autorité sur le comportement.
 | `bridge.one_bot` | 1 | `app.messenger` |
 | `bridge.perplexity` | 1 | `app.llm` |
 | `bridge.samba` | 1 | `app.file_share` |
+| `bridge.systemone` | 1 | `app.llm` |
 | `bridge.together` | 1 | `app.llm` |
 | `bridge.whatsapp` | 1 | `app.messenger` |
 | `bridge.xai` | 1 | `app.llm` |
@@ -1255,7 +1260,7 @@ tests restent l’autorité sur le comportement.
 
 ### Composantes fortement connexes
 
-- `app.agent`, `app.browser`, `app.calendar`, `app.chat`, `app.code`, `app.connection`, `app.console`, `app.contact`, `app.conversation`, `app.document`, `app.dream`, `app.file_share`, `app.goal`, `app.harness`, `app.harnesses`, `app.image`, `app.incident`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.plugin`, `app.process`, `app.project`, `app.realtime`, `app.services`, `app.skill`, `app.topic`, `app.voice`, `app.work`, `bridge.anthropic`, `bridge.azure_speech`, `bridge.byteplus`, `bridge.calendar`, `bridge.cerebras`, `bridge.claude_agent`, `bridge.cohere`, `bridge.deepseek`, `bridge.elevenlabs`, `bridge.fireworks`, `bridge.google`, `bridge.groq`, `bridge.huggingface`, `bridge.mail`, `bridge.mammouth`, `bridge.matrix`, `bridge.mistral`, `bridge.models_dev`, `bridge.n8n`, `bridge.nextcloud`, `bridge.nvidia`, `bridge.one_bot`, `bridge.openai`, `bridge.openai_messages`, `bridge.openrouter`, `bridge.perplexity`, `bridge.sunoapi`, `bridge.telegram`, `bridge.together`, `bridge.whatsapp`, `bridge.xai`
+- `app.agent`, `app.browser`, `app.calendar`, `app.chat`, `app.code`, `app.connection`, `app.console`, `app.contact`, `app.conversation`, `app.document`, `app.dream`, `app.file_share`, `app.goal`, `app.harness`, `app.harnesses`, `app.image`, `app.incident`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.plugin`, `app.process`, `app.project`, `app.realtime`, `app.services`, `app.skill`, `app.topic`, `app.voice`, `app.work`, `bridge.anthropic`, `bridge.azure_speech`, `bridge.byteplus`, `bridge.calendar`, `bridge.cerebras`, `bridge.claude_agent`, `bridge.cohere`, `bridge.deepseek`, `bridge.elevenlabs`, `bridge.fireworks`, `bridge.google`, `bridge.groq`, `bridge.huggingface`, `bridge.mail`, `bridge.mammouth`, `bridge.matrix`, `bridge.mistral`, `bridge.models_dev`, `bridge.n8n`, `bridge.nextcloud`, `bridge.nvidia`, `bridge.one_bot`, `bridge.openai`, `bridge.openai_messages`, `bridge.openrouter`, `bridge.perplexity`, `bridge.sunoapi`, `bridge.systemone`, `bridge.telegram`, `bridge.together`, `bridge.whatsapp`, `bridge.xai`
 
 ## Métriques de couplage des domaines frontend
 
@@ -1794,8 +1799,8 @@ Aucune composante cyclique détectée.
 | PUT | `/api/llm-profiles/{id}` | `app.llm` | `update` | `back/app/llm/profile_admin.rs:52` |
 | DELETE | `/api/llm-profiles/{id}` | `app.llm` | `remove` | `back/app/llm/profile_admin.rs:52` |
 | POST | `/api/llm-profiles/{id}/use` | `app.llm` | `activate` | `back/app/llm/profile_admin.rs:56` |
-| GET | `/{*path}` | `app.llm` | `catalog` | `back/app/llm/provider_resources.rs:798` |
-| GET | `/compatibility/v1/models` | `app.llm` | `catalog` | `back/app/llm/provider_resources.rs:866` |
+| GET | `/{*path}` | `app.llm` | `catalog` | `back/app/llm/provider_resources.rs:957` |
+| GET | `/compatibility/v1/models` | `app.llm` | `catalog` | `back/app/llm/provider_resources.rs:1025` |
 | PUT | `/api/llm-providers/catalog/openai-codex/concurrency` | `app.llm` | `set_capacity` | `back/app/llm/provider_router.rs:48` |
 | GET | `/api/llm/me/chatgpt` | `app.llm` | `personal_chatgpt` | `back/app/llm/provider_router.rs:52` |
 | PUT | `/api/llm/me/chatgpt` | `app.llm` | `set_consent` | `back/app/llm/provider_router.rs:52` |

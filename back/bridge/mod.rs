@@ -30,6 +30,7 @@ pub(crate) mod openrouter;
 pub(crate) mod perplexity;
 pub(crate) mod samba;
 pub(crate) mod sunoapi;
+pub(crate) mod systemone;
 pub(crate) mod telegram;
 pub(crate) mod together;
 pub(crate) mod whatsapp;

@@ -154,6 +154,7 @@ pub const ACTIVE: &[Module] = &[
     bridge::telegram::MODULE,
     bridge::whatsapp::MODULE,
     bridge::openrouter::MODULE,
+    bridge::systemone::MODULE,
     bridge::mammouth::MODULE,
     bridge::openai::MODULE,
     bridge::anthropic::MODULE,

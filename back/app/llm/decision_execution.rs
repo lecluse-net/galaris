@@ -23,7 +23,7 @@ use crate::{
         inference::{InferenceFacade, PhysicalAgentEvent},
         structured_output::{StructuredMode, StructuredOutputSpec},
     },
-    bridge::openrouter::{DecisionError, DecisionFailure},
+    bridge::systemone::{DecisionError, DecisionFailure},
     core::params::crypto::Encryption,
 };
 
@@ -248,7 +248,7 @@ impl DecisionExecution<'_> {
                 .reserve(
                     &model.proof,
                     &model.provider_name,
-                    Some("openrouter"),
+                    Some(model.proof.decision_code()),
                     alternate.as_ref().map(|a| a.0),
                 )
                 .await?
@@ -699,6 +699,7 @@ fn unavailable_reason(failure: &DecisionFailure) -> DecisionUnavailableReason {
         DecisionFailure::Transport => DecisionUnavailableReason::Transport,
         DecisionFailure::ResponseTooLarge
         | DecisionFailure::InvalidResponse
+        | DecisionFailure::IncompleteDecision(_)
         | DecisionFailure::InvalidDecision { .. } => DecisionUnavailableReason::InvalidResponse,
     }
 }
@@ -807,10 +808,10 @@ impl InferenceDriver for NativeDecisionDriver {
                     let mut proof = evidence
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if let DecisionError::Unavailable(DecisionFailure::InvalidDecision {
-                        evidence,
-                        ..
-                    }) = &error
+                    if let DecisionError::Unavailable(
+                        DecisionFailure::InvalidDecision { evidence, .. }
+                        | DecisionFailure::IncompleteDecision(evidence),
+                    ) = &error
                     {
                         proof.model.clone_from(&evidence.effective_model);
                         proof

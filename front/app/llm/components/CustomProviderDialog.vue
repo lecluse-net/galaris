@@ -212,6 +212,7 @@ watch(open, value => {
 
 .provider-type-toggle :deep(.q-btn) {
   min-height: 46px;
+  padding-inline: 8px;
 }
 
 .provider-activation {
@@ -233,8 +234,13 @@ body.body--dark .provider-activation {
     padding: 16px;
   }
 
+  .provider-type-toggle {
+    flex-direction: column;
+  }
+
   .provider-type-toggle :deep(.q-btn) {
-    min-height: 54px;
+    flex: none;
+    width: 100%;
   }
 }
 </style>

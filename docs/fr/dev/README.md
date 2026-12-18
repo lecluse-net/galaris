@@ -928,8 +928,11 @@ explicitement garde priorité.
 La politique du driver reste prioritaire sur l’activation :
 configurer un modèle de planner ne l’active pas pour Hermès.
 
-Le dispatcher travail peut utiliser la sélection facultative **Décision** du profil. Ajouter Jev
-dans le catalogue OpenRouter, capacité Décision, puis le sélectionner dans les usages du profil.
+Le dispatcher de travail peut utiliser la sélection facultative **Décision** du profil.
+[La connexion du modèle](../admin/README.md#decision-model) détermine
+le point d’accès. OpenRouter conserve `/api/alpha/decisions`. Les fournisseurs
+personnalisés **Décisionnel** et les modèles décisionnels d’Ollama utilisent
+`/v1/systemone`. Le dispatcher transmet les mêmes questions à choix fermé dans les deux cas.
 Une sélection vide conserve le modèle Texte Low. Le réglage de repli autorise un appel texte
 après un échec récupérable du modèle spécialisé ; les refus d'accès, budgets épuisés et annulations
 ne déclenchent pas ce repli. Aucun SDK ni service supplémentaire n'est requis.

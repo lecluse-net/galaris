@@ -282,13 +282,15 @@ async fn catalog(
     }));
     items.extend(providers.iter().filter(|p| p.catalog_code.is_none()).map(|p| {
         let local = p.manages_models();
+        let decision = p.provider_type == "decision";
+        let optional_key = local || decision;
         json!({
             "key":format!("custom:{}",p.id), "code":null,
             "display_name":p.name, "provider_type":p.provider_type,
-            "auth_type":if local { "optional_api_key" } else { "api_key" }, "default_base_url":p.base_url,
-            "token_url":null, "documentation_url":null, "icon":if local { "dns" } else { "lan" },
+            "auth_type":if optional_key { "optional_api_key" } else { "api_key" }, "default_base_url":p.base_url,
+            "token_url":null, "documentation_url":null, "icon":if local { "dns" } else if decision { "alt_route" } else { "lan" },
             "color":if local { "blue-grey" } else { "grey-8" },
-            "api_key_required":!local, "supports_transcription":!local, "capabilities": p.capabilities(),
+            "api_key_required":!optional_key, "supports_transcription":!local && !decision, "capabilities": p.capabilities(),
             "configuration_fields":[], "supports_model_management":local,
             "supports_quota":p.legacy_profile().is_some_and(|profile| provider_specialized::has_quota(profile.code)),
             "supports_management_key":false, "management_key_url":null,
@@ -605,6 +607,7 @@ struct ConnectionTest {
     provider_type: Option<String>,
     api_key: Option<String>,
     configuration: Option<Value>,
+    decision_model: Option<String>,
 }
 
 async fn test_connection(
@@ -677,6 +680,10 @@ async fn test_connection(
             .or(Some(profile.display_name.as_str()));
         return Ok(connection_result(&headers, count, name));
     }
+    let requested_type = data
+        .provider_type
+        .as_deref()
+        .or_else(|| stored.as_ref().map(|p| p.provider_type.as_str()));
     let profile = data
         .catalog_code
         .as_deref()
@@ -685,6 +692,7 @@ async fn test_connection(
         .or_else(|| {
             data.base_url
                 .as_deref()
+                .filter(|_| requested_type != Some("decision"))
                 .and_then(provider_catalog::by_endpoint)
         });
     let raw_base = profile
@@ -705,6 +713,7 @@ async fn test_connection(
         Some(key)
     } else if let Some(p) = &stored
         && base == p.base_url
+        && (requested_type == Some("decision")) == (p.provider_type == "decision")
         && profile.map(|p| p.code) == p.legacy_profile().map(|p| p.code)
     {
         provider_admin::credential(&state, p.api_key.as_deref())?
@@ -713,9 +722,47 @@ async fn test_connection(
     };
     let provider_type = profile
         .map(|p| p.provider_type)
-        .or(data.provider_type.as_deref())
-        .or_else(|| stored.as_ref().map(|p| p.provider_type.as_str()))
+        .or(requested_type)
         .unwrap_or("openai_compatible");
+    if provider_type == "decision" {
+        let result = provider_resources::test_decision(
+            &base,
+            key.as_deref(),
+            data.decision_model.as_deref(),
+        )
+        .await;
+        return Ok(match result {
+            Ok(model) => {
+                let message = crate::core::http::localized(
+                    &headers,
+                    [
+                        &format!("Received a valid decision from {model}."),
+                        &format!("Décision valide reçue de {model}."),
+                        &format!("已收到来自 {model} 的有效决策。"),
+                    ],
+                )
+                .to_owned();
+                Json(
+                    json!({"success":true,"message":message,"provider_name":stored.as_ref().map(|p| &p.name),
+                            "models_count":null,"error_details":null}),
+                )
+            }
+            Err(_) => {
+                let message = crate::core::http::localized(
+                    &headers,
+                    [
+                        "No valid decision received. Check the URL, key and model identifier.",
+                        "Aucune décision valide reçue. Vérifiez l’URL, la clé et l’identifiant du modèle.",
+                        "未收到有效决策，请检查网址、密钥和模型标识符。",
+                    ],
+                );
+                Json(
+                    json!({"success":false,"message":message,"provider_name":null,
+                            "models_count":null,"error_details":null}),
+                )
+            }
+        });
+    }
     let name = profile.map(|p| p.display_name);
     let count = if profile.is_some_and(|p| p.code == CODEX) {
         if let Some(p) = &stored {

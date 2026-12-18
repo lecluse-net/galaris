@@ -538,8 +538,8 @@ admission guarantees.
 
 ### Decision contracts
 
-Closed-choice answers are validated before application. The current adapter uses OpenRouter;
-decision-only resources cannot serve chat. Without Decision selection, existing text paths remain,
+Closed-choice answers are validated before application. Connections use OpenRouter or
+a System One API, including Ollama's. Decision-only resources cannot serve chat. Without Decision selection, existing text paths remain,
 including a single local LLM.
 
 | Workflow | Decision role | Retained text/code role |
@@ -591,6 +591,7 @@ workflow guarantees,
 | **BytePlus LAS** | Video generation, notably Seedance |
 | **Azure Speech** | Regional speech synthesis |
 | **Ollama** | Local model discovery and management |
+| **Decision** | Custom System One connection with optional catalog and a decision test |
 | **models.dev** | Model metadata, not an execution engine |
 
 See [provider bridges](../architecture/flows/llm-provider-bridges.md). Commercial capabilities,
@@ -4333,7 +4334,7 @@ for subsequent calls without editing client files. Logs retain token name and ac
 | Thumbnails | One current document WebP; versioned file derivatives. Office thumbnails do not provide full-screen viewing. |
 | OpenRouter defaults | New databases only, without a key or network call; nine editable references with no promise of remote availability. |
 | Profile API | Stable codes, all profiles' available usages and authorised user tokens; missing usage never borrows another profile. |
-| Specialised decisions | Optional OpenRouter adapter, governed same-profile fallback; no invented probabilities or promised universal gains. |
+| Specialised decisions | Optional through OpenRouter or System One. The profile controls fallback without inventing probabilities. |
 | ChatGPT quotas | Account-wide provider windows observed at one instant, not agent quotas or API billing budgets. |
 | Managed harnesses | Standard/high through Galaris. Qualified Codex and DeepSeek Harness support multitasking within scheduler capacity and the harness cap. Hermes admits one work item per agent. Generic transport has one slot and standard execution. |
 | Skill synchronisation | Before new execution without interrupting active work; remote continuations retain context and projection failure blocks startup. |
@@ -4920,6 +4921,7 @@ All **80 declared modules** map to one or more sections; runtime activation/conf
 | `bridge.telegram` | [Telegram bot/media](#messageries) |
 | `bridge.whatsapp` | [WhatsApp Business/webhooks](#messageries) |
 | `bridge.openrouter` | [Multi-model provider](#modeles), [media](#medias) |
+| `bridge.systemone` | [Closed-choice decisions](#modeles) |
 | `bridge.mammouth` | [Mammouth provider](#modeles), [media](#medias) |
 | `bridge.openai` | [API, personal subscription and realtime](#modeles) |
 | `bridge.anthropic` | [Anthropic provider](#modeles) |
@@ -4987,6 +4989,7 @@ rather than independent applications.
 | `app/calendar` | Personal agendas and connected calendars |
 | `bridge/claude_agent` | Harness catalogue/configuration |
 | `bridge/ollama` | Ollama setup/resource management |
+| `bridge/systemone` | Decision provider configuration |
 
 ### Shared surfaces and support components
 

@@ -260,7 +260,7 @@
             <template #avatar>
               <q-icon :name="testResult.success ? 'check_circle' : 'error'" />
             </template>
-            {{ testResult.success
+            {{ testResult.success && item.provider_type !== 'decision'
               ? t('llm.modelsAvailable', { provider: testResult.provider_name, count: testResult.models_count })
               : (testResult.error_details || testResult.message) }}
           </q-banner>
@@ -285,7 +285,7 @@
 
           color="primary"
           icon="wifi_tethering"
-          :label="t('llm.testConnection')"
+          :label="item.provider_type === 'decision' ? t('llm.customProviders.decision.test') : t('llm.testConnection')"
           :loading="testing"
           no-caps
           @click="emit('test', snapshot())"

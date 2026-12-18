@@ -201,6 +201,7 @@ export interface ModelManageResponse {
 }
 
 export interface LLMProviderTestRequest {
+    decision_model?: string
     configuration?: Record<string, unknown>
     provider_id?: number | null
     base_url: string
@@ -451,7 +452,10 @@ export default {
     // -------------------------------------------------------------------------
 
     testConnection(data: LLMProviderTestRequest): Promise<AxiosResponse<LLMProviderTestResponse>> {
-        return api.post('/llm-providers/test', data)
+        const config = data.provider_type === 'decision'
+            ? { headers: { 'Accept-Language': document.documentElement.lang } }
+            : undefined
+        return api.post('/llm-providers/test', data, config)
     },
 
     // -------------------------------------------------------------------------

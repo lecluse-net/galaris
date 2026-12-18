@@ -885,8 +885,10 @@ subscription keeps standard execution only; without a planner, dispatch requires
 no LLM call. Managed providers currently enforce the Galaris gateway
 and retain both effort levels.
 
-The work item dispatcher supports an optional **Decision** model in the LLM profile. Add Jev from
-the OpenRouter catalog under the Decision capability, then select it in the profile usages.
+The work item dispatcher supports an optional **Decision** model in the LLM profile.
+[The model connection](../admin/README.md#decision-model) determines the endpoint.
+OpenRouter keeps `/api/alpha/decisions`. Custom **Decision** providers and Ollama decision
+models use `/v1/systemone`. The dispatcher sends the same closed choices in both cases.
 An empty selection preserves the Low text model. The fallback setting permits one text call
 after a recoverable specialized failure; access refusals, exhausted budgets and cancellations
 never trigger that fallback. No additional SDK or service is needed. The Dispatcher Lab accepts

@@ -31,12 +31,7 @@ pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
     management_key_url: Some("https://openrouter.ai/settings/management-keys"),
 };
 
-mod decisions;
 pub(crate) mod generation;
-
-pub(crate) use decisions::{
-    DecisionError, DecisionEvidence, DecisionFailure, decide, decision_endpoint,
-};
 
 pub(crate) const MODULE: Module = Module::new("bridge.openrouter");
 

@@ -34,6 +34,44 @@ async function setup(page, items = [catalogItem]) {
   await jsonRoute(page, '**/api/llm-providers/llms', [])
 }
 
+test('decision catalogs are isolated from chat and the connection test is explicit and retryable', async ({ page }) => {
+  const connection = { ...provider, provider_type: 'decision' }
+  const item = { ...catalogItem, key: 'custom:21', code: null, is_custom: true, connection,
+    provider_type: 'decision', capabilities: ['decision'], auth_type: 'optional_api_key' }
+  const model = { id: 'choice-v1', name: 'Synthetic choice', resource_type: 'model', service_capabilities: ['decision'] }
+  await setup(page, [item])
+  await page.route('**/api/llm-providers/21', route => route.fulfill({ json: connection }))
+  const probes = []
+  await page.route('**/api/llm-providers/21/resources?*', route => {
+    const category = new URL(route.request().url()).searchParams.get('capability')
+    return route.fulfill({ json: { models: category === 'decision' ? [model] : [] } })
+  })
+  await page.route('**/api/llm-providers/test', route => {
+    probes.push(route.request().postDataJSON())
+    return route.fulfill({ json: probes.length === 1
+      ? { success: false, error_details: 'Invalid synthetic choice' }
+      : { success: true, models_count: null, message: 'Valid synthetic choice' } })
+  })
+  await mount(page, 'app/llm/components/ProviderWorkspace.vue', {
+    privileges: ['LLM_PROVIDER_EDIT', 'LLM_MODEL_EDIT'], containerStyle: { height: '100vh' },
+  })
+  const panel = page.locator('.provider-models-panel')
+  await expect(panel.locator('.model-name')).toHaveText(model.name)
+  expect(probes).toHaveLength(0)
+  const button = page.getByRole('button', { name: 'Test decision' })
+  await button.click()
+  await expect(page.getByText('Invalid synthetic choice')).toBeVisible()
+  await button.click()
+  await expect(page.getByText('Valid synthetic choice').first()).toBeVisible()
+  expect(probes).toHaveLength(2)
+  for (const probe of probes) {
+    expect(probe).toMatchObject({ provider_id: 21, provider_type: 'decision', decision_model: model.id })
+  }
+  await panel.locator('.model-item').getByRole('button').click()
+  await expect.poll(() => page.evaluate(() => window.testApp.events.at(-1)?.value))
+    .toEqual({ providerId: 21, model })
+})
+
 async function selectCategory(page, label) {
   await page.getByRole('combobox', { name: 'Resource type', exact: true }).click()
   await page.getByRole('option', { name: label, exact: true }).click()

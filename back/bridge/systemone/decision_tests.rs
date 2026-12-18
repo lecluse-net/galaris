@@ -9,18 +9,22 @@ use axum::{
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::mpsc, task::JoinHandle};
 
-use super::MAX_RESPONSE_BYTES;
-use crate::{
-    app::{
-        harness::decision::{
-            DecisionQuestions, DecisionRequest, DecisionUsage, DecisionValidationError,
-        },
-        llm::rig::provider_transport,
+use super::{DecisionError, DecisionEvidence, DecisionFailure, MAX_RESPONSE_BYTES, Protocol};
+use crate::app::{
+    harness::decision::{
+        DecisionQuestions, DecisionRequest, DecisionUsage, DecisionValidationError,
     },
-    bridge::openrouter::{
-        DecisionError, DecisionEvidence, DecisionFailure, decide, decision_endpoint,
-    },
+    llm::rig::provider_transport,
 };
+
+async fn decide(
+    transport: &rig_reqwest::ReqwestClient,
+    base_url: &str,
+    key: &str,
+    request: DecisionRequest<'_>,
+) -> Result<super::ProviderDecisionResponse, DecisionError> {
+    super::decide(Protocol::OpenRouter, transport, base_url, key, request).await
+}
 
 const MODEL: &str = "fixture/decision";
 const INSTRUCTION: &str = "Apply the supplied decision criteria.";
@@ -115,6 +119,101 @@ fn request(questions: &DecisionQuestions) -> DecisionRequest<'_> {
 }
 
 #[tokio::test]
+async fn systemone_preserves_choices_and_can_use_a_key_or_an_anonymous_endpoint() {
+    let data = json!({
+        "model":"fixture-version",
+        "answers":{
+            "dispatch":{"type":"choice", "choice":"EXEC:high", "confidence":0.65,
+                        "probabilities":{"EXEC:standard":0.15,"EXEC:high":0.85}},
+            "language":{"type":"choice","choice":"fr","confidence":1.0}
+        },
+        "usage":{"input_tokens":125,"output_tokens":0,"truncated":false,"truncated_questions":[]},
+        "routing":{"model":"fixture-checkpoint"}
+    });
+    let transport = provider_transport().unwrap();
+    let questions = questions();
+    for (suffix, key) in [
+        ("", ""),
+        ("/v1/", "test-key"),
+        ("/v1/systemone", "test-key"),
+    ] {
+        let mut provider = fixture(
+            StatusCode::OK,
+            HeaderMap::new(),
+            serde_json::to_vec(&data).unwrap(),
+        )
+        .await;
+        let url = format!("{}/prefix{suffix}", provider.base);
+        let response = super::decide(
+            Protocol::SystemOne,
+            &transport,
+            &url,
+            key,
+            request(&questions),
+        )
+        .await
+        .unwrap();
+        let (path, headers, body) = provider.requests.try_recv().unwrap();
+        assert_eq!(path, "/prefix/v1/systemone");
+        assert_eq!(
+            headers
+                .get(header::AUTHORIZATION)
+                .map(|h| h.to_str().unwrap()),
+            (!key.is_empty()).then_some("Bearer test-key")
+        );
+        assert_eq!(body["model"], MODEL);
+        assert_eq!(body["state"], format!("{INSTRUCTION}\n\n{PROMPT}"));
+        assert_eq!(body["questions"], json!(questions));
+        assert_eq!(response.answers["dispatch"].confidence, Some(0.65));
+        assert_eq!(
+            response.answers["dispatch"].probabilities.as_ref().unwrap()["EXEC:high"],
+            0.85
+        );
+        assert_eq!(response.usage.input_tokens, 125);
+        assert_eq!(response.usage.cost, None);
+    }
+}
+
+#[tokio::test]
+async fn systemone_rejects_partial_input_and_keeps_usage_for_accounting() {
+    let transport = provider_transport().unwrap();
+    let questions = questions();
+    for flags in [
+        json!({"truncated":true}),
+        json!({"state_tokens_dropped":1}),
+        json!({"truncated_questions":["dispatch"]}),
+        json!({"options":{"dispatch":{"total":2,"distinct":1}}}),
+    ] {
+        let mut data = response();
+        data["usage"]
+            .as_object_mut()
+            .unwrap()
+            .extend(flags.as_object().unwrap().clone());
+        let provider = fixture(
+            StatusCode::OK,
+            HeaderMap::new(),
+            serde_json::to_vec(&data).unwrap(),
+        )
+        .await;
+        let error = super::decide(
+            Protocol::SystemOne,
+            &transport,
+            &provider.base,
+            "",
+            request(&questions),
+        )
+        .await
+        .unwrap_err();
+        let DecisionError::Unavailable(DecisionFailure::IncompleteDecision(evidence)) = error
+        else {
+            panic!("Expected an incomplete decision");
+        };
+        assert_eq!(evidence.usage.input_tokens, 42);
+        assert_eq!(evidence.usage.cost, Some(0.0002));
+    }
+}
+
+#[tokio::test]
 async fn sends_specialized_wire_and_preserves_provider_evidence() {
     let mut provider = fixture(
         StatusCode::OK,
@@ -203,7 +302,7 @@ async fn invalid_questions_and_endpoints_do_not_send_requests() {
         "file:///provider".to_owned(),
     ] {
         assert!(matches!(
-            decision_endpoint(&base),
+            super::decision_endpoint(Protocol::OpenRouter, &base),
             Err(DecisionError::Configuration(_))
         ));
         assert!(matches!(

@@ -665,8 +665,8 @@ garanties d’admission.
 ### Contrats des décisions
 
 Le modèle Décision traite des questions à choix fermés et ses réponses sont validées avant
-application. L’adaptateur disponible passe par OpenRouter ; une ressource limitée aux décisions
-n’est pas utilisable comme modèle de chat. Sans sélection Décision, les parcours texte existants
+application. La connexion utilise OpenRouter ou une API System One, y compris celle
+d’Ollama. Une ressource limitée aux décisions ne sert pas au chat. Sans sélection Décision, les parcours texte existants
 restent utilisables, y compris avec un unique modèle local.
 
 | Parcours | Rôle de Décision | Rôle conservé pour le texte ou les règles |
@@ -723,6 +723,7 @@ garanties des workflows,
 | **BytePlus LAS** | Génération vidéo, notamment via Seedance. |
 | **Azure Speech** | Synthèse vocale avec configuration régionale. |
 | **Ollama** | Modèles locaux, découverte et gestion des modèles. |
+| **Décisionnel** | Connexion personnalisée à un serveur System One, avec catalogue facultatif et test de décision. |
 | **models.dev** | Métadonnées de modèles ; ce n’est pas un moteur d’exécution. |
 
 Les intégrations sont détaillées dans les [bridges fournisseurs](../architecture/flows/llm-provider-bridges.md).
@@ -5472,7 +5473,7 @@ nom du jeton utilisé et conserve le fournisseur et le modèle réellement solli
 | Miniatures | WebP courant unique pour un document ; dérivés par version pour les fichiers. Une miniature Office ne constitue pas une visionneuse plein écran. |
 | Préconfiguration OpenRouter | Réservée aux bases neuves, sans clé ni appel réseau ; les neuf références livrées restent modifiables et leur disponibilité distante n’est pas garantie. |
 | API de profils | Code stable, usages disponibles de tous les profils, jeton utilisateur autorisé ; un usage manquant n’emprunte pas un autre profil. |
-| Décisions spécialisées | Facultatives, via l’adaptateur OpenRouter disponible ; repli gouverné dans le même profil, sans probabilités inventées ni gain systématique promis. |
+| Décisions spécialisées | Facultatives, via OpenRouter ou System One. Le profil gouverne le secours sans inventer de probabilités. |
 | Quotas ChatGPT | Fenêtres fournies pour l’ensemble du compte, consultées à un instant donné ; ni quota par agent ni budget de facture API. |
 | Harnais gérés | Standard/high via la passerelle Galaris. Multitâche pour Codex et DeepSeek Harness qualifiés, selon la capacité du scheduler et le plafond du harnais. Hermès a un créneau par agent. Le transport générique dispose d’un créneau et de l’exécution standard. |
 | Synchronisation des compétences | Appliquée avant une nouvelle exécution, sans interrompre un travail ; une continuation distante conserve son contexte antérieur et un échec de projection bloque le démarrage. |
@@ -6074,6 +6075,7 @@ d’activation et de configuration restent celles du runtime.
 | `bridge.telegram` | [Bot Telegram et médias](#messageries) |
 | `bridge.whatsapp` | [WhatsApp Business et webhooks](#messageries) |
 | `bridge.openrouter` | [Fournisseur multi-modèles](#modeles), [médias](#medias) |
+| `bridge.systemone` | [Décisions à choix fermés](#modeles) |
 | `bridge.mammouth` | [Fournisseur Mammouth](#modeles), [médias](#medias) |
 | `bridge.openai` | [API, abonnement personnel et temps réel](#modeles) |
 | `bridge.anthropic` | [Fournisseur Anthropic](#modeles) |
@@ -6141,6 +6143,7 @@ des formulaires/guides aux écrans communs, plutôt qu’une application indépe
 | `app/calendar` | Agendas personnels et calendriers connectés |
 | `bridge/claude_agent` | Contribution au catalogue/configuration de harnais |
 | `bridge/ollama` | Configuration et gestion des ressources Ollama |
+| `bridge/systemone` | Configuration des connexions décisionnelles |
 
 ### Surfaces transversales et composants de support
 

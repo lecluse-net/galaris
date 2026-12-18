@@ -674,6 +674,33 @@ Un usage vide reste vide dans le profil choisi. Un profil personnel n’emprunte
 au profil courant. L’absence d’exécuteur ou de modèle de conversation empêche le chemin concerné ;
 elle n’est jamais masquée par un modèle choisi implicitement.
 
+<a id="decision-model"></a>
+### Choisir un modèle de décision
+
+Dans **Configurer → Fournisseurs & modèles → Fournisseurs**, ouvrez la connexion qui
+héberge le modèle. Galaris lui envoie le contexte et les choix à évaluer. Le serveur
+distant exécute le modèle.
+
+| Hébergement | Configuration |
+|---|---|
+| Jev via OpenRouter | Conservez la connexion OpenRouter et sa clé. Dans les ressources, choisissez **Décision**. |
+| Jev via [TypeSafe](https://api.typesafe.ai/redoc) | Créez un **Nouveau fournisseur personnalisé** de type **Décisionnel** avec l’URL `https://api.typesafe.ai` et la clé TypeSafe. Choisissez un identifiant du catalogue de ce compte, par exemple `jev-latest` si disponible. |
+| [Laya](https://github.com/NandhaKishorM/laya/blob/main/docs/http-api.md) ou autre modèle System One | Créez une connexion **Décisionnel** avec le nom de votre choix, l’URL accessible depuis le serveur Galaris et la clé si nécessaire. L’URL peut inclure le préfixe du proxy, `/v1` ou `/v1/systemone`. |
+| [Laya via Ollama](https://ollama.com/library/laya) | Ouvrez l’instance Ollama existante. Choisissez **Décision** pour voir les modèles qui déclarent cette capacité. |
+
+Ajoutez la ressource voulue. Si le serveur ne publie pas de catalogue, utilisez
+**Identifiant absent de la liste** avec le nom accepté par l’hébergeur, par exemple
+`multilingual` sur un serveur Laya qui propose ce modèle. Pour une connexion
+**Décisionnel**, **Tester la décision** soumet une question fictive à deux choix.
+Le test peut être facturé. Il utilise le premier modèle décisionnel configuré sur la
+connexion, à défaut le premier du catalogue, puis le modèle par défaut du serveur
+si celui-ci accepte une requête sans identifiant. La vérification de disponibilité
+dans la liste des modèles consulte uniquement le catalogue. En son absence, utilisez
+**Tester la décision** sur la connexion.
+
+Dans **Modèles utilisés**, ouvrez le profil et sélectionnez la ressource dans
+**Modèle de décision**. Les autres affectations du profil restent inchangées.
+
 ### Modèle du Lab IA
 
 Sélectionnez l’usage **Lab** dans **Fournisseurs & modèles → Usages**. Le modèle doit posséder la

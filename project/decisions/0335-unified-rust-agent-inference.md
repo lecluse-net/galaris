@@ -95,9 +95,12 @@ validation retry counter and the physical request limit. The invalid candidate
 stays in memory. An explicit resume starts an attempt from the saved request.
 
 The named profile decision endpoint freezes the selected decision model and
-the profile's permitted text alternate. The OpenRouter decision operation uses
-the shared HTTP transport and the same inference lease, physical accounting and
-terminal result as text generation. A recoverable failure can use the registered
+the profile's permitted text alternate. The connection determines the transport
+for the existing `decision` capability. OpenRouter retains `/api/alpha/decisions`.
+Custom decision providers and Ollama use `/v1/systemone`. Both endpoints receive
+the same closed choices through `bridge.systemone`. Decisions use the same
+inference lease, physical accounting and terminal result as text generation.
+A recoverable failure can use the registered
 decision-selection contract once on the frozen text model. The journal preserves
 validated usage on rejected provider answers.
 

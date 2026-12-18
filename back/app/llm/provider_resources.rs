@@ -180,8 +180,8 @@ pub(crate) fn add_capability(model: &mut Value, capability: &str) {
     }
 }
 
-fn model_from_wire(row: &Value, ollama: bool) -> Option<Value> {
-    let id = row[if ollama { "name" } else { "id" }]
+fn model_from_wire(row: &Value, use_name: bool) -> Option<Value> {
+    let id = row[if use_name { "name" } else { "id" }]
         .as_str()
         .filter(|id| !id.is_empty())?;
     let name = row["name"]
@@ -347,6 +347,9 @@ async fn standard_models(
     code: Option<&str>,
     capability: &str,
 ) -> Result<Vec<Value>, ApiError> {
+    if provider_type == "decision" {
+        return decision_models(base, key).await;
+    }
     let ollama = provider_type == "ollama";
     let (path, query, guaranteed) = if ollama {
         ("api/tags", None, false)
@@ -384,6 +387,17 @@ async fn standard_models(
     .ok_or_else(|| upstream("The provider returned an invalid model catalog"))?;
     Ok(rows
         .iter()
+        .filter(|row| {
+            if !ollama {
+                return true;
+            }
+            let caps = &row["capabilities"];
+            if capability == "decision" {
+                list_contains(caps, "decision")
+            } else {
+                !list_contains(caps, "decision") || list_contains(caps, "completion")
+            }
+        })
         .filter_map(|row| model_from_wire(row, ollama))
         .filter(|model| {
             if code == Some("openrouter") && capability == "music_generation" {
@@ -392,7 +406,48 @@ async fn standard_models(
                     Some("google/lyria-3-pro-preview" | "google/lyria-3-clip-preview")
                 );
             }
-            guaranteed || capability_matches(model, capability)
+            (ollama && capability == "decision")
+                || guaranteed
+                || capability_matches(model, capability)
+        })
+        .collect())
+}
+
+async fn decision_models(base: &str, key: Option<&str>) -> Result<Vec<Value>, ApiError> {
+    use bridge::systemone::{Protocol, decision_endpoint};
+
+    let url = decision_endpoint(Protocol::SystemOne, base)
+        .ok()
+        .and_then(|endpoint| endpoint.join("models").ok())
+        .ok_or_else(|| provider_admin::invalid("Invalid decision provider URL"))?;
+    let response = bearer(client()?.get(url).timeout(DISCOVERY_TIMEOUT), key)
+        .send()
+        .await
+        .map_err(|_| upstream("The provider request failed"))?;
+    // A standalone decision server can expose inference without a model catalog.
+    if matches!(response.status().as_u16(), 404 | 405 | 501) {
+        return Ok(Vec::new());
+    }
+    if !response.status().is_success() {
+        return Err(upstream("The provider rejected the model catalog request"));
+    }
+    let data = read_json(response).await?;
+    let rows = data["models"]
+        .as_array()
+        .or_else(|| data["data"].as_array())
+        .ok_or_else(|| upstream("The provider returned an invalid model catalog"))?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            let outputs = &row["architecture"]["output_modalities"];
+            if outputs.as_array().is_some_and(|values| !values.is_empty())
+                && !list_contains(outputs, "decisions")
+            {
+                return None;
+            }
+            let mut model = model_from_wire(row, row["id"].is_null())?;
+            model["service_capabilities"] = json!(["decision"]);
+            Some(model)
         })
         .collect())
 }
@@ -610,6 +665,41 @@ pub(super) async fn test(
         .map(|models| models.len())
 }
 
+/// Only the explicit connection test sends a synthetic question. Listing
+/// resources or saving a configuration must never trigger inference.
+pub(super) async fn test_decision(
+    base: &str,
+    key: Option<&str>,
+    model: Option<&str>,
+) -> Result<String, ApiError> {
+    use crate::app::harness::decision::DecisionRequest;
+    use bridge::systemone::{Protocol, decide};
+
+    let questions = serde_json::from_value(json!({
+        "color": {"type":"choice", "instructions":"Choose the stated color.",
+                  "criteria":{"blue":"Blue","red":"Red"}}
+    }))
+    .map_err(|_| ApiError::internal())?;
+    let transport = super::rig::provider_transport()
+        .map_err(|_| upstream("Provider transport is unavailable"))?;
+    let response = decide(
+        Protocol::SystemOne,
+        &transport,
+        base,
+        key.unwrap_or_default(),
+        DecisionRequest {
+            model: model.unwrap_or_default(),
+            system_prompt: "Read the sample.",
+            prompt: "The color is blue.",
+            questions: &questions,
+            timeout: Some(DISCOVERY_TIMEOUT),
+        },
+    )
+    .await
+    .map_err(|_| upstream("The provider did not return a valid decision"))?;
+    Ok(response.model)
+}
+
 pub(super) async fn manage(
     state: &AppState,
     provider: &Provider,
@@ -655,6 +745,75 @@ pub(crate) fn safe_endpoint(value: &str) -> Result<Url, ApiError> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn decision_discovery_and_explicit_probe_use_the_configured_protocol() {
+        use axum::{
+            Json, Router,
+            http::HeaderMap,
+            routing::{get, post},
+        };
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, mut calls) = tokio::sync::mpsc::unbounded_channel();
+        let server = Router::new()
+            .route("/service/v1/models", get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer test-key");
+                Json(json!({"models":[{"name":"choice-latest","description":"Synthetic classifier"}]}))
+            }))
+            .route("/api/tags", get(|| async {
+                Json(json!({"models":[{"name":"choice:v1","capabilities":["decision"]},
+                                      {"name":"synthetic-chat","capabilities":["completion"]},
+                                      {"name":"legacy"}]}))
+            }))
+            .route("/{*path}", post(move |headers: HeaderMap, Json(body): Json<Value>| async move {
+                tx.send((headers, body.clone())).unwrap();
+                let choice = if body["model"] == "broken" { "unknown" } else { "blue" };
+                Json(json!({"model":"fixture","answers":{"color":{"choice":choice}}}))
+            }));
+        let task = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+        let url = format!("{base}/service/v1/systemone");
+        let models = decision_models(&url, Some("test-key")).await.unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0]["id"], "choice-latest");
+        assert_eq!(models[0]["description"], "Synthetic classifier");
+        assert!(decision_models(&base, None).await.unwrap().is_empty());
+        let ollama = standard_models(&base, None, "ollama", None, "decision")
+            .await
+            .unwrap();
+        assert_eq!(ollama.len(), 1);
+        assert_eq!(ollama[0]["id"], "choice:v1");
+        let chat = standard_models(&base, None, "ollama", None, "chat")
+            .await
+            .unwrap();
+        assert_eq!(chat.len(), 2);
+        assert!(chat.iter().all(|m| m["id"] != "choice:v1"));
+        assert!(calls.try_recv().is_err());
+        assert_eq!(
+            test_decision(&url, Some("test-key"), Some("choice-latest"))
+                .await
+                .unwrap(),
+            "fixture"
+        );
+        let (headers, body) = calls.try_recv().unwrap();
+        assert_eq!(headers["authorization"], "Bearer test-key");
+        assert_eq!(body["model"], "choice-latest");
+        assert_eq!(
+            body["questions"]["color"]["criteria"]
+                .as_object()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(test_decision(&base, None, None).await.unwrap(), "fixture");
+        let (headers, body) = calls.try_recv().unwrap();
+        assert!(!headers.contains_key("authorization"));
+        assert!(body.get("model").is_none());
+        assert!(test_decision(&url, None, Some("broken")).await.is_err());
+        task.abort();
+    }
+
     #[tokio::test]
     async fn byteplus_catalogue_advertises_only_supported_video_models() {
         let profile = super::super::provider_catalog::by_code("byteplus").unwrap();

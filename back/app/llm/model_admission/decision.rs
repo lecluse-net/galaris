@@ -16,7 +16,7 @@ use crate::{
         contracts::InferenceError,
         decision::{DecisionQuestions, DecisionRequest, ProviderDecisionResponse},
     },
-    bridge::openrouter::{self, DecisionError},
+    bridge::systemone::{self, DecisionError, Protocol},
     core::params::crypto::Encryption,
 };
 
@@ -186,6 +186,10 @@ impl DecisionProfileBinding {
         self.primary.llm_id
     }
 
+    pub(crate) fn primary_provider_code(&self) -> &str {
+        self.primary.decision_code()
+    }
+
     pub(crate) fn text_fallback_llm_id(&self) -> Option<i32> {
         self.text_fallback.as_ref().map(|model| model.llm_id)
     }
@@ -282,6 +286,27 @@ impl DecisionProfileBinding {
 struct ModelBinding {
     llm_id: i32,
     fingerprint: String,
+    // Older queued decisions used OpenRouter exclusively. Keep their exact binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    systemone_provider: Option<String>,
+}
+
+impl ModelBinding {
+    fn decision_code(&self) -> &str {
+        self.systemone_provider.as_deref().unwrap_or("openrouter")
+    }
+}
+
+pub(in crate::app::llm) fn decision_provider(
+    catalog_code: Option<&str>,
+    provider_type: &str,
+) -> Option<(&'static str, Protocol)> {
+    match (catalog_code, provider_type) {
+        (Some("openrouter"), "openai_compatible") => Some(("openrouter", Protocol::OpenRouter)),
+        (None, "decision") => Some(("systemone", Protocol::SystemOne)),
+        (None, "ollama") => Some(("ollama", Protocol::SystemOne)),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -325,6 +350,10 @@ impl DecisionPermit {
         self.provider_id
     }
 
+    pub(crate) fn decision_code(&self) -> &str {
+        self.binding.decision_code()
+    }
+
     pub(crate) fn model_name(&self) -> &str {
         &self.model_name
     }
@@ -343,6 +372,7 @@ pub(crate) struct AdmittedDecisionModel {
     pub model_name: String,
     pub pricing: TokenPricing,
     transport: ReqwestClient,
+    protocol: Protocol,
     base_url: String,
     api_key: String,
 }
@@ -355,7 +385,8 @@ impl AdmittedDecisionModel {
         questions: &DecisionQuestions,
         timeout: Option<Duration>,
     ) -> Result<ProviderDecisionResponse, DecisionError> {
-        openrouter::decide(
+        systemone::decide(
+            self.protocol,
             &self.transport,
             &self.base_url,
             &self.api_key,
@@ -709,9 +740,10 @@ pub(crate) async fn admit_specialized(
     let leg = if alternate { Leg::Backup } else { Leg::Primary };
     let selected = read_bound_model(pool, binding, requester, leg).await?;
     let proof = selected.permit(binding, leg);
-    let api_key = selected.decision_credential(encryption)?;
+    let (protocol, api_key) = selected.decision_credential(encryption)?;
     Ok(AdmittedDecisionModel {
         proof,
+        protocol,
         provider_name: selected.model.provider_name,
         model_name: selected.model.model_name,
         pricing: TokenPricing {
@@ -973,6 +1005,22 @@ struct DecisionModelRow {
 }
 
 impl DecisionModelRow {
+    fn adapter(&self) -> Result<(&'static str, Protocol), InferenceError> {
+        decision_provider(
+            self.model.catalog_code.as_deref(),
+            &self.model.provider_type,
+        )
+        .ok_or(InferenceError::Unavailable(
+            "The selected provider has no Decision adapter",
+        ))
+    }
+
+    fn supports(&self, capability: &str) -> bool {
+        self.capabilities
+            .as_array()
+            .is_some_and(|all| all.iter().any(|entry| entry == capability))
+    }
+
     fn authorize(&self, leg: Leg, requester: i32) -> Result<(), InferenceError> {
         self.model
             .subscription_access(ModelAccess::Scoped(Some(requester)))?;
@@ -980,22 +1028,11 @@ impl DecisionModelRow {
             Leg::Primary | Leg::Backup => "decision",
             Leg::Text => "chat",
         };
-        if !self
-            .capabilities
-            .as_array()
-            .is_some_and(|all| all.iter().any(|entry| entry == capability))
-        {
+        if !self.supports(capability) {
             return Err(InferenceError::ModelNotFound);
         }
         match leg {
-            Leg::Primary | Leg::Backup
-                if self.model.catalog_code.as_deref() != Some("openrouter")
-                    || self.model.provider_type != "openai_compatible" =>
-            {
-                Err(InferenceError::Unavailable(
-                    "The selected provider has no Decision adapter",
-                ))
-            }
+            Leg::Primary | Leg::Backup => self.adapter().map(|_| ()),
             Leg::Text if !self.input_text || !self.output_text => {
                 Err(InferenceError::ModelNotFound)
             }
@@ -1006,21 +1043,31 @@ impl DecisionModelRow {
     fn decision_credential(
         &self,
         encryption: Option<&Encryption>,
-    ) -> Result<String, InferenceError> {
-        openrouter::decision_endpoint(&self.model.base_url)
+    ) -> Result<(Protocol, String), InferenceError> {
+        let (_, protocol) = self.adapter()?;
+        systemone::decision_endpoint(protocol, &self.model.base_url)
             .map_err(|_| InferenceError::Unavailable("Invalid decision provider endpoint"))?;
         let key = provider_credential(self.model.api_key.as_deref(), encryption)?;
+        if key.is_empty() && protocol == Protocol::SystemOne {
+            return Ok((protocol, key));
+        }
         if key.trim().is_empty() || HeaderValue::from_str(&key).is_err() {
             return Err(InferenceError::Unavailable(
                 "Invalid decision provider credential",
             ));
         }
-        Ok(key)
+        Ok((protocol, key))
     }
 
     fn binding(&self) -> ModelBinding {
         ModelBinding {
             llm_id: self.model.llm_id,
+            systemone_provider: match self.adapter() {
+                Ok((code, Protocol::SystemOne)) if self.supports("decision") => {
+                    Some(code.to_owned())
+                }
+                _ => None,
+            },
             // Same identity inputs as Python decision_binding.model_binding.
             fingerprint: fingerprint(json!({
                 "model": self.model.model_name, "provider": self.model.provider_id,

@@ -171,7 +171,8 @@ impl InferenceStore {
             || (permit.is_decision_alternate()
                 && binding.decision_alternate().map(|m| m.1) != Some(admission.llm_id))
             || (!following && admission.llm_id != binding.primary_llm_id())
-            || (!permit.is_text_fallback() && admission.provider_code != Some("openrouter"))
+            || (!permit.is_text_fallback()
+                && admission.provider_code != Some(permit.decision_code()))
             || admission.run_id != scope.request.run_id
             || admission.purpose != scope.request.purpose
             || admission.codex.is_some()
@@ -598,7 +599,7 @@ async fn eligible_predecessor(
            JOIN llm_call_events terminal ON terminal.call_id=c.id AND terminal.sequence=2
           WHERE c.id=$1 AND c.inference_attempt_id=$2 AND c.status='failed'
             AND c.llm_id=$3 AND c.requester_user_id=$4 AND c.finish_reason=$5 AND c.purpose=$6
-            AND c.agent_run_id=$7 AND c.provider_code='openrouter' AND NOT c.stream
+            AND c.agent_run_id=$7 AND c.provider_code=$11 AND NOT c.stream
             AND c.work_id IS NOT DISTINCT FROM $8 AND c.work_attempt_id IS NOT DISTINCT FROM $9
             AND c.agent_id IS NOT DISTINCT FROM $10
             AND request.payload->>'runtime'='rust'
@@ -615,6 +616,7 @@ async fn eligible_predecessor(
     .bind(scope.work_id)
     .bind(scope.work_attempt_id)
     .bind(scope.agent_id)
+    .bind(binding.primary_provider_code())
     .fetch_optional(connection)
     .await?
     .flatten();

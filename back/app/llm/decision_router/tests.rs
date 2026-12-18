@@ -18,6 +18,7 @@ use crate::app::llm::{inference_router::ownership_tests::token, rig::provider_tr
 struct ProviderProbe {
     primary: AtomicUsize,
     text: AtomicUsize,
+    anonymous: bool,
 }
 
 async fn decide_upstream(
@@ -26,8 +27,13 @@ async fn decide_upstream(
     Json(body): Json<Value>,
 ) -> Response {
     probe.primary.fetch_add(1, Ordering::SeqCst);
-    assert_eq!(headers["authorization"], "Bearer synthetic-primary-key");
+    if probe.anonymous {
+        assert!(!headers.contains_key("authorization"));
+    } else {
+        assert_eq!(headers["authorization"], "Bearer synthetic-primary-key");
+    }
     assert_eq!(body["model"], "fixture-decision");
+    assert_eq!(body["questions"]["route"]["type"], "choice");
     assert_eq!(
         body["questions"]["route"]["criteria"],
         json!({"go":"Proceed", "wait":"Hold"})
@@ -87,10 +93,17 @@ async fn postgres_named_decision_http_uses_frozen_specialized_and_text_legs() {
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();
-    crate::app::llm::fixture_catalog::with_catalog_slot(&pool, "openrouter", exercise_named_decision_http(pool.clone())).await;
+    crate::app::llm::fixture_catalog::with_catalog_slot(
+        &pool,
+        "openrouter",
+        exercise_named_decision_http(pool.clone(), "openai_compatible", "openrouter"),
+    )
+    .await;
+    exercise_named_decision_http(pool.clone(), "decision", "systemone").await;
+    exercise_named_decision_http(pool, "ollama", "ollama").await;
 }
 
-async fn exercise_named_decision_http(pool: PgPool) {
+async fn exercise_named_decision_http(pool: PgPool, kind: &str, expected_code: &str) {
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT current_database()")
             .fetch_one(&pool)
@@ -99,11 +112,22 @@ async fn exercise_named_decision_http(pool: PgPool) {
         "rust_test"
     );
     let (requester, bearer) = token(&pool, "decision", false).await;
-    let probe = Arc::new(ProviderProbe::default());
+    let openrouter = kind == "openai_compatible";
+    let probe = Arc::new(ProviderProbe {
+        anonymous: kind == "ollama",
+        ..Default::default()
+    });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let provider_url = format!("http://{}", listener.local_addr().unwrap());
     let upstream = Router::new()
-        .route("/api/alpha/decisions", post(decide_upstream))
+        .route(
+            if openrouter {
+                "/api/alpha/decisions"
+            } else {
+                "/api/v1/systemone"
+            },
+            post(decide_upstream),
+        )
         .route("/text/v1/chat/completions", post(complete_text))
         .with_state(probe.clone());
     let provider_server =
@@ -111,10 +135,17 @@ async fn exercise_named_decision_http(pool: PgPool) {
     let code = format!("decision-test-{}", Uuid::new_v4().simple());
     let provider: i32 = sqlx::query_scalar(
         "INSERT INTO llm_providers(name,catalog_code,provider_type,base_url,api_key)
-         VALUES($1,'openrouter','openai_compatible',$2,'synthetic-primary-key') RETURNING id",
+         VALUES($1,$2,$3,$4,$5) RETURNING id",
     )
     .bind(&code)
-    .bind(format!("{provider_url}/api/v1"))
+    .bind(openrouter.then_some("openrouter"))
+    .bind(kind)
+    .bind(if kind == "ollama" {
+        format!("{provider_url}/api")
+    } else {
+        format!("{provider_url}/api/v1")
+    })
+    .bind((!probe.anonymous).then_some("synthetic-primary-key"))
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -137,6 +168,41 @@ async fn exercise_named_decision_http(pool: PgPool) {
         "INSERT INTO llm_profiles(code,label,created_at,updated_at,decision_llm_id,text_standard_llm_id)
          VALUES($1,'Decision fixture',now(),now(),$2,$3) RETURNING id",
     ).bind(&code).bind(primary).bind(secondary).fetch_one(&pool).await.unwrap();
+
+    let gate = crate::app::llm::process::Selector::Gate {
+        profile: Some(profile),
+        alternate: None,
+    };
+    let mut db = pool.acquire().await.unwrap();
+    let (model, tier) = gate.resolve(&mut db).await.unwrap().unwrap();
+    assert_eq!(model, primary);
+    let decision = crate::app::llm::process::Decision {
+        run: Uuid::new_v4(),
+        node: Uuid::new_v4(),
+        attempt: Uuid::new_v4(),
+        agent: 1,
+        requester,
+        model,
+        tier,
+        backup: None,
+        task: false,
+    };
+    assert!(decision.can_admit(&mut db).await.unwrap());
+    if kind == "decision" {
+        // A models endpoint or a configured decision label alone cannot
+        // authorize System One calls to a generic Chat connection.
+        use sqlx::Connection;
+        let mut tx = db.begin().await.unwrap();
+        sqlx::query("UPDATE llm_providers SET provider_type='openai_compatible' WHERE id=$1")
+            .bind(provider)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        assert!(gate.resolve(&mut tx).await.unwrap().is_none());
+        assert!(!decision.can_admit(&mut tx).await.unwrap());
+        tx.rollback().await.unwrap();
+    }
+    drop(db);
 
     let shutdown = CancellationToken::new();
     let state = AppState {
@@ -221,6 +287,7 @@ async fn exercise_named_decision_http(pool: PgPool) {
     provider_server.abort();
     #[derive(sqlx::FromRow)]
     struct StoredCall {
+        provider_code: Option<String>,
         stream: bool,
         effective_model: String,
         upstream_request_id: Option<String>,
@@ -233,7 +300,7 @@ async fn exercise_named_decision_http(pool: PgPool) {
     }
 
     let rows = sqlx::query_as::<_, StoredCall>(
-        "SELECT stream,effective_model,upstream_request_id,cost,input_tokens,output_tokens,
+        "SELECT provider_code,stream,effective_model,upstream_request_id,cost,input_tokens,output_tokens,
          cost_estimated,status,response_text FROM llm_calls
          WHERE purpose='profile.decision' AND requester_user_id=$1 ORDER BY started_at,id",
     )
@@ -250,6 +317,11 @@ async fn exercise_named_decision_http(pool: PgPool) {
     assert_eq!(probe.primary.load(Ordering::SeqCst), 5);
     assert_eq!(probe.text.load(Ordering::SeqCst), 2);
     assert_eq!(rows.len(), 7);
+    assert!(
+        rows.iter()
+            .filter(|row| !row.stream)
+            .all(|row| row.provider_code.as_deref() == Some(expected_code))
+    );
     let completed = &rows[0];
     assert!(!completed.stream);
     assert_eq!(completed.effective_model, "fixture-specialized-effective");

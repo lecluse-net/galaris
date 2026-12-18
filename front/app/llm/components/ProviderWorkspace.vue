@@ -323,6 +323,10 @@ async function testProvider(draft: ProviderConfigurationDraft): Promise<void> {
   try {
     const result = await store.testConnection({
       provider_id: item.connection?.id,
+      decision_model: item.provider_type === 'decision'
+        ? store.llms.find(llm => llm.llm_provider_id === item.connection?.id && llm.service_capabilities.includes('decision'))?.llm_name
+          ?? models.value[0]?.id
+        : undefined,
       base_url: draft.base_url,
       api_key: draft.api_key,
       provider_type: draft.provider_type,
@@ -334,7 +338,9 @@ async function testProvider(draft: ProviderConfigurationDraft): Promise<void> {
     if (result.success) {
       $q.notify({
         type: 'positive',
-        message: t('llm.notify.connectionSuccess', { count: result.models_count }),
+        message: item.provider_type === 'decision'
+          ? result.message
+          : t('llm.notify.connectionSuccess', { count: result.models_count }),
       })
       await saveProvider(draft, true)
     }

@@ -2223,6 +2223,7 @@
           "back/app/llm/process.rs",
           "back/app/llm/profile_selection.rs",
           "back/app/llm/provider_pricing.rs",
+          "back/app/llm/provider_resources.rs",
           "back/app/llm/rig.rs",
           "back/app/llm/rig/generation_capacity.rs",
           "back/app/llm/rig/image.rs",
@@ -2504,8 +2505,6 @@
       },
       {
         "files": [
-          "back/app/llm/decision_execution.rs",
-          "back/app/llm/model_admission/decision.rs",
           "back/app/llm/provider_catalog.rs",
           "back/app/llm/provider_seed.rs"
         ],
@@ -2528,6 +2527,15 @@
         ],
         "source": "app.llm",
         "target": "bridge.sunoapi"
+      },
+      {
+        "files": [
+          "back/app/llm/decision_execution.rs",
+          "back/app/llm/model_admission/decision.rs",
+          "back/app/llm/provider_resources.rs"
+        ],
+        "source": "app.llm",
+        "target": "bridge.systemone"
       },
       {
         "files": [
@@ -5129,13 +5137,6 @@
       },
       {
         "files": [
-          "back/bridge/openrouter/decisions.rs"
-        ],
-        "source": "bridge.openrouter",
-        "target": "app.harness"
-      },
-      {
-        "files": [
           "back/bridge/openrouter/native_image.rs"
         ],
         "source": "bridge.openrouter",
@@ -5182,6 +5183,13 @@
         ],
         "source": "bridge.sunoapi",
         "target": "app.multimedia"
+      },
+      {
+        "files": [
+          "back/bridge/systemone/mod.rs"
+        ],
+        "source": "bridge.systemone",
+        "target": "app.harness"
       },
       {
         "files": [
@@ -5754,7 +5762,7 @@
           "bridge.matrix"
         ]
       ],
-      "domain_edges": 385,
+      "domain_edges": 386,
       "fan_in": [
         {
           "count": 39,
@@ -5830,7 +5838,7 @@
             "bridge.claude_agent",
             "bridge.openai",
             "bridge.openai_messages",
-            "bridge.openrouter"
+            "bridge.systemone"
           ]
         },
         {
@@ -6548,6 +6556,13 @@
         },
         {
           "count": 1,
+          "module": "bridge.systemone",
+          "modules": [
+            "app.llm"
+          ]
+        },
+        {
+          "count": 1,
           "module": "bridge.together",
           "modules": [
             "app.llm"
@@ -6570,7 +6585,7 @@
       ],
       "fan_out": [
         {
-          "count": 44,
+          "count": 45,
           "module": "app.llm",
           "modules": [
             "app.agent",
@@ -6615,6 +6630,7 @@
             "bridge.openrouter",
             "bridge.perplexity",
             "bridge.sunoapi",
+            "bridge.systemone",
             "bridge.together",
             "bridge.xai"
           ]
@@ -7034,16 +7050,6 @@
           ]
         },
         {
-          "count": 4,
-          "module": "bridge.openrouter",
-          "modules": [
-            "app.harness",
-            "app.image",
-            "app.llm",
-            "app.multimedia"
-          ]
-        },
-        {
           "count": 3,
           "module": "app.contact",
           "modules": [
@@ -7077,6 +7083,15 @@
             "app.harness",
             "app.image",
             "app.llm"
+          ]
+        },
+        {
+          "count": 3,
+          "module": "bridge.openrouter",
+          "modules": [
+            "app.image",
+            "app.llm",
+            "app.multimedia"
           ]
         },
         {
@@ -7319,6 +7334,13 @@
         },
         {
           "count": 1,
+          "module": "bridge.systemone",
+          "modules": [
+            "app.harness"
+          ]
+        },
+        {
+          "count": 1,
           "module": "bridge.telegram",
           "modules": [
             "app.messenger"
@@ -7400,6 +7422,7 @@
           "bridge.openrouter",
           "bridge.perplexity",
           "bridge.sunoapi",
+          "bridge.systemone",
           "bridge.telegram",
           "bridge.together",
           "bridge.whatsapp",
@@ -12034,7 +12057,6 @@
       },
       {
         "capabilities": [
-          "decisions.rs",
           "generation.rs",
           "mod.rs",
           "native_image.rs"
@@ -12044,6 +12066,17 @@
         "layer": "bridge",
         "name": "bridge.openrouter",
         "path": "back/bridge/openrouter"
+      },
+      {
+        "capabilities": [
+          "decision_tests.rs",
+          "mod.rs"
+        ],
+        "conditional": false,
+        "exists": true,
+        "layer": "bridge",
+        "name": "bridge.systemone",
+        "path": "back/bridge/systemone"
       },
       {
         "capabilities": [
@@ -17209,7 +17242,7 @@
         "declared_path": "/{*path}",
         "file": "back/app/llm/provider_resources.rs",
         "handler": "catalog",
-        "line": 798,
+        "line": 957,
         "method": "GET",
         "module": "app.llm"
       },
@@ -17217,7 +17250,7 @@
         "declared_path": "/compatibility/v1/models",
         "file": "back/app/llm/provider_resources.rs",
         "handler": "catalog",
-        "line": 866,
+        "line": 1025,
         "method": "GET",
         "module": "app.llm"
       },
@@ -24032,6 +24065,16 @@
         "name": "bridge/ollama",
         "pages": [],
         "path": "front/bridge/ollama"
+      },
+      {
+        "capabilities": [
+          "i18n.ts"
+        ],
+        "exists": true,
+        "layer": "bridge",
+        "name": "bridge/systemone",
+        "pages": [],
+        "path": "front/bridge/systemone"
       }
     ],
     "pages": [

@@ -27,7 +27,7 @@ pub(super) const CHAT_CAPABILITIES: &[&str] = &[
     "transcription",
     "speech",
 ];
-pub(super) const OLLAMA_CAPABILITIES: &[&str] = &["chat", "vision", "embedding"];
+pub(super) const OLLAMA_CAPABILITIES: &[&str] = &["chat", "vision", "embedding", "decision"];
 
 // The stored credentials are deliberately not serializable.
 #[derive(FromRow, PartialEq)]
@@ -77,7 +77,7 @@ impl Provider {
     }
 
     pub fn legacy_profile(&self) -> Option<&'static ProviderProfile> {
-        if self.signed_code().is_some() {
+        if self.signed_code().is_some() || self.provider_type == "decision" {
             None
         } else {
             self.profile()
@@ -92,6 +92,9 @@ impl Provider {
     pub fn capabilities(&self) -> &'static [&'static str] {
         if self.signed_code().is_some() {
             return provider_signed::CAPABILITIES;
+        }
+        if self.catalog_code.is_none() && self.provider_type == "decision" {
+            return &["decision"];
         }
         self.profile().map_or_else(
             || {
