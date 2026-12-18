@@ -24,6 +24,32 @@ Before any work:
 
 ## Authorization and data protection
 
+### Product decisions and autonomy
+
+- The user owns product scope. Apply this boundary throughout discovery, BMAD,
+  planning, implementation and review. A suggestion, generated specification,
+  tool permission or command approval cannot expand the user's request.
+- For a significant new feature, briefly state the concrete use case, smallest
+  useful outcome, scale and exclusions. If these are unclear, ask one focused
+  question and wait before making the affected decision. Respect scope already
+  agreed. Implement routine fixes and technical details autonomously.
+- Treat estimates as scope guidance. Count what users actually see. Prefer a
+  curated set of useful cases. Only build exhaustive catalogs, placeholders
+  for future capabilities or optional features on explicit request.
+- Get explicit consent before adding services, infrastructure, structural
+  dependencies or significant configuration options. Integration assumes an
+  existing external system. Expose the requested interface and document how to
+  connect it. Installing a monitoring stack requires a separate request.
+- If the agreed scope would grow materially, stop that extension and explain
+  the tradeoff. Continue independent work within scope. Do not turn optional
+  ideas into follow-up work or unsolicited recommendations.
+- Unless explicitly requested, never propose or implement drift detection,
+  scoring or additional checks to judge whether a Work achieved its objective.
+  Preserve execution errors, permissions, cancellation, recovery and accurate
+  reporting of tool results.
+
+### Repository and production access
+
 - Never create a commit without an explicit user request in the current message;
   earlier authorization does not cover subsequent changes.
 - Write all new commit messages exclusively in English, including both subject and body,
@@ -98,8 +124,8 @@ a small change does not require a separate planning document.
 
 - Work in the current checkout. Never create or switch to a separate Git worktree for a
   work. Keep each change scoped and preserve existing edits.
-- When several outcomes are in scope, finish the next verifiable one before starting an
-  optional extension. If it is blocked, record the next observable outcome and the specific
+- When several outcomes are in scope, verify each in turn.
+  If one is blocked, record the next observable outcome and the specific
   missing evidence in the existing plan, PR, or handoff so another session can resume it.
 - For an optimization or cross-cutting fix (API, lazy loading, cache, session, shared component),
   inventory its consumers and write down the guarantees to preserve before generalizing the

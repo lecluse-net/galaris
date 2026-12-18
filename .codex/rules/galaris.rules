@@ -1,0 +1,3 @@
+# Review stack changes while keeping routine inspection available.
+prefix_rule(pattern = ["docker", "compose", ["up", "down", "create", "start", "stop", "restart", "rm", "pull", "run", "-f", "--file", "--profile", "-p", "--project-name"]], decision = "prompt")
+prefix_rule(pattern = ["make", ["start", "restart", "upgrade", "update", "restore", "uninstall"]], decision = "prompt")
